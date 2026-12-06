@@ -108,6 +108,7 @@ if ($OwnerBootstrap -or $ElevatedOwner) {
   if ($ElevatedOwner) {
     if (-not $admin) { throw 'The smoke owner did not elevate' }
     $env:AVE_WINDOWS_SMOKE_OWNER_DIRECTORY = $OutputDirectory
+    $env:AVE_WINDOWS_SMOKE_OWNER_DEADLINE_UNIX_MS = $DeadlineUnixMs
     $arguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ArgumentsBase64)) | ConvertFrom-Json
     Set-Location -LiteralPath $WorkingDirectory
     $ErrorActionPreference = 'Continue'

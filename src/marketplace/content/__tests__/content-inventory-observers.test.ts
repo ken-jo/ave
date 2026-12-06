@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  recoveryRuntime, registerSupplementalMutationAdmissionFixture, stagedMessaging,
+  recoveryRuntime, registerMutationAdmissionFixture, registerSupplementalMutationAdmissionFixture, stagedMessaging,
 } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -34,13 +34,13 @@ const payloads = [
 
 describe("content absence across observers", () => {
   withSourceHostResources();
-  const fixture = registerSupplementalMutationAdmissionFixture();
+  const fixture = registerMutationAdmissionFixture();
   const cuts = ["before-bootstrap", "after-seal", "after-store-open"] as const;
   const cases = [...payloads, { shape: "source-history" }, { shape: "source-state" }, { shape: "oauth-only" }].flatMap((evidence) =>
     cuts.map((cut) => ({ evidence, shape: evidence.shape, cut })));
 
   it.each(cases)("withholds $shape evidence discovered $cut", async ({ evidence, cut }) => {
-    if (process.platform === "win32") await fixture.bootStore();
+    if (process.platform === "win32") fixture.bootFixture();
     else {
       vi.stubEnv("AVE_HOME", fixture.root);
       await fs.mkdir(join(fixture.root, "config"), { mode: 0o700 });
@@ -128,7 +128,11 @@ describe("content absence across observers", () => {
       if (process.platform !== "win32") vi.unstubAllEnvs();
     }
   });
+});
 
+describe("content journal across observers", () => {
+  withSourceHostResources();
+  const fixture = registerSupplementalMutationAdmissionFixture({ openStoreBeforeBoot: process.platform !== "win32" });
   const journalCases = ([1, 2] as const).flatMap((version) => (["reinstall", "remove"] as const).flatMap((operation) =>
     (["payload-write", "write-refused", "stage-open", "stage-write", "stage-file-sync", "precondition-refused", "directory-wait", "directory-refusal", "selected"] as const)
       .map((cut) => ({ version, operation, cut }))))

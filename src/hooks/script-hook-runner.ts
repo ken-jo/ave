@@ -56,9 +56,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
-import {
-  assertExtensionStartAllowed, isPluginWorkerConfinementActive,
-} from "../permissions/asrt-sandbox.js";
+import { assertExtensionStartAllowed } from "../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession, type ExtensionStartPresentation } from "../permissions/extension-start-consent.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
 import {
@@ -369,10 +367,8 @@ export async function runOneHookScript(
   // neither does a contained hook, whose holder owns its own stop.
   const hookResources = process.platform === "win32" || containedRoute ? undefined : createManagedResources();
   let contained: MxcBundledHolder | WindowsExtensionJobHolder | undefined;
-  // Bundled hooks require the worker-confinement gate; user hooks use the host-shell plan under which they were admitted, or its live plan.
-  const sandboxEnabled = confinement
-    ? isPluginWorkerConfinementActive()
-    : (admittedPlan ?? getHostShellExecutionPlan("default", "hook")).mode === "asrt";
+  // A bundled hook is never wrapped here; a user hook uses the host-shell plan under which it was admitted, or its live plan.
+  const sandboxEnabled = !confinement && (admittedPlan ?? getHostShellExecutionPlan("default", "hook")).mode === "asrt";
   // Only host-recorded, reviewed file dependencies inside this hook directory can pierce its read floor.
   const userScriptReads = withLocalityDecision(() => (runnable.fileDependencies ?? [])
     .map((file) => resolve(canonicalizePathForMatch(resolve(cwd, file))))
@@ -411,7 +407,7 @@ export async function runOneHookScript(
     } : undefined, {
       mxcSelected: () => containedRoute,
       ordinary: async () => {
-        if (process.platform === "win32" && (containerShellPlan || (confinement && isPluginWorkerConfinementActive()))) {
+        if (process.platform === "win32" && containerShellPlan) {
           return deny("sandbox unavailable: Windows hook requires a container holder");
         }
         if (extensionPluginId !== undefined) {

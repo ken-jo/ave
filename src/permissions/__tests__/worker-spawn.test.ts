@@ -35,28 +35,6 @@ vi.mock("node:fs", async (importOriginal) => ({
   lstatSync: (path: unknown) => lstatSyncMock(path),
 }));
 
-const SANDBOX_HOME = "/tmp/ave-sandbox-home-test";
-const sandboxHomeCleanupMock = vi.fn();
-const sandboxHomeRefusal = vi.hoisted(() => ({ next: undefined as Error | undefined }));
-vi.mock("../sandbox-process-home.js", () => ({
-  createSandboxProcessHome: () => {
-    const refusal = sandboxHomeRefusal.next;
-    sandboxHomeRefusal.next = undefined;
-    if (refusal !== undefined) throw refusal;
-    return sandboxHomeFixture();
-  },
-}));
-const sandboxHomeFixture = () => ({
-  path: SANDBOX_HOME,
-  env: {
-    HOME: SANDBOX_HOME,
-    USERPROFILE: SANDBOX_HOME,
-    APPDATA: `${SANDBOX_HOME}/AppData/Roaming`,
-    LOCALAPPDATA: `${SANDBOX_HOME}/AppData/Local`,
-    XDG_CONFIG_HOME: `${SANDBOX_HOME}/config`,
-  },
-  cleanup: sandboxHomeCleanupMock,
-});
 // child_process mock
 const spawnMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => unknown
@@ -71,12 +49,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 vi.mock("../../main/managed-child-processes.js", () => ({
   assertManagedChildProcessAdmissionOpen: () => {},
   trackManagedChildProcess: () => () => {},
-}));
-
-let gateActive = false;
-vi.mock("../asrt-sandbox.js", async original => ({
-  ...await original<typeof import("../asrt-sandbox.js")>(),
-  isPluginWorkerConfinementActive: () => gateActive,
 }));
 
 // Module imports AFTER the mocks.
@@ -150,12 +122,10 @@ beforeEach(() => {
   vi.stubEnv("LOCALAPPDATA", "C:\\Users\\alice\\AppData\\Local");
   vi.stubEnv("ProgramData", "C:\\ProgramData");
   spawnMock.mockReset();
-  sandboxHomeCleanupMock.mockClear();
   mkdirMock.mockClear();
   unlinkSyncMock.mockClear();
   rmdirSyncMock.mockClear();
   chmodSyncMock.mockClear();
-  gateActive = false;
   __resetActiveSandboxCapabilityForTest();
   __resetWrappedPluginWorkersForTest();
 });
@@ -288,7 +258,6 @@ describe("spawnWorker — launcher environment", () => {
 
   it.each(["BASH_ENV", "ENV", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "bad=name"])("refuses %s before launch", async name => {
     setProcessPlatform("linux");
-    gateActive = true;
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
     try {
@@ -312,21 +281,14 @@ describe("spawnWorker — launcher environment", () => {
 });
 
 describe("spawnWorker — executable and state admission", () => {
-  it.each([false, true])("resolves the same POSIX worker from PATH with confinement %s", async (confined) => {
+  it("resolves a POSIX worker from PATH", async () => {
     setProcessPlatform("darwin");
-    gateActive = confined;
     const command = "ave-worker-on-path";
     const programs = installProgramsOnPath([command], "darwin");
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
     try {
       vi.stubEnv("PATH", `:.:relative:${programs.dir}`);
-      if (confined) {
-        await expect(spawnWorker(workerOptions({ command }))).rejects.toMatchObject({ code: "native-entry-required" });
-        expect(spawnMock).not.toHaveBeenCalled();
-        expect(sandboxHomeCleanupMock).toHaveBeenCalledOnce();
-        return;
-      }
       const worker = await spawnWorker(workerOptions({ command }));
       expect(spawnMock.mock.calls[0]?.[0]).toBe(programs.program(command));
       worker.stop();
@@ -337,9 +299,8 @@ describe("spawnWorker — executable and state admission", () => {
     }
   });
 
-  it.each([false, true])("refuses a POSIX worker found only through relative PATH entries with confinement %s", async (confined) => {
+  it("refuses a POSIX worker found only through relative PATH entries", async () => {
     setProcessPlatform("darwin");
-    gateActive = confined;
     const command = "ave-planted-worker";
     await withPlantedProgram([command], async () => {
       await expect(spawnWorker(workerOptions({ command })))
@@ -348,9 +309,8 @@ describe("spawnWorker — executable and state admission", () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("refuses a Windows current-drive-relative command with confinement %s", async (confined) => {
+  it("refuses a Windows current-drive-relative command", async () => {
     setProcessPlatform("win32");
-    gateActive = confined;
     await expect(spawnWorker(workerOptions({ command: "\\Tools\\worker.exe", stateDirectory: true })))
       .rejects.toThrow(/use an absolute path or a program name on PATH/iu);
     expect(mkdirMock).not.toHaveBeenCalled();
@@ -359,7 +319,6 @@ describe("spawnWorker — executable and state admission", () => {
 
   it("refuses a relative command with guidance before allocating or launching a worker", async () => {
     setProcessPlatform("darwin");
-    gateActive = true;
     await expect(spawnWorker(workerOptions({ command: "./worker", stateDirectory: true })))
       .rejects.toThrow(/use an absolute path or a program name on PATH/iu);
     expect(mkdirMock).not.toHaveBeenCalled();
@@ -408,7 +367,6 @@ describe("spawnWorker — executable and state admission", () => {
 describe("spawnWorker — a symlinked state directory", () => {
   it("refuses a symlinked workers directory before creating anything through it", async () => {
     setProcessPlatform("darwin");
-    gateActive = true;
     lstatSyncMock.mockImplementation((path) => ({ isSymbolicLink: () => String(path).endsWith(`${sep}workers`) }));
     try {
       await expect(spawnWorker(workerOptions({ stateDirectory: true })))
@@ -424,7 +382,6 @@ describe("spawnWorker — a symlinked state directory", () => {
   // `chmod` follows a link, so the refusal must come before the mode is forced: the other order would change the mode of whatever the link points at.
   it("refuses it before forcing any mode or spawning, so the host never chmods a link target", async () => {
     setProcessPlatform("darwin");
-    gateActive = true;
     chmodSyncMock.mockClear();
     lstatSyncMock.mockImplementationOnce(() => ({ isSymbolicLink: () => true }));
     await expect(spawnWorker(workerOptions({ stateDirectory: true })))
@@ -650,13 +607,6 @@ describe("spawnWorker — ordinary output and lifecycle", () => {
   });
 });
 
-
-it("refuses a Windows worker on a stale confinement gate before any spawn", async () => {
-  setProcessPlatform("win32");
-  gateActive = true;
-  await expect(spawnWorker({ pluginId: "fixture", workerId: "worker", command: "fixture.exe", control: "output-only-v1" })).rejects.toThrow(/requires a container holder/);
-  expect(spawnMock).not.toHaveBeenCalled();
-});
 
 it("refuses a Windows worker delegated by a container plugin after its holder is lost", async () => {
   setProcessPlatform("win32");

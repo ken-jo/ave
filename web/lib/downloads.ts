@@ -35,13 +35,7 @@ export interface DownloadTarget {
  */
 const RELEASE_CHANNEL_ORIGIN = "https://downloads.agent-connector.ai";
 
-/**
- * Whether the release channel holds a published release. While it is false
- * the download page shows each system's card in its "release in preparation"
- * state without the installer link (the alias answers 404 until the first
- * release is uploaded); the setup steps stay readable. Set it to true in the
- * change that follows the first published release.
- */
+/** When downloads are unavailable, show the changelog link and keep setup steps visible. */
 export const RELEASE_PUBLISHED = true;
 
 /** The stable `latest/` alias for one installer. */
@@ -59,8 +53,8 @@ export function getDownloads(locale: Locale): DownloadTarget[] {
       format: "DMG, arm64",
       href: latest("mac-arm64.dmg"),
       setupNote: en
-        ? "The build is not signed with an Apple Developer certificate, so Gatekeeper stops the first launch. Open the DMG, drag Ave into Applications, then run these two commands in Terminal. Intel Macs are not supported."
-        : "Apple 개발자 서명이 없는 빌드라 첫 실행을 Gatekeeper가 막습니다. DMG를 열어 Ave를 응용 프로그램 폴더로 옮긴 뒤 터미널에서 아래 두 명령을 실행하세요. Intel Mac은 지원하지 않습니다.",
+        ? "This build is unsigned. Open the DMG, drag Ave into Applications, then run these commands in Terminal."
+        : "서명되지 않은 빌드입니다. DMG를 열어 Ave를 응용 프로그램 폴더로 옮긴 뒤 터미널에서 아래 명령을 실행하세요.",
       steps: [
         {
           label: en ? "Clear the quarantine flag" : "격리 표시 지우기",
@@ -72,8 +66,8 @@ export function getDownloads(locale: Locale): DownloadTarget[] {
         },
       ],
       extraNote: en
-        ? "An unsigned Mac build cannot replace itself. When Ave offers an update, download the new DMG here and repeat the same two steps."
-        : "서명 없는 Mac 빌드는 스스로 교체되지 않습니다. Ave가 업데이트를 알리면 여기서 새 DMG를 받아 같은 두 단계를 반복하세요.",
+        ? "For a manual update, open the new DMG, replace Ave in Applications and follow the first-launch steps again."
+        : "수동으로 업데이트하려면 새 DMG를 열고 응용 프로그램 폴더의 Ave를 교체한 뒤 첫 실행 단계를 다시 진행하세요.",
     },
     {
       os: "windows",
@@ -82,8 +76,8 @@ export function getDownloads(locale: Locale): DownloadTarget[] {
       format: "Installer, x64",
       href: latest("windows-x64-setup.exe"),
       setupNote: en
-        ? "The installer is unsigned, so Microsoft Defender SmartScreen warns on first launch."
-        : "서명되지 않은 설치 파일이라 처음 실행할 때 Microsoft Defender SmartScreen 경고가 뜹니다.",
+        ? "Windows may show a SmartScreen warning for the unsigned installer."
+        : "서명되지 않은 설치 파일을 열면 Windows에 SmartScreen 경고가 표시될 수 있습니다.",
       steps: [
         { label: en ? "Run the installer you downloaded." : "내려받은 설치 파일을 실행합니다." },
         {
@@ -91,11 +85,8 @@ export function getDownloads(locale: Locale): DownloadTarget[] {
             ? "When “Windows protected your PC” appears, choose More info."
             : "“Windows의 PC 보호” 창이 뜨면 추가 정보를 누릅니다.",
         },
-        { label: en ? "Choose Run anyway." : "실행을 누릅니다." },
+        { label: en ? "If Run anyway is available, choose it." : "실행 버튼이 표시되면 누릅니다." },
       ],
-      extraNote: en
-        ? "Or: right-click the installer, open Properties, tick Unblock on the General tab, and the warning does not appear."
-        : "또는 설치 파일을 마우스 오른쪽 단추로 눌러 속성의 일반 탭에서 차단 해제를 선택하면 경고가 뜨지 않습니다.",
     },
     {
       os: "linux",
@@ -110,13 +101,13 @@ export function getDownloads(locale: Locale): DownloadTarget[] {
         { label: en ? "Make it executable" : "실행 권한 주기", command: "chmod +x Ave-*-linux-x86_64.AppImage" },
         { label: en ? "Run it" : "실행", command: "./Ave-*-linux-x86_64.AppImage" },
         {
-          label: en ? "If it says AppImages require FUSE, install FUSE 2" : "AppImages require FUSE 오류가 나면 FUSE 2 설치",
+          label: en ? "If the AppImage reports missing FUSE 2 or libfuse.so.2, use the command below on Debian or Ubuntu before 24.04." : "AppImage에 FUSE 2 또는 libfuse.so.2가 없다고 표시되면 Debian이나 Ubuntu 24.04 미만에서 아래 명령을 실행하세요.",
           command: "sudo apt install libfuse2",
         },
       ],
       extraNote: en
-        ? "On Ubuntu 24.04 and later the package is libfuse2t64. On Fedora: sudo dnf install fuse fuse-libs."
-        : "Ubuntu 24.04 이상은 libfuse2t64, Fedora는 sudo dnf install fuse fuse-libs 를 씁니다.",
+        ? "For the same diagnostic, use sudo apt install libfuse2t64 on Ubuntu 24.04 and later, or sudo dnf install fuse fuse-libs on Fedora."
+        : "같은 오류가 발생하면 Ubuntu 24.04 이상에서는 sudo apt install libfuse2t64, Fedora에서는 sudo dnf install fuse fuse-libs를 실행하세요.",
     },
   ];
 }

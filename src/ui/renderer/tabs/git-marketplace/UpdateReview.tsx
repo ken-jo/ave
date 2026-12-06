@@ -114,12 +114,7 @@ function ConsentDeltaRows({ delta, approvable, approved, onApprovedChange, disab
 /** The components an update review approves: every one the review lists when the change is code-free (*Approve update*
  * approves them in one step), otherwise the ones whose box is checked. */
 export function updateConsents(plan: UpdatePlanView, approved: Readonly<Record<string, boolean>>): ComponentConsent[] {
-  return approvableComponents(plan).filter((component) => plan.codeFreeChange || approved[component.field] === true).map((component) => component.consent);
-}
-
-/** An agent plugin's hook cannot be approved where hooks cannot be confined, as at install. */
-function approvableComponents(plan: UpdatePlanView): UpdatePlanView["reviewComponents"] {
-  return plan.reviewComponents.filter((component) => !(component.kind === "hook" && plan.hookConfinement === "unavailable"));
+  return plan.reviewComponents.filter((component) => plan.codeFreeChange || approved[component.field] === true).map((component) => component.consent);
 }
 
 /** The update review's consent section (§18.7.3), inside the package sheet. */
@@ -149,7 +144,7 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
       {plan.reviewComponents.length > 0 && <p className="text-xs text-muted-foreground">{t("gitMarketplace.consent.approveHelp")}</p>}
       <ConsentDeltaRows
         delta={plan.consentDelta}
-        approvable={new Set(approvableComponents(plan).map((component) => component.field))}
+        approvable={new Set(plan.reviewComponents.map((component) => component.field))}
         approved={approved}
         onApprovedChange={onApprovedChange}
       />

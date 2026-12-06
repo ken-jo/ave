@@ -66,6 +66,5 @@ The release workflow refreshes these aliases on every tag
 under `releases/`, and each one downloads under its versioned file name
 (`Content-Disposition`). See `docs/guides/release-r2.md`.
 
-While no release is published, `RELEASE_PUBLISHED` in `lib/downloads.ts` stays
-false and the download page shows "release in preparation" instead of these
-links.
+When `RELEASE_PUBLISHED` in `lib/downloads.ts` is false, the download page shows
+the unavailable state and links to the changelog.

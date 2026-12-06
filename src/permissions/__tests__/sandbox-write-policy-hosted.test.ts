@@ -111,7 +111,7 @@ vi.mock("../sandbox-path-spelling.js", async original => {
     ? paths.win32.normalize(path) : Reflect.apply(actual.normalizePathForSandbox, undefined, [path, ...args]) };
 });
 
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -119,10 +119,8 @@ import type { FilesystemPathEntry } from "../sandbox-config-types.js";
 import { expandWindowsFsPaths, rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { buildPerCommandSandboxCustomConfig, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
-import { entryPaths } from "../../__tests__/support/filesystem-policy-paths.js";
-import { buildMandatorySandboxWritePolicy } from "../sandbox-write-policy.js";
-import { resetWatchedRows, watchedProtectedRows } from "../windows-watched-rows.js";
+import { buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
+import { resetWatchedRows } from "../windows-watched-rows.js";
 
 const hostPlatform = process.platform;
 const hostExecPath = process.execPath;
@@ -178,10 +176,7 @@ describe("hosted write policy spellings", () => {
     const file = join(staging, "staged-file");
     mkdirSync(staging, { recursive: true });
     writeFileSync(file, "fixture");
-    const config = buildPerCommandSandboxCustomConfig({
-      allowRead: [staging, file], allowWrite: [staging],
-      denyRead: getDefaultSensitiveReadDenyPaths(), denyWrite: getDefaultSensitiveWriteDenyPaths(),
-    });
+    const config = buildSandboxConfig({ allowRead: [staging, file], allowWrite: [staging] });
     const paths = (entries: readonly FilesystemPathEntry[]) =>
       entries.map(entry => (typeof entry === "string" ? entry : entry.path).replace(/[\\/]+$/u, ""));
     const allows = paths(config?.filesystem?.allowRead ?? []);
@@ -194,7 +189,6 @@ describe("hosted write policy spellings", () => {
   it.each([
     { platform: "darwin", prefix: "hosted" },
     { platform: "darwin", prefix: "native-temp" },
-    { platform: "win32", prefix: "hosted" },
   ] as const)("keeps long native drive roots within the $platform policy budget under $prefix without reopening the floor", ({ platform, prefix }) => {
     driveFixture.backing = realpathSync(mkdtempSync(join(os.tmpdir(), "wp-")));
     if (hostPlatform !== "win32") mkdirSync(join(driveFixture.backing, "other-drives", "C"), { recursive: true });
@@ -205,7 +199,7 @@ describe("hosted write policy spellings", () => {
     const rootPrefix = hostPlatform === "win32"
       ? join(driveFixture.backing, ...tempSegments, "hosted-checkout-")
       : win32.join("D:\\", ...tempSegments, `native-hosted-runner-${"x".repeat(76)}`, "hosted-checkout-");
-    const rootBytes = platform === "win32" ? 240 : prefix === "native-temp" ? 179 : 173;
+    const rootBytes = prefix === "native-temp" ? 179 : 173;
     const paddingBytes = rootBytes - Buffer.byteLength(rootPrefix);
     expect(paddingBytes, `Native fixture prefix exceeds ${rootBytes} bytes: ${rootPrefix}`).toBeGreaterThanOrEqual(0);
     const root = rootPrefix + "x".repeat(paddingBytes);
@@ -225,17 +219,10 @@ describe("hosted write policy spellings", () => {
     const deniedParent = join(root, "policy-protected");
     const interveningGrant = join(deniedParent, "workspace");
     const deniedChild = join(interveningGrant, "control");
-    const workRoot = platform === "win32" ? join(root, "mixed", "work") : join(root, "work");
-    if (platform === "win32") mkdirSync(join(root, "MiXeD"), { recursive: true });
+    const workRoot = join(root, "work");
     const ordinaryRoots = [workRoot, ...[".ave/plugins/p/data", ".ave/mcp/s/sandbox", "temp/owned"]
       .map(path => join(root, ...path.split("/"))), literalRoot, interveningGrant];
     for (const path of [...protectedRoots, ...ordinaryRoots]) mkdirSync(path, { recursive: true });
-    if (platform === "win32") {
-      // Windows never stamps an absent row (the native stamp would create it), so the floor rows checked here exist.
-      for (const path of [...protectedRoots, ...ordinaryRoots]) writeFileSync(join(path, ".bash_profile"), "");
-      mkdirSync(join(literalRoot, ".vscode"));
-      writeFileSync(deniedChild, "");
-    }
     mkdirSync(join(root, "pattern-files", "key"), { recursive: true });
     const linkedControl = join(root, ".config", "linked-control");
     const externalControl = join(root, "external-control");
@@ -246,122 +233,72 @@ describe("hosted write policy spellings", () => {
     // A deny pattern is denied on its static base, so this one sits below the home that holds the grants.
     const nonCoveringDenies = ["pattern-files/k*", "pattern-files/key", "CaseRoot", "caseroot/data", "caf\u00e9", "cafe\u0301/data"]
       .map(path => join(root, ...path.split("/")));
-    if (platform === "win32") {
-      expect(() => buildPerCommandSandboxCustomConfig({ allowWrite: [], allowRead: [], denyWrite: [linkedControl] }))
-        .toThrow(expect.objectContaining({
-          code: "sandbox-obligation-unenforceable",
-          rows: [expect.objectContaining({ row: linkedControl, reason: "link-spelling" })],
-        }));
-    } else nonCoveringDenies.push(linkedControl);
-    // A bracket spelling is a pattern whose static base here is the profile root, which Windows refuses.
-    if (platform === "win32") {
-      expect(() => buildPerCommandSandboxCustomConfig({ allowWrite: ordinaryRoots, allowRead: [], denyWrite: [join(literalRoot, ".vscode")] }))
-        .toThrow(expect.objectContaining({ code: "sandbox-obligation-unenforceable", rows: [expect.objectContaining({ reason: "glob-not-subtree" })] }));
-    } else nonCoveringDenies.push(join(literalRoot, ".vscode"));
-    const filesystem = buildPerCommandSandboxCustomConfig({
+    nonCoveringDenies.push(linkedControl, join(literalRoot, ".vscode"));
+    const filesystem = buildSandboxConfig({
       allowWrite: [...protectedRoots, ...ordinaryRoots], allowRead: [...protectedRoots, ...ordinaryRoots],
-      denyRead: getDefaultSensitiveReadDenyPaths(), denyWrite: [...protectedDenies, ...nonCoveringDenies, deniedParent, deniedChild],
-    })?.filesystem;
+      denyWrite: [...nonCoveringDenies, deniedParent, deniedChild],
+    }).filesystem;
     const nativeSpelling = (path: string): string => /^[A-Za-z]:[\\/][^:]*$/u.test(path) ? path.replaceAll("/", "\\") : path;
     const writeDenies = filesystem?.denyWrite?.map(entry => typeof entry === "string"
       ? nativeSpelling(entry) : { ...entry, path: nativeSpelling(entry.path) });
-    expect(filesystem?.allowWrite).toEqual(platform === "win32" ? [] : [...protectedRoots, ...ordinaryRoots]);
-    const expectedAllowRead = [xdgRoot, ...ordinaryRoots];
-    if (platform === "win32") {
-      expect(filesystem?.allowRead).toMatchObject(expectedAllowRead.map(path => ({
-        path: realpathSync.native(path), literal: true, admitted: { kind: "dir" },
-      })));
-    } else {
-      expect(filesystem?.allowRead).toEqual(expectedAllowRead);
-    }
+    expect(filesystem?.allowWrite).toEqual([...protectedRoots, ...ordinaryRoots]);
+    expect(filesystem?.allowRead).toEqual([xdgRoot, ...ordinaryRoots]);
     for (const path of [...protectedRoots, ...ordinaryRoots]) {
-      const target = join(platform === "win32" ? realpathSync.native(path) : path, ".bash_profile");
+      const target = join(path, ".bash_profile");
       expect(writeDenies?.some(entry => {
         const base = typeof entry === "string" ? entry : entry.path;
         return target === base || target.startsWith(`${base}\\`);
       }), target).toBe(true);
     }
-    expect(protectedDenies).toContain(join(root, ".ave", "diff-cache") + (platform === "win32" ? "\\" : ""));
-    if (platform === "darwin") {
-      expect(writeDenies).toContain(join(root, ".ave", "diff-cache"));
-      for (const path of nonCoveringDenies) expect(writeDenies).toContain(path);
-      if (hostPlatform !== "win32") expect(writeDenies).toContain(String.raw`C:\ave\dist\skill-scripts`);
-      // No row is a host path re-rooted under the fixture's cwd.
-      for (const entry of writeDenies ?? []) expect((typeof entry === "string" ? entry : entry.path).split("hosted-checkout-").length).toBeLessThanOrEqual(2);
-      // These are the rows the POSIX budget (sandbox-write-policy.ts) counts. A fit by a few bytes fails on a longer checkout or the next floor name,
-      // so the longest supported root keeps 512 bytes of headroom.
-      expect(Buffer.byteLength(JSON.stringify(filesystem?.denyWrite))).toBeLessThanOrEqual(65_536 - 512);
-    }
-    const writeDenyPaths = writeDenies?.map(entry => typeof entry === "string" ? entry : entry.path);
-    expect(writeDenyPaths).toContain(join(literalRoot, ".vscode"));
-    if (platform === "win32") {
-      // Absent floor rows are watched, not stamped, so the native operand stays small; the raw floor below still exceeds the budget.
-      expect(Buffer.byteLength(JSON.stringify(filesystem?.denyWrite))).toBeLessThan(65_536);
-      expect(realpathSync.native(workRoot)).toBe(join(root, "MiXeD", "work"));
-      expect(writeDenyPaths).toContain(join(root, "MiXeD", "work", ".bash_profile"));
-      expect(writeDenyPaths).toContain(deniedChild);
-      // The native expander retains the spelling of an absent literal.
-      // Check the actual operand before mapping it to the simulated drive's backing directory.
-      expect(entryPaths(filesystem?.denyWrite)).toContain(deniedChild);
-      // The operand as the product built it, on the drive; the checks below read it at the backing files.
-      const denyWrite = expandWindowsFsPaths(filesystem?.denyWrite ?? [], { mode: "deny" }).map(driveFixture.toHost);
-      const atOrUnder = (parent: string, path: string): boolean => {
-        const relative = win32.relative(parent, path);
-        return relative === "" || relative !== ".." && !relative.startsWith("..\\") && !win32.isAbsolute(relative);
-      };
-      const scope = [...protectedRoots, ...ordinaryRoots];
-      const mandatory = buildMandatorySandboxWritePolicy(scope.map(path => ({ path: realpathSync.native(path), literal: true })), undefined, protectedDenies);
-      expect(Buffer.byteLength(JSON.stringify(mandatory.denyWrite))).toBeGreaterThan(65_536);
-      const currentGrants = scope.map(driveFixture.toHost);
-      const ranked = rankWindowsFsAccess({
-        allowRead: [], allowWrite: currentGrants, denyRead: [], denyWrite, credentialDeny: [],
-        held: { grantRead: [], grantWrite: currentGrants },
-      });
-      expect(ranked.denyWrite).toContain(driveFixture.toHost(deniedChild));
-      for (const target of scope.map(path => join(path, ".bash_profile"))) {
-        const physical = driveFixture.toHost(target);
-        expect(ranked.denyWrite.some(deny => atOrUnder(deny, physical)), target).toBe(true);
-      }
-      expect(ranked.denyWrite).toContain(driveFixture.toHost(interveningGrant));
-      const mandatoryTargets = mandatory.denyWrite.map(entry => typeof entry === "string" ? entry : entry.path);
-      for (const target of [...mandatoryTargets, ...protectedDenies, ...nonCoveringDenies.filter(path => !path.includes("*"))]) {
-        const physical = driveFixture.toHost(target);
-        if (currentGrants.some(grant => atOrUnder(grant, physical))) {
-          const denied = ranked.denyWrite.some(deny => atOrUnder(deny, physical));
-          // A reached row that is absent is watched, never stamped into existence.
-          const watched = !existsSync(physical) && watchedProtectedRows().some(row => atOrUnder(driveFixture.toHost(row), physical));
-          expect(denied || watched, target).toBe(true);
-        } else {
-          expect(ranked.grantWrite.some(grant => atOrUnder(grant, physical)), target).toBe(false);
-        }
-      }
-      const grantedWrites = (target: string, denies: readonly string[]): string[] => rankWindowsFsAccess({
-        allowRead: [], allowWrite: [driveFixture.toHost(target)], denyRead: [], denyWrite: denies, credentialDeny: [],
-      }).grantWrite;
-      // The mocked filesystem translates the drive path when the walker reads it.
-      const patternDeny = expandWindowsFsPaths([join(root, "pattern*")], { mode: "deny" }).map(driveFixture.toHost);
-      expect(patternDeny).toContain(driveFixture.toHost(join(root, "pattern-files")));
-      const patternProbe = join(root, "pattern-files", "key");
-      expect(grantedWrites(patternProbe, patternDeny), JSON.stringify({ patternDeny, probe: driveFixture.toHost(patternProbe) })).toEqual([]);
-      const literalDeny = expandWindowsFsPaths([{ path: join(literalRoot, ".vscode"), literal: true }], { mode: "deny" }).map(driveFixture.toHost);
-      expect(grantedWrites(join(literalRoot, ".vscode"), literalDeny)).toEqual([]);
-      const bracketSibling = join(root, "literal1", "temp-directory", ".vscode");
-      expect(grantedWrites(bracketSibling, literalDeny)).toEqual([driveFixture.toHost(bracketSibling)]);
-      const nfc = join(root, "caf\u00e9");
-      const nfd = join(root, "cafe\u0301", "data");
-      expect(grantedWrites(nfd, [driveFixture.toHost(nfc)])).toEqual([driveFixture.toHost(nfd)]);
-      expect(grantedWrites(nfd, [driveFixture.toHost(nfd)])).toEqual([]);
-      const ordinaryFile = join(workRoot, "ordinary.txt");
-      expect(ranked.grantWrite.some(grant => atOrUnder(grant, driveFixture.toHost(ordinaryFile)))).toBe(true);
-      expect(ranked.denyWrite.some(deny => atOrUnder(deny, driveFixture.toHost(ordinaryFile)))).toBe(false);
-      expect(grantedWrites(ordinaryFile, denyWrite)).toEqual([driveFixture.toHost(ordinaryFile)]);
-    }
-    for (const target of platform === "darwin" ? protectedDenies : []) {
+    expect(protectedDenies).toContain(join(root, ".ave", "diff-cache"));
+    expect(writeDenies).toContain(join(root, ".ave", "diff-cache"));
+    for (const path of nonCoveringDenies) expect(writeDenies).toContain(path);
+    if (hostPlatform !== "win32") expect(writeDenies).toContain(String.raw`C:\ave\dist\skill-scripts`);
+    // No row is a host path re-rooted under the fixture's cwd.
+    for (const entry of writeDenies ?? []) expect((typeof entry === "string" ? entry : entry.path).split("hosted-checkout-").length).toBeLessThanOrEqual(2);
+    // These are the rows the POSIX budget (sandbox-write-policy.ts) counts. A fit by a few bytes fails on a longer checkout or the next floor name,
+    // so the longest supported root keeps 512 bytes of headroom.
+    expect(Buffer.byteLength(JSON.stringify(filesystem?.denyWrite))).toBeLessThanOrEqual(65_536 - 512);
+    for (const target of protectedDenies) {
       expect(filesystem?.denyWrite?.some(entry => {
         const base = typeof entry === "string" ? entry : entry.path;
         const relative = win32.relative(base, target);
         return relative === "" || relative !== ".." && !relative.startsWith("..\\") && !win32.isAbsolute(relative);
       }), target).toBe(true);
     }
+  });
+
+  it("ranks native win32 grants against literal, pattern, normalization and case spellings", () => {
+    driveFixture.backing = realpathSync(mkdtempSync(join(os.tmpdir(), "wp-rank-")));
+    if (hostPlatform !== "win32") mkdirSync(join(driveFixture.backing, "other-drives", "C"), { recursive: true });
+    driveFixture.enabled = hostPlatform !== "win32";
+    useNativeCheckout("win32", true);
+    setProcessPlatform("win32");
+    const root = hostPlatform === "win32" ? join(driveFixture.backing, "hosted-checkout") : win32.join("D:\\", "hosted-checkout");
+    const literalRoot = join(root, "literal[1]", "temp-directory");
+    const workRoot = join(root, "mixed", "work");
+    mkdirSync(join(root, "MiXeD", "work"), { recursive: true });
+    for (const path of [join(literalRoot, ".vscode"), join(root, "literal1", "temp-directory", ".vscode"), join(root, "pattern-files", "key")]) {
+      mkdirSync(path, { recursive: true });
+    }
+    expect(realpathSync.native(workRoot)).toBe(join(root, "MiXeD", "work"));
+    const grantedWrites = (target: string, denies: readonly string[]): string[] => rankWindowsFsAccess({
+      allowRead: [], allowWrite: [driveFixture.toHost(target)], denyRead: [], denyWrite: denies, credentialDeny: [],
+    }).grantWrite;
+    // The mocked filesystem translates the drive path when the walker reads it.
+    const patternDeny = expandWindowsFsPaths([join(root, "pattern*")], { mode: "deny" }).map(driveFixture.toHost);
+    expect(patternDeny).toContain(driveFixture.toHost(join(root, "pattern-files")));
+    const patternProbe = join(root, "pattern-files", "key");
+    expect(grantedWrites(patternProbe, patternDeny), JSON.stringify({ patternDeny, probe: driveFixture.toHost(patternProbe) })).toEqual([]);
+    const literalDeny = expandWindowsFsPaths([{ path: join(literalRoot, ".vscode"), literal: true }], { mode: "deny" }).map(driveFixture.toHost);
+    expect(grantedWrites(join(literalRoot, ".vscode"), literalDeny)).toEqual([]);
+    const bracketSibling = join(root, "literal1", "temp-directory", ".vscode");
+    expect(grantedWrites(bracketSibling, literalDeny)).toEqual([driveFixture.toHost(bracketSibling)]);
+    const nfc = join(root, "caf\u00e9");
+    const nfd = join(root, "cafe\u0301", "data");
+    expect(grantedWrites(nfd, [driveFixture.toHost(nfc)])).toEqual([driveFixture.toHost(nfd)]);
+    expect(grantedWrites(nfd, [driveFixture.toHost(nfd)])).toEqual([]);
+    const ordinaryFile = join(workRoot, "ordinary.txt");
+    expect(grantedWrites(ordinaryFile, [...patternDeny, ...literalDeny])).toEqual([driveFixture.toHost(ordinaryFile)]);
   });
 });

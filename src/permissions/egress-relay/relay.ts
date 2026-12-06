@@ -10,6 +10,7 @@ import tls from "node:tls";
 import type { InvocationProxyAdmission } from "../egress-invocation-listener.js";
 import { isTailnetListenerPort, onTailnetListenerPortsChanged, TAILNET_LOOPBACK_DESTINATION } from "../../shared/tailnet-listener-port.js";
 import { isLoopbackAddress, isLoopbackName } from "./address-set.js";
+import { forwardedHeaders } from "./forwarded-headers.js";
 import {
   canonicalRelayHost,
   isReservedAddress,
@@ -761,19 +762,6 @@ async function handleConnect(lane: Lane, req: http.IncomingMessage, client: Dupl
   if (head.length > 0) upstream.write(head);
   upstream.pipe(client);
   client.pipe(upstream);
-}
-
-const HOP_BY_HOP = new Set(["connection", "proxy-connection", "proxy-authorization", "proxy-authenticate", "keep-alive", "te", "trailer", "upgrade"]);
-
-function forwardedHeaders(raw: readonly string[], connection: string | undefined): string[] {
-  const named = new Set((connection ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== ""));
-  const out: string[] = [];
-  for (let i = 0; i + 1 < raw.length; i += 2) {
-    const name = raw[i] ?? "";
-    if (HOP_BY_HOP.has(name.toLowerCase()) || named.has(name.toLowerCase())) continue;
-    out.push(name, raw[i + 1] ?? "");
-  }
-  return out;
 }
 
 async function handleRequest(lane: Lane, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

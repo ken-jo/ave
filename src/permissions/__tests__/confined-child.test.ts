@@ -15,12 +15,10 @@ const spawnMock = vi.fn();
 const trackMock = vi.fn();
 const admissionMock = vi.fn();
 const consentMock = vi.fn<(options?: Parameters<typeof import("../asrt-sandbox.js").assertExtensionStartAllowed>[0]) => void>();
-const sandboxActiveMock = vi.fn<() => boolean>();
 const EGRESS_OWNER = { kind: "worker", role: "worker", pluginId: "x", instanceId: "main" } as const;
 
 vi.mock("../asrt-sandbox.js", () => ({
   assertExtensionStartAllowed: (options?: Parameters<typeof import("../asrt-sandbox.js").assertExtensionStartAllowed>[0]) => consentMock(options),
-  isPluginWorkerConfinementActive: () => sandboxActiveMock(),
 }));
 vi.mock("../../main/managed-child-processes.js", () => ({
   assertManagedChildProcessAdmissionOpen: (label: string) => admissionMock(label),
@@ -44,8 +42,6 @@ function fakeChild() {
 beforeEach(async () => {
   const sandbox = await vi.importActual<typeof import("../asrt-sandbox.js")>("../asrt-sandbox.js");
   consentMock.mockReset().mockImplementation(sandbox.assertExtensionStartAllowed);
-  sandboxActiveMock.mockReset();
-  sandboxActiveMock.mockReturnValue(true);
   spawnMock.mockReset();
   spawnMock.mockImplementation(() => fakeChild());
   trackMock.mockReset();
@@ -54,15 +50,6 @@ beforeEach(async () => {
 
 const hostPlatform = process.platform;
 afterEach(() => setProcessPlatform(hostPlatform));
-
-it.each(["darwin", "linux", "win32", "freebsd"] as const)("refuses to claim confinement for an ordinary launch on %s", async platform => {
-  setProcessPlatform(platform);
-  await expect(spawnConfinedChild({
-    command: process.execPath, args: [], label: "worker:x:main",
-    egressOwner: EGRESS_OWNER, baseEnv: {},
-  })).rejects.toMatchObject({ code: "native-entry-required" });
-  expect(spawnMock).not.toHaveBeenCalled();
-});
 
 it("refuses to start the retired helper in a Windows container", async () => {
   setProcessPlatform("win32");
@@ -75,17 +62,6 @@ it("refuses to start the retired helper in a Windows container", async () => {
   expect(spawnMock).not.toHaveBeenCalled();
 });
 
-describe("Windows ordinary child admission", () => {
-  it("refuses a confined start before starting a host process", async () => {
-    setProcessPlatform("win32");
-    await expect(spawnConfinedChild({
-      command: process.execPath, args: [], label: "worker:x:main",
-      egressOwner: EGRESS_OWNER, baseEnv: {},
-    })).rejects.toMatchObject({ code: "native-entry-required" });
-    expect(spawnMock).not.toHaveBeenCalled();
-  });
-});
-
 describe("ordinary child launch admission", () => {
   const spec = () => ({
     egressOwner: EGRESS_OWNER, command: process.execPath, args: ["--version"],
@@ -93,7 +69,6 @@ describe("ordinary child launch admission", () => {
   });
 
   it("validates at entry and again after the asynchronous authority refresh", async () => {
-    sandboxActiveMock.mockReturnValue(false);
     const refreshed = deferred<void>();
     const assertStillValid = vi.fn();
     const starting = spawnConfinedChild({ ...spec(), assertStillValid, refreshStillValid: () => refreshed.promise });
@@ -107,7 +82,6 @@ describe("ordinary child launch admission", () => {
   });
 
   it("does not start after refresh invalidates the launch", async () => {
-    sandboxActiveMock.mockReturnValue(false);
     const refresh = deferred<void>();
     let current = true;
     const starting = spawnConfinedChild({
@@ -122,7 +96,6 @@ describe("ordinary child launch admission", () => {
   });
 
   it("refuses a rejected authority refresh before process admission", async () => {
-    sandboxActiveMock.mockReturnValue(false);
     const refreshStillValid = vi.fn(async () => { throw new Error("Authority lookup rejected"); });
     await expect(spawnConfinedChild({ ...spec(), refreshStillValid })).rejects.toThrow("Authority lookup rejected");
     expect(refreshStillValid).toHaveBeenCalledOnce();
@@ -131,7 +104,6 @@ describe("ordinary child launch admission", () => {
   });
 
   it("spends extension consent only at process creation and refuses if it was withdrawn after refresh", async () => {
-    sandboxActiveMock.mockReturnValue(false);
     const grant = { key: "worker:x:main", identity: "fixture", authority: undefined };
     const refreshStillValid = vi.fn(async () => {});
     consentMock.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error("Consent withdrawn"); });
@@ -145,7 +117,6 @@ describe("ordinary child launch admission", () => {
 
   it.each(["darwin", "linux", "win32"] as const)("passes arguments and streams directly on %s", async platform => {
     setProcessPlatform(platform);
-    sandboxActiveMock.mockReturnValue(false);
     const child = Object.assign(fakeChild(), { stdin: new PassThrough(), stdout: new PassThrough() });
     spawnMock.mockReturnValueOnce(child);
     const command = platform === "win32" ? "C:/fixture/node.exe" : "/fixture/node";
@@ -171,8 +142,7 @@ describe("ordinary child launch admission", () => {
     expect(await output).toEqual([Buffer.from("reply")]);
   });
 
-  it.each(["offline", "holder", "group reaper", "worker confinement"] as const)("refuses %s requirements before a host spawn", async requirement => {
-    sandboxActiveMock.mockReturnValue(requirement === "worker confinement");
+  it.each(["offline", "holder", "group reaper"] as const)("refuses %s requirements before a host spawn", async requirement => {
     const ordinary = spec();
     const before = liveEgressInvocationCount();
     await expect(spawnConfinedChild({
@@ -191,7 +161,6 @@ describe("spawnConfinedChild unconfined program lookup", () => {
   const spec = (command: string) => ({ egressOwner: EGRESS_OWNER, command, args: [], label: "worker:x:main", baseEnv: { PATH: process.env.PATH } });
 
   it("spawns a bare name found on PATH by its absolute path", async () => {
-    sandboxActiveMock.mockReturnValue(false);
     const programs = installProgramsOnPath(["ave-child-on-path"]);
     try {
       await spawnConfinedChild(spec("ave-child-on-path"));
@@ -202,7 +171,6 @@ describe("spawnConfinedChild unconfined program lookup", () => {
   });
 
   it("never spawns a bare name planted in the cwd or reached through an empty or relative PATH entry", async () => {
-    sandboxActiveMock.mockReturnValue(false);
     await withPlantedProgram(["ave-planted-child"], async () => {
       await expect(spawnConfinedChild(spec("ave-planted-child"))).rejects.toThrow(/'ave-planted-child' was not found on PATH/u);
     });

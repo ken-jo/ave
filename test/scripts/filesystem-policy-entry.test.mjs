@@ -30,7 +30,6 @@ const CONTAINER_ENTRIES = {
 const NATIVE_REFERENCE = /\b(?:spawnMxcExtensionProcess|spawnMxcExtensionProcessForDiagnostics|_spawnMxcExtensionProcessForTest)\b/u;
 const producers = [
   ["permissions/asrt-sandbox.ts", "buildSandboxConfig", "admitFilesystemPolicy"],
-  ["permissions/asrt-sandbox.ts", "buildPerCommandSandboxCustomConfig", "admitFilesystemPolicy"],
   ["permissions/worker-spawn.ts", "spawnWorker", "spawnContainedWorker"],
   ["permissions/worker-spawn.ts", "spawnContainedWorker", "spawnMxcBundledHolder"],
   ["plugins/isolation/out-of-process-plugin.ts", "createOutOfProcessPluginFactory", "spawnMxcPluginChild"],

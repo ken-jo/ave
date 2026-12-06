@@ -1,4 +1,4 @@
-import { assertNativeBrowserState, clearNativeBrowserStorage } from "../native-browser-state.js";
+import { assertNativeBrowserState, clearNativeBrowserStorage, listenOnLoopback, navigateUnderBootstrapLease } from "../native-browser-state.js";
 import { configureE2eWindowPolicy } from "../../../../src/main/e2e-window-policy.js";
 import { isBackgroundE2eRuntime, whenFocusEmulated } from "../../../../src/main/e2e-window-presentation.js";
 import { app, BrowserWindow, WebContentsView, nativeImage, type WebContents } from "electron";
@@ -276,11 +276,7 @@ async function reset(): Promise<void> {
   const outcome = await opened;
   if (!outcome.ok) throw new Error(`Native fixture opening failed: ${outcome.error}`);
   tabId = outcome.tabId;
-  browserTabRegistry.setActiveSurface(win.id, { kind: "browser", tabId: rendererTabId });
-  await actions.prepare({ tab: record(), signal: new AbortController().signal });
-  const bootstrapLease = browserTabRegistry.acquireControl(record(), actor);
-  try { await actions.navigate({ tab: record(), signal: record().actions.signal, leaseId: bootstrapLease.id }, `${origin}/page`, browserOrigin(`${origin}/page`)!); }
-  finally { browserTabRegistry.releaseControl(tabId, bootstrapLease.id); }
+  await navigateUnderBootstrapLease(actions, record, { windowId: win.id, rendererTabId, tabId, actor, url: `${origin}/page`, origin: browserOrigin(`${origin}/page`)! });
   guest.setZoomFactor(1);
   win.webContents.setZoomFactor(1);
   // Loading alone does not establish a rendered viewport. Let guest animation
@@ -298,10 +294,7 @@ async function reset(): Promise<void> {
 
 void app.whenReady().then(async () => {
   await fs.mkdir(runtimeDir, { recursive: true });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Native fixture server did not start");
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = await listenOnLoopback(server, "Native fixture server did not start");
   await reset();
   const fixture: NativeBrowserFixture = { ready: true, get targetId() { return guest.id; }, get pendingWindowStartup() { return pendingWindowStartup; }, run, reset, assertClean: async () => assertNativeBrowserState(win, guest, rendererTabId), read: () => read(), close: async () => {
     const destroyed = guest.isDestroyed() ? undefined : once(guest, "destroyed");

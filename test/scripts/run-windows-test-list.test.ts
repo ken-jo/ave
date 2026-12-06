@@ -6,8 +6,7 @@ import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { planWindowsTests } from "../../scripts/plan-windows-tests.js";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
-import { WINDOWS_TEST_SHARDS, windowsTestCommands } from "../../scripts/run-windows-test-list.mjs";
-import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
+import { WINDOWS_TEST_SHARDS } from "../../scripts/run-windows-test-list.mjs";
 import { githubExpression } from "../../src/__tests__/test-helpers.js";
 
 describe("Windows test shard runner", () => {
@@ -19,25 +18,6 @@ describe("Windows test shard runner", () => {
     expect(job.env.AVE_WINDOWS_TEST_TIERS).toBe(githubExpression("needs.build.outputs.windows_tiers"));
     expect(step.env.AVE_WINDOWS_TEST_PLAN).toBe(`${githubExpression("runner.temp")}/windows-ci/windows-plan.json`);
   });
-  it("prepares once and preserves the complete shard across bounded commands", () => {
-    const files = Array.from({ length: 1500 }, (_, i) => `src/permissions/__tests__/native-boundary-${i}.test.ts`);
-    const commands = windowsTestCommands(files);
-    expect(commands[0]).toEqual(["run", "test:prepare"]);
-    expect(commands.length).toBeGreaterThan(2);
-    expect(commands.slice(1).flatMap(args => args.slice(4))).toEqual(files.map(file => `./${file}`));
-    expect(commands.every(args => commandLineLength("bun.exe", args) <= COMMAND_LINE_BUDGET_CHARS)).toBe(true);
-  });
-  it("runs a collected smoke suite like any other suite", () => {
-    expect(windowsTestCommands(["test/smoke/live-model.smoke.test.ts"])).toEqual([
-      ["run", "test:prepare"], ["run", "test:vitest", "--", "run", "./test/smoke/live-model.smoke.test.ts"],
-    ]);
-  });
-  it.each([
-    [[]], [["src/data/__tests__/store.test.ts", "src/data/__tests__/store.test.ts"]],
-    [["test/../outside.test.ts"]], [["test/e2e/run.spec.ts"]], [["test/screenshots/capture.spec.ts"]], [["src/data/store.ts"]],
-  ])("rejects an invalid shard: %j", files => {
-    expect(() => windowsTestCommands(files)).toThrow();
-  });
 });
 
 describe("Windows test shard runner entry point", () => {
@@ -45,7 +25,7 @@ describe("Windows test shard runner entry point", () => {
   const runner = join(root, "scripts/run-windows-test-list.mjs");
   function run(env: Record<string, string>, args: string[] = []) {
     const base = Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => !key.startsWith("AVE_WINDOWS_TEST_") && key !== "AVE_CI_TEST_ONLY_PLAN"));
+      .filter(([key]) => !key.startsWith("AVE_WINDOWS_") && key !== "GITHUB_EVENT_NAME" && key !== "AVE_CI_TEST_ONLY_PLAN"));
     return spawnSync(process.execPath, [runner, ...args], { cwd: root, encoding: "utf8", env: { ...base, ...env } });
   }
   function withPlan(mutate: (plan: ReturnType<typeof planWindowsTests>) => void, check: (path: string) => void) {

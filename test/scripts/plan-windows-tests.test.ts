@@ -7,7 +7,8 @@ import { modifiedEntry } from "../../src/__tests__/support/git-diff-entry.js";
 import { planWindowsTests, WINDOWS_TEST_TIMES, windowsTestDurations } from "../../scripts/plan-windows-tests.js";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
-import { assertWindowsPlan, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
+import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
+import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const collected = collectedVitestFiles(root);
@@ -48,7 +49,9 @@ describe("Windows shard planning", () => {
 
     const plan = planWindowsTests(collected, duration, ["native", "census"]);
     expect(plan.shards).toEqual(planWindowsTests(collected, file => duration(file)).shards);
-    expect(plan.tierShards[0]).toEqual({ id: 1, files: [censusFile], weightMs: 10_001_000 });
+    // The census suite holds one of the shard's two workers for the whole estimate.
+    expect(plan.tierShards[0]?.files[0]).toBe(censusFile);
+    expect(plan.tierShards[0]?.elapsedMs).toBe(2000 + 10_001_000);
   });
 
   it("reads the selected tiers from AVE_WINDOWS_TEST_TIERS", () => {
@@ -74,14 +77,57 @@ describe("Windows shard planning", () => {
   it("weighs concurrent regular workers separately", () => {
     const files = defaultSuites.slice(0, 16);
     const plan = planWindowsTests(files, file => 2000 - 100 * files.indexOf(file));
-    expect(plan.shards.map(shard => shard.files)).toEqual(
-      files.slice(0, 8).map((file, index) => [file, files[index + 8]].sort()),
-    );
+    expect(plan.shards.map(shard => shard.files)).toEqual(files.slice(0, 8).map((file, index) => [file, files[15 - index]]));
+    for (const shard of plan.shards) expect(shard.elapsedMs).toBe(2000 + 3000 - 100 * (shard.id - 1));
   });
 
-  it("stays within ten percent between the heaviest and lightest shard on the committed timings", () => {
-    const weights = committedPlan().shards.map(shard => shard.weightMs);
-    expect(Math.max(...weights) / Math.min(...weights)).toBeLessThan(1.1);
+  it("keeps every shard but the one holding the longest suite within ten percent on the committed timings", () => {
+    const plan = committedPlan();
+    const duration = windowsTestDurations(times);
+    const longest = defaultSuites.reduce((a, b) => duration(b) > duration(a) ? b : a);
+    const holder = plan.shards.find(shard => shard.files.includes(longest));
+    if (holder === undefined) throw new Error("No shard holds the longest suite");
+    expect(holder.elapsedMs).toBe(Math.max(...plan.shards.map(shard => shard.elapsedMs)));
+    expect(holder.elapsedMs).toBeLessThanOrEqual(1000 + duration(longest) + 4000);
+    const others = plan.shards.filter(shard => shard !== holder).map(shard => shard.elapsedMs);
+    expect(Math.max(...others) / Math.min(...others)).toBeLessThan(1.1);
+  });
+
+  it("plans the command batches the runner executes within the Windows command-line budget", () => {
+    for (const plan of [committedPlan(), tieredPlan()]) {
+      for (const shard of [...plan.shards, ...plan.tierShards]) {
+        expect(shard.batches.flat()).toEqual(shard.files);
+        for (const batch of shard.batches) {
+          expect(batch.length).toBeGreaterThan(0);
+          expect(commandLineLength("bun.exe", ["run", "test:vitest", "--", "run", ...batch.map(file => `./${file}`)])).toBeLessThanOrEqual(COMMAND_LINE_BUDGET_CHARS);
+          expect(batch.reduce((chars, file) => chars + file.length + 5, 0)).toBeLessThanOrEqual(WINDOWS_BATCH_FILE_BUDGET);
+        }
+      }
+    }
+  });
+
+  it("estimates an unsampled heavy fixture family conservatively", () => {
+    const duration = windowsTestDurations({ unit: "ms", files: {}, macEstimate: { scale: 1, files: {} } });
+    expect(duration("src/marketplace/content/__tests__/package-lifecycle-repair-v2.test.ts")).toBe(60_000);
+    expect(duration("src/marketplace/content/__tests__/mutation-admission-x.test.ts")).toBe(60_000);
+    expect(duration("src/marketplace/content/__tests__/repair-notes.test.ts")).toBe(1000);
+  });
+
+  it("weights native and census tier suites by their own samples before the default sample", () => {
+    const [nativeFile] = NATIVE_TIER_TESTS;
+    if (nativeFile === undefined) throw new Error("No native suites");
+    const duration = windowsTestDurations({
+      unit: "ms", files: { [nativeFile]: 5 }, native: { [nativeFile]: 50 }, macEstimate: { scale: 1, files: {} },
+    });
+    expect([duration(nativeFile), duration(nativeFile, "native"), duration(nativeFile, "census")]).toEqual([5, 50, 5]);
+  });
+
+  it("rejects a plan whose batches differ from its files or exceed the command-line budget", () => {
+    const plan = structuredClone(committedPlan());
+    const shard = plan.shards[1];
+    if (shard === undefined) throw new Error("No second shard");
+    shard.batches = [shard.batches.flat().reverse()];
+    expect(() => assertWindowsPlan(plan, collected, [])).toThrow("shard 2 has invalid batches");
   });
 
   it("places a new suite without a timing entry in exactly one shard", () => {

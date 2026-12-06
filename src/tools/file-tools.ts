@@ -1244,15 +1244,23 @@ export class WriteFileTool extends FileTool<typeof WriteFileInputSchema> {
   }
 }
 
-export class EditFileTool extends FileTool<typeof EditFileInputSchema> {
-  readonly name = "edit_file";
-  readonly unattendedEffect = "safe";
-  readonly description =
-    "Replace exact text in an existing UTF-8 file. Fails when the match is missing or ambiguous. " +
-    "The file must have been read with read_file in this session and be unchanged since (in the " +
-    "disposable workload only the read is checked); do not include read_file's line-number prefixes " +
-    "in oldText or newText.";
-  readonly inputSchema = EditFileInputSchema;
+type BrokerFileTransport = Extract<FileExecutionTransport, { readonly kind: "broker" }>;
+
+// One exact replacement on already read text; `next` is set only when the match is unambiguous.
+function replaceExact(
+  content: string,
+  replacement: { readonly oldText: string; readonly newText: string; readonly replaceAll: boolean },
+): { readonly occurrences: number; readonly next?: string } {
+  const { oldText, newText } = resolveReplacementText(content, replacement.oldText, replacement.newText);
+  const occurrences = countOccurrences(content, oldText);
+  if (occurrences === 0 || (occurrences > 1 && !replacement.replaceAll)) return { occurrences };
+  return {
+    occurrences,
+    next: replacement.replaceAll ? content.split(oldText).join(newText) : content.replace(oldText, () => newText),
+  };
+}
+
+abstract class TextEditTool<TSchema extends z.ZodTypeAny> extends FileTool<TSchema> {
   override readonly category: ToolCategory = "write";
 
   approvalCacheKey(input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">): string {
@@ -1263,20 +1271,67 @@ export class EditFileTool extends FileTool<typeof EditFileInputSchema> {
     return { kind: "path", path: this.resolveApprovalPath(this.requireStringField(input, "path"), ctx) };
   }
 
+  // The broker route ends in `brokered`; the local route returns the admitted file's text under a fresh-read proof.
+  protected async prepareTextEdit(
+    input: z.infer<TSchema>,
+    path: string,
+    ctx: ToolExecutionContext,
+    brokered: (transport: BrokerFileTransport, target: string) => Promise<ToolExecutionResult>,
+  ): Promise<{ readonly result: ToolExecutionResult } | { readonly target: string; readonly current: string; readonly sessionId: string }> {
+    const transport = await this.executionTransport(input, ctx);
+    if (transport.kind === "failure") return { result: transport.result };
+    const resolved = this.resolveExecutionPath(path, ctx, transport);
+    if (!resolved.ok) return { result: resolved.error };
+    const target = resolved.value;
+    if (transport.kind === "broker") {
+      const read = requireWorkloadRead(this.name, target, ctx);
+      if (read) return { result: read };
+      await markCodeCheckpointUnavailable();
+      return { result: await brokered(transport, target) };
+    }
+    const blocked = this.ensureAllowed(target, ctx, "write");
+    if (blocked) return { result: blocked };
+
+    const fileStat = await statFile(target);
+    if (!fileStat.ok) return { result: fileStat.error };
+    if (!fileStat.value.isFile()) {
+      return { result: toolError(`${this.name} requires a regular file: ${target}`) };
+    }
+    if (fileStat.value.size > MAX_TEXT_FILE_BYTES) {
+      return { result: toolError(`${this.name} refused large file > ${MAX_TEXT_FILE_BYTES} bytes: ${target}`) };
+    }
+    ctx.fileTargetSeal?.verify();
+    if (await isBinaryFile(target)) {
+      return { result: toolError(`${this.name} refused binary file: ${target}`) };
+    }
+
+    ctx.fileTargetSeal?.verify();
+    const bytes = await readFile(target);
+    const fresh = await requireFreshRead(this.name, target, ctx, {
+      sha256: sha256Hex(bytes),
+      mtimeMs: fileStat.value.mtimeMs,
+    });
+    if (!fresh.ok) return { result: fresh.error };
+    return { target, current: bytes.toString("utf8"), sessionId: fresh.value.sessionId };
+  }
+}
+
+export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
+  readonly name = "edit_file";
+  readonly unattendedEffect = "safe";
+  readonly description =
+    "Replace exact text in an existing UTF-8 file. Fails when the match is missing or ambiguous. " +
+    "The file must have been read with read_file in this session and be unchanged since (in the " +
+    "disposable workload only the read is checked); do not include read_file's line-number prefixes " +
+    "in oldText or newText.";
+  readonly inputSchema = EditFileInputSchema;
+
   protected async executeTyped(
     input: z.infer<typeof EditFileInputSchema>,
     ctx: ToolExecutionContext,
   ): Promise<ToolExecutionResult> {
-    const transport = await this.executionTransport(input, ctx);
-    if (transport.kind === "failure") return transport.result;
-    const resolved = this.resolveExecutionPath(input.path, ctx, transport);
-    if (!resolved.ok) return resolved.error;
-    const target = resolved.value;
-    if (transport.kind === "broker") {
-      const read = requireWorkloadRead(this.name, target, ctx);
-      if (read) return read;
-      await markCodeCheckpointUnavailable();
-      return transport.runtime.executeBrokeredWorkloadRequest(
+    const prepared = await this.prepareTextEdit(input, input.path, ctx, (transport, target) =>
+      transport.runtime.executeBrokeredWorkloadRequest(
         transport.capability,
         "file.edit",
         brokerFilePayload({
@@ -1287,49 +1342,19 @@ export class EditFileTool extends FileTool<typeof EditFileInputSchema> {
         }),
         transport.correlationAuthority,
         ctx.abortSignal,
-      );
-    }
-    const blocked = this.ensureAllowed(target, ctx, "write");
-    if (blocked) return blocked;
-
-    const fileStat = await statFile(target);
-    if (!fileStat.ok) return fileStat.error;
-    if (!fileStat.value.isFile()) {
-      return toolError(`edit_file requires a regular file: ${target}`);
-    }
-    if (fileStat.value.size > MAX_TEXT_FILE_BYTES) {
-      return toolError(`edit_file refused large file > ${MAX_TEXT_FILE_BYTES} bytes: ${target}`);
-    }
-    ctx.fileTargetSeal?.verify();
-    if (await isBinaryFile(target)) {
-      return toolError(`edit_file refused binary file: ${target}`);
-    }
-
-    ctx.fileTargetSeal?.verify();
-    const bytes = await readFile(target);
-    const fresh = await requireFreshRead(this.name, target, ctx, {
-      sha256: sha256Hex(bytes),
-      mtimeMs: fileStat.value.mtimeMs,
-    });
-    if (!fresh.ok) return fresh.error;
-    const current = bytes.toString("utf8");
-    const { oldText, newText } = resolveReplacementText(current, input.oldText, input.newText);
-    const occurrences = countOccurrences(current, oldText);
+      ));
+    if ("result" in prepared) return prepared.result;
+    const { target, current } = prepared;
+    const { occurrences, next } = replaceExact(current, input);
     if (occurrences === 0) {
       return toolError(`edit_file oldText not found in ${target}`);
     }
-    if (occurrences > 1 && !input.replaceAll) {
-      return {
-        output: `edit_file oldText matched ${occurrences} times in ${target}; set replaceAll=true for intentional global replacement`,
-        isError: true,
-      };
+    if (next === undefined) {
+      return toolError(`edit_file oldText matched ${occurrences} times in ${target}; set replaceAll=true for intentional global replacement`);
     }
 
-    const next = input.replaceAll
-      ? current.split(oldText).join(newText)
-      : current.replace(oldText, () => newText);
     const written = await atomicTextWrite(target, next, ctx.fileTargetSeal);
-    await recordOwnWrite(fresh.value.sessionId, target, next, bytes.toString("utf8"), written);
+    await recordOwnWrite(prepared.sessionId, target, next, current, written);
     const details = {
       path: target,
       replacements: input.replaceAll ? occurrences : 1,
@@ -1339,7 +1364,7 @@ export class EditFileTool extends FileTool<typeof EditFileInputSchema> {
   }
 }
 
-export class MultiEditTool extends FileTool<typeof MultiEditInputSchema> {
+export class MultiEditTool extends TextEditTool<typeof MultiEditInputSchema> {
   readonly name = "multi_edit";
   readonly unattendedEffect = "safe";
   readonly description =
@@ -1348,82 +1373,39 @@ export class MultiEditTool extends FileTool<typeof MultiEditInputSchema> {
     "session and be unchanged since (in the disposable workload only the read is checked); do not " +
     "include read_file's line-number prefixes in the text.";
   readonly inputSchema = MultiEditInputSchema;
-  override readonly category: ToolCategory = "write";
-
-  approvalCacheKey(input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">): string {
-    return `path:${this.resolveApprovalPath(this.requireStringField(input, "path"), ctx)}`;
-  }
-
-  approvalMemoryScope(input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">): ApprovalMemoryScope {
-    return { kind: "path", path: this.resolveApprovalPath(this.requireStringField(input, "path"), ctx) };
-  }
 
   protected async executeTyped(
     input: z.infer<typeof MultiEditInputSchema>,
     ctx: ToolExecutionContext,
   ): Promise<ToolExecutionResult> {
-    const transport = await this.executionTransport(input, ctx);
-    if (transport.kind === "failure") return transport.result;
-    const resolved = this.resolveExecutionPath(input.path, ctx, transport);
-    if (!resolved.ok) return resolved.error;
-    const target = resolved.value;
-    if (transport.kind === "broker") {
-      const read = requireWorkloadRead(this.name, target, ctx);
-      if (read) return read;
-      await markCodeCheckpointUnavailable();
-      return transport.runtime.executeBrokeredWorkloadRequest(
+    const prepared = await this.prepareTextEdit(input, input.path, ctx, (transport, target) =>
+      transport.runtime.executeBrokeredWorkloadRequest(
         transport.capability,
         "file.patch",
         brokerFilePayload({ path: target, replacements: input.replacements }),
         transport.correlationAuthority,
         ctx.abortSignal,
-      );
-    }
-    const blocked = this.ensureAllowed(target, ctx, "write");
-    if (blocked) return blocked;
-
-    const fileStat = await statFile(target);
-    if (!fileStat.ok) return fileStat.error;
-    if (!fileStat.value.isFile()) {
-      return toolError(`multi_edit requires a regular file: ${target}`);
-    }
-    if (fileStat.value.size > MAX_TEXT_FILE_BYTES) {
-      return toolError(`multi_edit refused large file > ${MAX_TEXT_FILE_BYTES} bytes: ${target}`);
-    }
-    ctx.fileTargetSeal?.verify();
-    if (await isBinaryFile(target)) {
-      return toolError(`multi_edit refused binary file: ${target}`);
-    }
-
-    ctx.fileTargetSeal?.verify();
-    const bytes = await readFile(target);
-    const fresh = await requireFreshRead(this.name, target, ctx, {
-      sha256: sha256Hex(bytes),
-      mtimeMs: fileStat.value.mtimeMs,
-    });
-    if (!fresh.ok) return fresh.error;
-    const current = bytes.toString("utf8");
+      ));
+    if ("result" in prepared) return prepared.result;
+    const { target, current } = prepared;
     let next = current;
     let totalReplacements = 0;
     for (const [index, replacement] of input.replacements.entries()) {
-      const { oldText, newText } = resolveReplacementText(next, replacement.oldText, replacement.newText);
-      const occurrences = countOccurrences(next, oldText);
-      if (occurrences === 0) {
+      const replaced = replaceExact(next, replacement);
+      if (replaced.occurrences === 0) {
         return toolError(`multi_edit replacement ${index + 1} oldText not found in ${target}`);
       }
-      if (occurrences > 1 && !replacement.replaceAll) {
+      if (replaced.next === undefined) {
         return toolError(
-          `multi_edit replacement ${index + 1} oldText matched ${occurrences} times in ${target}; set replaceAll=true for intentional global replacement`,
+          `multi_edit replacement ${index + 1} oldText matched ${replaced.occurrences} times in ${target}; set replaceAll=true for intentional global replacement`,
         );
       }
-      totalReplacements += replacement.replaceAll ? occurrences : 1;
-      next = replacement.replaceAll
-        ? next.split(oldText).join(newText)
-        : next.replace(oldText, () => newText);
+      totalReplacements += replacement.replaceAll ? replaced.occurrences : 1;
+      next = replaced.next;
     }
 
     const written = await atomicTextWrite(target, next, ctx.fileTargetSeal);
-    await recordOwnWrite(fresh.value.sessionId, target, next, undefined, written);
+    await recordOwnWrite(prepared.sessionId, target, next, undefined, written);
     const details = {
       path: target,
       replacements: totalReplacements,

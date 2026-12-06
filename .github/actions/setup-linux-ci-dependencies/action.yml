@@ -1,0 +1,38 @@
+name: Set up Linux CI dependencies
+description: Restore caches and install the locked dependency tree.
+runs:
+  using: composite
+  steps:
+    - uses: ./ave/.github/actions/setup-bun
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        bun-version-file: ave/.bun-version
+    # Exact-key only: a lockfile or patch change misses and rebuilds, so a stale
+    # Electron ABI never leaks in.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: node-modules-cache
+      with:
+        path: ave/node_modules
+        key: ${{ runner.os }}-${{ runner.arch }}-ci-nm-${{ hashFiles('ave/bun.lock', 'ave/patches/**') }}
+    # Download caches only feed an install that has to fetch, so restore them on a miss.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.node-modules-cache.outputs.cache-hit != 'true'
+      with:
+        path: .cache/bun
+        key: ${{ runner.os }}-ci-bun-workspace-v1-${{ hashFiles('ave/bun.lock') }}
+        restore-keys: ${{ runner.os }}-ci-bun-workspace-v1-
+    - uses: ./ave/.github/actions/cache-runtime-tools
+      with:
+        repository: ave
+    - name: Restore runtime download archives
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.node-modules-cache.outputs.cache-hit != 'true'
+      with:
+        path: .cache/electron
+        key: ${{ runner.os }}-${{ runner.arch }}-runtime-electron-v1-${{ hashFiles('ave/bun.lock') }}
+    - run: bun install --frozen-lockfile
+      shell: bash -e {0}
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      working-directory: ave

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
-import { buildPerCommandSandboxCustomConfig } from "../asrt-sandbox.js";
+import { getBuiltinShellReadPolicy } from "../asrt-sandbox.js";
 import { bindStageWorkspace, unbindStageWorkspace } from "../stage-workspace-binding.js";
 
 installVerifiedAveHomePrivacy();
@@ -34,12 +34,12 @@ afterEach(() => {
   for (const sessionId of [STAGE_A, STAGE_B]) unbindStageWorkspace(sessionId);
 });
 
-/** Which of the asked read grants the composed per-command profile keeps for a command of that session. */
+/** Which of the asked read grants the shell read policy keeps for a command of that session. */
 function granted(sessionId: string | undefined): string[] {
   const asked = [stageA, stageB, outside];
-  const allowRead = createAveHomeBoundarySnapshot(sessionId).run(() => buildPerCommandSandboxCustomConfig({ allowRead: asked, allowWrite: [], denyRead: [] }))?.filesystem?.allowRead ?? [];
+  const { allowRead } = getBuiltinShellReadPolicy(asked, undefined, undefined, createAveHomeBoundarySnapshot(sessionId));
   const fold = (path: string): string => path.replace(/\\/gu, "/").replace(/\/+$/u, "").toLowerCase();
-  return asked.filter(path => allowRead.some(entry => fold(typeof entry === "string" ? entry : entry.path) === fold(path)));
+  return asked.filter(path => allowRead.some(entry => fold(entry) === fold(path)));
 }
 
 describe("stage workspace sandbox profile", () => {
@@ -48,8 +48,7 @@ describe("stage workspace sandbox profile", () => {
     expect(granted(STAGE_B)).toEqual([stageB, outside]);
   });
 
-  it("a wrap composed without a session reads no stage workspace", () => {
-    // A plugin child, an MCP server and a hook are composed with no session; so is a session bound to nothing.
+  it("a command without a bound session reads no stage workspace", () => {
     expect(granted(undefined)).toEqual([outside]);
     expect(granted("plain-session")).toEqual([outside]);
     unbindStageWorkspace(STAGE_A);

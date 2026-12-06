@@ -16,7 +16,7 @@ import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
 import { composeSeatbeltHolderLaunch } from "../seatbelt-holder-launch.js";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { PROTECTED_ROOT_ENTRIES } from "../sensitive-paths.js";
-import { buildPerCommandSandboxCustomConfig, buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
+import { buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
 import { permissionSettingsPath } from "../permission-settings-store.js";
 import { egressGrantFilePath } from "../egress-grants.js";
 import { userApprovalFilePath } from "../user-approval-store.js";
@@ -690,15 +690,10 @@ describe("mandatory sandbox control-file writes", () => {
   it.each(["darwin", "linux"] as const)("expands home grants before deriving controls on %s", (platform) => {
     withPlatform(platform, () => {
       const project = join(root, "project");
-      const policies = [
-        buildSandboxConfig({ allowWrite: ["~/project"] }).filesystem,
-        buildPerCommandSandboxCustomConfig({ allowWrite: ["~/project"] })!.filesystem!,
-      ];
-      for (const policy of policies) {
-        expect(policy.allowWrite).toEqual([project]);
-        expect(nativeDenyRows(policy.denyWrite)).toContain(join(project, ".bashrc"));
-        expect(nativeDenyRows(policy.denyWrite)).not.toContain(join("~", "project", ".bashrc"));
-      }
+      const policy = buildSandboxConfig({ allowWrite: ["~/project"] }).filesystem;
+      expect(policy.allowWrite).toEqual([project]);
+      expect(nativeDenyRows(policy.denyWrite)).toContain(join(project, ".bashrc"));
+      expect(nativeDenyRows(policy.denyWrite)).not.toContain(join("~", "project", ".bashrc"));
     });
   });
 
