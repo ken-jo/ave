@@ -82,7 +82,9 @@
       "src/permissions/admitted-obligation.ts",
       "src/permissions/decision-pipeline.ts",
       "src/permissions/extension-start-consent.ts",
-      "src/permissions/mxc-ranked-holder-filesystem.ts"
+      "src/permissions/linked-worktree-gitdir.ts",
+      "src/permissions/mxc-ranked-holder-filesystem.ts",
+      "src/tools/tainted-project-read.ts"
     ],
     "docs/design/permission-review-scenario-board-v2.html": [
       "src/permissions/__tests__/permission-review-scenario-board.test.ts"
