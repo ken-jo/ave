@@ -179,11 +179,32 @@ export class Reorder extends Component<{
   }
 }
 
+function rowIn(list: HTMLElement, id: string | null): HTMLElement | null {
+  return id === null ? null : list.querySelector<HTMLElement>(`[data-plate-id="${CSS.escape(id)}"]`);
+}
+
+/** Put the plate over the row, in the list's coordinates, and return the row's rect. */
+function placeOn(plate: HTMLElement, list: HTMLElement, row: HTMLElement): DOMRect {
+  const listRect = list.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  Object.assign(plate.style, {
+    visibility: "visible",
+    top: `${rect.top - listRect.top + list.scrollTop}px`,
+    left: `${rect.left - listRect.left + list.scrollLeft}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+  });
+  return rect;
+}
+
 /**
  * One selection plate for a list (Motion rows 15 and 16): a single raised element that moves from the old selected row to
  * the new one by transform only, its size set at once (scaling would distort its shadow and corners). When the old row is
  * not on screen, or nothing was selected, the plate fades in at its new place instead of sliding. Rows mark themselves with
  * `data-plate-id`; render the plate as an absolutely positioned child of the list and give it `plateRef`.
+ *
+ * The list's own size changing (a resized sidebar, a window that moves a bottom-pinned row, a group folding above the row)
+ * puts the plate back on its row at once, without a slide: the selection did not move, the layout did.
  */
 export function useSelectionPlate(
   listRef: RefObject<HTMLElement | null>,
@@ -195,9 +216,22 @@ export function useSelectionPlate(
   const mounted = useRef(false);
   useLayoutEffect(() => {
     const list = listRef.current;
+    const win = list?.ownerDocument.defaultView;
+    if (!list || !win || typeof win.ResizeObserver !== "function") return;
+    const observer = new win.ResizeObserver(() => {
+      const plate = plateRef.current;
+      const row = rowIn(list, previousId.current);
+      if (!plate || !row) return;
+      placeOn(plate, list, row);
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [listRef]);
+  useLayoutEffect(() => {
+    const list = listRef.current;
     const plate = plateRef.current;
     if (!list || !plate) return;
-    const rowFor = (id: string | null) => id === null ? null : list.querySelector<HTMLElement>(`[data-plate-id="${CSS.escape(id)}"]`);
+    const rowFor = (id: string | null) => rowIn(list, id);
     const row = rowFor(selectedId);
     const before = previousId.current;
     const moved = before !== selectedId;
@@ -208,21 +242,17 @@ export function useSelectionPlate(
       plate.style.visibility = "hidden";
       return;
     }
-    // The plate's visible rect, through any slide still running, is where a retargeted move starts from.
-    const oldRow = moved ? rowFor(before) : null;
-    const first = oldRow && plate.style.visibility === "visible" ? plate.getBoundingClientRect() : null;
-    if (moved) for (const running of plate.getAnimations()) running.cancel();
-    const listRect = list.getBoundingClientRect();
-    const rect = row.getBoundingClientRect();
-    Object.assign(plate.style, {
-      visibility: "visible",
-      top: `${rect.top - listRect.top + list.scrollTop}px`,
-      left: `${rect.left - listRect.left + list.scrollLeft}px`,
-      width: `${rect.width}px`,
-      height: `${rect.height}px`,
-    });
     const win = list.ownerDocument.defaultView;
-    if (!moved || firstMount || !win || prefersReducedMotion(win) || !isMotionReady(list.ownerDocument)) return;
+    // Only a change of selection after the first placement moves, and only with motion on: every other placement is at once.
+    if (!moved || firstMount || !win || prefersReducedMotion(win) || !isMotionReady(list.ownerDocument)) {
+      placeOn(plate, list, row);
+      return;
+    }
+    // The plate's visible rect, through any slide still running, is where a retargeted move starts from.
+    const oldRow = rowFor(before);
+    const first = oldRow && plate.style.visibility === "visible" ? plate.getBoundingClientRect() : null;
+    for (const running of plate.getAnimations()) running.cancel();
+    const rect = placeOn(plate, list, row);
     if (first && oldRow && meetsViewport(oldRow.getBoundingClientRect(), win)) {
       const delta = axis === "y" ? first.top - rect.top : first.left - rect.left;
       plate.animate(

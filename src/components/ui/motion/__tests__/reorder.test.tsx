@@ -197,4 +197,34 @@ describe("useSelectionPlate", () => {
     expect(screen.getByTestId("plate").style.top).toBe("40px");
     expect(waapi.calls).toHaveLength(0);
   });
+
+  it("follows its row when the list's layout changes without a new selection, and does not slide for it", () => {
+    const observers: { callback: () => void; targets: Element[]; disconnected: boolean }[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      private readonly entry: (typeof observers)[number];
+      constructor(callback: () => void) { this.entry = { callback, targets: [], disconnected: false }; observers.push(this.entry); }
+      observe(target: Element) { this.entry.targets.push(target); }
+      disconnect() { this.entry.disconnected = true; }
+    });
+    const view = render(<Plated selected="b" />);
+    const plate = screen.getByTestId("plate");
+    expect(plate.style.width).toBe("100px");
+    // The sidebar is resized: every row is now 160px wide and starts 30px lower. Nothing re-renders the list.
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function wider(this: Element) {
+      const box = original.call(this);
+      if (!this.hasAttribute("data-plate-id")) return box;
+      return { ...box, top: box.top + 30, bottom: box.bottom + 30, width: 160, right: 160, y: box.top + 30, toJSON() {} } as DOMRect;
+    };
+    try {
+      const observer = observers.find((entry) => entry.targets.includes(view.container.firstElementChild as Element));
+      observer?.callback();
+      expect([plate.style.top, plate.style.width]).toEqual(["50px", "160px"]);
+      expect(waapi.calls).toHaveLength(0);
+    } finally {
+      Element.prototype.getBoundingClientRect = original;
+    }
+    view.unmount();
+    expect(observers.every((entry) => entry.disconnected)).toBe(true);
+  });
 });
