@@ -217,7 +217,7 @@ the same way: `AVE_SANDBOX_ENABLED=1` forces the shell scope only, and
 `AVE_PLUGIN_WORKER_CONFINEMENT=1` forces the worker scope. When worker confinement is off
 the child is spawned unwrapped and nothing marks it confined, so the reviewer grants no
 sandbox-based relaxation (`out-of-process-plugin.ts:13-21`, `sandbox-gate.ts:20`,
-`isPluginWorkerConfinementActive` in `asrt-sandbox.ts`).
+`assertExtensionStartAllowed` in `asrt-sandbox.ts`).
 This design does not change that rule. It does add one requirement: a plugin with a
 `process` entry (non-JS) **must** run under a wrap whose published `confines` includes
 `process` (`architecture.md:1017-1020`); when the sandbox is off, or when the substrate

@@ -41,11 +41,6 @@ vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
   spawnMxcConfinedChild: spawnNativeChild,
 }));
 
-const sandbox = vi.hoisted(() => ({ active: false }));
-vi.mock("../../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../permissions/asrt-sandbox.js")>()),
-  isPluginWorkerConfinementActive: () => sandbox.active,
-}));
 
 /** Counts effective releases: production calls `release` on both `exit` and `close`. */
 const grant = vi.hoisted(() => ({ acquired: 0, released: 0 }));
@@ -180,7 +175,6 @@ afterEach(() => {
   events.length = 0;
   grant.acquired = 0;
   grant.released = 0;
-  sandbox.active = false;
   loopback.channel = undefined;
   spawnConfinedChild.mockReset();
   spawnNativeChild.mockReset();

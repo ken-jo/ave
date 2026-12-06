@@ -590,7 +590,7 @@ let active = false;
 let sandboxInitializationPending = false;
 let sandboxResetPending: Promise<void> | undefined;
 
-// Whether the ASRT runtime is initialized in this process. ASRT activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a spawn path asks isShellSandboxActive or isPluginWorkerConfinementActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
+// Whether the ASRT runtime is initialized in this process. ASRT activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a shell spawn path asks isShellSandboxActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
 export function isAsrtSandboxActive(): boolean {
   return active;
 }
@@ -615,12 +615,6 @@ export function getWindowsConfinementRoute(): readonly unknown[] {
 // Host-shell spawn gate (bash / powershell tools, the workspace terminal): ASRT is active AND the shell sandbox (`features.osToolSandbox`) was requested at boot.
 export function isShellSandboxActive(): boolean {
   return process.platform === "win32" && active && isShellSandboxRequestedAtBoot();
-}
-
-// The extension scope follows its own boot request and the Windows no-record policy.
-export function isPluginWorkerConfinementActive(): boolean {
-  if (getWindowsNoRecordPolicy() !== undefined || getAveHomePrivacyFailure() !== undefined) return false;
-  return false;
 }
 
 /** What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it. */
@@ -697,9 +691,7 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   // An expired readiness deadline is this same no-backend ask; it keeps its reason for the card and the notice.
   // A Linux start with its holder route unproven asks: the existing sandbox never stands in for the holder.
   const cause = failure !== undefined ? "home-privacy-unverified"
-    : !linuxHolderPlatform && isPluginWorkerConfinementActive() ? undefined
-      : plan?.reason === "readiness-deadline" ? "readiness-deadline" : "no-backend";
-  if (cause === undefined) return;
+    : plan?.reason === "readiness-deadline" ? "readiness-deadline" : "no-backend";
   // No setting, rule or earlier answer stands in for it: one consent, one start.
   const start = legacy?.start;
   if (!presentExtensionStartConsent(start)) {

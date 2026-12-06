@@ -1,6 +1,6 @@
 // The staging parent start-up establishes under the runtime root, as a synthetic path.
 // Faked win32 on a POSIX host: no backend state to check here; a Windows host keeps its own.
-const { hostPlatform, macHolderRoute } = vi.hoisted(() => ({ hostPlatform: process.platform, macHolderRoute: { forced: false } }));
+const { hostPlatform, macHolderRoute, mxcBackend } = vi.hoisted(() => ({ hostPlatform: process.platform, macHolderRoute: { forced: false }, mxcBackend: { forced: false } }));
 // A case may put macOS on its holder route regardless of the product switch. Simulated Linux is Linux before its holder
 // route, the one POSIX place a process entry still met the wrap these cases pin; with the route on it is refused
 // (process-plugin-host-death, adversarial-escapes).
@@ -8,6 +8,10 @@ vi.mock("../../../shared/container-platform.js", async (original) => {
   const actual = await original<typeof import("../../../shared/container-platform.js")>();
   return { ...actual, isContainerHolderRouteEnabled: (platform: NodeJS.Platform) =>
     (platform === "darwin" && macHolderRoute.forced) || (platform !== "linux" && actual.isContainerHolderRouteEnabled(platform)) };
+});
+vi.mock("../../../sandbox/wrap-bundled-command.js", async (original) => {
+  const actual = await original<typeof import("../../../sandbox/wrap-bundled-command.js")>();
+  return { ...actual, isMxcExtensionBackendSelected: () => mxcBackend.forced || actual.isMxcExtensionBackendSelected() };
 });
 vi.mock("../../../permissions/confinement-state-paths.js", async (original) => {
   const actual = await original<typeof import("../../../permissions/confinement-state-paths.js")>();
@@ -62,7 +66,6 @@ const pierceNotices = vi.hoisted(() => vi.fn((pierces: readonly string[], owner?
 vi.mock("../../../permissions/asrt-sandbox.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../permissions/asrt-sandbox.js")>()),
   isAsrtSandboxActive: () => sandbox.active,
-  isPluginWorkerConfinementActive: () => sandbox.active,
   userDenyInsidePierceNotices: pierceNotices,
 }));
 
@@ -1636,39 +1639,6 @@ describe("the factory's launch reaches the spawn as decided", () => {
     return Promise.resolve(factory(hostContext(fakeHostApi(), roots.context))).then(() => undefined, (error: unknown) => error);
   }
 
-  it.each(["ordinary", "with=equals"])(
-    "gives the spawn gate only the resolved program and ordinary args for path case %s",
-    async (directory) => {
-      const roots = spawnableRoots();
-      const launch = processLaunch(join(roots.context.pluginRoot!, directory));
-      const platform = process.platform;
-      spawnConfinedChild.mockReset();
-      const reachedGate = new Error("fixture spawn reached");
-      spawnConfinedChild.mockRejectedValueOnce(reachedGate);
-      sandbox.active = true;
-      fakeSandboxHome.on = true;
-      setProcessPlatform("linux");
-      try {
-        expect(await attempt(launch, PROCESS_MANIFEST, roots)).toBe(reachedGate);
-        expect(spawnConfinedChild).toHaveBeenCalledTimes(1);
-        expect(spawnConfinedChild).toHaveBeenCalledWith(expect.objectContaining({
-          command: launch.command,
-          args: launch.args,
-          baseEnv: buildSafeChildEnv(),
-          extraEnv: expect.objectContaining({ ...launch.env, HOME: expect.any(String) }),
-          requireWrap: true,
-          requireProcessGroupReaper: true,
-        }));
-      } finally {
-        setProcessPlatform(platform);
-        sandbox.active = false;
-        fakeSandboxHome.on = false;
-        spawnConfinedChild.mockReset();
-        roots.remove();
-      }
-    },
-  );
-
   it("refuses a process launch with the sandbox off before anything is spawned", async () => {
     const roots = spawnableRoots();
     spawnConfinedChild.mockClear();
@@ -1721,6 +1691,27 @@ describe("the factory's launch reaches the spawn as decided", () => {
       stdin.destroy();
       stdout.destroy();
       status.destroy();
+      roots.remove();
+    }
+  });
+
+  it("refuses a Windows plugin child outside a container holder when the container backend is selected", async () => {
+    const roots = spawnableRoots();
+    const platform = process.platform;
+    const launch = processLaunch(roots.context.pluginRoot!);
+    mxcBackend.forced = true;
+    setProcessPlatform("win32");
+    try {
+      await expect(spawnConfinedPluginChild({
+        pluginId: PROCESS_MANIFEST.id,
+        socketDir: resolvePluginSocketDir(launch.env.PLUGIN_DATA),
+        envelope: { read: [], write: [] },
+        launch,
+      })).rejects.toThrow("Windows plugin confinement requires a container holder");
+      expect(spawnConfinedChild).not.toHaveBeenCalled();
+    } finally {
+      setProcessPlatform(platform);
+      mxcBackend.forced = false;
       roots.remove();
     }
   });
@@ -2067,20 +2058,6 @@ describe("Windows plugin-child host routing", () => {
         info.mockRestore();
       }
     }, { sandboxActive: false });
-  });
-
-  it("refuses a Windows child that requires confinement without a container holder", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      await expect(spawnConfinedPluginChild({
-        pluginId: PLUGIN_ID,
-        envelope: { read: [], write: [] },
-        socketDir: join(layout.own, "sockets"),
-        launch: { kind: "entry", childEntryPath: join(tmpdir(), "refused-entry.mjs") },
-      })).rejects.toThrow("Windows plugin confinement requires a container holder");
-      expect(spawnConfinedChild).not.toHaveBeenCalled();
-      expect(holdWindowsFilesystemGrant).not.toHaveBeenCalled();
-    });
   });
 
   it("starts a host child with confinement off and no filesystem grant", async () => {
