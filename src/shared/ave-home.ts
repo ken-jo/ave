@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
@@ -888,7 +888,19 @@ export function repairWindowsItemAccess(anchor: string, segments: readonly strin
  * The content review's whole-folder repair (the boundary's RepairInheritance): every unprotected entry below a RootSafe home loses
  * the inherited allows its parent no longer passes down. Explicit entries, owners, the root and protected subtrees stay.
  */
-export async function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeInheritanceRepair> {
+export function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeInheritanceRepair> {
+  // One repair per home at a time: a second request joins the running one rather than racing it over the same entries.
+  const key = resolve(home);
+  const running = homeRepairsInFlight.get(key);
+  if (running !== undefined) return running;
+  const repair = runWindowsHomeInheritanceRepair(home).finally(() => homeRepairsInFlight.delete(key));
+  homeRepairsInFlight.set(key, repair);
+  return repair;
+}
+
+const homeRepairsInFlight = new Map<string, Promise<WindowsHomeInheritanceRepair>>();
+
+async function runWindowsHomeInheritanceRepair(home: string): Promise<WindowsHomeInheritanceRepair> {
   const output = await runWindowsBoundary("[HomeDirectoryDacl]::RepairInheritance($request.anchor,$identity.User,$elevated,$request.budgetMs)",
     { anchor: home }, windowsHomeRepairBudgetMs);
   const [repaired = "", after, denied = "", failed = "", stoppedAt = ""] = output.replace(/\r?\n$/, "").split(/\r?\n/);
@@ -908,7 +920,7 @@ export interface WindowsHomeInheritanceRepair {
   readonly stoppedAt?: string;
 }
 
-/** The user starts the whole-home repair, so it is not held to the boot budget; a stop at this limit names where to resume. */
+/** The user starts the whole-home repair, so it is not held to the boot budget; a stop at this limit names where it stopped. */
 const WINDOWS_HOME_REPAIR_BUDGET_MS = 10 * 60_000;
 let windowsHomeRepairBudgetMs = WINDOWS_HOME_REPAIR_BUDGET_MS;
 
@@ -917,19 +929,55 @@ export function _setWindowsHomeRepairBudgetForTest(budgetMs?: number): void {
   windowsHomeRepairBudgetMs = budgetMs ?? WINDOWS_HOME_REPAIR_BUDGET_MS;
 }
 
-/** The whole-home scan after a boot scan stopped at its time limit: read-only, off the main thread's critical path, no deadline. */
+/** The whole-home scan after a boot scan stopped at its time limit: read-only, off the main thread's critical path. Its limit is
+ * generous, only so a wedged scan cannot hold its process forever; a stop there reads as an unchecked home. */
 export async function scanWindowsHomeInheritance(home: string): Promise<StaleHomeScan> {
-  return parseStaleHomeInheritance(await runWindowsBoundary("[HomeDirectoryDacl]::ScanHome($request.anchor,$identity.User)", { anchor: home }));
+  return parseStaleHomeInheritance(await runWindowsBoundary("[HomeDirectoryDacl]::ScanHome($request.anchor,$identity.User)", { anchor: home },
+    WINDOWS_HOME_INHERITANCE_BUDGET_MS, windowsHomeScanTimeoutMs));
 }
 
-async function runWindowsBoundary(call: string, request: { anchor: string }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS): Promise<string> {
+const WINDOWS_HOME_SCAN_TIMEOUT_MS = 30 * 60_000;
+let windowsHomeScanTimeoutMs = WINDOWS_HOME_SCAN_TIMEOUT_MS;
+
+/** Test hook: the whole-home scan's process limit (default restored with no argument). */
+export function _setWindowsHomeScanTimeoutForTest(timeoutMs?: number): void {
+  windowsHomeScanTimeoutMs = timeoutMs ?? WINDOWS_HOME_SCAN_TIMEOUT_MS;
+}
+
+/** Startup of PowerShell and the boundary's compile, on top of a run's own budget. */
+const WINDOWS_BOUNDARY_START_MARGIN_MS = 2 * 60_000;
+const boundaryRuns = new Set<ChildProcess>();
+let boundaryRunsStopped = false;
+
+/** App shutdown: stop every whole-home scan or repair still running (their callers see the failure) and start no more. */
+export function stopWindowsHomeBoundaryRuns(): number {
+  boundaryRunsStopped = true;
+  const stopped = boundaryRuns.size;
+  for (const child of boundaryRuns) child.kill();
+  boundaryRuns.clear();
+  return stopped;
+}
+
+/** Test hook: let boundary runs start again after a stop. */
+export function _resumeWindowsHomeBoundaryRunsForTest(): void {
+  boundaryRunsStopped = false;
+}
+
+async function runWindowsBoundary(call: string, request: { anchor: string }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS,
+  timeoutMs = Math.max(0, budgetMs) + WINDOWS_BOUNDARY_START_MARGIN_MS): Promise<string> {
   if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
+  if (boundaryRunsStopped) throw new Error("Ave is shutting down");
   const run = promisify(execFile);
   const pending = runWindowsNative(() => run(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
-    encoding: "utf-8", windowsHide: true, maxBuffer: 1024 * 1024, env: boundaryEnv(request, budgetMs),
+    encoding: "utf-8", windowsHide: true, maxBuffer: 1024 * 1024, env: boundaryEnv(request, budgetMs), timeout: timeoutMs,
   }));
-  pending.child.stdin?.end(boundaryScript(call));
-  return String((await pending).stdout);
+  boundaryRuns.add(pending.child);
+  try {
+    pending.child.stdin?.end(boundaryScript(call));
+    return String((await pending).stdout);
+  } finally {
+    boundaryRuns.delete(pending.child);
+  }
 }
 
 function boundaryScript(call: string): string {

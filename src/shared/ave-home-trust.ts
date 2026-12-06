@@ -1147,7 +1147,7 @@ async function repairHomeInheritance(trust: ActiveTrust): Promise<void> {
   }
   if (result.unfinished || result.after.stop === "budget") {
     const where = result.stoppedAt === undefined ? trust.home : join(trust.home, result.stoppedAt);
-    throw new AveHomeTrustReviewError("repair-incomplete", `Repairing the permissions in ${trust.home} reached its time limit at ${where}. Repair again to continue.`);
+    throw new AveHomeTrustReviewError("repair-incomplete", `Repairing the permissions in ${trust.home} reached its time limit at ${where}. Repair again: it starts over and changes only what is still wrong.`);
   }
   if (result.left > 0) {
     throw new AveHomeTrustReviewError("repair-incomplete", `Some permissions in ${result.failed.length > 0 ? named(result.failed) : trust.home} could not be repaired. Close what uses them and try again.`);

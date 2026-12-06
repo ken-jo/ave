@@ -24,7 +24,7 @@ import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { _resetAveHomePrivacyForTest, _setWindowsHomeRepairBudgetForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, parseStaleHomeInheritance, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
+import { _resetAveHomePrivacyForTest, _resumeWindowsHomeBoundaryRunsForTest, _setWindowsHomeRepairBudgetForTest, _setWindowsHomeScanTimeoutForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, parseStaleHomeInheritance, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
 import * as configurationAccess from "../ave-home-configuration-access.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../ave-home-configuration-access.js";
 import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
@@ -1306,6 +1306,37 @@ describe("stale inherited access across the home", () => {
     expect(again?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).not.toHaveProperty("accessRepaired");
     await repairAveHomeTrustItemAccess(again?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY);
     expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("runs one whole-home repair for concurrent requests, and shutdown stops it and starts no more", async () => {
+    staleFixture();
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    const settle = (run: Promise<void>) => run.then(() => undefined, (error: unknown) => error);
+    const first = settle(repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY));
+    const second = settle(repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY));
+    try {
+      expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(1);
+      expect(await first).toMatchObject({ code: "repair-incomplete" });
+      expect(await second).toMatchObject({ code: "repair-incomplete" });
+      const after = getAveHomeTrustReview();
+      expect(await settle(repairAveHomeTrustItemAccess(after?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY))).toMatchObject({ code: "repair-incomplete" });
+      expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(0);
+    } finally {
+      _resumeWindowsHomeBoundaryRunsForTest();
+    }
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("reads a whole-home scan that outlives its limit as an unchecked home", async () => {
+    const dir = legacyHome();
+    bootWithScan(dir, { stop: "budget" });
+    _setWindowsHomeScanTimeoutForTest(1);
+    try {
+      await finishAveHomeInheritanceScan();
+    } finally {
+      _setWindowsHomeScanTimeoutForTest();
+    }
+    expect(getAveHomeTrustReview()?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "inheritance-unchecked" });
   }, 120_000);
 
   it.runIf(process.platform === "win32")("names an entry that withholds the right to change its permissions as its own repair failure", async () => {
