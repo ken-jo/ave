@@ -692,7 +692,11 @@
     --depth-edge-ink: var(--shadow-ink);
     --depth-a-contact: 0.04;
     --depth-a-ambient: 0.07;
-    --depth-a-edge: 0;
+    /* The plane's 1px edge: at least as strong as the inset hairline a card
+     * had over the background, so a card on a light ground keeps its boundary
+     * now that the plane is the ground's own colour (measured: 0.09-0.10 in
+     * every light scheme). */
+    --depth-a-edge: 0.10;
     --depth-a-ring: 0.07;
     --depth-a-raise: 0.07;
     --depth-a-raise-soft: 0.12;

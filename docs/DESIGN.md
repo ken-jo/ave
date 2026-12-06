@@ -231,7 +231,7 @@ the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The 
 
 | Token | What it is |
 |---|---|
-| `--depth-plane` | contact plus ambient drop; a light 1px edge in dark |
+| `--depth-plane` | contact plus ambient drop and a 1px edge: the ink in light, at least as strong as the card hairline it replaced; a light edge in dark |
 | `--depth-raise` | lip, 1px edge, tight drop, soft drop |
 | `--depth-sink` | inner top blur plus a 1px inner hairline; also the `:active` press |
 | `--depth-sink-soft` | the shallower well for board columns and pending slots |

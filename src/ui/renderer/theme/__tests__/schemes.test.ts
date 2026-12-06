@@ -390,6 +390,21 @@ describe("curated color schemes", () => {
     expect(depth(surfaces.sink)).toBeCloseTo(-0.075, 2);
     expect(depth(tokens.card)).toBeCloseTo(0, 3);
   });
+  it("gives a light plane an edge at least as strong as the card hairline it replaced", () => {
+    // Until the canvas ground is painted, a light card is the background's own colour; its 1px edge in the shadow ink
+    // must keep the boundary main drew with a 7% near-black inset hairline on the card.
+    const css = readRepoFile("src/styles.css");
+    const alpha = Number(/--depth-a-edge:\s*([\d.]+);/.exec(css)?.[1]);
+    expect(alpha).toBeGreaterThan(0);
+    for (const scheme of SCHEMES.filter(({ shell }) => shell === "light")) {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const background = rgbHex(tokens.background);
+      const hairline = over("#09090b", rgbHex(surfaces.surface), 0.07);
+      const before = contrastRatio(hairline, background);
+      const edge = over(rgbHex(surfaces["shadow-ink"]), background, alpha);
+      expect(contrastRatio(edge, rgbHex(tokens.card)), scheme.id).toBeGreaterThanOrEqual(before);
+    }
+  });
   it("paints the glass tint and its opaque fallbacks with the same surface", () => {
     // At tint 100, under reduce-transparency and as an overlay the same element must be the same colour.
     const css = readRepoFile("src/styles.css");
