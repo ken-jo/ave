@@ -1,5 +1,6 @@
 import { mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ElectronApplication, Page } from "@playwright/test";
 import { test as base, expect } from "./fixtures.js";
 import { setWindowSize } from "./seeded-electron.js";
 
@@ -63,12 +64,18 @@ const test = base.extend({
   },
 });
 
-test("shows live origin, history and filtered uses at wide and narrow sizes", async ({ app, mainWindow }, testInfo) => {
-  await setWindowSize(app, 1280, 860);
+// Memory opens on its map; the list, detail and filters live under "Search and manage".
+async function openMemoryManagement(app: ElectronApplication, mainWindow: Page) {
   await (await app.browserWindow(mainWindow)).evaluate((window) => {
     window.webContents.send("ave:view:activate", { viewKey: "memory" });
   });
-  const panel = mainWindow.getByTestId("memory-search-panel");
+  await mainWindow.getByTestId("memory-view").getByRole("tab", { name: "Search and manage", exact: true }).click();
+  return mainWindow.getByTestId("memory-search-panel");
+}
+
+test("shows live origin, history and filtered uses at wide and narrow sizes", async ({ app, mainWindow }, testInfo) => {
+  await setWindowSize(app, 1280, 860);
+  const panel = await openMemoryManagement(app, mainWindow);
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("region", { name: "Memory scopes" })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Tell Ave in a new conversation" })).toBeVisible();
@@ -109,10 +116,7 @@ test("shows live origin, history and filtered uses at wide and narrow sizes", as
 });
 
 test("starts a conversation from the empty project memory state", async ({ app, mainWindow }) => {
-  await (await app.browserWindow(mainWindow)).evaluate((window) => {
-    window.webContents.send("ave:view:activate", { viewKey: "memory" });
-  });
-  const panel = mainWindow.getByTestId("memory-search-panel");
+  const panel = await openMemoryManagement(app, mainWindow);
   await expect(panel.getByRole("complementary", { name: "Global memories" })).toContainText(TITLE);
   await panel.getByRole("button", { name: "Tell Ave in a new conversation" }).click();
   await expect(panel).not.toBeVisible();
@@ -120,10 +124,7 @@ test("starts a conversation from the empty project memory state", async ({ app, 
 
 test("filters memories by kind and source using the keyboard at narrow and wide sizes", async ({ app, mainWindow }, testInfo) => {
   await setWindowSize(app, 1280, 860);
-  await (await app.browserWindow(mainWindow)).evaluate((window) => {
-    window.webContents.send("ave:view:activate", { viewKey: "memory" });
-  });
-  const panel = mainWindow.getByTestId("memory-search-panel");
+  const panel = await openMemoryManagement(app, mainWindow);
   const kinds = panel.getByRole("group", { name: "Kind", exact: true });
   const sources = panel.getByRole("group", { name: "Source", exact: true });
   await expect(kinds.getByRole("button", { name: "All 2", exact: true })).toBeVisible();
@@ -150,10 +151,7 @@ test("filters memories by kind and source using the keyboard at narrow and wide 
 test("shows an unavailable deleted origin consistently in the list and detail", async ({ app, mainWindow, aveHome }) => {
   unlinkSync(join(aveHome, "sessions", `${SOURCE_SESSION_ID}.jsonl`));
   unlinkSync(join(aveHome, "sessions", `${SOURCE_SESSION_ID}.meta.json`));
-  await (await app.browserWindow(mainWindow)).evaluate((window) => {
-    window.webContents.send("ave:view:activate", { viewKey: "memory" });
-  });
-  const panel = mainWindow.getByTestId("memory-search-panel");
+  const panel = await openMemoryManagement(app, mainWindow);
   const row = panel.getByRole("tabpanel", { name: /Memories/ }).getByRole("button", { name: TITLE, exact: false });
   await expect(row).toContainText("The source conversation is unavailable or was deleted.");
   await row.click();
@@ -164,10 +162,7 @@ test("shows only a failure when the usage log cannot be read", async ({ app, mai
   const usagePath = join(aveHome, "memories", "usage.jsonl");
   unlinkSync(usagePath);
   mkdirSync(usagePath);
-  await (await app.browserWindow(mainWindow)).evaluate((window) => {
-    window.webContents.send("ave:view:activate", { viewKey: "memory" });
-  });
-  const panel = mainWindow.getByTestId("memory-search-panel");
+  const panel = await openMemoryManagement(app, mainWindow);
   const failure = "Could not load memory summaries. Reopen the panel to retry.";
   await expect(panel.getByRole("alert")).toHaveText(failure);
   await expect(panel).toHaveText(failure);
