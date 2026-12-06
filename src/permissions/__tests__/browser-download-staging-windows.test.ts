@@ -1,5 +1,5 @@
 /** The browser's download staging folder through the Windows launch projections of every confined lane: the container shell request
- * handed to its launcher, the srt-win session floor and worker wrap handed to the runtime, the ACL holder's grant turn, and the
+ * handed to its launcher, the session floor and worker wrap handed to the runtime, the ACL holder's grant turn, and the
  * container holder's request handed to its native entry. A foreign host uses an in-memory drive; win32 uses real scratch directories
  * and native identity pins. Projection composers run against OS stand-ins; the cleanup regression uses a real scratch-file DACL on Windows.
  * Each lane is checked for the folder and a staged file inside it, for read, list and write, against grants that name the folder, a
@@ -736,7 +736,7 @@ describe("the browser download staging folder in a container shell's launch requ
   });
 });
 
-// srt-win confines a separate sandbox account: a read deny ACE (inheritable on a directory row) on a path or an ancestor denies reading
+// A separate sandbox account is confined by a read deny ACE (inheritable on a directory row) on a path or an ancestor denies reading
 // and listing it; otherwise the path's own DACL decides, and the Ave home's is private to its owner (boot verifies it, and the grant
 // ceiling below refuses every grant that would add the sandbox account to it).
 describe("the browser download staging folder in a container holder's native request", () => {

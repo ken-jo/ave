@@ -345,7 +345,7 @@ export function derivePluginChildEnvelope(
   inputs: PluginChildEnvelopeInputs,
 ): DelegatedWorkerConfinement {
   // The socket directory is in the BASE envelope rather than in a per-plugin grant row, and that is deliberate. It grants no reach: the directory is inside the plugin's own storage namespace, which `pluginDataDir` already sits in, so a plugin that could
-  // write one could always write the other. What it does is make the ONE place a plugin may bind a Unix socket exist for every confined child, so the spawn can register that place with ASRT unconditionally instead of only for the plugins someone remembered.
+  // write one could always write the other. What it does is make the ONE place a plugin may bind a Unix socket exist for every confined child, so the spawn can register that place with the sandbox runtime unconditionally instead of only for the plugins someone remembered.
   const socketDir = resolvePluginSocketDir(inputs.pluginDataDir);
   // No worker root: a delegated worker talks to its plugin over stdio (host protocol 5), so the child needs neither the
   // worker state directory nor the retired run/ directory, and holds no Unix-socket allow for either.
@@ -394,7 +394,7 @@ export function derivePluginChildEnvelope(
 /** What a confined child needs to exist. */
 export interface ConfinedPluginChildSpec {
   readonly pluginId: string;
-  /** Every root the child may reach, as {@link derivePluginChildEnvelope} produced it. Carried as ONE value rather than as the two directories it used to be spelled out as, so the ASRT wrap below and the delegated-worker check in `host-api-dispatcher.ts` are looking at the
+  /** Every root the child may reach, as {@link derivePluginChildEnvelope} produced it. Carried as ONE value rather than as the two directories it used to be spelled out as, so the sandbox wrap below and the delegated-worker check in `host-api-dispatcher.ts` are looking at the
    * same object rather than at two derivations of it. `envelope.write` is what this spawn GRANTS for writing, not the whole set the child can write: see the spawn's own filesystem note below, and axis 6 of the admission record in the history of `out-of-process-plugins.ts`. */
   readonly envelope: DelegatedWorkerConfinement;
   readonly assertStillValid?: () => void;

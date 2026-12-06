@@ -1,5 +1,4 @@
 // Keep boot-owned stores and runtime wiring separate from injected egress decision logic.
-// The sandbox runtime package type stays here on purpose: this callback is still handed to the package's proxy. It goes when the package dependency goes.
 import type { SandboxAskCallback } from "./sandbox-config-types.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -94,7 +93,7 @@ export interface EgressAskRuntimeDeps {
   readonly permissionManager?: PermissionManager;
 }
 
-// The callback ASRT is initialised with.
+// The callback the sandbox runtime is initialised with.
 export function createEgressAskRuntimeCallback(deps: EgressAskRuntimeDeps): SandboxAskCallback {
   const requester = createApprovalGateEgressRequester(deps.approvalGate, deps.permissionManager);
   return createEgressAskCallback({

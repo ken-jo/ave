@@ -158,7 +158,7 @@ it.each(["linux", "darwin"] as const)("never reads or registers a Windows releas
 });
 
 describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes", () => {
-  it("activates ASRT for worker confinement alone and keeps host shells unsandboxed", async () => {
+  it("activates the sandbox runtime for worker confinement alone and keeps host shells unsandboxed", async () => {
     await initSandboxGate(harness.context(false, true));
 
     expect(h.initialize).toHaveBeenCalledOnce();
@@ -201,7 +201,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(h.closeAll).toHaveBeenCalledOnce();
   });
 
-  it("skips ASRT when neither scope is requested", async () => {
+  it("skips the sandbox runtime when neither scope is requested", async () => {
     await initSandboxGate(harness.context(false, false));
 
     expect(h.initialize).not.toHaveBeenCalled();

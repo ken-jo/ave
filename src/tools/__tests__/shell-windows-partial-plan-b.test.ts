@@ -113,7 +113,7 @@ function issueWindowsPlanB(): HostShellExecutionPlan {
     kind: "asrt",
     confidence: "verified",
     platform: "win32",
-    reason: "srt-win partial",
+    reason: "partial sandbox",
     confines: { filesystem: true, process: false, network: true },
   });
   setShellSandboxRequestedAtBoot(true);

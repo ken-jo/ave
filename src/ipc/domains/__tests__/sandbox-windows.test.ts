@@ -326,7 +326,7 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
       kind: "asrt",
       confidence: "verified",
       platform,
-      reason: "ASRT active",
+      reason: "the sandbox runtime active",
       confines: { filesystem: true, process: true, network: true },
     });
     capability.setSandboxBootOutcome({
@@ -355,7 +355,7 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
     });
   });
 
-  // macOS Bash and PowerShell run only in the verified shell container; the ASRT wrap is left to hooks, extensions
+  // macOS Bash and PowerShell run only in the verified shell container; the sandbox wrap is left to hooks, extensions
   // and the terminal (architecture.md "macOS agent shells in containers"; getHostShellExecutionPlan selects "none" without it).
   it("is on when the verified macOS container carries shells", async () => {
     const capability = await bootSandbox("darwin");
@@ -368,7 +368,7 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
   it.each([
     ["never verified", undefined],
     ["failed its boundary check", { state: "unavailable", reason: "shell-start-failed" }],
-  ] as const)("does not count the ASRT wrap as shell containment on macOS when the container %s", async (_label, support) => {
+  ] as const)("does not count the sandbox wrap as shell containment on macOS when the container %s", async (_label, support) => {
     const capability = await bootSandbox("darwin");
     if (support !== undefined) capability.setContainerShellSubstrate("darwin", support);
     expect(await readShell({ osToolSandbox: true })).toEqual({

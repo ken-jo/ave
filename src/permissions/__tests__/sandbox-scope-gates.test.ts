@@ -61,7 +61,7 @@ describe("scoped sandbox gates", () => {
     expect(isShellSandboxActive()).toBe(false);
   });
 
-  it.each([true, false])("with the Linux holder route on and ASRT active, workers=%s never confines an extension on the wrap", async (workers) => {
+  it.each([true, false])("with the Linux holder route on and the sandbox runtime active, workers=%s never confines an extension on the wrap", async (workers) => {
     linuxRoute.on = true;
     try {
       setShellSandboxRequestedAtBoot(true);
@@ -95,7 +95,7 @@ describe("scoped sandbox gates", () => {
     }
   });
 
-  it("neither scope is active while ASRT is not initialized, whatever was requested", () => {
+  it("neither scope is active while the sandbox runtime is not initialized, whatever was requested", () => {
     setShellSandboxRequestedAtBoot(true);
     setPluginWorkerConfinementRequestedAtBoot(true);
 
@@ -135,7 +135,7 @@ describe("each spawn path reads only its own scope's gate", () => {
     expect(text).not.toMatch(/\b(?:isShellSandboxActive|isOsSandboxActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
   });
 
-  it("no source outside the ASRT runtime and its boot steps reads the raw gate", () => {
+  it("no source outside the sandbox runtime and its boot steps reads the raw gate", () => {
     // The inverse of the allow-lists above: a NEW spawn path that reaches for the raw state would confine (or not) by the wrong scope.
     const allowed = new Set([
       "permissions/os-sandbox.ts",

@@ -222,7 +222,7 @@ afterEach(() => {
 });
 
 describe("execution router", () => {
-  it("maps the current ASRT/plain/blocked plans without selecting the unavailable container", () => {
+  it("maps the current the sandbox runtime/plain/blocked plans without selecting the unavailable container", () => {
     const asrt = buildHostShellExecutionPlan({
       platform: "linux", requestedSandbox: true, activeCapability: fullSandbox,
     });
@@ -301,7 +301,7 @@ describe("execution router", () => {
     }
   });
 
-  it("confines a macOS shell only through its proven container, never through ASRT alone", () => {
+  it("confines a macOS shell only through its proven container, never through the sandbox runtime alone", () => {
     // Decision tree, unknown rule U2: confinement requested but not proven for this start asks a present human.
     const platform = process.platform;
     try {
@@ -375,7 +375,7 @@ describe("execution router", () => {
   });
 
   it.each([
-    ["ASRT", () => issuedSandbox()],
+    ["the sandbox runtime", () => issuedSandbox()],
     ["host", () => issuedPlain()],
   ])("selects the workload broker exclusively over the %s route", (_name, legacyPlan) => {
     const brokeredWorkloadCapability = issuedBrokeredWorkloadCapability();

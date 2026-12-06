@@ -515,7 +515,7 @@ async function openHandle(
       else exitListeners.push(listener);
     },
     stop(): void {
-      // Keep ASRT/HOME ownership until definitive child termination. A TERM-ignoring worker is escalated without releasing its confinement.
+      // Keep the sandbox runtime/HOME ownership until definitive child termination. A TERM-ignoring worker is escalated without releasing its confinement.
       stopOnce();
     },
   };

@@ -177,7 +177,7 @@ describe("shell confinement and escape rules", () => {
   });
 
   it.each([
-    { route: "an ASRT plan confining the filesystem", expected: { decision: "allow", reasonCode: "read-only-shell" },
+    { route: "a sandbox plan confining the filesystem", expected: { decision: "allow", reasonCode: "read-only-shell" },
       plan: () => buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "asrt", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }) },
     // Runtime confinement remains responsible for descendants not present in the command operands.
     { route: "the MXC container route", expected: { decision: "allow", reasonCode: "read-only-shell" },

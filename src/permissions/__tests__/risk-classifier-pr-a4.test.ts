@@ -12,7 +12,7 @@ const STRONG_CAP: SandboxCapability = {
   kind: "asrt",
   confidence: "verified",
   platform: "linux",
-  reason: "ASRT (bwrap) detected",
+  reason: "the sandbox runtime (bwrap) detected",
 };
 
 const WEAK_CAP: SandboxCapability = {

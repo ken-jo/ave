@@ -129,7 +129,7 @@ function fullDarwinSandbox(): void {
     kind: "asrt",
     confidence: "verified",
     platform: "darwin",
-    reason: "full ASRT",
+    reason: "full the sandbox runtime",
     confines: { filesystem: true, process: true, network: true },
   });
   // macOS shells run on the container route once its shell is published; the wrap alone leaves them on the no-confinement floor.
@@ -583,30 +583,30 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     expect(result[0].content).toContain("nonblank justification");
   });
 
-  it("threads one sealed full-ASRT plan through the interactive reviewer and cache key", async () => {
+  it("threads one sealed full-sandbox plan through the interactive reviewer and cache key", async () => {
     fullDarwinSandbox();
     let executedPlan: import("../../permissions/host-shell-execution-plan.js").HostShellExecutionPlan | undefined;
     let reviewerInput: import("../../permissions/permission-manager.js").ReviewerDispatchInput | undefined;
     const registry = new ToolRegistry();
     registry.register(shellProbe((ctx) => { executedPlan = ctx.hostShellExecutionPlan; }));
 
-    const pm = new PermissionManager("/tmp/nonexistent-full-asrt-review.json");
+    const pm = new PermissionManager("/tmp/nonexistent-full-sandbox-review.json");
     pm.setMode("auto");
     const checkDetailed = vi.spyOn(pm, "checkDetailed");
     setReviewerForTest(pm, { classifier: {} as never, cache: {} as never, recentlyDenied: makeRecentlyDeniedStore(join(testRoot, "recently-denied.json")) });
     pm.dispatchReviewer = vi.fn(async (_toolName, input) => {
       reviewerInput = input;
       return {
-        verdict: { level: "low" as const, reason: "full ASRT reviewed" },
+        verdict: { level: "low" as const, reason: "full the sandbox runtime reviewed" },
         cacheReason: "miss-not-found" as const,
         outcome: "fresh" as const,
-        judge: reviewerJudgeOutcomeForTest("allow", "full ASRT reviewed"),
+        judge: reviewerJudgeOutcomeForTest("allow", "full the sandbox runtime reviewed"),
       };
     }) as never;
 
     const result = await new ToolExecutor(registry, undefined, pm).executeAll(
-      [{ id: "full-asrt-review", name: "bash", input: { command: "workspace_tool reviewed" } }],
-      { sessionId: "full-asrt", permissionContext: permissionContext() },
+      [{ id: "full-sandbox-review", name: "bash", input: { command: "workspace_tool reviewed" } }],
+      { sessionId: "full-sandbox", permissionContext: permissionContext() },
     );
 
     expect(pm.dispatchReviewer).toHaveBeenCalledTimes(1);

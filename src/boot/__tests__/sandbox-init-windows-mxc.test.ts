@@ -942,7 +942,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     })).toMatchObject({ outcome: "ask" });
   });
 
-  it("never aborts on Windows: an explicit extension request without srt-win still gets contained shells and a loud warning", async () => {
+  it("never aborts on Windows: an explicit extension request without an extension backend still gets contained shells and a loud warning", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
 
@@ -1117,7 +1117,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     }
   });
 
-  it("records the withdrawn substrate when ASRT fails to initialize", async () => {
+  it("records the withdrawn substrate when the sandbox runtime fails to initialize", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.initialize.mockRejectedValue(new Error("proxy failed to bind"));
 
@@ -1518,7 +1518,7 @@ describe("release-gate record at boot", () => {
 
 describe("boot messages follow the effective plan", () => {
   const record = { ok: true, evidence: RELEASE_EVIDENCE };
-  const initLabel = () => h.logger.info.mock.calls.find(call => String(call[0]).includes("ASRT OS tool sandbox initialized"))?.[2];
+  const initLabel = () => h.logger.info.mock.calls.find(call => String(call[0]).includes("OS tool sandbox initialized"))?.[2];
   it.each([[false, "proxy only"], [true, "proxy only, shells in MXC"]] as const)(
     "names the proxy-only backend by the shells it serves (shells: %s)", async (shells, label) => {
       h.loadRecord.mockReturnValue(record);

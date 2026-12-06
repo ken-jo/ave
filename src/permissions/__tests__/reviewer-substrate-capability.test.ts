@@ -36,7 +36,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
         kind: "asrt",
         confidence: "verified",
         platform: "linux",
-        reason: "ASRT (bwrap) active — fs+process+network contained",
+        reason: "the sandbox runtime (bwrap) active — fs+process+network contained",
         confines: { filesystem: true, process: true, network: true },
       });
       setContainerShellSubstrate("linux", { state: "available" });
@@ -53,7 +53,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
   });
 
   it("relaxes macOS host-shell tools only once the boot canary proves the shell container", () => {
-    // macOS shells are not run under ASRT: only the proven container contains them. Until it is proven the shell plan is
+    // macOS shells are not run under the sandbox runtime: only the proven container contains them. Until it is proven the shell plan is
     // the unproven-confinement floor (decision tree, unknown rule U2), which the reviewer must see as weak.
     try {
       setProcessPlatform("darwin");
@@ -62,7 +62,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
         kind: "asrt",
         confidence: "verified",
         platform: "darwin",
-        reason: "ASRT (Seatbelt) active — fs+process+network contained",
+        reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
         confines: { filesystem: true, process: true, network: true },
       });
       setContainerShellSubstrate("darwin", { state: "unavailable", reason: "shell-start-failed" });
@@ -92,7 +92,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
       kind: "asrt",
       confidence: "verified",
       platform: "linux",
-      reason: "ASRT (bwrap) active — fs+process+network contained",
+      reason: "the sandbox runtime (bwrap) active — fs+process+network contained",
       confines: { filesystem: true, process: true, network: true },
     });
 
@@ -101,7 +101,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
       const cap = resolveReviewerSandboxCapability(source, "any_tool");
       expect(cap.kind).toBe("none");
       expect(cap.confidence).toBe("verified");
-      expect(cap.reason).toMatch(/worker not ASRT-wrapped/i);
+      expect(cap.reason).toMatch(/worker not sandbox-wrapped/i);
       // Machine-checkable: nothing is confined for this substrate.
       expect(cap.confines).toEqual({ filesystem: false, process: false, network: false });
       // WEAK → the reviewer CANNOT relax (no MEDIUM/HIGH → LOW downgrade).
@@ -115,7 +115,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
       kind: "asrt",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active",
+      reason: "the sandbox runtime (Seatbelt) active",
       confines: { filesystem: true, process: true, network: true },
     });
 
@@ -176,7 +176,7 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
       kind: "asrt",
       confidence: "verified",
       platform: "linux",
-      reason: "ASRT (bwrap) active",
+      reason: "the sandbox runtime (bwrap) active",
       confines: { filesystem: true, process: true, network: true },
     });
 
@@ -200,8 +200,8 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
   });
 
   it.each([
-    ["the proven Linux container", "linux", "ASRT (bwrap) active"],
-    ["the proven macOS container", "darwin", "ASRT (Seatbelt) active"],
+    ["the proven Linux container", "linux", "the sandbox runtime (bwrap) active"],
+    ["the proven macOS container", "darwin", "the sandbox runtime (Seatbelt) active"],
   ] as const)("a host bash tool contained by %s presents executionSandbox=asrt to the reviewer when the gate is ON", async (_name, platform, reason) => {
     try {
       setProcessPlatform(platform);
@@ -242,7 +242,7 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
       kind: "asrt",
       confidence: "verified",
       platform: "linux",
-      reason: "ASRT (bwrap) active",
+      reason: "the sandbox runtime (bwrap) active",
       confines: { filesystem: true, process: true, network: true },
     });
 
@@ -269,7 +269,7 @@ describe("synthetic network-only asrt — per-category relaxation gating", () =>
     kind: "asrt",
     confidence: "verified",
     platform: "win32",
-    reason: "ASRT (srt-win) active — network egress contained, no fs jail",
+    reason: "sandbox active — network egress contained, no fs jail",
     confines: { filesystem: false, process: false, network: true },
   });
 

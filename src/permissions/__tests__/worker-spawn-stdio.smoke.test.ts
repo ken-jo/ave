@@ -27,7 +27,7 @@ const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ..
 const asked = new Map();
 let nextAsk = 0;
 function curlCode(url, cb) {
-  // curl picks up the proxy ASRT bakes into the wrapped command on mac/linux.
+  // curl picks up the proxy the sandbox runtime bakes into the wrapped command on mac/linux.
   execFile("curl", ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", url],
     { timeout: 12000 }, (err, stdout) => cb(err ? null : (stdout || "").trim()));
 }

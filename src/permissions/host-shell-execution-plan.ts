@@ -210,12 +210,12 @@ function hasShellContainment(capability: SandboxCapability): boolean {
     capability.confines.process === true && capability.confines.network === true;
 }
 
-// Build the immutable plan once per invocation, after final tool category/input are known and before permission routing. It intentionally does not attempt Windows ACL grants or an ASRT wrapper for the Plan-B branch.
+// Build the immutable plan once per invocation, after final tool category/input are known and before permission routing. It intentionally does not attempt Windows ACL grants or an sandbox wrapper for the Plan-B branch.
 export function buildHostShellExecutionPlan(input: {
   platform: NodeJS.Platform;
   requestedSandbox: boolean;
   activeCapability: SandboxCapability;
-  // What would confine a sandboxed child: `mxc` only when the host's MXC route is live and `activeCapability` is that route's capability. Defaults to the ASRT wrap.
+  // What would confine a sandboxed child: `mxc` only when the host's MXC route is live and `activeCapability` is that route's capability. Defaults to the sandbox wrap.
   shellSubstrate?: "asrt" | "mxc" | "none";
   // The container route's coverage as this boot measured it (Windows MXC probe, POSIX canary). It counts only through
   // `acceptMeasuredContainerEgress` for this platform's own backend; absent or rejected means unmeasured: `unknown` raw IP.

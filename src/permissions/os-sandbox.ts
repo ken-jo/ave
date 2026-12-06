@@ -126,9 +126,9 @@ export interface TrustedSandboxSettings {
     // Trust an upstream proxy that runs on this host (cntlm, px, …) to resolve names this host cannot. Off (the default), such a name is refused, with a reason saying so: a proxy on this host resolves the name itself after Ave's check and could connect back to this host (DNS rebinding). On, the name is forwarded like to a remote upstream and treated as unverified (at most This conversation) — accepting that residual risk. A remote upstream always gets that treatment; names this host resolves are pinned either way. TRUSTED-ONLY, like the URLs.
     readonly resolvesNames?: boolean;
   };
-  // The per-destination route hook (carried ASRT patch part 4, `SandboxManager.setParentProxyRouter`). TRUSTED-ONLY. When present it replaces upstreamProxy for routing: ASRT asks it once per destination decision and dials over the answered routes in order. Boot passes the router built from the main-owned `upstreamProxy` setting (`src/permissions/upstream-proxy.ts`); the static `parentProxy` stays the explicit-empty floor, so the ambient environment is never inherited by ASRT itself.
+  // The per-destination route hook (carried the sandbox runtime patch part 4, `SandboxManager.setParentProxyRouter`). TRUSTED-ONLY. When present it replaces upstreamProxy for routing: the sandbox runtime asks it once per destination decision and dials over the answered routes in order. Boot passes the router built from the main-owned `upstreamProxy` setting (`src/permissions/upstream-proxy.ts`); the static `parentProxy` stays the explicit-empty floor, so the ambient environment is never inherited by the sandbox runtime itself.
   readonly upstreamRouter?: ParentProxyRouter;
-  // Windows-only sandbox settings (srt-win network backend). TRUSTED-ONLY — the proxy port range must agree with what the install flow WFP-permits. `proxyPortRange`: the loopback PERMIT range srt-win's egress proxy binds. Defaults to DEFAULT_WINDOWS_PROXY_PORT_RANGE when omitted (which is also what the install WFP-permits by default), so the proxy bind range always matches the WFP rule. Set explicitly only when an enterprise install used a non-default range. Has no effect off win32.
+  // Windows-only sandbox settings (egress proxy). TRUSTED-ONLY — the proxy port range must agree with what the install flow WFP-permits. `proxyPortRange`: the loopback PERMIT range the egress proxy binds. Defaults to DEFAULT_WINDOWS_PROXY_PORT_RANGE when omitted (which is also what the install WFP-permits by default), so the proxy bind range always matches the WFP rule. Set explicitly only when an enterprise install used a non-default range. Has no effect off win32.
   readonly windows?: {
     readonly proxyPortRange?: readonly [number, number];
     /** Start the proxy first and prepare session isolation concurrently. */
@@ -156,10 +156,10 @@ export interface HolderFilesystemRequest {
   readonly floorPierces?: readonly string[];
 }
 
-// `network.allowLocalBinding` opens outbound loopback to every port, which would let any sandboxed process reach any other invocation's proxy listener and be attributed to it. Ave never sets it; a config that does is a bug, refused here (the carried ASRT patch refuses the wrap as well).
+// `network.allowLocalBinding` opens outbound loopback to every port, which would let any sandboxed process reach any other invocation's proxy listener and be attributed to it. Ave never sets it; a config that does is a bug, refused here (the carried the sandbox runtime patch refuses the wrap as well).
 function assertNoLocalBinding(config: SandboxRuntimeConfig): void {
   if (config.network.allowLocalBinding === true) {
-    throw new Error("ASRT config: network.allowLocalBinding would void per-invocation egress identity; Ave never sets it");
+    throw new Error("Sandbox runtime config: network.allowLocalBinding would void per-invocation egress identity; Ave never sets it");
   }
 }
 
@@ -621,7 +621,7 @@ let active = false;
 let sandboxInitializationPending = false;
 let sandboxResetPending: Promise<void> | undefined;
 
-// Whether the ASRT runtime is initialized in this process. ASRT activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a shell spawn path asks isShellSandboxActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
+// Whether the sandbox runtime is initialized in this process. The sandbox runtime activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a shell spawn path asks isShellSandboxActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
 export function isOsSandboxActive(): boolean {
   return active;
 }
@@ -643,7 +643,7 @@ export function getWindowsConfinementRoute(): readonly unknown[] {
   return [sandboxSession, active];
 }
 
-// Host-shell spawn gate (bash / powershell tools, the workspace terminal): ASRT is active AND the shell sandbox (`features.osToolSandbox`) was requested at boot.
+// Host-shell spawn gate (bash / powershell tools, the workspace terminal): the sandbox runtime is active AND the shell sandbox (`features.osToolSandbox`) was requested at boot.
 export function isShellSandboxActive(): boolean {
   return process.platform === "win32" && active && isShellSandboxRequestedAtBoot();
 }
@@ -1159,7 +1159,7 @@ export function protectedReadDenyMatcher(floor: readonly FilesystemPathEntry[] =
   return (path) => withLocalityDecision(() => covering(canonicalizePathForMatch(path)));
 }
 
-// Keep write roots from reopening reads the floor denies. Seatbelt keeps a write grant write-only, but bubblewrap grants a write by binding the host directory read-write over the deny's tmpfs mask, which exposes everything under it. So on Linux a write root covered by the floor is not granted, for every wrap: the user's shell, plugin children and workers, bundled hooks, MCP stdio servers and the terminal all reach ASRT through the shared config that buildSandboxConfig builds. macOS keeps the root, since the grant stays write-only there. Ordinary working trees remain writable.
+// Keep write roots from reopening reads the floor denies. Seatbelt keeps a write grant write-only, but bubblewrap grants a write by binding the host directory read-write over the deny's tmpfs mask, which exposes everything under it. So on Linux a write root covered by the floor is not granted, for every wrap: the user's shell, plugin children and workers, bundled hooks, MCP stdio servers and the terminal all reach the sandbox runtime through the shared config that buildSandboxConfig builds. macOS keeps the root, since the grant stays write-only there. Ordinary working trees remain writable.
 function writeRootsOutsideReadDenies(roots: readonly string[], floor: readonly string[]): string[] {
   if (process.platform !== "linux") return [...roots];
   return withholdUnder(roots, floor, [], "write root");
@@ -1301,7 +1301,7 @@ function sensitiveDenyHomes(): string[] {
   return policyHomeAnchors();
 }
 
-// The Electron userData dirs to deny: the exact dir when a trusted caller provides it; otherwise derived from each policy home and the platform layout, without a desktop runtime import — safe for any non-renderer context. On win32 each carries its trailing separator so srt-win never materializes the deny as an empty file.
+// The Electron userData dirs to deny: the exact dir when a trusted caller provides it; otherwise derived from each policy home and the platform layout, without a desktop runtime import — safe for any non-renderer context. On win32 each carries its trailing separator so the deny is never materialized as an empty file.
 function electronUserDataDirs(userDataDir: string | undefined, homes: readonly string[]): string[] {
   if (userDataDir !== undefined) {
     return [process.platform === "win32" ? userDataDir.replace(/[/\\]+$/, "") + sep : userDataDir];
@@ -1742,11 +1742,11 @@ function getDefaultSensitiveDenyPaths(
           paths = homes.map((home) => join(home, ...entry.segments));
           break;
         case "root":
-          // POSIX-rooted (`/etc/…`). Kept literal rather than `join`ed so the string stays a seatbelt/bwrap subpath on the platforms that have it. On win32 srt-win would create it on the current drive, so windowsDenyTargets drops it at the ASRT boundary.
+          // POSIX-rooted (`/etc/…`). Kept literal rather than `join`ed so the string stays a seatbelt/bwrap subpath on the platforms that have it. On win32 it would name a path on the current drive, so windowsDenyTargets drops it at the sandbox runtime boundary.
           paths = [`/${entry.segments.join("/")}`];
           break;
         default: {
-          // Fail closed: an unrecognised anchor must not silently push `undefined` into the deny list ASRT is configured from.
+          // Fail closed: an unrecognised anchor must not silently push `undefined` into the deny list the sandbox runtime is configured from.
           const exhaustive: never = entry.anchor;
           throw new Error(
             `sensitive-path entry has an unknown anchor: ${String(exhaustive)}`,
@@ -1758,7 +1758,7 @@ function getDefaultSensitiveDenyPaths(
         if (readablePrimarySessionRoot === undefined || entry.anchor !== "ave-home" || entry.access !== "read-only") return true;
         return caseFoldForMatch(canonicalizePathForMatch(path)) !== caseFoldForMatch(readablePrimarySessionRoot);
       }).map((path) => process.platform === "win32" && entry.kind === "dir" && entry.anchor !== "root"
-        // A POSIX-rooted row never reaches srt-win (windowsDenyTargets drops it by its exact spelling), so it keeps that spelling.
+        // A POSIX-rooted row never reaches the Windows lists (windowsDenyTargets drops it by its exact spelling), so it keeps that spelling.
         ? path + sep : path);
     }),
     // Operator-selected external keys can live inside a granted workspace. Keep the same frozen literal targets as the in-process host guard.
@@ -1884,7 +1884,7 @@ interface SandboxWatchPublication {
   readonly publish: () => void;
 }
 
-// Build a fully-resolved SandboxRuntimeConfig from TRUSTED settings. Deny-by-default: when no `allowedDomains` are supplied the network section has an empty allow-list, which ASRT treats as "no egress". Weakening flags default to `false`/absent and are only set when explicitly present in the trusted `weakening` object. @internal Exported for unit tests only (the Windows-logic tests assert the win32 `windows.proxyPortRange` emission with `process.platform` forced). Not part of the module's runtime API — boot uses initializeOsSandbox.
+// Build a fully-resolved SandboxRuntimeConfig from TRUSTED settings. Deny-by-default: when no `allowedDomains` are supplied the network section has an empty allow-list, which the sandbox runtime treats as "no egress". Weakening flags default to `false`/absent and are only set when explicitly present in the trusted `weakening` object. @internal Exported for unit tests only (the Windows-logic tests assert the win32 `windows.proxyPortRange` emission with `process.platform` forced). Not part of the module's runtime API — boot uses initializeOsSandbox.
 export function buildSandboxConfig(
   trustedSettings: TrustedSandboxSettings,
   readDenyEvidence?: WindowsReadDenySnapshot | typeof gatherWindowsReadDenyEvidence,
@@ -1905,7 +1905,7 @@ export function buildSandboxConfig(
       ...(trustedSettings.weakening?.allowAllUnixSockets !== undefined
         ? { allowAllUnixSockets: trustedSettings.weakening.allowAllUnixSockets }
         : {}),
-      // macOS worker-UDS control-channel allow (the seatbelt `(subpath <dir>)` rule). Host-allocated worker control-socket dirs only. Emitted whenever present; ASRT ignores it off macOS. See the WORKER UDS header.
+      // macOS worker-UDS control-channel allow (the seatbelt `(subpath <dir>)` rule). Host-allocated worker control-socket dirs only. Emitted whenever present; the sandbox runtime ignores it off macOS. See the WORKER UDS header.
       ...(trustedSettings.allowUnixSocketDirs !== undefined &&
       trustedSettings.allowUnixSocketDirs.length > 0
         ? { allowUnixSockets: [...trustedSettings.allowUnixSocketDirs] }
@@ -1921,7 +1921,7 @@ export function buildSandboxConfig(
       },
     }, trustedSettings.deniedDomains ?? []);
 
-    // denyRead floor: ALWAYS union the centralized host-secret / sensitive read deny-list (getDefaultSensitiveReadDenyPaths) onto any caller-supplied denyRead. This is the SHARED config's read deny — the floor ASRT applies when a per-command wrap supplies NO `customConfig.filesystem.denyRead` of its own (ASRT's wrapWithSandbox does `customConfig?.filesystem?.denyRead ?? config.filesystem.denyRead` — a per-command denyRead REPLACES this, it does not union, so wraps that need this floor must restate it; see openWrapped in mcp-client.ts). Deduped, order-stable (sensitive floor first, then caller's).
+    // denyRead floor: ALWAYS union the centralized host-secret / sensitive read deny-list (getDefaultSensitiveReadDenyPaths) onto any caller-supplied denyRead. This is the SHARED config's read deny — the floor the sandbox runtime applies when a per-command wrap supplies NO `customConfig.filesystem.denyRead` of its own (the sandbox runtime's wrapWithSandbox does `customConfig?.filesystem?.denyRead ?? config.filesystem.denyRead` — a per-command denyRead REPLACES this, it does not union, so wraps that need this floor must restate it; see openWrapped in mcp-client.ts). Deduped, order-stable (sensitive floor first, then caller's).
     const sensitiveDenyRead = sensitiveReadFloorRows(trustedSettings.userDataDir);
     const denyReadUnion: PolicyFloorRow[] = [];
     const denyReadSeen = new Set<string>();
@@ -1935,7 +1935,7 @@ export function buildSandboxConfig(
         denyReadUnion.push(row);
       }
     }
-    // denyWrite floor: same boot-level belt as denyRead for callers that do not supply per-command filesystem.denyWrite. Per-command wraps still restate this SOT because ASRT's customConfig filesystem section replaces the shared arrays, but the session config now has a real persistence-vector floor too.
+    // denyWrite floor: same boot-level belt as denyRead for callers that do not supply per-command filesystem.denyWrite. Per-command wraps still restate this SOT because the sandbox runtime's customConfig filesystem section replaces the shared arrays, but the session config now has a real persistence-vector floor too.
     const writeFloor = buildSensitiveWriteFloor(trustedSettings.userDataDir, trustedSettings.resolveWindowsDocumentsPath);
     const sensitiveWritePaths = spelledPathEntries(writeFloor.entries, "denyWrite");
     const windowsAdmission = admittedWindowsPolicies.get(trustedSettings);
@@ -1996,7 +1996,7 @@ export function buildSandboxConfig(
       ...(allowRead !== undefined ? { allowRead: lists.allowRead } : {}),
     };
 
-    // Windows-only: pin the egress proxy bind range so it matches the WFP permit (the install flow permits the SAME range — see DEFAULT_WINDOWS_PROXY_PORT_RANGE). Always emitted on win32 (default range when not supplied) so the runtime config and the WFP rule never desync. Inert on mac/linux — ASRT ignores the `windows` section off Windows, but we only emit it on win32 to keep the config minimal and the non-Windows config shape unchanged. Part 6 of the carried ASRT patch reads `externalConfinement`; the package's own WindowsConfig type does not declare it.
+    // Windows-only: pin the egress proxy bind range so it matches the WFP permit (the install flow permits the SAME range — see DEFAULT_WINDOWS_PROXY_PORT_RANGE). Always emitted on win32 (default range when not supplied) so the runtime config and the WFP rule never desync. Inert on mac/linux — the sandbox runtime ignores the `windows` section off Windows, but we only emit it on win32 to keep the config minimal and the non-Windows config shape unchanged. Part 6 of the carried the sandbox runtime patch reads `externalConfinement`; the package's own WindowsConfig type does not declare it.
     const windows: (WindowsConfig & { externalConfinement?: "embedder" }) | undefined =
       process.platform === "win32"
         ? {
@@ -2300,7 +2300,7 @@ export function useAppOwnedSandboxTempRoot(): string {
   const root = appOwnedSandboxTempRoot();
   if (appOwnedTempRootReady) return root;
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  // The current name and the one ASRT keeps for compatibility. Both, because reading which one a given ASRT version prefers is a fact that can change under us, and disagreeing with ourselves would put the child somewhere neither we nor the reader expects.
+  // The current name and the one the sandbox runtime keeps for compatibility. Both, because reading which one a given the sandbox runtime version prefers is a fact that can change under us, and disagreeing with ourselves would put the child somewhere neither we nor the reader expects.
   process.env.CLAUDE_CODE_TMPDIR = root;
   process.env.CLAUDE_TMPDIR = root;
   appOwnedTempRootReady = true;
@@ -2327,7 +2327,7 @@ export function normalizeEgressUnion(
       add(d);
       continue;
     }
-    // Bare domain: emit apex + every strict subdomain to mirror Ave's dot-boundary suffix match against ASRT's exact/`*.` two-branch matcher.
+    // Bare domain: emit apex + every strict subdomain to mirror Ave's dot-boundary suffix match against the sandbox runtime's exact/`*.` two-branch matcher.
     add(d);
     add(`*.${d}`);
   }
@@ -2362,7 +2362,7 @@ export function computeDynamicEndpointHosts(
   for (const trimmed of baseUrls) {
     let hostname: string;
     try {
-      // Strip trailing dot from FQDN-style URLs (e.g. `res.openai.azure.com.`) so they normalize to the bare hostname the ASRT matcher expects.
+      // Strip trailing dot from FQDN-style URLs (e.g. `res.openai.azure.com.`) so they normalize to the bare hostname the sandbox matcher expects.
       hostname = new URL(trimmed).hostname.replace(/\.$/, "");
     } catch {
       // Malformed endpoint — NOT a wildcard, NOT an allow-all fallback. It simply contributes no host (deny-by-default per the no-fallback rule).
@@ -2452,7 +2452,7 @@ export async function annotateWithSandboxViolations(
   return annotated;
 }
 
-// One violation as ASRT's store reports it.
+// One violation as the sandbox runtime's store reports it.
 export interface SandboxViolationRecord {
   readonly line: string;
   readonly encodedCommand?: string;

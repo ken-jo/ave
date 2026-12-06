@@ -121,8 +121,5 @@ describe("the Ave home guard in a production bundle", () => {
     });
     const inputs = Object.keys(result.metafile!.inputs);
     expect(inputs).not.toContain("src/permissions/os-sandbox.ts");
-    expect(inputs.filter((path) => path.includes("sandbox-runtime"))).toEqual([]);
-    const imports = Object.values(result.metafile!.outputs).flatMap((output) => output.imports);
-    expect(imports.filter((entry) => /sandbox-runtime|srt-win/.test(entry.path))).toEqual([]);
   });
 });

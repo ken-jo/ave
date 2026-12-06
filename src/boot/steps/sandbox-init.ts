@@ -511,7 +511,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           log.info(
             posix
               ? "boot: OS sandbox session initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)"
-              : "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
+              : "boot: OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
             process.platform,
             process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : posix ? "container relay" : "wrap runtime",
             workerAllowlists.modelEndpointHosts.length,

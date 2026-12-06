@@ -5,7 +5,6 @@ const DEVELOPMENT_ENV_POLICY = [
   // Removed development bypasses retained as one-way packaged scrub tombstones.
   { name: "AVE_ALLOW_LINKED_PLUGIN_ENTRY", lifecycle: "tombstone", packaged: "scrub" },
   { name: "AVE_ALLOW_TEST_MARKETPLACE_KEYS", lifecycle: "tombstone", packaged: "scrub" },
-  { name: "AVE_ASRT_TEST_HOME", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_DEBUG_STREAM", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_DEV", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_DEV_CONSOLE", lifecycle: "active", packaged: "scrub" },

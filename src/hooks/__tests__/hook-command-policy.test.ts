@@ -102,12 +102,12 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await cleanupTmpDir(root);
 });
 
-// The Windows partial-ASRT plan: requested sandbox, srt-win active, process confinement absent.
+// The Windows partial-sandbox plan: requested sandbox, filesystem and network confined, process confinement absent.
 function windowsPartialPlan(): void {
   plans.windowsPartial = true;
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt", confidence: "verified", platform: "win32", reason: "srt-win partial",
+    kind: "asrt", confidence: "verified", platform: "win32", reason: "partial sandbox",
     confines: { filesystem: true, process: false, network: true },
   });
 }

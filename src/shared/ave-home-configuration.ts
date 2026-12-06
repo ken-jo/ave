@@ -97,7 +97,7 @@ function readRootConfigurationSources(home: string): { bytes: Partial<Record<(ty
     let identity;
     try { identity = entry(path); }
     catch (error) { present = true; diagnostics.push(`Legacy configuration could not be read safely at ${path}: ${(error as Error).message}`); continue; }
-    // A zero-byte regular file is a sandbox deny placeholder (srt-win stamps absent deny targets a write grant reaches), not legacy configuration.
+    // A zero-byte regular file is a sandbox deny placeholder (a sandbox stamps absent deny targets a write grant reaches), not legacy configuration.
     if (identity === undefined || (identity.isFile() && !identity.isSymbolicLink() && identity.size === 0)) continue;
     present = true;
     if (!identity.isFile() || identity.isSymbolicLink()) { diagnostics.push(`Legacy configuration is a link or non-regular file: ${path}`); continue; }

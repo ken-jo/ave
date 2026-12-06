@@ -88,7 +88,7 @@ describe("native host external key path protection", () => {
     expect(shellViolation("rm -f ./host-runtime/instance.sqlite", false)).toContain("Sensitive path:");
     expect(shellViolation("printf x > ./host-runtime/instance.sqlite", false)).toContain("Sensitive path:");
     const config = buildSandboxConfig({ allowedDomains: [], allowRead: [root], allowWrite: [root], denyRead: [], denyWrite: [] });
-    // Windows directory rows keep their separator for srt-win.
+    // Windows directory rows keep their separator.
     const directoryRow = directory + (process.platform === "win32" ? sep : "");
     expect(writeDenyPaths(config)).toContain(directoryRow);
     expect(entryPaths(config.filesystem.denyRead)).toContain(directoryRow);
@@ -142,7 +142,7 @@ describe("native host external key path protection", () => {
     expect(() => isSensitivePath(resolve(root, "notes.txt"))).toThrow("could not be resolved safely");
   });
 
-  it.each(["payload*.bin", "payload?.bin", "payload[1].bin"])("refuses a key path that ASRT would interpret as a glob (%s)", (name) => {
+  it.each(["payload*.bin", "payload?.bin", "payload[1].bin"])("refuses a key path that the sandbox runtime would interpret as a glob (%s)", (name) => {
     vi.stubEnv("AVE_SECRET_KEY_FILE", join(root, name));
     expect(() => getDefaultSensitiveReadDenyPaths()).toThrow("sandbox glob characters");
     expect(() => isSensitivePath(keyPath)).toThrow("sandbox glob characters");

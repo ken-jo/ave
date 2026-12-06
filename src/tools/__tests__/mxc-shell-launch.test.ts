@@ -1010,7 +1010,7 @@ describe("prepareMxcShellLaunch", () => {
     }
   });
 
-  it("refuses without the ASRT proxy, since the container would have no network path", async () => {
+  it("refuses without the sandbox proxy, since the container would have no network path", async () => {
     h.openRelay.mockRejectedValueOnce(new Error("the sandbox proxy is not running"));
     const lifecycle = createContainedShellLifecycle();
     await expect(prepareMxcShellLaunch(INPUT, lifecycle)).rejects.toThrow(/sandbox proxy is not running/);

@@ -27,7 +27,7 @@ export function isWindowsWorkspaceForeignWriter(rule: { sid: string; accessContr
 
 export function isWindowsHomeRootSafe(facts: WindowsDaclFacts): boolean {
   if (!facts.dacl?.protected) return false;
-  // Deny entries (srt-win's FILE_DELETE_CHILD deny for its sandbox account among them) remove rights and never grant any.
+  // Deny entries (a sandbox account's FILE_DELETE_CHILD deny among them) remove rights and never grant any.
   const rules = windowsGrantingRules(windowsOwnerRules(facts.dacl));
   return isOwnerOnlyDacl({ ownerSid: facts.dacl.owner, elevated: facts.elevated,
     rules: rules.filter(rule => rule.sid === facts.currentUserSid) }, facts.currentUserSid)
@@ -301,7 +301,7 @@ public static class HomeDirectoryDacl {
     string owner = security.GetOwner(typeof(SecurityIdentifier)).Value;
     return owner == user.Value || (elevated && owner == "${WINDOWS_ADMINISTRATORS_SID}");
   }
-  // A deny entry never grants access (srt-win confines its sandbox account with them), so both shapes evaluate allow entries alone.
+  // A deny entry never grants access (a sandbox confines its account with them), so both shapes evaluate allow entries alone.
   public static bool OwnerOnly(DirectorySecurity security, SecurityIdentifier user, bool elevated) {
     if (!OwnerValid(security, user, elevated) || !security.AreAccessRulesProtected) return false;
     FileSystemAccessRule rule = null;
@@ -687,7 +687,7 @@ public static class HomeDirectoryDacl {
       if (!StaleInheritance(raw.DiscretionaryAcl, user)) return "clean";
       var acl = new RawAcl(GenericAcl.AclRevision, raw.DiscretionaryAcl.Count + 1);
       int index = 0;
-      // Explicit entries are kept in order, and so is an inherited deny (srt-win's sandbox deny on the root flows here): a deny is
+      // Explicit entries are kept in order, and so is an inherited deny (a sandbox deny on the root flows here): a deny is
       // never stale, and dropping it would only widen what the sandbox account can do in the workspace.
       foreach (GenericAce ace in raw.DiscretionaryAcl) {
         if ((ace.AceFlags & AceFlags.Inherited) == 0 || InheritedDeny(ace)) acl.InsertAce(index++, ace.Copy());

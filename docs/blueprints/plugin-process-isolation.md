@@ -345,7 +345,7 @@ onStderr(), onExit() }` plus `onStdout()` for an `output-only-v1` worker, or
 earlier `socketPath`; the worker channel is its own stdio
 (`docs/design/plugin-hostapi-protocol.md` §3.3.2).
 
-- The host **keeps owning the worker process**. It must: the ASRT grant machinery,
+- The host **keeps owning the worker process**. It must: the sandbox runtime grant machinery,
   the wrapped-worker registry (`markPluginWorkerWrapped`), the Windows holder-PID
   ACL lifecycle, and `trackManagedChildProcess` all live in main.
 - Reply: `{ handleId, control, pid }`. Control traffic from the child is the
@@ -381,7 +381,7 @@ earlier `socketPath`; the worker channel is its own stdio
   plugin a live `ChildProcess`-derived handle in the same heap. Afterwards the
   plugin holds an opaque id.
 - *Corollary that must be enforced:* the isolated plugin process must **not** be
-  permitted to spawn its own workers. ASRT grants are keyed to host-allocated paths
+  permitted to spawn its own workers. The sandbox runtime grants are keyed to host-allocated paths
   and, on Windows, to a holder PID; a plugin-spawned grandchild would be outside
   that. The worker stays a child of main.
 **`startAudioCapture(request) → AudioCaptureHandle`.** Returns
@@ -578,12 +578,12 @@ way to ship a boundary that reassures without protecting.
 ### NOT gained by the process boundary alone
 
 - The child still reads `~/.ave/secrets/`, `~/.ave/sessions/`, the plugin
-  registry, and the user's home — **unless ASRT jails its filesystem**.
+  registry, and the user's home — **unless the sandbox runtime jails its filesystem**.
 - The child still opens sockets directly, bypassing the `hostFetch` allow-list —
-  **unless ASRT confines its network** (`--unshare-net` on Linux, seatbelt on macOS).
-- The child still spawns processes — **unless ASRT confines process creation**.
+  **unless the sandbox runtime confines its network** (`--unshare-net` on Linux, seatbelt on macOS).
+- The child still spawns processes — **unless the sandbox runtime confines process creation**.
 
-So the security claim is only real when the child is spawned **through the ASRT
+So the security claim is only real when the child is spawned **through the sandbox runtime
 argv wrapper**. The boundary is necessary and not sufficient, and the two halves
 have to land together (Stage 6 then Stage 7) or the intermediate state advertises
 protection it does not have.
@@ -637,7 +637,7 @@ confinement that is the entire security argument. The trade is not close.
 The deciding reason is not preference:
 
 > **`utilityProcess.fork()` makes Electron spawn its own helper binary. You cannot
-> prefix that argv.** ASRT confinement works by wrapping the command line —
+> prefix that argv.** The sandbox runtime confinement works by wrapping the command line —
 > `sandbox-exec -f <profile> <cmd>` on macOS, `bwrap … <cmd>` on Linux, srt-win on
 > Windows (`wrapWorkerCommand` in `os-sandbox.ts`). A primitive that owns its own
 > spawn cannot be wrapped. Choosing `utilityProcess` would therefore forfeit the
@@ -663,7 +663,7 @@ Secondary reasons, in order:
    line anyway has skipped that check, and the reader ends the channel — the host
    kills the child, the child treats the host as gone — rather than buffering
    without end.
-2. The child is a plain Node process, so the ASRT wrapper, the sandboxed env
+2. The child is a plain Node process, so the sandbox wrapper, the sandboxed env
    builder, and the managed-child supervision from `worker-spawn.ts` apply
    unchanged.
 
@@ -681,7 +681,7 @@ Honest cost of not using `utilityProcess`:
 ## 6. The existing worker infrastructure: reuse the confinement, not the channel
 
 `src/permissions/worker-spawn.ts` already solves the hard half of this problem for
-Python workers. Its `spawnWorker` provides: ASRT argv wrapping (`wrapWorkerCommand`),
+Python workers. Its `spawnWorker` provides: the sandbox runtime argv wrapping (`wrapWorkerCommand`),
 a per-worker control dir at `~/.ave/plugins/<pluginId>/run/<workerId>/`
 (`PLUGIN_WORKER_RUN_DIR_NAME`), the Linux `registerWorkerUnixSocketDir` shared-config
 dance (both removed for workers by host protocol 5, which gives workers stdio control
@@ -695,14 +695,14 @@ effect boundary can recognise a confined worker, and registration into
 **Decision: reuse the confinement and supervision half. Do not reuse the control
 channel.**
 
-*Reuse:* ASRT wrapping, sandboxed env construction, the Windows holder-grant
+*Reuse:* sandbox wrapping, sandboxed env construction, the Windows holder-grant
 lifecycle, managed-child tracking and shutdown drain, the wrapped-worker marking.
 Rebuilding any of these would be a second, divergent implementation of the most
 security-sensitive code in the repo.
 
 *Do not reuse:* the Unix-domain-socket control channel. That socket exists for a
 specific reason spelled out in the `worker-spawn.ts` header — the Python worker is
-an **HTTP server the host connects inbound to**, and on Linux ASRT's
+an **HTTP server the host connects inbound to**, and on Linux the sandbox runtime's
 `--unshare-net` puts it in its own network namespace, so loopback TCP does not
 reach it. A JS plugin child has no such problem: it is a JSON-RPC **server whose
 pipes the host owns**, because the host spawned it. Adding a socket would require
@@ -740,7 +740,7 @@ Named rather than hidden, because each one can move a stage estimate.
    plugins run on Windows with no install gate, warning, serialization or source
    restriction. On Windows all plugins, third-party ones included, run in the shared
    `srt-sandbox` identity — sandboxed from the host as configured, not isolated from
-   each other — an accepted risk pending an ASRT per-plugin identity
+   each other — an accepted risk pending a sandbox per-plugin identity
    (`plugin-hostapi-protocol-migration.md` §9.8 A2, decision 64).
 5. **Does the effect-enforcement gate's approval modal (`gateMutatingEffect`)
    interact badly with an async boundary?** The gate awaits a user response inside
@@ -801,7 +801,7 @@ first-party plugins, not as a shim.
 ("Plugin code can request host operations only through declared capabilities and
 HostApi methods") is a statement this work finally makes *true* rather than
 aspirational. Plugin Runtime's boundaries are all preserved. OS Execution Sandbox
-And Plugin Workers gains a second consumer of the same ASRT primitives, which is
+And Plugin Workers gains a second consumer of the same the sandbox runtime primitives, which is
 what §6 is about.
 
 ---
@@ -862,7 +862,7 @@ transport bugs. §3.6 is why this cannot be deferred.
 
 ### Stage 3 — Extract the confinement primitive
 
-*Scope.* Factor ASRT argv wrapping, sandboxed env construction, the Windows
+*Scope.* Factor the sandbox runtime argv wrapping, sandboxed env construction, the Windows
 holder-PID grant lifecycle, and managed-child registration out of `worker-spawn.ts`
 into a primitive usable by both the Python worker path and a future JS plugin child.
 The UDS half stays with the Python worker.
@@ -916,7 +916,7 @@ misbehaves in the field.
 
 ### Stage 6 — First plugin out-of-process, unconfined
 
-*Scope.* Populate the routing SOT with one plugin id. Process boundary only; no ASRT
+*Scope.* Populate the routing SOT with one plugin id. Process boundary only; no the sandbox runtime
 yet. Measure §7.3.
 
 *What proves it.* End-to-end: the pilot's tools, UI resources
@@ -983,7 +983,7 @@ where the backend cannot initialize. That means they run on
 `confined-plugin-child.test.ts` with `AVE_REQUIRE_SANDBOX_CASES=1` so a machine
 that cannot initialize fails there rather than passing quietly; they **do not run**
 on the Linux job that runs the whole suite on every pull request, because that
-runner has no bubblewrap — nothing in `.github/` or `scripts/` installs it and ASRT
+runner has no bubblewrap — nothing in `.github/` or `scripts/` installs it and the sandbox runtime
 vendors only seccomp and srt-win; and they do not run on Windows at all, being
 `runIf(darwin || linux)`. Installing bubblewrap on the Linux runner is what would
 change that, and it would also un-gate two other live-sandbox suites, which is why
@@ -995,7 +995,7 @@ it is named as an open item rather than done in passing.
 | Electron main-process APIs — the `electron` specifier by **any** resolution path (static import, bare `require`, a `require` held in a variable, `createRequire`, dynamic `import()`, a dependency's re-export). A literal grep for `require("electron")` misses both first-party plugins that are on this axis. | None — `require` throws `MODULE_NOT_FOUND`, while `process.versions.electron` still answers. Not uniform across module systems: `import("electron")` **resolves** to an inert namespace (`BrowserWindow` `undefined` on it and its `default` an empty object) and a named import fails to link with a `SyntaxError`, so the same absent capability breaks a plugin at resolution, at link, or at the call. Vendoring the package yields the binary path as a string. | Only `openExternalUrl`, `openAuthWindow`, `openAuthPartitionViewer`, `clearAuthPartition`. **No** form of `BrowserWindow`, `screen`, `session`, `ipcMain`. | Yes — asserted by `confined-plugin-child.test.ts`, which runs on macOS (CI's macOS job included) and returns without measuring on the Linux CI runner, which has no bubblewrap. Each module form is asserted separately. |
 | Process spawning | A grandchild inherits the child's fence (asserted in both directions). On Windows the sandbox does not confine process creation at all — §4's residual. | `hostApi.spawnWorker`, inside the same confinement envelope. | Yes, in both directions — asserted by `confined-plugin-child.test.ts`, which runs on macOS (CI's macOS job included) and returns without measuring on the Linux CI runner, which has no bubblewrap. |
 | Native modules (`.node`, or a dependency that loads one) | They **load**. `process.dlopen` of a prebuilt addon inside the read carve-out succeeds. It is compiled against the child binary's ABI, which is Electron's and not plain Node's, so a plain-Node prebuild breaks — and an addon is ambient code the wire cannot see, so the sandbox is the only thing between it and the OS. | None, and none is wanted. This axis is an argument for the sandbox being mandatory, not for a wire. | **No.** The measurement loaded a prebuilt addon already in this repository's dependency tree for one platform; a case pinned to that path would assert a fixture. Resolved by an addon the suite builds for the platform it runs on. |
-| The process's own identity — the values a plugin reads OFF the process to decide where to put things (`os.tmpdir()`, cwd, home). About those values *differing*, not about what may then be done with them; that is the next row, and a plugin can be broken by either alone. | The temp directory is the **plugin's**: the host creates `~/.ave/sandbox/tmp/plugin-<hex of the id>` before every spawn and sets `TMPDIR`/`TMP`/`TEMP` to it inside the wrap, after ASRT's own assignment, so `os.tmpdir()` exists. Before, ASRT substituted a temp root and created nothing, and `readdirSync`/`mkdtempSync` on it failed `ENOENT` while a recursive `mkdir` on the same path succeeded. Home is substituted with a granted throwaway; cwd is inherited from the host and is not writable — the next row's answer, not this one's. | None needed — `pluginDataDir` is granted and exists before the child starts. | Yes — asserted by `confined-plugin-child.test.ts`, which runs on macOS (CI's macOS job included) and returns without measuring on the Linux CI runner, which has no bubblewrap. |
+| The process's own identity — the values a plugin reads OFF the process to decide where to put things (`os.tmpdir()`, cwd, home). About those values *differing*, not about what may then be done with them; that is the next row, and a plugin can be broken by either alone. | The temp directory is the **plugin's**: the host creates `~/.ave/sandbox/tmp/plugin-<hex of the id>` before every spawn and sets `TMPDIR`/`TMP`/`TEMP` to it inside the wrap, after the sandbox runtime's own assignment, so `os.tmpdir()` exists. Before, the sandbox runtime substituted a temp root and created nothing, and `readdirSync`/`mkdtempSync` on it failed `ENOENT` while a recursive `mkdir` on the same path succeeded. Home is substituted with a granted throwaway; cwd is inherited from the host and is not writable — the next row's answer, not this one's. | None needed — `pluginDataDir` is granted and exists before the child starts. | Yes — asserted by `confined-plugin-child.test.ts`, which runs on macOS (CI's macOS job included) and returns without measuring on the Linux CI runner, which has no bubblewrap. |
 | **Filesystem reach** — every path the plugin touches that is not its own: a folder the user picked, an export written somewhere else, a file beside the app, a directory inherited from a version of itself that predates `pluginDataDir`. The **largest** capability the boundary removes. | Removed **asymmetrically**, so reads and writes need separate measurement. **Write** is limited to the granted `pluginDataDir`, principal temp directory, throwaway sandbox HOME and any explicitly granted directories, plus device write defaults. The pinned `@anthropic-ai/sandbox-runtime` patch removes the unconditional grants for `/tmp/claude`, `/private/tmp/claude`, `<real home>/.npm/_logs` and `<real home>/.claude/debug` on every platform. Those paths follow the ordinary Ave write grants, symlink resolution and sensitive-path floors; they have no dedicated compensating write denies. A plugin without a covering grant cannot write there. A shell granted `/tmp` retains ordinary host temp sharing, including the legacy temp path; an existing foreign-owned directory, file or symlink there does not prevent the workload from starting. `pluginRoot` remains outside the write jail, so the installed module cannot rewrite itself. A path outside the grants cannot be written even when built from values the host supplied. The resulting storage outcomes are durable data under `pluginDataDir`, refused writes outside the grants, writes under `homedir()` that disappear when the child exits, and writes in the principal temp directory that last until its next cleanup. The host sets `TMPDIR`/`TMP`/`TEMP` to that principal directory inside the wrap, after the runtime assignment, and grants it alone. The application temp root is read-denied, with each wrap re-allowing its own principal directory; mode `0o700` alone would not separate processes of the same user. Throwaway HOMEs live under `~/.ave/sandbox/home` behind the same read floor, with only the process's own HOME re-allowed. These private roots are exercised by plugin children, workers, bundled hooks and MCP stdio wraps. One residual on macOS: an approved write grant on an ancestor of `~/.ave` can write, though not read, into other processes' temp directories and HOMEs because runtime read-deny exceptions do not subtract from that write grant; the grant already covers other plugins' data directories. On Linux the private-root tmpfs masks hide those roots. On Windows, HOME remains a per-process directory under the host temp directory and uses ACL grants. **Read** is deny-only: the covering floor hides known-sensitive subpaths such as secret stores, credential stores and application `userData`, while `allowRead` re-allows regions inside it. A path outside that floor stays readable. A child can therefore list a directory under `hostRoot` while being refused a write or move there. | `hostApi.storage.*` for the plugin's own state — the wire **does** write on a plugin's behalf and deliberately cannot write anywhere else: its members take relative segments joined under `pluginDataDir`, and the containment guard refuses an absolute path outright and any join that escapes the root, so the write member is this jail expressed as an API rather than a hole through it. For a path the **user** chose there is **none**: no `hostApi` member opens a picker, and none accepts an absolute destination. "Put a file where the user asked" is the same shape as the windowing question below — a host capability with its own consent story, not a marshalling gap. | Yes, in both directions, and all four write outcomes: `confined-plugin-child.test.ts` runs under an active OS sandbox in the macOS and Linux confinement suites. |
 
 A plugin passes when every axis it touches has a mediated form **and already uses
@@ -1025,7 +1025,7 @@ Then sort each root into the four write outcomes, because three of them are not
 `homedir()` succeeds and vanishes at exit; derived from `tmpdir()` succeeds and is
 **durable** until the next start, in the plugin's own temp directory, shared with
 its own workers and hooks and with no other plugin; and anything else
-(`context.hostRoot`, `process.cwd()`, an absolute literal — ASRT's own default
+(`context.hostRoot`, `process.cwd()`, an absolute literal — the sandbox runtime's own default
 write paths included — a path from the plugin's config, a picker's return value)
 is **refused** `EPERM`. Check the middle two by name: they are the cases that
 pass. Reads need only the floor question: does it read

@@ -118,7 +118,7 @@ beforeEach(() => {
     if (cmd === "where") {
       return "C:\\Program Files\\Git\\usr\\bin\\sh.exe";
     }
-    throw new Error(`unexpected execFileSync in MCP ASRT wrap test: ${cmd}`);
+    throw new Error(`unexpected execFileSync in MCP sandbox wrap test: ${cmd}`);
   });
   __resetActiveSandboxCapabilityForTest();
   __resetWrappedMcpServersForTest();
@@ -295,7 +295,7 @@ describe("resolveReviewerSandboxCapability — MCP reviewer attribution", () => 
       kind: "asrt",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active — fs+process+network contained",
+      reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
       confines: { filesystem: true, process: true, network: true },
     });
   });

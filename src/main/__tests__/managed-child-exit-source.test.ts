@@ -416,7 +416,7 @@ describe("managed child ownership by import graph", () => {
   it("detects named, namespace, re-exported and dynamic imports of a raw primitive", () => {
     const probe = (source: string) => rawImports("src/hooks/probe.ts", source);
     expect(probe('import { resetOsSandbox as tidy } from "../permissions/os-sandbox.js";')).toEqual(["resetOsSandbox"]);
-    expect(probe('import * as asrt from "../permissions/os-sandbox.js";')).toEqual(["src/permissions/os-sandbox.ts:*"]);
+    expect(probe('import * as osSandbox from "../permissions/os-sandbox.js";')).toEqual(["src/permissions/os-sandbox.ts:*"]);
     expect(probe('export { recordManagedCleanup } from "../main/managed-child-processes.js";')).toEqual(["recordManagedCleanup"]);
     expect(probe('const home = await import("../permissions/sandbox-process-home.js");')).toEqual(["src/permissions/sandbox-process-home.ts:*"]);
     expect(probe('import { releaseEgressInvocation } from "../permissions/egress-invocations.js";')).toEqual(["releaseEgressInvocation"]);

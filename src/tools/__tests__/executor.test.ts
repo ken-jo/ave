@@ -3560,7 +3560,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       kind: "asrt",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT active for plugin workers",
+      reason: "the sandbox runtime active for plugin workers",
       confines: { filesystem: true, process: true, network: true },
     });
     markPluginWorkerWrapped("samplemail", "graph-worker");
@@ -3617,7 +3617,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       expect(results[0].is_error).not.toBe(true);
       expect(executeSpy).toHaveBeenCalledOnce();
       expect(classifier.classify).toHaveBeenCalledOnce();
-      expect(seenSandbox[0]).toContain("plugin worker 'samplemail/graph-worker' ASRT-wrapped");
+      expect(seenSandbox[0]).toContain("plugin worker 'samplemail/graph-worker' sandbox-wrapped");
     } finally {
       await cleanupTmpDir(dir);
       __resetActiveSandboxCapabilityForTest();
@@ -4123,12 +4123,12 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     );
   });
 
-  it("approvalRequest carries the genuine ASRT capability for a wrapped plugin worker", async () => {
+  it("approvalRequest carries the genuine sandbox capability for a wrapped plugin worker", async () => {
     setActiveSandboxCapability({
       kind: "asrt",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT active for plugin workers",
+      reason: "the sandbox runtime active for plugin workers",
       confines: { filesystem: true, process: true, network: true },
     });
     markPluginWorkerWrapped("test-plugin", "worker-main");
@@ -4172,7 +4172,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
         expect.objectContaining({
           sandboxCapability: expect.objectContaining({
             kind: "asrt",
-            reason: expect.stringContaining("plugin worker 'test-plugin/worker-main' ASRT-wrapped"),
+            reason: expect.stringContaining("plugin worker 'test-plugin/worker-main' sandbox-wrapped"),
           }),
         }),
       );

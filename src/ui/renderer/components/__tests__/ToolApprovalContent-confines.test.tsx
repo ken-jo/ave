@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-/** PR2 finding b; ToolApprovalContent confines honesty. The always-visible security-isolation summary must reflect per-dimension confines. Before the fix, the confines-BLIND `isWeakSandbox` printed a blanket "OS 격리 활성" for ANY verified non-none ASRT; so a write/shell tool on Windows (partial srt-win, process not confined)
+/** PR2 finding b; ToolApprovalContent confines honesty. The always-visible security-isolation summary must reflect per-dimension confines. Before the fix, the confines-BLIND `isWeakSandbox` printed a blanket "OS 격리 활성" for ANY verified non-none the sandbox runtime; so a write/shell tool on Windows (partial sandbox, process not confined)
  * wrongly read as fully isolated. Now a non-full confinement renders the partial-isolation qualifier with the per-dimension breakdown. Display-only; the relaxation control (sandboxRelaxesCategory) is untouched. Locale is pinned to Korean for renderer tests (vitest-ambient-intl.ts), so the assertions match the Korean catalog. */
 import "../../../../../test/renderer/setup.js";
 import { render, screen } from "@testing-library/react";
@@ -142,13 +142,13 @@ describe("ToolApprovalContent sandbox confines label", () => {
   });
 
 
-  it("shows the partial breakdown for a win32 partial ASRT (process not confined)", () => {
+  it("shows the partial breakdown for a win32 partial the sandbox runtime (process not confined)", () => {
     const { summary } = renderSandboxSummary(
       makeRequest({
         kind: "asrt",
         confidence: "verified",
         platform: "win32",
-        reason: "srt-win fs+network partial",
+        reason: "sandbox fs+network partial",
         confines: { filesystem: true, process: false, network: true },
       }),
     );
@@ -162,7 +162,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
     expect(summary?.textContent).not.toContain("OS 격리 활성");
   });
 
-  it("shows full-isolation active for a mac/linux full-confine ASRT", () => {
+  it("shows full-isolation active for a mac/linux full-confine the sandbox runtime", () => {
     const { summary } = renderSandboxSummary(
       makeRequest({
         kind: "asrt",
@@ -263,7 +263,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
     expect(summary?.textContent).not.toContain("HOST-ONLY-requested-unavailable-reason");
   });
   it("falls back to full-active label when confines is absent (legacy)", () => {
-    // A verified non-none ASRT with no declared confines keeps the old all-or-nothing label; preserving existing fixtures.
+    // A verified non-none the sandbox runtime with no declared confines keeps the old all-or-nothing label; preserving existing fixtures.
     const { summary } = renderSandboxSummary(
       makeRequest({
         kind: "asrt",

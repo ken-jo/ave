@@ -77,7 +77,7 @@ describe("configured saved-session access", () => {
       expect(result.content).toContain("Nobody can approve this request; do not retry.");
     }
     expect(readFileSync(transcript, "utf8")).toBe(CONTENT);
-    // Windows directory rows keep their separator for srt-win.
+    // Windows directory rows keep their separator.
     const sessionsRow = sessions + (process.platform === "win32" ? sep : "");
     expect(getDefaultSensitiveReadDenyPaths()).toContain(sessionsRow);
     // Windows shell confinement keeps the saved-session store denied for every command.

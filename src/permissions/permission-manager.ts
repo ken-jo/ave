@@ -342,9 +342,9 @@ export interface ReviewerDispatchInput {
   outOfAllowedDir?: boolean;
   // Sandbox-write LOW requires a host-computed owning root and verified path containment; manifest self-attestation carries no authority.
   ownerPluginSandboxRoot?: string;
-  // Originating external MCP stdio server id (from `Tool.mcpServerId`). Threaded so the reviewer reports the GENUINE asrt capability for a server whose worker was actually ASRT-wrapped (and so the verdict cache scopes by the real substrate). Omitted for non-MCP calls.
+  // Originating external MCP stdio server id (from `Tool.mcpServerId`). Threaded so the reviewer reports the GENUINE asrt capability for a server whose worker was actually sandbox-wrapped (and so the verdict cache scopes by the real substrate). Omitted for non-MCP calls.
   mcpServerId?: string;
-  // worker-confinement — originating plugin worker identity (from Tool pluginId/workerId). Both fields are required for plugin calls to report a genuine ASRT capability; omitted values keep the historical unwrapped plugin substrate (`none`).
+  // worker-confinement — originating plugin worker identity (from Tool pluginId/workerId). Both fields are required for plugin calls to report a genuine sandbox capability; omitted values keep the historical unwrapped plugin substrate (`none`).
   pluginId?: string;
   workerId?: string;
   // Executor-sealed substrate for canonical builtin shell invocations only.

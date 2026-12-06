@@ -260,7 +260,7 @@ export interface ApprovalRequest {
   extensionStartAnswered?: Readonly<Record<string, ExtensionStartChoice>>;
   // Permission policy.5 — trust origin classification (user-keyboard / plugin-emitted / app-emitted / llm-tool-arg / file-content). Audited; renderer may surface badge.
   trustOrigin?: string;
-  // OS-level execution sandbox SOT, surfaced to the approval dock so the user can see whether the tool will run under the ASRT OS sandbox (macOS Seatbelt / Linux bwrap) or with no isolation. Captured at request build time by the executor (and by ApprovalGate for non-tool approvals) from detectSandboxCapability; immutable thereafter. Typed as the canonical SandboxCapability (not a structural mirror) to keep the `platform: NodeJS.Platform` enum tight. Mirror declarations in the renderer type SHOULD use the same shape.
+  // OS-level execution sandbox SOT, surfaced to the approval dock so the user can see whether the tool will run under the OS sandbox (macOS Seatbelt / Linux bwrap) or with no isolation. Captured at request build time by the executor (and by ApprovalGate for non-tool approvals) from detectSandboxCapability; immutable thereafter. Typed as the canonical SandboxCapability (not a structural mirror) to keep the `platform: NodeJS.Platform` enum tight. Mirror declarations in the renderer type SHOULD use the same shape.
   sandboxCapability?: SandboxCapability;
   // Renderer-safe, allowlist-only execution substrate snapshot for a host shell action. It intentionally contains no command, CWD, directory scope, approval binding, permit, nonce, or HMAC material.
   executionPlan?: HostShellExecutionPlanAuditProjection;
@@ -1900,7 +1900,7 @@ export class ApprovalGate {
       // A sealed execution plan is the only renderer-safe authority description for canonical host shells. Its projection deliberately excludes the host capability's free-form reason, so never retain or inject the raw capability alongside it.
       ...(executionPlanAudit === undefined
         ? {
-            // Substrate-aware fallback: the gate does not get to answer the isolation question itself. `resolveReviewerSandboxCapability` is the authority the executor lane already uses, and it carries the NO-LEAK INVARIANT — never report `asrt` for a worker this process did not wrap. A process-global probe cannot honour that: it would claim host-shell ASRT confinement for a plugin/MCP call that runs in an unwrapped long-lived worker. `source` omitted ⇒ the substrate is unknown ⇒ no row, rather than a guessed one (fail closed; never fall back to "builtin", whose canonical-shell branch can legitimately report `asrt`).
+            // Substrate-aware fallback: the gate does not get to answer the isolation question itself. `resolveReviewerSandboxCapability` is the authority the executor lane already uses, and it carries the NO-LEAK INVARIANT — never report `asrt` for a worker this process did not wrap. A process-global probe cannot honour that: it would claim host-shell the sandbox runtime confinement for a plugin/MCP call that runs in an unwrapped long-lived worker. `source` omitted ⇒ the substrate is unknown ⇒ no row, rather than a guessed one (fail closed; never fall back to "builtin", whose canonical-shell branch can legitimately report `asrt`).
             sandboxCapability:
               displayedSandboxCapability,
           }

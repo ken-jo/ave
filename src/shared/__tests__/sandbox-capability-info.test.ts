@@ -8,7 +8,7 @@ import {
 } from "../sandbox-capability-info.js";
 
 describe("sandboxConfinementForPlatform", () => {
-  it("macOS confines filesystem + process + network (Seatbelt via ASRT — egress contained by the loopback proxy + strict-union allow-list)", () => {
+  it("macOS confines filesystem + process + network (Seatbelt via the sandbox runtime — egress contained by the loopback proxy + strict-union allow-list)", () => {
     expect(sandboxConfinementForPlatform("darwin", "full")).toEqual({
       filesystem: true,
       process: true,
@@ -16,7 +16,7 @@ describe("sandboxConfinementForPlatform", () => {
     });
   });
 
-  it("Linux confines filesystem + process + network (bwrap via ASRT)", () => {
+  it("Linux confines filesystem + process + network (bwrap via the sandbox runtime)", () => {
     expect(sandboxConfinementForPlatform("linux", "full")).toEqual({
       filesystem: true,
       process: true,
@@ -32,7 +32,7 @@ describe("sandboxConfinementForPlatform", () => {
     });
   });
 
-  it("Windows ASRT confines filesystem + network, but not process", () => {
+  it("Windows the sandbox runtime confines filesystem + network, but not process", () => {
     expect(sandboxConfinementForPlatform("win32", "partial")).toEqual({
       filesystem: true,
       process: false,
@@ -61,7 +61,7 @@ describe("sandboxConfinementForPlatform", () => {
     });
   });
 
-  it("claims REAL network containment on macOS when active (ASRT loopback-proxy floor)", () => {
+  it("claims REAL network containment on macOS when active (the sandbox runtime loopback-proxy floor)", () => {
     expect(sandboxConfinementForPlatform("darwin", "full").network).toBe(true);
   });
 });

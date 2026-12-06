@@ -30,7 +30,7 @@ describe("foreground approval memory — sealed host shell plan", () => {
     __resetSessionStoreForTest();
   });
 
-  it("uses the executor-sealed full-ASRT capability rather than a late live lookup", async () => {
+  it("uses the executor-sealed full-sandbox capability rather than a late live lookup", async () => {
     const finalInput = { command: "echo sealed-memory-plan" };
     const approvalCacheKey = "bash:sealed-host-plan";
     await recordApproval(
@@ -54,7 +54,7 @@ describe("foreground approval memory — sealed host shell plan", () => {
         kind: "asrt",
         confidence: "verified",
         platform: "darwin",
-        reason: "sealed full ASRT",
+        reason: "sealed full the sandbox runtime",
         confines: { filesystem: true, process: true, network: true },
       },
     });

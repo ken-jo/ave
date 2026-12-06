@@ -206,7 +206,7 @@ describe("PluginMcpHost — first-party loopback registration + round-trip", () 
       kind: "asrt",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT active",
+      reason: "the sandbox runtime active",
       confines: { filesystem: true, process: true, network: true },
     });
     markPluginWorkerWrapped("com.example.notes", "notes-worker");

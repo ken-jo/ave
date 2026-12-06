@@ -17,7 +17,7 @@ const FULL_SANDBOX = {
   kind: "asrt" as const,
   confidence: "verified" as const,
   platform: "darwin" as const,
-  reason: "full ASRT",
+  reason: "full the sandbox runtime",
   confines: { filesystem: true, process: true, network: true },
 };
 
@@ -25,7 +25,7 @@ const WINDOWS_PARTIAL_SANDBOX = {
   kind: "asrt" as const,
   confidence: "verified" as const,
   platform: "win32" as const,
-  reason: "srt-win partial",
+  reason: "partial sandbox",
   confines: { filesystem: true, process: false, network: true },
 };
 
@@ -326,7 +326,7 @@ describe("host shell execution plan", () => {
     ]) expect(other).not.toHaveProperty("installHints");
   });
   it.each(["darwin", "linux", "win32"] as const)(
-    "keeps full %s ASRT on the wrapped route",
+    "keeps full %s the sandbox runtime on the wrapped route",
     (platform) => {
       const plan = buildHostShellExecutionPlan({
         platform,
@@ -486,7 +486,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
     expect(getHostShellExecutionPlanAuditProjection(plan).substrate).toBe("mxc");
   });
 
-  it("keys the cache by substrate, so an MXC verdict never serves an ASRT-wrapped command", () => {
+  it("keys the cache by substrate, so an MXC verdict never serves an sandbox-wrapped command", () => {
     const base = { platform: "win32" as const, requestedSandbox: true, activeCapability: MXC };
     const mxc = buildHostShellExecutionPlan({ ...base, shellSubstrate: "mxc" });
     const asrt = buildHostShellExecutionPlan({ ...base, shellSubstrate: "asrt" });
@@ -584,9 +584,9 @@ describe("host shell execution plan — Windows under a boot home-privacy failur
     { label: "explicit host", requestedSandbox: true, activeCapability: MXC, executionMode: "host", expected: "ask" },
     { label: "shell scope off", requestedSandbox: false, activeCapability: NONE, expected: "ask" },
     { label: "requested sandbox unavailable", requestedSandbox: true, activeCapability: NONE, expected: "ask" },
-    { label: "partial ASRT", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_SANDBOX, expected: "ask" },
+    { label: "partial the sandbox runtime", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_SANDBOX, expected: "ask" },
     { label: "MXC", requestedSandbox: true, activeCapability: MXC, shellSubstrate: "mxc", expected: "confined" },
-    { label: "full ASRT", requestedSandbox: true, activeCapability: MXC, expected: "confined" },
+    { label: "full the sandbox runtime", requestedSandbox: true, activeCapability: MXC, expected: "confined" },
     { label: "uncontained capability", requestedSandbox: true, activeCapability: { ...NONE, kind: "asrt" as const, platform: "linux" as const }, platform: "linux", expected: "ask" },
   ] as const;
 

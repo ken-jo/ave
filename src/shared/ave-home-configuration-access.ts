@@ -264,7 +264,7 @@ function windowsBoundaryObjects(boundary: Pick<WindowsReadBoundary, "identity" |
 /**
  * A certificate goes stale whenever a certified directory's ChangeTime moves, and that is not only a foreign change: the root's
  * moves when any entry is created in it (a first boot creates logs/, plugins/, workspace/ after configuration is first read), and
- * when srt-win stamps its sandbox deny on it. A read re-verifies a stale certificate from fresh DACL facts; a write does the same,
+ * when a sandbox deny is stamped on it. A read re-verifies a stale certificate from fresh DACL facts; a write does the same,
  * and refuses only what that verification refuses, or a boundary whose directories are no longer the certified objects.
  */
 function reverifyStaleBoundary(stale: WindowsReadBoundary, directory: string): WindowsReadBoundary {

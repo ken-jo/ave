@@ -190,7 +190,7 @@ export function sandboxProcessProfileEnvironment(
       USERPROFILE: homePath,
       APPDATA: appData,
       LOCALAPPDATA: localAppData,
-      // Windows only, and it DOES take effect here: ASRT deletes the `TMPDIR` it generates on this platform ("serves no purpose on Windows and breaks msys2 tools") and sets no replacement, so the profile's own value is what the child sees. Node reads TEMP then TMP; both, so a child that consults either lands in the same place.
+      // Windows only, and it DOES take effect here: the sandbox runtime deletes the `TMPDIR` it generates on this platform ("serves no purpose on Windows and breaks msys2 tools") and sets no replacement, so the profile's own value is what the child sees. Node reads TEMP then TMP; both, so a child that consults either lands in the same place.
       TEMP: win32.join(homePath, "tmp"),
       TMP: win32.join(homePath, "tmp"),
       AVE_DOCUMENT_JOURNAL: win32.join(homePath, "document-observation", "journal.jsonl"),
@@ -214,7 +214,7 @@ export function sandboxProcessProfileEnvironment(
     XDG_DATA_HOME: join(homePath, "data"),
     XDG_CACHE_HOME: join(homePath, "cache"),
     XDG_STATE_HOME: join(homePath, "state"),
-    // NO `TMPDIR` here, deliberately. On macOS and Linux ASRT writes its own `TMPDIR=` into the sandboxed command line, which is evaluated INSIDE the sandbox and therefore wins over anything this env carries. Setting one would be a value that never applies — a comment claiming a substitution the child never sees. The POSIX temp directory is set where it CAN take effect: inside the wrap, per principal (`sandboxTempEnvLaunch`, `os-sandbox.ts`).
+    // NO `TMPDIR` here, deliberately. On macOS and Linux the sandbox runtime writes its own `TMPDIR=` into the sandboxed command line, which is evaluated INSIDE the sandbox and therefore wins over anything this env carries. Setting one would be a value that never applies — a comment claiming a substitution the child never sees. The POSIX temp directory is set where it CAN take effect: inside the wrap, per principal (`sandboxTempEnvLaunch`, `os-sandbox.ts`).
   };
 }
 
@@ -228,7 +228,7 @@ function createProfileDirectories(env: Readonly<Record<string, string>>): void {
     env.XDG_DATA_HOME,
     env.XDG_CACHE_HOME,
     env.XDG_STATE_HOME,
-    // The temp root has to EXIST, and that is the whole point of it being here. ASRT substitutes a temp root and creates nothing, so a confined child's `os.tmpdir` routinely names a directory that is not there — `readdirSync` and `mkdtempSync` fail `ENOENT` while a recursive `mkdir` on the same path succeeds. An unguarded sweep of `tmpdir` in a plugin's activation body therefore does not degrade a feature, it stops the plugin from loading.
+    // The temp root has to EXIST, and that is the whole point of it being here. The sandbox runtime substitutes a temp root and creates nothing, so a confined child's `os.tmpdir` routinely names a directory that is not there — `readdirSync` and `mkdtempSync` fail `ENOENT` while a recursive `mkdir` on the same path succeeds. An unguarded sweep of `tmpdir` in a plugin's activation body therefore does not degrade a feature, it stops the plugin from loading.
     env.TMPDIR,
     env.TEMP,
     env.TMP,

@@ -100,7 +100,7 @@ vi.mock("../../tools/shell-tools.js", async (importOriginal) => ({
     waitForAllBrokerCleanup: () => waitForAllBrokerCleanup(),
   },
 }));
-// Stands in for the sandbox runtime's reset, which on Windows spawns the private srt-win copy to release the session's ACEs.
+// Stands in for the sandbox runtime's reset.
 const releaseSandboxForExit = vi.fn(async () => { calls.push("releaseOsSandbox"); });
 vi.mock("../../permissions/os-sandbox.js", () => ({
   releaseSandboxForExit: () => releaseSandboxForExit(),
@@ -414,7 +414,7 @@ describe("OS sandbox release at quit", () => {
     expect(calls).toEqual(expect.arrayContaining(["cancelApprovals", "cancelQuestions", "closeFileLogSink"]));
   });
 
-  // The private srt-win copy is removed by an exit handler; every quit path must reset the runtime first, once its confined children are down.
+  // Every quit path must reset the runtime first, once its confined children are down.
   it("resets the runtime after the child drain and before the host closes on a clean quit", async () => {
     getServices.mockReturnValue(makeServices());
     vi.resetModules();

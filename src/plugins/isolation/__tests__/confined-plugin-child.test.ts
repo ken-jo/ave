@@ -205,7 +205,7 @@ interface Fixture {
 let fixture: Fixture | undefined;
 let retainedSandbox = false;
 let previousAveHome: string | undefined;
-/** ASRT reads this out of the HOST env when it builds the wrap and writes it as `TMPDIR` ahead of the command, where the in-wrap assignment of the
+/** The sandbox runtime reads this out of the HOST env when it builds the wrap and writes it as `TMPDIR` ahead of the command, where the in-wrap assignment of the
  * principal's directory overrides it. One case points it at an absent path to show the child never sees it, so it is restored the same way `AVE_HOME` is. */
 let previousSandboxTmpdir: string | undefined;
 
@@ -517,8 +517,8 @@ async function runProbe(
   });
 }
 
-/** A SECOND confined child, from a second plugin, reading one absolute path. Spawned through the same production spawn, and through the same production derivation, with a different `pluginRoot` and `pluginDataDir`; so the only thing the two children share is what ASRT gives every wrap. The second plugin has no declared filesystem
- * grants, so its envelope is its own two directories and the difference between the two children is exactly those directories. That is the whole question: the routing SOT's write jail is per-plugin, but the default write paths ASRT merges are not, so a path on that list is reachable by both. This returns what the second child got. */
+/** A SECOND confined child, from a second plugin, reading one absolute path. Spawned through the same production spawn, and through the same production derivation, with a different `pluginRoot` and `pluginDataDir`; so the only thing the two children share is what the sandbox runtime gives every wrap. The second plugin has no declared filesystem
+ * grants, so its envelope is its own two directories and the difference between the two children is exactly those directories. That is the whole question: the routing SOT's write jail is per-plugin, but the default write paths the sandbox runtime merges are not, so a path on that list is reachable by both. This returns what the second child got. */
 async function runCrossPluginReadProbe(
   fx: Fixture,
   reader: InstalledPlugin,
@@ -641,7 +641,7 @@ beforeEach(() => {
   // The deny floor is derived from `aveHome()`, so pointing it at the fixture is what makes `<AVE_HOME>/secrets`
   // a real denied path with a real file in it rather than an assertion about the developer's own home directory.
   process.env.AVE_HOME = fixture.aveHome;
-  // Every child here is a plugin child: it is wrapped only while plugin-worker confinement was requested at boot and ASRT is active.
+  // Every child here is a plugin child: it is wrapped only while plugin-worker confinement was requested at boot and the sandbox runtime is active.
   setPluginWorkerConfinementRequestedAtBoot(true);
 });
 
@@ -1343,7 +1343,7 @@ setTimeout(() => process.exit(0), 2000).unref?.();
 
   it.skipIf(!canCreateSymlinks())("throws rather than granting a root that is a dangling symlink", async () => {
     // The containment answer for a path that does not resolve is the nearest existing ancestor plus the missing tail, which for a link planted inside the data dir is a path INSIDE the ceiling; correct, because that is where a write through it would land today. Where
-    // the link would point once its target exists is unknowable, so the grant must not be handed to a kernel: materialisation refuses it and the plugin does not load. Note what fails here is the spawn, ahead of the wrap; an ASRT-inactive harness reaches this first.
+    // the link would point once its target exists is unknowable, so the grant must not be handed to a kernel: materialisation refuses it and the plugin does not load. Note what fails here is the spawn, ahead of the wrap; an sandbox-inactive harness reaches this first.
     const fx = fixture!;
     const dangling = join(fx.pluginDataDir, "dangling");
     symlinkSync(join(fx.root, "target-that-does-not-exist"), dangling);
@@ -1599,7 +1599,7 @@ describe("a child the host widened reaches exactly what the host widened it with
         JSON.stringify(report.writeUserRootSibling),
       ).toBe(false);
       // A granted root that did not exist is CREATED by the spawn rather than dropped from the grant. Without that the child gets an envelope smaller than the host decided and is told nothing about it:
-      // here that surfaces as this `ENOENT`, and on Linux as an allow path ASRT skips out of the bwrap argv with a debug line. Neither raises, which is why the materialisation is asserted rather than assumed.
+      // here that surfaces as this `ENOENT`, and on Linux as an allow path the sandbox runtime skips out of the bwrap argv with a debug line. Neither raises, which is why the materialisation is asserted rather than assumed.
       expect(
         report.writePendingWorkspace.ok,
         JSON.stringify(report.writePendingWorkspace),
@@ -2406,8 +2406,8 @@ export const createPlugin = async (context) => {
         launch: { kind: "entry", entryPath },
         childEntryPath,
       });
-      // The temp root ASRT itself would hand the child: read out of the HOST env while it builds the wrap, and here one that does not exist, inside `pluginDataDir` so it is write-allowed and merely absent; `/tmp/claude`'s status on an ordinary
-      // machine, where the plugin's unguarded sweep of `tmpdir()` used to stop it loading. The child must not see it: its `TMPDIR` is its plugin's own directory, assigned inside the wrap after ASRT's, and created by the host before the spawn.
+      // The temp root the sandbox runtime itself would hand the child: read out of the HOST env while it builds the wrap, and here one that does not exist, inside `pluginDataDir` so it is write-allowed and merely absent; `/tmp/claude`'s status on an ordinary
+      // machine, where the plugin's unguarded sweep of `tmpdir()` used to stop it loading. The child must not see it: its `TMPDIR` is its plugin's own directory, assigned inside the wrap after the sandbox runtime's, and created by the host before the spawn.
       const absentSandboxTmp = join(plugin.pluginDataDir, "sandbox-tmp-that-is-absent");
       expect(existsSync(absentSandboxTmp)).toBe(false);
       process.env.CLAUDE_CODE_TMPDIR = absentSandboxTmp;
@@ -2522,14 +2522,14 @@ export const createPlugin = async (context) => {
           false,
         );
 
-        // ── the temp directory the child sees, whatever ASRT would hand it ─
+        // ── the temp directory the child sees, whatever the sandbox runtime would hand it ─
         const temp = (await instance.handlers.meeting_tmpdir_probe!()) as {
           tmpdir: string;
           sweep: { ok: boolean; code?: string };
           stage: { ok: boolean; code?: string };
           create: { ok: boolean; code?: string };
         };
-        // Neither the host's own temp directory nor the root ASRT was given: the plugin's directory, which the host created
+        // Neither the host's own temp directory nor the root the sandbox runtime was given: the plugin's directory, which the host created
         // before the spawn; a holder's is the temp folder of its own staging.
         if (HOLDER_PLUGIN_CHILD) expect(temp.tmpdir).toMatch(/\/staging\/[0-9a-f]{32}\/temp$/u);
         else expect(realpathSync(temp.tmpdir)).toBe(

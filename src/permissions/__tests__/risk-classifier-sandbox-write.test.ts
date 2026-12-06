@@ -97,7 +97,7 @@ describe("RuleBasedRiskClassifier — OS-confined no-declared-write-path LOW", (
     kind: "asrt",
     confidence: "verified",
     platform: "darwin",
-    reason: "ASRT (Seatbelt) active",
+    reason: "the sandbox runtime (Seatbelt) active",
     confines: { filesystem: true, process: true, network: true },
   } as const;
 

@@ -41,7 +41,7 @@ import { configureHostResources, getConfiguredHostResources } from "./main/host-
  *   steps/remote-a2a-setup        remote A2A runtime + action controller;
  *                                 a start failure disables the feature only.
  *   steps/routines-wiring         RoutinesScheduler v2 branch wiring.
- *   steps/sandbox-init            OS tool sandbox gate + ASRT init (before
+ *   steps/sandbox-init            OS tool sandbox gate + the sandbox runtime init (before
  *                                 any MCP server or plugin process spawns).
  *   steps/mcp-setup               MCP servers + signed-artifact stores.
  *   steps/post-boot               release prep + plugin update-check timer.
@@ -815,7 +815,7 @@ export async function bootstrap(
   // boot-frozen request and active runtime, which read as "not requested"
   // until this step runs, so a spawn before it would run unconfined. The
   // StdioTransport refuses to spawn while this boot's gate is undecided.
-  // wrapWorkerCommand also refuses to build a spawn plan while ASRT is not
+  // wrapWorkerCommand also refuses to build a spawn plan while the sandbox runtime is not
   // yet active. Every input (settings, AVE_HOME privacy and trust, approval
   // gate, permission manager, the marketplace allowlist builder) exists above.
   // The network union computed at init predates pluginRuntime.load(), so

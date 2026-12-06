@@ -819,7 +819,7 @@ describe("ApprovalDock", () => {
             kind: "asrt",
             confidence: "verified",
             platform: "linux",
-            reason: "ASRT (bwrap) active — fs+process+network contained",
+            reason: "the sandbox runtime (bwrap) active — fs+process+network contained",
           },
         })]}
         onDecide={vi.fn()}

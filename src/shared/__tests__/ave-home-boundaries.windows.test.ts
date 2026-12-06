@@ -904,8 +904,8 @@ public static class NativeShortPath {
     expect(() => assertAveHomePrivacyForConfinement()).not.toThrow();
     expectBoundary(join(dir, "secrets"));
   });
-  it("keeps a home protected under srt-win's sandbox deny entries and never strips or names them", () => {
-    // srt-win's file deny stamp: (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the parent of each denied path (the home
+  it("keeps a home protected under a sandbox account's deny entries and never strips or names them", () => {
+    // A sandbox's file deny stamp: (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the parent of each denied path (the home
     // root) and (D;OICI;<write>) on the denied path (config/). Guests stands in for the srt-sandbox account.
     const dir = fixture();
     const workspace = join(dir, "workspace");
@@ -1048,7 +1048,7 @@ public static class NativeShortPath {
       }
     });
     it("treats an inherited deny on the workspace as passed down, not stale", () => {
-      // srt-win's (D;OICI;FILE_DELETE_CHILD) on a RootSafe root flows into the workspace; the rewrite keeps it and never runs for it.
+      // A sandbox's (D;OICI;FILE_DELETE_CHILD) on a RootSafe root flows into the workspace; the rewrite keeps it and never runs for it.
       const stale = (sddl: string) => native(`$raw=[System.Security.AccessControl.RawSecurityDescriptor]::new('${sddl}'.Replace('USER',$u.Value)); [HomeDirectoryDacl]::StaleInheritance($raw.DiscretionaryAcl,$u)`, home());
       expect(stale("D:AI(D;OICIID;0x40;;;BG)(A;OICIID;FA;;;USER)")).toBe("False");
       expect(stale("D:AI(A;OICIID;FA;;;USER)")).toBe("False");
@@ -1114,7 +1114,7 @@ public static class NativeShortPath {
       // Guests: a SID the test user is not a member of, so the deny never blocks the user's own read-back (native run 3: Users did).
       execFileSync(win32SystemBinary("icacls"), [dir, "/deny", "*S-1-5-32-546:(R)", "/q"], { windowsHide: true, stdio: "pipe" });
       // The inherited SYSTEM and Administrators entries still refuse the unprotected root; the deny grants nothing, so the
-      // `/remove` guidance never targets it (srt-win's sandbox deny is one), and it survives the user's fix.
+      // `/remove` guidance never targets it (a sandbox deny is one), and it survives the user's fix.
       const privacy = ensureAveHomePrivate(dir);
       expect(privacy).toMatchObject({ enforcement: "none", category: "extra-principals" });
       expect(JSON.stringify(privacy)).not.toContain("S-1-5-32-546");

@@ -14,10 +14,9 @@ import {
 const AVAILABLE = { state: "available" } as const;
 const UNAVAILABLE = { state: "unavailable", reason: "container-unavailable" } as const;
 const BUILD = "10.0.26300.9711";
-const noAccount = { srtWinReady: false };
 
 it.each([[true, false], [false, true], [true, true]] as const)("starts the relay with no backend when shell=%s and worker=%s", (shellRequested, workerRequested) => {
-  const plan = planWindowsSandbox({ shellRequested, workerRequested, mxc: UNAVAILABLE, windowsBuild: BUILD, ...noAccount });
+  const plan = planWindowsSandbox({ shellRequested, workerRequested, mxc: UNAVAILABLE, windowsBuild: BUILD });
   expect(plan.start).toBe("proxy-only");
   expect(plan.substrate).toMatchObject({
     extensions: "none", shells: shellRequested ? "approved-host" : "none", shellEgressIdentity: "shared",
@@ -51,13 +50,13 @@ describe("Windows relay and shell selection", () => {
 describe("planWindowsSandbox — MXC still checking", () => {
   const CHECKING = { state: "checking" } as const;
 
-  it("starts ASRT as if MXC were there but keeps shells off MXC until the probe passes", () => {
+  it("starts the sandbox runtime as if MXC were there but keeps shells off MXC until the probe passes", () => {
     const plan = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: CHECKING, windowsBuild: BUILD });
     expect(plan.start).toBe("proxy-only");
     expect(plan.substrate).toMatchObject({ mxc: { state: "checking" }, shells: "approved-host", shellEgressIdentity: "shared" });
   });
 
-  it("settles against the mode ASRT actually started in", () => {
+  it("settles against the mode the sandbox runtime actually started in", () => {
     const input = { shellRequested: true, workerRequested: true, windowsBuild: BUILD } as const;
     expect(windowsSubstrateFor({ ...input, mxc: AVAILABLE }, "proxy-only")).toMatchObject({ shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel" });
     // A failed probe on a proxy-only boot: the proxy keeps running and shells ask.
@@ -67,7 +66,7 @@ describe("planWindowsSandbox — MXC still checking", () => {
 });
 
 describe("Windows substrate helpers", () => {
-  it("withdraws every claim when ASRT did not start after all", () => {
+  it("withdraws every claim when the sandbox runtime did not start after all", () => {
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD });
     expect(windowsSubstrateWithoutSandbox(substrate)).toMatchObject({
       shells: "none",
@@ -117,10 +116,9 @@ describe("Windows substrate helpers", () => {
 });
 
 describe("independent holder backend selection", () => {
-  it.each([false, true])("requires a release record independently of residual account readiness %s", (srtWinReady) => {
-    const residualAccount = { srtWinReady };
+  it("requires a release record for extension containers", () => {
     const { substrate } = planWindowsSandbox({
-      shellRequested: true, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD, ...residualAccount,
+      shellRequested: true, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD,
     });
     expect(substrate.shells).toBe("mxc");
     expect(substrate.extensions).toBe("none");
@@ -191,7 +189,6 @@ describe("boot warning for requested extension confinement", () => {
   ] as const)("names why extension containers are unavailable (%s) and promises no install that would not help", (extensionMxc, reason) => {
     const warning = windowsExtensionBootWarning(windowsSubstrateFor({ ...input, ...(extensionMxc ? { extensionMxc } : {}) }, "none"));
     expect(warning).toContain(`no extension backend is available (${reason})`);
-    expect(warning).not.toContain("srt-win");
     expect(warning).not.toContain("one-time administrator install");
   });
 

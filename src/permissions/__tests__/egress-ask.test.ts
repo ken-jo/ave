@@ -76,7 +76,7 @@ const interactiveShell: ShellEgressOwner = {
   context: { sessionId: "session-1", workspaceRoot: PROJECT, approvalSurface: "interactive" },
 };
 
-// A connection as ASRT decides it: who, and what the destination resolved to.
+// A connection as the sandbox runtime decides it: who, and what the destination resolved to.
 interface Connection {
   attributionKey: string | undefined;
   identity: "listener" | "username";
@@ -90,7 +90,7 @@ const listener = (
   resolution: Connection["resolution"] = "pinned",
 ): Connection => ({ attributionKey: token, identity: "listener", addresses, resolution });
 
-// Both phases of one connection, the way the patched ASRT calls them: the name phase first, and the resolved phase only after its `true`.
+// Both phases of one connection, the way the patched the sandbox runtime calls them: the name phase first, and the resolved phase only after its `true`.
 function bothPhases(raw: SandboxAskCallback) {
   return async (params: { host: string; port: number | undefined }, connection: Connection | undefined) => {
     if (connection === undefined) return raw(params, undefined);
@@ -267,7 +267,7 @@ describe("egress ask callback — attribution", () => {
       .toBe(true);
   });
 
-  it("judges the identity by the kind of process (Windows: MXC shells, srt-win extensions)", async () => {
+  it("judges the identity by the kind of process (Windows: MXC shells and extensions)", async () => {
     const ask = bothPhases(createEgressAskCallback({
       identityStrength: (kind) => (kind === "shell" ? "kernel-channel" : "shared"),
       ownerOf: (token) => owners.get(token),
@@ -1243,7 +1243,7 @@ describe("egress ask callback — shell calls", () => {
   });
 });
 
-describe("egressAllowlistMatches (ASRT's allowedDomains matcher)", () => {
+describe("egressAllowlistMatches (the sandbox runtime's allowedDomains matcher)", () => {
   it.each([
     [["example.com"], "example.com", 443, true],
     [["example.com"], "api.example.com", 443, false],

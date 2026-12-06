@@ -717,7 +717,7 @@ describe("credential floor: browser, keychain and keyring stores through globs",
     // Sibling channels, sandboxed packages, mail clients and wallets. The
     // file names avoid Cookies/Login Data, which older `**/` patterns already
     // catch, so each probe fires through its new row (1Password also has a
-    // team-id pattern; the asrt floor table pins its rows).
+    // team-id pattern; the sandbox floor table pins its rows).
     "cat ~/Library/Application\\ Support/Google/Chrome\\ Beta/*/History",
     "ls ~/Library/Application\\ Support/Google/Chrome\\ Dev/*",
     "cat ~/Library/Application\\ Support/Microsoft\\ Edge\\ Dev/*/Login*",

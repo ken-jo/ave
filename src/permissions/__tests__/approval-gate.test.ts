@@ -1194,7 +1194,7 @@ describe("ApprovalGate", () => {
     );
   });
 
-  // NO-LEAK INVARIANT (sandbox-capability.ts): "never report `asrt` for a worker this process did not wrap". A plugin operation-grant ask runs in an unwrapped long-lived worker, so the isolation row must never claim the host-shell ASRT confinement the process itself happens to have.
+  // NO-LEAK INVARIANT (sandbox-capability.ts): "never report `asrt` for a worker this process did not wrap". A plugin operation-grant ask runs in an unwrapped long-lived worker, so the isolation row must never claim the host-shell the sandbox runtime confinement the process itself happens to have.
   it("never reports the process-global capability for a plugin execution ask", () => {
     const wc = makeMockWebContents();
     setActiveSandboxCapability({

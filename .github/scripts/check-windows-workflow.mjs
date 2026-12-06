@@ -442,7 +442,6 @@ function checkFirstPreparationLaunch(steps) {
 
 // The native launcher, fixtures and path classifier must come from checked inputs.
 const HELPER_EXECUTABLE_RE = /(?:^|[^\w-])(?:ave-job(?:-failure|-query-failure|-policy-reader-test)?|ave-path-kind(?:-hold-fixture)?|ave-path-pin-test)\.exe(?![\w.-])/u;
-const RETIRED_HELPER_RE = /(?:^|[^\w-])(?:upstream-)?srt-win(?:\.exe)?(?![\w-])/iu;
 const EXIT_ON_FAILURE = "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }";
 const HELPER_TRUST = {
   [PREPARATION_JOB]: {
@@ -587,13 +586,6 @@ function checkValidationJobs(jobs, condition) {
 
 export function checkWindowsWorkflow(workflow, inspect) {
   const { jobs } = parse(workflow);
-  for (const [jobId, job] of Object.entries(jobs)) {
-    for (const step of job.steps ?? []) {
-      if (RETIRED_HELPER_RE.test(step.run ?? "")) {
-        throw new Error(`${jobId}: ${step.name}: runs the retired sandbox helper`);
-      }
-    }
-  }
   checkArm64PathKindJob(jobs);
   const x64 = jobs[PREPARATION_JOB]?.steps?.filter(step => step.name === "Verify Windows folder classification");
   if (x64?.length !== 1 || x64[0]["timeout-minutes"] !== PATH_KIND_TIMEOUT_MINUTES) {

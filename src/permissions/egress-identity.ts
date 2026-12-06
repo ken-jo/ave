@@ -2,7 +2,7 @@
 import { egressInvocationOwner } from "./egress-invocations.js";
 import type { EgressIdentityStrength } from "../shared/sandbox-capability-info.js";
 
-// Whether ASRT opens a per-invocation listener on this platform.
+// Whether the sandbox runtime opens a per-invocation listener on this platform.
 function invocationListenersSupported(): boolean {
   return process.platform === "darwin" || process.platform === "linux";
 }

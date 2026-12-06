@@ -31,7 +31,7 @@ afterEach(() => {
 });
 describe("Windows filesystem access ordering", () => {
 
-  // ASRT 0.0.80 ranks the Windows lists in JavaScript before srt-win sees them: a write grant at or beneath a denyWrite is handed over as a read grant, and a grant at or beneath a credential file entry is dropped. The srt-win drift guard (NSIS smoke test) pins only the Rust side, so this pins the JS side: a change in either rank fails here instead of silently changing what a Windows workspace or plugin root under a write deny can do.
+  // rankWindowsFsAccess ranks the Windows lists: a write grant at or beneath a denyWrite is handed over as a read grant, and a grant at or beneath a credential file entry is dropped. A change in the rank fails here instead of silently changing what a Windows workspace or plugin root under a write deny can do.
   it("rankWindowsFsAccess keeps denyWrite over allowWrite and credentials over every grant", () => {
     const ranked = rankWindowsFsAccess({
       allowRead: ["C:/read-denied/inside"],
@@ -49,13 +49,11 @@ describe("Windows filesystem access ordering", () => {
 });
 
 describe("windows sandbox — buildSandboxConfig emits the windows section on win32", () => {
-  it("emits windows.proxyPortRange (default range) without legacy groupName on win32", () => {
+  it("emits windows.proxyPortRange (default range) on win32", () => {
     forcePlatform("win32");
     const config = buildSandboxConfig({ allowedDomains: [], strictAllowlist: true });
     expect(config.windows).toBeDefined();
     expect(config.windows?.proxyPortRange).toEqual([60080, 60089]);
-    expect((config.windows as Record<string, unknown>).groupName).toBeUndefined();
-    // ASRT 0.0.67: srt-win path is REQUIRED (no implicit vendored resolution). buildSandboxConfig must emit it from the SoT so SandboxManager.initialize can spawn the backend instead of throwing at runtime.
   });
 
   it("honors a trusted non-default proxyPortRange on win32 (enterprise install)", () => {
@@ -99,18 +97,18 @@ describe("windows sandbox — capability is fs+network partial confinement", () 
   });
 
   it("the published win32 capability declares process confinement false", () => {
-    // The shape boot.ts publishes on win32 (partial ASRT).
+    // The shape boot.ts publishes on win32 (partial the sandbox runtime).
     const winCap: SandboxCapability = {
       kind: "asrt",
       confidence: "verified",
       platform: "win32",
-      reason: "ASRT (srt-win) active — filesystem + network contained, process isolation unavailable",
+      reason: "sandbox active — filesystem + network contained, process isolation unavailable",
       confines: sandboxConfinementForPlatform("win32", "partial"),
     };
     expect(winCap.confines?.filesystem).toBe(true);
     expect(winCap.confines?.network).toBe(true);
     expect(winCap.confines?.process).toBe(false);
-    // Still a verified, non-none ASRT capability → not "weak" by the binary gate; the per-category gate is what makes it partial.
+    // Still a verified, non-none sandbox capability → not "weak" by the binary gate; the per-category gate is what makes it partial.
     expect(isWeakSandbox(winCap)).toBe(false);
   });
 });
@@ -120,27 +118,27 @@ describe("windows sandbox — PR1 sandboxRelaxesCategory now LIVE for win32", ()
     kind: "asrt",
     confidence: "verified",
     platform: "win32",
-    reason: "ASRT (srt-win) active — filesystem + network contained, process isolation unavailable",
+    reason: "sandbox active — filesystem + network contained, process isolation unavailable",
     confines: sandboxConfinementForPlatform("win32", "partial"),
   });
 
-  it("RELAXES network and filesystem-bearing categories covered by Windows ASRT", () => {
+  it("RELAXES network and filesystem-bearing categories covered by Windows the sandbox runtime", () => {
     expect(sandboxRelaxesCategory(winCap(), "network")).toBe(true);
     for (const category of ["write", "read", "meta"] as const) {
       expect(sandboxRelaxesCategory(winCap(), category)).toBe(true);
     }
   });
 
-  it("does NOT relax shell because Windows ASRT still has no process isolation", () => {
+  it("does NOT relax shell because Windows the sandbox runtime still has no process isolation", () => {
     expect(sandboxRelaxesCategory(winCap(), "shell")).toBe(false);
   });
 
-  it("mac/linux full ASRT still relaxes ALL categories (dormancy preserved)", () => {
+  it("mac/linux full the sandbox runtime still relaxes ALL categories (dormancy preserved)", () => {
     const fullCap: SandboxCapability = {
       kind: "asrt",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active — fs+process+network contained",
+      reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
       confines: sandboxConfinementForPlatform("darwin", "full"),
     };
     for (const category of ["network", "write", "shell", "read", "meta"] as const) {
@@ -151,7 +149,7 @@ describe("windows sandbox — PR1 sandboxRelaxesCategory now LIVE for win32", ()
 
 
 describe("windows sandbox — safe-env preserves SANDBOX_RUNTIME + proxy keys", () => {
-  it("propagates SANDBOX_RUNTIME (the benign Windows marker ASRT emits)", () => {
+  it("propagates SANDBOX_RUNTIME (the benign Windows marker the sandbox runtime emits)", () => {
     vi.stubEnv("PATH", "/usr/bin:/bin");
     // Preserve sandbox-injected environment values through the allowlist.
     const wrapped: NodeJS.ProcessEnv = {

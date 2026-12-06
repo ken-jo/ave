@@ -359,11 +359,11 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const potentialReason = available
       ? "Shell commands and extensions use individual containers when their routes are proven"
       : "OS sandbox is unavailable on this platform";
-    // Per scope: ASRT is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
+    // Per scope: the sandbox runtime is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
     const workerRuntime = runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
     const boot = getSandboxBootOutcome();
     // The route a default host shell takes right now; the same plan the bash and powershell tools run under,
-    // so "on" means shells are contained, not merely that ASRT is running (Windows Plan B runs shells plain).
+    // so "on" means shells are contained, not merely that the sandbox runtime is running (Windows Plan B runs shells plain).
     const shellPlan = getHostShellExecutionPlan();
     const containerShell = getContainerShellInfo();
     const containerHolder = getContainerHolderInfo();

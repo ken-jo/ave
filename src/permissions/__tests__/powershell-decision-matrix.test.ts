@@ -24,7 +24,7 @@ const PROTECTED = "ask/protected-path/protected-path/ask-forced";
 const ESCAPE = "ask/project-escape/project-escape/ask-forced";
 
 // Every PowerShell classifier change must keep this whole matrix. Columns: win32 default, win32 allow, darwin default,
-// darwin allow, on the sandboxed route (issued MXC plan on win32, ASRT on darwin). Rows marked `main:` are this
+// darwin allow, on the sandboxed route (issued MXC plan on win32, the sandbox runtime on darwin). Rows marked `main:` are this
 // branch's intended deltas from main 5c2ca0868 (`=` is unchanged): pinned MXC startup, providers and relative streams
 // unproven (row 148), FileSystem-qualified and stream-suffixed paths kept under the floor.
 const MATRIX: readonly (readonly [string, string, string, string, string])[] = [

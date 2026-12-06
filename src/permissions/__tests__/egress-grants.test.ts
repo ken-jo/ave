@@ -709,7 +709,7 @@ describe("destination networks", () => {
 });
 
 describe("destination canonicalisation", () => {
-  it("canonicalises hosts the way ASRT compares them", () => {
+  it("canonicalises hosts the way the sandbox runtime compares them", () => {
     expect(canonicalEgressHost("GitHub.COM.")).toBe("github.com");
     expect(canonicalEgressHost("[::1]")).toBe("::1");
     expect(canonicalEgressHost("::ffff:127.0.0.1")).toBe("127.0.0.1");

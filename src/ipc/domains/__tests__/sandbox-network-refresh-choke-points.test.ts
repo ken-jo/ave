@@ -28,7 +28,7 @@ vi.mock("../../../engine/conversation-loop.js", () => ({}), { virtual: true });
 
 const invoke = makeAppIpcInvoker(handlers);
 
-describe("ASRT choke-point 1 — ave:settings:update (settings.ts)", () => {
+describe("the sandbox runtime choke-point 1 — ave:settings:update (settings.ts)", () => {
   beforeEach(async () => {
     handlers.clear();
     vi.resetModules();
@@ -103,7 +103,7 @@ describe("ASRT choke-point 1 — ave:settings:update (settings.ts)", () => {
   });
 });
 
-describe("ASRT choke-point 2 — marketplace provider preset mutations (settings.ts)", () => {
+describe("the sandbox runtime choke-point 2 — marketplace provider preset mutations (settings.ts)", () => {
   beforeEach(async () => {
     handlers.clear();
     vi.resetModules();

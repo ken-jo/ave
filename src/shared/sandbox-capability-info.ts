@@ -37,7 +37,7 @@ export type SandboxGateReason =
   | "degrade-ave-home-boundary-unverified"
   | "gate-off"
   | "deps-present"
-  /** Windows: srt-win not installed, ASRT runs as the proxy for agent shells in MXC containers. */
+  /** Windows: the sandbox runtime runs as the egress proxy for agent shells in MXC containers. */
   | "activate-windows-mxc-proxy-only"
   | "degrade-windows-not-installed"
   /** Windows: the sandbox passed its startup check but failed to start (the cause is in `dependencyErrors`). */
@@ -162,7 +162,7 @@ export interface SandboxBootOutcome {
   readonly causes: readonly SandboxStartFailureCause[];
 }
 
-/** The boot outcome as the renderer receives it: everything but the raw dependency messages. Those are ASRT's English free text and can carry local
+/** The boot outcome as the renderer receives it: everything but the raw dependency messages. Those are the sandbox runtime's English free text and can carry local
  * paths (a binary location, the user name), so they stay in the main-process log; `causes` carries the same failure as codes the renderer can localize. */
 export type SandboxBootOutcomeView = Omit<SandboxBootOutcome, "dependencyErrors">;
 
@@ -177,7 +177,7 @@ export function sandboxBootOutcomeView(outcome: SandboxBootOutcome): SandboxBoot
 }
 
 /** How strongly the egress proxy knows which invocation opened a connection. - `kernel-channel`: the OS pins each confined process to its own proxy listener, so the port a connection arrives on names the invocation (Windows MXC per-container WFP;
- * `egress-invocation-listener.ts`). A process cannot present another invocation's identity. - `shared`: confined processes share one proxy endpoint and the identity is a label the client presents (ASRT's proxy username). Attribution, not a boundary between concurrent invocations. */
+ * `egress-invocation-listener.ts`). A process cannot present another invocation's identity. - `shared`: confined processes share one proxy endpoint and the identity is a label the client presents (the sandbox runtime's proxy username). Attribution, not a boundary between concurrent invocations. */
 export type EgressIdentityStrength = "kernel-channel" | "shared";
 
 /** Protocol coverage is independent of proxy endpoint scoping and identity. */
@@ -191,7 +191,7 @@ const MXC_EGRESS_PROTOCOL_COVERAGE: EgressProtocolCoverage = Object.freeze({ dns
 const MEASURED_MXC_EGRESS_PROTOCOL_COVERAGE: EgressProtocolCoverage = Object.freeze({ dns: "host-resolver", rawIp: "blocked" });
 const UNKNOWN_EGRESS_PROTOCOL_COVERAGE: EgressProtocolCoverage = Object.freeze({ dns: "unknown", rawIp: "unknown" });
 
-export function egressProtocolCoverageFor(substrate: "mxc" | "asrt" | "srt-win" | "approved-host" | "none"): EgressProtocolCoverage {
+export function egressProtocolCoverageFor(substrate: "mxc" | "asrt" | "approved-host" | "none"): EgressProtocolCoverage {
   return substrate === "mxc" ? MXC_EGRESS_PROTOCOL_COVERAGE : UNKNOWN_EGRESS_PROTOCOL_COVERAGE;
 }
 
@@ -459,11 +459,10 @@ export interface SandboxWindowsSubstrateInfo {
     | { readonly state: "unavailable"; readonly reason: SandboxMxcUnavailableReason; readonly containerBackendAbsent?: true };
   /** `major.minor.build.ubr` of the host, for the reason text; null if unread. */
   readonly windowsBuild: string | null;
-  /** Whether srt-win (the one-time administrator install) was ready at boot. */
-  /** Bash/PowerShell tool commands: each in its own MXC container (`mxc`), or; with srt-win active and no MXC; as
+  /** Bash/PowerShell tool commands: each in its own MXC container (`mxc`), or; with no MXC; as
    * an ordinary process after a per-command approval (`approved-host`), or without the sandbox at all (`none`). */
   readonly shells: "mxc" | "approved-host" | "none";
-  /** Plugin processes: under srt-win's shared account, or not confined. */
+  /** Plugin processes: each in its own MXC container, or not confined. */
   readonly extensions: "mxc" | "none";
   /** Absent only in older snapshots; absence cannot establish MXC readiness. New boot producers always set it. */
   readonly extensionPlan?: SandboxWindowsExtensionPlan;
@@ -503,7 +502,7 @@ export interface SandboxCapabilityInfo {
   potentialReason?: string;
   /** What host SHELLS run under in this process (the shell sandbox scope). */
   runtime?: SandboxRuntimeCapabilityInfo;
-  /** What EXTENSION processes run under in this process (the plugin-worker confinement scope). ASRT is one runtime, so either scope can be active while the other reports none. */
+  /** What EXTENSION processes run under in this process (the plugin-worker confinement scope). The sandbox runtime is one runtime, so either scope can be active while the other reports none. */
   workerRuntime?: SandboxRuntimeCapabilityInfo;
   /** Effective extension readiness where the host selects a POSIX holder route. */
   extensionHolderReadiness?: SandboxMacExtensionPlan["readiness"];

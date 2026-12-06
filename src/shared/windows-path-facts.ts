@@ -785,7 +785,7 @@ export function windowsOwnerRules(dacl: WindowsDacl): WindowsOwnerAccessRule[] {
 }
 
 /** A deny entry never grants access, so it cannot let another principal in: the ownership shapes evaluate allow entries alone. It is
- * how srt-win confines its sandbox account inside the home (a FILE_DELETE_CHILD deny on the root, a write deny on config/). */
+ * how a sandbox confines its account inside the home (a FILE_DELETE_CHILD deny on the root, a write deny on config/). */
 export function windowsGrantingRules<T extends { accessControlType: number }>(rules: readonly T[]): T[] {
   return rules.filter(rule => rule.accessControlType !== 1);
 }
