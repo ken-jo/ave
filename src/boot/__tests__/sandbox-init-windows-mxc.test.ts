@@ -153,12 +153,10 @@ import {
 } from "../../permissions/sandbox-capability.js";
 
 const ORIGINAL_PLATFORM = process.platform;
-const SRT_WIN_MISSING = { errors: ["no srt-win path configured"], warnings: [] };
 // Boot-path checks precede the shell start probe.
 const MXC_OK = { state: "available", windowsBuild: "10.0.26300.9711" };
 const MXC_OLD = { state: "unavailable", reason: "container-unavailable", windowsBuild: "10.0.22631.4317", detail: "no container API" };
 const NO_CONTAINER = { ...MXC_OLD, baseContainerApiPresent: false, containerBackendAbsent: true };
-const NO_ACCOUNT_BACKEND = { errors: [], warnings: [], accountBackendAbsent: true };
 const RELEASE_EVIDENCE = {
   ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
   forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
@@ -222,7 +220,6 @@ it.each([
 ] as const)("degrades before initializing the extension backend when private-directory protection fails ($category)", async ({ category, remedy, refusal }) => {
   const path = "D:/private-state/secrets";
   setAveHomePrivacyAtBoot({ enforcement: "none", home: "D:/private-state", failedPath: path, category, reason: "read-back failed" });
-  h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
   h.detectMxc.mockResolvedValue(MXC_OK);
   h.initialize.mockImplementation(async (settings) => {
     if (settings.windows?.externalConfinement !== true) assertAveHomePrivacyForConfinement();
@@ -243,16 +240,13 @@ it.each([
   await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "none" }));
 });
 
-const ACCOUNT_DEPS_READY = { errors: [], warnings: [] };
-
 it.each([
-  { label: "verified container shell", mxc: MXC_OK, deps: SRT_WIN_MISSING, containerStarted: true },
-  { label: "inconclusive container with dependencies only", mxc: MXC_OLD, deps: ACCOUNT_DEPS_READY, inactive: true },
-  { label: "inconclusive container without dependencies", mxc: MXC_OLD, deps: SRT_WIN_MISSING, inactive: true },
-  { label: "degraded after relay initialization fails", mxc: MXC_OLD, deps: ACCOUNT_DEPS_READY, initFailure: "startup", inactive: true },
-  { label: "still checking", mxc: MXC_OK, deps: NO_ACCOUNT_BACKEND, inactive: true },
-  { label: "confirmed absent", mxc: NO_CONTAINER, deps: NO_ACCOUNT_BACKEND, absent: true },
-])("defers boot and reconciliation indexing with stored false until the backend is $label", async ({ mxc, deps, absent, inactive, containerStarted, initFailure }) => {
+  { label: "verified container shell", mxc: MXC_OK, containerStarted: true },
+  { label: "inconclusive container", mxc: MXC_OLD, inactive: true },
+  { label: "degraded after relay initialization fails", mxc: MXC_OLD, initFailure: "startup", inactive: true },
+  { label: "still checking", mxc: MXC_OK, inactive: true },
+  { label: "confirmed absent", mxc: NO_CONTAINER, absent: true },
+])("defers boot and reconciliation indexing with stored false until the backend is $label", async ({ mxc, absent, inactive, containerStarted, initFailure }) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   const dir = mkdtempSync(join(tmpdir(), "ave-boot-session-index-"));
   const mainDir = join(dir, "main");
@@ -285,7 +279,6 @@ it.each([
       expect.soft(openIndex).not.toHaveBeenCalled();
 
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-      h.checkDeps.mockResolvedValue(deps);
       h.detectMxc.mockResolvedValue(mxc);
       if (initFailure === "startup") h.initialize.mockRejectedValueOnce(new Error("relay initialization failed"));
       await initSandboxGate(harness.context(Boolean(containerStarted || initFailure), false));
@@ -355,7 +348,6 @@ it.each([
   const repository = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
   try {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
@@ -412,7 +404,6 @@ it.each(["route withdrawal", "launcher identity replacement", "launcher verifica
     const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
     try {
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
       h.detectMxc.mockResolvedValue(MXC_OK);
       await initSandboxGate(harness.context(true, false));
       await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
@@ -445,7 +436,6 @@ it.each(["failed", "refused"] as const)("keeps progress and other reads responsi
   const repository = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => undefined) });
   try {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
@@ -512,7 +502,6 @@ it("refuses index work still waiting for a native answer when the store closes, 
   const repository = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => undefined) });
   try {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
@@ -553,7 +542,6 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
     const main = new WindowsSessionRepository({ aveDir: dir, ...searchIndexPolicy });
     const empty = new WindowsSessionRepository({ aveDir: emptyDir, ...searchIndexPolicy });
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(NO_ACCOUNT_BACKEND);
     h.detectMxc.mockResolvedValue(MXC_OLD);
     await initSandboxGate(harness.context(false, false));
     const openIndex = vi.spyOn(SessionSearchIndex.prototype, "open");
@@ -572,7 +560,6 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
     }
 
     markSandboxGatePendingAtBoot();
-    h.checkDeps.mockResolvedValue(ACCOUNT_DEPS_READY);
     h.initialize.mockImplementationOnce(async () => {
       h.runtimeActive.mockReturnValue(true);
       h.offlineConfinement.mockReturnValue(true);
@@ -609,7 +596,6 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
 
   it("logs a HOME parent that cannot be established and still finishes boot", async () => {
     h.establishHomesError = new Error("root not private");
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await expect(initSandboxGate(harness.context(true, false))).resolves.toBeUndefined();
     expect(h.homesCalls[0]).toBe("establish");
@@ -624,7 +610,6 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
   it.each([["passing", MXC_OK], ["failing", MXC_OLD]] as const)(
     "reports the unproved root to Settings, starting no probe, whatever the container prerequisites (%s)", async (_case, prerequisites) => {
       h.establishHomesError = new Error("root not private");
-      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
       h.detectMxc.mockResolvedValue(prerequisites);
       await initSandboxGate(harness.context(true, false));
       await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "runtime-root-unproved" } }));
@@ -651,7 +636,6 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
   });
 
   it("reports the proved root before a host prerequisites refusal", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockImplementation(async () => {
       expect(h.logger.info).toHaveBeenCalledWith({ mxcRuntimeRootState: "available" }, "boot: MXC runtime root proved");
       return MXC_OLD;
@@ -666,7 +650,6 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
 
   it("reports the container prerequisites again once a later boot proves the root", async () => {
     h.establishHomesError = new Error("root not private");
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OLD);
     await initSandboxGate(harness.context(true, false));
     __resetWindowsSandboxSubstrateForTest();
@@ -680,7 +663,6 @@ it.each([false, true])("checks background feature availability with both tool sc
   const unregister = released ? registerMxcReleaseGateEvidence(RELEASE_EVIDENCE) : undefined;
   try {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(NO_ACCOUNT_BACKEND);
     h.detectMxc.mockResolvedValue(NO_CONTAINER);
     await initSandboxGate(harness.context(false, false));
     expect(h.detectMxc).toHaveBeenCalledTimes(released ? 1 : 0);
@@ -757,19 +739,18 @@ it.each([
     '"baseContainerApiPresent":false', '"baseContainerApiPresent":true,"baseContainerApiPresent":false',
   ) },
   { label: "definitive host absence", response: HOST_CONTAINER_ABSENCE_PROBE, available: true },
-  { label: "container API present", mxc: { ...MXC_OLD, baseContainerApiPresent: true }, deps: NO_ACCOUNT_BACKEND },
-  { label: "container API fact missing", mxc: MXC_OLD, deps: NO_ACCOUNT_BACKEND },
-  { label: "contradictory container facts", mxc: { ...NO_CONTAINER, baseContainerApiPresent: true }, deps: NO_ACCOUNT_BACKEND },
-  { label: "launcher missing", mxc: { ...MXC_OLD, reason: "binary-missing" }, deps: NO_ACCOUNT_BACKEND },
-  { label: "launcher mismatched", mxc: { ...MXC_OLD, reason: "launcher-mismatch" }, deps: NO_ACCOUNT_BACKEND },
-  { label: "probe failed", mxc: { ...MXC_OLD, reason: "probe-failed" }, deps: NO_ACCOUNT_BACKEND },
-  { label: "runtime root unproved", mxc: NO_CONTAINER, deps: NO_ACCOUNT_BACKEND, rootFailed: true },
-])("projects settings and admits unconfined inference only with boot evidence: $label", async ({ mxc, deps, response, available, rootFailed }) => {
+  { label: "container API present", mxc: { ...MXC_OLD, baseContainerApiPresent: true } },
+  { label: "container API fact missing", mxc: MXC_OLD },
+  { label: "contradictory container facts", mxc: { ...NO_CONTAINER, baseContainerApiPresent: true } },
+  { label: "launcher missing", mxc: { ...MXC_OLD, reason: "binary-missing" } },
+  { label: "launcher mismatched", mxc: { ...MXC_OLD, reason: "launcher-mismatch" } },
+  { label: "probe failed", mxc: { ...MXC_OLD, reason: "probe-failed" } },
+  { label: "runtime root unproved", mxc: NO_CONTAINER, rootFailed: true },
+])("projects settings and admits unconfined inference only with boot evidence: $label", async ({ mxc, response, available, rootFailed }) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   try {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
     if (rootFailed) h.establishHomesError = new Error("root not private");
-    h.checkDeps.mockResolvedValue(deps ?? NO_ACCOUNT_BACKEND);
     const run = vi.fn(async () => ({
       code: 0, stdout: typeof response === "string" ? response : JSON.stringify(response), stderr: "",
     }));
@@ -815,7 +796,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     [true, false],
     [false, true],
   ])("starts the relay for shell=%s and worker=%s when the host has no container backend", async (shell, worker) => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OLD);
 
     await initSandboxGate(harness.context(shell, worker));
@@ -828,7 +808,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("does not probe or initialize the legacy account on a provisioned host", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OLD);
 
     await initSandboxGate(harness.context(true, true));
@@ -839,7 +818,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("withholds boot shell evidence when the measured launcher changes before publication", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const measured = { ...MXC_OK, rawIpProbe: { rawIp: "blocked", reason: "blocked", evidenceKind: "measured", reachableTargets: [], udpArrival: "absent" } };
     const result = deferred<typeof measured>();
@@ -855,7 +833,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("starts the real container probe at boot with nothing saved and carries shells in containers once it passes", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     let settle!: (value: typeof MXC_OK) => void;
     h.startProbe.mockReturnValue(new Promise(resolve => { settle = resolve; }));
@@ -876,7 +853,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("skips the container start probe when only extensions asked for confinement", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" }));
@@ -885,7 +861,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("keeps packaged extension holders unavailable without a record on proxy-only boot", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
 
     await initSandboxGate({ ...harness.context(true, true), host: createBootHostFixture({ isPackaged: true }) });
@@ -898,30 +873,34 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(isMxcExtensionBackendSelected()).toBe(false);
   });
 
-  it("MXC without srt-win: starts ASRT as the proxy only and runs agent shells in containers", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+  it.each(["shell and worker", "worker only"] as const)("starts the relay for %s confinement", async (scope) => {
+    const shells = scope === "shell and worker";
+    if (!shells) h.loadRecord.mockReturnValue({ ok: true, evidence: RELEASE_EVIDENCE });
     h.detectMxc.mockResolvedValue(MXC_OK);
 
-    await initSandboxGate(harness.context(true, true));
+    await initSandboxGate(harness.context(shells, true));
 
+    expect(h.checkDeps).not.toHaveBeenCalled();
     expect(h.initialize).toHaveBeenCalledOnce();
     expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
     expect(getSandboxBootOutcome()).toMatchObject({
-      action: "activate",
-      reason: "activate-windows-mxc-proxy-only",
-      dependencyErrors: [],
-      causes: [],
+      action: "activate", reason: "activate-windows-mxc-proxy-only", dependencyErrors: [], causes: [],
     });
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel" }));
-    expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" });
-    // Never claim confinement outside the containers.
-    expect(detectShellSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
-    expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
+    if (shells) {
+      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel" }));
+      expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
+      expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" });
+      expect(detectShellSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
+      expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
+    } else {
+      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc" }));
+      expect(detectPluginWorkerSandboxCapability()).toMatchObject({ kind: "none", reason: expect.stringContaining("container selection") });
+      const warned = h.logger.warn.mock.calls.map(call => call.find(arg => typeof arg === "string") ?? "");
+      expect(warned.filter(text => text.includes("extension confinement is ON"))).toEqual([]);
+    }
   });
 
-  it("srt-win without MXC: approved-host shells and a shared identity, with the MXC reason recorded and logged", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+  it("uses approved-host shells with shared identity and logs why containers are unavailable", async () => {
     h.detectMxc.mockResolvedValue(MXC_OLD);
 
     await initSandboxGate(harness.context(true, false));
@@ -941,7 +920,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it.each(["shell", "worker"] as const)("starts the relay with only %s confinement requested and no usable backend", async scope => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OLD);
 
     await initSandboxGate(harness.context(scope === "shell", scope === "worker"));
@@ -965,7 +943,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("never aborts on Windows: an explicit extension request without srt-win still gets contained shells and a loud warning", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
 
@@ -980,7 +957,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   it.each([["link", "boundary-link"], ["unlisted", "boundary-unlisted"]] as const)(
     "publishes an unverifiable Ave home read boundary (%s) as the privacy refusal, not the generic degrade", async (reason, category) => {
       const home = "C:\\Users\\alice\\.ave";
-      h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
       h.detectMxc.mockResolvedValue(MXC_OK);
       h.initialize.mockRejectedValue(Object.assign(new Error(`sandbox: refusing confinement: ${home}\\logs is a link or reparse point`),
         { code: "ave-home-boundary-unverified", reason, home }));
@@ -1006,7 +982,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 
   it.each([["link", "boundary-link"], ["unlisted", "boundary-unlisted"]] as const)(
     "asks for every default shell after a worker-only boot publishes an unverifiable boundary (%s)", async (reason, category) => {
-      h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
       h.detectMxc.mockResolvedValue(MXC_OK);
       h.initialize.mockRejectedValue(Object.assign(new Error("sandbox: refusing confinement"),
         { code: "ave-home-boundary-unverified", reason, home: "C:\\Users\\alice\\.ave" }));
@@ -1027,7 +1002,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     ["timeout", windowsPathKindHelperUnavailable("Windows path facts helper did not answer within 15000 ms", "ETIMEDOUT")],
     ["launch failure", windowsPathKindHelperUnavailable("Windows path facts helper could not start (ENOENT)", "ENOENT")],
   ] as const)("publishes a path-facts helper %s during the boundary pin as helper-unavailable: no waiver, shells are denied", async (_label, cause) => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.initialize.mockRejectedValue(Object.assign(new Error("sandbox: refusing confinement, the Ave home read boundary cannot be projected", { cause }),
       { code: "ave-home-boundary-unverified", reason: "unlisted", home: "C:\\Users\\alice\\.ave" }));
@@ -1048,7 +1022,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   // A profile-child home's container deny rows are pinned through the same helper, so a proxy-only start cannot isolate it.
   it("refuses contained shells on a proxy-only start when the home privacy helper gave no answer", async () => {
     setAveHomePrivacyAtBoot({ enforcement: "none", home: "C:\\Users\\alice\\.ave", category: "helper-unavailable", reason: "no answer" });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const context = harness.context(true, true);
 
@@ -1064,7 +1037,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 
   it("keeps the proxy-only container route for an approvable home privacy failure", async () => {
     setAveHomePrivacyAtBoot({ enforcement: "none", home: "C:\\Users\\alice\\.ave", category: "read-back-failed", reason: "read-back failed" });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
 
     await initSandboxGate(harness.context(true, true));
@@ -1074,7 +1046,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("keeps the ordinary sandbox-off plan when a worker-only boot fails for another reason", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.initialize.mockRejectedValue(Object.assign(new Error("proxy failed to bind"), { code: "EADDRINUSE" }));
 
@@ -1087,7 +1058,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("puts shells on the forced ask when the proxy-only start itself fails", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.initialize.mockRejectedValue(Object.assign(new Error("proxy failed to bind"), { code: "EADDRINUSE" }));
 
@@ -1104,7 +1074,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("keeps the generic Windows degrade for any other initialization failure", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OLD);
     h.initialize.mockRejectedValue(Object.assign(new Error("proxy failed to bind"), { code: "EADDRINUSE" }));
 
@@ -1120,7 +1089,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     { label: "a local helper failure", rows: [{ row: "C:\\alice\\.ssh", reason: "helper-unavailable" as const }], cause: "windows-deny-path-unenforceable", kind: "path" },
     { label: "a share next to a device row", rows: [{ row: "\\\\srv\\s\\x", reason: "share" as const }, { row: "\\\\.\\pipe\\x", reason: "device" as const }], cause: "windows-deny-path-unenforceable", kind: "path" },
   ])("routes an unenforceable Windows deny on $label to the forced sandbox-unavailable question with its own cause, never a proxy-only retry", async ({ rows, cause, kind }) => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.initialize.mockRejectedValue(new ObligationRefusedError(rows));
     try {
@@ -1138,7 +1106,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("clears an earlier deny refusal after Windows sandbox initialization succeeds", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     setWindowsDenyUnenforceableAtBoot("path");
     try {
@@ -1151,7 +1118,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("records the withdrawn substrate when ASRT fails to initialize", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.initialize.mockRejectedValue(new Error("proxy failed to bind"));
 
@@ -1163,10 +1129,9 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getHostShellExecutionPlan().substrate).not.toBe("mxc");
   });
 
-  it("does not retry a failed srt-win start when MXC is unavailable", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+  it("does not retry relay startup when the relay fails and containers are unavailable", async () => {
     h.detectMxc.mockResolvedValue(MXC_OLD);
-    h.initialize.mockRejectedValue(new Error("srt-win acl stamp timed out after 60000ms"));
+    h.initialize.mockRejectedValue(new Error("relay failed to bind"));
 
     await initSandboxGate(harness.context(true, false));
 
@@ -1176,7 +1141,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("does not wait for the PowerShell start probe: shells take the approved route while it is checking", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;
     h.startProbe.mockReturnValue(new Promise((resolve) => { finishProbe = resolve; }));
@@ -1196,7 +1160,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("reports a status change once the start probe settles, with the settled plan already readable", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;
     h.startProbe.mockReturnValue(new Promise((resolve) => { finishProbe = resolve; }));
@@ -1222,7 +1185,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     { rawIp: "unknown", reason: "raw-ip-reachable", reachableTargets: ["udp"], udpArrival: "arrived" },
     { rawIp: "unknown", reason: "ipv6-unmeasured", reachableTargets: [], udpArrival: "absent" },
   ])("publishes the start measurement with the available shell route ($reason, $evidenceKind)", async (rawIpProbe) => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.startProbe.mockResolvedValue({ ...MXC_OK, rawIpProbe });
     const published = new Set<NonNullable<ReturnType<typeof getWindowsSandboxSubstrate>>>();
@@ -1247,7 +1209,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     const { probeMxcPowerShellStart } = await vi.importActual<typeof import("../../permissions/mxc-windows.js")>(
       "../../permissions/mxc-windows.js",
     );
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const epoch = 1_800_000_000_000;
     const run = vi.fn<import("../../permissions/mxc-windows.js").DetectMxcSupportDeps["run"]>();
@@ -1289,7 +1250,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("keeps the approved route and records the reason when PowerShell cannot start in a container", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;
     h.startProbe.mockReturnValue(new Promise((resolve) => { finishProbe = resolve; }));
@@ -1340,7 +1300,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       if (!sink) throw new Error("Missing file log sink");
       const fileLogger = createLogger("sandbox-init");
       h.logger.warn.mockImplementation((...args) => Reflect.apply(fileLogger.warn, fileLogger, args));
-      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
       h.detectMxc.mockResolvedValue(MXC_OK);
       const address = "192.168.111.29";
       const sid = "S-1-15-3-7";
@@ -1377,7 +1336,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   });
 
   it("drops a probe result that arrives after the record was replaced", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;
     h.startProbe.mockReturnValue(new Promise((resolve) => { finishProbe = resolve; }));
@@ -1396,7 +1354,6 @@ describe("release-gate record at boot", () => {
 
   it("registers a valid record and selects extension containers on a host with container prerequisites", async () => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
     expect(h.loadRecord).toHaveBeenCalledOnce();
@@ -1414,7 +1371,6 @@ describe("release-gate record at boot", () => {
     ["build-mismatch", "warn"],
   ] as const)("keeps extension containers unavailable with a %s record", async (reason, level) => {
     h.loadRecord.mockReturnValue({ ok: false, reason });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
     expect(hasMxcReleaseGateEvidence()).toBe(false);
@@ -1426,7 +1382,6 @@ describe("release-gate record at boot", () => {
 
   it("keeps the host's own reason, so each start asks, when the host has no container backend", async () => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(NO_CONTAINER);
     await initSandboxGate(harness.context(false, true));
     expect(hasMxcReleaseGateEvidence()).toBe(true);
@@ -1437,7 +1392,6 @@ describe("release-gate record at boot", () => {
 
   it("names the unobserved field of a registered record", async () => {
     h.loadRecord.mockReturnValue(record({ ...RELEASE_EVIDENCE, directEgressRefused: false }));
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
     expect(hasMxcReleaseGateEvidence()).toBe(false);
@@ -1446,23 +1400,8 @@ describe("release-gate record at boot", () => {
     }));
   });
 
-  it("starts the proxy-only gate for worker-only confinement without srt-win and warns nothing", async () => {
-    h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    await initSandboxGate(harness.context(false, true));
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc" }));
-    expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
-    expect(h.initialize).toHaveBeenCalledOnce();
-    expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
-    expect(detectPluginWorkerSandboxCapability()).toMatchObject({ kind: "none", reason: expect.stringContaining("container selection") });
-    const warned = h.logger.warn.mock.calls.map(call => call.find(arg => typeof arg === "string") ?? "");
-    expect(warned.filter(text => text.includes("extension confinement is ON"))).toEqual([]);
-  });
-
   it("selects certified extension containers without consulting residual account readiness", async () => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue(ACCOUNT_DEPS_READY);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
     expect(h.checkDeps).not.toHaveBeenCalled();
@@ -1488,7 +1427,6 @@ describe("release-gate record at boot", () => {
     "settles a shared container loss ($reason, $detail) to the per-start ask before boot completes (shells: $shells)",
     async ({ reason, detail, shells }) => {
       h.loadRecord.mockReturnValue(record());
-      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
       h.detectMxc.mockResolvedValue(MXC_OK);
       h.startProbe.mockResolvedValue(failedStart({ reason, detail }));
       await initSandboxGate(harness.context(shells, true));
@@ -1504,7 +1442,6 @@ describe("release-gate record at boot", () => {
     "keeps the proven extension route ready when only PowerShell failed ($detail, shells: $shells)",
     async ({ reason, detail, shells }) => {
       h.loadRecord.mockReturnValue(record());
-      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
       h.detectMxc.mockResolvedValue(MXC_OK);
       h.startProbe.mockResolvedValue(failedStart({ reason, detail }));
       await initSandboxGate(harness.context(shells, true));
@@ -1517,7 +1454,6 @@ describe("release-gate record at boot", () => {
 
   it("leaves certified extensions without a backend after shared container loss", async () => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.startProbe.mockResolvedValue(failedStart(SHARED_LOSS[0]));
     await initSandboxGate(harness.context(false, true));
@@ -1528,7 +1464,6 @@ describe("release-gate record at boot", () => {
 
   it("holds the extension route checking until the start probe settles, and boot waits for it", async () => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const probe = deferred<unknown>();
     h.startProbe.mockReturnValue(probe.promise);
@@ -1543,9 +1478,8 @@ describe("release-gate record at boot", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
   });
 
-  it.each([SRT_WIN_MISSING, ACCOUNT_DEPS_READY])("settles an unanswered container probe with residual dependencies %j", async dependencies => {
+  it("settles an unanswered container probe", async () => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue(dependencies);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const probe = deferred<unknown>();
     h.startProbe.mockReturnValue(probe.promise);
@@ -1564,7 +1498,6 @@ describe("release-gate record at boot", () => {
   });
 
   it("runs no extension check without a record, and boot does not wait for the shell probe", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.startProbe.mockReturnValue(new Promise(() => {}));
     await initSandboxGate(harness.context(false, true));
@@ -1576,7 +1509,6 @@ describe("release-gate record at boot", () => {
   it("keeps an already registered record and does not read the file again", async () => {
     const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
     try {
-      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
       h.detectMxc.mockResolvedValue(MXC_OK);
       await initSandboxGate(harness.context(false, true));
       expect(h.loadRecord).not.toHaveBeenCalled();
@@ -1590,7 +1522,6 @@ describe("boot messages follow the effective plan", () => {
   it.each([[false, "proxy only"], [true, "proxy only, shells in MXC"]] as const)(
     "names the proxy-only backend by the shells it serves (shells: %s)", async (shells, label) => {
       h.loadRecord.mockReturnValue(record);
-      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
       h.detectMxc.mockResolvedValue(MXC_OK);
       await initSandboxGate(harness.context(shells, true));
       expect(initLabel()).toBe(label);
@@ -1598,7 +1529,6 @@ describe("boot messages follow the effective plan", () => {
 
   it("names the approved host route, not containers, when the start check lost the container substrate", async () => {
     h.loadRecord.mockReturnValue(record);
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.startProbe.mockResolvedValue({ state: "unavailable", reason: "unverified-session", detail: "STATUS_DLL_INIT_FAILED", windowsBuild: "10.0.26300.9711" });
     await initSandboxGate(harness.context(true, true));
@@ -1610,7 +1540,6 @@ describe("boot messages follow the effective plan", () => {
 
 describe("one start probe owner per boot", () => {
   it("settles the shell route after an equivalent republish mid-flight, with one probe and no stranded checking", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     const probe = deferred<unknown>();
     h.startProbe.mockReturnValue(probe.promise);
@@ -1629,7 +1558,6 @@ describe("one start probe owner per boot", () => {
   });
 
   it("discards a late result once another boot replaced the route", async () => {
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const first = deferred<unknown>();
     h.startProbe.mockReturnValueOnce(first.promise)
@@ -1645,7 +1573,6 @@ describe("one start probe owner per boot", () => {
 
   it.each(["resolves", "times out"] as const)("keeps a newer boot's route when a superseded boot's pending extension check %s", async (ending) => {
     h.loadRecord.mockReturnValue({ ok: true, evidence: RELEASE_EVIDENCE });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const first = deferred<unknown>();
     h.startProbe.mockReturnValueOnce(first.promise)
@@ -1668,7 +1595,6 @@ describe("one start probe owner per boot", () => {
 
   it("settles a pending extension check exactly once when the deadline republish preceded the probe", async () => {
     h.loadRecord.mockReturnValue({ ok: true, evidence: RELEASE_EVIDENCE });
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const probe = deferred<unknown>();
     h.startProbe.mockReturnValue(probe.promise);
