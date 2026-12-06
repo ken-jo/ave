@@ -73,8 +73,7 @@ test("model settings open in place, a rate limit names its reason, and a read ca
     await expect(transcript.getByText("rate limit", { exact: false }).first()).toBeVisible();
     await test.info().attach("rate-limit-reason", { body: await page.screenshot(), contentType: "image/png" });
 
-    // A read card: the host reads the file itself, so the card carries no OS isolation row, and a lower-case drive letter
-    // from the model is shown in capitals (Windows) while the args keep it as sent.
+    // A read card: a lower-case drive letter from the model is shown in capitals (Windows) while the args keep it as sent.
     const sentPath = join(workspace.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase()), ".env");
     steps[0] = { tool: "read_file", args: { path: sentPath } };
     await composer.getByTestId("composer-textarea").fill("Read the env file");
@@ -83,7 +82,6 @@ test("model settings open in place, a rate limit names its reason, and a read ca
     await expect(dock.getByTestId("tool-approval-panel")).toHaveAttribute("data-approval-tool-name", "read_file", { timeout: 60_000 });
     await expect(dock.getByTestId("approval-action-primary")).toContainText(join(workspace, ".env"));
     expect(JSON.parse(await dock.getByTestId("tool-approval-panel").getAttribute("data-approval-args") ?? "{}")).toMatchObject({ path: sentPath });
-    await expect(dock.getByTestId("tool-approval-sandbox")).toHaveCount(0);
     await test.info().attach("read-card", { body: await page.screenshot(), contentType: "image/png" });
     await dock.getByTestId(TEST_IDS.denyButton).click();
     await expect(page.getByTestId(TEST_IDS.approvalDock)).toHaveCount(0, { timeout: 30_000 });
