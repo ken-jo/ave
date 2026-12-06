@@ -21,13 +21,7 @@ import type { IpcDeps } from "../types.js";
 const MAX_REQUEST_ID_CHARS = 120;
 const MAX_NATIVE_COMMANDS = 16;
 
-const NATIVE_KINDS = new Set<NativeContextMenuKind>([
-  "action-item",
-  "project",
-  "conversation",
-  "message",
-  "command-item",
-]);
+const NATIVE_KINDS = new Set<string>(Object.keys(NATIVE_CONTEXT_MENU_COMMANDS_BY_KIND));
 const NATIVE_COMMANDS = new Set<NativeContextMenuCommand>(NATIVE_CONTEXT_MENU_COMMANDS);
 
 const NATIVE_LAYOUT: Record<
@@ -136,7 +130,7 @@ function normalizeNativePayload(value: unknown): NativeContextMenuPayload | null
     x === null ||
     y === null ||
     typeof kind !== "string" ||
-    !NATIVE_KINDS.has(kind as NativeContextMenuKind) ||
+    !NATIVE_KINDS.has(kind) ||
     !Array.isArray(raw.commands) ||
     raw.commands.length === 0 ||
     raw.commands.length > MAX_NATIVE_COMMANDS

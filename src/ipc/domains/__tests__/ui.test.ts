@@ -254,6 +254,20 @@ describe("ui IPC handlers", () => {
     ]);
   });
 
+  it("accepts view-row menus and refuses a command from another kind", () => {
+    expect(invoke(UI.nativeContextMenu, makeEvent(), {
+      requestId: "view-1", x: 4, y: 8, kind: "view-row", commands: ["view.open"],
+    })).toEqual({ ok: true });
+    firstTemplate()[0]?.click?.();
+    expect(sendMock.mock.calls.map(([, action]) => action)).toEqual([{ requestId: "view-1", command: "view.open" }]);
+
+    popupMock.mockClear();
+    expect(invoke(UI.nativeContextMenu, makeEvent(), {
+      requestId: "view-2", x: 4, y: 8, kind: "view-row", commands: ["conversation.open"],
+    })).toEqual({ ok: false, error: "invalid-native-context-menu" });
+    expect(popupMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["cross-kind command", ["project.pin"]],
     ["unknown command", ["message.unknown"]],
