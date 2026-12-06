@@ -175,11 +175,20 @@ const repoRootHash = createHash("sha256").update(repoRoot).digest("hex").slice(0
 const DEV_PROFILE_NAME = process.env.AVE_DEV_PROFILE_NAME || `Electron-Ave-Dev-${basename(repoRoot)}-${repoRootHash}`;
 const binDir = resolve(repoRoot, "node_modules/.bin");
 const mainOutput = resolve(repoRoot, "dist/src/main/main.js");
-const [indexHtmlAsset] = resolveBuildAssets(repoRoot, "app-shell");
-const htmlSrc = indexHtmlAsset.src;
-const htmlOut = indexHtmlAsset.out;
-// Dev and shipped builds share the runtime-asset registry.
-const runtimeScriptAssets = resolveBuildAssets(repoRoot, "runtime-script");
+// Dev and shipped builds share the asset registry and the preload table.
+const copyAssets = [
+  ...resolveBuildAssets(repoRoot, "app-shell").map((asset) => ({ ...asset, tag: "html" })),
+  ...resolveBuildAssets(repoRoot, "runtime-script").map((asset) => ({ ...asset, tag: "runtime-script" })),
+];
+const preloads = JSON.parse(readFileSync(resolve(repoRoot, "src/shared/preload-bundles.json"), "utf8"));
+const preloadBundle = (bundle) => ({ entry: bundle.entry, out: `dist/src/${bundle.file}`, platform: "node" });
+// esbuild watchers, in readiness order after main.
+const devBundles = [
+  { tag: "preload", label: "Preload (esbuild)", ...preloadBundle(preloads.preload) },
+  { tag: "mcp-app-preload", label: "App preload (esbuild)", ...preloadBundle(preloads.mcpAppPreload) },
+  { tag: "dock", label: "Floating dock (esbuild)", entry: "src/floating-dock-window.tsx", out: "dist/src/floating-dock-window.js", platform: "browser" },
+  { tag: "renderer", label: "Renderer (esbuild)", entry: "src/renderer.tsx", out: "dist/src/renderer.js", platform: "browser" },
+];
 
 const RESTART_DELAY_MS = parseMsEnv("AVE_DEV_RESTART_DELAY_MS", 2500);
 const RESTART_FORCE_KILL_MS = parseMsEnv("AVE_DEV_RESTART_FORCE_KILL_MS", 3000);
@@ -416,28 +425,14 @@ function runStep(tag, cmd, args, options = {}) {
   });
 }
 
-function copyHtml() {
-  try {
-    mkdirSync(dirname(htmlOut), { recursive: true });
-    copyFileSync(htmlSrc, htmlOut);
-    log("html", "copied index.html");
-  } catch (err) {
-    log("html", `copy failed: ${err.message}`);
-  }
-}
-
-function copyRuntimeScriptAsset(asset) {
+function copyAsset(asset) {
   try {
     mkdirSync(dirname(asset.out), { recursive: true });
     copyFileSync(asset.src, asset.out);
-    log("runtime-script", `copied ${asset.label}`);
+    log(asset.tag, `copied ${asset.label}`);
   } catch (err) {
-    log("runtime-script", `copy failed (${asset.label}): ${err.message}`);
+    log(asset.tag, `copy failed (${asset.label}): ${err.message}`);
   }
-}
-
-function copyAllRuntimeScriptAssets() {
-  for (const asset of runtimeScriptAssets) copyRuntimeScriptAsset(asset);
 }
 
 async function stopChildProcess(proc, { forceTree = false } = {}) {
@@ -564,12 +559,9 @@ function makeWatcherList() {
     );
   }
   return [
-    { tag: "main",           label: "Main process (esbuild)",  output: resolve(repoRoot, "dist/src/main/main.js") },
-    { tag: "preload",        label: "Preload (esbuild)",       output: resolve(repoRoot, "dist/src/preload.cjs") },
-    { tag: "mcp-app-preload", label: "App preload (esbuild)", output: resolve(repoRoot, "dist/src/mcp-app-preload.cjs") },
-    { tag: "dock", label: "Floating dock (esbuild)", output: resolve(repoRoot, "dist/src/floating-dock-window.js") },
-    { tag: "renderer",       label: "Renderer (esbuild)",      output: resolve(repoRoot, "dist/src/renderer.js") },
-    { tag: "styles",         label: "Styles (Tailwind)",       readyPromise: watcherReady.get("styles")?.promise },
+    { tag: "main", label: "Main process (esbuild)", output: mainOutput },
+    ...devBundles.map(({ tag, label, out }) => ({ tag, label, output: resolve(repoRoot, out) })),
+    { tag: "styles", label: "Styles (Tailwind)", readyPromise: watcherReady.get("styles")?.promise },
   ];
 }
 
@@ -631,58 +623,27 @@ async function main() {
   const launcherStartedAt = Date.now();
   // Build the watcher list after spawning so all readiness promises exist.
 
-  copyHtml();
-  fsWatchDisposers.push(startResilientWatch("html", htmlSrc, () => copyHtml()));
-
-  copyAllRuntimeScriptAssets();
-  for (const asset of runtimeScriptAssets) {
-    fsWatchDisposers.push(
-      startResilientWatch("runtime-script", asset.src, () => copyRuntimeScriptAsset(asset)),
-    );
+  for (const asset of copyAssets) {
+    copyAsset(asset);
+    fsWatchDisposers.push(startResilientWatch(asset.tag, asset.src, () => copyAsset(asset)));
   }
 
   // The first main bundle builds and pins the Windows path helper before launch.
   if (process.platform === "win32") pathKindSource = windowsPathKindSourceDigest(repoRoot);
   spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"]);
 
-  // Emit the exact .cjs filename the runtime loads or development can retain a stale preload.
-  spawnWatcher("preload", resolveLocalBin("esbuild"), [
-    "src/preload.ts",
-    "--bundle",
-    "--platform=node",
-    "--format=cjs",
-    "--external:electron",
-    "--outfile=dist/src/preload.cjs",
-    "--watch=forever",
-  ]);
-
-  spawnWatcher("mcp-app-preload", resolveLocalBin("esbuild"), [
-    "src/mcp-app-preload.ts",
-    "--bundle",
-    "--platform=node",
-    "--format=cjs",
-    "--external:electron",
-    "--outfile=dist/src/mcp-app-preload.cjs",
-    "--watch=forever",
-  ]);
-
-  spawnWatcher("dock", resolveLocalBin("esbuild"), [
-    "src/floating-dock-window.tsx",
-    "--bundle",
-    "--platform=browser",
-    "--format=esm",
-    "--outfile=dist/src/floating-dock-window.js",
-    "--watch=forever",
-  ]);
-
-  spawnWatcher("renderer", resolveLocalBin("esbuild"), [
-    "src/renderer.tsx",
-    "--bundle",
-    "--platform=browser",
-    "--format=esm",
-    "--outfile=dist/src/renderer.js",
-    "--watch=forever",
-  ]);
+  // Preloads emit the exact .cjs filename the runtime loads, or development can retain a stale preload.
+  for (const { tag, entry, out, platform } of devBundles) {
+    spawnWatcher(tag, resolveLocalBin("esbuild"), [
+      entry,
+      "--bundle",
+      `--platform=${platform}`,
+      `--format=${platform === "node" ? "cjs" : "esm"}`,
+      ...(platform === "node" ? ["--external:electron"] : []),
+      `--outfile=${out}`,
+      "--watch=forever",
+    ]);
+  }
 
   // Styles can skip identical writes; use the first completion signal instead of output mtime.
   spawnWatcher("styles", resolveLocalBin("tailwindcss"), [
