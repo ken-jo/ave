@@ -25,7 +25,7 @@ const STATIC_TOKEN_SOURCES = {
   "--ave-text-xs": "--type-size-12", "--ave-text-sm": "--type-size-14", "--ave-text-base": "--type-size-16", "--ave-text-lg": "--type-size-18",
   "--ave-text-micro": "--type-size-12", "--ave-text-caption": "--type-size-12", "--ave-text-body-sm": "--type-size-14", "--ave-text-body": "--type-size-16",
   "--ave-leading-micro": "--type-leading-16", "--ave-leading-caption": "--type-leading-18", "--ave-leading-body-sm": "--type-leading-20", "--ave-leading-body": "--type-leading-24",
-  "--ave-tracking-micro": "--type-tracking-wide", "--ave-tracking-caption": "--type-tracking-normal", "--ave-tracking-body-sm": "--type-tracking-normal", "--ave-tracking-body": "--type-tracking-normal",
+  "--ave-tracking-micro": "--type-tracking-normal", "--ave-tracking-caption": "--type-tracking-normal", "--ave-tracking-body-sm": "--type-tracking-normal", "--ave-tracking-body": "--type-tracking-normal",
   "--ave-weight-normal": "--type-weight-normal", "--ave-weight-medium": "--type-weight-medium", "--ave-weight-semibold": "--type-weight-semibold",
   "--ave-space-1": "--space-1", "--ave-space-2": "--space-2", "--ave-space-3": "--space-3", "--ave-space-4": "--space-4",
   "--ave-motion-fast": "--motion-fast", "--ave-motion-normal": "--motion-normal", "--ave-motion-slow": "--motion-slow", "--ave-motion-layout": "--motion-layout",

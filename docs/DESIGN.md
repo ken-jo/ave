@@ -516,6 +516,7 @@ Plugin UIs own their components and styles. The host provides standard MCP Apps 
 - Plugin panels render served MCP Apps HTML through `McpAppView` in a per-server origin. The host stylesheet and components do not cross that boundary.
 - Read the initial theme and standard `styles.variables` from `app.getHostContext()`; handle subsequent changes with `onhostcontextchanged`. The host maps its existing theme tokens to that standard vocabulary in `mcp-app-host-context.ts`. See the [authoring guide](guides/mcp-app-authoring.md#realtime-state-without-a-private-push-channel).
 - Host context also carries `locale`. Keep strings externalized and use that value to select the panel's UI language.
+- The `--ave-*` type tokens mirror the host's own steps exactly: `--ave-text-micro`/`--ave-leading-micro`/`--ave-tracking-micro` are what host `text-micro` renders, and every `--ave-tracking-*` step is normal (0em). Wide tracking is opt-in on the host (`tracking-(--type-tracking-wide)`) and has no plugin token; a panel that wants it sets its own letter-spacing.
 
 ### Chrome ownership
 - The host draws the page chrome: sidebar entry, `PageShell` title/back control for plugin pages, and panel framing. **Do not draw a second page title bar or back button inside your panel** — your surface starts inside the content area.

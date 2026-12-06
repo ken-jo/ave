@@ -57,4 +57,21 @@ describe("Kbd", () => {
       .map((path) => relative(root, path));
     expect(offenders).toEqual([]);
   });
+
+  it("draws approval-surface keycaps in the one keycap face", () => {
+    // A question card and a surface approval card ask for the same decision at the same moment; their keys must not
+    // switch between the mono keycap face and the sans label face.
+    const root = join(__dirname, "../../..");
+    for (const rel of ["ui/renderer/components/AskUserQuestionCard.tsx", "ui/renderer/components/permissions/UserOwnedSurfaceApprovalCard.tsx"]) {
+      const keycaps = [...readFileSync(join(root, rel), "utf8").matchAll(/<Kbd\b[^>]*>/g)].map((m) => m[0]);
+      expect(keycaps.length, rel).toBeGreaterThan(0);
+      for (const tag of keycaps) {
+        expect(tag, rel).not.toContain('tone="plain"');
+        expect(tag, rel).not.toMatch(/font-(?:sans|mono)/);
+      }
+    }
+    for (const tone of ["default", "inherit"] as const) {
+      expect(render(<Kbd tone={tone}>Enter</Kbd>).container.querySelector("kbd")?.getAttribute("class"), tone).toContain("font-mono");
+    }
+  });
 });

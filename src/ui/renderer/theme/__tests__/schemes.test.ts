@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { SCHEMES, requireScheme } from "../schemes/index.js";
 import { applyAppearance, contrastRatio, resolveTheme, resolveAppearanceScheme } from "../resolve-theme.js";
 import { STATIC_DESIGN_TOKENS } from "../design-tokens.js";
+import { schemeToHostTokens } from "../host-theme-tokens.js";
 import { DARK_SCHEME_IDS, LIGHT_SCHEME_IDS, DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT } from "../../../../shared/appearance-settings.js";
 import { FONT_SIZE_SCALE_DEFAULT } from "../../../../shared/appearance-font.js";
+import { readRepoFile } from "../../../../__tests__/test-helpers.js";
 
 function rgbHex(triple: string): string {
   const [h, s, l] = triple.split(" ").map(Number.parseFloat) as [number, number, number];
@@ -37,6 +39,15 @@ describe("curated color schemes", () => {
     expect(px("--type-leading-tiny")).toBeCloseTo(15, 4);
     expect(px("--type-size-dense")).toBeCloseTo(11, 4);
     expect(px("--type-leading-dense")).toBeCloseTo(16.5, 4);
+  });
+  it("hands plugins the same letter-spacing the host's own type steps render", () => {
+    const css = readRepoFile("src/styles.css");
+    const host = schemeToHostTokens(resolveTheme(requireScheme(DEFAULT_APPEARANCE.lightScheme)));
+    for (const step of ["micro", "caption", "body-sm", "body"]) {
+      // A step without its own letter-spacing renders at the inherited normal spacing.
+      const source = new RegExp(`--text-${step}--letter-spacing: var\\((--[a-z0-9-]+)\\);`).exec(css)?.[1] ?? "--type-tracking-normal";
+      expect(host[`--ave-tracking-${step}`], step).toBe(STATIC_DESIGN_TOKENS[source as keyof typeof STATIC_DESIGN_TOKENS]);
+    }
   });
   it("matches the persisted catalog with six schemes per mode", () => {
     expect(SCHEMES.filter((s) => s.shell === "dark").map((s) => s.id)).toEqual([...DARK_SCHEME_IDS]);
