@@ -198,8 +198,12 @@ if (files.length === 0) {
 // In the token source, a custom-property declaration inside a token block (`:root`, `@theme`, `.ave-glass-tint`) defines or
 // aliases a token; it is not a use. Blank those declarations out, keeping line numbers, and scan the rest. Anywhere else a
 // custom property is a carrier (`--x: var(--depth-sink); box-shadow: var(--x)`), so it is read like any other use.
+// Only the exact token selectors count: `:root` with attribute qualifiers on the root itself, or the whole class
+// `.ave-glass-tint` as the subject (qualified by the root element's glass attribute at most), never a rule under either
+// (`:root .card`, `.ave-glass-tint .child`) or a longer class (`.ave-glass-tint-x`).
+const TOKEN_SELECTOR = /^(?::root(?:\[[^\]]*\])*|(?:html(?:\[[^\]]*\])*\s+)?\.ave-glass-tint)$/;
 const TOKEN_BLOCK = (preludes) => preludes.some((prelude) => /^@theme\b/.test(prelude))
-  || /^:root\b/.test(preludes.at(-1) ?? "") || /\.ave-glass-tint\b/.test(preludes.at(-1) ?? "");
+  || (preludes.at(-1) ?? "").split(",").every((selector) => TOKEN_SELECTOR.test(selector.trim())) && (preludes.at(-1) ?? "") !== "";
 /** For each line, the innermost rule prelude open at each column. */
 function preludesByLine(text) {
   const lines = [[]];
@@ -265,12 +269,13 @@ function stripScriptComments(text) {
   }
   return out;
 }
-// A test id is a name, not a class: the string literal right after `data-testid=`, `testId:`/`testid:` or
+// A test id is a name, not a class: the string literal right after `data-testid=`, a `"data-testid":` key, `testId:`/`testid:` or
 // `getByTestId(`, and every value in the shared test-id table.
 const TEST_ID_FILE = "src/shared/test-ids.ts";
-const TEST_ID_LITERAL = /(?:data-testid\s*=\s*\{?\s*|\btest[iI]d\s*[:=]\s*\{?\s*|ByTestId\(\s*)(["'`])[^"'`\n]*\1/g;
+const TEST_ID_LITERAL = /(?:data-testid\s*=\s*\{?\s*|["']data-testid["']\s*:\s*|\btest[iI]d\s*[:=]\s*\{?\s*|ByTestId\(\s*)(["'`])[^"'`\n]*\1/g;
 function blankTestIds(line) {
-  return line.replace(TEST_ID_LITERAL, (m) => m.replace(/(["'`])([^"'`\n]*)\1/, (_q, quote, body) => quote + " ".repeat(body.length) + quote));
+  // The id is the match's last quoted string (a `"data-testid":` key is quoted too).
+  return line.replace(TEST_ID_LITERAL, (m) => m.replace(/(["'`])([^"'`\n]*)\1$/, (_q, quote, body) => quote + " ".repeat(body.length) + quote));
 }
 const pressVariant = (classToken) => classToken.split(":").slice(0, -1).includes("active");
 

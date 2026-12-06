@@ -192,6 +192,24 @@ describe("check-depth-roles", () => {
     for (const line of [1, 2, 3]) expect(result.stderr).not.toContain(`src/styles.css:${line} `);
   });
 
+  it("counts only the exact token selectors as token blocks, never a rule under them or a longer class", () => {
+    const root = createRoot({
+      "src/styles.css": [
+        ":root[data-scheme] { --depth-sink: inset 0 1px 2px black; }",
+        "html[data-glass] .ave-glass-tint { --signal: 330 80% 60%; }",
+        ":root .foo { --x: var(--depth-sink); }",
+        ":root[data-scheme] .card { --x: var(--depth-sink); }",
+        ".ave-glass-tint .child { --x: hsl(var(--signal)); }",
+        ".ave-glass-tint-x { --x: hsl(var(--signal)); }",
+        "",
+      ].join("\n"),
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    for (const line of [3, 4, 5, 6]) expect(result.stderr).toContain(`src/styles.css:${line}  `);
+    for (const line of [1, 2]) expect(result.stderr).not.toContain(`src/styles.css:${line}  `);
+  });
+
   it("lets the token source draw raise and sink only for the press-depth utility", () => {
     const root = createRoot({
       "src/styles.css": [
@@ -219,6 +237,8 @@ describe("check-depth-roles", () => {
         `const d = { testId: "to-canvas" };`,
         `const e = screen.getByTestId('from-sink');`,
         `const f = <li data-testid={'accent-signal'} />;`,
+        `const g = { "data-testid": "from-sink" };`,
+        `const h = { 'data-testid': 'to-signal' };`,
         `// the dot reads hsl(var(--signal)) here`,
         `/* and shadow-(--depth-sink) there */`,
         "",
