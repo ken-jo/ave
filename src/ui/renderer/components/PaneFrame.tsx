@@ -389,7 +389,7 @@ export function PaneFrame({
         data-testid="pane-header"
         data-native-page-chrome="card"
         className={[
-          "flex h-(--chrome-band-height) shrink-0 items-center gap-(--chrome-gap-tight) border-b border-border/(--opacity-half) px-(--chrome-gap)",
+          "flex h-(--chrome-band-height) shrink-0 items-center gap-(--chrome-gap-tight) border-b border-transparent px-(--chrome-gap)",
           dragSurface ? "cursor-grab active:cursor-grabbing" : "",
         ].join(" ")}
         {...(dragSurface ? {

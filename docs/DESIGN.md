@@ -417,7 +417,8 @@ glance, and the frame is what answers it.
 For Ave this means the chat area is an outlined group with its own header, and the focused
 group is distinguishable by its border. This is a deliberate, narrow exception to
 "Avoid box-in-box layouts": the chat group qualifies as *a distinct repeated item* under
-principle 2, and it earns the frame precisely because it repeats.
+principle 2, and it earns the frame precisely because it repeats. The frame is the edge; inside
+it the header and the body share one flat ground with no hairline between them (see Header band).
 
 ### Group header carries title on the leading edge, actions on the trailing edge
 
@@ -516,7 +517,10 @@ What the frame owns, in order from the outside in:
   The sidebar resize handle stays 8px wide inside the list card's trailing edge,
   clear of pane content and header controls. Hidden navigation keeps the window inset.
 - **Header band.** One row, `--chrome-band-height` tall, the same height as every other
-  chrome band. The leading edge starts with the same glyph the sidebar row uses
+  chrome band. It sits on the main panel's own ground with no line under it: the header and
+  the body are one flat panel, and a drawn seam would read as a light line in a dark shell,
+  where every edge colour is lighter than the panel. Its 1px bottom border stays, transparent,
+  so the band keeps its box. The leading edge starts with the same glyph the sidebar row uses
   for this content, then the title; a longer description lives on the title's hover and is
   never a second line. Then the content's own actions — what the caller passes, followed by
   what the body publishes through `usePaneActions` — drawn in the same row with the same

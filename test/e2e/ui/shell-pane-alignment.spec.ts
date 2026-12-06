@@ -431,3 +431,54 @@ test("a toolbar wider than the window cannot widen the shell column past the pan
     await teardownSeededElectron(context, { terminate: true });
   }
 });
+
+test("the pane header and its body read as one flat main panel, with no light seam between them", async () => {
+  const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
+  try {
+    const { app, page } = context;
+    await setWindowSize(app, 1243, 800);
+    const cdp = await page.context().newCDPSession(page);
+    for (const [mode, scheme] of [["dark", "github-dark"], ["dark", "nord"], ["light", "github-light"]] as const) {
+      await page.evaluate(({ mode, scheme }) => window.aveApi.updateSettings({
+        appearance: { mode, [mode === "dark" ? "darkScheme" : "lightScheme"]: scheme },
+      }), { mode, scheme });
+      await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-scheme"))).toBe(scheme);
+      await page.evaluate(() => {
+        document.documentElement.removeAttribute("data-glass");
+        for (const animation of document.getAnimations()) if (animation.effect?.getTiming().iterations !== Infinity) animation.finish();
+      });
+      const header = await page.getByTestId("pane").first().locator("header").first().evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { x: Math.round(rect.left + rect.width / 2), bottom: Math.round(rect.bottom) };
+      });
+      // Three rows of the real window, one pixel wide: inside the header, the header's last row, the body's first row.
+      const shot = await cdp.send("Page.captureScreenshot", {
+        format: "png",
+        clip: { x: header.x, y: header.bottom - 4, width: 1, height: 7, scale: 1 },
+      });
+      const rows = await page.evaluate(async (data) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context2d = canvas.getContext("2d");
+        if (!context2d) throw new Error("Expected a 2d context");
+        context2d.drawImage(image, 0, 0);
+        // One device pixel per CSS pixel: at another scale the rows below would sample the header twice.
+        if (image.width !== 1 || image.height !== 7) throw new Error(`Expected a 1x7 capture, got ${image.width}x${image.height}`);
+        const pixels = context2d.getImageData(0, 0, image.width, image.height).data;
+        const light = (row: number) => {
+          const index = row * image.width * 4;
+          return (pixels[index] ?? 0) + (pixels[index + 1] ?? 0) + (pixels[index + 2] ?? 0);
+        };
+        return { header: light(1), seam: light(3), body: light(5) };
+      }, shot.data);
+      expect(rows.seam, `${scheme}: the header's last row is lighter than the header and the body (${JSON.stringify(rows)})`)
+        .toBeLessThanOrEqual(Math.max(rows.header, rows.body));
+    }
+  } finally {
+    await teardownSeededElectron(context, { terminate: true });
+  }
+});
