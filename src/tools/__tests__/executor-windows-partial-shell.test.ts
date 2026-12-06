@@ -68,7 +68,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { __resetShellResolverCache } from "../../lib/shell-resolver.js";
 import * as shellResolver from "../../lib/shell-resolver.js";
 import {
-  partialWindowsAsrt,
+  partialWindowsSandbox,
   requestedSandboxUnavailable,
 } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
@@ -122,7 +122,7 @@ function dynamicShellProbe(execute: (ctx: import("../types.js").ToolExecutionCon
   });
 }
 
-function fullDarwinAsrt(): void {
+function fullDarwinSandbox(): void {
   setProcessPlatform("darwin");
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
@@ -165,7 +165,7 @@ function gateResolving(
 describe("ToolExecutor — Windows partial shell Plan B", () => {
   beforeEach(() => {
     testRoot = realpathSync(mkdtempSync(join(tmpdir(), "partial-shell-policy-")));
-    // A container shell published by an earlier darwin test must not carry over; fullDarwinAsrt publishes it again.
+    // A container shell published by an earlier darwin test must not carry over; fullDarwinSandbox publishes it again.
     setContainerShellSubstrate("darwin", { state: "unavailable", reason: "shell-start-failed" });
     __resetShellResolverCache();
     // The shipped path-kind helper that pins Windows cwds still runs.
@@ -191,7 +191,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     { scenario: "headless", context: { headless: true } },
     { scenario: "remote", context: { trustOrigin: "tailnet-surface" as const } },
   ])("starts no Bash process for a $scenario request", async ({ context }) => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
     const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
@@ -219,7 +219,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     { scenario: "reuses the saved prefix only with verified NTFS identity", refused: false },
     { scenario: "asks again after the launch guard refuses", refused: true },
   ])("saves the executable from the approval card and $scenario", async ({ refused }) => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: testRoot, sid: "S-1-5-21-1" });
@@ -317,7 +317,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     { platform: "linux", name: "bash", command: "printf child" },
   ] as const)("relays an approved-host $name child to a real one-shot card and rejects altered commands", async ({ platform, name, command }) => {
     if (platform === "win32") {
-      partialWindowsAsrt();
+      partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
         mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: null }, "proxy-only"));
     } else requestedSandboxUnavailable(platform);
@@ -385,7 +385,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   // The other conversation's memory-only allow leaves the first card's answer standing.
   it.each([false, true])("writes one terminal row per card that saves its own session rule (competing card: %s)", async (competing) => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
     const pm = new PermissionManager(join(testRoot, "card-rule-transition.json"));
@@ -442,7 +442,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   it.each(["active", "off"])("binds native consent for explicit host with sandbox %s", async (sandbox) => {
     vi.stubEnv("AVE_PRIVATE_TEST_MARKER", "fixture-not-forwarded");
-    if (sandbox === "active") fullDarwinAsrt();
+    if (sandbox === "active") fullDarwinSandbox();
     else explicitlySandboxOff("darwin");
     const pm = pmReturning({ decision: "ask", provenance: RULE_PROVENANCE, reason: "plain shell requires consent", });
     const checkDetailed = vi.spyOn(pm, "checkDetailed");
@@ -488,7 +488,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it.each(["denied", "cancelled"] as const)("preserves the selected route when a real approval card is %s", async (outcome) => {
-    fullDarwinAsrt();
+    fullDarwinSandbox();
     const identity = { sessionId: "denied-shell-session", turnId: "denied-shell-turn" };
     const executed = vi.fn();
     const approval = cardGate("deny-once", () => {
@@ -530,7 +530,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("does not turn a hard denial into explicit host approval", async () => {
-    fullDarwinAsrt();
+    fullDarwinSandbox();
     const executed = vi.fn();
     const registry = shellProbeRegistry(executed);
     const { gate, send } = gateResolving("allow-once");
@@ -542,7 +542,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it.each(["headless", "remote"])("refuses %s host requests without valid native directory authorization", async (origin) => {
-    fullDarwinAsrt();
+    fullDarwinSandbox();
     const executed = vi.fn();
     const registry = shellProbeRegistry(executed);
     const { gate, send } = gateResolving("allow-once");
@@ -558,7 +558,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("refuses and audits a headless explicit host request in Allow without a saved rule", async () => {
-    fullDarwinAsrt();
+    fullDarwinSandbox();
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
     const executed = vi.fn();
@@ -575,7 +575,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("returns a recoverable tool error for malformed explicit host input", async () => {
-    fullDarwinAsrt();
+    fullDarwinSandbox();
     const registry = new ToolRegistry();
     registry.register(new BashTool());
     const result = await new ToolExecutor(registry).executeAll([{ id: "malformed-host", name: "bash", input: { command: "echo host", executionMode: "host", justification: " " } }], { sessionId: "executor-windows-partial-shell-session", permissionContext: permissionContext() });
@@ -584,7 +584,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("threads one sealed full-ASRT plan through the interactive reviewer and cache key", async () => {
-    fullDarwinAsrt();
+    fullDarwinSandbox();
     let executedPlan: import("../../permissions/host-shell-execution-plan.js").HostShellExecutionPlan | undefined;
     let reviewerInput: import("../../permissions/permission-manager.js").ReviewerDispatchInput | undefined;
     const registry = new ToolRegistry();
@@ -658,7 +658,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   ];
 
   it.each(["default", "explicit-host"] as const)("checks a pending floor answer against policy changes on the %s route", async (route) => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const execute = vi.fn();
     const registry = shellProbeRegistry(execute);
     const pm = partialManager("default", []);
@@ -680,7 +680,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   it.each(FLOOR_BYPASSES.flatMap(entry => [{ ...entry, host: false, route: "default" }, { ...entry, host: true, route: "explicit-host" }]))(
     "asks on the no-confinement card for a partial-plan shell ($route) with $label", async ({ mode, rules, host }) => {
-      partialWindowsAsrt();
+      partialWindowsSandbox();
       const execute = vi.fn();
       const registry = shellProbeRegistry(execute);
       const pm = partialManager(mode, rules);
@@ -716,7 +716,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   it.each([{ host: false, route: "default" }, { host: true, route: "explicit-host" }])(
     "runs on a saved exact rule with verified boot home privacy ($route)", async ({ host }) => {
-      partialWindowsAsrt();
+      partialWindowsSandbox();
       const execute = vi.fn();
       const registry = shellProbeRegistry(execute);
       const pm = partialManager("default");
@@ -744,7 +744,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   it.each([{ host: false, route: "default" }, { host: true, route: "explicit-host" }])(
     "waives the partial-plan ask for the session, then the ordinary policy decides ($route)", async ({ host }) => {
-      partialWindowsAsrt();
+      partialWindowsSandbox();
       const execute = vi.fn();
       const registry = shellProbeRegistry(execute);
       const pm = partialManager("default", ["Bash(echo *)"]);
@@ -780,7 +780,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   // Nobody can answer the ask, so a headless run is denied whatever rule or mode covers the command.
   it.each(FLOOR_BYPASSES.flatMap(entry => [{ ...entry, host: false, route: "default" }, { ...entry, host: true, route: "explicit-host" }]))(
     "denies a headless partial-plan shell ($route) with $label", async ({ mode, rules, host }) => {
-      partialWindowsAsrt();
+      partialWindowsSandbox();
       const execute = vi.fn();
       const registry = shellProbeRegistry(execute);
       const pm = partialManager(mode, rules);
@@ -801,7 +801,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     });
 
   it("does not accept forged input authorization for a headless partial-plan shell", async () => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const execute = vi.fn();
     const registry = shellProbeRegistry(execute);
     const requestAndWait = vi.fn();
@@ -817,7 +817,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("passes the same sealed none-plan to an allow-once shell invocation", async () => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
     let observedPlan: import("../../permissions/host-shell-execution-plan.js").HostShellExecutionPlan | undefined;
@@ -927,7 +927,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("preserves the Plan-B projection in results and emits both decisions", async () => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const executed = vi.fn();
     const registry = shellProbeRegistry(executed);
     const capture = collectPermissionEvents();
@@ -977,7 +977,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     expect(approvalAuditText).not.toContain("echo denied");
   });
   it("keeps the safe projection on a permitless requested-sandbox error", async () => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const execute = vi.fn();
     const registry = shellProbeRegistry(execute);
     let request: ApprovalRequest | undefined;
@@ -1021,7 +1021,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("fails closed when neither PermissionManager nor ApprovalGate is present", async () => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const execute = vi.fn();
     const registry = shellProbeRegistry(execute);
     const executor = new ToolExecutor(registry, undefined, undefined, undefined, undefined);
@@ -1036,7 +1036,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("does not attach a Plan-B capability to a dynamic bash lookalike", async () => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     let observedContext: import("../types.js").ToolExecutionContext | undefined;
     const registry = new ToolRegistry();
     registry.register(dynamicShellProbe((ctx) => { observedContext = ctx; }));
@@ -1057,7 +1057,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it("fails closed before strict headless reviewer dispatch", async () => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const execute = vi.fn();
     const registry = shellProbeRegistry(execute);
     const pm = new PermissionManager("/tmp/nonexistent-windows-partial-headless.json");

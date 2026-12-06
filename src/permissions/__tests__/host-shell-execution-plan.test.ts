@@ -13,7 +13,7 @@ import {
 } from "../host-shell-execution-plan.js";
 import { posixContainerMeasuredEgress, type ContainerRawIpProbeVerdict } from "../../shared/sandbox-capability-info.js";
 
-const FULL_ASRT = {
+const FULL_SANDBOX = {
   kind: "asrt" as const,
   confidence: "verified" as const,
   platform: "darwin" as const,
@@ -21,7 +21,7 @@ const FULL_ASRT = {
   confines: { filesystem: true, process: true, network: true },
 };
 
-const WINDOWS_PARTIAL_ASRT = {
+const WINDOWS_PARTIAL_SANDBOX = {
   kind: "asrt" as const,
   confidence: "verified" as const,
   platform: "win32" as const,
@@ -40,7 +40,7 @@ const NONE = {
 describe("host shell execution plan", () => {
   it("applies measured coverage only to a sandboxed Windows container plan", () => {
     const input = { platform: "win32", shellSubstrate: "mxc", requestedSandbox: true,
-      activeCapability: { ...FULL_ASRT, platform: "win32" } } as const;
+      activeCapability: { ...FULL_SANDBOX, platform: "win32" } } as const;
     const measuredContainerEgress = { dns: "host-resolver", rawIp: "blocked" } as const;
     expect(buildHostShellExecutionPlan({ ...input, measuredContainerEgress })).toEqual({
       ...buildHostShellExecutionPlan(input), egressProtocolCoverage: measuredContainerEgress,
@@ -64,7 +64,7 @@ describe("host shell execution plan", () => {
     ["linux", "asrt", { dns: "unknown", rawIp: "unknown" }],
     ["linux", "mxc", { dns: "unknown", rawIp: "unknown" }],
   ] as const)("preserves the complete %s %s plan from before measured coverage", (platform, shellSubstrate, egressProtocolCoverage) => {
-    const activeCapability = { ...FULL_ASRT, platform };
+    const activeCapability = { ...FULL_SANDBOX, platform };
     const input = { platform, shellSubstrate, requestedSandbox: true, activeCapability } as const;
     const expected = {
       version: "host-shell-execution-plan/v4", platform, requestedSandbox: true, executionRequest: "default",
@@ -81,7 +81,7 @@ describe("host shell execution plan", () => {
   it.each(["default", "host"] as const)("plans incompatible Windows Bash on the host for %s requests", (executionMode) => {
     const bashInterpreter = { cmd: "C:/Git/bin/bash.exe", windowsFlavor: "msys", shellArgs: (command: string) => ["-c", command] } as const;
     const plan = buildHostShellExecutionPlan({
-      platform: "win32", activeCapability: { ...FULL_ASRT, platform: "win32" },
+      platform: "win32", activeCapability: { ...FULL_SANDBOX, platform: "win32" },
       requestedSandbox: true, shellSubstrate: "mxc", executionMode, bashInterpreter,
     });
     expect(plan).toMatchObject({ mode: "plain", substrate: "none", executionRequest: executionMode, requiresExplicitUserApproval: true });
@@ -97,7 +97,7 @@ describe("host shell execution plan", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32",
       requestedSandbox: true,
-      activeCapability: { ...FULL_ASRT, platform: "win32" },
+      activeCapability: { ...FULL_SANDBOX, platform: "win32" },
       shellSubstrate: "mxc",
     });
     expect(plan).toMatchObject({
@@ -110,7 +110,7 @@ describe("host shell execution plan", () => {
   it.each(["darwin", "linux"] as const)("reports the actual %s route in the existing plan and projection", (platform) => {
     for (const requestedSandbox of [false, true]) {
       for (const executionMode of ["default", "host"] as const) {
-        const plan = buildHostShellExecutionPlan({ platform, requestedSandbox, executionMode, activeCapability: { ...FULL_ASRT, platform } });
+        const plan = buildHostShellExecutionPlan({ platform, requestedSandbox, executionMode, activeCapability: { ...FULL_SANDBOX, platform } });
         const sandboxed = requestedSandbox && executionMode === "default";
         expect(plan.sandboxed).toBe(sandboxed);
         expect(plan.mode === "asrt").toBe(sandboxed);
@@ -121,7 +121,7 @@ describe("host shell execution plan", () => {
   });
 
   it.each(["assumed", "policy-best-effort"] as const)("never reports %s capability as a sandboxed command", (confidence) => {
-    const plan = buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform: "linux", confidence } });
+    const plan = buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform: "linux", confidence } });
     expect(plan.sandboxed).toBe(false);
     expect(plan.fallbackReason).toBe("active-sandbox-not-shell-contained");
   });
@@ -138,7 +138,7 @@ describe("host shell execution plan", () => {
       { filesystem: true, process: false, network: true },
       { filesystem: true, process: true, network: false }]) {
       const plan = buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true,
-        activeCapability: { ...FULL_ASRT, platform: "linux", confines } });
+        activeCapability: { ...FULL_SANDBOX, platform: "linux", confines } });
       expect(plan.sandboxed).toBe(false);
       expect(plan.mode).toBe("plain");
       expect(requiresUnsandboxedShellAsk(plan)).toBe(true);
@@ -149,7 +149,7 @@ describe("host shell execution plan", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32",
       requestedSandbox: true,
-      activeCapability: WINDOWS_PARTIAL_ASRT,
+      activeCapability: WINDOWS_PARTIAL_SANDBOX,
     });
 
     expect(plan).toMatchObject({
@@ -169,7 +169,7 @@ describe("host shell execution plan", () => {
   });
 
   it("puts both Windows host routes under the floor, with the exact-rule pass based on boot home privacy", () => {
-    const plan = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_ASRT,
+    const plan = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_SANDBOX,
       unavailableCauses: ["missing-bwrap"] });
     expect(plan).toEqual({
       version: HOST_SHELL_EXECUTION_PLAN_VERSION,
@@ -190,17 +190,17 @@ describe("host shell execution plan", () => {
       identity: "host-shell-execution-plan/v4:win32:active-sandbox-not-shell-contained:ask",
     });
     expect(requiresUnsandboxedShellAsk(plan)).toBe(true);
-    const host = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_ASRT, executionMode: "host" });
+    const host = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_SANDBOX, executionMode: "host" });
     expect(host.identity).toBe("host-shell-execution-plan/v4:win32:explicit-host:ask");
     for (const homePrivacyVerified of [true, false]) {
       for (const executionMode of ["default", "host"] as const) {
-        const built = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_ASRT, executionMode, homePrivacyVerified });
+        const built = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_SANDBOX, executionMode, homePrivacyVerified });
         expect(requiresUnsandboxedShellAsk(built)).toBe(true);
         expect(exactRulePassesUnsandboxedShellAsk(built)).toBe(homePrivacyVerified);
       }
     }
     // A contained shell route is not floored when its explicit host request is: the request leaves a ready backend.
-    const ready = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: { ...WINDOWS_PARTIAL_ASRT, confines: { filesystem: true, process: true, network: true } }, shellSubstrate: "mxc", executionMode: "host" });
+    const ready = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: { ...WINDOWS_PARTIAL_SANDBOX, confines: { filesystem: true, process: true, network: true } }, shellSubstrate: "mxc", executionMode: "host" });
     expect(requiresUnsandboxedShellAsk(ready)).toBe(false);
   });
 
@@ -255,7 +255,7 @@ describe("host shell execution plan", () => {
     expect(unavailable.identity).toBe("host-shell-execution-plan/v4:linux:explicit-host:ask");
     expect(requiresUnsandboxedShellAsk(unavailable)).toBe(true);
     // Sandbox off by the person's choice, or a ready backend: the explicit request keeps its ordinary handling.
-    for (const plan of [host(false, { ...NONE, platform: "linux" }), host(true, { ...FULL_ASRT, platform: "linux" })]) {
+    for (const plan of [host(false, { ...NONE, platform: "linux" }), host(true, { ...FULL_SANDBOX, platform: "linux" })]) {
       expect(plan.identity).toBe("host-shell-execution-plan/v4:linux:explicit-host");
       expect(requiresUnsandboxedShellAsk(plan)).toBe(false);
     }
@@ -269,7 +269,7 @@ describe("host shell execution plan", () => {
       platform,
       requestedSandbox: true,
       executionMode: "host",
-      activeCapability: { ...WINDOWS_PARTIAL_ASRT, platform, kind },
+      activeCapability: { ...WINDOWS_PARTIAL_SANDBOX, platform, kind },
       homePrivacyVerified: true,
     });
     expect(plan.mode).toBe("plain");
@@ -292,7 +292,7 @@ describe("host shell execution plan", () => {
     }
     // A ready backend, the sandbox turned off, the helper-unavailable block and a boot-floor plan with the shell scope off are never marked.
     for (const plan of [
-      build({ activeCapability: { ...FULL_ASRT, platform: "linux" }, homePrivacyVerified: true }),
+      build({ activeCapability: { ...FULL_SANDBOX, platform: "linux" }, homePrivacyVerified: true }),
       build({ requestedSandbox: false, homePrivacyVerified: true }),
       build({ requestedSandbox: false, unavailableSandboxRequiresAsk: true, homePrivacyVerified: true }),
       build({ unconfinedShellDenied: true, homePrivacyVerified: true }),
@@ -322,7 +322,7 @@ describe("host shell execution plan", () => {
     for (const other of [
       buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: false, activeCapability: { ...NONE, platform: "linux" }, unavailableCauses: ["missing-bwrap"] }),
       buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, executionMode: "host", activeCapability: { ...NONE, platform: "linux" }, unavailableCauses: ["missing-bwrap"] }),
-      buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform: "linux" }, unavailableCauses: ["missing-bwrap"] }),
+      buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform: "linux" }, unavailableCauses: ["missing-bwrap"] }),
     ]) expect(other).not.toHaveProperty("installHints");
   });
   it.each(["darwin", "linux", "win32"] as const)(
@@ -331,7 +331,7 @@ describe("host shell execution plan", () => {
       const plan = buildHostShellExecutionPlan({
         platform,
         requestedSandbox: true,
-        activeCapability: { ...FULL_ASRT, platform },
+        activeCapability: { ...FULL_SANDBOX, platform },
       });
 
       expect(plan.mode).toBe("asrt");
@@ -346,7 +346,7 @@ describe("host shell execution plan", () => {
 
   it.each(["default", "host"] as const)("uses the same floor on the %s route for missing and incomplete Linux containment", (executionMode) => {
     const missing = { ...NONE, platform: "linux" as const };
-    const incomplete = { ...FULL_ASRT, platform: "linux" as const,
+    const incomplete = { ...FULL_SANDBOX, platform: "linux" as const,
       confines: { filesystem: true, process: false, network: false } };
     for (const activeCapability of [missing, incomplete]) {
       for (const homePrivacyVerified of [false, true]) {
@@ -419,7 +419,7 @@ describe("host shell execution plan", () => {
       platform: "win32",
       requestedSandbox: true,
       activeCapability: {
-        ...WINDOWS_PARTIAL_ASRT,
+        ...WINDOWS_PARTIAL_SANDBOX,
         reason: "internal capability detail that must not be audited",
       },
     });
@@ -506,7 +506,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
     ["linux", { dns: "host-resolver", rawIp: "blocked" }, { dns: "unknown", rawIp: "unknown" }],
   ] as const)("describes the container egress evidence on %s with measurement %j", (platform, measuredContainerEgress, coverage) => {
     expect(buildHostShellExecutionPlan({
-      platform, requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform }, shellSubstrate: "mxc",
+      platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform }, shellSubstrate: "mxc",
       ...(measuredContainerEgress === undefined ? {} : { measuredContainerEgress }),
     })).toMatchObject({
       mode: "asrt", substrate: "mxc", sandboxed: true,
@@ -523,7 +523,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
     const unmeasured = { dns: "unknown", rawIp: "unknown" } as const;
     const measured = { dns: "unknown", rawIp: "blocked" } as const;
     const plan = (rawIpProbe?: ContainerRawIpProbeVerdict) => buildHostShellExecutionPlan({
-      platform, requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform }, shellSubstrate: "mxc",
+      platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform }, shellSubstrate: "mxc",
       ...(rawIpProbe === undefined ? {} : { measuredContainerEgress: posixContainerMeasuredEgress(rawIpProbe) }),
     });
     expect(plan()).toMatchObject({ identity, mode: "asrt", substrate: "mxc", sandboxed: true, egressProtocolCoverage: unmeasured });
@@ -533,11 +533,11 @@ describe("host shell execution plan — Windows MXC substrate", () => {
     if (platform === "linux") expect(plan(blockedProbe("arrival")).egressProtocolCoverage).toEqual(measured);
     // A POSIX measurement counts only for the host's own backend, and a forged shape counts nowhere.
     expect(buildHostShellExecutionPlan({
-      platform, requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform }, shellSubstrate: "mxc",
+      platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform }, shellSubstrate: "mxc",
       measuredContainerEgress: { dns: "host-resolver", rawIp: "blocked" },
     }).egressProtocolCoverage).toEqual(unmeasured);
     expect(buildHostShellExecutionPlan({
-      platform, requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform }, shellSubstrate: "mxc",
+      platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform }, shellSubstrate: "mxc",
       measuredContainerEgress: Object.assign({ ...measured }, { extra: true }),
     }).egressProtocolCoverage).toEqual(unmeasured);
   });
@@ -547,13 +547,13 @@ describe("host shell execution plan — Windows MXC substrate", () => {
     ["linux", "host-shell-execution-plan/v4:linux:asrt"],
   ] as const)("keeps the %s wrap identity buildable", (platform, identity) => {
     expect(buildHostShellExecutionPlan({
-      platform, requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform },
+      platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform },
     })).toMatchObject({ identity, mode: "asrt", substrate: "asrt", sandboxed: true });
   });
 
   it("refuses the container substrate on an OS without a backend", () => {
     expect(() =>
-      buildHostShellExecutionPlan({ platform: "freebsd", requestedSandbox: true, activeCapability: FULL_ASRT, shellSubstrate: "mxc" }),
+      buildHostShellExecutionPlan({ platform: "freebsd", requestedSandbox: true, activeCapability: FULL_SANDBOX, shellSubstrate: "mxc" }),
     ).toThrow(/No container backend exists on freebsd/);
   });
 
@@ -569,7 +569,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
   });
 
   it("reports substrate none for every non-sandboxed route", () => {
-    for (const activeCapability of [WINDOWS_PARTIAL_ASRT, NONE]) {
+    for (const activeCapability of [WINDOWS_PARTIAL_SANDBOX, NONE]) {
       const plan = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability });
       expect(plan.mode).not.toBe("asrt");
       expect(plan.substrate).toBe("none");
@@ -579,12 +579,12 @@ describe("host shell execution plan — Windows MXC substrate", () => {
 
 // A boot home-privacy failure sets the ask flag; on Windows every plan branch then confines, refuses, or asks a human for each command.
 describe("host shell execution plan — Windows under a boot home-privacy failure", () => {
-  const MXC = { ...WINDOWS_PARTIAL_ASRT, reason: "MXC BaseContainer", confines: { filesystem: true, process: true, network: true } };
+  const MXC = { ...WINDOWS_PARTIAL_SANDBOX, reason: "MXC BaseContainer", confines: { filesystem: true, process: true, network: true } };
   const branches = [
     { label: "explicit host", requestedSandbox: true, activeCapability: MXC, executionMode: "host", expected: "ask" },
     { label: "shell scope off", requestedSandbox: false, activeCapability: NONE, expected: "ask" },
     { label: "requested sandbox unavailable", requestedSandbox: true, activeCapability: NONE, expected: "ask" },
-    { label: "partial ASRT", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_ASRT, expected: "ask" },
+    { label: "partial ASRT", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_SANDBOX, expected: "ask" },
     { label: "MXC", requestedSandbox: true, activeCapability: MXC, shellSubstrate: "mxc", expected: "confined" },
     { label: "full ASRT", requestedSandbox: true, activeCapability: MXC, expected: "confined" },
     { label: "uncontained capability", requestedSandbox: true, activeCapability: { ...NONE, kind: "asrt" as const, platform: "linux" as const }, platform: "linux", expected: "ask" },
@@ -628,7 +628,7 @@ describe("host shell execution plan — Windows under a boot home-privacy failur
 });
 
 describe.each(["darwin", "linux"] as const)("conversation host route on %s", platform => {
-  const ready = { platform, requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform } } as const;
+  const ready = { platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform } } as const;
   const route = { ...ready, conversationRoute: "host" } as const;
 
   it("classifies the conversation and setting-off routes as ordinary host shells", () => {

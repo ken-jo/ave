@@ -7,7 +7,7 @@ import { linuxPrivateSocketRoots, mxcRuntimeRootFloorPath } from "./mxc-runtime-
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { liveSandboxProcessHomes } from "./sandbox-home-registry.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, userDenyCoversPierce, userDenyMayCoverPierce, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
-import { srtWriteFloorRow, toSrtConfig } from "./srt-policy-adapter.js";
+import { pathEntryWriteFloorRow, toSandboxFilesystemLists } from "./sandbox-policy-lists.js";
 import { isMxcReadPattern } from "./mxc-windows.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -52,7 +52,7 @@ import { resolvePluginPaths } from "../plugins/plugin-paths.js";
 import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin } from "./sandbox-write-policy.js";
 export { isGrantPathWithin } from "./sandbox-write-policy.js";
 import { closeAllEgressRelayConnections, closeEgressRelayConnections, egressRelayViolationLines, startEgressRelayService, stopEgressRelayService, subscribeEgressRelayViolations } from "./egress-relay/relay.js";
-import { noteAsrtUnixSocketPolicy } from "./egress-identity.js";
+import { noteSandboxUnixSocketPolicy } from "./egress-identity.js";
 import {
   clearPosixRelayCapability,
   getExtensionBackendPlan,
@@ -78,7 +78,7 @@ import type {
   ParentProxyRouter,
 } from "./sandbox-config-types.js";
 
-const log = createLogger("asrt-sandbox");
+const log = createLogger("os-sandbox");
 // Platform simulation must not turn a non-native host into a native helper host.
 const HOST_PLATFORM = process.platform;
 
@@ -209,20 +209,20 @@ export function getWindowsProxyPortRange(): readonly [number, number] {
 
 type WindowsDocumentsQuery = (signal?: AbortSignal) => Promise<string>;
 
-interface AsrtSandboxSession {
+interface OsSandboxSession {
   readonly queryWindowsDocumentsPath?: WindowsDocumentsQuery;
 
 }
 
 function createSandboxSession(
   queryWindowsDocumentsPath?: WindowsDocumentsQuery,
-): AsrtSandboxSession {
+): OsSandboxSession {
   return { queryWindowsDocumentsPath };
 }
 
-let sandboxSession: AsrtSandboxSession | undefined;
+let sandboxSession: OsSandboxSession | undefined;
 const windowsDocumentsPathScope = new AsyncLocalStorage<{
-  readonly session: AsrtSandboxSession;
+  readonly session: OsSandboxSession;
   readonly resolvePath: () => string;
 }>();
 
@@ -250,7 +250,7 @@ export async function runWithSandboxWritePreflight<T>(signal: AbortSignal | unde
   return windowsDocumentsPathScope.run({ session, resolvePath }, compose);
 }
 
-function assertWindowsSession(session: AsrtSandboxSession): void {
+function assertWindowsSession(session: OsSandboxSession): void {
   if (sandboxSession !== session || !active) throw new Error("Windows sandbox session was reset");
 }
 
@@ -267,7 +267,7 @@ function filesystemDenyEntryKey(entry: FilesystemPathEntry): string {
 }
 
 // Canonicalize macOS private-root denies and spell the last character as a glob class so late deny emission preserves own-directory re-allows under broader grants. Literal denies would override them; other private directories stay denied. Linux keeps literal masks because grants bind back inside them.
-function asrtReadDenyPaths(denyRead: readonly string[], exactRoots: readonly string[]): string[] {
+function sandboxReadDenyPaths(denyRead: readonly string[], exactRoots: readonly string[]): string[] {
   if (process.platform !== "darwin") return [...denyRead];
   const roots = new Set(exactRoots.flatMap((path) => [path, normalizePathForSandbox(path)]));
   return denyRead.map((path) => (roots.has(path) ? exactSeatbeltDenyGlob(path) : path));
@@ -302,7 +302,7 @@ export function outermostContainingRoots(paths: readonly string[], roots: readon
       const outermost = containing.find((root) => !containing.some((other) =>
         other !== root && isGrantPathWithin(other, root) && !isGrantPathWithin(root, other)));
       if (outermost === undefined) {
-        throw new Error(`[asrt-sandbox] ${path} lies under none of ${roots.join(", ")}`);
+        throw new Error(`[os-sandbox] ${path} lies under none of ${roots.join(", ")}`);
       }
       if (!out.includes(outermost)) out.push(outermost);
     }
@@ -622,7 +622,7 @@ let sandboxInitializationPending = false;
 let sandboxResetPending: Promise<void> | undefined;
 
 // Whether the ASRT runtime is initialized in this process. ASRT activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a shell spawn path asks isShellSandboxActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
-export function isAsrtSandboxActive(): boolean {
+export function isOsSandboxActive(): boolean {
   return active;
 }
 
@@ -1286,8 +1286,8 @@ function readDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPat
       if (dirname(candidate) === candidate) break;
     }
     for (let index = 0; index < denied.length; index += 1) {
-      const entry = denied[index]!;
-      if (typeof entry === "string" && (/[\[\]]/.test(entry) || (process.platform === "win32" && entry.includes("%")))) return entry;
+      const entry = denied[index] as FilesystemPathEntry;
+      if (typeof entry === "string" && (/[[\]]/.test(entry) || (process.platform === "win32" && entry.includes("%")))) return entry;
       const match = matcher(index, entry);
       if (candidates.some((candidate) => match(candidate) || match(`${candidate}/`))) return typeof entry === "string" ? entry : entry.path;
     }
@@ -1555,7 +1555,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
   let machineRoots: readonly string[] | undefined;
   try {
     const roots = windowsMachineRoots();
-    if (!roots.some(root => /[\0*?\[\]%]|~\d+(?:\.|[\\/]|$)/.test(stripExtendedPathPrefix(root)))) {
+    if (!roots.some(root => /[\0*?[\]%]|~\d+(?:\.|[\\/]|$)/.test(stripExtendedPathPrefix(root)))) {
       machineRoots = roots.map(root => caseFoldForMatch(canonicalize(root)).replace(/\/+$/, ""));
     }
   } catch {
@@ -1587,7 +1587,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
       const identity = caseFoldForMatch(canonicalize(path));
       const containingRoots = machineRoots.filter(root => identity === root || identity.startsWith(`${root}/`));
       if (containingRoots.length === 0) return true;
-      const retained = kind === "read" || /[\0*?\[\]%]|~\d+(?:\.|[\\/]|$)/.test(stripExtendedPathPrefix(path))
+      const retained = kind === "read" || /[\0*?[\]%]|~\d+(?:\.|[\\/]|$)/.test(stripExtendedPathPrefix(path))
         || !containingRoots.some((root) =>
           !expandedGrants.some((grant) => (grantWithin(grant, path) || grantWithin(path, grant)) && !grantWithin(grant, root)));
       if (retained) retainedMachineRows.add(entry);
@@ -1599,7 +1599,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
     }
   });
   const literals = entries.filter((entry) => typeof entry !== "string")
-    .filter(entry => retain(entry) || (retainedMachineRows.has(entry) && !expandedPaths.has(entry)) || keepTarget(entry, expandedPaths.get(entry)!));
+    .filter(entry => retain(entry) || (retainedMachineRows.has(entry) && !expandedPaths.has(entry)) || keepTarget(entry, expandedPaths.get(entry) as string));
   const paths = entries.filter((entry): entry is T & string => typeof entry === "string");
   const homes = sensitiveDenyHomes();
   const aveHomes = [aveHome(), ...homes.map((home) => join(home, ".ave"))];
@@ -1624,7 +1624,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
       const path = expandedPaths.get(original) ?? original;
       try {
         // Use admission's canonical identity, including links and native aliases. Patterns and unresolved short names cannot prove disjointness.
-        if ([path].some((candidate) => /[\0*?\[\]%]|~\d+(?:\.|[\\/]|$)/
+        if ([path].some((candidate) => /[\0*?[\]%]|~\d+(?:\.|[\\/]|$)/
           .test(candidate.replace(/^\\\\\?\\/, "")))) return true;
         return profile === undefined || !grantWithin(profile, path)
           || expandedGrants.some((grant) => grantWithin(grant, path) || grantWithin(path, grant))
@@ -1635,7 +1635,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
         return true;
       }
     })
-    .filter(path => retain(path) || (retainedMachineRows.has(path) && !expandedPaths.has(path)) || keepTarget(path, expandedPaths.get(path)!))
+    .filter(path => retain(path) || (retainedMachineRows.has(path) && !expandedPaths.has(path)) || keepTarget(path, expandedPaths.get(path) as string))
     .map((path): T | string => (!/[\\/]$/.test(path) && directories.has(caseFoldForMatch(path.replaceAll("\\", "/"))) ? `${path}\\` : path))
     .concat(literals)
     // Last step: the runtime takes an admitted row verbatim and never looks it up again.
@@ -1743,7 +1743,7 @@ function getDefaultSensitiveDenyPaths(
           break;
         case "root":
           // POSIX-rooted (`/etc/…`). Kept literal rather than `join`ed so the string stays a seatbelt/bwrap subpath on the platforms that have it. On win32 srt-win would create it on the current drive, so windowsDenyTargets drops it at the ASRT boundary.
-          paths = ["/" + entry.segments.join("/")];
+          paths = [`/${entry.segments.join("/")}`];
           break;
         default: {
           // Fail closed: an unrecognised anchor must not silently push `undefined` into the deny list ASRT is configured from.
@@ -1884,7 +1884,7 @@ interface SandboxWatchPublication {
   readonly publish: () => void;
 }
 
-// Build a fully-resolved SandboxRuntimeConfig from TRUSTED settings. Deny-by-default: when no `allowedDomains` are supplied the network section has an empty allow-list, which ASRT treats as "no egress". Weakening flags default to `false`/absent and are only set when explicitly present in the trusted `weakening` object. @internal Exported for unit tests only (the Windows-logic tests assert the win32 `windows.proxyPortRange` emission with `process.platform` forced). Not part of the module's runtime API — boot uses initializeAsrtSandbox.
+// Build a fully-resolved SandboxRuntimeConfig from TRUSTED settings. Deny-by-default: when no `allowedDomains` are supplied the network section has an empty allow-list, which ASRT treats as "no egress". Weakening flags default to `false`/absent and are only set when explicitly present in the trusted `weakening` object. @internal Exported for unit tests only (the Windows-logic tests assert the win32 `windows.proxyPortRange` emission with `process.platform` forced). Not part of the module's runtime API — boot uses initializeOsSandbox.
 export function buildSandboxConfig(
   trustedSettings: TrustedSandboxSettings,
   readDenyEvidence?: WindowsReadDenySnapshot | typeof gatherWindowsReadDenyEvidence,
@@ -1944,7 +1944,7 @@ export function buildSandboxConfig(
       writeFloor.bounded ? requestedWrite : [],
       trustedSettings.userDataDir,
       sensitiveWritePaths,
-      sensitiveWritePaths.filter(path => isAbsolute(path) && !/[*?\[\]]/.test(path)),
+      sensitiveWritePaths.filter(path => isAbsolute(path) && !/[*?[\]]/.test(path)),
     );
     const requiredWriteDenies = [...new Set(mandatory.windowsRequiredWriteDenies)];
     const requiredWriteKeys = requiredWriteDenies.length > 0 ? new Set(requiredWriteDenies.map(windowsReadDenyKey)) : undefined;
@@ -1968,8 +1968,8 @@ export function buildSandboxConfig(
     const windowsGrants: FilesystemPathEntry[] = [...windowsWriteGrants, ...(windowsAdmission?.requested.allowRead.map(grant => grant.entry) ?? []),
       ...(trustedSettings.allowRead ?? []), ...(allowRead ?? [])];
     // The session's policy as rows; the package config below is one projection of them.
-    const lists = toSrtConfig(buildPolicyModel({
-      floors: [...denyReadUnion, ...denyWriteUnion.map(srtWriteFloorRow)],
+    const lists = toSandboxFilesystemLists(buildPolicyModel({
+      floors: [...denyReadUnion, ...denyWriteUnion.map(pathEntryWriteFloorRow)],
       userGrants: [
         ...allowWrite.map((path) => policyGrantRow(path, "rw", "user-grant", false)),
         ...(allowRead ?? []).map((path) => policyGrantRow(path, "ro", "user-grant", false)),
@@ -1980,7 +1980,7 @@ export function buildSandboxConfig(
     const filesystem: FilesystemConfig = {
       denyRead: windowsDenyTargets(
         watches,
-        asrtReadDenyPaths(lists.denyRead, [...appOwnedSandboxReallowableRoots(), ...aveHomeReadBoundaryRoots()]),
+        sandboxReadDenyPaths(lists.denyRead, [...appOwnedSandboxReallowableRoots(), ...aveHomeReadBoundaryRoots()]),
         trustedSettings.userDataDir,
         windowsGrants,
         windowsWriteGrants,
@@ -2031,7 +2031,7 @@ export function buildSandboxConfig(
   return config;
 }
 
-async function discardFailedAsrtInitialization(): Promise<void> {
+async function discardFailedSandboxInitialization(): Promise<void> {
   active = false;
   await stopEgressRelayService().catch((error: unknown) => {
     log.error("discarding a failed initialization: egress relay stop failed: %s", errorMessage(error));
@@ -2096,24 +2096,24 @@ export type WindowsIsolationResult =
   | { readonly status: "failed"; readonly error: unknown }
   | { readonly status: "cancelled" };
 
-export interface AsrtSandboxInitialization {
+export interface OsSandboxInitialization {
   readonly isCurrent: () => boolean;
 }
 
-export async function initializeAsrtSandbox(
+export async function initializeOsSandbox(
   { queryWindowsDocumentsPath, ...settings }: TrustedSandboxSettings & {
     readonly queryWindowsDocumentsPath?: WindowsDocumentsQuery;
   },
   askCb?: SandboxAskCallback,
   _enableLogMonitor = false,
   startupSignal?: AbortSignal,
-): Promise<AsrtSandboxInitialization> {
+): Promise<OsSandboxInitialization> {
   startupSignal?.throwIfAborted();
   if (sandboxResetPending !== undefined) {
-    throw new Error("initializeAsrtSandbox: sandbox reset is pending");
+    throw new Error("initializeOsSandbox: sandbox reset is pending");
   }
   if (active || sandboxInitializationPending) {
-    throw new Error("initializeAsrtSandbox: already active or initializing — refusing to re-initialize");
+    throw new Error("initializeOsSandbox: already active or initializing — refusing to re-initialize");
   }
   sandboxInitializationPending = true;
   // Cancellation must not release the startup barrier before its current resource owner settles.
@@ -2149,7 +2149,7 @@ async function initializeSandboxRuntime(
   askCb: SandboxAskCallback | undefined,
   startupSignal: AbortSignal | undefined,
   queryWindowsDocumentsPath: WindowsDocumentsQuery | undefined,
-): Promise<AsrtSandboxInitialization> {
+): Promise<OsSandboxInitialization> {
   assertWindowsPolicyBudget(trustedSettings, true);
   const configuredDenies = hasConfiguredDenies(trustedSettings);
   if (trustedSettings.windows?.externalConfinement !== true) assertAveHomePrivacyForConfinement();
@@ -2162,11 +2162,12 @@ async function initializeSandboxRuntime(
   windowsAbsentDenyWarnings.clear();
   windowsDenyStatWarnings.clear();
   try {
+    // biome-ignore lint/correctness/useHookAtTopLevel: Establishes the host temp directory policy.
     useAppOwnedSandboxTempRoot();
     startupSignal?.throwIfAborted();
     const config = buildSandboxConfig(trustedSettings, gatherWindowsReadDenyEvidence);
     assertNoLocalBinding(config);
-    noteAsrtUnixSocketPolicy(config.network.allowAllUnixSockets === true);
+    noteSandboxUnixSocketPolicy(config.network.allowAllUnixSockets === true);
     // Every contained Windows route gets its egress from the relay. Its allow list stays empty: each destination goes to the ask callback,
     // and without one the service is not started, so no route opens.
     if ((isContainerShellRouteEnabled(process.platform) || isContainerHolderRouteEnabled(process.platform)) && askCb !== undefined) {
@@ -2176,7 +2177,7 @@ async function initializeSandboxRuntime(
     active = true;
     return { isCurrent: () => active && sandboxSession === session };
   } catch (error) {
-    await discardFailedAsrtInitialization();
+    await discardFailedSandboxInitialization();
     throw windowsAclBudgetError(error, configuredDenies);
   }
 }
@@ -2202,7 +2203,7 @@ export function appOwnedTerminalHandoffRoot(): string {
   return join(sandboxPrivateBase(), "handoff");
 }
 
-// The private roots a wrap re-opens its own directory inside: each confined process's HOME and temp live under them, and the terminal's handoff. Their macOS denies are spelled exactly (asrtReadDenyPaths) so the re-allow survives.
+// The private roots a wrap re-opens its own directory inside: each confined process's HOME and temp live under them, and the terminal's handoff. Their macOS denies are spelled exactly (sandboxReadDenyPaths) so the re-allow survives.
 function appOwnedSandboxReallowableRoots(): string[] {
   if (process.platform === "win32") return [];
   return [appOwnedSandboxTempRoot(), appOwnedSandboxHomeRoot(), appOwnedTerminalHandoffRoot()];
@@ -2306,7 +2307,7 @@ export function useAppOwnedSandboxTempRoot(): string {
   return root;
 }
 
-export function normalizeUnionForAsrt(
+export function normalizeEgressUnion(
   domains: readonly string[],
 ): string[] {
   const seen = new Set<string>();
@@ -2386,7 +2387,7 @@ export function insideOwnWindowsSandboxHome(path: string, sandboxHome: string | 
 
 // Per-command cleanup pass-through (`SandboxManager.cleanupAfterCommand`). Call after a wrapped command finishes.
 // Stop the relay and clear session state.
-export function resetAsrtSandbox(): Promise<void> {
+export function resetOsSandbox(): Promise<void> {
   sandboxResetPending ??= resetSandboxRuntime().finally(() => {
     sandboxResetPending = undefined;
   });
@@ -2421,10 +2422,10 @@ async function resetSandboxRuntime(): Promise<void> {
 }
 
 // Shutdown releases the relay after confined children have exited.
-export async function releaseAsrtSandboxForExit(): Promise<void> {
+export async function releaseSandboxForExit(): Promise<void> {
   // An initializing owner can already hold proxies or bridges without an active capability.
   if (active || sandboxInitializationPending || sandboxResetPending !== undefined || violationSubscriptions.size > 0) {
-    await resetAsrtSandbox();
+    await resetOsSandbox();
   }
 }
 
@@ -2452,15 +2453,15 @@ export async function annotateWithSandboxViolations(
 }
 
 // One violation as ASRT's store reports it.
-export interface AsrtViolationRecord {
+export interface SandboxViolationRecord {
   readonly line: string;
   readonly encodedCommand?: string;
   readonly timestamp: Date;
 }
 
 // Replay the relay's retained tail on subscribe and on every change, preserving record identity.
-export async function subscribeAsrtViolations(
-  listener: (violations: readonly AsrtViolationRecord[]) => void,
+export async function subscribeSandboxViolations(
+  listener: (violations: readonly SandboxViolationRecord[]) => void,
 ): Promise<() => void> {
   const offRelay = subscribeEgressRelayViolations(listener);
   const unsubscribe = () => {

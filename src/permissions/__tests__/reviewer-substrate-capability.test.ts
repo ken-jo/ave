@@ -265,7 +265,7 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
 
 describe("synthetic network-only asrt — per-category relaxation gating", () => {
   // Network-only isolation cannot relax filesystem risk. Where the category is unconfined, reject model downgrades and keep the rule floor; otherwise normal max(rule, model) composition still honors escalation.
-  const networkOnlyAsrt = (): SandboxCapability => ({
+  const networkOnlySandbox = (): SandboxCapability => ({
     kind: "asrt",
     confidence: "verified",
     platform: "win32",
@@ -290,7 +290,7 @@ describe("synthetic network-only asrt — per-category relaxation gating", () =>
         source: "builtin",
         category: "shell",
         finalInput: { command: "make build" }, // rule → MEDIUM (shell unclassified)
-        sandboxCapability: networkOnlyAsrt(),
+        sandboxCapability: networkOnlySandbox(),
         conversationContext: { recentUserMessage: "please build the project for me" },
       }),
     );
@@ -308,7 +308,7 @@ describe("synthetic network-only asrt — per-category relaxation gating", () =>
         pathFields: ["path"],
         // Path depth does not change the write verdict.
         finalInput: { path: "/Users/example/work/nested/dir/output.txt" },
-        sandboxCapability: networkOnlyAsrt(),
+        sandboxCapability: networkOnlySandbox(),
         conversationContext: { recentUserMessage: "please write the output file for me" },
       }),
     );
@@ -324,7 +324,7 @@ describe("synthetic network-only asrt — per-category relaxation gating", () =>
         source: "builtin",
         category: "network",
         finalInput: { url: "http://localhost:8080/build" }, // rule → MEDIUM (localhost)
-        sandboxCapability: networkOnlyAsrt(),
+        sandboxCapability: networkOnlySandbox(),
         conversationContext: { recentUserMessage: "please fetch the local build status for me" },
       }),
     );
@@ -341,7 +341,7 @@ describe("synthetic network-only asrt — per-category relaxation gating", () =>
         category: "write",
         pathFields: ["path"],
         finalInput: { path: "/outside/output.txt" }, // rule → HIGH
-        sandboxCapability: networkOnlyAsrt(),
+        sandboxCapability: networkOnlySandbox(),
         conversationContext: { recentUserMessage: "please write the output file for me" },
       }),
     );

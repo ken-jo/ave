@@ -40,9 +40,9 @@ import * as workingDirectory from "../../permissions/shell-working-directory-ide
 withSourceHostResources();
 
 const sandboxedHost = vi.hoisted(() => ({ active: false }));
-vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
-  ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
-  isAsrtSandboxActive: () => false,
+vi.mock("../../permissions/os-sandbox.js", async (original) => ({
+  ...await original<typeof import("../../permissions/os-sandbox.js")>(),
+  isOsSandboxActive: () => false,
 }));
 
 // Override only the plan platform for Windows fixtures so the hook still runs on this host.

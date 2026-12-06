@@ -34,8 +34,8 @@ vi.mock("node:child_process", async (original) => ({
     execFileSyncMock(cmd, args, opts),
 }));
 
-vi.mock("../../permissions/asrt-sandbox.js", async original => ({
-  ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async original => ({
+  ...await original<typeof import("../../permissions/os-sandbox.js")>(),
 }));
 
 // Module imports must come AFTER the mocks above.

@@ -69,7 +69,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
   return { ...real, isContainerHolderRouteEnabled: (platform: NodeJS.Platform) => platform === "linux" ? h.holderRoute : real.isContainerHolderRouteEnabled(platform) };
 });
 
-vi.mock("../../permissions/asrt-sandbox.js", async () => {
+vi.mock("../../permissions/os-sandbox.js", async () => {
   // Boot sweeps private roots; use an owned temporary home.
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -84,11 +84,11 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       return root;
     },
     useAppOwnedSandboxTempRoot: () => "/tmp/ave-test-sandbox-tmp",
-    initializeAsrtSandbox: h.initialize,
-    subscribeAsrtViolations: async () => () => {},
-    checkAsrtDependencies: h.checkDeps,
-    isAsrtLinuxRuntimeProbeError: h.isProbeError,
-    isAsrtMacRuntimeProbeError: h.isMacProbeError,
+    initializeOsSandbox: h.initialize,
+    subscribeSandboxViolations: async () => () => {},
+    checkSandboxDependencies: h.checkDeps,
+    isLinuxSandboxRuntimeProbeError: h.isProbeError,
+    isMacSandboxRuntimeProbeError: h.isMacProbeError,
     closeAllEgressConnections: h.closeAll,
   };
 });

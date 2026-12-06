@@ -22,7 +22,7 @@ import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.j
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
@@ -226,7 +226,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     try {
       await checkHost();
 
-      await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
+      await initializeOsSandbox({ allowedDomains: [] }, async () => false);
       setPluginWorkerConfinementRequestedAtBoot(true);
       const { route, support } = await detectHostMxcLinuxHolderSupport(resources);
       if (route === undefined) throw new Error(`Linux holder canary did not publish a route: ${JSON.stringify(support)}`);
@@ -278,7 +278,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
           removePipe();
         } finally {
           setProvenLinuxHolderRoute(undefined);
-          await resetAsrtSandbox();
+          await resetOsSandbox();
         }
       }
     }
@@ -491,7 +491,7 @@ for address in ("127.0.0.1", "10.0.2.2", ${JSON.stringify(lan)}):
       return children(String(process.pid)).filter(name => name === "socat" || name === "bwrap");
     };
     const idleListeners = listeners();
-    await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
+    await initializeOsSandbox({ allowedDomains: [] }, async () => false);
     try {
       expect(listeners()).toEqual(idleListeners);
       expect(helpers()).toEqual([]);
@@ -506,7 +506,7 @@ for address in ("127.0.0.1", "10.0.2.2", ${JSON.stringify(lan)}):
         expect(await running).toMatchObject({ code: 0 });
       }
     } finally {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
     }
   }, 20_000);
 

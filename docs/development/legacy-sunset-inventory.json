@@ -47,9 +47,9 @@
       "owner": "permissions",
       "introduced": "2026-11-25",
       "introducedBy": "refactor/pm1-policy-model",
-      "rationale": "toSrtConfig projects backend-neutral policy rows onto the four filesystem lists used by Ave's sandbox policy builders.",
+      "rationale": "toSandboxFilesystemLists projects backend-neutral policy rows onto the four filesystem lists used by Ave's sandbox policy builders.",
       "codeReferences": [
-        "src/permissions/srt-policy-adapter.ts",
+        "src/permissions/sandbox-policy-lists.ts",
         "src/permissions/sandbox-config-types.ts",
         "src/permissions/windows-fs-policy.ts"
       ],

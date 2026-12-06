@@ -16,7 +16,7 @@ import {
 } from "../sandbox-capability.js";
 import { sandboxConfinementForPlatform } from "../../shared/sandbox-capability-info.js";
 import { buildSandboxedChildEnv } from "../../tools/safe-env.js";
-import { buildSandboxConfig } from "../asrt-sandbox.js";
+import { buildSandboxConfig } from "../os-sandbox.js";
 import { rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { setProcessPlatform as forcePlatform } from "../../__tests__/test-helpers.js";
 

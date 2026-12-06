@@ -132,7 +132,7 @@ describe("sandbox-capability — setActiveSandboxCapability publish", () => {
   });
 
   it("publishes kind='asrt' (verified) so detectSandboxCapability + the reviewer strong-relaxation become reachable when the gate is ON", () => {
-    // Mirrors boot.ts: when the gate is ON and initializeAsrtSandbox succeeds, boot publishes the active capability to the SOT.
+    // Mirrors boot.ts: when the gate is ON and initializeOsSandbox succeeds, boot publishes the active capability to the SOT.
     setActiveSandboxCapability({
       kind: "asrt",
       confidence: "verified",
@@ -553,7 +553,7 @@ describe("sandbox-capability — boot-sealed host shell plan", () => {
 
 describe("sandbox-capability — shell sandbox and plugin-worker confinement are separate scopes", () => {
   const originalPlatform = process.platform;
-  const fullAsrt = (platform: NodeJS.Platform): SandboxCapability => ({
+  const fullSandbox = (platform: NodeJS.Platform): SandboxCapability => ({
     kind: "asrt",
     confidence: "verified",
     platform,
@@ -570,7 +570,7 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
   it("worker confinement alone (ASRT active for workers) leaves host shells unsandboxed", () => {
     setProcessPlatform("linux");
     setPluginWorkerConfinementRequestedAtBoot(true);
-    setActiveSandboxCapability(fullAsrt("linux"));
+    setActiveSandboxCapability(fullSandbox("linux"));
 
     expect(isShellSandboxRequestedAtBoot()).toBe(false);
     expect(detectShellSandboxCapability().kind).toBe("none");
@@ -587,7 +587,7 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
   it("the shell sandbox alone sandboxes host shells and does not request worker confinement", () => {
     setProcessPlatform("linux");
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability(fullAsrt("linux"));
+    setActiveSandboxCapability(fullSandbox("linux"));
     // A Linux host shell's sandbox is its container: boot published a live one.
     setContainerShellSubstrate("linux", { state: "available" });
     try {
@@ -604,7 +604,7 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
   it("takes the requested-sandbox floor for a Linux host shell when no container is live", () => {
     setProcessPlatform("linux");
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability(fullAsrt("linux"));
+    setActiveSandboxCapability(fullSandbox("linux"));
     // The shell scope is still the one requested: never the disabled-by-setting plan.
     expect(getHostShellExecutionPlan()).toMatchObject({
       mode: "plain", requestedSandbox: true, substrate: "none", fallbackReason: "active-sandbox-not-shell-contained",

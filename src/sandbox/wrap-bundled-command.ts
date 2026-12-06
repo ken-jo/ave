@@ -1,6 +1,6 @@
 import type { WindowsExtensionInvocation } from "../permissions/windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
-import { isOfflineHolderConfinementActive } from "../permissions/asrt-sandbox.js";
+import { isOfflineHolderConfinementActive } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import type { ChildProcess } from "node:child_process";
 import { abandonManagedLaunch, assertManagedChildProcessAdmissionOpen, createManagedRelayResources, createManagedResources, ManagedExitUnconfirmedError, observeManagedWindowsRelayExit, observeManagedWindowsRelayTreeExit, recordManagedCleanup, releaseManagedResources } from "../main/managed-child-processes.js";
@@ -826,7 +826,7 @@ async function startOfflineHolder<Holder extends { dispose(): Promise<unknown> }
  * A host-owned offline child on macOS (the memory inference child) once its holder route is on: a holder whose profile
  * has no network rule, with no egress invocation, no lease, no proxy variable and no extension-start consent. Its only
  * writes are its own staging HOME and temp; it reads what every holder reads. It starts only on the boot check's proof
- * (`asrt-sandbox.ts` `isOfflineHolderConfinementActive`), and is never started on the old wrap.
+ * (`os-sandbox.ts` `isOfflineHolderConfinementActive`), and is never started on the old wrap.
  */
 export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Promise<OfflineHolder> {
   const route = provenSeatbeltHolderRoute();

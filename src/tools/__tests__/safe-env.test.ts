@@ -336,12 +336,12 @@ describe("buildSandboxedChildEnv — ASRT env composition (PR #1356 allow-list)"
     const wrapped: NodeJS.ProcessEnv = {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-MUTATED-leaked-value",
-      SOME_FUTURE_ASRT_VAR: "unexpected",
+      SOME_FUTURE_SANDBOX_VAR: "unexpected",
       HTTP_PROXY: "http://localhost:8080",
     };
     const env = buildSandboxedChildEnv(wrapped);
     expect(Object.prototype.hasOwnProperty.call(env, "ANTHROPIC_API_KEY")).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(env, "SOME_FUTURE_ASRT_VAR")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(env, "SOME_FUTURE_SANDBOX_VAR")).toBe(false);
     expect(env.HTTP_PROXY).toBe("http://localhost:8080");
   });
 

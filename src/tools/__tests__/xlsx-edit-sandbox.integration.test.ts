@@ -11,7 +11,7 @@ import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -116,14 +116,14 @@ describe("native governed XLSX command", () => {
         const policyFixture = join(directory, "policy-home");
         mkdirSync(policyFixture);
         vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([policyFixture]);
-        await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+        await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
         const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
           mxc: { state: "available" }, windowsBuild: started.windowsBuild });
         setWindowsSandboxSubstrate(substrate, mxcShellCapability());
         setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       } else {
         // A container route takes its egress from the relay, which starts only with an ask callback; this command asks for none.
-        await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
+        await initializeOsSandbox({ allowedDomains: [] }, async () => false);
         setActiveSandboxCapability(posixContainerOnlyCapability(mac ? "darwin" : "linux"));
       }
       const readDacls = windowsPathFacts.readWindowsDacls;
@@ -461,7 +461,7 @@ describe("native governed XLSX command", () => {
       expect(readFileSync(probe, "utf8")).toBe(source);
     } finally {
       setAgentObservationSink(undefined);
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();

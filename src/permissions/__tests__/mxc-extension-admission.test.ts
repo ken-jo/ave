@@ -6,7 +6,7 @@ import { aveHome } from "../../shared/ave-home.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/test-helpers.js";
 import { stubSimulatedWindowsStateEnvironment } from "../../__tests__/support/simulated-win32-drive.js";
-import { admitMxcExtensionFilesystem, assertExtensionStartAllowed } from "../asrt-sandbox.js";
+import { admitMxcExtensionFilesystem, assertExtensionStartAllowed } from "../os-sandbox.js";
 import { MxcExtensionReadinessRefusedError, MxcProcessContractError } from "../mxc-extension-errors.js";
 import {
   __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
@@ -109,14 +109,6 @@ describe("holder filesystem admission", () => {
     const admitted = admitMxcExtensionFilesystem({ allowRead: ["C:\\holder\\data"], allowWrite: ["C:\\holder\\data"], denyRead: [deny] }, HOLDER_OWNERSHIP);
     expect(mxcPolicyRows(admitted.model).protectedFloor).toContain(deny);
     expect(rankMxcRowsBySpelling(admitted.model, () => true)).toMatchObject({ readwrite: [], readonly: [] });
-  });
-
-  it("refuses a holder write when the host state environment is missing", () => {
-    setProcessPlatform("win32");
-    vi.stubEnv("LOCALAPPDATA", undefined);
-    vi.stubEnv("ProgramData", undefined);
-    expect(() => admitMxcExtensionFilesystem({ allowRead: [], allowWrite: HOLDER_OWNERSHIP.writeRoots }, HOLDER_OWNERSHIP))
-      .toThrow(expect.objectContaining({ code: "confinement-state-write-grant", path: undefined }));
   });
 
   it("binds every write grant to the host-captured write roots, inside or outside plugin namespaces", () => {

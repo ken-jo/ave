@@ -4,7 +4,7 @@ import { type FileHandle, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import { isOfflineHolderConfinementActive } from '../../permissions/asrt-sandbox.js';
+import { isOfflineHolderConfinementActive } from '../../permissions/os-sandbox.js';
 import { raceWithAbort } from '../../shared/abortable-deadline.js';
 import type { MemoryMapProgress } from '../../shared/memory-map.js';
 import { buildSafeChildEnv } from '../../tools/safe-env.js';

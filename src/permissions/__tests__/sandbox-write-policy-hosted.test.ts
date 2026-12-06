@@ -119,7 +119,7 @@ import type { FilesystemPathEntry } from "../sandbox-config-types.js";
 import { expandWindowsFsPaths, rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
+import { buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
 import { resetWatchedRows } from "../windows-watched-rows.js";
 
 const hostPlatform = process.platform;

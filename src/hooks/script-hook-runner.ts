@@ -56,7 +56,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
-import { assertExtensionStartAllowed } from "../permissions/asrt-sandbox.js";
+import { assertExtensionStartAllowed } from "../permissions/os-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession, type ExtensionStartPresentation } from "../permissions/extension-start-consent.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
 import {

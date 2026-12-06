@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
-import { isAsrtSandboxActive, resetAsrtSandbox, subscribeAsrtViolations } from "../asrt-sandbox.js";
+import { isOsSandboxActive, resetOsSandbox, subscribeSandboxViolations } from "../os-sandbox.js";
 import { startEgressDenyMonitor } from "../egress-deny-monitor.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
 import type { SandboxEgressDenyAuditEntry } from "../egress-observation.js";
@@ -18,13 +18,13 @@ let stopMonitor: (() => void) | undefined;
 afterEach(async () => {
   stopMonitor?.();
   stopMonitor = undefined;
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
 });
 
 async function startRelayWithMonitor(): Promise<SandboxEgressDenyAuditEntry[]> {
   const rows: SandboxEgressDenyAuditEntry[] = [];
   stopMonitor = await startEgressDenyMonitor({
-    subscribe: subscribeAsrtViolations,
+    subscribe: subscribeSandboxViolations,
     emit: async (entry) => { if (entry.entryKind === "egress-deny") rows.push(entry); },
     capability: detectSandboxCapability,
   });

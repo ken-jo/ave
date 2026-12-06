@@ -21,7 +21,7 @@ export interface SandboxGateInputs {
   /** `AVE_SANDBOX_ENABLED=1` OR `AVE_PLUGIN_WORKER_CONFINEMENT=1`; the deliberate, fail-closed env override of either scope. */
   explicitEnv: boolean;
   platform: NodeJS.Platform;
-  /** Whether the sandbox CAN activate; `checkAsrtDependencies().errors.length === 0` (or, on the init-failure re-check, `false`). */
+  /** Whether the sandbox CAN activate; `checkSandboxDependencies().errors.length === 0` (or, on the init-failure re-check, `false`). */
   depsOk: boolean;
 }
 

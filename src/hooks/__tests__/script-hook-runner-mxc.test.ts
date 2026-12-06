@@ -60,11 +60,11 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
   getHostShellExecutionPlan: () => state.shellPlan,
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
-  ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async (original) => ({
+  ...await original<typeof import("../../permissions/os-sandbox.js")>(),
   isWindowsUserHookAccountRouteActive: () => state.residualAccount,
   assertExtensionStartAllowed: (...args: unknown[]) => state.startAllowed(...args),
-  cleanupAsrtSandboxAfterCommand: async () => undefined,
+  cleanupSandboxAfterCommand: async () => undefined,
 }));
 vi.mock("../../lib/shell-resolver.js", async (original) => ({
   ...await original<typeof import("../../lib/shell-resolver.js")>(),

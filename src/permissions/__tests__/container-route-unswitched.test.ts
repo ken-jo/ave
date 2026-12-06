@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../../shared/container-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { egressIdentityStrength } from "../egress-identity.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { openEgressRelay } from "../egress-relay/relay.js";
@@ -116,7 +116,7 @@ describe.runIf(platform === "darwin" || platform === "linux")("POSIX shell and h
 
   it("starts the relay on enabled POSIX shell routes", async () => {
     try {
-      const sandbox = await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
+      const sandbox = await initializeOsSandbox({ allowedDomains: [] }, async () => false);
       expect(sandbox.isCurrent()).toBe(true);
       const lease = openEgressInvocation({ kind: "shell", toolName: "bash", requiresListener: true,
         toolUseId: undefined, context: { approvalSurface: "unavailable", sessionId: undefined, workspaceRoot: undefined } });
@@ -126,7 +126,7 @@ describe.runIf(platform === "darwin" || platform === "linux")("POSIX shell and h
         await relay.close();
       } finally { lease.release(); }
     } finally {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
     }
   });
 });
@@ -183,14 +183,14 @@ describe("container route call sites", () => {
     const definition = "src/shared/container-platform.ts";
     expect(callers(/\bisContainerRouteEnabled\b/u, definition)).toEqual([]);
     expect(callers(/\bisContainerShellRouteEnabled\s*\(/u, definition)).toEqual([
-      "src/boot/steps/sandbox-init.ts", "src/permissions/asrt-sandbox.ts", "src/permissions/sandbox-capability.ts",
+      "src/boot/steps/sandbox-init.ts", "src/permissions/os-sandbox.ts", "src/permissions/sandbox-capability.ts",
     ]);
     expect(callers(/\bisContainerHolderRouteEnabled\s*\(/u, definition))
       // Boot runs the macOS holder route check only once the holder route is on.
       // Row 2 admits a macOS user hook on the proven holder route; the hook plan puts it there only on that route.
       // A `process` plugin launch is refused wherever the holder route runs plugins (owner card 2026-11-28).
       // The shared Linux launch-readiness gate decides whether the online holder route applies before any holder launch.
-      .toEqual(["src/boot/steps/sandbox-init.ts", "src/permissions/asrt-sandbox.ts", "src/permissions/confined-child.ts",
-        "src/permissions/mxc-linux-launch-readiness.ts", "src/permissions/sandbox-capability.ts", "src/plugins/isolation/out-of-process-plugin.ts", "src/sandbox/wrap-bundled-command.ts"]);
+      .toEqual(["src/boot/steps/sandbox-init.ts", "src/permissions/confined-child.ts",
+        "src/permissions/mxc-linux-launch-readiness.ts", "src/permissions/os-sandbox.ts", "src/permissions/sandbox-capability.ts", "src/plugins/isolation/out-of-process-plugin.ts", "src/sandbox/wrap-bundled-command.ts"]);
   });
 });

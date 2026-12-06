@@ -20,7 +20,7 @@ import { fixtureSecret } from "../../audit/__tests__/secret-fixtures.js";
 import { EgressGrantStore } from "../egress-grants.js";
 import type { EgressIdentityStrength } from "../../shared/sandbox-capability-info.js";
 import type { EgressInvocationOwner, ShellEgressOwner } from "../egress-invocations.js";
-import { egressIdentityStrength, noteAsrtUnixSocketPolicy } from "../egress-identity.js";
+import { egressIdentityStrength, noteSandboxUnixSocketPolicy } from "../egress-identity.js";
 import * as denyMonitor from "../egress-deny-monitor.js";
 import * as terminalObservation from "../../tools/agent-terminal-observation.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -303,11 +303,11 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
   beforeEach(() => {
     originalPlatform = process.platform;
     setProcessPlatform(platform);
-    noteAsrtUnixSocketPolicy(false);
+    noteSandboxUnixSocketPolicy(false);
   });
 
   afterEach(() => {
-    noteAsrtUnixSocketPolicy(false);
+    noteSandboxUnixSocketPolicy(false);
     setProcessPlatform(originalPlatform);
   });
 
@@ -323,7 +323,7 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
     grants = new EgressGrantStore(join(dir, "shell-egress-hosts.json"));
     owners.set(OTHER_SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, sessionId: "session-2" } });
     const handleProxyAsk = bothPhases(rawCallback(egressIdentityStrength));
-    noteAsrtUnixSocketPolicy(platform === "darwin");
+    noteSandboxUnixSocketPolicy(platform === "darwin");
     const weak = { ...listener(OTHER_SHELL_TOKEN), identity: platform === "win32" ? "username" as const : "listener" as const };
     askEnabled = false;
     const beforeDisabled = asked.length;
@@ -336,7 +336,7 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
     expect(audit.at(-1)).toMatchObject({ decision: "deny", basis: "prompt", scope: null });
 
     // The stored grant remains usable when the channel is strong again.
-    noteAsrtUnixSocketPolicy(false);
+    noteSandboxUnixSocketPolicy(false);
     const beforeStrong = asked.length;
     expect(await handleProxyAsk(destination, listener(OTHER_SHELL_TOKEN))).toBe(true);
     expect(asked).toHaveLength(beforeStrong);
@@ -344,7 +344,7 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
     expect(await grants.listPersistent()).toEqual(persisted);
 
     // A narrower grant still covers this conversation on the shared channel.
-    noteAsrtUnixSocketPolicy(platform === "darwin");
+    noteSandboxUnixSocketPolicy(platform === "darwin");
     answer = async () => ({ allow: true, scope: "session" });
     expect(await handleProxyAsk(destination, weak)).toBe(true);
     expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "prompt", scope: "session" });

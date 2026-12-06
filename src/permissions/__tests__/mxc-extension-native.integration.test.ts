@@ -23,7 +23,7 @@ import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
-import { admitMxcExtensionFilesystem } from "../asrt-sandbox.js";
+import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
 import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";

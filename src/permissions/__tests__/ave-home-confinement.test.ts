@@ -11,7 +11,7 @@ import * as policyHome from "../../shared/policy-home.js";
 import * as hostScriptRuntime from "../../main/host-script-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { assertExtensionStartAllowed, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { assertExtensionStartAllowed, initializeOsSandbox, isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
 
 withSourceHostResources();
@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
   _resetAveHomePrivacyForTest();
   __resetSandboxRequestedAtBootForTest();
   setProcessPlatform(ORIGINAL_PLATFORM);
@@ -56,15 +56,15 @@ describe("private-directory confinement gate", () => {
   it("refuses initialization before boot publishes protection", async () => {
     setProcessPlatform("win32");
     const reason = "home privacy not established (boot did not publish AVE_HOME protection)";
-    await expect(initializeAsrtSandbox({ allowedDomains: [] })).rejects.toThrow(reason);
-    await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
-    expect(isAsrtSandboxActive()).toBe(true);
+    await expect(initializeOsSandbox({ allowedDomains: [] })).rejects.toThrow(reason);
+    await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
+    expect(isOsSandboxActive()).toBe(true);
   });
 
   it("does not accept POSIX mode evidence as Windows protection", async () => {
     setProcessPlatform("win32");
     setAveHomePrivacyAtBoot({ enforcement: "posix-mode", home: home() });
-    await expect(initializeAsrtSandbox({ allowedDomains: [] })).rejects.toThrow("home privacy not established");
+    await expect(initializeOsSandbox({ allowedDomains: [] })).rejects.toThrow("home privacy not established");
   });
 
   it.each(["home-command", "home-read", "secrets-command", "secrets-read"])("refuses %s failure and publishes the failed path to the UI", async (failure) => {
@@ -80,24 +80,24 @@ describe("private-directory confinement gate", () => {
     });
     expect(privacy.enforcement).toBe("none");
     setAveHomePrivacyAtBoot(privacy);
-    await expect(initializeAsrtSandbox({ allowedDomains: [] })).rejects.toThrow(path);
-    expect(isAsrtSandboxActive()).toBe(false);
+    await expect(initializeOsSandbox({ allowedDomains: [] })).rejects.toThrow(path);
+    expect(isOsSandboxActive()).toBe(false);
   });
 
   it("allows relay initialization while refusing extension confinement after protection fails", async () => {
     setProcessPlatform("win32");
     const path = home();
     setAveHomePrivacyAtBoot({ enforcement: "none", home: path, category: "invalid-owner-grant", reason: "DACL mismatch" });
-    await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
-    expect(isAsrtSandboxActive()).toBe(true);
+    await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
+    expect(isOsSandboxActive()).toBe(true);
   });
 
   it("initializes the POSIX relay independently of the Windows DACL verdict", async () => {
     setProcessPlatform("darwin");
     setAveHomePrivacyAtBoot({ enforcement: "none", home: home(), category: "read-back-failed", reason: "fixture" });
-    const session = await initializeAsrtSandbox({ allowedDomains: [] });
+    const session = await initializeOsSandbox({ allowedDomains: [] });
     expect(session.isCurrent()).toBe(true);
-    expect(isAsrtSandboxActive()).toBe(true);
+    expect(isOsSandboxActive()).toBe(true);
   });
 
   it("refuses every start under an unverified home that carries no consent of its own", () => {
@@ -128,7 +128,7 @@ describe("private-directory confinement gate", () => {
     setAveHomePrivacyAtBoot({ enforcement: "none", home: home(), category: "read-back-failed", reason: "fixture" });
     const report = vi.fn();
     setAveHomePrivacyRefusalReporter(report);
-    await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
+    await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
     expect(report).not.toHaveBeenCalled();
   });
 });

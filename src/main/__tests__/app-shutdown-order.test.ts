@@ -101,9 +101,9 @@ vi.mock("../../tools/shell-tools.js", async (importOriginal) => ({
   },
 }));
 // Stands in for the sandbox runtime's reset, which on Windows spawns the private srt-win copy to release the session's ACEs.
-const releaseAsrtSandboxForExit = vi.fn(async () => { calls.push("releaseOsSandbox"); });
-vi.mock("../../permissions/asrt-sandbox.js", () => ({
-  releaseAsrtSandboxForExit: () => releaseAsrtSandboxForExit(),
+const releaseSandboxForExit = vi.fn(async () => { calls.push("releaseOsSandbox"); });
+vi.mock("../../permissions/os-sandbox.js", () => ({
+  releaseSandboxForExit: () => releaseSandboxForExit(),
 }));
 // A test that exercises the timed-out branch flips this; the body is not run then, exactly as a real deadline abandons a cleanup that never settles.
 let hardTimeoutFires = false;
@@ -169,7 +169,7 @@ beforeEach(() => {
   shutdownCompleted = false;
   vi.clearAllMocks();
   stopDocumentEngineSessions.mockReset().mockImplementation(async () => { calls.push("stopDocumentEngines"); });
-  releaseAsrtSandboxForExit.mockReset().mockImplementation(async () => { calls.push("releaseOsSandbox"); });
+  releaseSandboxForExit.mockReset().mockImplementation(async () => { calls.push("releaseOsSandbox"); });
 });
 
 describe("OS sandbox release at quit", () => {
@@ -421,7 +421,7 @@ describe("OS sandbox release at quit", () => {
     const shutdown = await configuredShutdown();
     shutdown.configureAppShutdownHost(createBootHostFixture({ exit: hostExit, close: async () => { calls.push("closeHost"); } }));
     expect(await shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false })).toBe("completed");
-    expect(releaseAsrtSandboxForExit).toHaveBeenCalledOnce();
+    expect(releaseSandboxForExit).toHaveBeenCalledOnce();
     expect(calls.indexOf("drainManagedChildren")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
     expect(calls.indexOf("forceKillTerminals")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
     expect(calls.indexOf("stopPluginRuntime")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
@@ -455,7 +455,7 @@ describe("OS sandbox release at quit", () => {
   it("reports a failed reset as a failed shutdown rather than a clean one", async () => {
     getServices.mockReturnValue(makeServices());
     // The production retry finds the runtime already inactive and does nothing.
-    releaseAsrtSandboxForExit.mockRejectedValueOnce(Object.assign(new Error("Windows sandbox ACL release incomplete: grant revoke did not run"), { code: "acl_release_failed" }));
+    releaseSandboxForExit.mockRejectedValueOnce(Object.assign(new Error("Windows sandbox ACL release incomplete: grant revoke did not run"), { code: "acl_release_failed" }));
     vi.resetModules();
     const shutdown = await configuredShutdown();
     expect(await shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false })).toBe("failed");
@@ -468,7 +468,7 @@ describe("OS sandbox release at quit", () => {
     vi.resetModules();
     const shutdown = await configuredShutdown();
     expect(await shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false })).toBe("failed");
-    expect(releaseAsrtSandboxForExit).toHaveBeenCalledOnce();
+    expect(releaseSandboxForExit).toHaveBeenCalledOnce();
     expect(calls.indexOf("forceKillManagedChildren")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
   });
 
@@ -484,7 +484,7 @@ describe("OS sandbox release at quit", () => {
       hardTimeoutFires = false;
       hostExit.mockReset();
     }
-    expect(releaseAsrtSandboxForExit).toHaveBeenCalledOnce();
+    expect(releaseSandboxForExit).toHaveBeenCalledOnce();
     expect(calls.indexOf("forceKillManagedChildren")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
     expect(calls.indexOf("releaseOsSandbox")).toBeLessThan(calls.indexOf("hostExit"));
   });
@@ -493,7 +493,7 @@ describe("OS sandbox release at quit", () => {
     getServices.mockReturnValue(makeServices());
     vi.resetModules();
     const shutdown = await configuredShutdown();
-    const sandbox = await vi.importActual<typeof import("../../permissions/asrt-sandbox.js")>("../../permissions/asrt-sandbox.js");
+    const sandbox = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
     const relay = await import("../../permissions/egress-relay/relay.js");
     const resetting = deferred<void>();
     const finishReset = deferred<void>();
@@ -504,9 +504,9 @@ describe("OS sandbox release at quit", () => {
       await finishReset.promise;
       calls.push("sandboxResetFinished");
     });
-    releaseAsrtSandboxForExit.mockImplementationOnce(sandbox.resetAsrtSandbox).mockImplementationOnce(() => {
+    releaseSandboxForExit.mockImplementationOnce(sandbox.resetOsSandbox).mockImplementationOnce(() => {
       fallback.resolve();
-      return sandbox.releaseAsrtSandboxForExit();
+      return sandbox.releaseSandboxForExit();
     });
     hostExit.mockImplementation(() => { calls.push("hostExit"); });
     gracefulDeadline = deadline.promise;
@@ -534,12 +534,12 @@ describe("OS sandbox release at quit", () => {
       expect.objectContaining({ pendingToolInvocations: 0 }), "shutdown cleanup timed out",
     );
     expect(calls.slice(-3)).toEqual(["sandboxResetFinished", "closeFileLogSink", "hostExit"]);
-    expect(releaseAsrtSandboxForExit).toHaveBeenCalledTimes(2);
+    expect(releaseSandboxForExit).toHaveBeenCalledTimes(2);
   });
 
   it("does not hold a timed-out quit on a reset that never finishes", async () => {
     getServices.mockReturnValue(makeServices());
-    releaseAsrtSandboxForExit.mockImplementation(() => new Promise<void>(() => {}));
+    releaseSandboxForExit.mockImplementation(() => new Promise<void>(() => {}));
     vi.resetModules();
     const shutdown = await configuredShutdown();
     vi.useFakeTimers();
@@ -565,7 +565,7 @@ describe("OS sandbox release at quit", () => {
     } finally {
       hardTimeoutFires = false;
     }
-    expect(releaseAsrtSandboxForExit).toHaveBeenCalledOnce();
+    expect(releaseSandboxForExit).toHaveBeenCalledOnce();
     if (status === "completed") {
       expect(calls.indexOf("drainManagedChildren")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
       expect(calls.indexOf("releaseOsSandbox")).toBeLessThan(calls.indexOf("closeHost"));

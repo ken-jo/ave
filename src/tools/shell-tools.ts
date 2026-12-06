@@ -92,7 +92,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
-import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/asrt-sandbox.js";
+import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";

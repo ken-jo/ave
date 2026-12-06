@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  isAsrtSandboxActive,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  isOsSandboxActive,
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import { spawnWorker, WORKER_STATE_DIR_ENV, type StdioControlWorker } from "../worker-spawn.js";
 import { workerOutputFlowOf } from "../worker-flow.js";
 import {
@@ -143,7 +143,7 @@ afterEach(async () => {
   try {
     __resetSandboxRequestedAtBootForTest();
     for (const worker of workers.splice(0)) worker.stop();
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     __resetWrappedPluginWorkersForTest();
   } finally {
     vi.unstubAllEnvs();

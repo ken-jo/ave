@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { join, win32 as winPath } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
-import { getDefaultSensitiveWriteDenyEntries, assertExtensionStartAllowed, admitMxcExtensionFilesystem, appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, appOwnedTerminalHandoffRoot, runWithSandboxWritePreflight, userDenyInsidePierceNotices } from "./asrt-sandbox.js";
+import { getDefaultSensitiveWriteDenyEntries, assertExtensionStartAllowed, admitMxcExtensionFilesystem, appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, appOwnedTerminalHandoffRoot, runWithSandboxWritePreflight, userDenyInsidePierceNotices } from "./os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";

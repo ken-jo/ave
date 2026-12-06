@@ -639,7 +639,7 @@ The deciding reason is not preference:
 > **`utilityProcess.fork()` makes Electron spawn its own helper binary. You cannot
 > prefix that argv.** ASRT confinement works by wrapping the command line —
 > `sandbox-exec -f <profile> <cmd>` on macOS, `bwrap … <cmd>` on Linux, srt-win on
-> Windows (`wrapWorkerCommand` in `asrt-sandbox.ts`). A primitive that owns its own
+> Windows (`wrapWorkerCommand` in `os-sandbox.ts`). A primitive that owns its own
 > spawn cannot be wrapped. Choosing `utilityProcess` would therefore forfeit the
 > confinement layer that §4 identifies as the difference between real protection and
 > the appearance of it.

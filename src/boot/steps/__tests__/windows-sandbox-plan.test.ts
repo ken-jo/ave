@@ -8,7 +8,7 @@ import {
   windowsExtensionBootWarning,
   windowsProxyOnlyCapability,
   windowsSubstrateFor,
-  windowsSubstrateWithoutAsrt,
+  windowsSubstrateWithoutSandbox,
 } from "../windows-sandbox-plan.js";
 
 const AVAILABLE = { state: "available" } as const;
@@ -69,7 +69,7 @@ describe("planWindowsSandbox — MXC still checking", () => {
 describe("Windows substrate helpers", () => {
   it("withdraws every claim when ASRT did not start after all", () => {
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD });
-    expect(windowsSubstrateWithoutAsrt(substrate)).toMatchObject({
+    expect(windowsSubstrateWithoutSandbox(substrate)).toMatchObject({
       shells: "none",
       extensions: "none",
       shellEgressIdentity: "shared",
@@ -91,7 +91,7 @@ describe("Windows substrate helpers", () => {
     const input = { shellRequested: false, workerRequested: true, mxc: AVAILABLE,
       extensionMxc: AVAILABLE, windowsBuild: BUILD } as const;
     const substrate = windowsSubstrateFor(input, "proxy-only");
-    for (const unavailable of [windowsSubstrateFor(input, "none"), windowsSubstrateWithoutAsrt(substrate)]) {
+    for (const unavailable of [windowsSubstrateFor(input, "none"), windowsSubstrateWithoutSandbox(substrate)]) {
       expect(unavailable.extensionPlan).toMatchObject({
         selectedBackend: "none", reason: "runtime-unavailable", egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" },
       });
@@ -160,9 +160,9 @@ it("preserves the expired deadline's reason and off when no runtime can start", 
     windowsBuild: BUILD } as const;
   const deadline = planWindowsSandbox({ ...input, extensionMxc: { state: "unavailable", reason: "readiness-deadline" } }).substrate;
   expect(deadline.extensionPlan).toMatchObject({ selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" });
-  expect(windowsSubstrateWithoutAsrt(deadline).extensionPlan).toEqual(deadline.extensionPlan);
+  expect(windowsSubstrateWithoutSandbox(deadline).extensionPlan).toEqual(deadline.extensionPlan);
   const off = windowsSubstrateFor({ ...input, workerRequested: false }, "none");
-  expect(windowsSubstrateWithoutAsrt(off).extensionPlan).toMatchObject({ selectedBackend: "none", readiness: "off" });
+  expect(windowsSubstrateWithoutSandbox(off).extensionPlan).toMatchObject({ selectedBackend: "none", readiness: "off" });
 });
 
 describe("boot warning for requested extension confinement", () => {

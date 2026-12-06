@@ -149,8 +149,8 @@ export function createAppBeforeQuitHandler(options: {
 
 // Release sandbox state after confined children exit.
 async function releaseOsSandboxForExit(): Promise<void> {
-  const { releaseAsrtSandboxForExit } = await import("../permissions/asrt-sandbox.js");
-  await releaseAsrtSandboxForExit();
+  const { releaseSandboxForExit } = await import("../permissions/os-sandbox.js");
+  await releaseSandboxForExit();
 }
 
 // Report release failures so startup can recover leftover state.

@@ -373,7 +373,7 @@ Before release, retain a tested 0.0.80 fallback installation and separate integr
 [A2]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/plugins/isolation/host-api-dispatcher.ts#L693-L752 "Delegated worker spec and envelope ceiling"
 [A3]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/plugins/isolation/out-of-process-plugin.ts#L285-L330 "Plugin envelope derivation"
 [A4]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/plugins/isolation/out-of-process-plugin.ts#L527-L660 "Plugin held grant, transport, markers and loss lifecycle"
-[A5]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/permissions/asrt-sandbox.ts#L2273-L2463 "Admission, pinned grants, deny handoff, sealing and release"
+[A5]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/permissions/os-sandbox.ts#L2273-L2463 "Admission, pinned grants, deny handoff, sealing and release"
 [A6]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/permissions/confined-child.ts#L200-L340 "Windows relay preparation and restated deny floors"
 [A7]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/mcp/mcp-client.ts#L1852-L1900 "MCP Windows grant shape, cwd and lifetime cleanup"
 [A8]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/sandbox/wrap-bundled-command.ts#L118-L193 "Bundled child grant, home/runtime reads and release"

@@ -25,8 +25,8 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   trackManagedChildProcess: vi.fn(() => () => {}),
   forceKillManagedChildProcess: vi.fn(),
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../permissions/os-sandbox.js")>(),
   getDefaultSensitiveReadDenyPaths: () => [], getDefaultSensitiveWriteDenyEntries: () => [],
 }));
 // The macOS container launch is native-tested; here it is a controlled supervisor whose completion the test settles.

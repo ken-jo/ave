@@ -69,9 +69,9 @@ describe.runIf(process.platform === "win32")("machine policy isolation", () => {
   it("refuses restored machine policy before native sandbox initialization", async () => {
     vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([scratch()]);
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-    const { initializeAsrtSandbox } = await import("../permissions/asrt-sandbox.js");
+    const { initializeOsSandbox } = await import("../permissions/os-sandbox.js");
     vi.stubEnv("ProgramData", inject("realProgramData")!);
-    await expect(initializeAsrtSandbox({ windows: { externalConfinement: true } })).rejects.toThrow(refusal);
+    await expect(initializeOsSandbox({ windows: { externalConfinement: true } })).rejects.toThrow(refusal);
   });
 
   it("refuses machine paths in another case and accepts disjoint fixture roots", () => {

@@ -76,7 +76,7 @@ export async function setupMarketplace(ctx: BootContext): Promise<void> {
   // Worker egress uses its own extension domains plus resolved model endpoints; never share these with other workers or shells.
   // Keep the runtime-wide domain allow-list empty.
   const buildWorkerEgressAllowlists = async (): Promise<WorkerEgressAllowlists> => {
-    const { computeDynamicEndpointHosts } = await import("../../permissions/asrt-sandbox.js");
+    const { computeDynamicEndpointHosts } = await import("../../permissions/os-sandbox.js");
     return {
       byExtension: new Map(
         pluginRuntime
@@ -90,11 +90,11 @@ export async function setupMarketplace(ctx: BootContext): Promise<void> {
   // Refresh worker domains after load and before workers start, then on endpoint changes; do nothing without an active runtime.
   const refreshSandboxNetworkConfig = (): Promise<void> =>
     (async () => {
-      const [{ isAsrtSandboxActive }, { setWorkerEgressAllowlists }] = await Promise.all([
-        import("../../permissions/asrt-sandbox.js"),
+      const [{ isOsSandboxActive }, { setWorkerEgressAllowlists }] = await Promise.all([
+        import("../../permissions/os-sandbox.js"),
         import("../../permissions/egress-runtime.js"),
       ]);
-      if (!isAsrtSandboxActive()) return;
+      if (!isOsSandboxActive()) return;
       const allowlists = await buildWorkerEgressAllowlists();
       setWorkerEgressAllowlists(allowlists);
       log.info(

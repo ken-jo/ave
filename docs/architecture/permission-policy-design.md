@@ -1013,7 +1013,7 @@ Unexpected discovery failures fail closed, either by refusing preparation or
 removing the affected root's write grant rather than trusting partial results.
 `buildMandatorySandboxWritePolicy` returns the retained `allowWrite` roots and
 mandatory `denyWrite` entries in the existing filesystem configuration. The
-[sandbox wrapper](../../src/permissions/asrt-sandbox.ts) composes these denies
+[sandbox wrapper](../../src/permissions/os-sandbox.ts) composes these denies
 with the existing sensitive write floor for each invocation. Store-owned paths
 come from the [application settings store](../../src/data/settings-store.ts),
 [permission settings store](../../src/permissions/permission-settings-store.ts),
@@ -2540,7 +2540,7 @@ are confined to working directories. A linked session root or an escaping path
 cannot widen that grant, and other sensitive-path rules still apply inside it.
 Only the builtin shell wrapper receives that root through
 `getBuiltinShellSessionReadPolicy` in
-[asrt-sandbox.ts](../../src/permissions/asrt-sandbox.ts). The global read-deny
+[os-sandbox.ts](../../src/permissions/os-sandbox.ts). The global read-deny
 floor still protects sessions from confined plugin, MCP and terminal processes.
 The builtin projection retains other sensitive paths, nested exclusions and
 trusted custom read denies; a conflicting protected ancestor suppresses the

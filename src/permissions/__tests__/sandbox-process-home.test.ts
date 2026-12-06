@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { appOwnedSandboxHomeRoot, ensureSandboxTempPrincipalDir } from "../asrt-sandbox.js";
+import { appOwnedSandboxHomeRoot, ensureSandboxTempPrincipalDir } from "../os-sandbox.js";
 import { sweepSandboxPrivateRoots } from "../../boot/steps/sandbox-init.js";
 import { mxcRuntimeRootFloorPath, mxcSandboxHomesParent } from "../mxc-runtime-root.js";
 import {

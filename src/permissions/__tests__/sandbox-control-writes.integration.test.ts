@@ -8,8 +8,8 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import {
-  isAsrtSandboxActive, resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  isOsSandboxActive, resetOsSandbox,
+} from "../os-sandbox.js";
 import { permissionSettingsPath } from "../permission-settings-store.js";
 import { permissionsFilePath } from "../permissions-store.js";
 import { projectRulesDirectory } from "../rules/project-rule-files.js";
@@ -39,7 +39,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("sandbox control-file write boun
     await initializeRequiredPosixShell({ allowedDomains: [], userDataDir: userData });
   });
   afterAll(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
     setLocale(previousLocale);

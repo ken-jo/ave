@@ -13,7 +13,7 @@ import type { StageWorkspaceProvider } from "../../work-board/workflow/stage-wor
 import { gitFixture } from "../../work-board/workflow/__tests__/stage-git-fixture.js";
 import { stageRunHarness, unavailableOutputAdapter } from "../../work-board/workflow/__tests__/stage-run-harness.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
-import * as shellPolicy from "../../permissions/asrt-sandbox.js";
+import * as shellPolicy from "../../permissions/os-sandbox.js";
 import { caseFoldForMatch, foldCanonicalPathSeparators, resolvePathForPolicy } from "../../permissions/sensitive-paths.js";
 import { createToolEffectResolver, type ToolEffectResolver } from "../../permissions/tool-effect-evidence.js";
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";

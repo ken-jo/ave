@@ -10,7 +10,7 @@ import {
   _forgetMxcRuntimeRootForTest, createLinuxPrivateSockets, currentMxcRuntimeHost, establishMxcRuntimeRoot,
   linuxPrivateSocketRoots, mxcStagingParent, requireLinuxSocketNamespace, requireMxcContainerStartRoot,
 } from "../mxc-runtime-root.js";
-import { isOfflineHolderConfinementActive } from "../asrt-sandbox.js";
+import { isOfflineHolderConfinementActive } from "../os-sandbox.js";
 import { type ProvenLinuxHolderRoute, setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { isLinuxSocketFilterProven } from "../mxc-linux.js";
 import { requireLinuxOnlineHolderLaunchReadiness, setProvenLinuxShellPrograms } from "../mxc-linux-launch-readiness.js";
@@ -20,8 +20,8 @@ import {
   setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot,
 } from "../sandbox-capability.js";
 
-vi.mock("../asrt-sandbox.js", async (actual) => ({
-  ...await actual<typeof import("../asrt-sandbox.js")>(),
+vi.mock("../os-sandbox.js", async (actual) => ({
+  ...await actual<typeof import("../os-sandbox.js")>(),
   isOfflineHolderConfinementActive: vi.fn(),
 }));
 

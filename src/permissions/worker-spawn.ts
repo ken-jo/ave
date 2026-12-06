@@ -44,7 +44,7 @@ import { terminateChildBestEffort } from "./child-termination.js";
 import {
   assertExtensionStartAllowed,
   pluginGrantPathsBeyondOwnRoots,
-} from "./asrt-sandbox.js";
+} from "./os-sandbox.js";
 import { extensionStartIdentity, workerStartKey, type ExtensionStartAuthority } from "./extension-start-consent.js";
 import { platformHost } from "../main/platform-host.js";
 import {

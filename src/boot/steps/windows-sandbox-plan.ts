@@ -15,7 +15,7 @@ import {
   type WindowsExtensionMxcState,
 } from "../../permissions/mxc-extension-readiness.js";
 
-type WindowsAsrtStart = "proxy-only" | "none";
+type WindowsSandboxStart = "proxy-only" | "none";
 
 export interface WindowsSandboxPlanInputs {
   readonly shellRequested: boolean;
@@ -32,7 +32,7 @@ export interface WindowsSandboxPlanInputs {
 }
 
 export interface WindowsSandboxPlan {
-  readonly start: WindowsAsrtStart;
+  readonly start: WindowsSandboxStart;
   readonly substrate: SandboxWindowsSubstrateInfo;
 }
 
@@ -53,7 +53,7 @@ function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSa
 }
 
 /** A failed probe on proxy-only boot keeps the proxy running; shells use the approved host route. */
-export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: WindowsAsrtStart): SandboxWindowsSubstrateInfo {
+export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: WindowsSandboxStart): SandboxWindowsSubstrateInfo {
   const shells: SandboxWindowsSubstrateInfo["shells"] =
     started === "none" || !input.shellRequested ? "none"
       : input.mxc.state === "available" ? "mxc" : "approved-host";
@@ -74,7 +74,7 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
   };
 }
 
-export function windowsSubstrateWithoutAsrt(substrate: SandboxWindowsSubstrateInfo): SandboxWindowsSubstrateInfo {
+export function windowsSubstrateWithoutSandbox(substrate: SandboxWindowsSubstrateInfo): SandboxWindowsSubstrateInfo {
   const mxc = substrate.mxc.state === "unavailable"
     ? { state: substrate.mxc.state, reason: substrate.mxc.reason } : substrate.mxc;
   return { ...substrate, mxc, shells: "none", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared",

@@ -8,7 +8,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
 
 import { configureHostResources } from "../../main/host-resources.js";
 import { assertLocalEmbeddingRuntime } from "../../main/memory-map/local-runtime.js";
-import { initializeAsrtSandbox, isOfflineHolderConfinementActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeOsSandbox, isOfflineHolderConfinementActive, resetOsSandbox } from "../os-sandbox.js";
 import { spawnConfinedChild } from "../confined-child.js";
 import { ExtensionStartConsentRequiredError } from "../extension-start-consent.js";
 import {
@@ -22,7 +22,7 @@ describe.runIf(process.platform === "darwin")("macOS holder route on, holder cap
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     setShellSandboxRequestedAtBoot(true);
     setPluginWorkerConfinementRequestedAtBoot(true);
-    await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
+    await initializeOsSandbox({ allowedDomains: [] }, async () => false);
     setActiveSandboxCapability({ platform: "darwin", kind: "asrt", confidence: "verified", reason: "Active sandbox",
       confines: { filesystem: true, process: true, network: true } });
     setContainerShellSubstrate("darwin", { state: "available" });
@@ -30,7 +30,7 @@ describe.runIf(process.platform === "darwin")("macOS holder route on, holder cap
     setMacExtensionPlan({ platform: "darwin", requestedBackend: "mxc", selectedBackend: "none", readiness: "unavailable", reason: "holder-start-failed", egressIdentity: "shared" } as never);
   });
   afterAll(async () => {
-    await resetAsrtSandbox();
+    await resetOsSandbox();
     __resetMacExtensionPlanForTest();
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();

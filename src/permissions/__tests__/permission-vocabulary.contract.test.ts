@@ -13,7 +13,7 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shar
 import {
   __resetExtensionStartsForTest, EXTENSION_START_CONSENT_REQUIRED_CODE, requestExtensionStartConsent, setExtensionStartAsker,
 } from "../extension-start-consent.js";
-import { assertExtensionStartAllowed, probeExtensionStart } from "../asrt-sandbox.js";
+import { assertExtensionStartAllowed, probeExtensionStart } from "../os-sandbox.js";
 import {
   decidePermission, NO_APPROVER_MESSAGE, offersFloorSessionAllow,
   type PermissionDecisionRequest, type PermissionFloorCode, type PermissionPipelineOutcome,

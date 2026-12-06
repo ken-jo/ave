@@ -23,7 +23,7 @@ import { createTerminalRunTool } from "../terminal-run.js";
 import { TerminalBlockTracker, registerTerminalBlockTracker } from "../../main/terminal/terminal-blocks.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { cardGate, sessionGate } from "../../__tests__/support/forced-shell-card.js";
-import { partialWindowsAsrt } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
+import { partialWindowsSandbox } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { terminalSessionFixture } from "../../__tests__/support/terminal-session-fixtures.js";
 import { TERMINAL_TEST_NONCE, terminalMarker } from "../../__tests__/support/terminal-markers.js";
@@ -498,7 +498,7 @@ describe("terminal_run without Windows shell containment", () => {
   const command = "printf ready";
   const exactRule = { pattern: hostRule(command), action: "allow" as const };
 
-  beforeEach(partialWindowsAsrt);
+  beforeEach(partialWindowsSandbox);
 
   it.each([
     { label: "an exact saved host rule with unverified privacy", verified: false, rules: [exactRule] },

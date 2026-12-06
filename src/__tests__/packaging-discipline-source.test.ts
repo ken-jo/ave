@@ -2490,7 +2490,7 @@ describe("installer smoke and packaging discipline", () => {
     expect(agents).toContain("`osToolSandbox` confines host shells only");
     expect(agents).toContain("`pluginWorkerConfinement` confines plugin workers");
     expect(agents).toContain("`AVE_SANDBOX_ENABLED=1` forces the shell scope only");
-    expect(agents).toContain("on `assertExtensionStartAllowed`, never the raw `isAsrtSandboxActive`");
+    expect(agents).toContain("on `assertExtensionStartAllowed`, never the raw `isOsSandboxActive`");
     expect(agents).toContain("aborts startup; settings activation warns and continues without OS isolation");
     expect(agents).toContain("Windows always warns and continues when unavailable");
     expect(agents).toContain("Keep plugin read relaxation conditional on active filesystem confinement");

@@ -15,7 +15,7 @@ import {
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import {
-  partialWindowsAsrt,
+  partialWindowsSandbox,
   requestedSandboxUnavailable,
 } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
 
@@ -54,7 +54,7 @@ describe("builtin shell — Windows partial Plan-B permit", () => {
   });
 
   it.each(SHELLS)("rejects a direct call even with a getter-issued plan ($name)", async ({ create, input }) => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
 
     const result = await create().execute(input, context(getHostShellExecutionPlan()));
 
@@ -63,7 +63,7 @@ describe("builtin shell — Windows partial Plan-B permit", () => {
   });
 
   it.each(SHELLS)("rejects a forged structural plan ($name)", async ({ create, input }) => {
-    partialWindowsAsrt();
+    partialWindowsSandbox();
     const forgedPlan = buildHostShellExecutionPlan({
       platform: "win32",
       requestedSandbox: false,

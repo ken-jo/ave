@@ -61,7 +61,7 @@ vi.mock("../../permissions/seatbelt-holder-boot.js", () => ({
     return { proof: { state: "unproven", reason: "binary-missing" } };
   }),
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async () => {
+vi.mock("../../permissions/os-sandbox.js", async () => {
   // Boot sweeps private roots; use an owned temporary home.
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -76,11 +76,11 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       return root;
     },
     useAppOwnedSandboxTempRoot: () => "/tmp/ave-test-sandbox-tmp",
-    initializeAsrtSandbox: h.initialize,
-    subscribeAsrtViolations: async () => () => {},
-    checkAsrtDependencies: h.checkDeps,
-    isAsrtLinuxRuntimeProbeError: h.isProbeError,
-    isAsrtMacRuntimeProbeError: h.isMacProbeError,
+    initializeOsSandbox: h.initialize,
+    subscribeSandboxViolations: async () => () => {},
+    checkSandboxDependencies: h.checkDeps,
+    isLinuxSandboxRuntimeProbeError: h.isProbeError,
+    isMacSandboxRuntimeProbeError: h.isMacProbeError,
     closeAllEgressConnections: h.closeAll,
   };
 });
@@ -133,7 +133,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
 });
 
-// The mocked asrt-sandbox above makes this file's private sandbox roots here; the file owns removing them.
+// The mocked os-sandbox above makes this file's private sandbox roots here; the file owns removing them.
 afterAll(() => rmSync(join(tmpdir(), SANDBOX_ROOT_NAME), { recursive: true, force: true }));
 
 afterEach(() => {

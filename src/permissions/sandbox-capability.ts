@@ -161,7 +161,7 @@ export function isShellSandboxRequestedAtBoot(): boolean {
   return _shellSandboxRequestedAtBoot;
 }
 
-// Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `assertExtensionStartAllowed` in asrt-sandbox.ts reads it. @internal — only the boot-time sandbox init path and tests should call this.
+// Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `assertExtensionStartAllowed` in os-sandbox.ts reads it. @internal — only the boot-time sandbox init path and tests should call this.
 export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean, forced = false): void {
   const changed = _pluginWorkerConfinementRequestedAtBoot !== requested;
   if (changed) _sandboxGeneration += 1;
@@ -636,7 +636,7 @@ export function getIssuedHostShellExecutionPlanGeneration(
 }
 
 // Only exact builtin bash/powershell names imply per-command shell wrapping. Do not merge this set with broad shell-name validation or canonical-instance checks; other builtins and loopback plugins run in-process, while external workers need their own live wrap records.
-const ASRT_WRAPPED_SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
+const SANDBOX_WRAPPED_SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
 
 // External server generations own separate wrap tokens; old exits must not clear replacement markers. Report confinement only with a successful local wrap record and an active verified capability; failed/pre-existing/unwrapped or torn-down workers remain none.
 const _wrappedMcpServerOwners = new Map<string, Set<symbol>>();
@@ -671,7 +671,7 @@ export function isMcpServerWrapped(serverId: string): boolean {
   return _wrappedMcpServerOwners.has(serverId);
 }
 
-// Drop every wrapped-MCP-server marker. Called by resetAsrtSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
+// Drop every wrapped-MCP-server marker. Called by resetOsSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
 export function clearWrappedMcpServers(): void {
   if (_wrappedMcpServerOwners.size > 0) _sandboxGeneration += 1;
   _wrappedMcpServerOwners.clear();
@@ -731,7 +731,7 @@ export function isPluginChildConfined(pluginId: string): boolean {
   return _confinedPluginChildIds.has(pluginId);
 }
 
-// Drop every wrapped-plugin-worker marker. Called by resetAsrtSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
+// Drop every wrapped-plugin-worker marker. Called by resetOsSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
 export function clearWrappedPluginWorkers(): void {
   if (_wrappedPluginWorkerIds.size > 0) _sandboxGeneration += 1;
   _wrappedPluginWorkerIds.clear();
@@ -778,7 +778,7 @@ export function resolveReviewerSandboxCapability(
   if (disposableSubstrate !== undefined) {
     return disposableContainerCapability(disposableSubstrate);
   }
-  if (source === "builtin" && ASRT_WRAPPED_SHELL_TOOLS.has(toolName)) {
+  if (source === "builtin" && SANDBOX_WRAPPED_SHELL_TOOLS.has(toolName)) {
     // The executor seals this plan before any reviewer/cache path. Never recompute a host-shell substrate after it has been selected for an invocation; an ASRT teardown must become a fail-closed execution error, not a reviewer verdict for a different late fallback.
     return hostShellExecutionPlan?.capability ?? getHostShellExecutionPlan().capability;
   }
@@ -880,13 +880,13 @@ export function resolveReviewerSandboxCacheState(
   );
   const hostShellExecutionPlanAudit =
     source === "builtin" &&
-    ASRT_WRAPPED_SHELL_TOOLS.has(toolName) &&
+    SANDBOX_WRAPPED_SHELL_TOOLS.has(toolName) &&
     hostShellExecutionPlan !== undefined
       ? getHostShellExecutionPlanAuditProjection(hostShellExecutionPlan)
       : undefined;
   const substrate = (() => {
     if (disposableSubstrate !== undefined) return "disposable-container" as const;
-    if (source === "builtin" && ASRT_WRAPPED_SHELL_TOOLS.has(toolName)) {
+    if (source === "builtin" && SANDBOX_WRAPPED_SHELL_TOOLS.has(toolName)) {
       return "host-shell" as const;
     }
     if (source === "mcp") return "mcp-worker" as const;

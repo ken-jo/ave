@@ -12,7 +12,7 @@ import {
   buildSandboxConfig,
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyPaths,
-} from "../asrt-sandbox.js";
+} from "../os-sandbox.js";
 import {
   canonicalizePathForMatch,
   caseFoldForMatch,

@@ -98,8 +98,8 @@ vi.mock("../sandbox-home-registry.js", async (original) => ({
   issuedContainerHome: (home: string | undefined) => home === undefined ? undefined : { home },
   heldIssuedContainerHome: (issued: { readonly home: string } | undefined) => state.liveHome(issued),
 }));
-vi.mock("../asrt-sandbox.js", async (original) => ({
-  ...await original<typeof import("../asrt-sandbox.js")>(),
+vi.mock("../os-sandbox.js", async (original) => ({
+  ...await original<typeof import("../os-sandbox.js")>(),
   assertExtensionStartAllowed: () => state.allowed(),
   admitMxcExtensionFilesystem: (...args: unknown[]) => ({ configuredWriteDenies: [], ...state.admit(...args) }),
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),

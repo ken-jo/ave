@@ -20,7 +20,7 @@ import {
   windowsProxyOnlyCapability,
   windowsProxyOnlyLabel,
   windowsSubstrateFor,
-  windowsSubstrateWithoutAsrt,
+  windowsSubstrateWithoutSandbox,
   type WindowsSandboxPlanInputs,
 } from "./windows-sandbox-plan.js";
 import type { MxcSupport } from "../../permissions/mxc-windows.js";
@@ -126,13 +126,13 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
   // Windows failures always warn and continue; its runtime provides filesystem and network confinement without process isolation.
   {
     const {
-      initializeAsrtSandbox,
-      subscribeAsrtViolations,
+      initializeOsSandbox,
+      subscribeSandboxViolations,
       appOwnedSandboxHomeRoot,
       ensureSandboxPrivateRoot,
       useAppOwnedSandboxTempRoot,
       closeAllEgressConnections,
-    } = await import("../../permissions/asrt-sandbox.js");
+    } = await import("../../permissions/os-sandbox.js");
     const {
       setActiveSandboxCapability,
       setShellSandboxRequestedAtBoot,
@@ -248,7 +248,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         const { started, failed } = windowsRoute;
         const extensionMxc = extensionPending && !failed && started !== "none" ? { state: "checking" } as const : windowsExtensionMxc;
         const substrate = windowsSubstrateFor({ ...windowsInputs, mxc, ...(extensionMxc !== undefined ? { extensionMxc } : {}) }, started);
-        if (failed) return windowsSubstrateWithoutAsrt(substrate);
+        if (failed) return windowsSubstrateWithoutSandbox(substrate);
         return substrate.shells === "mxc" && windowsShellEgress !== undefined
           ? { ...substrate, shellEgressProtocolCoverage: windowsShellEgress.coverage } : substrate;
       };
@@ -434,7 +434,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               import("../../permissions/egress-logging.js"),
             ]);
             unsubscribeDenyMonitor = await startEgressDenyMonitor({
-              subscribe: subscribeAsrtViolations,
+              subscribe: subscribeSandboxViolations,
               emit: emitSandboxAudit,
               capability: detectSandboxCapability,
             });
@@ -465,7 +465,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             });
             return upstream.router;
           })();
-          const initialized = await initializeAsrtSandbox({
+          const initialized = await initializeOsSandbox({
             allowedDomains: [],
             strictAllowlist: false,
             upstreamRouter,
@@ -474,8 +474,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             ...(windowsStart === "proxy-only" ? { windows: { externalConfinement: true } } : {}),
           }, egressAskCallback, false, startupSignal);
           if (startupSignal?.aborted && (process.platform === "darwin" || process.platform === "linux")) {
-            const { releaseAsrtSandboxForExit } = await import("../../permissions/asrt-sandbox.js");
-            await releaseAsrtSandboxForExit();
+            const { releaseSandboxForExit } = await import("../../permissions/os-sandbox.js");
+            await releaseSandboxForExit();
           }
           startupSignal?.throwIfAborted();
           if ((process.platform === "darwin" || process.platform === "linux") && !initialized.isCurrent()) {
@@ -674,7 +674,7 @@ async function recordLinuxHolderSupport(startupSignal?: AbortSignal): Promise<vo
 /** Sweep both private roots while retaining this process's directories; report failed roots and leave the read-deny floor intact. */
 export async function sweepSandboxPrivateRoots(): Promise<void> {
   const { appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, sandboxTempPrincipalDirsInUse } =
-    await import("../../permissions/asrt-sandbox.js");
+    await import("../../permissions/os-sandbox.js");
   const { sandboxProcessHomesInUse } = await import("../../permissions/sandbox-process-home.js");
   const roots = [
     [appOwnedSandboxTempRoot(), sandboxTempPrincipalDirsInUse()],

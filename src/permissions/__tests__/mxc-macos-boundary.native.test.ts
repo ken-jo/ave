@@ -36,7 +36,7 @@ import { rawIpProbeShellLines } from "../mxc-macos-raw-ip.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "../mxc-shell-supervisor-client.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "../policy-model.js";
-import { getBuiltinShellReadPolicy, getProtectedReadDenyFloor } from "../asrt-sandbox.js";
+import { getBuiltinShellReadPolicy, getProtectedReadDenyFloor } from "../os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";

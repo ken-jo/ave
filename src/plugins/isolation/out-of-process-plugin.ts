@@ -34,7 +34,7 @@ import {
   aveHomeReadBoundaryCovering,
   protectedReadDenyCovering,
   userDenyInsidePierceNotices,
-} from "../../permissions/asrt-sandbox.js";
+} from "../../permissions/os-sandbox.js";
 import { extensionStartIdentity, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
 import { assertWriteGrantsOutsideConfinementState, ConfinementStateWriteGrantError, declaredConfinementStatePaths } from "../../permissions/confinement-state-paths.js";
 import {

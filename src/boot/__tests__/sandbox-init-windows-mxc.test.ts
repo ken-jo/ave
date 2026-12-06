@@ -82,14 +82,14 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
 
 vi.mock("../../permissions/mxc-release-gate-record.js", () => ({ loadPackagedMxcReleaseGateRecord: h.loadRecord }));
 
-vi.mock("../../permissions/asrt-sandbox.js", async () => {
+vi.mock("../../permissions/os-sandbox.js", async () => {
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { mkdirSync } = await import("node:fs");
   const roots = join(tmpdir(), SANDBOX_ROOT_NAME);
   return {
     appOwnedSandboxTempRoot: () => join(roots, "tmp"),
-    isAsrtSandboxActive: h.runtimeActive,
+    isOsSandboxActive: h.runtimeActive,
     isWindowsBackgroundConfinementRuntimeActive: h.runtimeActive,
     isOfflineProcessConfinementActive: h.offlineConfinement,
     getWindowsConfinementRoute: () => [h.runtimeActive(), h.offlineConfinement()],
@@ -101,11 +101,11 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       return root;
     },
     useAppOwnedSandboxTempRoot: () => "/tmp/ave-test-sandbox-tmp",
-    initializeAsrtSandbox: h.initialize,
-    subscribeAsrtViolations: async () => () => {},
-    checkAsrtDependencies: h.checkDeps,
-    isAsrtLinuxRuntimeProbeError: () => false,
-    isAsrtMacRuntimeProbeError: () => false,
+    initializeOsSandbox: h.initialize,
+    subscribeSandboxViolations: async () => () => {},
+    checkSandboxDependencies: h.checkDeps,
+    isLinuxSandboxRuntimeProbeError: () => false,
+    isMacSandboxRuntimeProbeError: () => false,
     closeAllEgressConnections: () => 0,
     getWindowsProfileReadDenyWarnings: () => [],
   };
@@ -198,7 +198,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
 });
 
-// The mocked asrt-sandbox above makes this file's private sandbox roots here; the file owns removing them.
+// The mocked os-sandbox above makes this file's private sandbox roots here; the file owns removing them.
 afterAll(() => rmSync(join(tmpdir(), SANDBOX_ROOT_NAME), { recursive: true, force: true }));
 
 afterEach(() => {
@@ -997,7 +997,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       expect(requiresUnsandboxedShellAsk(getHostShellExecutionPlan("host"))).toBe(true);
     });
 
-  // The boundary pin wraps a helper failure as an unlisted boundary with the marked error as its cause (asrt-sandbox.ts pinBoundaryFacts).
+  // The boundary pin wraps a helper failure as an unlisted boundary with the marked error as its cause (os-sandbox.ts pinBoundaryFacts).
   it.each([
     ["timeout", windowsPathKindHelperUnavailable("Windows path facts helper did not answer within 15000 ms", "ETIMEDOUT")],
     ["launch failure", windowsPathKindHelperUnavailable("Windows path facts helper could not start (ENOENT)", "ENOENT")],

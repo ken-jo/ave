@@ -57,9 +57,9 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
     },
   };
 });
-vi.mock("../../permissions/asrt-sandbox.js", async (original) => {
-  const real = await original<typeof import("../../permissions/asrt-sandbox.js")>();
-  return { ...real, isAsrtSandboxActive: () => sandboxActive };
+vi.mock("../../permissions/os-sandbox.js", async (original) => {
+  const real = await original<typeof import("../../permissions/os-sandbox.js")>();
+  return { ...real, isOsSandboxActive: () => sandboxActive };
 });
 
 const spawnHolder = vi.fn<typeof spawnMxcBundledHolder>();

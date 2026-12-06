@@ -28,7 +28,7 @@ import { holdSandboxGitWrites } from "../../shared/host-git.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import * as shellResolver from "../../lib/shell-resolver.js";
 import * as sandboxHomeOwner from "../../permissions/sandbox-process-home.js";
-import * as sandbox from "../../permissions/asrt-sandbox.js";
+import * as sandbox from "../../permissions/os-sandbox.js";
 import { BashTool, listShellTasks, PowerShellTool } from "../shell-tools.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";

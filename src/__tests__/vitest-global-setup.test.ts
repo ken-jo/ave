@@ -613,7 +613,7 @@ describe("sweepStaleRunDirs", () => {
 describe("runTmpRoot", () => {
   /** Run temp must be writable within the sandbox's shared temp grant and outside write-denied home floors. */
   it.each(["linux", "darwin", "win32"] as const)("is covered by no %s sandbox write floor", async (platform) => {
-    const { getDefaultSensitiveWriteDenyPaths, isGrantPathWithin } = await import("../permissions/asrt-sandbox.js");
+    const { getDefaultSensitiveWriteDenyPaths, isGrantPathWithin } = await import("../permissions/os-sandbox.js");
     const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
     const realGetuid = Object.getOwnPropertyDescriptor(process, "getuid");
     // Platform simulation needs an account identifier even on a host without POSIX APIs.
@@ -631,7 +631,7 @@ describe("runTmpRoot", () => {
   });
 
   it.skipIf(process.platform === "win32")("sits inside the shared temp directory every confined command may write", async () => {
-    const { isGrantPathWithin } = await import("../permissions/asrt-sandbox.js");
+    const { isGrantPathWithin } = await import("../permissions/os-sandbox.js");
     const { POSIX_SHARED_TMP } = await import("../permissions/base-allowed-directories.js");
     const root = runTmpRoot();
     ensureRunTmpRoot(root);

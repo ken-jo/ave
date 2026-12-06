@@ -1171,7 +1171,7 @@ async function runToolInvocationAttempt(
     // deliberately NOT the same question as `BashAstValidator._isBashTool`
     // (Step 2.5 below), which is a wide name regex so that plugin/MCP tools
     // named `shell*`/`exec*`/… still receive POSIX structural analysis; and not
-    // the same as `ASRT_WRAPPED_SHELL_TOOLS`. Do not unify the three: using
+    // the same as `SANDBOX_WRAPPED_SHELL_TOOLS`. Do not unify the three: using
     // instance identity for the structural gate would silently drop every
     // non-builtin shell tool out of it. See
     // `src/tools/__tests__/executor-shell-tool-identity.test.ts`.

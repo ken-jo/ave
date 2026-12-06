@@ -32,12 +32,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-vi.mock("../asrt-sandbox.js", () => ({
+vi.mock("../os-sandbox.js", () => ({
   assertExtensionStartAllowed: () => undefined,
-  isAsrtSandboxActive: () => true,
+  isOsSandboxActive: () => true,
   registerWorkerUnixSocketDir: async () => {},
   unregisterWorkerUnixSocketDir: async () => {},
-  cleanupAsrtSandboxAfterCommand: async () => {},
+  cleanupSandboxAfterCommand: async () => {},
 }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),

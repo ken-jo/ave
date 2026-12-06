@@ -191,8 +191,8 @@ vi.mock("../confined-child.js", async importActual => {
   };
 });
 
-vi.mock("../asrt-sandbox.js", async importActual => {
-  const actual = await importActual<typeof import("../asrt-sandbox.js")>();
+vi.mock("../os-sandbox.js", async importActual => {
+  const actual = await importActual<typeof import("../os-sandbox.js")>();
   return {
     ...actual,
     assertExtensionStartAllowed: (options: Parameters<typeof actual.assertExtensionStartAllowed>[0]) => {

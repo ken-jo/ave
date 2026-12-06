@@ -30,7 +30,7 @@ vi.mock("../mcp-governance.js", () => ({
     registerRuntimeApproval = vi.fn();
   },
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({ ...await original<typeof import("../../permissions/asrt-sandbox.js")>(), probeExtensionStart: () => probe.now }));
+vi.mock("../../permissions/os-sandbox.js", async (original) => ({ ...await original<typeof import("../../permissions/os-sandbox.js")>(), probeExtensionStart: () => probe.now }));
 
 import { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";

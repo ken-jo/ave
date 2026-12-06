@@ -16,7 +16,7 @@ import { loadPolicy, savePolicy, userPolicyPath } from "../../permissions/policy
 import { isPathAllowed } from "../../permissions/allowed-directories.js";
 import { buildMandatorySandboxWritePolicy } from "../../permissions/sandbox-write-policy.js";
 import { canonicalizePathForMatch, caseFoldForMatch, isSensitivePath, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS } from "../../permissions/sensitive-paths.js";
-import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../../permissions/asrt-sandbox.js";
+import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../../permissions/os-sandbox.js";
 import { hostRuntimeReads } from "../../sandbox/wrap-bundled-command.js";
 import * as policyHome from "../policy-home.js";
 

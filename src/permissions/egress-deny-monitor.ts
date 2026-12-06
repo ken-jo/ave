@@ -15,7 +15,7 @@ import {
   egressInvocationOwner,
   type EgressInvocationOwner,
 } from "./egress-invocations.js";
-import type { AsrtViolationRecord } from "./asrt-sandbox.js";
+import type { SandboxViolationRecord } from "./os-sandbox.js";
 import { observeAgentTerminalEgressDecision } from "../tools/agent-terminal-observation.js";
 import { isValidEgressPort } from "./egress-grants.js";
 
@@ -139,7 +139,7 @@ function consumeCallbackDecision(attributionKey: string | undefined, host: strin
 
 export interface EgressDenyMonitorDeps {
   // Relay subscription that replays and reports the retained tail.
-  readonly subscribe: (listener: (violations: readonly AsrtViolationRecord[]) => void) => Promise<() => void>;
+  readonly subscribe: (listener: (violations: readonly SandboxViolationRecord[]) => void) => Promise<() => void>;
   // Structured application logging.
   readonly emit: (entry: SandboxEgressDenyAuditEntry | SandboxEgressDecisionAuditEntry | SandboxEgressFailureAuditEntry) => Promise<void>;
   // The active sandbox capability, recorded on every row.
@@ -149,7 +149,7 @@ export interface EgressDenyMonitorDeps {
 // Handle each retained proxy denial or transport failure once by identity, including records present at subscription.
 // Resolve attribution in the listener while the refused invocation's token is still live.
 export async function startEgressDenyMonitor(deps: EgressDenyMonitorDeps): Promise<() => void> {
-  const seen = new WeakSet<AsrtViolationRecord>();
+  const seen = new WeakSet<SandboxViolationRecord>();
   return deps.subscribe((violations) => {
     for (const violation of violations) {
       if (seen.has(violation)) continue;

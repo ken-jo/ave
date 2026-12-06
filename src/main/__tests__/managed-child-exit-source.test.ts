@@ -33,7 +33,7 @@ import {
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const RAW_DEFINITIONS: Readonly<Record<string, readonly string[]>> = {
-  "src/permissions/asrt-sandbox.ts": ["releaseAsrtSandboxForExit", "resetAsrtSandbox"],
+  "src/permissions/os-sandbox.ts": ["releaseSandboxForExit", "resetOsSandbox"],
   "src/permissions/egress-invocations.ts": ["releaseEgressInvocation"],
   // Returns the raw egress invocation, whose release the caller would own.
   "src/permissions/sandbox-process-home.ts": ["createSandboxProcessHome"],
@@ -69,10 +69,10 @@ const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
     "observeManagedWindowsRelayExit", "recordManagedCleanup",
   ],
   // The Linux dependency check's unbound dynamic import of the module; it calls only checkLinuxDependencies.
-  "src/boot/steps/sandbox-init.ts": ["releaseAsrtSandboxForExit"],
+  "src/boot/steps/sandbox-init.ts": ["releaseSandboxForExit"],
   // Out of scope for this owner: other launch sites with their own lifetime contracts, and boot/shutdown wiring.
-  "src/boot/steps/marketplace-setup.ts": ["src/permissions/asrt-sandbox.ts:*"],
-  "src/main/app-shutdown.ts": ["releaseAsrtSandboxForExit"],
+  "src/boot/steps/marketplace-setup.ts": ["src/permissions/os-sandbox.ts:*"],
+  "src/main/app-shutdown.ts": ["releaseSandboxForExit"],
   "src/plugins/isolation/out-of-process-plugin.ts": ["createSandboxProcessHome"],
   "src/tools/powershell-launch.ts": ["createSandboxProcessHome"],
   "src/tools/prepared-shell-invocation.ts": ["createSandboxProcessHome"],
@@ -173,7 +173,7 @@ function fsRemovalImports(path: string, source: string): string[] {
 }
 
 const TEARDOWN_PRIMITIVES = new Set([
-  "cleanupWrap", "cleanupAsrtSandboxAfterCommand", "cleanupBwrapMountPoints", "cleanup",
+  "cleanupWrap", "cleanupSandboxAfterCommand", "cleanupBwrapMountPoints", "cleanup",
   "release", "unmount", "rm", "rmSync", "unlink", "unlinkSync", "rmdir", "rmdirSync",
 ]);
 
@@ -415,13 +415,13 @@ describe("managed child ownership by import graph", () => {
 
   it("detects named, namespace, re-exported and dynamic imports of a raw primitive", () => {
     const probe = (source: string) => rawImports("src/hooks/probe.ts", source);
-    expect(probe('import { resetAsrtSandbox as tidy } from "../permissions/asrt-sandbox.js";')).toEqual(["resetAsrtSandbox"]);
-    expect(probe('import * as asrt from "../permissions/asrt-sandbox.js";')).toEqual(["src/permissions/asrt-sandbox.ts:*"]);
+    expect(probe('import { resetOsSandbox as tidy } from "../permissions/os-sandbox.js";')).toEqual(["resetOsSandbox"]);
+    expect(probe('import * as asrt from "../permissions/os-sandbox.js";')).toEqual(["src/permissions/os-sandbox.ts:*"]);
     expect(probe('export { recordManagedCleanup } from "../main/managed-child-processes.js";')).toEqual(["recordManagedCleanup"]);
     expect(probe('const home = await import("../permissions/sandbox-process-home.js");')).toEqual(["src/permissions/sandbox-process-home.ts:*"]);
     expect(probe('import { releaseEgressInvocation } from "../permissions/egress-invocations.js";')).toEqual(["releaseEgressInvocation"]);
-    expect(probe('import { resetAsrtSandbox, releaseAsrtSandboxForExit } from "../permissions/asrt-sandbox.js";'))
-      .toEqual(["releaseAsrtSandboxForExit", "resetAsrtSandbox"]);
+    expect(probe('import { resetOsSandbox, releaseSandboxForExit } from "../permissions/os-sandbox.js";'))
+      .toEqual(["releaseSandboxForExit", "resetOsSandbox"]);
   });
 
   it.each([

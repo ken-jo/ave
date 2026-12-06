@@ -7,7 +7,7 @@ import type { Duplex } from "node:stream";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isTailnetListenerPort, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
-import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
+import { getWindowsProxyPortRange } from "./os-sandbox.js";
 import { forwardedHeaders } from "./egress-relay/forwarded-headers.js";
 
 // An ended profile can still address its port. Keep it unavailable for reuse while late traffic is dropped.

@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
-import { appOwnedSandboxHomeRoot, ensureSandboxPrivateRoot } from "./asrt-sandbox.js";
+import { appOwnedSandboxHomeRoot, ensureSandboxPrivateRoot } from "./os-sandbox.js";
 import { MxcRuntimeRootError, mxcSandboxHomesParent } from "./mxc-runtime-root.js";
 import { markSandboxHomesUnavailable } from "./sandbox-capability.js";
 import { forgetIssuedContainerHome, liveSandboxProcessHomes, recordIssuedContainerHome, SandboxHomeUnavailableError } from "./sandbox-home-registry.js";
@@ -214,7 +214,7 @@ export function sandboxProcessProfileEnvironment(
     XDG_DATA_HOME: join(homePath, "data"),
     XDG_CACHE_HOME: join(homePath, "cache"),
     XDG_STATE_HOME: join(homePath, "state"),
-    // NO `TMPDIR` here, deliberately. On macOS and Linux ASRT writes its own `TMPDIR=` into the sandboxed command line, which is evaluated INSIDE the sandbox and therefore wins over anything this env carries. Setting one would be a value that never applies — a comment claiming a substitution the child never sees. The POSIX temp directory is set where it CAN take effect: inside the wrap, per principal (`sandboxTempEnvLaunch`, `asrt-sandbox.ts`).
+    // NO `TMPDIR` here, deliberately. On macOS and Linux ASRT writes its own `TMPDIR=` into the sandboxed command line, which is evaluated INSIDE the sandbox and therefore wins over anything this env carries. Setting one would be a value that never applies — a comment claiming a substitution the child never sees. The POSIX temp directory is set where it CAN take effect: inside the wrap, per principal (`sandboxTempEnvLaunch`, `os-sandbox.ts`).
   };
 }
 

@@ -78,10 +78,10 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
   spawnWindowsBundledProcess: (input: unknown) => state.legacySpawn(input),
   wrapBundledCommand: (input: unknown) => state.posixWrap(input),
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
-  ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async (original) => ({
+  ...await original<typeof import("../../permissions/os-sandbox.js")>(),
   assertExtensionStartAllowed: () => undefined,
-  cleanupAsrtSandboxAfterCommand: async () => undefined,
+  cleanupSandboxAfterCommand: async () => undefined,
 }));
 
 const { McpClient } = await import("../mcp-client.js");

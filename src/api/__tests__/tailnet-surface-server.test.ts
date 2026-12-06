@@ -37,7 +37,7 @@ import { TAILNET_OUTPUT_CARD_HEADER, TAILNET_WORK_DECISION_PATH, type TailnetWor
 import type { TemplateGraph } from "../../shared/workflow-template-types.js";
 import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import * as tailnetListenerPolicy from "../../permissions/tailnet-listener-policy.js";
-import * as sandbox from "../../permissions/asrt-sandbox.js";
+import * as sandbox from "../../permissions/os-sandbox.js";
 import { quoteSandboxWrappedWord } from "../../permissions/sandbox-wrapped-command.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
@@ -2938,7 +2938,7 @@ it.runIf((process.platform === "darwin" || process.platform === "linux") && !sho
     expect(result.output).toContain("tailnet-loopback-destination");
     expect(result.output).toMatch(/403/u);
   } finally {
-    await sandbox.resetAsrtSandbox();
+    await sandbox.resetOsSandbox();
     await cleanupTmpDir(cwd);
   }
 });

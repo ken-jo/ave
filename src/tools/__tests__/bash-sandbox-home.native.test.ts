@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { preparedShellCommand } from "../prepared-shell-invocation.js";
 import { spawnWithSandbox } from "../shell-tools.js";
@@ -52,7 +52,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
     } finally {
       vi.unstubAllEnvs();
       try {
-        await resetAsrtSandbox();
+        await resetOsSandbox();
       } finally {
         await cleanupTmpDir(root);
       }

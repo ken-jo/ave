@@ -104,7 +104,7 @@ import { buildHostShellExecutionPermitBinding, holdHostShellSpawnDirectory, mint
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import type { WindowsHoldVerdict } from "../../shared/windows-path-facts.js";
 import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
-import * as asrtSandbox from "../../permissions/asrt-sandbox.js";
+import * as osSandbox from "../../permissions/os-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import * as sandboxWriteJail from "../../permissions/sandbox-write-jail.js";
 import { endUnattendedStage, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
@@ -498,9 +498,9 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it.runIf(ORIGINAL_PLATFORM === "win32")("queries each drive once while composing the sensitive write floor", async () => {
     bootMxcShells();
-    const compose = asrtSandbox.getDefaultSensitiveWriteDenyPaths;
+    const compose = osSandbox.getDefaultSensitiveWriteDenyPaths;
     const queriesByPass: string[][] = [];
-    vi.spyOn(asrtSandbox, "getDefaultSensitiveWriteDenyPaths").mockImplementation((...args) => {
+    vi.spyOn(osSandbox, "getDefaultSensitiveWriteDenyPaths").mockImplementation((...args) => {
       const query = vi.spyOn(windowsDriveLocality, "queryDriveIdentity");
       try { return compose(...args); }
       finally {
@@ -1414,7 +1414,7 @@ describe("builtin shell — Windows MXC containers", () => {
     if (stage === "launch environment") {
       vi.spyOn(powerShellLaunch, "preparePowerShellLaunch").mockImplementation(() => { throw failure; });
     } else {
-      vi.spyOn(asrtSandbox, "getBuiltinShellReadPolicy").mockImplementation(() => { throw failure; });
+      vi.spyOn(osSandbox, "getBuiltinShellReadPolicy").mockImplementation(() => { throw failure; });
     }
     const result = await executePowerShell(context(`ps-mxc-${stage.replace(" ", "-")}-throws`));
     expect(result).toMatchObject({ isError: true, metadata: { sandboxed: false, isolation: "unavailable" } });
@@ -1518,7 +1518,7 @@ describe("builtin shell — Windows MXC containers", () => {
     });
     vi.spyOn(mxcWindows, "getHostWxcExecIdentity").mockReturnValue("verified-launcher");
     vi.spyOn(mxcWindows, "resolveHostWxcExecPath").mockResolvedValue(WXC_EXEC);
-    vi.spyOn(asrtSandbox, "getProtectedReadDenyFloor").mockReturnValue([]);
+    vi.spyOn(osSandbox, "getProtectedReadDenyFloor").mockReturnValue([]);
     const workspace = request === undefined && ORIGINAL_PLATFORM === "win32"
       ? realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-transport-")))
       : FIXTURE_WORKSPACE;
@@ -1654,7 +1654,7 @@ describe("builtin shell — Windows MXC containers", () => {
           vi.stubEnv("HOME", profile);
           vi.stubEnv("USERPROFILE", profile);
           vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([profile]);
-          const initialization = await asrtSandbox.initializeAsrtSandbox({
+          const initialization = await osSandbox.initializeOsSandbox({
             allowWrite: [cwd], denyRead, windows: { externalConfinement: true },
           });
           expect(initialization.isCurrent()).toBe(true);
@@ -1677,7 +1677,7 @@ describe("builtin shell — Windows MXC containers", () => {
         expect(request.filesystem.deniedPaths.toSorted()).toEqual((kind === "brackets" ? [denyWrite] : [denyWrite, pem, topLevelPem]).toSorted());
         expect(request.filesystem.deniedPaths).not.toContain(other);
       } finally {
-        await asrtSandbox.resetAsrtSandbox();
+        await osSandbox.resetOsSandbox();
         rmSync(root, { recursive: true, force: true });
       }
     },

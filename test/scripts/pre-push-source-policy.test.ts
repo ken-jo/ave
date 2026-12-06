@@ -288,7 +288,7 @@ describe("pre-push source policy", () => {
       "src/ipc/__tests__/domain-exports.test.ts": ["src/ipc/domains/", "src/shared/ipc-channels.ts"],
       "src/ipc/__tests__/host-renderer-only-channels.test.ts": ["src/contract/", "src/ipc/", "src/shared/ipc-channels.ts"],
       "src/permissions/__tests__/sensitive-deny-platform-projection.test.ts": [
-        "src/permissions/asrt-sandbox.ts",
+        "src/permissions/os-sandbox.ts",
         "src/permissions/sensitive-paths.ts",
         "src/shared/ipc-channels.ts",
       ],
@@ -324,7 +324,7 @@ describe("pre-push source policy", () => {
   });
 
   it.each([
-    "src/permissions/asrt-sandbox.ts",
+    "src/permissions/os-sandbox.ts",
     "src/permissions/sensitive-paths.ts",
   ])("selects the platform deny-floor contract for a change to %s", (path) => {
     expect(selectTriggeredLockSuites([path])).toEqual([

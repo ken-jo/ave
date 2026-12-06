@@ -7,7 +7,7 @@ import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/
 import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import * as asrtSandbox from "../../permissions/asrt-sandbox.js";
+import * as osSandbox from "../../permissions/os-sandbox.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { t } from "../../i18n/index.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
@@ -168,7 +168,7 @@ vi.mock("../../permissions/egress-host-listener.js", () => ({
   openHostEgressListener: h.openRelay,
 }));
 
-vi.mock("../../permissions/asrt-sandbox.js", () => ({
+vi.mock("../../permissions/os-sandbox.js", () => ({
   aveHomeReadBoundaryCovering: h.boundary,
   appOwnedSandboxPrivateRoots: h.privateRoots,
   // Stand-ins with the real functions' meaning: a path at or under a root, and a path at or inside a HOME the host still holds.
@@ -1058,7 +1058,7 @@ describe("prepareMxcShellLaunch", () => {
 
   it.each([["win32", 1], ["darwin", 2], ["linux", 2]] as const)("closes pending listeners when the invocation ends on %s", async (platform, bindCount) => {
     relay();
-    vi.spyOn(asrtSandbox, "getWindowsProxyPortRange").mockReturnValue([1, 1]);
+    vi.spyOn(osSandbox, "getWindowsProxyPortRange").mockReturnValue([1, 1]);
     const lifecycle = createContainedShellLifecycle();
     const hostPlatform = process.platform;
     // Only the listener's bind behavior varies in this test.

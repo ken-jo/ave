@@ -2,7 +2,7 @@ import http from "node:http";
 import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reserveTailnetListenerPort, TAILNET_LOOPBACK_DESTINATION } from "../../shared/tailnet-listener-port.js";
-import * as asrtSandbox from "../asrt-sandbox.js";
+import * as osSandbox from "../os-sandbox.js";
 import * as relayService from "../egress-relay/relay.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
 import { openEgressInvocation } from "../egress-invocations.js";
@@ -274,12 +274,12 @@ describe("openInvocationProxyListener", () => {
     const listener = await openInvocationProxyListener({ upstream: () => undefined });
     cleanups.push(listener.close);
     expect(close).toHaveBeenCalled();
-    const [start, end] = asrtSandbox.DEFAULT_WINDOWS_PROXY_PORT_RANGE;
+    const [start, end] = osSandbox.DEFAULT_WINDOWS_PROXY_PORT_RANGE;
     expect(listener.port < start || listener.port > end).toBe(true);
   });
 
   it("excludes the configured shared range instead of only the default", async () => {
-    vi.spyOn(asrtSandbox, "getWindowsProxyPortRange").mockReturnValue([41000, 41009]);
+    vi.spyOn(osSandbox, "getWindowsProxyPortRange").mockReturnValue([41000, 41009]);
     const originalAddress = http.Server.prototype.address;
     let first = true;
     const close = vi.spyOn(http.Server.prototype, "close");
@@ -409,7 +409,7 @@ describe("openInvocationProxyListener", () => {
 
   it("does not expose the shell listener to a client restricted to the shared allow range", async () => {
     const { listener, upstream } = await setup("Basic aWQ=");
-    const [start, end] = asrtSandbox.getWindowsProxyPortRange();
+    const [start, end] = osSandbox.getWindowsProxyPortRange();
     const reachablePorts = Array.from({ length: end - start + 1 }, (_, index) => start + index);
     expect(reachablePorts).not.toContain(listener.port);
     expect(upstream.seen).toEqual([]);

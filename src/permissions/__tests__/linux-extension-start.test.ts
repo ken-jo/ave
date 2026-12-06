@@ -9,7 +9,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
 });
 
 const { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } = await import("../../shared/ave-home.js");
-const { assertExtensionStartAllowed } = await import("../asrt-sandbox.js");
+const { assertExtensionStartAllowed } = await import("../os-sandbox.js");
 const { EXTENSION_START_CONSENT_REQUIRED_CODE, runExtensionStart, setExtensionStartAsker } = await import("../extension-start-consent.js");
 const { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } = await import("../mxc-extension-errors.js");
 const { setProvenLinuxHolderRoute } = await import("../linux-holder-route.js");

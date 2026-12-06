@@ -10,7 +10,7 @@ const SENSITIVE_PATHS = "src/permissions/sensitive-paths.ts";
 const entries: Readonly<Record<string, readonly string[]>> = {
   "src/plugins/isolation/out-of-process-plugin.ts": ["canonicalizePathForMatch(target)", "resolveUserChosenDirectory(inputs, grant"],
   "src/plugins/isolation/host-api-dispatcher.ts": ["assertGrantsWithinEnvelope(call, \"allowReadPaths\"", "assertGrantsWithinEnvelope(call, \"allowWritePaths\""],
-  "src/permissions/asrt-sandbox.ts": [
+  "src/permissions/os-sandbox.ts": [
     "isGrantPathWithin(root, path)",
     "readDenyEvidence(trustedSettings)", "admitFilesystemPolicy(trustedSettings)",
     "inAveHomeBoundarySnapshot(undefined, () => admitMxcExtensionFilesystemInSnapshot(...args))",

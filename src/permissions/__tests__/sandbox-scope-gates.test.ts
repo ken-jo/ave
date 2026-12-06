@@ -16,12 +16,12 @@ import { ConversationShellRouteStore } from "../conversation-shell-route-store.j
 import { setProvenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "../linux-holder-route.js";
 
 import {
-  initializeAsrtSandbox,
-  isAsrtSandboxActive,
+  initializeOsSandbox,
+  isOsSandboxActive,
   isOfflineHolderConfinementActive,
   isShellSandboxActive,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import {
   __resetSandboxRequestedAtBootForTest,
   setPluginWorkerConfinementRequestedAtBoot,
@@ -35,7 +35,7 @@ const LINUX_ONLINE_ROUTE: ProvenLinuxHolderRoute = {
 };
 afterEach(async () => {
   try {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
   } finally {
     _resetAveHomePrivacyForTest();
     setProvenLinuxHolderRoute(undefined);
@@ -55,9 +55,9 @@ describe("scoped sandbox gates", () => {
   ])("a live relay does not enable legacy wrapping with shell=$shell workers=$workers", async ({ shell, workers }) => {
     setShellSandboxRequestedAtBoot(shell);
     setPluginWorkerConfinementRequestedAtBoot(workers);
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
 
-    expect(isAsrtSandboxActive()).toBe(true);
+    expect(isOsSandboxActive()).toBe(true);
     expect(isShellSandboxActive()).toBe(false);
   });
 
@@ -66,8 +66,8 @@ describe("scoped sandbox gates", () => {
     try {
       setShellSandboxRequestedAtBoot(true);
       setPluginWorkerConfinementRequestedAtBoot(workers);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-      expect(isAsrtSandboxActive()).toBe(true);
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
+      expect(isOsSandboxActive()).toBe(true);
       expect(isOfflineHolderConfinementActive()).toBe(false);
     } finally {
       linuxRoute.on = false;
@@ -80,7 +80,7 @@ describe("scoped sandbox gates", () => {
     try {
       setProvenLinuxHolderRoute({ ...LINUX_ONLINE_ROUTE, offlineProven: true });
       expect(isOfflineHolderConfinementActive()).toBe(false);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       expect(isOfflineHolderConfinementActive()).toBe(true);
       conversation.set("session", "host");
       expect(conversation.get("session")).toBe("host");
@@ -99,7 +99,7 @@ describe("scoped sandbox gates", () => {
     setShellSandboxRequestedAtBoot(true);
     setPluginWorkerConfinementRequestedAtBoot(true);
 
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
     expect(isShellSandboxActive()).toBe(false);
   });
 });
@@ -119,7 +119,7 @@ describe("each spawn path reads only its own scope's gate", () => {
   it.each(workerPaths)("%s gates on the extension start gate, never the raw or shell gate", (file) => {
     const text = source(file);
     expect(text).toMatch(/\bassertExtensionStartAllowed\(/);
-    expect(text).not.toMatch(/\bisAsrtSandboxActive\b/);
+    expect(text).not.toMatch(/\bisOsSandboxActive\b/);
     expect(text).not.toMatch(/\bisShellSandboxActive\b/);
   });
 
@@ -131,14 +131,14 @@ describe("each spawn path reads only its own scope's gate", () => {
 
   it("the host PTY manager does not read any sandbox gate", () => {
     const text = source("main/terminal/pty-manager.ts");
-    expect(text).not.toMatch(/\b(?:asrt-sandbox|sandbox-capability|host-shell-execution-plan)\b/u);
-    expect(text).not.toMatch(/\b(?:isShellSandboxActive|isAsrtSandboxActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
+    expect(text).not.toMatch(/\b(?:os-sandbox|sandbox-capability|host-shell-execution-plan)\b/u);
+    expect(text).not.toMatch(/\b(?:isShellSandboxActive|isOsSandboxActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
   });
 
   it("no source outside the ASRT runtime and its boot steps reads the raw gate", () => {
     // The inverse of the allow-lists above: a NEW spawn path that reaches for the raw state would confine (or not) by the wrong scope.
     const allowed = new Set([
-      "permissions/asrt-sandbox.ts",
+      "permissions/os-sandbox.ts",
       "boot/steps/marketplace-setup.ts",
       "boot/steps/sandbox-init.ts",
     ]);
@@ -157,7 +157,7 @@ describe("each spawn path reads only its own scope's gate", () => {
           const trimmed = line.trim();
           return !trimmed.startsWith("//") && !trimmed.startsWith("*") && !trimmed.startsWith("/*");
         });
-        if (code.some((line) => /\bisAsrtSandboxActive\b/.test(line))) offenders.push(rel);
+        if (code.some((line) => /\bisOsSandboxActive\b/.test(line))) offenders.push(rel);
       }
     };
     walk(srcRoot);

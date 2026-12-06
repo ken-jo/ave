@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MXC_BASH_UNAVAILABLE_MESSAGE } from "../../permissions/mxc-windows.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
@@ -46,7 +46,7 @@ describe.runIf(process.platform === "win32")("MXC link traversal into a denied p
       const started = await requireMxcCapability(testContext.skip);
       // Anchor the credential floor to a fixture home: the stamp guard refuses real-account deny targets.
       vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
-      await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
         mxc: { state: "available" }, windowsBuild: started.windowsBuild });
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
@@ -111,7 +111,7 @@ describe.runIf(process.platform === "win32")("MXC link traversal into a denied p
       expect(bash.output).toBe(MXC_BASH_UNAVAILABLE_MESSAGE);
       expect(bash.metadata).toMatchObject({ sandboxed: false, sandboxAttempted: true, isolation: "unavailable" });
     } finally {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       vi.restoreAllMocks();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();

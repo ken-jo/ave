@@ -56,13 +56,13 @@ import { mxcRuntimeRootFloorPath } from "../../../permissions/mxc-runtime-root.j
 import {
   appOwnedSandboxTempRoot,
   ensureSandboxTempPrincipalDir,
-  initializeAsrtSandbox,
-  isAsrtSandboxActive,
+  initializeOsSandbox,
+  isOsSandboxActive,
   isGrantPathWithin,
   outermostContainingRoots,
-  resetAsrtSandbox,
+  resetOsSandbox,
   sandboxTempPrincipalDirName,
-} from "../../../permissions/asrt-sandbox.js";
+} from "../../../permissions/os-sandbox.js";
 import { buildMandatorySandboxWritePolicy } from "../../../permissions/sandbox-write-policy.js";
 import { sandboxCasesRun } from "./sandbox-cases.js";
 import {
@@ -648,7 +648,7 @@ beforeEach(() => {
 afterEach(async () => {
   await holderRoute?.release();
   holderRoute = undefined;
-  if (!retainedSandbox && isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (!retainedSandbox && isOsSandboxActive()) await resetOsSandbox();
   __resetSandboxRequestedAtBootForTest();
   if (previousAveHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = previousAveHome;
@@ -1029,7 +1029,6 @@ describe("the host decides how far a plugin child reaches", () => {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-chosen-state-")));
     process.env.AVE_TEST_SANDBOX_BASE = base;
     const local = join(base, "profile", "AppData", "Local");
-    const helperState = join(local, "sandbox-runtime");
     vi.stubEnv("LOCALAPPDATA", local);
     try {
       approveWorkspaceRoot(fx, base);
@@ -1040,7 +1039,7 @@ describe("the host decides how far a plugin child reaches", () => {
         pluginDataDir: fx.pluginDataDir,
         configValue: (key) => (key === "indexStorageRoot" ? chosen : undefined),
       });
-      for (const chosen of [helperState, join(helperState, "child"), local, dirname(mxcRuntimeRootFloorPath())]) {
+      for (const chosen of [dirname(mxcRuntimeRootFloorPath())]) {
         expect(derive(chosen)).toThrow(PluginSandboxGrantError);
         expect(derive(chosen)).toThrow("(confinement-state-write-grant)");
         expect(existsSync(chosen)).toBe(false);
@@ -1055,12 +1054,7 @@ describe("the host decides how far a plugin child reaches", () => {
     }
   });
 
-  it.runIf(process.platform === "win32").each([
-    ["the helper's state", (local: string) => join(local, "sandbox-runtime")],
-    ["a child of the helper's state", (local: string) => join(local, "sandbox-runtime", "child")],
-    ["an ancestor of the helper's state", (local: string) => local],
-    ["an ancestor of the container runtime root", () => dirname(mxcRuntimeRootFloorPath())],
-  ])("keeps a read of %s that a write of the same approved input is refused, at derivation and revalidation", (_name, pick) => {
+  it.runIf(process.platform === "win32")("keeps a read of an ancestor of the container runtime root that a write of the same approved input is refused, at derivation and revalidation", () => {
     const fx = fixture as NonNullable<typeof fixture>;
     const inheritedBase = process.env.AVE_TEST_SANDBOX_BASE;
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-chosen-access-")));
@@ -1069,7 +1063,7 @@ describe("the host decides how far a plugin child reaches", () => {
     vi.stubEnv("LOCALAPPDATA", local);
     try {
       approveWorkspaceRoot(fx, base);
-      const chosen = pick(local);
+      const chosen = dirname(mxcRuntimeRootFloorPath());
       mkdirSync(chosen, { recursive: true });
       const grant = { kind: "userChosenDirectory" as const, configKey: "indexStorageRoot", why: "Index data" };
       const derive = (access: "read" | "write") => () => derivePluginChildEnvelope({
@@ -1305,7 +1299,7 @@ describe("a plugin child is confined exactly as much as the host is", () => {
     // The host runs without the OS sandbox on every platform by default, and its own tools run plain there. A plugin child follows the same setting: it is spawned as given, and because nothing wrapped it nothing
     // marks it confined; so the permission reviewer, which reads that marker, grants it no sandbox-based relaxation. The old rule here was to throw instead, which on Windows and Linux meant no plugin could start at all.
     const fx = fixture!;
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
     const probePath = join(fx.root, "unsandboxed-start-probe.mjs");
     writeFileSync(
       probePath,
@@ -1400,7 +1394,7 @@ describe("the confined child, against the real sandbox", () => {
     async () => {
       if (!(await sandboxCasesRun())) return;
       const fx = fixture!;
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
 
       const report = await runProbe(fx);
 
@@ -1556,7 +1550,7 @@ describe("a child the host widened reaches exactly what the host widened it with
         pluginDataDir: fx.pluginDataDir,
         configValue: (key) => key === "workspace" ? fx.userRoot : undefined,
       });
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const report = await runProbe(fx, envelope);
       expect(report.readCa).toMatchObject({ ok: true, value: CA_TEXT });
       expect(report.writeUserRoot.ok).toBe(true);
@@ -1586,7 +1580,7 @@ describe("a child the host widened reaches exactly what the host widened it with
               ? fx.pendingWorkspace
               : undefined,
       });
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
 
       const report = await runProbe(fx, envelope);
 
@@ -1649,7 +1643,7 @@ export const createPlugin = async (context) => ({
         "utf-8",
       );
 
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const factory = createOutOfProcessPluginFactory({ ...await holderWiring(),
         manifest: {
           id: PLUGIN_ID,
@@ -1780,7 +1774,7 @@ describe("the host protocol, spoken by a real confined child", () => {
         JSON.parse(readFileSync(join(MEETING_GOLDEN, "plugin.json"), "utf-8")),
       );
 
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       // The host the transcript was recorded against, neighbourhood included.
       const host = createRecordingHost();
       // Observed for the resource record only (decision 41): the reference runtime's cost beside the Python smoke's.
@@ -1839,7 +1833,7 @@ describe("the host protocol, spoken by a real confined child", () => {
 `,
       );
 
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       let observed: ObservedPluginChild | undefined;
       // The production factory's own spawn, observed after the wrap: the case ends the child's stdin and watches it exit, and touches nothing else.
       const factory = createOutOfProcessPluginFactory({ ...await holderWiring(),
@@ -1895,7 +1889,7 @@ export const createPlugin = async () => {
 `,
       );
 
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       let stdout = "";
       // The production factory's own spawn, observed after the wrap and before the protocol starts, so every byte the child writes is collected.
       const factory = createOutOfProcessPluginFactory({ ...await holderWiring(),
@@ -2020,7 +2014,7 @@ export const createPlugin = async (context) => {
         "utf-8",
       );
 
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
 
       const release = vi.fn();
       const spawnWorker = vi.fn(async () => ({
@@ -2333,7 +2327,7 @@ export const createPlugin = async (context) => {
         "utf-8",
       );
 
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
 
       const release = vi.fn();
       const configValues = new Map<string, unknown>([
@@ -2779,7 +2773,7 @@ describe("a confined child and a Unix-domain socket", () => {
     shortPlugin = makeShortRootedPlugin();
     process.env.AVE_HOME = join(shortPlugin.root, ".ave");
     mkdirSync(process.env.AVE_HOME, { recursive: true });
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
     retainedSandbox = true;
     // beforeAll runs before the file's beforeEach, after the previous case's afterEach cleared the boot
     // request: the retained child is a plugin child, wrapped only while plugin-worker confinement was requested.
@@ -2794,7 +2788,7 @@ describe("a confined child and a Unix-domain socket", () => {
   afterAll(async () => {
     try {
       await session?.stop();
-      if (retainedSandbox && isAsrtSandboxActive()) await resetAsrtSandbox();
+      if (retainedSandbox && isOsSandboxActive()) await resetOsSandbox();
     } finally {
       retainedSandbox = false;
       if (shortPlugin) {
@@ -2868,7 +2862,7 @@ describe("a confined child and a loopback TCP listener", () => {
       const fx = fixture!;
       // The same posture every other confinement case here measures against, and the same one production
       // boots: deny-by-default egress, and no `allowLocalBinding`; because nothing in this app ever sets it.
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const { child } = await runLoopbackBindProbe(fx);
       // No `allowLocalBinding` anywhere in this app, so the Seatbelt profile emits no `network-bind` rule and `listen()` has nothing to match.
       expect(child.ok).toBe(false);
@@ -2882,7 +2876,7 @@ describe("a confined child and a loopback TCP listener", () => {
     async () => {
       if (!(await sandboxCasesRun())) return;
       const fx = fixture!;
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const { child, hostReach } = await runLoopbackBindProbe(fx);
       // `--unshare-net` gives the child its own 127.0.0.1. Nothing refuses the bind because, inside that namespace, nothing is wrong with it.
       expect(child.ok).toBe(true);
@@ -2902,7 +2896,7 @@ describe("the indexer's host-supplied answers, out of process and confined", () 
     async () => {
       if (!(await sandboxCasesRun())) return;
       const fx = fixture!;
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const plugin = installPlugin(fx, "local-indexer");
       const childEntryPath = pluginChildEntryPath();
       const entryPath = join(plugin.pluginRoot, "plugin.mjs");
@@ -3077,7 +3071,7 @@ describe("a process entry, spawned under the real wrap", () => {
       const fx = fixture;
       if (!fx) throw new Error("Expected the confinement fixture");
       const plugin = installInertPlugin(fx);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const gatedSpawn = vi.mocked(managedChildren.spawnGatedManagedProcess);
       const spawnThroughGate = gatedSpawn.getMockImplementation();
       if (!spawnThroughGate) throw new Error("Expected the real process group gate");
@@ -3115,7 +3109,7 @@ describe("a process entry, spawned under the real wrap", () => {
       const launcher = join(plugin.pluginRoot, "bin", "plugin");
       writeFileSync(launcher, "#!/bin/sh\nexit 1\n", "utf-8");
       chmodSync(launcher, 0o755);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const reason = await spawnBelowHardening(plugin, {});
       expect(reason).toBe(`[out-of-process-plugin] ${plugin.pluginId}: child exited code=1 signal=null`);
     },
@@ -3133,7 +3127,7 @@ describe("a process entry, spawned under the real wrap", () => {
       const startup = join(plugin.pluginRoot, "startup.sh");
       writeFileSync(startup, `echo ran > ${JSON.stringify(sentinel)}\n`, "utf-8");
       runOuterShellUnconfined({ BASH_ENV: startup }, sentinel);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       await expect(spawnBelowHardening(plugin, { BASH_ENV: startup })).rejects.toThrow('Environment variable "BASH_ENV"');
       expect(existsSync(sentinel)).toBe(false);
     },
@@ -3153,7 +3147,7 @@ describe("a process entry, spawned under the real wrap", () => {
       const library = join(plugin.pluginRoot, "preload.so");
       buildPreloadMarkerLibrary(fx.root, library, sentinel);
       runOuterShellUnconfined({ LD_PRELOAD: library }, sentinel);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       await expect(spawnBelowHardening(plugin, { LD_PRELOAD: library })).rejects.toThrow('Environment variable "LD_PRELOAD"');
       expect(existsSync(sentinel)).toBe(false);
     },
@@ -3181,9 +3175,9 @@ describe("a process entry, spawned under the real wrap", () => {
         rootSwapScript("", "printf '%s\\n' \"$result\" > \"$REPORT\""),
         "utf-8",
       );
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       await spawnBelowHardening(plugin, { ELSEWHERE: elsewhere, OUTSIDE: outside, REPORT: report, ROOT_ENTRIES_REPORT: inventoryReport });
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       expectRootHeld(readFileSync(report, "utf-8"), inventoryReport, plugin.pluginDataDir, before, elsewhere, outside);
     },
     120_000,
@@ -3206,7 +3200,7 @@ describe("a process entry, spawned under the real wrap", () => {
         const script = join(pluginRoot, "bin", "swap.sh");
         writeFileSync(script, rootSwapScript("", "printf '%s\\n' \"$result\" > \"$REPORT\""), "utf-8");
         const before = emptyRemovableRoot(dataDir);
-        await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+        await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
         const worker = await spawnWorker({
           pluginId: "rs",
           workerId: "w",
@@ -3218,7 +3212,7 @@ describe("a process entry, spawned under the real wrap", () => {
           allowWritePaths: [dataDir, elsewhere],
         });
         await new Promise<void>((resolve) => worker.onExit(() => resolve()));
-        await resetAsrtSandbox();
+        await resetOsSandbox();
         expectRootHeld(readFileSync(join(elsewhere, "report"), "utf-8"), inventoryReport, dataDir, before, elsewhere, outside);
       } finally {
         rmSync(home, { recursive: true, force: true });
@@ -3247,7 +3241,7 @@ describe("a process entry, spawned under the real wrap", () => {
         "utf-8",
       );
       const before = emptyRemovableRoot(dataDir);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const result = await runOneHookScript(
         { id: "swap", hookType: "pre", source: "config", hookPath: script, configDir: generationRoot, command: ["/bin/sh", script],
           confinement: { kind: "bundled", pluginId: "swap-plugin", dataDir, generationRoot } },
@@ -3256,7 +3250,7 @@ describe("a process entry, spawned under the real wrap", () => {
         { timeoutMs: 10_000 },
       );
       expect(result.decision, result.reason).toBe("allow");
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       expectRootHeld(result.reason, inventoryReport, dataDir, before, undefined, outside);
     },
     120_000,
@@ -3525,7 +3519,7 @@ describe("the python smoke, confined by the production factory", () => {
 
   /** The production factory over the pinned install, observed from its spawn. */
   async function runObserved(fx: Fixture, plugin: InstalledPlugin, manifest: PluginManifest): Promise<ObservedRun> {
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
     let observed: ObservedPluginChild | undefined;
     let spawnedAt = 0;
     let tree: Promise<TreeMeasurement> | undefined;
@@ -3696,7 +3690,7 @@ describe("the sandbox temp directories", () => {
           + "\"$wrote\" \"$entries\" \"$node\" \"$renamed\" \"$removed\"\n",
         "utf-8",
       );
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const result = await runOneHookScript(
         { id: "tmp", hookType: "pre", source: "config", hookPath: script, configDir: generationRoot, command: ["/bin/sh", script],
           confinement: { kind: "bundled", pluginId: "tmp-plugin", dataDir, generationRoot } },
@@ -3712,7 +3706,7 @@ describe("the sandbox temp directories", () => {
       expect(node_, "Node did not run under the wrap, so the rename measured nothing").toBe("0");
       expect(renamed, "the hook renamed its temp directory").not.toBe("0");
       expectRootRemovalRefused(removed!);
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       const after = lstatSync(tempDir);
       expect(after.isDirectory()).toBe(true);
       expect(after.ino).toBe(before.ino);

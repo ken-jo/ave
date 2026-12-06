@@ -69,12 +69,12 @@ const accountRoute = {
   spawnConfinedChild: vi.fn(() => { throw new Error("account launcher reached"); }),
 };
 vi.mock("../confined-child.js", () => ({ spawnConfinedChild: () => accountRoute.spawnConfinedChild(), assertMxcDescendantOutsideParent: () => {} }));
-vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
+vi.mock("../os-sandbox.js", async (importOriginal) => ({
   // Under a selected container plan the legacy guard refuses; the route may not consult it.
   assertExtensionStartAllowed: () => { if (selected) throw new Error("legacy guard consulted"); },
-  cleanupAsrtSandboxAfterCommand: async () => {},
+  cleanupSandboxAfterCommand: async () => {},
   grantWindowsWorkerFilesystemAccess: () => accountRoute.grantWindowsWorkerFilesystemAccess(),
-  pluginGrantPathsBeyondOwnRoots: (await importOriginal<typeof import("../asrt-sandbox.js")>()).pluginGrantPathsBeyondOwnRoots,
+  pluginGrantPathsBeyondOwnRoots: (await importOriginal<typeof import("../os-sandbox.js")>()).pluginGrantPathsBeyondOwnRoots,
 }));
 const marks = { mark: vi.fn(), unmark: vi.fn() };
 vi.mock("../sandbox-capability.js", () => ({

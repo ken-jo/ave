@@ -712,7 +712,7 @@ consent sheet describes what actually holds.
 the same confinement class as a bundled MCP stdio server:
 
 - **Sandbox on**: the argv is wrapped through ASRT's `wrapWorkerCommand`
-  (`src/permissions/asrt-sandbox.ts:1337`; the branch the MCP client takes,
+  (`src/permissions/os-sandbox.ts:1337`; the branch the MCP client takes,
   `src/mcp/mcp-client.ts:2156-2172`), with write access to a fresh process home and the
   package's `PLUGIN_DATA` only, the centralized read and write deny floors restated
   (`:2244-2249`), and the sandbox's egress allow-list. The read model is what ASRT's

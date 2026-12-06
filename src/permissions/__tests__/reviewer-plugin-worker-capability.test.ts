@@ -85,7 +85,7 @@ describe("resolveReviewerSandboxCapability — plugin-worker substrate awareness
   });
 
   it("forces none after the sandbox is torn down (active cap cleared) even if the marker lingers", () => {
-    // Marker present but the active capability is gone (resetAsrtSandbox cleared it). The resolver re-checks detectSandboxCapability → none (no stale asrt).
+    // Marker present but the active capability is gone (resetOsSandbox cleared it). The resolver re-checks detectSandboxCapability → none (no stale asrt).
     markPluginWorkerWrapped("local-indexer", "embed");
     __resetActiveSandboxCapabilityForTest(); // simulate sandbox torn down
     const cap = resolveReviewerSandboxCapability("plugin", "index_search", undefined, "embed", "local-indexer");
