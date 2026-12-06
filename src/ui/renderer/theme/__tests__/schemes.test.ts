@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { SCHEMES, requireScheme } from "../schemes/index.js";
-import { applyAppearance, CHART_MIN_DISTANCE, contrastRatio, oklabDistance, resolveTheme, resolveAppearanceScheme } from "../resolve-theme.js";
+import {
+  applyAppearance, CHART_MIN_DISTANCE, contrastRatio, cvdDistance, oklabDistance, resolveTheme, resolveAppearanceScheme,
+  SIGNAL_MIN_CVD_DISTANCE, SIGNAL_MIN_DISTANCE, SIGNAL_SOURCE,
+} from "../resolve-theme.js";
+import { hexToOklch } from "../oklch.js";
 import { STATIC_DESIGN_TOKENS } from "../design-tokens.js";
 import { schemeToHostTokens } from "../host-theme-tokens.js";
 import { DARK_SCHEME_IDS, LIGHT_SCHEME_IDS, DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT } from "../../../../shared/appearance-settings.js";
@@ -32,20 +36,28 @@ const ROLE_CLASS = {
   background: "ground", card: "ground", popover: "ground", muted: "ground", secondary: "ground", accent: "ground",
   "message-user-bg": "ground", "input-bar-bg": "ground", "code-bg": "ground",
   "surface-sunken": "ground", surface: "ground", "surface-raised": "ground", "surface-overlay": "ground",
+  // Depth grounds (docs/DESIGN.md, Depth): every one is in the solver's surface set, so all text clears it.
+  canvas: "ground", "surface-main": "ground", sink: "ground", "sink-soft": "ground", "raise-top": "ground", "raise-bottom": "ground",
   foreground: "text", "card-foreground": "text", "popover-foreground": "text", "muted-foreground": "text",
   "message-user-fg": "text", "code-fg": "text", "link-fg": "text", "secondary-foreground": "text", "accent-foreground": "text",
   destructive: "text", warning: "text", success: "text", info: "text", emphasis: "text",
   "action-view": "text", "action-branch": "text", "action-compact": "text",
   "file-add-fg": "text", "file-delete-fg": "text", "file-modify-fg": "text", "file-session-fg": "text", "file-reference-fg": "text",
   "ui-line": "graphic", ring: "graphic", "focus-ring": "graphic",
+  // The signal dot and halo are graphics; the signal also labels text, so it is solved to 4.5 (asserted below).
+  signal: "graphic",
   "chart-1": "graphic", "chart-2": "graphic", "chart-3": "graphic", "chart-4": "graphic", "chart-5": "graphic",
   primary: "ink", "primary-foreground": "ink", "destructive-foreground": "ink", "warning-foreground": "ink",
   "success-foreground": "ink", "info-foreground": "ink", "selection-bg": "ink", "selection-fg": "ink",
   "kbd-bg": "ink", "file-add-bg": "ink", "file-delete-bg": "ink", "file-modify-bg": "ink", "file-session-bg": "ink",
   "file-reference-bg": "ink", "file-selection-bg": "ink",
+  // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
+  "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
   border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative",
   "border-subtle": "decorative", "border-strong": "decorative", "scrollbar-thumb": "decorative", "scrollbar-track": "decorative",
   overlay: "decorative",
+  // The one shadow ink and the bevel highlight are drawn only at low alpha inside the depth recipes.
+  "shadow-ink": "decorative", "depth-lip": "decorative",
 } as const satisfies Record<RoleName, "ground" | "text" | "graphic" | "ink" | "decorative">;
 const ROLE_FLOOR = { text: 4.5, graphic: 3 } as const;
 /** Text on one specific fill: [ink, fill]. */
@@ -55,12 +67,39 @@ const INK_PAIRS = [
   ["foreground", "kbd-bg"], ["muted-foreground", "kbd-bg"], ["foreground", "file-selection-bg"],
   ["file-add-fg", "file-add-bg"], ["file-delete-fg", "file-delete-bg"], ["file-modify-fg", "file-modify-bg"],
   ["file-session-fg", "file-session-bg"], ["file-reference-fg", "file-reference-bg"],
+  ["primary-foreground", "primary-top"], ["signal-foreground", "signal-fill"], ["foreground", "signal-wash"],
+  ["muted-foreground", "sink"],
 ] as const satisfies readonly (readonly [RoleName, RoleName])[];
 /** Decorative pairs that must still be told apart from their ground. */
 const DECORATIVE_PAIRS = [
   ["border", "background"], ["input", "background"], ["kbd-border", "kbd-bg"], ["code-border", "code-bg"],
   ["border-subtle", "background"], ["border-strong", "background"], ["scrollbar-thumb", "scrollbar-track"],
 ] as const satisfies readonly (readonly [RoleName, RoleName])[];
+/**
+ * Neighbouring depth grounds must stay apart, or the steps collapse into one flat colour in some scheme. A measured
+ * minimum for a visible step, not a WCAG figure.
+ */
+const DEPTH_SEPARATION = 1.06;
+const DEPTH_PAIRS = [["sink", "surface-main"], ["card", "canvas"], ["sink-soft", "surface-main"]] as const satisfies readonly (readonly [RoleName, RoleName])[];
+/**
+ * Danger and approval are never restyled by a design direction: their resolved values, and the glass variants, before
+ * the depth grounds and the signal arrived. [destructive, its ink, warning, its ink, then the same four on glass].
+ */
+const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
+  "github-dark": ["#ff7b72", "#111111", "#d29922", "#111111", "#ffc9c2", "#111111", "#ffce78", "#111111"],
+  "gruvbox-dark": ["#ff7565", "#111111", "#d79921", "#111111", "#ffddd7", "#111111", "#ffe0b0", "#111111"],
+  "catppuccin-mocha": ["#f38ba8", "#111111", "#f9e2af", "#111111", "#ffd4dd", "#111111", "#f9e2af", "#111111"],
+  "tokyo-night": ["#f7768e", "#111111", "#e0af68", "#111111", "#ffd1d6", "#111111", "#ffd69c", "#111111"],
+  "nord": ["#f6939a", "#111111", "#ebcb8b", "#111111", "#ffe6e6", "#111111", "#ffeabf", "#111111"],
+  "solarized-dark": ["#ff6459", "#111111", "#bd9116", "#111111", "#ffd7d1", "#111111", "#ffdc8d", "#111111"],
+  "github-light": ["#cb1b2a", "#ffffff", "#4d2d00", "#ffffff", "#ac001b", "#ffffff", "#4d2d00", "#ffffff"],
+  "gruvbox-light": ["#c21412", "#ffffff", "#835900", "#ffffff", "#a60005", "#ffffff", "#6d4a00", "#ffffff"],
+  "catppuccin-latte": ["#c80034", "#ffffff", "#8e5700", "#ffffff", "#a50029", "#ffffff", "#754600", "#ffffff"],
+  "one-light": ["#c4201e", "#ffffff", "#7b6128", "#ffffff", "#aa000b", "#ffffff", "#684f13", "#ffffff"],
+  "solarized-light": ["#cd1f22", "#ffffff", "#866400", "#ffffff", "#aa0010", "#ffffff", "#6a4e00", "#ffffff"],
+  "tokyo-night-day": ["#b90045", "#ffffff", "#755728", "#ffffff", "#9d003a", "#ffffff", "#654818", "#ffffff"],
+};
+const SIGNAL_HUE = hexToOklch(SIGNAL_SOURCE).h;
 /** Paint `top` at `alpha` over `under`, as a CSS opacity does. */
 function over(top: string, under: string, alpha: number): string {
   return `#${[1, 3, 5].map((offset) => Math.round(Number.parseInt(top.slice(offset, offset + 2), 16) * alpha
@@ -125,38 +164,40 @@ describe("curated color schemes", () => {
   for (const scheme of SCHEMES) {
     it(`${scheme.id} keeps coloured glass statuses and filled badges readable`, () => {
       const theme = resolveTheme(scheme);
+      // The glass tint paints `surface` over the material; opaque selected rows and dot rings sit on the card.
+      const tint = rgbHex(theme.surfaces.surface);
       const card = rgbHex(theme.tokens.card);
-      const tones = ["destructive", "warning", "success", "info", "emphasis"] as const;
+      const tones = ["destructive", "warning", "success", "info", "emphasis", "signal"] as const;
       const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
       for (const tone of tones) {
         expect(rgbHex(theme.glassStatus[tone]), tone).not.toBe(rgbHex(theme.tokens.foreground));
       }
-      for (let tint = DEFAULT_GLASS_TINT; tint <= 100; tint++) {
+      for (let cover = DEFAULT_GLASS_TINT; cover <= 100; cover++) {
         for (let material = minimumMaterial; material <= maximumMaterial; material++) {
           const blended = `#${[1, 3, 5].map((offset) => Math.round(
-            Number.parseInt(card.slice(offset, offset + 2), 16) * tint / 100 + material * (1 - tint / 100),
+            Number.parseInt(tint.slice(offset, offset + 2), 16) * cover / 100 + material * (1 - cover / 100),
           ).toString(16).padStart(2, "0")).join("")}`;
           for (const tone of tones) {
             // The same status tokens colour text, child icons, borders and dots.
-            expect(contrastRatio(rgbHex(theme.glassStatus[tone]), blended), `${tone} at ${tint}% over grey ${material}`).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(rgbHex(theme.glassStatus[tone]), blended), `${tone} at ${cover}% over grey ${material}`).toBeGreaterThanOrEqual(4.5);
           }
         }
       }
-      for (const tone of ["destructive", "warning", "success", "info"] as const) {
+      for (const tone of ["destructive", "warning", "success", "info", "signal"] as const) {
         const color = rgbHex(theme.glassStatus[tone]);
         expect(contrastRatio(rgbHex(theme.glassStatus[`${tone}-foreground`]), color), `${tone} badge ink`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(color, card), `${tone} status-dot ring`).toBeGreaterThanOrEqual(3);
       }
     });
     it(`${scheme.id} keeps full-strength glass labels readable from the default tint upward`, () => {
-      const { tokens } = resolveTheme(scheme);
+      const { tokens, surfaces } = resolveTheme(scheme);
       const foreground = rgbHex(tokens.foreground);
-      const card = rgbHex(tokens.card);
+      const ground = rgbHex(surfaces.surface);
       const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
       for (let tint = DEFAULT_GLASS_TINT; tint <= 100; tint++) {
         for (let material = minimumMaterial; material <= maximumMaterial; material++) {
           const blended = `#${[1, 3, 5].map((offset) => Math.round(
-            Number.parseInt(card.slice(offset, offset + 2), 16) * tint / 100 + material * (1 - tint / 100),
+            Number.parseInt(ground.slice(offset, offset + 2), 16) * tint / 100 + material * (1 - tint / 100),
           ).toString(16).padStart(2, "0")).join("")}`;
           const ratio = contrastRatio(foreground, blended);
           expect(ratio, `${tint}% over grey ${material}: body text`).toBeGreaterThanOrEqual(4.5);
@@ -261,6 +302,108 @@ describe("curated color schemes", () => {
       expect(contrastRatio(rgbHex(all["accent-foreground"]), rgbHex(all.accent)), "accent-foreground on accent").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
     });
   }
+  for (const scheme of SCHEMES) {
+    it(`${scheme.id} keeps its depth grounds in order and apart`, () => {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      for (const [a, b] of DEPTH_PAIRS) {
+        expect(contrastRatio(rgbHex(all[a]), rgbHex(all[b])), `${a} apart from ${b}`).toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      }
+      const lightness = (name: RoleName) => hexToOklch(rgbHex(all[name])).l;
+      // The plane is the brightest step in light and steps up from the canvas in dark; recesses sit under the main panel.
+      if (scheme.shell === "light") expect(lightness("card")).toBeGreaterThan(lightness("surface-main"));
+      expect(lightness("card")).toBeGreaterThan(lightness("canvas"));
+      expect(lightness("surface-main")).toBeGreaterThan(lightness("sink"));
+      expect(lightness("surface-main")).toBeGreaterThan(lightness("sink-soft"));
+      expect(lightness("raise-top")).toBeGreaterThan(lightness("raise-bottom"));
+    });
+    it(`${scheme.id} leaves danger and approval exactly as they were`, () => {
+      const { tokens, glassStatus } = resolveTheme(scheme);
+      const keys = ["destructive", "destructive-foreground", "warning", "warning-foreground"] as const;
+      expect([...keys.map((key) => rgbHex(tokens[key])), ...keys.map((key) => rgbHex(glassStatus[key]))])
+        .toEqual(PINNED_DANGER_AND_APPROVAL[scheme.id]);
+    });
+    it(`${scheme.id} solves the signal at its fixed hue, readable as text and as a badge`, () => {
+      const { tokens, surfaces, glassStatus } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      for (const color of [tokens.signal, tokens["signal-fill"], glassStatus.signal]) {
+        expect(Math.abs(hexToOklch(rgbHex(color)).h - SIGNAL_HUE)).toBeLessThanOrEqual(4);
+      }
+      const grounds = (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground");
+      for (const ground of grounds) {
+        expect(contrastRatio(rgbHex(tokens.signal), rgbHex(all[ground])), `signal text on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      expect(contrastRatio(rgbHex(tokens["signal-fill"]), rgbHex(tokens.card)), "signal badge on the plane").toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+    });
+    it(`${scheme.id} keeps the signal apart from danger, approval, running and success`, () => {
+      const { tokens } = resolveTheme(scheme);
+      const signal = rgbHex(tokens.signal);
+      for (const status of ["destructive", "warning", "info", "success"] as const) {
+        const color = rgbHex(tokens[status]);
+        expect(oklabDistance(signal, color), `${status}`).toBeGreaterThanOrEqual(SIGNAL_MIN_DISTANCE);
+        expect(cvdDistance(signal, color, "protan"), `${status} (protan)`).toBeGreaterThanOrEqual(SIGNAL_MIN_CVD_DISTANCE);
+        expect(cvdDistance(signal, color, "deutan"), `${status} (deutan)`).toBeGreaterThanOrEqual(SIGNAL_MIN_CVD_DISTANCE);
+      }
+    });
+    it(`${scheme.id} gives magenta to "needs you" alone`, () => {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const signal = rgbHex(tokens.signal);
+      for (const name of ["chart-3", "action-view", "file-session-fg"] as const) {
+        expect(oklabDistance(rgbHex(tokens[name]), signal), name).toBeGreaterThanOrEqual(SIGNAL_MIN_DISTANCE);
+      }
+      // No derived role reads the palette's magenta, so a scheme cannot bring it back through any of them.
+      const recoloured = resolveTheme({ ...scheme, terminal: { ...scheme.terminal, magenta: scheme.shell === "dark" ? "#ff00ff" : "#800080" } });
+      expect({ ...recoloured.tokens, ...recoloured.surfaces }).toEqual({ ...tokens, ...surfaces });
+    });
+    it(`${scheme.id} keeps "needs you" out of the plugin token set`, () => {
+      const theme = resolveTheme(scheme);
+      const host = schemeToHostTokens(theme);
+      const signal = `hsl(${theme.tokens.signal.split(" ").join(", ")})`;
+      expect(Object.keys(host).filter((key) => key.includes("signal"))).toEqual([]);
+      expect(Object.entries(host).filter(([, value]) => value.includes(signal))).toEqual([]);
+    });
+  }
+  it("keeps light glass signal apart from the glass status colours", () => {
+    // Dark glass lifts every status toward white to clear the brightest material, so its statuses already sit 5-10
+    // apart from each other there; on dark glass the non-colour cue, which the signal always carries, tells them apart.
+    for (const scheme of SCHEMES.filter(({ shell }) => shell === "light")) {
+      const { glassStatus } = resolveTheme(scheme);
+      for (const status of ["destructive", "warning", "info", "success"] as const) {
+        expect(oklabDistance(rgbHex(glassStatus.signal), rgbHex(glassStatus[status])), `${scheme.id} glass ${status}`).toBeGreaterThanOrEqual(SIGNAL_MIN_DISTANCE);
+      }
+    }
+  });
+  it("lets a scheme theme no signal: the palette schema rejects the role", () => {
+    const scheme = requireScheme("github-light");
+    expect(() => resolveTheme({ ...scheme, terminal: { ...scheme.terminal, signal: "#00ff00" } as typeof scheme.terminal }))
+      .toThrow("Invalid terminal palette for github-light: unknown signal");
+  });
+  it("measures red-green deficient distance the way the palette validator does", () => {
+    expect(cvdDistance("#a3159e", "#0969da", "protan")).toBeCloseTo(0.13379, 5);
+    expect(cvdDistance("#a3159e", "#0969da", "deutan")).toBeCloseTo(0.10191, 5);
+    expect(cvdDistance("#90008c", "#00568a", "deutan")).toBeCloseTo(0.03192, 5);
+  });
+  it("gives the five depth recipes one layer layout, so a press or a selection can animate between them", () => {
+    // box-shadow interpolates layer by layer only when each pair matches in inset-ness; otherwise it cuts.
+    const css = readRepoFile("src/styles.css");
+    const block = css.slice(css.indexOf("/* depth-recipes */"), css.indexOf("/* /depth-recipes */"));
+    const layers = (name: string) => {
+      const value = new RegExp(`${name}:([^;]+);`).exec(block)?.[1];
+      if (!value) throw new Error(`${name} is not defined in the depth-recipes block`);
+      const parts: string[] = [];
+      let depth = 0, current = "";
+      for (const char of value) {
+        if (char === "(") depth++;
+        if (char === ")") depth--;
+        if (char === "," && depth === 0) { parts.push(current.trim()); current = ""; } else current += char;
+      }
+      parts.push(current.trim());
+      return parts.map((part) => (part.startsWith("inset ") ? "inset" : "outer"));
+    };
+    const shape = layers("--depth-plane");
+    expect(shape).toEqual(["outer", "outer", "outer", "inset", "inset"]);
+    for (const name of ["--depth-raise", "--depth-sink", "--depth-sink-soft", "--depth-primary"]) expect(layers(name), name).toEqual(shape);
+  });
   it("uses independently saved choices in system mode", () => {
     const appearance = { ...DEFAULT_APPEARANCE, darkScheme: "nord" as const, lightScheme: "one-light" as const };
     expect(resolveAppearanceScheme(appearance, true).id).toBe("nord");
