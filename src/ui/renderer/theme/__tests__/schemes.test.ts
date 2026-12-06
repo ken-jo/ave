@@ -100,12 +100,14 @@ describe("curated color schemes", () => {
       const { tokens, surfaces } = resolveTheme(scheme);
       for (const kind of ["add", "delete", "modify", "session", "reference"] as const) {
         const fg = rgbHex(tokens[`file-${kind}-fg`]);
-        expect(contrastRatio(fg, rgbHex(tokens[`file-${kind}-bg`])), `${kind} badge`).toBeGreaterThanOrEqual(4.45);
+        expect(contrastRatio(fg, rgbHex(tokens[`file-${kind}-bg`])), `${kind} badge`).toBeGreaterThanOrEqual(4.5);
         for (const key of ["surface-sunken", "surface", "surface-raised", "surface-overlay"] as const) {
-          expect(contrastRatio(fg, rgbHex(surfaces[key])), `${kind} on ${key}`).toBeGreaterThanOrEqual(4.45);
+          expect(contrastRatio(fg, rgbHex(surfaces[key])), `${kind} on ${key}`).toBeGreaterThanOrEqual(4.5);
         }
+        // A selected row draws its change counts straight on the selection wash.
+        expect(contrastRatio(fg, rgbHex(tokens["file-selection-bg"])), `${kind} on the selected row`).toBeGreaterThanOrEqual(4.5);
       }
-      expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens["file-selection-bg"])), "selected row").toBeGreaterThanOrEqual(4.45);
+      expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens["file-selection-bg"])), "selected row").toBeGreaterThanOrEqual(4.5);
     });
     it(`${scheme.id} enforces status, control, selection, fill and diff contrast on every surface`, () => {
       const { tokens, surfaces } = resolveTheme(scheme);

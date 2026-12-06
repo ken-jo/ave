@@ -124,14 +124,16 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     Number.parseInt(color.slice(offset, offset + 2), 16) * amount
     + Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * (1 - amount),
   ).toString(16).padStart(2, "0")).join("")}`;
+  // The selected row is computed first: its change counts are drawn straight on it, so every mark must clear it too.
+  const fileSelection = washOver(palette.blue, 0.16);
+  colors["file-selection-bg"] = fileSelection;
+  if (contrastRatio(foreground, fileSelection) < 4.5) throw new Error(`Unreadable selected file row: ${scheme.id}`);
   for (const [kind, hue] of [["add", palette.green], ["delete", palette.red], ["modify", palette.yellow],
     ["session", palette.magenta], ["reference", palette.blue]] as const) {
     const wash = washOver(hue, 0.15);
     colors[`file-${kind}-bg`] = wash;
-    colors[`file-${kind}-fg`] = readableColor(hue, [wash, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
+    colors[`file-${kind}-fg`] = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
   }
-  colors["file-selection-bg"] = washOver(palette.blue, 0.16);
-  if (contrastRatio(foreground, colors["file-selection-bg"]) < 4.5) throw new Error(`Unreadable selected file row: ${scheme.id}`);
   for (const state of ["success", "destructive"]) {
     for (const surface of surfaces) {
       const washed = "#" + [1, 3, 5].map((offset) => Math.round(
