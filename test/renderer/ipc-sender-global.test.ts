@@ -77,13 +77,26 @@ const CHANNEL_MANIFEST: Record<string, "mutating" | "sensitive" | "public-read">
   "ave:routines:add": "mutating",
   "ave:routines:remove": "mutating",
   "ave:routines:trigger-now": "mutating",
+  // Tour and plugin onboarding proposals
+  "ave:tour:get-state": "sensitive",
+  "ave:tour:mark-complete": "mutating",
+  "ave:tour:dismiss": "mutating",
+  "ave:tour:start": "mutating",
+  "ave:onboarding:proposals:list-pending": "sensitive",
+  "ave:onboarding:proposals:answer": "mutating",
+};
+
+/** Channels registered through a shared helper whose own `ipcMain.handle(channel, …)` carries the guard. */
+const SHARED_REGISTRARS: Record<string, string> = {
+  "ave:tour:mark-complete": "handleScenarioMutation",
+  "ave:tour:dismiss": "handleScenarioMutation",
 };
 
 describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", () => {
   // ipc-bridge.ts is now a thin re-export shim; all handler source lives in src/ipc/domains/*. Aggregate
   // the full source so the channel + guard checks remain valid against the actual implementation files.
   const domainDir = join(__dirname, "../../src/ipc/domains");
-  const domainFiles = ["settings.ts", "chat.ts", "plugins.ts", "usage.ts", "permissions.ts", "permission-judge.ts", "window.ts", "routines.ts", "session-tasks.ts"];
+  const domainFiles = ["settings.ts", "chat.ts", "plugins.ts", "usage.ts", "permissions.ts", "permission-judge.ts", "window.ts", "routines.ts", "session-tasks.ts", "tour.ts"];
   // Inline IPC channel SoT constants (`shared/ipc-channels.ts`) into the aggregated source so handlers written as `ipcMain.handle(ROUTINES.list, ...)` are matched by the same
   // `ipcMain.handle("ave:routines:list"` pattern the test runs for the other channels. Without this, routine + Overlay V1 channels read as "not found in source" even though their handlers live in `routines.ts`.
   const constInlinePairs: Array<[string, string]> = [];
@@ -160,7 +173,19 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
   };
 
   // Source from this channel's registration to the next ipcMain.handle (or 1000 chars), or null if unregistered.
+  // A helper-registered channel must be passed to the helper, and the helper's own handle block is checked.
   const handlerSnippet = (src: string, channel: string): string | null => {
+    const registrar = SHARED_REGISTRARS[channel];
+    if (registrar) {
+      if (!new RegExp(`\\b${registrar}\\(\\s*"${escapeRegex(channel)}"\\s*,`).test(src)) return null;
+      const helperIdx = src.indexOf(`const ${registrar} = `);
+      if (helperIdx < 0) return null;
+      const handleIdx = src.slice(helperIdx).search(/ipcMain\.handle\(\s*channel\s*,/);
+      if (handleIdx < 0) return null;
+      const afterHandle = src.slice(helperIdx + handleIdx);
+      const next = afterHandle.indexOf("ipcMain.handle(", 10);
+      return next > 0 ? afterHandle.slice(0, next) : afterHandle.slice(0, 1000);
+    }
     const channelIdx = src.search(handlePatternFor(channel));
     if (channelIdx < 0) return null;
     const afterChannel = src.slice(channelIdx);
