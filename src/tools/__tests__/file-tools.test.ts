@@ -403,7 +403,7 @@ describe("file native tools", () => {
     expect(shown).toBeLessThan(390);
     expect(result.output).toContain(`(lines 11-${10 + shown} of 400)`);
     expect(result.output).toContain("    11\tline 11");
-    expect(result.output.split("\n").at(-1)).toBe(
+    expect(result.output.split("\n").slice(-1)[0]).toBe(
       `[Stopped at the result size limit after line ${10 + shown}; continue with offset=${10 + shown}.]`,
     );
     expect(result.metadata).toMatchObject({ truncated: true, totalLines: 400 });
