@@ -169,9 +169,10 @@ describe("curated color schemes", () => {
       // The glass tint paints `surface` over the material; opaque selected rows and dot rings sit on the card.
       const tint = rgbHex(theme.surfaces.surface);
       const card = rgbHex(theme.tokens.card);
-      const tones = ["destructive", "warning", "success", "info", "emphasis", "signal"] as const;
-      // Status text shares its colour with icons (4.5:1); the glass signal is only ever a graphic (3:1).
-      const floor = (tone: (typeof tones)[number]) => tone === "signal" ? ROLE_FLOOR.graphic : ROLE_FLOOR.text;
+      const tones = ["destructive", "warning", "success", "info", "emphasis", "signal", "signal-fill"] as const;
+      // Every text colour, the signal included, stays body-text readable on glass; only the signal's graphic (its dot,
+      // halo, ring and badge fill) is solved to the 3:1 a graphic needs.
+      const floor = (tone: (typeof tones)[number]) => tone === "signal-fill" ? ROLE_FLOOR.graphic : ROLE_FLOOR.text;
       const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
       for (const tone of tones) {
         expect(rgbHex(theme.glassStatus[tone]), tone).not.toBe(rgbHex(theme.tokens.foreground));
@@ -187,8 +188,8 @@ describe("curated color schemes", () => {
           }
         }
       }
-      for (const tone of ["destructive", "warning", "success", "info", "signal"] as const) {
-        const color = rgbHex(theme.glassStatus[tone]);
+      for (const [tone, fill] of [["destructive", "destructive"], ["warning", "warning"], ["success", "success"], ["info", "info"], ["signal", "signal-fill"]] as const) {
+        const color = rgbHex(theme.glassStatus[fill]);
         expect(contrastRatio(rgbHex(theme.glassStatus[`${tone}-foreground`]), color), `${tone} badge ink`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(color, card), `${tone} status-dot ring`).toBeGreaterThanOrEqual(3);
       }
@@ -330,7 +331,7 @@ describe("curated color schemes", () => {
     it(`${scheme.id} solves the signal at its fixed hue, readable as text and as a badge`, () => {
       const { tokens, surfaces, glassStatus } = resolveTheme(scheme);
       const all: Record<RoleName, string> = { ...tokens, ...surfaces };
-      for (const color of [tokens.signal, tokens["signal-fill"], glassStatus.signal]) {
+      for (const color of [tokens.signal, tokens["signal-fill"], glassStatus.signal, glassStatus["signal-fill"]]) {
         expect(Math.abs(hexToOklch(rgbHex(color)).h - SIGNAL_HUE)).toBeLessThanOrEqual(4);
       }
       const grounds = (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground");
@@ -367,11 +368,11 @@ describe("curated color schemes", () => {
       expect(Object.entries(host).filter(([, value]) => value.includes(signal))).toEqual([]);
     });
   }
-  it("keeps the glass signal apart from the glass status colours in both shells", () => {
-    // Solved as a 3:1 graphic, the glass signal keeps its saturation even where dark glass lifts the statuses to white.
+  it("keeps the glass signal graphic apart from the glass status colours in both shells", () => {
+    // Solved as a 3:1 graphic, the glass signal fill keeps its saturation even where dark glass lifts the statuses to white.
     for (const scheme of SCHEMES) {
       const { glassStatus } = resolveTheme(scheme);
-      const signal = rgbHex(glassStatus.signal);
+      const signal = rgbHex(glassStatus["signal-fill"]);
       for (const status of ["destructive", "warning", "info", "success"] as const) {
         const color = rgbHex(glassStatus[status]);
         expect(oklabDistance(signal, color), `${scheme.id} glass ${status}`).toBeGreaterThanOrEqual(SIGNAL_MIN_DISTANCE);
@@ -388,6 +389,35 @@ describe("curated color schemes", () => {
     expect(depth(surfaces.canvas)).toBeCloseTo(-0.055, 2);
     expect(depth(surfaces.sink)).toBeCloseTo(-0.075, 2);
     expect(depth(tokens.card)).toBeCloseTo(0, 3);
+  });
+  it("lets glass swap only the signal graphic for a 3:1 colour, never a text colour", () => {
+    // Inside the glass tint, every token a text utility reads must point at a glass colour solved for body text; the
+    // signal graphics (halo, dot ring) are declared again there so they draw with the glass fill, not the opaque one.
+    const css = readRepoFile("src/styles.css");
+    const start = css.indexOf("html[data-glass] .ave-glass-tint {");
+    expect(start).toBeGreaterThan(-1);
+    const block = css.slice(start, css.indexOf("\n}", start));
+    const overrides = Object.fromEntries([...block.matchAll(/^\s*--([a-z-]+):\s*var\(--glass-([a-z-]+)\);/gm)].map(([, token = "", glass = ""]) => [token, glass]));
+    expect(overrides.signal).toBe("signal");
+    expect(overrides["signal-fill"]).toBe("signal-fill");
+    for (const [token, glass] of Object.entries(overrides)) {
+      if (token.endsWith("-foreground")) continue;
+      for (const scheme of SCHEMES) {
+        const { glassStatus, surfaces } = resolveTheme(scheme);
+        const tint = rgbHex(surfaces.surface);
+        const material = scheme.shell === "dark" ? 140 : 168;
+        const ground = over(tint, `#${material.toString(16).repeat(3)}`, DEFAULT_GLASS_TINT / 100);
+        const floor = ROLE_CLASS[token as RoleName] === "text" || token === "signal" ? ROLE_FLOOR.text : ROLE_FLOOR.graphic;
+        expect(contrastRatio(rgbHex(glassStatus[glass as keyof typeof glassStatus]), ground), `${scheme.id} ${token} on glass`).toBeGreaterThanOrEqual(floor);
+      }
+    }
+    for (const graphic of ["--signal-halo:", "--signal-dot-ring:"]) {
+      const at = block.indexOf(graphic);
+      expect(at, graphic).toBeGreaterThan(-1);
+      const value = block.slice(at, block.indexOf(";", at));
+      expect(value).toContain("var(--signal-fill)");
+      expect(value).not.toContain("var(--signal)");
+    }
   });
   it("keeps the marks that sit together apart", () => {
     // The view action beside the compact action, and session files beside referenced and created files, keep the chart

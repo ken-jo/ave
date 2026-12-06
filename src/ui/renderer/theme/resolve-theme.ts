@@ -332,14 +332,22 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   // Status text shares these colours with icons, so require body-text contrast too.
   const glassHex = Object.fromEntries(Object.entries(status)
     .map(([key, color]) => [key, readableColor(color, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-${key}`)]));
-  // On glass the signal is only a graphic (the dot, halo or ring), so it is solved at 3:1 and keeps its saturation; text
-  // on its fill takes `glass-signal-foreground`.
-  glassHex.signal = signalColor([...surfaces, glassGround], Object.values(glassHex), 3, dark, `${scheme.id}/glass-signal`);
-  if (contrastRatio(readableOn(glassHex.signal), glassHex.signal) < 4.5) throw new Error(`Unreadable glass signal badge: ${scheme.id}`);
-  const glassStatus = Object.fromEntries(Object.entries(glassHex).flatMap(([key, color]) => [
-    [key, hexToTriple(color)],
-    ...(key === "emphasis" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(color))]]),
-  ])) as GlassStatusTokens;
+  // The glass signal is split like the opaque one. `signal` labels text, so like every glass status it is solved for
+  // 4.5:1 on the glass material: glass never lowers text contrast. `signal-fill` draws the dot, the halo, the dot ring
+  // and the badge fill; a graphic needs 3:1, so it keeps its saturation and stays apart from the glass statuses in
+  // normal and red-green deficient vision. Text on the fill takes `signal-foreground`.
+  const glassStatuses = Object.values(glassHex);
+  glassHex.signal = readableColor(SIGNAL_SOURCE, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-signal`);
+  const glassSignalFill = signalColor([...surfaces, glassGround], glassStatuses, 3, dark, `${scheme.id}/glass-signal-fill`);
+  if (contrastRatio(readableOn(glassSignalFill), glassSignalFill) < 4.5) throw new Error(`Unreadable glass signal badge: ${scheme.id}`);
+  const glassStatus = Object.fromEntries([
+    ...Object.entries(glassHex).flatMap(([key, color]) => [
+      [key, hexToTriple(color)],
+      ...(key === "emphasis" || key === "signal" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(color))]]),
+    ]),
+    ["signal-fill", hexToTriple(glassSignalFill)],
+    ["signal-foreground", hexToTriple(readableOn(glassSignalFill))],
+  ]) as GlassStatusTokens;
   const border = mix(0.18), strong = mix(0.32);
   const colors: Record<string, string> = {
     ...surfaceHex,

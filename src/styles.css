@@ -750,9 +750,9 @@
     /* Needs you: a soft glow (never a ring edge, so it cannot read as focus)
      * plus the drop it shares with the plane. */
     --signal-halo:
-      0 0 18px 2px hsl(var(--signal) / 0.26),
+      0 0 18px 2px hsl(var(--signal-fill) / 0.26),
       0 10px 24px -10px hsl(var(--shadow-ink) / 0.22);
-    --signal-dot-ring: 0 0 0 3px hsl(var(--signal) / 0.16);
+    --signal-dot-ring: 0 0 0 3px hsl(var(--signal-fill) / 0.16);
     /* Run marks: queued and scheduled slots are outlines, not fills. */
     --mark-queued: inset 0 0 0 1px hsl(var(--ui-line));
     --mark-scheduled: inset 0 0 0 1.2px hsl(var(--ui-line));
@@ -1357,8 +1357,14 @@ html[data-glass] .ave-glass-tint {
   --info-foreground: var(--glass-info-foreground);
   --emphasis: var(--glass-emphasis);
   --signal: var(--glass-signal);
-  --signal-fill: var(--glass-signal);
+  --signal-fill: var(--glass-signal-fill);
   --signal-foreground: var(--glass-signal-foreground);
+  /* The signal graphics are custom properties resolved where they are declared, so they are declared again here to
+   * draw with the glass fill. Same recipes as the depth-recipes block. */
+  --signal-halo:
+    0 0 18px 2px hsl(var(--signal-fill) / 0.26),
+    0 10px 24px -10px hsl(var(--shadow-ink) / 0.22);
+  --signal-dot-ring: 0 0 0 3px hsl(var(--signal-fill) / 0.16);
   color: hsl(var(--foreground));
   background-color: hsl(var(--surface) / var(--glass-tint-alpha));
 }

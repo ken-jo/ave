@@ -17,7 +17,7 @@ export interface ColorScheme {
 export type GlassStatusTokens = Pick<ThemeTokens,
   "destructive" | "destructive-foreground" | "warning" | "warning-foreground"
   | "success" | "success-foreground" | "info" | "info-foreground" | "emphasis"
-  | "signal" | "signal-foreground">;
+  | "signal" | "signal-fill" | "signal-foreground">;
 export interface ResolvedTheme {
   id: string;
   shell: ResolvedShell;

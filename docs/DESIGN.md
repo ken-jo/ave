@@ -238,8 +238,8 @@ the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The 
 | `--depth-primary` | the command button: lip plus a deeper drop |
 | `--depth-hairline` | the flat edge of a record, a chip or a done card (`--hairline`) |
 | `--depth-frost-edge` | the main session panel's light inner edge |
-| `--signal-halo` | a soft glow in the signal colour plus the plane's drop; no ring edge |
-| `--signal-dot-ring` | a 3px wash around a signal dot |
+| `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`) plus the plane's drop; no ring edge |
+| `--signal-dot-ring` | a 3px wash of `signal-fill` around a signal dot |
 | `--mark-queued` | a 1px outline for a queued run mark |
 | `--mark-scheduled` | a 1.2px outline for a scheduled run mark |
 
@@ -303,14 +303,18 @@ file to the gate needs its role row here in the same change.
 | `signal` | the dot, the halo base and signal text |
 | `signal-fill` / `signal-foreground` | a filled badge and its ink |
 | `signal-wash` | a tinted pill, with `foreground` text |
-| `--glass-signal` / `--glass-signal-foreground` | the signal on the glass sidebar: a graphic only (the dot, halo or dot ring) and a badge fill with its ink |
+| `--glass-signal` | signal text on the glass sidebar, solved for 4.5:1 on the glass material |
+| `--glass-signal-fill` / `--glass-signal-foreground` | the signal graphic on glass (the dot, halo, dot ring and badge fill, 3:1) and the badge's ink |
 
-**On glass the signal is a graphic only.** Inside `.ave-glass-tint`, `signal` and `signal-fill` take
-`--glass-signal`, which is solved for 3:1 against the glass material rather than 4.5:1, so the
-magenta stays saturated over the bright material. Never set text in `signal` on glass; a label
-belongs on a signal fill in `signal-foreground` (4.5:1 against the fill) or beside the dot in
-`foreground`. The glass signal stays as far from the glass status colours as the opaque one does
-from the opaque statuses.
+**Glass never lowers text contrast; it swaps only the signal graphic.** Inside `.ave-glass-tint`,
+`signal` (text) takes `--glass-signal`, solved for 4.5:1 on the glass material like every glass
+status colour. `signal-fill` (the dot, halo, dot ring and badge fill) takes `--glass-signal-fill`,
+solved for the 3:1 a graphic needs, so the magenta stays saturated over the bright material and
+stays as far from the glass status colours as the opaque signal does from the opaque ones; the
+halo and dot ring are declared again in the glass block because a custom property resolves where
+it is declared. Text on the fill uses `signal-foreground` (4.5:1 against the fill). The glass
+text colour has to clear the material at 4.5:1, so on dark glass it is near-white beside the
+near-white glass statuses: there the words and the graphic, not the hue, carry "needs you".
 
 ## Workbench model
 

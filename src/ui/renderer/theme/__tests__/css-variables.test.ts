@@ -143,7 +143,7 @@ describe("CSS custom properties", () => {
   it("define the depth recipes, the signal layers and the run marks, with every alpha they read", () => {
     const recipes = ["--depth-plane", "--depth-raise", "--depth-sink", "--depth-sink-soft", "--depth-primary", "--depth-hairline",
       "--depth-frost-edge", "--signal-halo", "--signal-dot-ring", "--mark-queued", "--mark-scheduled"];
-    for (const name of [...recipes, "--depth-edge-ink", "--glass-signal", "--glass-signal-foreground"]) expect(defined.has(name), name).toBe(true);
+    for (const name of [...recipes, "--depth-edge-ink", "--glass-signal", "--glass-signal-fill", "--glass-signal-foreground"]) expect(defined.has(name), name).toBe(true);
     const alphas = new Set(reads.filter(({ name }) => name.startsWith("--depth-a-")).map(({ name }) => name));
     expect(alphas.size).toBeGreaterThan(10);
     for (const name of alphas) expect(defined.has(name), name).toBe(true);
