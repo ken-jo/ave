@@ -1,4 +1,5 @@
 /** Resolve card reads and calls through one server-bound backend, preferring an owned loopback. */
+import type { McpAppToolInvocation, McpBoundGrantTarget, McpServerToolOperations } from "./mcp-ui-tool-call.js";
 import type { McpUiResourceRead } from "./types.js";
 
 export interface McpUiBackend {
@@ -10,45 +11,17 @@ export interface McpUiBackend {
   resolveOperationGrantTarget(
     toolName: string,
     args: Record<string, unknown>,
-  ): {
-    pluginId: string;
-    toolName: string;
-    expectedGenerationId?: string;
-  } | undefined;
+  ): McpBoundGrantTarget | undefined;
   /** Require app visibility and run risk, approval and audit through the executor; never invoke raw handlers. */
   callTool(
     toolName: string,
     args: Record<string, unknown>,
-    invocation: {
-      appSessionId: string;
-      operationGrantToken?: string;
-      expectedGenerationId?: string;
-    },
+    invocation: McpAppToolInvocation,
   ): Promise<unknown>;
 }
 
-export interface ExternalUiSource {
+export interface ExternalUiSource extends McpServerToolOperations {
   readUiResource(serverId: string, uri: string): Promise<McpUiResourceRead>;
-  resolveToolOwner(serverId: string, toolName: string): string | undefined;
-  resolveOperationGrantTarget(
-    serverId: string,
-    toolName: string,
-    args: Record<string, unknown>,
-  ): {
-    pluginId: string;
-    toolName: string;
-    expectedGenerationId?: string;
-  } | undefined;
-  callTool(
-    serverId: string,
-    toolName: string,
-    args: Record<string, unknown>,
-    invocation: {
-      appSessionId: string;
-      operationGrantToken?: string;
-      expectedGenerationId?: string;
-    },
-  ): Promise<unknown>;
 }
 
 export interface LoopbackUiSource extends ExternalUiSource {
