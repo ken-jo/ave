@@ -2226,7 +2226,7 @@ describe("installer smoke and packaging discipline", () => {
   });
 
   it("keeps every core hygiene gate out of the `build` composite", () => {
-    // `bun run build` is one workflow step and fifteen commands, so the
+    // `bun run build` is one workflow step and many commands, so the
     // workflow scan above — which reads steps — cannot see inside it. A gate
     // placed there fails ci.yml's build step and skips every step after it,
     // the whole suite included: the defect this file exists to keep out of
@@ -2276,6 +2276,7 @@ describe("installer smoke and packaging discipline", () => {
       "node scripts/check-color-tokens.mjs",
       "node scripts/check-type-tokens.mjs",
       "node scripts/check-shape-tokens.mjs",
+      "node scripts/check-motion-tokens.mjs",
       "node scripts/check-depth-roles.mjs",
       "node scripts/check-shell-geometry-tokens.mjs",
       "node scripts/check-no-inline-channels.mjs",
@@ -2283,7 +2284,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:source-text-safe",
     ]);
 
-    // Of those thirteen, the five that a later command in the same composite
+    // Of those fourteen, the five that a later command in the same composite
     // compiles behind. ci.yml's comment states this number; this is where it
     // comes from.
     const lastCompile = commands.reduce(

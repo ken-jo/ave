@@ -592,7 +592,7 @@
     transition: opacity var(--motion-fast) var(--motion-ease-standard);
   }
   .ave-anim-hover {
-    transition-duration: 0ms;
+    transition: none;
   }
   /* The ring still appears — it is the answer to "which section" — but it
      appears at once, in the tighter no-bloom variant, and does not fade. */
