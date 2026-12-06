@@ -39,6 +39,12 @@ export interface ProviderTransportDiagnostics {
   signal?: string | null;
 }
 
+/** The provider's own words for a failed call, for display only; never read by retry or recovery. */
+export interface ProviderErrorReason {
+  message: string;
+  statusCode?: number;
+}
+
 export interface ProviderErrorDiagnostics {
   origin: "provider" | "ai-sdk" | "unknown";
   providerType?: string;
@@ -51,6 +57,7 @@ export interface ProviderErrorDiagnostics {
   classification?: ErrorCategory;
   rateLimit?: ProviderRateLimitDiagnostics;
   transport?: ProviderTransportDiagnostics;
+  providerReason?: ProviderErrorReason;
 }
 
 interface ApiCallErrorLike {
@@ -89,6 +96,7 @@ export function extractProviderErrorDiagnostics(
   const statusCode = numberValue(apiError?.statusCode);
   const isRetryable =
     typeof apiError?.isRetryable === "boolean" ? apiError.isRetryable : undefined;
+  const providerReason = providerReasonOf(error);
 
   return {
     origin: apiError ? "provider" : providerError ? "provider" : "unknown",
@@ -100,7 +108,27 @@ export function extractProviderErrorDiagnostics(
     ...(urlParts?.path ? { urlPath: urlParts.path } : {}),
     messagePreview: sanitizeMessage(rawMessage),
     ...(rateLimit ? { rateLimit } : {}),
+    ...(providerReason ? { providerReason } : {}),
   };
+}
+
+/**
+ * The failed call's own reason: a gateway's upstream `metadata.raw` (OpenRouter puts the real cause there), else the
+ * body's error message. Walks the SDK retry wrapper (`lastError`) and `cause`; never returns the whole body.
+ */
+function providerReasonOf(error: unknown): ProviderErrorReason | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && isRecord(current); depth += 1) {
+    const apiError = asApiCallErrorLike(current);
+    const body = parseResponseBodyError(apiError?.responseBody);
+    const message = stringValue(recordValue(body?.metadata)?.raw) ?? stringValue(body?.message);
+    if (message) {
+      const statusCode = numberValue(apiError?.statusCode);
+      return { message: sanitizeMessage(message), ...(statusCode !== undefined ? { statusCode } : {}) };
+    }
+    current = current.lastError ?? current.cause;
+  }
+  return undefined;
 }
 
 export function withProviderErrorClassification(

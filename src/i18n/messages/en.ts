@@ -965,6 +965,7 @@ export const en = {
   "be_errorClassifier.contextLengthExceeded": "Conversation context exceeds the model's maximum input limit — auto-compaction or a new conversation is required.",
   "be_errorClassifier.modelNotFound": "The selected model could not be found. Please check the model in your settings.",
   "be_errorClassifier.networkError": "Network connection error.",
+  "be_errorClassifier.rateLimitWithReason": "The provider refused the request for a rate limit — retry shortly. Provider message: {reason}",
   "be_errorClassifier.unknownError": "An error occurred: {raw}",
 
   // be_executor
