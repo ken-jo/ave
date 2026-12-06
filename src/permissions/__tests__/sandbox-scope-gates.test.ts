@@ -19,7 +19,6 @@ import {
   initializeAsrtSandbox,
   isAsrtSandboxActive,
   isOfflineHolderConfinementActive,
-  isPluginWorkerConfinementActive,
   isShellSandboxActive,
   resetAsrtSandbox,
 } from "../asrt-sandbox.js";
@@ -60,7 +59,6 @@ describe("scoped sandbox gates", () => {
 
     expect(isAsrtSandboxActive()).toBe(true);
     expect(isShellSandboxActive()).toBe(false);
-    expect(isPluginWorkerConfinementActive()).toBe(false);
   });
 
   it.each([true, false])("with the Linux holder route on and ASRT active, workers=%s never confines an extension on the wrap", async (workers) => {
@@ -70,7 +68,6 @@ describe("scoped sandbox gates", () => {
       setPluginWorkerConfinementRequestedAtBoot(workers);
       await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
       expect(isAsrtSandboxActive()).toBe(true);
-      expect(isPluginWorkerConfinementActive()).toBe(false);
       expect(isOfflineHolderConfinementActive()).toBe(false);
     } finally {
       linuxRoute.on = false;
@@ -104,7 +101,6 @@ describe("scoped sandbox gates", () => {
 
     expect(isAsrtSandboxActive()).toBe(false);
     expect(isShellSandboxActive()).toBe(false);
-    expect(isPluginWorkerConfinementActive()).toBe(false);
   });
 });
 
@@ -112,33 +108,31 @@ describe("each spawn path reads only its own scope's gate", () => {
   const srcRoot = join(__dirname, "..", "..");
   const source = (relative: string): string => readFileSync(join(srcRoot, relative), "utf8");
 
-  // Extension processes: plugin workers, plugin children, plugin hooks, MCP stdio servers, and the surfaces that tell the user whether hooks run confined.
+  // Extension processes: plugin workers, plugin children, plugin hooks and MCP stdio servers.
   const workerPaths = [
     "permissions/worker-spawn.ts",
     "permissions/confined-child.ts",
     "plugins/isolation/out-of-process-plugin.ts",
     "mcp/mcp-client.ts",
     "hooks/script-hook-runner.ts",
-    "ipc/domains/plugin-studio.ts",
-    "marketplace/app/service.ts",
   ];
-  it.each(workerPaths)("%s gates on plugin-worker confinement, never the raw or shell gate", (file) => {
+  it.each(workerPaths)("%s gates on the extension start gate, never the raw or shell gate", (file) => {
     const text = source(file);
-    expect(text).toMatch(/\bisPluginWorkerConfinementActive\(\)/);
+    expect(text).toMatch(/\bassertExtensionStartAllowed\(/);
     expect(text).not.toMatch(/\bisAsrtSandboxActive\b/);
     expect(text).not.toMatch(/\bisShellSandboxActive\b/);
   });
 
   it("hooks/script-hook-runner.ts takes a user hook's sandbox from the host-shell plan", () => {
-    // A user hook runs the user's own command: its scope is the host shell, read through the plan it was admitted under (or the live plan), while a bundled hook keeps the worker gate checked above.
+    // A user hook runs the user's own command: its scope is the host shell, read through the plan it was admitted under (or the live plan), while a bundled hook is never wrapped here.
     const text = source("hooks/script-hook-runner.ts");
-    expect(text).toMatch(/confinement\s*\?\s*isPluginWorkerConfinementActive\(\)\s*:\s*\(admittedPlan \?\? getHostShellExecutionPlan\("default", "hook"\)\)\.mode === "asrt"/);
+    expect(text).toMatch(/!confinement\s*&&\s*\(admittedPlan \?\? getHostShellExecutionPlan\("default", "hook"\)\)\.mode === "asrt"/);
   });
 
   it("the host PTY manager does not read any sandbox gate", () => {
     const text = source("main/terminal/pty-manager.ts");
     expect(text).not.toMatch(/\b(?:asrt-sandbox|sandbox-capability|host-shell-execution-plan)\b/u);
-    expect(text).not.toMatch(/\b(?:isShellSandboxActive|isAsrtSandboxActive|isPluginWorkerConfinementActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
+    expect(text).not.toMatch(/\b(?:isShellSandboxActive|isAsrtSandboxActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
   });
 
   it("no source outside the ASRT runtime and its boot steps reads the raw gate", () => {

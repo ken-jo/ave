@@ -62,7 +62,6 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => ({
 }));
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
-  isPluginWorkerConfinementActive: () => false,
   isWindowsUserHookAccountRouteActive: () => state.residualAccount,
   assertExtensionStartAllowed: (...args: unknown[]) => state.startAllowed(...args),
   cleanupAsrtSandboxAfterCommand: async () => undefined,

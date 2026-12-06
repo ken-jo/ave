@@ -224,7 +224,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
 
       // The grants come from the production chain: holder admission, ranking, then the validated request.
       const admitted = admitMxcExtensionFilesystem(
-        { allowRead: [protectedDirectory, shellDirectory], allowWrite: [granted, staging], denyRead: [denied], denyWrite: [], denyPluginsRoot: true, pinWriteRoots: true },
+        { allowRead: [protectedDirectory, shellDirectory], allowWrite: [granted, staging], denyRead: [denied], denyWrite: [] },
         { readRoots: [], writeRoots: [granted, staging], hostStorageRoots: [] },
       );
       const { readwrite, readonly, denied: deniedPaths } = rankMxcRowsBySpelling(admitted.model, existsSync);

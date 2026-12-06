@@ -1,4 +1,3 @@
-import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import type { StudioLocalPreview } from "../../shared/plugin-studio.js";
 import { randomUUID } from "node:crypto";
@@ -32,8 +31,7 @@ export interface LocalExecutionCandidate extends Omit<InstalledAgentPluginRuntim
 }
 
 export function localHookConfinement(): StudioLocalPreview["hookConfinement"] {
-  return isPluginWorkerConfinementActive() || (process.platform !== "win32" && isMxcExtensionBackendSelected())
-    ? process.platform === "win32" ? "unavailable" : "sandboxed" : "user-permissions";
+  return process.platform !== "win32" && isMxcExtensionBackendSelected() ? "sandboxed" : "user-permissions";
 }
 
 interface LocalActivation {
@@ -231,7 +229,7 @@ export class LocalExecution {
     const hooks: HookComponentConsent[] = [];
     for (const consent of selected) {
       if ("kind" in consent) {
-        if (consent.kind !== "hook" || localHookConfinement() === "unavailable" || !review.pendingHooks.includes(consent.index)
+        if (consent.kind !== "hook" || !review.pendingHooks.includes(consent.index)
           || review.components.hooks[consent.index]?.digest !== consent.digest) throw new Error("Local hook approval does not match its review");
         hooks.push(consent);
       } else {

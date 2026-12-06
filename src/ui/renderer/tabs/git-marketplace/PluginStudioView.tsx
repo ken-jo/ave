@@ -68,7 +68,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
           <p className="text-xs text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
           <p className="text-xs text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${preview.hookConfinement}`)}</p>
           {preview.components.hooks.map((hook, index) => (!local || local.pendingHooks.includes(index)) && <label key={index} className="flex items-start gap-2" data-testid={`plugin-studio:hook-consent:${index}`}>
-            <Checkbox checked={approvedHooks[index] === true} disabled={preview.hookConfinement === "unavailable"}
+            <Checkbox checked={approvedHooks[index] === true}
               onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />
             <span className="text-xs"><strong>{t("gitMarketplace.review.hookConsent", { event: hook.event })}</strong>
               <code className="block break-all">{JSON.stringify(hook.command)}</code>

@@ -64,10 +64,7 @@ import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
-import {
-  isPluginWorkerConfinementActive,
-  assertExtensionStartAllowed,
-} from "../permissions/asrt-sandbox.js";
+import { assertExtensionStartAllowed } from "../permissions/asrt-sandbox.js";
 import { mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
   assertMxcHolderNotBashForm,
@@ -1954,14 +1951,13 @@ class StdioTransport implements McpTransport {
     baseEnv: NodeJS.ProcessEnv,
     retry: boolean,
   ): Promise<void> {
-    if (retry || (process.platform === "win32" && isPluginWorkerConfinementActive())) {
+    if (retry) {
       throw new MxcProcessContractError("Windows MCP admission requires the managed entry");
     }
     // One crossing for this server start: it takes the consent waiting for it, if any, and spends it.
     const startKey = mcpStdioStartKey(this.config.id);
     const start = { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
     assertExtensionStartAllowed({ start: { ...start, spend: process.platform !== "win32" } });
-    if (isPluginWorkerConfinementActive()) throw new MxcProcessContractError("MCP confinement requires a container holder");
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
@@ -1976,10 +1972,7 @@ class StdioTransport implements McpTransport {
     }
     this.process = this.attempt.createChild("legacy", () => {
       this.assertLaunchCurrent();
-      if (process.platform === "win32") {
-        if (isPluginWorkerConfinementActive()) throw new MxcProcessContractError("Windows MCP confinement requires a container holder");
-        assertExtensionStartAllowed({ start: { ...start, spend: true } });
-      }
+      if (process.platform === "win32") assertExtensionStartAllowed({ start: { ...start, spend: true } });
       return spawn(executable, spawnCommand.args, {
         stdio: ["pipe", "pipe", "pipe"],
         // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)

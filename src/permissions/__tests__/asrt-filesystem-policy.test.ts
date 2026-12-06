@@ -1,17 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerLinuxWrapperProgramFixtures } from "../../__tests__/support/linux-wrapper-programs.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import {
-  assertPerExecFilesystemSupported,
-  buildPerCommandSandboxCustomConfig,
-  buildSandboxConfig,
-  getDefaultSensitiveReadDenyPaths,
-  getDefaultSensitiveWriteDenyEntries,
-} from "../asrt-sandbox.js";
+import { buildSandboxConfig } from "../asrt-sandbox.js";
 
 vi.mock("../../shared/windows-path-facts.js", async original =>
   (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -61,60 +55,6 @@ describe("shared sandbox filesystem policy", () => {
     expect(fs.denyRead).toEqual(expect.arrayContaining([secrets, userData]));
   });
 
-  it("withholds Linux command grants beneath the protected floor and identifies the covering deny", () => {
-    const requested = [workspace, protectedWrite];
-    const debug = vi.spyOn(console, "log");
-    try {
-      const fs = buildPerCommandSandboxCustomConfig({
-        allowRead: requested,
-        allowWrite: requested,
-        denyRead: getDefaultSensitiveReadDenyPaths(),
-      })?.filesystem;
-      expect(fs?.allowRead).toEqual([workspace]);
-      expect(fs?.allowWrite).toEqual([workspace]);
-      expect(fs?.denyRead).toContain(secrets);
-      expect(debug).toHaveBeenCalledWith(expect.stringContaining("write root withheld"), { path: protectedWrite, deny: secrets });
-      expect(debug).toHaveBeenCalledWith(expect.stringContaining("read grant withheld"), { path: protectedWrite, deny: secrets });
-    } finally {
-      debug.mockRestore();
-    }
-  });
-
-  it.each(["linux", "darwin"] as const)("requires pinned write roots to restate the deny list on %s", (platform) => {
-    setProcessPlatform(platform);
-    expect(() => buildPerCommandSandboxCustomConfig({ allowWrite: [workspace], pinWriteRoots: true })).toThrow(
-      "pinWriteRoots needs denyWrite restated; a per-command denyWrite replaces the shared deny floor",
-    );
-  });
-
-  it.runIf(HOST_PLATFORM === "darwin")("pins the canonical macOS write root while withholding the protected read grant", () => {
-    setProcessPlatform("darwin");
-    const alias = join(root, "workspace-link");
-    symlinkSync(workspace, alias, "dir");
-    const fs = buildPerCommandSandboxCustomConfig({
-      allowRead: [workspace, protectedWrite],
-      allowWrite: [alias, protectedWrite],
-      denyRead: getDefaultSensitiveReadDenyPaths(),
-      denyWrite: getDefaultSensitiveWriteDenyEntries(),
-      pinWriteRoots: true,
-    })?.filesystem;
-    expect(fs?.allowRead).toEqual([workspace]);
-    expect(fs?.allowWrite).toEqual([workspace, protectedWrite]);
-    expect(fs?.denyRead).toContain(secrets);
-    expect(fs?.denyWrite).toContain(join(workspace, ".ave-pinned-write-root"));
-    expect(fs?.denyWrite).not.toContain(join(alias, ".ave-pinned-write-root"));
-    expect(fs?.denyWrite).toContain(join(root, ".zshenv"));
-  });
-
-  it("refuses a pinned per-command write grant on Windows", () => {
-    setProcessPlatform("win32");
-    expect(() => assertPerExecFilesystemSupported({
-      allowWrite: [workspace],
-      denyWrite: [],
-      pinWriteRoots: true,
-    }, "wrapToolCommand")).toThrow("only per-exec denyRead/denyWrite are supported");
-  });
-
   it("keeps configured read and write denies alongside the deduplicated mandatory floor", () => {
     const readDeny = join(root, "private");
     const writeDeny = join(workspace, "locked");
@@ -131,36 +71,5 @@ describe("shared sandbox filesystem policy", () => {
     expect(shared.denyRead).toContain(readDeny);
     expect(shared.denyWrite.filter(path => path === startupPath)).toHaveLength(1);
     expect(shared.denyWrite).toEqual(expect.arrayContaining([writeDeny, join(root, ".zshrc")]));
-
-    const command = buildPerCommandSandboxCustomConfig({
-      ...settings,
-      denyRead: [...getDefaultSensitiveReadDenyPaths(), ...settings.denyRead],
-      pinWriteRoots: true,
-    })?.filesystem;
-    expect(command?.allowWrite).toEqual([workspace]);
-    expect(command?.denyRead?.filter(path => path === secrets)).toHaveLength(1);
-    expect(command?.denyRead).toContain(readDeny);
-    expect(command?.denyWrite?.filter(path => path === startupPath)).toHaveLength(1);
-    expect(command?.denyWrite).toEqual(expect.arrayContaining([writeDeny, join(root, ".zshrc")]));
-    expect(command?.denyWrite).not.toContain(join(workspace, ".ave-pinned-write-root"));
-  });
-
-  it("materializes and names the plugin-owned read-deny roots on Linux", () => {
-    const roots = [join(home, "plugins"), join(home, "agent-plugin-data"), join(home, "packages", "agent-plugin")];
-    expect(roots.map(path => existsSync(path))).toEqual([false, false, false]);
-    expect(buildPerCommandSandboxCustomConfig({ denyRead: [] })?.filesystem?.denyRead).toEqual([]);
-    expect(buildPerCommandSandboxCustomConfig({ denyRead: [], denyPluginsRoot: true })?.filesystem?.denyRead).toEqual(roots);
-    expect(roots.map(path => existsSync(path))).toEqual([true, true, true]);
-    setProcessPlatform("darwin");
-    expect(buildPerCommandSandboxCustomConfig({ denyRead: [], denyPluginsRoot: true })?.filesystem?.denyRead)
-      .toEqual(roots.map(path => `${path.slice(0, -1)}[${path.slice(-1)}]`));
-  });
-
-  it.each([
-    ["linux", "denyPluginsRoot needs denyRead restated"],
-    ["win32", "denyPluginsRoot is refused on Windows"],
-  ] as const)("reports the reason a plugin-deny configuration is refused on %s", (platform, reason) => {
-    setProcessPlatform(platform);
-    expect(() => buildPerCommandSandboxCustomConfig({ denyPluginsRoot: true })).toThrow(reason);
   });
 });

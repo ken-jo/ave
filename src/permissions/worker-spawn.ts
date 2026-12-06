@@ -31,7 +31,7 @@ import {
 } from "./worker-stdio-control.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { assertHostProgramNotRelative, resolveHostProgram } from "../shared/host-program-path.js";
-import { assertMxcDescendantOutsideParent, spawnConfinedChild, type MxcConfinedChildSpawn } from "./confined-child.js";
+import { assertMxcDescendantOutsideParent, type MxcConfinedChildSpawn } from "./confined-child.js";
 import { assertConfiguredLauncherEnvironment } from "./launcher-environment.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHolder } from "../sandbox/wrap-bundled-command.js";
@@ -41,10 +41,8 @@ import {
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
 import { terminateChildBestEffort } from "./child-termination.js";
-import { createSandboxProcessHome } from "./sandbox-process-home.js";
 import {
   assertExtensionStartAllowed,
-  isPluginWorkerConfinementActive,
   pluginGrantPathsBeyondOwnRoots,
 } from "./asrt-sandbox.js";
 import { extensionStartIdentity, workerStartKey, type ExtensionStartAuthority } from "./extension-start-consent.js";
@@ -293,49 +291,20 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
       reserveWrappedWorker(safePlugin, safeWorker));
   }
 
-  if (process.platform === "win32" && isPluginWorkerConfinementActive()) {
-    throw new MxcProcessContractError("Windows worker confinement requires a container holder");
+  assertManagedChildProcessAdmissionOpen(`worker:${safePlugin}:${safeWorker}`);
+  // A bare name resolves on PATH only, never in the inherited host cwd.
+  const executable = resolveHostProgram(spec.command, baseEnv);
+  if (process.platform === "win32") {
+    if (liveMxcPluginChildHolder(safePlugin) !== undefined) throw new MxcProcessContractError("A container worker requires its container entry");
+    assertExtensionStartAllowed({ holder: "worker", start: { ...start, spend: true } });
   }
-  // Gate OFF → plain unwrapped spawn
-  if (!isPluginWorkerConfinementActive()) {
-    assertManagedChildProcessAdmissionOpen(`worker:${safePlugin}:${safeWorker}`);
-    // A bare name resolves on PATH only, never in the inherited host cwd.
-    const executable = resolveHostProgram(spec.command, baseEnv);
-    if (process.platform === "win32") {
-      if (liveMxcPluginChildHolder(safePlugin) !== undefined) throw new MxcProcessContractError("A container worker requires its container entry");
-      assertExtensionStartAllowed({ holder: "worker", start: { ...start, spend: true } });
-    }
-    const child = spawn(executable, args, {
-      stdio: WORKER_STDIO,
-      shell: false,
-      windowsHide: true,
-      env: baseEnv,
-    });
-    trackManagedChildProcess(child, { label: `worker:${safePlugin}:${safeWorker}` });
-    return await openHandle(child, control, label);
-  }
-
-  const command = resolveHostProgram(spec.command, baseEnv);
-  const sandboxHome = createSandboxProcessHome();
-  let child: ChildProcess;
-  try {
-    ({ child } = await spawnConfinedChild({
-      command,
-      args,
-      label,
-      egressOwner: { kind: "worker", role: "worker", pluginId: spec.pluginId, instanceId: spec.workerId },
-      baseEnv,
-      extraEnv: { ...sandboxHome.env },
-      stdio: WORKER_STDIO,
-    }));
-    child.once("exit", sandboxHome.cleanup);
-    child.once("close", sandboxHome.cleanup);
-    if (child.exitCode !== null || child.signalCode !== null) sandboxHome.cleanup();
-  } catch (err) {
-    sandboxHome.cleanup();
-    throw err instanceof Error ? err : new Error(String(err));
-  }
-  // Outside the try: from here the child's own exit finalizes its resources, including after a failed hello.
+  const child = spawn(executable, args, {
+    stdio: WORKER_STDIO,
+    shell: false,
+    windowsHide: true,
+    env: baseEnv,
+  });
+  trackManagedChildProcess(child, { label: `worker:${safePlugin}:${safeWorker}` });
   return await openHandle(child, control, label);
 }
 

@@ -6,7 +6,6 @@ import { isDeepStrictEqual } from "node:util";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, randomBytes } from "node:crypto";
-import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
@@ -1622,11 +1621,8 @@ export class MarketplaceService implements RetirementEntryLookup {
       runsCode: runsCode(row.kind, version.components),
       authority: version.authority ? authorityView(version.authority) : null,
       components: version.components ?? null,
-      // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
-      // Linux. Windows keeps its own label: a holder there is decided per hook (Git Bash cannot start in a container).
-      hookConfinement: isPluginWorkerConfinementActive() || (process.platform !== "win32" && isMxcExtensionBackendSelected())
-        ? process.platform === "win32" ? "unavailable" : "sandboxed"
-        : "user-permissions",
+      // A plugin hook is confined as a holder where the container backend is selected on macOS and Linux.
+      hookConfinement: process.platform !== "win32" && isMxcExtensionBackendSelected() ? "sandboxed" : "user-permissions",
       rungs,
       mcp,
       notInstalled: captured?.notInstalled ?? [],

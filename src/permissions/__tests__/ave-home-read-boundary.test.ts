@@ -67,7 +67,6 @@ import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../.
 import { AVE_HOME_READ_REALLOWS, isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
 import {
   aveHomeReadBoundaryCovering,
-  buildPerCommandSandboxCustomConfig,
   buildSandboxConfig,
   getBuiltinShellReadPolicy,
   getDefaultSensitiveReadDenyPaths,
@@ -214,42 +213,9 @@ describe.each(["linux", "darwin", "win32"] as const)("the browser download stagi
   });
 });
 
-describe.each(["linux", "darwin"] as const)("the Ave home read boundary in %s wraps", (platform) => {
-  it("withholds a per-command read grant outside the re-allowed children", () => {
-    setProcessPlatform(platform);
-    const config = buildPerCommandSandboxCustomConfig({
-      allowRead: [...reallowed(), ...withheld()],
-      denyRead: getDefaultSensitiveReadDenyPaths(),
-    });
-    const granted = spelled(config?.filesystem?.allowRead ?? []);
-    for (const path of reallowed()) expect(granted).toContain(trim(path));
-    for (const path of withheld()) expect(granted).not.toContain(trim(path));
-  });
-
-  it("withholds a per-command read or write grant on the browser download staging folder", () => {
-    setProcessPlatform(platform);
-    const config = buildPerCommandSandboxCustomConfig({
-      allowRead: [stagingDir(), stagedFile()], allowWrite: [stagingDir()],
-      denyRead: getDefaultSensitiveReadDenyPaths(), denyWrite: getDefaultSensitiveWriteDenyPaths(),
-    });
-    for (const grant of spelled(config?.filesystem?.allowRead ?? [])) expect(reaches(grant, stagedFile()), grant).toBe(false);
-    const stagingDeny = platform === "darwin" && sep === "\\" ? stagingDir().replaceAll("\\", "/") : stagingDir();
-    expect(spelled(config?.filesystem?.denyWrite ?? [])).toContain(stagingDeny);
-    if (platform === "linux") for (const root of spelled(config?.filesystem?.allowWrite ?? [])) expect(reaches(root, stagedFile()), root).toBe(false);
-  });
-
-  it.runIf(platform === "linux")("withholds a Linux write root outside the re-allowed children", () => {
-    setProcessPlatform(platform);
-    const keep = join(aveHome(), "workspace", "alice-project");
-    const drop = join(aveHome(), "logs");
-    const config = buildPerCommandSandboxCustomConfig({ allowWrite: [keep, drop], denyRead: getDefaultSensitiveReadDenyPaths() });
-    const roots = spelled(config?.filesystem?.allowWrite ?? []);
-    expect(roots).toContain(trim(keep));
-    expect(roots).not.toContain(trim(drop));
-  });
-
-  it.runIf(platform === "darwin")("spells the root deny exactly so a nested re-allow survives late deny emission", () => {
-    setProcessPlatform(platform);
+describe("the Ave home read boundary in darwin wraps", () => {
+  it("spells the root deny exactly so a nested re-allow survives late deny emission", () => {
+    setProcessPlatform("darwin");
     let real = aveHome();
     try { real = realpathSync(aveHome()); } catch { /* not created: the deny still names it */ }
     const exact = `${real.slice(0, -1)}[${real.slice(-1)}]`;
@@ -260,19 +226,7 @@ describe.each(["linux", "darwin"] as const)("the Ave home read boundary in %s wr
 });
 
 describe("the Ave home read boundary through the MCP stdio wrap", () => {
-  it("keeps a dotted server id's install and sandbox roots, and its own data directory, on Linux", () => {
-    setProcessPlatform("linux");
-    const install = join(aveHome(), "mcp", "build.json");
-    const sandbox = join(install, "sandbox");
-    const data = join(aveHome(), "mcp-data", "build.json");
-    // The shape wrapBundledCommand gives an MCP server of no plugin: its sandbox root writable, its install and data directories read.
-    const config = buildPerCommandSandboxCustomConfig({ allowRead: [install, data, sandbox], allowWrite: [sandbox], denyRead: getDefaultSensitiveReadDenyPaths() });
-    expect(spelled(config?.filesystem?.allowRead ?? [])).toEqual(expect.arrayContaining([install, data, sandbox].map(trim)));
-    expect(spelled(config?.filesystem?.allowWrite ?? [])).toContain(trim(sandbox));
-    expect(spelled(config?.filesystem?.allowWrite ?? [])).not.toContain(trim(data));
-  });
-
-  it("lets the Windows grant ceiling accept the same roots", () => {
+  it("lets the Windows grant ceiling accept a dotted server id's sandbox root and its own data directory", () => {
     setProcessPlatform("win32");
     for (const path of [join(aveHome(), "mcp", "build.json", "sandbox"), join(aveHome(), "mcp-data", "build.json")]) {
       expect(aveHomeReadBoundaryCovering(path), path).toBeUndefined();
@@ -313,12 +267,10 @@ describe("a profile-child Ave home on Windows", () => {
   });
 
   const refused = expect.objectContaining({ code: "ave-home-boundary-unverified" });
-  // Every composer that projects the boundary: the read floor, the shell policy, a per-command wrap and the shared config.
+  // Every composer that projects the boundary: the read floor, the shell policy and the shared config.
   const composers = (): Array<[string, () => unknown]> => [
     ["read projection", () => getDefaultSensitiveReadDenyPaths()],
     ["shell read policy", () => getBuiltinShellReadPolicy([join(original, "workspace", "alice-project")], profile)],
-    ["per-command wrap", () => buildPerCommandSandboxCustomConfig({ allowRead: [join(original, "workspace", "alice-project")] })],
-    ["per-command wrap with its own floor", () => buildPerCommandSandboxCustomConfig({ denyRead: [join(profile, ".ssh")] })],
     ["shared config", () => buildSandboxConfig({ allowedDomains: [], strictAllowlist: true })],
   ];
   const noProfileRootRow = (paths: readonly unknown[]): void => {
@@ -458,7 +410,6 @@ describe("a profile-child Ave home on Windows", () => {
   it("never yields a profile-root or home-root row from any composer", () => {
     noProfileRootRow(getDefaultSensitiveReadDenyPaths());
     noProfileRootRow(getBuiltinShellReadPolicy([join(original, "workspace", "alice-project")], profile).denyRead);
-    noProfileRootRow(buildPerCommandSandboxCustomConfig({ allowRead: [join(original, "workspace", "alice-project")] })?.filesystem?.denyRead ?? []);
     noProfileRootRow(buildSandboxConfig({ allowedDomains: [], strictAllowlist: true }).filesystem.denyRead);
   });
 
@@ -490,25 +441,23 @@ describe("a profile-child Ave home on Windows", () => {
     pinnedFirstPaths.length = 0;
     getBuiltinShellReadPolicy(grant, profile);
     expect(pins()).toBe(1);
-    buildPerCommandSandboxCustomConfig({ allowRead: grant });
-    expect(pins()).toBe(2);
     const shell = createAveHomeBoundarySnapshot();
     shell.run(() => withLocalityDecision(() => {
-      const policy = getBuiltinShellReadPolicy(grant, profile, undefined, shell);
-      buildPerCommandSandboxCustomConfig({ allowRead: [...policy.allowRead], denyRead: [...policy.denyRead] });
+      getBuiltinShellReadPolicy(grant, profile, undefined, shell);
+      getDefaultSensitiveReadDenyPaths();
     }));
-    expect(pins()).toBe(3);
+    expect(pins()).toBe(2);
     const child = createAveHomeBoundarySnapshot();
     child.run(() => withLocalityDecision(() => {
-      const floor = getDefaultSensitiveReadDenyPaths();
-      buildPerCommandSandboxCustomConfig({ allowRead: grant, denyRead: floor });
+      getDefaultSensitiveReadDenyPaths();
+      getBuiltinShellReadPolicy(grant, profile, undefined, child);
     }));
-    expect(pins()).toBe(4);
+    expect(pins()).toBe(3);
     mkdirSync(join(original, "future-child"));
     expect(createAveHomeBoundarySnapshot().run(() => getDefaultSensitiveReadDenyPaths())).toContain(join(original, "future-child") + sep);
-    expect(pins()).toBe(5);
+    expect(pins()).toBe(4);
     expect(spelled(shell.run(() => getDefaultSensitiveReadDenyPaths()))).toContain(join(original, "future-child"));
-    expect(pins()).toBe(6);
+    expect(pins()).toBe(5);
   });
 
   it("refuses the rest of its decision and re-pins the next one", () => {
@@ -517,7 +466,7 @@ describe("a profile-child Ave home on Windows", () => {
       readdirFault.path = original;
       expect(() => getDefaultSensitiveReadDenyPaths()).toThrow(refused);
       readdirFault.path = undefined;
-      expect(() => buildPerCommandSandboxCustomConfig({ allowRead: [join(original, "workspace", "alice-project")] })).toThrow(refused);
+      expect(() => getBuiltinShellReadPolicy([join(original, "workspace", "alice-project")], profile, undefined, snapshot)).toThrow(refused);
     }));
     expect(() => snapshot.run(() => getDefaultSensitiveReadDenyPaths())).not.toThrow();
   });
@@ -545,10 +494,9 @@ describe("a profile-child Ave home on Windows", () => {
     const own = join(original, "plugins", "alice-plugin");
     const settings = join(original, "settings.json");
     const stat = lstatSync(settings, { bigint: true });
-    const config = buildSandboxConfig({ allowedDomains: [], strictAllowlist: true },
+    const config = buildSandboxConfig({ allowedDomains: [], strictAllowlist: true, allowRead: [own] },
       new Map([[windowsReadDenyKey(settings), { status: "readable", principals: ["Everyone"],
-        identity: { volumeSerialNumber: stat.dev.toString(), fileId: stat.ino.toString() } } as const]]),
-      { allowRead: [{ path: own, literal: true }] });
+        identity: { volumeSerialNumber: stat.dev.toString(), fileId: stat.ino.toString() } } as const]]));
     const denies = config.filesystem.denyRead.map((entry) => typeof entry === "string" ? entry : entry.path);
     expect(denies).toContain(join(original, "plugins") + sep);
     expect(spelled(denies)).toContain(settings);

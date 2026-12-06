@@ -25,7 +25,6 @@ import { getAveAppVersion } from "../../shared/app-version.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
 import { classifyInstall } from "../../marketplace/resolve/identity.js";
-import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
 import { StudioCaptureError, type StudioConnectorConfirmation, type StudioLocalPreview, type StudioResult, type StudioWriteRequest } from "../../shared/plugin-studio.js";
 import { PluginStudioStore } from "../../studio/store.js";
@@ -379,9 +378,8 @@ export function registerPluginStudioHandlers(
       if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Component approval is invalid");
       if ("kind" in item) {
         if (item.kind !== "hook" || !Number.isInteger(item.index) || typeof item.digest !== "string"
-          || components.hooks[item.index]?.digest !== item.digest || seenHooks.has(item.index)
-          || (isPluginWorkerConfinementActive() && process.platform === "win32")) {
-          throw new Error("Hook approval does not match the reviewed package or available confinement");
+          || components.hooks[item.index]?.digest !== item.digest || seenHooks.has(item.index)) {
+          throw new Error("Hook approval does not match the reviewed package");
         }
         seenHooks.add(item.index);
         return { kind: "hook", index: item.index, digest: item.digest };

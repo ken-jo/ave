@@ -3160,7 +3160,7 @@ describe("a process entry, spawned under the real wrap", () => {
     120_000,
   );
   // The host keeps resolving the data root; every storage handle and every spawn starts from it; so plugin-owned code that could swap it for a link would steer those. It still writes freely inside the root (the first step, which is also the proof the
-  // script ran under the wrap); it may not rename the root into another of its write roots, remove it, or so put a link in its place. macOS: the pinned-root deny (`pinWriteRoots`, asrt-sandbox.ts). Linux: every write root is a bubblewrap bind mount.
+  // script ran under the wrap); it may not rename the root into another of its write roots, remove it, or so put a link in its place. Linux: every write root is a bubblewrap bind mount.
   it.runIf(WRAPPED_PLUGIN_CHILD)(
     "a plugin child cannot rename, remove or replace its own data root, while writing inside it",
     async () => {

@@ -73,7 +73,6 @@ const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
   // Out of scope for this owner: other launch sites with their own lifetime contracts, and boot/shutdown wiring.
   "src/boot/steps/marketplace-setup.ts": ["src/permissions/asrt-sandbox.ts:*"],
   "src/main/app-shutdown.ts": ["releaseAsrtSandboxForExit"],
-  "src/permissions/worker-spawn.ts": ["createSandboxProcessHome"],
   "src/plugins/isolation/out-of-process-plugin.ts": ["createSandboxProcessHome"],
   "src/tools/powershell-launch.ts": ["createSandboxProcessHome"],
   "src/tools/prepared-shell-invocation.ts": ["createSandboxProcessHome"],

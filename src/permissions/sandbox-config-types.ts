@@ -122,11 +122,6 @@ export type SandboxRuntimeConfig = {
   git?: { safeDirectories: string[] } | undefined;
 };
 
-export type WindowsBinShell = {
-  exe: string;
-  args: readonly string[];
-};
-
 export interface WindowsAdmission {
   kind: "file" | "dir" | "missing";
   volumeSerial?: string;

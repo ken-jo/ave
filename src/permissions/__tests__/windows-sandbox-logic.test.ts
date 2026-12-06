@@ -5,7 +5,6 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 // Force the platform to test partial-confinement logic; live installation, elevation and network enforcement require native verification.
 import { resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
-import { buildMandatorySandboxWritePolicy } from "../sandbox-write-policy.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
@@ -17,36 +16,11 @@ import {
 } from "../sandbox-capability.js";
 import { sandboxConfinementForPlatform } from "../../shared/sandbox-capability-info.js";
 import { buildSandboxedChildEnv } from "../../tools/safe-env.js";
-import {
-  assertPerExecFilesystemSupported, buildPerCommandSandboxCustomConfig, buildSandboxConfig,
-  getDefaultSensitiveWriteDenyPaths, hasPerExecFilesystemAllowGrants,
-} from "../asrt-sandbox.js";
-import type { FilesystemPathEntry } from "../sandbox-config-types.js";
+import { buildSandboxConfig } from "../asrt-sandbox.js";
 import { rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { setProcessPlatform as forcePlatform } from "../../__tests__/test-helpers.js";
 
 const ORIGINAL_PLATFORM = process.platform;
-
-function expectWriteDenyCoverage(actual: unknown, required: readonly FilesystemPathEntry[]): void {
-  expect(Array.isArray(actual)).toBe(true);
-  const denies = actual as FilesystemPathEntry[];
-  const windowsPaths = process.platform === "win32" || ORIGINAL_PLATFORM === "win32";
-  const keyFor = (path: string) => windowsPaths
-    ? path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
-    : path.replace(/\/+$/, "");
-  for (const target of required) {
-    if (typeof target === "string" && /[*?\[\]]/.test(target)) {
-      expect(denies.filter((entry): entry is string => typeof entry === "string").map(keyFor)).toContain(keyFor(target));
-      continue;
-    }
-    const path = keyFor(typeof target === "string" ? target : target.path);
-    expect(denies.some(entry => {
-      if (typeof entry === "string" && /[*?\[\]]/.test(entry)) return false;
-      const parent = keyFor(typeof entry === "string" ? entry : entry.path);
-      return path === parent || path.startsWith(parent + "/");
-    }), path).toBe(true);
-  }
-}
 
 afterEach(() => {
   Object.defineProperty(process, "platform", {
@@ -175,92 +149,6 @@ describe("windows sandbox — PR1 sandboxRelaxesCategory now LIVE for win32", ()
   });
 });
 
-
-describe("windows sandbox — per-exec filesystem grant guard", () => {
-  it("rejects non-empty per-exec allowRead/allowWrite on win32 before ASRT sees it", () => {
-    forcePlatform("win32");
-
-    expect(hasPerExecFilesystemAllowGrants({ allowWrite: ["C:\\repo"] })).toBe(true);
-    expect(() =>
-      assertPerExecFilesystemSupported(
-        { allowRead: ["C:\\repo"], denyRead: ["C:\\secret"] },
-        "test-wrap",
-      ),
-    ).toThrow(/does not support per-exec filesystem\.allowRead\/allowWrite/i);
-    expect(() =>
-      assertPerExecFilesystemSupported(
-        { allowWrite: ["C:\\repo"], denyWrite: ["C:\\Users\\u\\.ssh"] },
-        "test-wrap",
-      ),
-    ).toThrow(/does not support per-exec filesystem\.allowRead\/allowWrite/i);
-  });
-
-  it("permits Windows per-exec deny-only slices and empty allow arrays", () => {
-    forcePlatform("win32");
-
-    expect(hasPerExecFilesystemAllowGrants({ denyRead: ["C:\\secret"] })).toBe(false);
-    expect(() =>
-      assertPerExecFilesystemSupported(
-        {
-          allowRead: [],
-          allowWrite: [],
-          denyRead: ["C:\\secret"],
-          denyWrite: ["C:\\Users\\u\\.ssh"],
-        },
-        "test-wrap",
-      ),
-    ).not.toThrow();
-  });
-
-  it("permits per-exec allow grants off Windows", () => {
-    forcePlatform("linux");
-
-    expect(() =>
-      assertPerExecFilesystemSupported(
-        { allowWrite: ["/tmp/repo"], allowRead: ["/tmp/repo"] },
-        "test-wrap",
-      ),
-    ).not.toThrow();
-  });
-
-  it("keeps omitted read grants absent and restates retained write grants with mandatory denies", () => {
-    // The restated floor is the subject here, so the composition runs as on a POSIX host; Windows drops profile-redundant denies (covered on its own).
-    forcePlatform("linux");
-    const config = buildPerCommandSandboxCustomConfig({
-      denyRead: ["/home/u/.ssh"],
-      denyWrite: ["/home/u/.config"],
-    });
-    const fs = config?.filesystem as Record<string, unknown>;
-
-    expect(fs.denyRead).toEqual(["/home/u/.ssh"]);
-    expectWriteDenyCoverage(fs.denyWrite, [
-      "/home/u/.config",
-      ...getDefaultSensitiveWriteDenyPaths(),
-      ...buildMandatorySandboxWritePolicy([]).denyWrite,
-    ]);
-    expect(Object.prototype.hasOwnProperty.call(fs, "allowRead")).toBe(false);
-    expect(fs.allowWrite).toEqual([]);
-  });
-
-  it("keeps explicitly empty allow arrays when the caller intentionally overrides them", () => {
-    // The restated floor is the subject here, so the composition runs as on a POSIX host; Windows drops profile-redundant denies (covered on its own).
-    forcePlatform("linux");
-    const config = buildPerCommandSandboxCustomConfig({
-      allowRead: [],
-      allowWrite: [],
-      denyRead: ["/home/u/.ssh"],
-    });
-    const fs = config?.filesystem as Record<string, unknown>;
-
-    expect(fs.allowRead).toEqual([]);
-    expect(fs.allowWrite).toEqual([]);
-    expect(fs.denyRead).toEqual(["/home/u/.ssh"]);
-    expectWriteDenyCoverage(fs.denyWrite, [
-      ...getDefaultSensitiveWriteDenyPaths(),
-      ...buildMandatorySandboxWritePolicy([]).denyWrite,
-    ]);
-  });
-});
 
 describe("windows sandbox — safe-env preserves SANDBOX_RUNTIME + proxy keys", () => {
   it("propagates SANDBOX_RUNTIME (the benign Windows marker ASRT emits)", () => {

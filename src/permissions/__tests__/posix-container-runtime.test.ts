@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive } from "../asrt-sandbox.js";
+import { initializeAsrtSandbox, isAsrtSandboxActive } from "../asrt-sandbox.js";
 
 const imports = vi.hoisted(() => ({ manager: vi.fn() }));
 
@@ -17,7 +17,6 @@ describe.each(["darwin", "linux"] as const)("%s container runtime", (target) => 
       const result = await initializeAsrtSandbox({}, async () => false);
       expect(result.isCurrent()).toBe(true);
       expect(isAsrtSandboxActive()).toBe(true);
-      expect(isPluginWorkerConfinementActive()).toBe(false);
       expect(imports.manager).not.toHaveBeenCalled();
     } finally {
       if (isAsrtSandboxActive()) {

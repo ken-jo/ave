@@ -504,41 +504,14 @@ export class PluginOperationGrantCoordinator {
     } catch (error) {
       return Promise.reject(error);
     }
-    if (signal?.aborted) {
-      return Promise.reject(new PluginOperationExecutionLeaseAbortedError());
-    }
-    const executionScopeKey = this.executionScopeKey(
-      principal.ownerPluginId,
-      principal.accountScopeHash,
-    );
-    const state = this.executionDomains.get(executionScopeKey) ?? {
-      held: false,
-      queue: [],
-    };
-    this.executionDomains.set(executionScopeKey, state);
-
-    return new Promise<PluginOperationExecutionLease>((resolve, reject) => {
-      const request: PendingExecutionLease = {
-        kind: "operation",
-        domainKey,
-        principal: Object.freeze({ ...principal }),
-        resolve,
-        reject,
-        signal,
-      };
-      if (signal) {
-        request.onAbort = () => {
-          const index = state.queue.indexOf(request);
-          if (index < 0) return;
-          state.queue.splice(index, 1);
-          reject(new PluginOperationExecutionLeaseAbortedError());
-          this.drainExecutionDomain(executionScopeKey, state);
-        };
-        signal.addEventListener("abort", request.onAbort, { once: true });
-      }
-      state.queue.push(request);
-      this.drainExecutionDomain(executionScopeKey, state);
-    });
+    return this.enqueueExecutionLease<PluginOperationExecutionLease>(principal, signal, (resolve, reject) => ({
+      kind: "operation",
+      domainKey,
+      principal: Object.freeze({ ...principal }),
+      resolve,
+      reject,
+      signal,
+    }));
   }
 
   // Serialize a credential transition behind every governed operation already admitted for the same stable provider account. Callers revoke the current principal before awaiting this lease, which rejects queued/future work; the transition then waits for the one in-flight holder to finish before login/logout code may mutate provider credentials.
@@ -556,6 +529,20 @@ export class PluginOperationGrantCoordinator {
         new Error("plugin operation account transition scope is invalid"),
       );
     }
+    return this.enqueueExecutionLease<PluginOperationAccountTransitionLease>(principal, signal, (resolve, reject) => ({
+      kind: "account-transition",
+      principal: Object.freeze({ ...principal }),
+      resolve,
+      reject,
+      signal,
+    }));
+  }
+
+  private enqueueExecutionLease<L>(
+    principal: { readonly ownerPluginId: string; readonly accountScopeHash: string },
+    signal: AbortSignal | undefined,
+    pending: (resolve: (lease: L) => void, reject: (error: Error) => void) => PendingExecutionLease,
+  ): Promise<L> {
     if (signal?.aborted) {
       return Promise.reject(new PluginOperationExecutionLeaseAbortedError());
     }
@@ -568,14 +555,8 @@ export class PluginOperationGrantCoordinator {
       queue: [],
     };
     this.executionDomains.set(executionScopeKey, state);
-    return new Promise<PluginOperationAccountTransitionLease>((resolve, reject) => {
-      const request: PendingAccountTransitionLease = {
-        kind: "account-transition",
-        principal: Object.freeze({ ...principal }),
-        resolve,
-        reject,
-        signal,
-      };
+    return new Promise<L>((resolve, reject) => {
+      const request = pending(resolve, reject);
       if (signal) {
         request.onAbort = () => {
           const index = state.queue.indexOf(request);
