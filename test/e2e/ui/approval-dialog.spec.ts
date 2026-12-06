@@ -4,6 +4,7 @@ import { test, expect } from './fixtures.js';
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { setWindowSize } from "./seeded-electron.js";
 import { waitForApprovalArming } from "./approval-keyboard.js";
+import { liveByTestId } from './live-locator.js';
 
 // Geometry coverage needs no seeded plugin.
 test.use({ seedViewFixturePlugin: false });
@@ -68,7 +69,7 @@ test('approval dock floats over the route without changing its layout', async ({
 
   // At 460px a sidebar nobody chose a state for folds to the rail once the width is measured; wait for that, then unfold it
   // as the user would, so the read cannot race the fold.
-  const sidebarToggle = mainWindow.getByTestId('sidebar-collapse-toggle');
+  const sidebarToggle = liveByTestId(mainWindow, 'sidebar-collapse-toggle');
   await expect(sidebarToggle).toHaveAttribute('aria-pressed', 'false');
   await sidebarToggle.click();
   await expect(sidebarToggle).toHaveAttribute('aria-pressed', 'true');

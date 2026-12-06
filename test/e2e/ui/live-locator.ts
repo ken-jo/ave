@@ -7,7 +7,7 @@ import type { Locator, Page } from "@playwright/test";
  */
 export const NOT_EXITING = ":not([data-motion-exiting]):not([data-motion-exiting] *)";
 
-/** `getByTestId` for the live node only. */
-export function liveByTestId(page: Page, testId: string): Locator {
-  return page.locator(`[data-testid=${JSON.stringify(testId)}]${NOT_EXITING}`);
+/** `getByTestId` for the live node only, from a page or inside a locator. */
+export function liveByTestId(root: Page | Locator, testId: string): Locator {
+  return root.locator(`[data-testid=${JSON.stringify(testId)}]${NOT_EXITING}`);
 }

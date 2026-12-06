@@ -9,6 +9,7 @@ import type { AlertCard } from "../../../src/shared/alerts-types.js";
 import { setWindowSize, buildE2eBaseSettings, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
 import { readWindowGeometry } from "./window-geometry.js";
+import { liveByTestId } from "./live-locator.js";
 
 const MAX_COMPACT_TILE_HEIGHT = 340;
 
@@ -40,7 +41,7 @@ test("a narrowed split keeps alert and approval actions reachable", async ({}, t
     await setWindowSize(app, 1440, 860, page);
     const skipTour = page.getByTestId("spotlight-tour:skip");
     if (await skipTour.isVisible()) await skipTour.click();
-    const sidebarToggle = page.getByTestId("sidebar-collapse-toggle");
+    const sidebarToggle = liveByTestId(page, "sidebar-collapse-toggle");
     if (await sidebarToggle.count() === 1 && await sidebarToggle.getAttribute("aria-label") === "Collapse sidebar") {
       await sidebarToggle.click();
     }
