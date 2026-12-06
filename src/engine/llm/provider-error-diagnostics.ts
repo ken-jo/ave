@@ -76,6 +76,19 @@ const LONG_SECRETISH_TOKEN_RE = /\b[A-Za-z0-9_-]{48,}\b/g;
 // Short key shapes below the shared scrubber's full-format lengths.
 const SK_KEY_RE = /(?<![\w-])sk-[A-Za-z0-9_-]+/g;
 const AIZA_KEY_RE = /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]+/g;
+// A token-COUNT name (`max_tokens`, `input_tokens`, `token_count`, `token_limit`) with a number or a type word is a limit, not a
+// credential; the shared scrubber reads any "token" name as one. Secret names (`access_token`, `id_token`) never match.
+const TOKEN_COUNT_RE = /(?<![A-Za-z0-9_-])([A-Za-z0-9_]*tokens|token_(?:count|limit))(["']?\s*[:=]\s*["']?(?:\d[\d,_]*|integer|number)(?![A-Za-z0-9_.-]))/gi;
+const COUNT_NAME_PLACEHOLDER = "avecountname";
+const COUNT_NAME_RESTORE_RE = new RegExp(`${COUNT_NAME_PLACEHOLDER}(\\d+)`, "g");
+
+function scrubKeepingTokenCounts(message: string): string {
+  if (message.toLowerCase().includes(COUNT_NAME_PLACEHOLDER)) return scrubDiagnosticSecrets(message);
+  const names: string[] = [];
+  const shielded = message.replace(TOKEN_COUNT_RE, (_match: string, name: string, rest: string) =>
+    `${COUNT_NAME_PLACEHOLDER}${names.push(name) - 1}${rest}`);
+  return scrubDiagnosticSecrets(shielded).replace(COUNT_NAME_RESTORE_RE, (match: string, index: string) => names[Number(index)] ?? match);
+}
 
 export function extractProviderErrorDiagnostics(
   error: unknown,
@@ -260,7 +273,7 @@ function numberFromRegex(message: string, re: RegExp): number | undefined {
 }
 
 function sanitizeMessage(message: string): string {
-  return scrubDiagnosticSecrets(message)
+  return scrubKeepingTokenCounts(message)
     .replace(ORG_ID_RE, "org-***")
     .replace(SK_KEY_RE, "[redacted-key]")
     .replace(AIZA_KEY_RE, "[redacted-key]")
