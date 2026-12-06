@@ -1,5 +1,6 @@
 import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
+import { platformFor } from "./platform.js";
 
 export const HOST_PROGRAM_PATH_GUIDANCE = "Use an absolute path or a program name on PATH.";
 
@@ -83,7 +84,7 @@ function hostProgramSearchDirectories(
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   return searchPath(env, platform)
-    .split(platform === "win32" ? ";" : ":")
+    .split(platformFor(platform).searchPathSeparator)
     .map((entry) => (platform === "win32" ? entry.trim().replace(/^"(.*)"$/u, "$1") : entry))
     // Empty, "." and relative entries name the current directory; only fully qualified ones are searched.
     .filter((entry) => isFullyQualified(entry, platform));

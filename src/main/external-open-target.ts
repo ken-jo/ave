@@ -8,6 +8,7 @@ import { isSensitivePath, type KeyMaterialAudience } from "../permissions/sensit
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/shell-native-path.js";
 import { canOpenInDefaultApp } from "../shared/preview-external-open.js";
+import { hostPlatform } from "../shared/platform.js";
 
 const DENY_EXTENSIONS = new Set<string>(DENY_LIST);
 
@@ -209,7 +210,7 @@ async function judgeOpenTarget(
   // A POSIX file with any execute bit runs as a program when opened (a cloned repo's +x `build.command`, an extensionless
   // script); Windows has no such bit and relies on the allow list above. Volumes that report every file as 0777 (exFAT, SMB,
   // WSL /mnt/c) refuse everything here; the message tells the user to open it from the file manager instead.
-  if (process.platform !== "win32" && (Number(info.mode) & 0o111) !== 0) return { ok: false, error: "executable" };
+  if (hostPlatform.mode.executable(Number(info.mode))) return { ok: false, error: "executable" };
   return target;
 }
 

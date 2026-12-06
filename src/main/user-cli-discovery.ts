@@ -1,5 +1,6 @@
 // Desktop launches may omit provider install directories from PATH; list fully qualified PATH entries and standard install locations.
-import { posix, win32 } from "node:path";
+import { posix } from "node:path";
+import { platformFor } from "../shared/platform.js";
 
 const MAX_PATH_LENGTH = 4_096;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -11,7 +12,7 @@ export interface CliDiscoveryEnvironment {
 }
 
 export function cliPathApi(platform: NodeJS.Platform): typeof posix {
-  return platform === "win32" ? win32 : posix;
+  return platformFor(platform).paths;
 }
 
 // Reject device namespaces and drive-relative Windows paths; candidates must not depend on cwd.
@@ -47,7 +48,7 @@ export function cliExecutableCandidates(
   const paths = cliPathApi(platform);
   const candidates: string[] = [];
   const pathValue = cliEnvironmentValue(env, "PATH", platform) ?? "";
-  for (const entry of pathValue.split(platform === "win32" ? ";" : ":")) {
+  for (const entry of pathValue.split(platformFor(platform).searchPathSeparator)) {
     const directory = usableCliDirectory(entry, platform);
     if (!directory) continue;
     for (const name of names) candidates.push(paths.join(directory, name));

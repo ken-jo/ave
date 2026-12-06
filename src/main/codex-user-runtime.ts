@@ -36,6 +36,7 @@ import {
   type CliDiscoveryEnvironment,
 } from "./user-cli-discovery.js";
 import { spawnCodexNative } from "./codex-native-spawn.js";
+import { platformFor } from "../shared/platform.js";
 
 export type CodexUserRuntimeErrorCode =
   // No `codex` was found.
@@ -214,7 +215,7 @@ async function launcherNativeExecutable(
   const target = LAUNCHER_PLATFORM_TARGETS[platform]?.[arch];
   if (!target) return null;
   const paths = cliPathApi(platform);
-  const executable = platform === "win32" ? "codex.exe" : "codex";
+  const executable = platformFor(platform).executableName("codex");
   const packageDir = target.packageName.split("/")[1]!;
   const locations = [
     paths.join(root, "node_modules", "@openai", packageDir),

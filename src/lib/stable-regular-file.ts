@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { platform } from "node:process";
 import { isMissingPathError } from "./atomic-file.js";
+import { platformFor } from "../shared/platform.js";
 
 function sameIdentity(
   left: { readonly dev: bigint; readonly ino: bigint },
@@ -17,7 +18,7 @@ export function readStableRegularFileUtf8(
   requirePrivateOwnerFile = false,
 ): string | null {
   const flags = constants.O_RDONLY |
-    (platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    platformFor(platform).posixOpenFlags(constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let fd: number | undefined;
   try {
     try {
