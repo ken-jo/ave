@@ -173,7 +173,8 @@ describe("contained plugin worker", () => {
     const start = (read: string) => spawnWorker({ ...spec("D:\\work\\a"), allowReadPaths: [read], control: "output-only-v1" });
     const other = join(pluginsRoot, "other-plugin");
     for (const read of [`\\\\?\\${other}`, `\\\\.\\${other}`, `//?/${other}`, `\\\\?\\${dirname(pluginsRoot)}`, `\\\\.\\${pluginsRoot.slice(0, 2)}`, `\\??\\${other}`,
-      `${pluginsRoot}.`, `${pluginsRoot} `, join(`${pluginsRoot}.`, "other-plugin"), join(dirname(pluginsRoot), "PLUGIN~1"), `${other}.`]) {
+      `${pluginsRoot}.`, `${pluginsRoot} `, join(`${pluginsRoot}.`, "other-plugin"), join(dirname(pluginsRoot), "PLUGIN~1"), `${other}.`,
+      `${pluginsRoot}::$INDEX_ALLOCATION\\other-plugin`]) {
       await expect(start(read), read).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
     }
     await start(`\\\\?\\${join(pluginsRoot, "example-plugin", "dist")}`);
