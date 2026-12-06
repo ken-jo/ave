@@ -73,7 +73,7 @@ function aliasGates(texts, multiline) {
   for (const text of texts) {
     for (const [, name, value] of text.matchAll(BINDING)) if (WIN_TEST.test(value) && !/\|\||\?/u.test(value)) names.add(name);
   }
-  const lead = multiline ? String.raw`[^)]{0,200}?` : String.raw`[^\n)]*?`;
+  const lead = multiline ? "[^)]{0,200}?" : String.raw`[^\n)]*?`;
   return [...names].flatMap(name => [
     new RegExp(String.raw`runIf\(\s*${lead}(?<![!\w$])${name}\b(?!\s*(?:\(|\|\||[!=]==?))`, "su"),
     new RegExp(String.raw`skipIf\(\s*${lead}!\s*${name}\b(?!\s*\()`, "su"),
