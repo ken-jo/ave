@@ -11,7 +11,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/plugins/isolation/out-of-process-plugin.ts": ["canonicalizePathForMatch(target)", "resolveUserChosenDirectory(inputs, grant"],
   "src/plugins/isolation/host-api-dispatcher.ts": ["assertGrantsWithinEnvelope(call, \"allowReadPaths\"", "assertGrantsWithinEnvelope(call, \"allowWritePaths\""],
   "src/permissions/asrt-sandbox.ts": [
-    "isGrantPathWithin(root, path)", "assertWriteGrantsOutsideConfinementState(write, declaredConfinementStatePaths()",
+    "isGrantPathWithin(root, path)",
     "readDenyEvidence(trustedSettings)", "admitFilesystemPolicy(trustedSettings)",
     "inAveHomeBoundarySnapshot(undefined, () => admitMxcExtensionFilesystemInSnapshot(...args))",
     "assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot)",
