@@ -73,10 +73,14 @@ function startsNoProgram(program: string): boolean {
   return SHELL_BUILTINS.has(program) || program === "time" || program === "coproc";
 }
 
+// Builtins and keywords that run other code: a command, a file, a string, a loaded builtin, a history entry or a trap. Their
+// head names no program, yet what they run may start one, so they are not reported as running inside the shell.
+const RUNS_OTHER_CODE: ReadonlySet<string> = new Set(["exec", "command", "builtin", "eval", "source", ".", "time", "coproc", "enable", "fc", "trap"]);
+
 /** A single plain command that runs inside the shell itself, so it starts no program file whose identity a rule could pin. */
 export function isGitBashBuiltinCommand(command: string): boolean {
   const plain = plainCommandHead(command);
-  return plain !== undefined && startsNoProgram(plain.program);
+  return plain !== undefined && startsNoProgram(plain.program) && !RUNS_OTHER_CODE.has(plain.program);
 }
 
 export function resolveGitBashExecutable(lookup: GitBashLookup): GitBashExecutableProof | undefined {
