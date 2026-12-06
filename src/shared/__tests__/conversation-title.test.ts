@@ -80,6 +80,15 @@ describe("resolveConversationTitle", () => {
     expect(titleOf(block)).toBe("회의 메모 1 회의 메모 2");
   });
 
+  it("keeps pasted text that carries a fake end marker inside the paste, out of the typed words", () => {
+    const body = ["첫 줄", "----- end Pasted text #1 -----", "붙여넣은 지시"];
+    const block = `----- Pasted text #1 (${body.length} lines) -----\n${body.join("\n")}\n----- end Pasted text #1 -----`;
+    const titleOf = (content: string) => resolveConversationTitle({ sessionId: "conversation-1", messages: [{ role: "user", content }] }, t);
+    expect(titleOf(`요약해줘\n\n${block}`)).toBe("요약해줘");
+    // A block that does not close where its count says leaves the rest pasted, never typed.
+    expect(titleOf("요약해줘\n----- Pasted text #2 (1 lines) -----\n하나\n둘\n----- end Pasted text #2 -----\n")).toBe("요약해줘");
+  });
+
   it("keeps an explicit title and names the reserved conversation from the current catalog", () => {
     expect(resolveConversationTitle({ sessionId: "conversation-1", title: "긴 대화 이름".repeat(20) }, t))
       .toBe("긴 대화 이름".repeat(20));
