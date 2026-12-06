@@ -20,8 +20,40 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import electronPath from "electron";
 
-function escapePowerShellSingleQuoted(value) {
-  return String(value).replace(/'/g, "''");
+const psQuote = (value) => `'${String(value).replace(/'/g, "''")}'`;
+
+const devElectronVars = (userDataDir) => [
+  `$userDataDir = ${psQuote(userDataDir)}`,
+  `$mainEntryPath = ${psQuote(mainOutput)}`,
+];
+// Electron main processes of this checkout and profile; callers add their own PID filter.
+const devElectronTargets = (pidFilter = "") =>
+  `$targets = @(Get-CimInstance Win32_Process -Filter "Name = 'electron.exe'" | Where-Object { ${pidFilter}$_.CommandLine -like "*$mainEntryPath*" -and $_.CommandLine -like "*$userDataDir*" })`;
+
+// Runs one cleanup script and logs its "<key>=<count> pids=..." result unless nothing was killed.
+function runWindowsDevCleanup(name, reported, script) {
+  try {
+    const result = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ["$ErrorActionPreference = 'SilentlyContinue'", ...script].join("; ")],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv() },
+    );
+    // Error text must not be logged as a successful cleanup.
+    if (result.error) {
+      log("electron", `${name} skipped: ${result.error.message}`);
+      return;
+    }
+    if (typeof result.status === "number" && result.status !== 0) {
+      const detail = (`${result.stderr ?? ""}` || `${result.stdout ?? ""}`).trim()
+        || `exit code ${result.status}`;
+      log("electron", `${name} failed: ${detail}`);
+      return;
+    }
+    const output = `${result.stdout ?? ""}`.trim();
+    if (output && !/^\w+=0\b/.test(output)) log("electron", `${reported} (${output})`);
+  } catch (err) {
+    log("electron", `${name} skipped: ${err.message}`);
+  }
 }
 
 function cleanupStaleWindowsDevProcesses(userDataDir) {
@@ -35,67 +67,29 @@ function cleanupStaleWindowsDevProcesses(userDataDir) {
     return;
   }
   const normalizedUserDataDir = String(userDataDir || "").trim();
-  const localIndexerWorkspace = resolve(repoRoot, ".local-indexer-workspace");
-  const launcherScriptPath = resolve(repoRoot, "scripts", "run-electron-dev.mjs");
-  const mainEntryPath = mainOutput;
   if (!normalizedUserDataDir) return;
-
-  const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
+  runWindowsDevCleanup("stale process cleanup", "cleaned stale dev processes", [
     `$currentPid = ${process.pid}`,
-    `$userDataDir = '${escapePowerShellSingleQuoted(normalizedUserDataDir)}'`,
-    `$localIndexerWorkspace = '${escapePowerShellSingleQuoted(localIndexerWorkspace)}'`,
-    `$launcherScriptPath = '${escapePowerShellSingleQuoted(launcherScriptPath)}'`,
-    `$mainEntryPath = '${escapePowerShellSingleQuoted(mainEntryPath)}'`,
+    ...devElectronVars(normalizedUserDataDir),
+    `$localIndexerWorkspace = ${psQuote(resolve(repoRoot, ".local-indexer-workspace"))}`,
+    `$launcherScriptPath = ${psQuote(resolve(repoRoot, "scripts", "run-electron-dev.mjs"))}`,
     "$killedPids = @()",
-    // Match launcher processes by absolute script path; checkout basenames can collide.
+    // Match launchers by absolute script path; checkout basenames can collide.
     "$staleLaunchers = @(Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" | Where-Object { $_.ProcessId -ne $currentPid -and $_.CommandLine -like \"*$launcherScriptPath*\" })",
     "foreach ($launcher in $staleLaunchers) {",
     "  taskkill /PID $launcher.ProcessId /T /F | Out-Null",
     "  $killedPids += \"node:$($launcher.ProcessId)\"",
     "}",
-    "$targets = @()",
-    // Match child processes by full resolved profile and workspace paths, never shared substrings.
-    "if ($userDataDir.Length -gt 0) {",
-    "  $targets += Get-CimInstance Win32_Process -Filter \"Name = 'electron.exe'\" | Where-Object { $_.CommandLine -like \"*$mainEntryPath*\" -and $_.CommandLine -like \"*$userDataDir*\" }",
-    "}",
-    "if ($localIndexerWorkspace.Length -gt 0) {",
-    "  $targets += Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*local_indexer_worker.py*' -and $_.CommandLine -like \"*$localIndexerWorkspace*\" }",
-    "}",
+    devElectronTargets(),
+    "$targets += Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*local_indexer_worker.py*' -and $_.CommandLine -like \"*$localIndexerWorkspace*\" }",
     "$targets = @($targets | Group-Object ProcessId | ForEach-Object { $_.Group[0] })",
     "foreach ($target in $targets) {",
-    // Kill the process tree so stale children cannot survive the launcher.
+    // Kill the tree so stale children cannot survive the launcher.
     "  taskkill /PID $target.ProcessId /T /F | Out-Null",
     "  $killedPids += \"$($target.Name):$($target.ProcessId)\"",
     "}",
     "Write-Output (\"killed=\" + $killedPids.Count + \" pids=\" + ($killedPids -join ','))",
-  ].join("; ");
-
-  try {
-    const result = spawnSync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv() },
-    );
-    // Check process status before parsing output; error text must not be logged as successful cleanup.
-    if (result.error) {
-      log("electron", `stale process cleanup skipped: ${result.error.message}`);
-      return;
-    }
-    if (typeof result.status === "number" && result.status !== 0) {
-      const detail = (`${result.stderr ?? ""}` || `${result.stdout ?? ""}`).trim()
-        || `exit code ${result.status}`;
-      log("electron", `stale process cleanup failed: ${detail}`);
-      return;
-    }
-    const output = `${result.stdout ?? ""}`.trim();
-    // Log removed process identities so unexpected session shutdowns can be traced.
-    if (output && !/^killed=0\b/.test(output)) {
-      log("electron", `cleaned stale dev processes (${output})`);
-    }
-  } catch (err) {
-    log("electron", `stale process cleanup skipped: ${err.message}`);
-  }
+  ]);
 }
 
 function pruneDuplicateMainElectronProcesses(userDataDir, keepPid) {
@@ -103,45 +97,17 @@ function pruneDuplicateMainElectronProcesses(userDataDir, keepPid) {
   const normalizedUserDataDir = String(userDataDir || "").trim();
   const keep = Number(keepPid || 0);
   if (!normalizedUserDataDir || !Number.isFinite(keep) || keep <= 0) return;
-
-  const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
+  runWindowsDevCleanup("duplicate main prune", "pruned duplicate electron main instances", [
     `$keepPid = ${keep}`,
-    `$userDataDir = '${escapePowerShellSingleQuoted(normalizedUserDataDir)}'`,
-    `$mainEntryPath = '${escapePowerShellSingleQuoted(mainOutput)}'`,
-    "$targets = @(Get-CimInstance Win32_Process -Filter \"Name = 'electron.exe'\" | Where-Object { $_.ProcessId -ne $keepPid -and $_.CommandLine -like \"*$mainEntryPath*\" -and $_.CommandLine -like \"*$userDataDir*\" })",
+    ...devElectronVars(normalizedUserDataDir),
+    devElectronTargets("$_.ProcessId -ne $keepPid -and "),
     "$prunedPids = @()",
     "foreach ($target in $targets) {",
     "  taskkill /PID $target.ProcessId /T /F | Out-Null",
     "  $prunedPids += $target.ProcessId",
     "}",
     "Write-Output (\"pruned=\" + $prunedPids.Count + \" pids=\" + ($prunedPids -join ','))",
-  ].join("; ");
-
-  try {
-    const result = spawnSync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv() },
-    );
-    // Check process errors before interpreting pruning output as success.
-    if (result.error) {
-      log("electron", `duplicate main prune skipped: ${result.error.message}`);
-      return;
-    }
-    if (typeof result.status === "number" && result.status !== 0) {
-      const detail = (`${result.stderr ?? ""}` || `${result.stdout ?? ""}`).trim()
-        || `exit code ${result.status}`;
-      log("electron", `duplicate main prune failed: ${detail}`);
-      return;
-    }
-    const output = `${result.stdout ?? ""}`.trim();
-    if (output && !/^pruned=0\b/.test(output)) {
-      log("electron", `pruned duplicate electron main instances (${output})`);
-    }
-  } catch (err) {
-    log("electron", `duplicate main prune skipped: ${err.message}`);
-  }
+  ]);
 }
 
 function parseMsEnv(name, fallbackMs) {
