@@ -252,3 +252,36 @@ describe("useSelectionPlate", () => {
     expect(ride?.currentTime).toBe(30);
   });
 });
+
+/** A selectable list whose rows leave through `<Reorder>` exits, the plate keyed to the selection. */
+function SelectableList({ ids, selected }: { ids: string[]; selected: string | null }) {
+  const list = useRef<HTMLDivElement | null>(null);
+  const plate = useSelectionPlate(list, selected);
+  return (
+    <div ref={list} style={{ position: "relative" }}>
+      <span ref={plate as RefObject<HTMLSpanElement | null>} data-testid="plate" style={{ position: "absolute" }} />
+      <Reorder scopeKey="s">
+        {ids.map((id) => <div key={id} {...flipItem(id)} data-plate-id={id}>{id}</div>)}
+      </Reorder>
+    </div>
+  );
+}
+
+describe("selection plate and leaving rows", () => {
+  it("does not settle on the selected row's exiting ghost, and stays hidden once the ghost is gone", async () => {
+    const view = render(<SelectableList ids={["a", "b", "c"]} selected="b" />);
+    view.rerender(<SelectableList ids={["a", "b", "c"]} selected="b" />);
+    const plate = screen.getByTestId("plate");
+    expect(plate.style.visibility).toBe("visible");
+    view.rerender(<SelectableList ids={["a", "c"]} selected="b" />);
+    const ghost = view.container.querySelector("[data-motion-exiting]");
+    expect(ghost?.textContent).toBe("b");
+    expect(plate.style.visibility).toBe("hidden");
+    const exit = waapi.calls.find((call) => call.target === ghost);
+    exit?.finish();
+    await exit?.finished;
+    await Promise.resolve();
+    expect(view.container.querySelector("[data-motion-exiting]")).toBeNull();
+    expect(plate.style.visibility).toBe("hidden");
+  });
+});

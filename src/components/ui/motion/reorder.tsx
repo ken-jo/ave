@@ -179,8 +179,12 @@ export class Reorder extends Component<{
   }
 }
 
+/** The live row for `id`: a row leaving the list (an exit ghost, or a row inside a leaving group) is not one. */
 function rowIn(list: HTMLElement, id: string | null): HTMLElement | null {
-  return id === null ? null : list.querySelector<HTMLElement>(`[data-plate-id="${CSS.escape(id)}"]`);
+  if (id === null) return null;
+  return list.querySelector<HTMLElement>(
+    `[data-plate-id="${CSS.escape(id)}"]:not([data-motion-exiting]):not([data-motion-exiting] *)`,
+  );
 }
 
 /**
@@ -252,14 +256,23 @@ export function useSelectionPlate(
     const list = listRef.current;
     const win = list?.ownerDocument.defaultView;
     if (!list || !win || typeof win.ResizeObserver !== "function") return;
-    const observer = new win.ResizeObserver(() => {
+    // The layout changed, or a row came or went (a leaving row's ghost removed, a group's rows back): the plate goes back on
+    // the selected row's place, or out of sight when no live row is selected.
+    const replace = () => {
       const plate = plateRef.current;
+      if (!plate) return;
       const row = rowIn(list, previousId.current);
-      if (!plate || !row) return;
-      placeOn(plate, list, row);
-    });
+      if (row) placeOn(plate, list, row);
+      else plate.style.visibility = "hidden";
+    };
+    const observer = new win.ResizeObserver(replace);
     observer.observe(list);
-    return () => observer.disconnect();
+    const rows = new win.MutationObserver(replace);
+    rows.observe(list, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      rows.disconnect();
+    };
   }, [listRef]);
   useLayoutEffect(() => {
     const list = listRef.current;

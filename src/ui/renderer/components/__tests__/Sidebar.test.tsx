@@ -2724,6 +2724,38 @@ describe("Sidebar session list motion (Motion row 7)", () => {
     });
   });
 
+  it("hides the selection plate when the group holding the current conversation folds, and after its rows have left", async () => {
+    document.documentElement.dataset.motion = "ready";
+    stubReducedMotion(false);
+    const waapi = installWaapi();
+    const restoreLayout = stubColumnLayout();
+    const { rerenderSidebar, restore } = renderSidebar({});
+    try {
+      const plate = () => document.querySelector<HTMLElement>('[data-testid="sidebar-tree"] [data-selection-plate]');
+      expect(document.querySelector('[data-testid="sidebar-tree"] [data-plate-id*="sess-1"]')).not.toBeNull();
+      expect(plate()?.style.visibility).toBe("visible");
+      rerenderSidebar({ isProjectExpanded: (root: string) => !root.endsWith("ave") });
+      expect(document.querySelector('[data-testid="sidebar-tree"] [data-motion-exiting] [data-plate-id*="sess-1"], [data-testid="sidebar-tree"] [data-motion-exiting][data-plate-id*="sess-1"]')).not.toBeNull();
+      expect(plate()?.style.visibility).toBe("hidden");
+      for (const call of [...waapi.calls]) {
+        if ((call.target as HTMLElement).hasAttribute?.("data-motion-exiting")) {
+          call.finish();
+          await call.finished;
+        }
+      }
+      await act(async () => { await Promise.resolve(); });
+      expect(document.querySelectorAll("[data-motion-exiting]")).toHaveLength(0);
+      expect(plate()?.style.visibility).toBe("hidden");
+    } finally {
+      cleanup();
+      restore();
+      waapi.restore();
+      restoreLayout();
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.motion;
+    }
+  });
+
   it("does not move anything under reduced motion", () => {
     withMotion(true, (waapi) => {
       const first = sessionRow({ id: "flip-first", title: "First", modifiedAt: at(0) });
