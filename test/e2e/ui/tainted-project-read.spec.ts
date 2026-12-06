@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
@@ -67,5 +67,6 @@ test("an explain-the-repo turn reads inside the project without cards and asks o
   } finally {
     if (ctx) await teardownSeededElectron(ctx, { terminate: true });
     await model.close();
+    rmSync(outside, { recursive: true, force: true });
   }
 });
