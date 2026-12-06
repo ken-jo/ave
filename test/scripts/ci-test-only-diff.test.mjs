@@ -281,7 +281,7 @@ it("lets an empty Windows shard succeed only after validating the full assignmen
   writeFileSync(selection, JSON.stringify(testOnlyPlan([mustRun], [mustRun])));
   const run = (files, tierDeclaration = { AVE_WINDOWS_TEST_TIERS: "" }) => {
     writeFileSync(windowsPlan, JSON.stringify({
-      shards: files.map((path, index) => ({ id: index + 1, files: [path] })), tiers: [], tierShards: [],
+      shards: files.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] })), tiers: [], tierShards: [],
     }));
     const env = { ...process.env };
     delete env.AVE_WINDOWS_TEST_TIERS;
@@ -333,7 +333,7 @@ for (const { name, tier, declaration, error } of [
   const census = ["head", "middle", "tail"].map(part => `src/permissions/__tests__/powershell-encoded-unicode/bash-${part}-first.test.ts`);
   const extra = Array.from({ length: 3 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
   const files = [suite, mustRun, ...extra, ...census];
-  const shards = paths => paths.map((path, index) => ({ id: index + 1, files: [path] }));
+  const shards = paths => paths.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
   const native = "src/permissions/__tests__/mxc-extension-admission.windows.test.ts";
   for (const path of [...files, native]) repo.file(path, "// suite\n");
   repo.git("add", ".");
@@ -423,7 +423,7 @@ it("rejects a complete census-only Windows artifact when the build also selected
   const defaultFiles = [suite, mustRun, ...Array.from({ length: 3 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`)];
   const census = ["head", "middle", "tail"].map(part => `src/permissions/__tests__/powershell-encoded-unicode/bash-${part}-first.test.ts`);
   const native = "src/permissions/__tests__/mxc-linux-boundary.native.test.ts";
-  const shards = files => files.map((path, index) => ({ id: index + 1, files: [path] }));
+  const shards = files => files.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
   for (const path of [...defaultFiles, ...census, native]) repo.file(path, "// suite\n");
   repo.git("add", ".");
   repo.file("windows.json", JSON.stringify({ shards: shards([...defaultFiles, ...census]), tiers: ["census"], tierShards: shards(census) }));

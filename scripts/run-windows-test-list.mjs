@@ -2,18 +2,18 @@ import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { runCommand, splitArgumentsWithinBudget } from "./hooks/spawn-command.mjs";
+import { COMMAND_LINE_BUDGET_CHARS, commandLineLength, runCommand } from "./hooks/spawn-command.mjs";
 import { EMPTY_TEST_ONLY_NOTICE, intersectTestOnlyFiles, readTestOnlyFiles } from "./lib/ci-test-only-selection.mjs";
-import { collectedVitestFiles, isCollectedVitestFile } from "./lib/vitest-collection.mjs";
+import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
 import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 
-// Windows runs every collected suite. Shard IDs are fixed; the planner assigns
-// each suite to exactly one of them, so a new suite needs no list edit.
-// The default shards run every suite outside the native tier; the tier shards
-// run the native tier and the census when the build job selected them.
+// Shard IDs are fixed; the planner assigns each selected suite to exactly one
+// shard and splits each shard into the command batches the runner executes.
 export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
 export const WINDOWS_TEST_WORKERS = 2;
 export const WINDOWS_TIER_TEST_SHARDS = [1, 2, 3];
+const TEST_ARGS = ["run", "test:vitest", "--", "run"];
+export const WINDOWS_BATCH_FILE_BUDGET = COMMAND_LINE_BUDGET_CHARS - commandLineLength("bun.exe", TEST_ARGS);
 const WINDOWS_PLAN_TIERS = ["native", "census"];
 
 /** AVE_WINDOWS_TEST_TIERS names the tiers the build job selected, comma-separated. */
@@ -36,19 +36,6 @@ export function defaultWindowsSuites(collected) {
 export function tierWindowsSuites(collected, tiers) {
   return collected.filter(file => (tiers.includes("native") && NATIVE_TIER_TESTS.includes(file))
     || (tiers.includes("census") && CENSUS_TIER_TESTS.includes(file)));
-}
-
-/** Keep every selected suite while respecting the native command-line bound. */
-export function windowsTestCommands(files, bun = "bun.exe") {
-  if (!Array.isArray(files) || files.length === 0) throw new Error("Windows test shard is empty");
-  if (new Set(files).size !== files.length) throw new Error("Windows test shard repeats a suite");
-  for (const file of files) {
-    if (typeof file !== "string" || !isCollectedVitestFile(file) || file.split("/").some(part => part === "." || part === "..")) {
-      throw new Error(`Invalid unit test path: ${file}`);
-    }
-  }
-  const argsFor = chunk => ["run", "test:vitest", "--", "run", ...chunk];
-  return [["run", "test:prepare"], ...splitArgumentsWithinBudget(bun, files.map(file => `./${file}`), argsFor).map(argsFor)];
 }
 
 /**
@@ -86,26 +73,38 @@ function assertShardAssignment(shards, ids, collected, what) {
   }
   const missing = collected.filter(file => !seen.has(file));
   if (missing.length) throw new Error(`${what} omits ${missing.length} collected suite(s), first ${missing[0]}`);
+  for (const shard of shards) {
+    if (!Array.isArray(shard.batches) || shard.batches.some(batch => !Array.isArray(batch) || batch.length === 0
+      || commandLineLength("bun.exe", [...TEST_ARGS, ...batch.map(file => `./${file}`)]) > COMMAND_LINE_BUDGET_CHARS)
+      || JSON.stringify(shard.batches.flat()) !== JSON.stringify(shard.files)) {
+      throw new Error(`${what} shard ${shard.id} has invalid batches`);
+    }
+  }
 }
 
 /** The files of one default or tier shard after the plan is checked against the checkout at root. */
-export function windowsShardFiles(plan, shard, root, expectedTiers, tier = "default") {
+function windowsShard(plan, shard, root, expectedTiers, tier = "default") {
   if (tier !== "default" && tier !== "tiers") throw new Error(`Invalid Windows test tier: ${tier}`);
   const ids = tier === "default" ? WINDOWS_TEST_SHARDS : WINDOWS_TIER_TEST_SHARDS;
   if (!ids.includes(shard)) throw new Error(`Invalid Windows test shard: ${shard}`);
   assertWindowsPlan(plan, collectedVitestFiles(root), expectedTiers);
   if (tier === "tiers" && plan.tiers.length === 0) throw new Error("The Windows plan selects no tier");
-  return (tier === "default" ? plan.shards : plan.tierShards).find(bucket => bucket.id === shard).files;
+  return (tier === "default" ? plan.shards : plan.tierShards).find(bucket => bucket.id === shard);
 }
 
-function runWindowsTests(files) {
+export function windowsShardFiles(plan, shard, root, expectedTiers, tier = "default") {
+  return windowsShard(plan, shard, root, expectedTiers, tier).files;
+}
+
+function runWindowsTests(batches) {
   const bun = process.platform === "win32" ? "bun.exe" : "bun";
-  const commands = windowsTestCommands(files, bun);
-  runCommand(bun, commands[0], { cwd: process.cwd(), label: "windows-tests" });
+  runCommand(bun, ["run", "test:prepare"], { cwd: process.cwd(), label: "windows-tests" });
   let failures = 0;
-  for (const args of commands.slice(1)) {
-    try { runCommand(bun, args, { cwd: process.cwd(), label: "windows-tests" }); }
+  for (const [index, files] of batches.entries()) {
+    const start = performance.now();
+    try { runCommand(bun, [...TEST_ARGS, ...files.map(file => `./${file}`)], { cwd: process.cwd(), label: "windows-tests" }); }
     catch (error) { failures++; console.error(error.message); }
+    finally { console.log(`[windows-tests] batch ${index + 1}/${batches.length}: ${files.length} files, ${Math.round(performance.now() - start)} ms`); }
   }
   if (failures > 0) throw new Error(`${failures} Windows test batch(es) failed`);
 }
@@ -116,12 +115,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (!planPath || !/^[1-9]\d*$/u.test(shard ?? "")) throw new Error("A Windows test shard requires AVE_WINDOWS_TEST_PLAN and AVE_WINDOWS_TEST_SHARD");
   const selection = readTestOnlyFiles();
   const expectedTiers = windowsPlanTiers(process.env.AVE_WINDOWS_TEST_TIERS);
-  const inventory = windowsShardFiles(JSON.parse(readFileSync(planPath, "utf8")), Number(shard), process.cwd(), expectedTiers, tier);
-  const files = intersectTestOnlyFiles(inventory, selection);
-  if (files.length === 0) {
+  const inventory = windowsShard(JSON.parse(readFileSync(planPath, "utf8")), Number(shard), process.cwd(), expectedTiers, tier);
+  const batches = inventory.batches.map(batch => intersectTestOnlyFiles(batch, selection)).filter(batch => batch.length > 0);
+  if (batches.length === 0) {
     console.log(EMPTY_TEST_ONLY_NOTICE);
     process.exit(0);
   }
-  console.log(`Windows ${tier} shard ${shard}: ${files.length} suite(s), ${availableParallelism()} logical CPU(s)`);
-  runWindowsTests(files);
+  console.log(`Windows ${tier} shard ${shard}: ${batches.flat().length} suite(s), ${availableParallelism()} logical CPU(s)`);
+  runWindowsTests(batches);
 }

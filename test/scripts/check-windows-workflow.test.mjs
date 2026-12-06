@@ -7,8 +7,6 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
-import { windowsTestCommands } from "../../scripts/run-windows-test-list.mjs";
-import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
@@ -256,10 +254,6 @@ it("routes every collected suite through one bounded shard step", () => {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const suites = windowsRegressionSuites(workflow, root);
   assert.deepEqual(suites, collectedVitestFiles(root));
-  const batches = windowsTestCommands(suites);
-  assert.ok(batches.length > 2);
-  for (const args of batches) assert.ok(commandLineLength("bun.exe", args) <= COMMAND_LINE_BUDGET_CHARS);
-  assert.deepEqual(batches.slice(1).flatMap(args => args.slice(4)), suites.map(file => `./${file}`));
 });
 
 for (const [name, change] of [
