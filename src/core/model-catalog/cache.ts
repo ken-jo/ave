@@ -9,6 +9,7 @@ import { aveHome } from "../../shared/ave-home.js";
 import type { ModelCatalogDocument } from "../../shared/model-catalog/types.js";
 import { verifyModelCatalogDocument } from "./document.js";
 import { MODEL_CATALOG_MAX_BYTES, MODEL_CATALOG_POINTER_MAX_BYTES } from "./limits.js";
+import { hostPlatform } from "../../shared/platform.js";
 
 /** Resolve the cache home per call to honor test isolation. */
 export function modelCatalogCacheDir(): string {
@@ -38,7 +39,7 @@ export async function readRegularFile(path: string, maxBytes: number): Promise<s
   const entry = await lstat(path, { bigint: true });
   if (!entry.isFile() || entry.isSymbolicLink()) throw new Error("model catalog file is not a regular file");
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK
-    | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
+    | hostPlatform.posixOpenFlags(constants.O_NOFOLLOW));
   try {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile() || !sameFileIdentity(opened, entry)) throw new Error("model catalog file changed while opening");

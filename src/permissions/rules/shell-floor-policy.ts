@@ -43,12 +43,13 @@ export function shellFloorBudgetSignals(): ShellFloorSignals {
 export function shellFloorParserBudgetExceeded(reason: string): boolean {
   return SHELL_PARSER_BUDGET_ERRORS.has(reason) || /^(?:\d+:\d+: )?shell (?:parser recursion|total token) limit exceeded$/.test(reason);
 }
-import { matcherMemo, withLocalityDecision } from "../../shared/local-path-io.js";
+import { matcherMemo } from "../../shared/local-path-io.js";
 import { caseFoldForMatch, createConfiguredSessionReadPathMatcher, createKeyMaterialPathMatcher, createPathCanonicalizer, createSensitiveLocationMatcher, createSensitivePathMatcher, foldCanonicalPathSeparators, MAX_WALK_UP } from "../sensitive-paths.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 import { type ShellPathDialect } from "../../shared/shell-native-path.js";
 import { resolvePhysicalFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { posix } from "node:path";
+import { platformHost } from "../../main/platform-host.js";
 
 export class ShellFloorLimitError extends Error {}
 
@@ -102,7 +103,7 @@ export class ShellFloorContext {
       matches.set(path, hit);
       return hit;
     };
-    return process.platform === "win32" ? withLocalityDecision(match) : match();
+    return platformHost.withLocality(match);
   }
 
   matchName(path: string, includeKeyMaterial = false): string | null {
@@ -124,7 +125,7 @@ export class ShellFloorContext {
       matches.set(key, hit);
       return hit;
     };
-    return process.platform === "win32" ? withLocalityDecision(match) : match();
+    return platformHost.withLocality(match);
   }
 }
 

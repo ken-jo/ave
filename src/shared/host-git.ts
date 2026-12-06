@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { inspectPhysicalFilesystemPath } from "./shell-filesystem-path.js";
 import { isHostWorkspaceConsumable } from "./host-workspace-gate.js";
+import { hostPlatform } from "./platform.js";
 
 /** Configuration every host-owned Git process carries before its subcommand. */
 const HOST_GIT_CONFIG = ["safe.bareRepository=explicit", "core.fsmonitor=false"] as const;
@@ -85,7 +86,7 @@ export function buildHostGitArgs(args: readonly string[], options: {
   configArgs?: readonly string[];
   disabledHooksPath?: string;
 } = {}): string[] {
-  const disabledHooksPath = options.disabledHooksPath ?? (process.platform === "win32" ? "NUL" : "/dev/null");
+  const disabledHooksPath = options.disabledHooksPath ?? hostPlatform.nullDevice;
   return [
     ...options.configArgs ?? [],
     ...HOST_GIT_CONFIG.flatMap((entry) => ["-c", entry]),

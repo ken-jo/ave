@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, rmdirSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { aveHome } from "./ave-home.js";
+import { hostPlatform } from "./platform.js";
 
 /** Use a verified app-owned private scratch directory, never the shared temp root; include account and app-home identity. */
 export type AveScratchState =
@@ -45,7 +46,7 @@ export function verifyPrivateTempDir(path: string): AveScratchState {
   if (stat.isSymbolicLink()) return reject(path, "is a symbolic link");
   if (!stat.isDirectory()) return reject(path, "is not a directory");
   if (!ownedByThisAccount(stat)) return reject(path, `owned by uid ${stat.uid}, not this account`);
-  if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
+  if (!hostPlatform.mode.lacks(stat.mode, 0o077)) {
     return reject(path, `mode ${(stat.mode & 0o777).toString(8)} is readable by other accounts`);
   }
   return { ok: true, path };

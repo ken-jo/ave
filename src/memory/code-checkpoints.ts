@@ -22,6 +22,7 @@ import { currentAgentObservationIdentity, observeAgentDocumentMutation } from ".
 import type { ToolExecutionContext } from "../tools/types.js";
 import { createLogger } from "../lib/logger.js";
 import { countTurnReviewLines, planTurnReviewHunks, type TurnReviewHunkPlan } from "./turn-review-diff.js";
+import { hostPlatform } from "../shared/platform.js";
 
 const log = createLogger("code-checkpoints");
 const namespace = openFeatureNamespace("code-checkpoints", undefined, { role: "ordinary" });
@@ -159,7 +160,7 @@ async function readStorage(name: string, maxBytes = CODE_CHECKPOINT_POLICY.maxSt
     const info = await handle.stat();
     if (!info.isFile() || info.nlink !== 1 || info.size > maxBytes
       || (typeof process.getuid === "function" && info.uid !== process.getuid())
-      || (process.platform !== "win32" && (info.mode & 0o777) !== 0o600)) {
+      || !hostPlatform.mode.is(info.mode, 0o777, 0o600)) {
       throw new InvalidCheckpointStorageError("Code checkpoint storage is invalid");
     }
     return JSON.parse(await handle.readFile("utf8"));

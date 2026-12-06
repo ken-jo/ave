@@ -7,7 +7,7 @@ import { registerWorkerOutputFlow } from "./worker-flow.js";
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdir } from "node:fs/promises";
-import { chmodSync, lstatSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
@@ -46,6 +46,7 @@ import {
   pluginGrantPathsBeyondOwnRoots,
 } from "./asrt-sandbox.js";
 import { extensionStartIdentity, workerStartKey, type ExtensionStartAuthority } from "./extension-start-consent.js";
+import { platformHost } from "../main/platform-host.js";
 import {
   markPluginWorkerWrapped,
   unmarkPluginWorkerWrapped,
@@ -201,7 +202,7 @@ async function prepareWorkerStateDirectory(pluginId: string, workerId: string): 
       refuseLink(path);
     }
     // `mkdir({recursive,mode})` only applies `mode` to dirs it creates.
-    if (process.platform !== "win32") chmodSync(dir, 0o700);
+    platformHost.chmodPrivate(dir, 0o700);
   });
   return dir;
 }

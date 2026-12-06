@@ -49,7 +49,7 @@ describe("system executable admission", () => {
   });
 
   it("keeps former executable resolvers on the shared fail-closed boundary", () => {
-    for (const file of ["main/acp-subscription-runtime-client.ts", "main/codex-conversation-runtime.ts",
+    for (const file of ["main/platform-host.ts",
       "main/managed-child-processes.ts", "main/terminal/manual-shell.ts",
       "permissions/mxc-windows.ts", "tools/mxc-shell-launch.ts", "tools/shell-tools.ts", "shared/ave-home.ts",
       "shared/powershell-executable.ts"]) {

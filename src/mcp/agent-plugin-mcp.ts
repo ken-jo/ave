@@ -14,6 +14,7 @@ import { portableDirectoryIdentity, preparePortableStdioCwd, walkPortableStdioPa
 import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
 import { agentPluginHttpLaunchFingerprint } from "./agent-plugin-http.js";
 import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
+import { hostPlatform } from "../shared/platform.js";
 
 export interface AgentPluginMcpActivation {
   packageName: string;
@@ -152,7 +153,7 @@ export function resolveRuntimeMcp(
         dataIdentity, canonicalArgv,
         [cwdRoot, relative(cwdRoot === "data" ? dataRoot : generationReal, cwd)],
         Object.entries(config.env ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, value]) => [
-          process.platform === "win32" ? key.toUpperCase() : key,
+          hostPlatform.envKey(key),
           key === "PLUGIN_ROOT" ? ["root", "package"] : key === "PLUGIN_DATA" ? ["root", "data"]
             : canonicalValue(value, server.env?.[key]),
         ]),

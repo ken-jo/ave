@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { TextDecoder } from "node:util";
 import { OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import { isDocumentEditJournalRecord, type DocumentEditJournalRecord } from "../shared/document-edit-journal.js";
+import { hostPlatform } from "../shared/platform.js";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -50,7 +51,7 @@ export class DocumentJournalReader {
     }
     this.highestObservedSize = atPath.size;
     const descriptor = openSync(this.path, constants.O_RDONLY
-      | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
+      | hostPlatform.posixOpenFlags(constants.O_NOFOLLOW | constants.O_NONBLOCK));
     try {
       const opened = fstatSync(descriptor, { bigint: true });
       if (!sameIdentity(atPath, opened) || !opened.isFile() || opened.nlink !== 1n) throw new Error("Document journal changed while opening.");

@@ -13,6 +13,7 @@ import { hashExecutableFile, openExecutableFile } from "./codex-executable-artif
 import { DOCUMENT_ENGINE_IMPORT_EXTENSION } from "./document-engine-release-pins.js";
 import { verifyDocumentEngineAppSignature, type DocumentEngineSignaturePurpose, type DocumentEngineSignatureTiming } from "./document-engine-signature.js";
 import { runDocumentEngineSystemCommand } from "./document-engine-system-command.js";
+import { hostPlatform } from "../shared/platform.js";
 
 /**
  * The document engine is LibreOffice as the user installed it, like any other app (owner decision 2026-11-28): Ave
@@ -293,7 +294,7 @@ async function readReceipt(): Promise<ReadInstallationReceipt | null> {
   if (!await assertNamespace()) return null;
   const path = join(namespace.dir, "installation.json");
   let handle;
-  try { handle = await fs.open(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW)); }
+  try { handle = await fs.open(path, constants.O_RDONLY | hostPlatform.posixOpenFlags(constants.O_NOFOLLOW)); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt cannot be opened", { cause: error });

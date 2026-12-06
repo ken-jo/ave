@@ -1,10 +1,10 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-path.js";
 import { verifyCodexExecutableArtifact, type CodexExecutableArtifact } from "./codex-executable-artifact.js";
 import { spawnCodexNative } from "./codex-native-spawn.js";
 import { lstatSync, promises as fs } from "node:fs";
 import { isAbsolute, join, resolve, win32 } from "node:path";
+import { platformHostFor } from "./platform-host.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import type { SubscriptionPlanUsageUpdate } from "../shared/subscription-plan-usage.js";
 import { parseCodexPlanUsage } from "./subscription-plan-usage-parsers.js";
@@ -407,37 +407,19 @@ export function sanitizedCodexConversationEnvironment(
   };
   addSafeLocaleEnvironment(env, environment);
 
-  if (platform === "win32") {
-    const systemRoot = windowsSystemRoot();
-    const homeRoot = win32.parse(home).root;
-    const homeDrive = homeRoot.endsWith("\\") ? homeRoot.slice(0, -1) : homeRoot;
-    const homePath = home.startsWith(homeDrive) ? home.slice(homeDrive.length) : "\\";
-    return {
-      ...env,
-      SYSTEMROOT: systemRoot,
-      WINDIR: systemRoot,
-      SYSTEMDRIVE: win32.parse(systemRoot).root.slice(0, -1),
-      COMSPEC: win32SystemBinary("cmd"),
-      PATHEXT: ".COM;.EXE;.BAT;.CMD",
-      PATH: `${win32SystemBinary("")};${systemRoot}`,
-      USERPROFILE: home,
-      HOMEDRIVE: homeDrive,
-      HOMEPATH: homePath,
-      APPDATA: home,
-      LOCALAPPDATA: home,
-      TEMP: temp,
-      TMP: temp,
-      TMPDIR: temp,
-    };
-  }
-
-  return {
-    ...env,
-    PATH: platform === "darwin" ? "/usr/bin:/bin:/usr/sbin:/sbin" : "/usr/bin:/bin",
-    XDG_CONFIG_HOME: home,
-    XDG_CACHE_HOME: home,
-    XDG_DATA_HOME: home,
-  };
+  // Codex resolves the Windows system root from the host environment, not `environment`.
+  const isolated = platformHostFor(platform).isolatedCliEnv({
+    home,
+    layout: "flat",
+    homeDrive: true,
+    system: {
+      env: process.env,
+      pathExt: ".COM;.EXE;.BAT;.CMD",
+      posixPath: platform === "darwin" ? "/usr/bin:/bin:/usr/sbin:/sbin" : "/usr/bin:/bin",
+      systemDrive: true,
+    },
+  });
+  return platform === "win32" ? { ...env, ...isolated, TEMP: temp, TMP: temp, TMPDIR: temp } : { ...env, ...isolated };
 }
 
 // Reject anything that is not an existing, absolute, non-symlink directory. `invalid` builds the caller's domain error; the rejection rules are shared

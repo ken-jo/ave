@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
-import { posix, win32 } from "node:path";
+import { win32 } from "node:path";
 import { isE2eTestRuntime } from "../boot/dev-flags.js";
+import { platformFor } from "../shared/platform.js";
 
 export const AVE_NSIS_PER_MACHINE_MARKER_FILENAME =
   ".ave-nsis-per-machine-v1";
@@ -92,7 +93,7 @@ function isIsolatedAveHome(env: NodeJS.ProcessEnv, defaultAveHome: string, platf
   const override = env.AVE_HOME;
   if (override === undefined) return false;
   // Same normalization as `aveHome()`; Windows paths compare case-insensitively.
-  const pathApi = platform === "win32" ? win32 : posix;
+  const pathApi = platformFor(platform).paths;
   const resolved = pathApi.resolve(override);
   const real = pathApi.resolve(defaultAveHome);
   return platform === "win32"
