@@ -151,7 +151,7 @@ describe("BootstrapStatusPill", () => {
   it("leads an install refused because the folder's privacy is unverified to the home review, not the sandbox setting", () => {
     const onOpenPermissions = vi.fn();
     renderPill({ phase: "complete", installed: [], failed: [
-      { id: "meeting", error: "refused", consentRequired: { cause: "no-backend", platform: "win32" } },
+      { id: "meeting", error: "refused", consentRequired: { cause: "home-privacy-unverified", platform: "win32" } },
       { id: "notes", error: "refused", consentRequired: { cause: "home-privacy-unverified", platform: "win32" } },
     ] }, { onOpenPermissions });
     const pill = screen.getByTestId("bootstrap-status-pill");
@@ -161,6 +161,20 @@ describe("BootstrapStatusPill", () => {
     pill.click();
     expect(onOpenPermissions).toHaveBeenCalledWith();
   });
+  it("does not give one cause's reason to failures with different causes, and still leads to the home review", () => {
+    const onOpenPermissions = vi.fn();
+    renderPill({ phase: "complete", installed: [], failed: [
+      { id: "meeting", error: "refused", consentRequired: { cause: "no-backend", platform: "win32" } },
+      { id: "notes", error: "refused", consentRequired: { cause: "home-privacy-unverified", platform: "win32" } },
+    ] }, { onOpenPermissions });
+    const pill = screen.getByTestId("bootstrap-status-pill");
+    expect(pill.getAttribute("title")).toBe(translate("ko", "bootstrapStatusPill.consentRequiredMixed", {
+      names: "meeting, notes", tabPermissions: translate("ko", "settingsContent.tabPermissions"), homeTrustTitle: translate("ko", "permissionsTab.homeTrustTitle"),
+    }));
+    pill.click();
+    expect(onOpenPermissions).toHaveBeenCalledWith();
+  });
+
 
   it("retries the bootstrap when a plugin failed to install, and names it on hover", () => {
     const onRetry = vi.fn();

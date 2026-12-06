@@ -93,14 +93,14 @@ export function BootstrapStatusPill({
 
   const consent = status.failed.map((item) => item.consentRequired);
   if (consent.length > 0 && consent.every((item) => item !== undefined)) {
-    // Retrying cannot supply the approval, which the next attended turn asks for. The fix is the home repair when the folder's
-    // privacy is unverified, and OS isolation for this platform otherwise.
-    const home = consent.some((item) => item?.cause === "home-privacy-unverified");
-    const first = consent[0];
-    const key = home ? "bootstrapStatusPill.consentRequiredHomePrivacy"
-      : first?.cause === "readiness-deadline" ? "bootstrapStatusPill.consentRequiredReadinessDeadline"
-        : first?.platform === "win32" ? "bootstrapStatusPill.consentRequiredNoBackendWindows"
-          : first?.platform === "darwin" ? "bootstrapStatusPill.consentRequiredNoBackendMac" : "bootstrapStatusPill.consentRequiredNoBackendLinux";
+    // Retrying now cannot supply the approval; the next boot tries again. The fix is the home repair when the folder's privacy
+    // is unverified, and OS isolation for this platform otherwise. Failures with different causes share one generic text.
+    const keys = new Set(consent.map((item) => item?.cause === "home-privacy-unverified" ? "bootstrapStatusPill.consentRequiredHomePrivacy"
+      : item?.cause === "readiness-deadline" ? "bootstrapStatusPill.consentRequiredReadinessDeadline"
+        : item?.platform === "win32" ? "bootstrapStatusPill.consentRequiredNoBackendWindows"
+          : item?.platform === "darwin" ? "bootstrapStatusPill.consentRequiredNoBackendMac" : "bootstrapStatusPill.consentRequiredNoBackendLinux"));
+    const home = keys.has("bootstrapStatusPill.consentRequiredHomePrivacy");
+    const key = keys.size === 1 ? [...keys][0] : "bootstrapStatusPill.consentRequiredMixed";
     const title = t(key, {
       names: status.failed.map((item) => item.id).join(", "),
       tabPermissions: t("settingsContent.tabPermissions"),
