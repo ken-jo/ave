@@ -286,7 +286,7 @@ export async function collectRoundStream(
     const diagnostics = extractProviderErrorDiagnostics(err);
     return {
       kind: "stream_error",
-      userMessage: withProviderReason(classified, diagnostics.providerReason),
+      userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(classified, diagnostics.providerReason),
       classification: classified.category,
       providerError: withProviderErrorClassification(diagnostics, classified.category),
     };
