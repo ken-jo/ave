@@ -1,11 +1,9 @@
-// Platform facts match the inline expressions and owners they replace, for every OS on every host.
+// Per-OS platform facts contract, chosen by value on every host.
 import { afterEach, describe, expect, it } from "vitest";
 import { posix, win32 } from "node:path";
-import { foldPath } from "../windows-path-containment.js";
 import { hostPlatform, platformFor } from "../platform.js";
 
 const OSES = ["win32", "darwin", "linux"] as const;
-const PATHS = ["C:\\Users\\Alice\\", "c:/users/alice/./x", "C:", "\\\\?\\C:\\Work", "relative\\Dir", "/home/alice/Proj", ""];
 const MODES = [0o100755, 0o100700, 0o100600, 0o100644, 0o040500, 0o040777, 0o104700, 0];
 const PROC_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 
@@ -17,7 +15,7 @@ describe.each(OSES)("platformFor(%s)", (os) => {
   const facts = platformFor(os);
   const isWin = os === "win32";
 
-  it("matches the replaced ternaries", () => {
+  it("names the OS dialect, devices, executables, env keys and open flags", () => {
     expect(facts.os).toBe(os);
     expect(facts.paths).toBe(isWin ? win32 : posix);
     expect(facts.nullDevice).toBe(isWin ? "NUL" : "/dev/null");
@@ -29,11 +27,7 @@ describe.each(OSES)("platformFor(%s)", (os) => {
     expect(facts.posixOpenFlags(Number(undefined) | 0)).toBe(0);
   });
 
-  it("delegates path keys to windows-path-containment on win32 only", () => {
-    for (const path of PATHS) expect(facts.pathKey(path)).toBe(isWin ? foldPath(path) : path);
-  });
-
-  it("evaluates mode predicates exactly like the inline checks, for number and bigint", () => {
+  it("masks mode bits on POSIX and passes on win32, for number and bigint", () => {
     for (const raw of MODES) {
       for (const mode of [raw, BigInt(raw)] as const) {
         const n = Number(mode);

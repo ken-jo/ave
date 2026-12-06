@@ -1,12 +1,9 @@
 import { posix, win32 } from "node:path";
-import { foldPath } from "./windows-path-containment.js";
 
 // Pure (renderer-safe) per-OS facts. Choose by value with platformFor(); hostPlatform resolves process.platform on every access.
 export interface PlatformFacts {
   readonly os: NodeJS.Platform;
   readonly paths: typeof win32 | typeof posix;
-  /** win32: windows-path-containment.foldPath; POSIX: identity. Not for security decisions. */
-  pathKey(path: string): string;
   /** win32: upper-case (environment names are case-insensitive); POSIX: identity. */
   envKey(name: string): string;
   executableName(base: string): string;
@@ -31,7 +28,6 @@ const masked = (mode: number | bigint, mask: number): bigint => BigInt(mode) & B
 const WIN32_FACTS: PlatformFacts = {
   os: "win32",
   paths: win32,
-  pathKey: foldPath,
   envKey: (name) => name.toUpperCase(),
   executableName: (base) => `${base}.exe`,
   nullDevice: "NUL",
@@ -45,7 +41,6 @@ function posixFacts(os: NodeJS.Platform): PlatformFacts {
   return {
     os,
     paths: posix,
-    pathKey: (path) => path,
     envKey: (name) => name,
     executableName: (base) => base,
     nullDevice: "/dev/null",
