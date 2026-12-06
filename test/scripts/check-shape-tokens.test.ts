@@ -112,6 +112,17 @@ describe("check-shape-tokens", () => {
     expect(result.stderr).toContain("src/components/ui/mixed.tsx:2  rounded-[min(var(--radius-md),10px)]");
   });
 
+  it("treats every length unit, in any case, as a literal inside a token radius", () => {
+    const units = ["10PX", "1ch", "2dvh", "2svh", "2lvh", "3pt", "1cm", "4mm", "0.1in", "1Rem"];
+    const root = createRoot({
+      "src/components/ui/units.tsx": `${units.map((u, i) => `const r${i} = "rounded-[min(var(--radius-md),${u})]";`).join("\n")}\nconst ok = "rounded-[calc(var(--radius)*0.6)]";\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    for (const [i, u] of units.entries()) expect(result.stderr).toContain(`src/components/ui/units.tsx:${i + 1}  rounded-[min(var(--radius-md),${u})]`);
+    expect(result.stderr).not.toContain(`units.tsx:${units.length + 1}`);
+  });
+
   it("checks utilities a stylesheet pulls in with @apply, not its comments or declarations", () => {
     const root = createRoot({
       "src/styles.css": [

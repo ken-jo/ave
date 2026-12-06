@@ -28,7 +28,8 @@ const ARBITRARY_RADIUS = new RegExp(
   `${LEFT}rounded(?:-(?:[trblse]|[trbl][lr]|s[se]|e[se]))?-\\[(?!inherit\\])[^\\]\\s]*\\]`,
   "g",
 );
-const LITERAL_LENGTH = /(?<![A-Za-z0-9_-])[0-9.]+(?:px|rem|em|%|vh|vw)\b/;
+// Any CSS length unit, in any case (`10PX` is still 10px).
+const LITERAL_LENGTH = /(?<![A-Za-z0-9_-])[0-9.]+(?:px|rem|em|ex|ch|cap|ic|lh|rlh|%|vh|vw|vmin|vmax|dvh|dvw|svh|svw|lvh|lvw|cqw|cqh|cqi|cqb|cqmin|cqmax|pt|pc|cm|mm|q|in)(?![A-Za-z0-9_-])/i;
 function literalRadius(value) {
   if (!value.includes("var(--")) return true;
   return LITERAL_LENGTH.test(value.replace(/var\(--[A-Za-z0-9_-]+\)/g, ""));

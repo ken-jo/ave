@@ -40,6 +40,15 @@ describe("cn — elevation steps are shadows", () => {
     });
   }
 
+  it("merges token shadows with the elevation steps, last one winning", () => {
+    expect(cn("shadow-e1", "shadow-[var(--elevation-raised)]")).toBe("shadow-[var(--elevation-raised)]");
+    expect(cn("shadow-[var(--elevation-raised)]", "shadow-e2")).toBe("shadow-e2");
+    expect(cn("shadow-[var(--elevation-floating)]", "shadow-none")).toBe("shadow-none");
+    expect(cn("shadow-e3", "shadow-(--elevation-pane)")).toBe("shadow-(--elevation-pane)");
+    expect(cn("shadow-(--elevation-pane)", "shadow-[var(--elevation-raised)]")).toBe("shadow-[var(--elevation-raised)]");
+    expect(cn("shadow-[var(--elevation-raised)]", "shadow-black/20")).toBe("shadow-[var(--elevation-raised)] shadow-black/20");
+  });
+
   it("collapses two elevation steps down to the last one", () => {
     expect(cn("shadow-e1", "shadow-e3")).toBe("shadow-e3");
   });

@@ -41,11 +41,12 @@ const CSS_NAMED_COLORS = [
   "white", "whitesmoke", "yellow", "yellowgreen",
 ];
 const CSS_PATTERNS = [
+  // CSS function names are case-insensitive (`RGB(0 0 0)` is a colour), so every function pattern is too.
   ["css-hex-literal", /(?<![\w&-])#[0-9a-fA-F]{3,8}\b/g],
-  ["css-rgb-literal", /\brgba?\(\s*[0-9.]/g],
-  ["css-hsl-literal", /\bhsla?\(\s*[0-9.]/g],
-  ["css-color-function-literal", /\b(?:oklch|oklab|lch|lab|hwb)\(\s*[0-9.]/g],
-  ["css-color-space-literal", /\bcolor\(\s*[a-z0-9-]+\s+[0-9.]/g],
+  ["css-rgb-literal", /\brgba?\(\s*[0-9.]/gi],
+  ["css-hsl-literal", /\bhsla?\(\s*[0-9.]/gi],
+  ["css-color-function-literal", /\b(?:oklch|oklab|lch|lab|hwb)\(\s*[0-9.]/gi],
+  ["css-color-space-literal", /\bcolor\(\s*[a-z0-9-]+\s+[0-9.]/gi],
 ];
 const CSS_NAMED_COLOR = new RegExp(`(?<![\\w-])(?:${CSS_NAMED_COLORS.join("|")})(?![\\w-])`, "gi");
 

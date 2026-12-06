@@ -83,6 +83,15 @@ describe("check-color-tokens", () => {
     expect(result.stderr).toContain("src/styles.css:11  [css-color-function-literal] lch(5");
   });
 
+  it("matches colour functions in any case", () => {
+    const root = createRoot({ "src/styles.css": ".a { color: RGB(0 0 0); background: Hsl(210 20% 50%); border-color: OKLCH(0.5 0.1 20); outline-color: Color(srgb 1 0 0); }\n" });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    for (const hit of ["[css-rgb-literal] RGB(0", "[css-hsl-literal] Hsl(2", "[css-color-function-literal] OKLCH(0", "[css-color-space-literal] Color(srgb 1"]) {
+      expect(result.stderr).toContain(`src/styles.css:1  ${hit}`);
+    }
+  });
+
   it("accepts relative colours from a token, colour words in names, selectors and strings", () => {
     const root = createRoot({
       "src/styles.css": [
