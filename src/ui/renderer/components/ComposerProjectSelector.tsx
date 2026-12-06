@@ -113,7 +113,7 @@ export function ComposerProjectSelector({
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 gap-1 rounded-full px-2 text-caption text-input-bar-placeholder transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="h-6 gap-1 rounded-full px-2 text-caption text-input-bar-placeholder transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           aria-label={t("composerProjectSelector.triggerAriaLabel")}
           data-testid="composer-project-selector-trigger"
           data-selected={hasRealSelection ? "true" : "false"}
@@ -140,7 +140,7 @@ export function ComposerProjectSelector({
         align="start"
         sideOffset={6}
         forceMount
-        className="w-64 origin-bottom transition-[opacity,transform] duration-(--motion-normal) ease-(--motion-ease-out) motion-reduce:transition-none data-[state=closed]:pointer-events-none data-[state=closed]:opacity-0 data-[state=closed]:scale-95 data-[state=open]:opacity-100 data-[state=open]:scale-100"
+        className="w-64 origin-bottom transition-[opacity,transform] duration-(--motion-base) ease-enter motion-reduce:transition-none data-[state=closed]:pointer-events-none data-[state=closed]:opacity-0 data-[state=closed]:scale-95 data-[state=open]:opacity-100 data-[state=open]:scale-100"
         data-testid="composer-project-selector-menu"
       >
         {namedProjects.length > 0 ? (

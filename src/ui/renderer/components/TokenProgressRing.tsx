@@ -107,7 +107,7 @@ export function TokenProgressRing({
           strokeDasharray={circumference}
           strokeDashoffset={fillOffset}
           strokeLinecap="round"
-          style={{ transition: "stroke-dashoffset var(--motion-layout) var(--motion-ease-standard)" }}
+          style={{ transition: "stroke-dashoffset var(--motion-slow) var(--motion-ease-standard)" }}
         />
       </svg>
     </button>

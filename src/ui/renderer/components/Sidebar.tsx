@@ -1232,7 +1232,7 @@ export function Sidebar({
         tabIndex={overlayOpen ? -1 : undefined}
         className={[
           "ave-glass-tint ave-surface-raised relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none motion-reduce:transition-none",
-          isResizing ? "" : "transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-out)]",
+          isResizing ? "" : "transition-[width] duration-(--motion-base) ease-enter",
         ].join(" ")}
         style={{
           width: `${renderedWidth}px`,

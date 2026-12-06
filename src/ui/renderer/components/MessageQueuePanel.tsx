@@ -57,7 +57,7 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQ
       <button
         type="button"
         onClick={() => setExpanded((e) => !e)}
-        className="flex w-full min-w-0 items-center gap-2 rounded-t-[inherit] px-3 py-2 text-left text-micro transition-colors duration-(--motion-fast) ease-(--motion-ease-out) hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+        className="flex w-full min-w-0 items-center gap-2 rounded-t-[inherit] px-3 py-2 text-left text-micro transition-colors duration-(--motion-fast) ease-enter hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         aria-expanded={expanded}
       >
         {expanded ? (

@@ -28,8 +28,11 @@ const STATIC_TOKEN_SOURCES = {
   "--ave-tracking-micro": "--type-tracking-normal", "--ave-tracking-caption": "--type-tracking-normal", "--ave-tracking-body-sm": "--type-tracking-normal", "--ave-tracking-body": "--type-tracking-normal",
   "--ave-weight-normal": "--type-weight-normal", "--ave-weight-medium": "--type-weight-medium", "--ave-weight-semibold": "--type-weight-semibold",
   "--ave-space-1": "--space-1", "--ave-space-2": "--space-2", "--ave-space-3": "--space-3", "--ave-space-4": "--space-4",
-  "--ave-motion-fast": "--motion-fast", "--ave-motion-normal": "--motion-normal", "--ave-motion-slow": "--motion-slow", "--ave-motion-layout": "--motion-layout",
-  "--ave-motion-ease-standard": "--motion-ease-standard", "--ave-motion-ease-out": "--motion-ease-out", "--ave-motion-ease-in-out": "--motion-ease-in-out",
+  // Plugin motion names are SDK surface: they are only ever added to. `normal`, `layout` and `ease-in-out` predate the
+  // host's base/slow steps and the one standard curve, and keep publishing from those until the SDK retires them.
+  "--ave-motion-instant": "--motion-instant", "--ave-motion-fast": "--motion-fast", "--ave-motion-base": "--motion-base",
+  "--ave-motion-normal": "--motion-base", "--ave-motion-slow": "--motion-slow", "--ave-motion-layout": "--motion-slow",
+  "--ave-motion-ease-standard": "--motion-ease-standard", "--ave-motion-ease-out": "--motion-ease-out", "--ave-motion-ease-in-out": "--motion-ease-standard",
 } as const satisfies Partial<Record<AveTokenName, keyof typeof STATIC_DESIGN_TOKENS>>;
 
 export function schemeToHostTokens(theme: ResolvedTheme): Record<string, string> {

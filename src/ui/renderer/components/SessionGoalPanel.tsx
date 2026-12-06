@@ -134,7 +134,7 @@ export function SessionGoalPanel({
         data-action={action}
         aria-label={actionLabel}
         title={actionLabel}
-        className="shrink-0 rounded-full transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-70 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+        className="shrink-0 rounded-full transition-opacity duration-(--motion-fast) ease-standard hover:opacity-70 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
       >
         <ActionIcon className="h-3 w-3" />
       </button>

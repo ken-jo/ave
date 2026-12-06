@@ -422,7 +422,7 @@ export function TranscriptRenderer({
                 {showHoverActions ? (
                   <div
                     data-testid="user-message-actions"
-                    className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
+                    className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
                     {setEditingEntryIdx ? (
                       <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => setEditingEntryIdx(idx)}>
@@ -937,7 +937,7 @@ export function SummaryToast({ summary }: { summary: string }) {
       className="group w-full min-w-0 max-w-full text-foreground"
     >
       <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-lg text-micro font-medium normal-case tracking-normal text-muted-foreground marker:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform duration-(--motion-fast) ease-(--motion-ease-out) group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform duration-(--motion-fast) ease-enter group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
         <span className="inline-block lowercase first-letter:uppercase">{t("summaryToast.previousSummary")}</span>
       </summary>
       <div

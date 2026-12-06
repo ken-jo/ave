@@ -205,6 +205,28 @@
    * 1ms with `!important` (beating the inline design-token value), and
    * `@theme inline` emits this default as `var(--motion-fast)`. */
   --default-transition-duration: var(--motion-fast);
+  --default-transition-timing-function: var(--motion-ease-standard);
+
+  /* Motion curves as utilities: `ease-standard` (on-screen moves and every
+   * effect), `ease-enter` (arrivals, press-down), `ease-exit` (departures) and
+   * `ease-spring` (transforms only; an effect never overshoots). Tailwind's
+   * stock `ease-in|out|in-out|linear` are not tokens; check:motion-tokens
+   * rejects them. Durations have no theme namespace, so they are written
+   * `duration-(--motion-fast|base|slow|instant)`. */
+  --ease-standard: var(--motion-ease-standard);
+  --ease-enter: var(--motion-ease-out);
+  --ease-exit: var(--motion-ease-in);
+  --ease-spring: var(--motion-ease-spring);
+
+  /* Mount and unmount keyframes. An enter fills backwards only, so a finished
+   * arrival leaves nothing applied; an exit fills forwards so it holds its end
+   * until its owner (Radix Presence, EnterExit) removes the node. Exit is one
+   * step shorter than enter and travels half the distance. */
+  --animate-enter-rise: ave-enter-rise var(--motion-base) var(--motion-ease-out) backwards;
+  --animate-exit-sink: ave-exit-sink var(--motion-fast) var(--motion-ease-in) both;
+  --animate-enter-float: ave-enter-float var(--motion-base) var(--motion-ease-out) backwards;
+  --animate-exit-float: ave-exit-float var(--motion-fast) var(--motion-ease-in) both;
+  --animate-confirm: ave-confirm var(--motion-base) var(--motion-ease-out);
 }
 
 /* ─── Action color tokens ─────────────────────────────────────────────────
@@ -588,7 +610,6 @@
     --input-bar-focus: var(--ring);
     --input-bar-subtle: var(--muted);
     --input-bar-action: var(--foreground);
-    --motion-base: var(--motion-normal);
     /* Dev-only stacking tier above the z-50 overlay band. Only development tooling
      * (component labels) may use it, so a dev overlay still covers dialogs opened after it. */
     --z-dev-overlay: 60;
@@ -889,14 +910,20 @@
   @media (prefers-reduced-motion: reduce) {
     :root {
       transition: none;
+      /* Every motion step collapses to 1ms, not 0, so a Radix or notice exit
+       * that waits on animationend still gets it. Stagger collapses to 0.
+       * `--motion-loop` is deliberately absent: a loop at 1ms would strobe if
+       * its own stop rule were ever missed, so every loop is stopped by
+       * `animation: none` in its own reduced-motion rule instead. */
+      --motion-instant: 0ms !important;
       --motion-fast: 1ms !important;
-      --motion-normal: 1ms !important;
       --motion-base: 1ms !important;
       --motion-slow: 1ms !important;
-      --motion-layout: 1ms !important;
+      --motion-stagger: 0ms !important;
       --motion-ease-out: linear !important;
+      --motion-ease-in: linear !important;
       --motion-ease-standard: linear !important;
-      --motion-ease-in-out: linear !important;
+      --motion-ease-spring: linear !important;
     }
   }
 

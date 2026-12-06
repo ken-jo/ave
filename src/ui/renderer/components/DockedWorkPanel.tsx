@@ -5,12 +5,13 @@
  */
 import { forwardRef, useEffect, useState, type ReactNode, type RefObject } from "react";
 import { usePrefersReducedMotion } from "../hooks/use-prefers-reduced-motion.js";
+import { MOTION_MS } from "../theme/design-tokens.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { SIDE_PANEL_DEFAULT_WIDTH } from "../../../shared/side-panel.js";
 import { EdgeResizeBar } from "./EdgeResizeBar.js";
 
 /** How long the open and close transition runs; a close without a transition end settles after it. */
-const SIDE_PANEL_LAYOUT_TRANSITION_MS = 300;
+const SIDE_PANEL_LAYOUT_TRANSITION_MS = MOTION_MS.slow;
 
 export interface DockedPanelMotion {
   /** Mounted: from the first open until the close transition has finished. */
@@ -98,7 +99,7 @@ export const DockedPanelColumn = forwardRef<HTMLDivElement, {
         floating ? "absolute inset-y-0 right-0" : "relative self-stretch",
         resizing
           ? "transition-none"
-          : "transition-[width,opacity,transform] duration-[var(--motion-layout)] ease-[var(--motion-ease-out)] motion-reduce:transition-none",
+          : "transition-[width,opacity,transform] duration-(--motion-slow) ease-enter motion-reduce:transition-none",
         motion.expanded
           ? "pointer-events-auto translate-x-0 overflow-visible opacity-100"
           : `pointer-events-none translate-x-2 overflow-hidden ${mode === "overlay" ? "opacity-100" : "opacity-0"}`,

@@ -120,6 +120,14 @@ describe("appearance provider", () => {
     expect(schemeToHostTokens(theme)["--ave-motion-fast"]).toBe("120ms");
   });
 
+  it("keeps publishing the plugin motion names that predate the base and slow steps, from those steps", () => {
+    const tokens = schemeToHostTokens(applyAppearance(DEFAULT_APPEARANCE));
+    expect(tokens["--ave-motion-normal"]).toBe(tokens["--ave-motion-base"]);
+    expect(tokens["--ave-motion-layout"]).toBe(tokens["--ave-motion-slow"]);
+    expect(tokens["--ave-motion-ease-in-out"]).toBe(tokens["--ave-motion-ease-standard"]);
+    expect(tokens["--ave-motion-instant"]).toBe("0ms");
+  });
+
   it("requires the provider at required consumers", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(() => render(<Picker />)).toThrow("must be used inside");
