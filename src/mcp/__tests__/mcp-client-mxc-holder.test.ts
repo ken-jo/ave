@@ -19,7 +19,6 @@ const state = vi.hoisted(() => ({
   startTrusted: vi.fn(),
   jobHelperSpawn: vi.fn(),
   holderSpawn: vi.fn(),
-  legacySpawn: vi.fn(),
   posixWrap: vi.fn(),
   lifecycleGate: undefined as ((key: WindowsExtensionKey, route: string) => void) | undefined,
   legacyTarget: undefined as (() => import("node:child_process").ChildProcess) | undefined,
@@ -75,7 +74,6 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
   ...await original<typeof import("../../sandbox/wrap-bundled-command.js")>(),
   isMxcExtensionBackendSelected: () => state.selected,
   spawnMxcBundledHolder: (input: unknown) => state.holderSpawn(input),
-  spawnWindowsBundledProcess: (input: unknown) => state.legacySpawn(input),
   wrapBundledCommand: (input: unknown) => state.posixWrap(input),
 }));
 vi.mock("../../permissions/os-sandbox.js", async (original) => ({
@@ -158,7 +156,6 @@ beforeEach(() => {
   state.startTrusted.mockReset();
   state.jobHelperSpawn.mockReset();
   state.holderSpawn.mockReset();
-  state.legacySpawn.mockReset();
   state.posixWrap.mockReset();
   state.lifecycleGate = undefined;
   state.legacyTarget = undefined;
@@ -192,7 +189,6 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       windowsAttempt.commitCreate({ route, create });
     };
     state.holderSpawn.mockImplementation(startConfined);
-    state.legacySpawn.mockImplementation(startConfined);
     const connection = client({ id, command: process.execPath, args: ["fixture lifecycle gate"] });
     try {
       await expect(connection.connect()).rejects.toThrow("Fixture stopped at the lifecycle gate");
@@ -248,7 +244,6 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     const server = containedServer(LEGACY_HANDSHAKE);
     state.selected = outcome === "confined";
     state.holderSpawn.mockResolvedValue(server.holder);
-    state.legacySpawn.mockRejectedValue(new Error("Legacy start reached"));
     deferExtensionStart({
       key: `mcp-stdio:${id}`, identity: id, kind: "mcp-stdio", label: id, cause: "no-backend",
       trustedWindowsTakeover: { cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: id },
@@ -260,7 +255,6 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       else await trustedWindowsDesktopOwner.run({ sessionId: "desktop" },
         () => settlePendingExtensionStarts({ sessionId: "desktop", attended: true }));
       expect(state.holderSpawn).toHaveBeenCalledTimes(outcome === "confined" ? 1 : 0);
-      expect(state.legacySpawn).not.toHaveBeenCalled();
     } finally {
       await instance.disconnect();
     }
@@ -384,9 +378,7 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       expect(state.holderSpawn).not.toHaveBeenCalled();
 
       state.selected = false;
-      state.legacySpawn.mockRejectedValueOnce(new Error("Unexpected account replacement"));
       await expect(mcp.connect()).rejects.toThrow("Trusted Windows extension start was refused");
-      expect(state.legacySpawn).not.toHaveBeenCalled();
       expect(state.jobHelperSpawn).toHaveBeenCalledOnce();
     } finally {
       await mcp.disconnect();
@@ -432,7 +424,6 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
         expect.objectContaining({ kind: "mcp-stdio", cwd: cwd ?? sandboxRoot }), expect.any(Function));
       expect(fake.received.some(message => message.method === "initialize")).toBe(valid);
       expect(state.holderSpawn).not.toHaveBeenCalled();
-      expect(state.legacySpawn).not.toHaveBeenCalled();
       expect(isMcpServerWrapped("fs")).toBe(false);
     } finally {
       await instance.disconnect();
@@ -460,7 +451,6 @@ describe("contained MCP stdio server", () => {
     expect(state.holderSpawn.mock.calls[0]![0]).toMatchObject({ label: "mcp:fs", command: "ave-mcp-fs", args: ["--root", "C:\\data"],
       allowRead: [], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"], ownedReadRoots: [],
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fs" } });
-    expect(state.legacySpawn).not.toHaveBeenCalled();
     await mcp.disconnect();
     expect(server.holder.release).toHaveBeenCalledTimes(1);
     expect(isMcpServerWrapped("fs")).toBe(false);
@@ -615,7 +605,6 @@ describe("contained MCP stdio server", () => {
     const mcp = client();
     await expect(mcp.connect()).rejects.toThrow("Windows MCP admission requires the managed entry");
     expect(state.holderSpawn).not.toHaveBeenCalled();
-    expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
   it("starts a bash-form server as an ordinary holder on macOS, in the container and never on the wrap", async () => {
@@ -625,7 +614,6 @@ describe("contained MCP stdio server", () => {
     const mcp = client({ command: "bash" });
     await mcp.connect();
     expect(state.holderSpawn.mock.calls[0]?.[0]).toMatchObject({ label: "mcp:fs", command: "bash" });
-    expect(state.legacySpawn).not.toHaveBeenCalled();
     await mcp.disconnect();
   });
 
@@ -686,6 +674,5 @@ describe("MCP transport selection", () => {
     // The plain spawn of a missing program fails; the point is that neither holder route ran.
     await client({ command: "ave-mcp-missing-binary" }).connect().catch(() => undefined);
     expect(state.holderSpawn).not.toHaveBeenCalled();
-    expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 });
