@@ -1363,6 +1363,19 @@ describe("stale inherited access across the home", () => {
     expect(getAveHomeTrustReview()?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "inheritance-unchecked" });
   }, 120_000);
 
+  it.runIf(process.platform === "win32")("repairs an entry closed to reading its data without opening it for its data", async () => {
+    const { root } = staleFixture();
+    const sid = readWindowsDacls([root])[0]?.currentUserSid;
+    if (!sid) throw new Error("no current user SID");
+    const closed = join(root, "notes", "day", "one.md");
+    execFileSync(win32SystemBinary("icacls"), [closed, "/deny", `*${sid}:(RD)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    expect(readWindowsDacls([closed])[0]?.dacl?.aces.some((ace) => ace.sid === users)).toBe(false);
+  }, 120_000);
+
   it.runIf(process.platform === "win32")("skips an entry whose delete is pending, in the repair and its scan, instead of reporting it denied or unchecked", async () => {
     const { root } = staleFixture();
     const going = put(root, "notes/going.md", "x");

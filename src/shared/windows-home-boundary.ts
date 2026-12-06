@@ -845,9 +845,10 @@ public static class HomeDirectoryDacl {
     acl = next;
     return true;
   }
-  // READ_CONTROL, WRITE_DAC, FILE_READ_ATTRIBUTES, SYNCHRONIZE and FILE_LIST_DIRECTORY with full sharing: never DELETE, which an
-  // open handle (the process cwd among them) refuses to share.
-  private const uint ReinheritAccess = 0x00160081u;
+  // READ_CONTROL, WRITE_DAC, FILE_READ_ATTRIBUTES and SYNCHRONIZE with full sharing: never DELETE, which an open handle (the
+  // process cwd among them) refuses to share, and never a file's data (FILE_READ_DATA is FILE_LIST_DIRECTORY's bit), which a file
+  // closed to reading refuses. A directory is reopened to list it.
+  private const uint ReinheritAccess = 0x00160080u;
   // Walk below an open directory through handles that never follow a link: each entry is rewritten against its parent's DACL
   // (counts[0]), one that cannot be opened, read or written is left (counts[1]), and the deadline stops the walk (counts[2] = 1).
   // A link is neither followed nor rewritten. A protected directory is a boundary of its own and is entered only on request.
@@ -861,8 +862,9 @@ public static class HomeDirectoryDacl {
     public readonly System.Collections.Generic.List<string> Failed = new System.Collections.Generic.List<string>();
     public string StoppedAt;
     public void Left(string path, Exception error) {
-      var native = error as Win32Exception;
-      var list = native != null && native.NativeErrorCode == 5 ? Denied : Failed;
+      // Only a refusal of access is the entry's owner or permissions keeping the user out; anything else failed.
+      var native = error as NtStatusException;
+      var list = native != null && native.Status == unchecked((int)0xC0000022) ? Denied : Failed;
       if (list.Count < 12) list.Add(path);
     }
   }
@@ -884,7 +886,9 @@ public static class HomeDirectoryDacl {
           RawAcl next;
           bool isProtected;
           if (ReinheritObject(child, acl, isDirectory, user, stripForeign, out next, out isProtected)) counts[0]++;
-          if (isDirectory && next != null && (!isProtected || enterProtected)) ReinheritBelow(child, path, next, user, stripForeign, enterProtected, deadline, counts, log);
+          if (isDirectory && next != null && (!isProtected || enterProtected)) {
+            using (var listing = Reopen(child, 0x00120081u)) ReinheritBelow(listing, path, next, user, stripForeign, enterProtected, deadline, counts, log);
+          }
         }
       } catch (Exception error) { if (Vanished(error)) continue; counts[1]++; if (log != null) log.Left(path, error); }
     }
@@ -1033,7 +1037,7 @@ public static class HomeDirectoryDacl {
           bool isProtected;
           if (ReinheritObject(current, acl, directory, user, true, out rewritten, out isProtected)) counts[0]++;
           acl = rewritten;
-          if (last && directory) ReinheritBelow(current, acl, user, true, true, DateTime.UtcNow.AddMilliseconds(budgetMs), counts);
+          if (last && directory) using (var listing = Reopen(current, 0x00120081u)) ReinheritBelow(listing, acl, user, true, true, DateTime.UtcNow.AddMilliseconds(budgetMs), counts);
         }
       } finally { if (current != null) current.Dispose(); }
     }
