@@ -5,6 +5,9 @@ import type { Embedder } from './embedding.js';
 import { LOCAL_MODEL_ID, LOCAL_MODEL_REVISION, PREPROCESSING_REVISION } from './model-manifest.js';
 export const LOCAL_NAMESPACE: EmbeddingNamespace = Object.freeze({ source: 'local', modelId: LOCAL_MODEL_ID, modelRevision: LOCAL_MODEL_REVISION, preprocessingRevision: PREPROCESSING_REVISION, dimensions: 384 });
 const PROJECTION_SEED = 42;
+export function describeProjection(recordCount: number): GraphSnapshot['projection'] {
+  return { algorithm: 'umap', dimensions: 2, version: '1.4.0', seed: PROJECTION_SEED, parameters: { nNeighbors: Math.min(12, Math.max(0, recordCount - 1)), minDist: 0.1, nEpochs: 200 } };
+}
 export interface VectorCache { [key: string]: number[] }
 export const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 export const vectorKey = (record: MemoryMapRecord, namespace: EmbeddingNamespace): string => digest(JSON.stringify([record.memoryId, record.contentRevision, namespace]));
@@ -64,17 +67,17 @@ export async function buildGraph(input: GraphBuildInput, embedder: Embedder, onP
   }
   onProgress({ jobId: input.jobId, phase: 'neighbours', completed: 0, total: records.length });
   const edges = semanticLinks(records, vectors);
-  const parameters = { nNeighbors: Math.min(12, Math.max(0, records.length - 1)), minDist: 0.1, nEpochs: 200 };
+  const projection = describeProjection(records.length);
   let coordinates: number[][];
   if (records.length < 3) coordinates = records.map((_, i) => [i, 0]);
-  else coordinates = new UMAP({ ...parameters, nComponents: 2, random: seededRandom(PROJECTION_SEED), distanceFn: (a, b) => 1 - cosine(a, b) }).fit(vectors);
+  else coordinates = new UMAP({ ...projection.parameters, nComponents: projection.dimensions, random: seededRandom(projection.seed), distanceFn: (a, b) => 1 - cosine(a, b) }).fit(vectors);
   onProgress({ jobId: input.jobId, phase: 'projection', completed: records.length, total: records.length });
   if (coordinates.some(row => row.length !== 2 || row.some(n => !Number.isFinite(n)))) throw new Error('Invalid projection coordinates');
   const revision = catalogRevision(records);
   return { cache, snapshot: {
     snapshotId: digest(JSON.stringify([input.authorizationScopeId, revision, input.namespace, PROJECTION_SEED])), catalogRevision: revision, authorizationScopeId: input.authorizationScopeId,
     model: { id: input.namespace.modelId, revision: input.namespace.modelRevision, dimensions: input.namespace.dimensions, preprocessingRevision: input.namespace.preprocessingRevision, namespace: input.namespace },
-    projection: { algorithm: 'umap', dimensions: 2, version: '1.4.0', seed: PROJECTION_SEED, parameters }, status: 'ready',
+    projection, status: 'ready',
     coverage: { eligible: records.length, embedded: records.length, pending: 0, excluded: input.excluded },
     points: records.map(({ text: _text, ...record }, i) => ({ ...record, x: coordinates[i][0], y: coordinates[i][1] })), edges,
   } };

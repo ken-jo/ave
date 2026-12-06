@@ -1,18 +1,17 @@
-import { lstat } from 'node:fs/promises';
 import { isCommittedAtomicWriteError } from '../../lib/atomic-file.js';
-import { StoredMemoryGraphSchema } from '../../shared/memory-map-validation.js';
 import { retrieveMatches } from './retrieval.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { GraphSnapshot, MemoryBuildOutcome, MemoryBuildView, MemoryMapProgress, MemoryMapFilters, RetrievalAnswer, EmbeddingNamespace, MemoryMapRecord } from '../../shared/memory-map.js';
 import { openFeatureNamespace, writeFileAtomicAtPathAdmitted, type FeatureNamespaceHandle } from '../storage/feature-namespace.js';
-import { catalogRevision, LOCAL_NAMESPACE, vectorKey, type VectorCache } from './graph.js';
+import { catalogRevision, describeProjection, LOCAL_NAMESPACE, vectorKey, type VectorCache } from './graph.js';
 import { runMemoryWorker, type MemoryWorkerRunner, type OnInferenceAdmission } from './worker-client-win32.js';
 import type { MemoryWorkerTask } from './worker-client.js';
 import type { MemoryMapCatalog, ReadMemoryMapCatalog } from './catalog.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 import { MemoryMapHostError } from './errors.js';
-import { MAX_INFERENCE_TASK_BYTES } from './inference-request.js';
+import { MAX_INFERENCE_TASK_BYTES, planLocalEmbeddingBatch } from './inference-request.js';
+import { emptyStoredGraph, readStoredGraph, readStoredVectorCache, validateStoredGraph } from './stored-graph.js';
 import { registerModelBuild } from './model-manager-win32.js';
 import { ManagedExitUnconfirmedError } from '../managed-child-processes.js';
 import { MxcProcessCleanupError } from '../../permissions/mxc-extension-errors.js';
@@ -90,37 +89,6 @@ export class MemoryMapHost {
       this.clearGraph(catalog.authorizationScopeId, false);
     }
   }
-  private async readSaved() {
-    const absent = { cache: {}, snapshot: null };
-    if (this.pendingInvalidation !== undefined) return absent;
-    const raw = await this.namespace.readJson<unknown>('snapshot.json', absent);
-    if (raw === absent) {
-      try { await lstat(join(this.namespace.dir, 'snapshot.json')); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return absent; throw error; }
-      throw new Error('Stored memory graph is unreadable');
-    }
-    const parsed = StoredMemoryGraphSchema.safeParse(raw);
-    if (!parsed.success) throw new Error('Invalid stored memory graph');
-    return parsed.data;
-  }
-  private validateSnapshot(snapshot: GraphSnapshot, catalog: MemoryMapCatalog): void {
-    const records = new Map(catalog.records.map(record => [record.memoryId, record]));
-    const ids = new Set<string>();
-    if (snapshot.points.length !== records.size) throw new Error('Stored graph coverage differs from the catalog');
-    for (const point of snapshot.points) {
-      const record = records.get(point.memoryId);
-      if (!record || ids.has(point.memoryId) || record.contentRevision !== point.contentRevision) throw new Error('Stored graph memory identity is invalid');
-      ids.add(point.memoryId);
-      point.title = record.title; point.sourceKind = record.sourceKind; point.projectId = record.projectId; point.projectName = record.projectName;
-    }
-    const pairs = new Set<string>(); const degrees = new Map<string, number>();
-    for (const edge of snapshot.edges) {
-      const pair = JSON.stringify([edge.a, edge.b]);
-      if (!ids.has(edge.a) || !ids.has(edge.b) || edge.a >= edge.b || pairs.has(pair)) throw new Error('Stored graph edge identity is invalid');
-      pairs.add(pair);
-      for (const id of [edge.a, edge.b]) { const degree = (degrees.get(id) ?? 0) + 1; if (degree > 6) throw new Error('Stored graph degree exceeds its limit'); degrees.set(id, degree); }
-    }
-  }
   async get(readCatalog: ReadMemoryMapCatalog): Promise<GraphSnapshot | null> {
     const catalog = readCatalog();
     if (this.graphScope.id !== undefined && this.graphScope.id !== catalog.authorizationScopeId) {
@@ -157,10 +125,13 @@ export class MemoryMapHost {
     return building && this.matchesCatalog(building, catalog) ? building : null;
   }
 
+  private readSaved() {
+    return this.pendingInvalidation !== undefined ? emptyStoredGraph() : readStoredGraph(this.namespace);
+  }
   private statusSnapshot(snapshot: GraphSnapshot | null, catalog: MemoryMapCatalog): GraphSnapshot | null {
     if (!snapshot || !this.matchesCatalog(snapshot, catalog)) return null;
     const view = { ...snapshot, points: snapshot.points.map(point => ({ ...point })) };
-    this.validateSnapshot(view, catalog);
+    validateStoredGraph(view, catalog);
     return view;
   }
   private matchesCatalog(snapshot: GraphSnapshot, catalog: MemoryMapCatalog): boolean {
@@ -169,7 +140,7 @@ export class MemoryMapHost {
   }
   private readySnapshot(catalog: MemoryMapCatalog): GraphSnapshot | null {
     if (!this.snapshot || !this.matchesCatalog(this.snapshot, catalog)) return null;
-    this.validateSnapshot(this.snapshot, catalog);
+    validateStoredGraph(this.snapshot, catalog);
     return this.snapshot;
   }
   private async refreshSnapshot(catalog: MemoryMapCatalog, readCatalog: ReadMemoryMapCatalog): Promise<GraphSnapshot | null> {
@@ -220,18 +191,8 @@ export class MemoryMapHost {
     }
     for (let offset = 0; offset < missing.length;) {
       const start = offset;
-      const texts: string[] = [];
-      const task = { kind: 'embed-batch' as const, texts, jobId };
-      let taskBytes = Buffer.byteLength(JSON.stringify(task));
-      for (let index = start; index < missing.length; index++) {
-        const { record } = missing[index];
-        const text = `${record.title}\n${record.text}`;
-        const bytes = Buffer.byteLength(JSON.stringify(text)) + (texts.length ? 1 : 0);
-        if (taskBytes + bytes > MAX_INFERENCE_TASK_BYTES) break;
-        taskBytes += bytes;
-        texts.push(text);
-      }
-      if (!texts.length) throw new MemoryMapHostError('catalog-too-large');
+      const task = planLocalEmbeddingBatch(missing, start, jobId, MAX_INFERENCE_TASK_BYTES);
+      const { texts } = task;
 
       assertCurrent();
       const vectors = await runWorker<number[][]>(folder, task, signal, progress => {
@@ -290,7 +251,7 @@ export class MemoryMapHost {
     owner.snapshot = {
       snapshotId: owner.id, catalogRevision: revision, authorizationScopeId: catalog.authorizationScopeId,
       model: { id: selected.modelId, revision: selected.modelRevision, dimensions: selected.dimensions, preprocessingRevision: selected.preprocessingRevision, namespace: selected },
-      projection: { algorithm: 'umap', dimensions: 2, version: '1.4.0', seed: 42, parameters: { nNeighbors: Math.min(12, Math.max(0, catalog.records.length - 1)), minDist: 0.1, nEpochs: 200 } },
+      projection: describeProjection(catalog.records.length),
       status: 'building', coverage: { eligible: catalog.records.length, embedded: 0, pending: catalog.records.length, excluded: catalog.excluded }, points: [], edges: [],
     };
     let outcome: MemoryBuildOutcome = { kind: 'cancelled' };
@@ -308,11 +269,7 @@ export class MemoryMapHost {
       }
       assertCurrent();
       const saved = await this.readSaved();
-      const cache: VectorCache = {};
-      for (const [key, vector] of Object.entries(saved.cache)) {
-        if (!/^[a-f0-9]{64}$/.test(key) || !Array.isArray(vector) || vector.length !== saved.snapshot?.model.namespace.dimensions || vector.some(n => typeof n !== 'number' || !Number.isFinite(n))) throw new Error('Invalid stored vector cache');
-        cache[key] = vector;
-      }
+      const cache = readStoredVectorCache(saved);
       const publishProgress = (progress: MemoryMapProgress) => {
         const snapshot = owner.snapshot;
         if (snapshot && progress.phase === 'embedding') {
@@ -359,7 +316,7 @@ export class MemoryMapHost {
         assertBuildAdmission?.();
       };
       assertCanPublish();
-      this.validateSnapshot(result.snapshot, catalog);
+      validateStoredGraph(result.snapshot, catalog);
       await this.namespace.childDir('', { assertStillValid: assertCanPublish });
       const canPublish = () => { assertCanPublish(); return true; };
       // The admitted rename commits the graph and its build outcome together.

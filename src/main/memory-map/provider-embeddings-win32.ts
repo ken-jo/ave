@@ -7,10 +7,9 @@ import type { BeginMemoryWorker } from './build-registry-win32.js';
 import { vectorKey, type VectorCache } from './graph.js';
 import { MemoryMapHostError } from './errors.js';
 import type { ProviderEgress } from './provider-egress.js';
-import { ProviderEmbeddings as ProviderIntegration } from './provider-embeddings.js';
+import { EMBEDDING_BATCH_SIZE, ProviderEmbeddings as ProviderIntegration, selectProviderEmbeddingCache } from './provider-embeddings.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 
-const EMBEDDING_BATCH_SIZE = 16;
 export class ProviderEmbeddings {
   private readonly integration: ProviderIntegration;
 
@@ -50,17 +49,10 @@ export class ProviderEmbeddings {
 
   async build(catalog: MemoryMapCatalog, namespace: EmbeddingNamespace, saved: { snapshot: { model: { namespace: EmbeddingNamespace } } | null; cache: VectorCache }, signal: AbortSignal, onProgress: (progress: MemoryMapProgress) => void, assertAuthority: (batch: readonly MemoryMapRecord[]) => void, assertCatalog: () => void, beginWorker: BeginMemoryWorker) {
     const assertConsent = this.bindConsent(namespace, signal);
-    const records = [...catalog.records].sort((a, b) => a.memoryId.localeCompare(b.memoryId));
-    let selected = { ...namespace };
-    const stored = saved.snapshot?.model.namespace;
-    if (stored?.source === 'provider' && stored.providerId === selected.providerId && stored.modelId === selected.modelId && stored.modelRevision === selected.modelRevision && stored.preprocessingRevision === selected.preprocessingRevision) selected = stored;
-    const cache: VectorCache = {}; let completed = 0;
+    const { records, cache, missing, selected: cachedNamespace, completed: cachedCount } = selectProviderEmbeddingCache(catalog, namespace, saved);
+    let selected = cachedNamespace;
+    let completed = cachedCount;
     const jobId = 'provider-build';
-    const missing = records.filter(record => {
-      const key = vectorKey(record, selected); const vector = saved.cache[key];
-      if (selected.dimensions && vector?.length === selected.dimensions) { cache[key] = vector; completed++; return false; }
-      return true;
-    });
     for (let offset = 0; offset < missing.length; offset += EMBEDDING_BATCH_SIZE) {
       const batch = missing.slice(offset, offset + EMBEDDING_BATCH_SIZE);
       const assertBatch = () => { assertAuthority(batch); assertConsent(); };
