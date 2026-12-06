@@ -9,6 +9,11 @@ describe("McpTab command parsing", () => {
     ]);
   });
 
+  it("keeps a terminal backslash literal and refuses an unclosed quote", () => {
+    expect(parseCliWords("run trailing\\")).toEqual(["run", "trailing\\"]);
+    expect(() => parseCliWords('run "open')).toThrow();
+  });
+
   it("parses unquoted Windows executable paths with spaces as a single command", () => {
     expect(splitCommandLine(String.raw`C:\Program Files\tool\mcp.exe --port 3000 --mode json`)).toEqual([
       String.raw`C:\Program Files\tool\mcp.exe`,
