@@ -380,19 +380,6 @@
   initial-value: transparent;
 }
 
-/* ─── ave-marquee — overflow-only horizontal scroll for long banner text ───
-   Applied by MarqueeText only when the content is wider than its container.
-   The track is rendered twice side-by-side; translating it by exactly half
-   (-50%) yields a seamless loop. A leading + trailing pause is baked into the
-   keyframe timing (0–8% hold, 92–100% hold) so the text rests at each end.
-   prefers-reduced-motion: the component renders a static, truncated label
-   instead — see the @media block below, which also hard-stops the animation
-   should the class ever be applied under reduced motion. */
-@keyframes ave-marquee {
-  0%, 8%   { transform: translateX(0); }
-  92%, 100% { transform: translateX(-50%); }
-}
-
 @layer components {
   @media (prefers-reduced-motion: no-preference) {
     :root[data-motion="ready"] .ave-anim-message-in   { animation: ave-enter-rise var(--motion-base) var(--motion-ease-out) backwards; }
@@ -408,38 +395,6 @@
   .ave-surface-hairline { box-shadow: var(--surface-hairline); }
   .ave-surface-raised   { box-shadow: var(--elevation-raised); }
   .ave-surface-floating { box-shadow: var(--elevation-floating); }
-
-  /* Marquee: viewport clips, track holds the duplicated content and scrolls.
-     Duration is set inline by MarqueeText (proportional to overflow width) via
-     the `--ave-marquee-duration` custom property so longer text scrolls at a
-     steady speed rather than a fixed wall-clock loop. Hovering or keyboard
-     focus pauses it. */
-  .ave-marquee-viewport { overflow: hidden; }
-  .ave-marquee-fade {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent,
-      #000 0.875rem,
-      #000 calc(100% - 0.875rem),
-      transparent
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      #000 0.875rem,
-      #000 calc(100% - 0.875rem),
-      transparent
-    );
-  }
-  .ave-marquee-track {
-    display: inline-flex;
-    flex-wrap: nowrap;
-    white-space: nowrap;
-    will-change: transform;
-    animation: ave-marquee var(--ave-marquee-duration, 12s) linear infinite;
-  }
-  .ave-marquee-viewport:hover .ave-marquee-track,
-  .ave-marquee-viewport:focus-within .ave-marquee-track { animation-play-state: paused; }
 
   /* Height expand/collapse: works by toggling `data-expanded`. The upper bound
      is the optional `--expand-max-h`, which the element or any ancestor may set;
@@ -638,11 +593,6 @@
     box-shadow:
       var(--shadow-spotlight-reduced),
       0 0 0 100vmax hsl(var(--overlay) / var(--opacity-emphatic));
-  }
-  /* Marquee never scrolls under reduced motion. MarqueeText also renders the
-     static truncated variant in this case, so this is belt-and-suspenders. */
-  .ave-marquee-track {
-    animation: none;
   }
 }
 

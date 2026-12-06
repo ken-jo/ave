@@ -5,7 +5,7 @@ import { Badge } from "../../../components/ui/badge.js";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { X } from "lucide-react";
 import { t } from "../../../i18n/runtime.js";
-import { MarqueeText } from "./MarqueeText.js";
+import { TruncatedText } from "./TruncatedText.js";
 import { useWebSurfaceOccluder } from "../preview/use-web-surface-occluder.js";
 import { requestWebSurfaceLayout } from "../preview/web-surfaces.js";
 
@@ -221,7 +221,7 @@ export function NoticeToast({
       {wrap ? (
         <span className="min-w-0 flex-1 break-words text-left [overflow-wrap:anywhere]" data-testid="status-toast-message">{toast.message}</span>
       ) : (
-        <MarqueeText text={toast.message} className={`flex-1 text-left`} data-testid="status-toast-message" />
+        <TruncatedText text={toast.message} className={`flex-1 text-left`} data-testid="status-toast-message" />
       )}
       {openable ? (
         <button type="button" onClick={() => onOpen?.(toast)} className={linkClass} aria-label={t("statusBar.toastDetailsAction")} title={t("statusBar.toastDetailsAction")}>
