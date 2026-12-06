@@ -321,9 +321,21 @@ export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly
   const roots = pluginOwnedReadRoots();
   const { pluginsRoot, cacheRoot } = resolvePluginPaths();
   const own = [join(pluginsRoot, pluginId), join(cacheRoot, pluginId)];
-  return paths.filter((path) =>
-    roots.some((root) => within(root, path))
-    || (roots.some((root) => within(path, root)) && !own.some((ownRoot) => within(path, ownRoot))));
+  return paths.filter((spelled) => {
+    const path = windowsDriveSpelling(spelled);
+    return path === undefined
+      || roots.some((root) => within(root, path))
+      || (roots.some((root) => within(path, root)) && !own.some((ownRoot) => within(path, ownRoot)));
+  });
+}
+
+// The plain drive spelling of a `\\?\`, `\\.\` or loopback-share alias, so a lexical check compares it with drive paths; the path
+// itself for any other unaliased spelling; undefined, for the check to refuse, when no drive path provably names it.
+function windowsDriveSpelling(path: string): string | undefined {
+  const spelling = classifyWindowsSpelling(path);
+  if (spelling.kind === "ambiguous") return undefined;
+  if (spelling.driveAlias !== undefined) return spelling.driveAlias;
+  return spelling.kind === "device-opaque" || (spelling.kind === "share" && spelling.extended) ? undefined : path;
 }
 
 const admittedWindowsPolicies = new WeakMap<object, {
@@ -2359,7 +2371,9 @@ function assertWindowsGrantBoundaries(read: readonly string[], write: readonly s
   withLocalityDecision(() => {
     assertWindowsMachineRootWriteGrants(write);
     for (const path of read) {
-      if (windowsMachineRoots().some(root => foldPath(win32.resolve(path)) === foldPath(win32.resolve(root)))) {
+      const drivePath = windowsDriveSpelling(path);
+      if (drivePath === undefined) throw new Error(`Windows filesystem grant refuses a device or verbatim spelling: ${path}`);
+      if (windowsMachineRoots().some(root => foldPath(win32.resolve(drivePath)) === foldPath(win32.resolve(root)))) {
         throw new Error(`Windows filesystem grant refuses a machine root: ${path}`);
       }
       if ([...listAuthorizedWorkspaceRoots(), aveHome()]

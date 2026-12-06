@@ -168,6 +168,17 @@ describe("contained plugin worker", () => {
     expect(holders).toHaveLength(1);
   });
 
+  it.runIf(platform === "win32")("holds verbatim and device spellings of plugin storage to the same roots", async () => {
+    const { pluginsRoot } = resolvePluginPaths();
+    const start = (read: string) => spawnWorker({ ...spec("D:\\work\\a"), allowReadPaths: [read], control: "output-only-v1" });
+    const other = join(pluginsRoot, "other-plugin");
+    for (const read of [`\\\\?\\${other}`, `\\\\.\\${other}`, `//?/${other}`, `\\\\?\\${dirname(pluginsRoot)}`, `\\\\.\\${pluginsRoot.slice(0, 2)}`, `\\??\\${other}`]) {
+      await expect(start(read), read).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
+    }
+    await start(`\\\\?\\${join(pluginsRoot, "example-plugin", "dist")}`);
+    expect(holders).toHaveLength(1);
+  });
+
   it("ends the run on stop: in-flight calls are refused, the exit is reported, and changed grants start a new holder", async () => {
     const worker = await spawnWorker({ ...spec("D:\\work\\a"), control: "stdio-control-v1" });
     const exits: unknown[] = [];
