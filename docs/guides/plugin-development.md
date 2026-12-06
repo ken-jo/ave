@@ -355,8 +355,8 @@ extension installed from the artifact its snapshot pins, reading an LLM key its
 manifest declares in `hostSecrets.read` for the active vendor. Provider-preset
 keys are not in the table, and a local development install never qualifies.
 
-Local development installs (`installLocal`) are for authoring; to test the
-marketplace path, serve a repository to a development build
+[Run a linked build in Extension Studio](./local-plugin-development.md#run-a-linked-build)
+while authoring. To test the marketplace path, serve a repository to a development build
 ([Testing A Marketplace Locally](./local-marketplace-testing.md)).
 
 ## Auth Windows

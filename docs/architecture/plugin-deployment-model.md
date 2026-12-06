@@ -209,7 +209,7 @@ None of these has a development bypass.
 
 - `src/plugins/__tests__/registry-atomicity.test.ts`,
   `registry-manifest-path-trust.test.ts`, `load-time-bundle-integrity.test.ts`,
-  `plugin-install-receipt-git.test.ts`, `install-local.test.ts`,
+  `plugin-install-receipt-git.test.ts`, `legacy-local-install.test.ts`,
   `deployment-guard.test.ts`, `plugin-removal-transaction.test.ts`,
   `marketplace-update-recovery.test.ts`, `update-detector.test.ts`
 - `src/plugins/revocation/__tests__/revocation-registry.test.ts`

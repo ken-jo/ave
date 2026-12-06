@@ -1,4 +1,5 @@
 /** Git installs use the artifact transaction and v4 provenance receipt without envelope verification. */
+import { PluginMarketplaceService } from "../marketplace.js";
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -14,9 +15,8 @@ import type { PluginPaths } from "../plugin-paths.js";
 import { installReceiptPath, verifyInstallReceipt } from "../plugin-install-receipt.js";
 import * as receiptStore from "../plugin-install-receipt.js";
 import * as updateRecovery from "../marketplace-update-recovery.js";
-import { backgroundEffectSubject, PluginBackgroundEffectApprovals } from "../plugin-background-effects.js";
 import { readPluginRegistry, updatePluginRegistry } from "../registry.js";
-import { MissingDependenciesError, MissingPluginDependenciesError, type PluginManifest } from "../types.js";
+import { MissingDependenciesError, MissingPluginDependenciesError } from "../types.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { PluginArtifactStore } from "../plugin-artifact-store.js";
@@ -28,10 +28,8 @@ import {
   agentPluginsDocument,
   makeTestPluginPaths,
   PLUGIN_DATA_FIXTURE,
-  preparedActivationOptionsForTest,
   readPluginDataFixture,
   seedPluginDataFixture,
-  TestPluginMarketplaceService,
 } from "./test-helpers.js";
 
 const SNAPSHOT = "a".repeat(40);
@@ -106,7 +104,7 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
   let pluginsDir: string;
   let cacheRoot: string;
   let registryPath: string;
-  let service: TestPluginMarketplaceService;
+  let service: PluginMarketplaceService;
   let paths: PluginPaths;
   let priorEnv: string | undefined;
 
@@ -121,7 +119,7 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     await mkdir(pluginsDir, { recursive: true });
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
     paths = makeTestPluginPaths({ rootDir: testDir, cacheRoot });
-    service = new TestPluginMarketplaceService(paths);
+    service = new PluginMarketplaceService(paths);
   });
 
   afterEach(async () => {
@@ -575,59 +573,21 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     expect(failure).toBe(other);
   });
 
-  it("drops the origin when a local build replaces a git install", async () => {
+  it("clears the legacy development stamp when switching to a marketplace source", async () => {
     await install(plan());
-    const source = join(testDir, "src-alpha");
-    await mkdir(join(source, "dist"), { recursive: true });
-    await writeFile(
-      join(source, "plugin.json"),
-      JSON.stringify(agentPluginsDocument({ id: "alpha", name: "Alpha", version: "2.0.0", description: "local", entry: "dist/index.js", tools: [] })),
-    );
-    await writeFile(join(source, "dist", "index.js"), ENTRY_JS);
-    await service.installLocal(source, preparedActivationOptionsForTest);
-    const local = await entry();
-    expect(local).toMatchObject({ installSource: "local-dev" });
-    expect(local?.origin).toBeUndefined();
-  });
-
-  // A local stamp left on a git entry would be kept by the next local install, so an approval for the first one would match it.
-  it("clears a local install stamp when a git install replaces it, so the next local install and its approval are new", async () => {
-    const source = join(testDir, "src-alpha");
-    await mkdir(join(source, "dist"), { recursive: true });
-    await writeFile(
-      join(source, "plugin.json"),
-      JSON.stringify(agentPluginsDocument({ id: "alpha", name: "Alpha", version: "2.0.0", description: "local", entry: "dist/index.js", tools: [] })),
-    );
-    await writeFile(join(source, "dist", "index.js"), ENTRY_JS);
-    const manifest = {
-      id: "alpha", name: "Alpha", version: "2.0.0", entry: "dist/index.js", description: "local", tools: [],
-      capabilities: ["background:call-llm"],
-    } as unknown as PluginManifest;
-    await service.installLocal(source, preparedActivationOptionsForTest);
-    const first = await entry();
-    expect(first?.installedAt).toEqual(expect.any(String));
-    const approvals = new PluginBackgroundEffectApprovals(join(testDir, "background-effects.json"));
-    approvals.approve(backgroundEffectSubject(manifest, first, true));
-    expect(new PluginBackgroundEffectApprovals(join(testDir, "background-effects.json"))
-      .isApproved(backgroundEffectSubject(manifest, first, true))).toBe(true);
-
-    await service.installGitPlugin(plan(), {
-      stage: async (p) => staged(p),
+    await updatePluginRegistry(registryPath, (registry) => {
+      registry.plugins = registry.plugins.map((local) => ({
+        ...local, installSource: "local-dev", origin: undefined, installedAt: new Date(0).toISOString(),
+      }));
+    });
+    await service.installGitPlugin(plan("2.0.0"), {
+      stage: async (candidate) => staged(candidate),
       activatePreparedArtifact: activateAndCommitPreparedPluginForTest,
       switchSource: true,
     });
     const git = await entry();
     expect(git).toMatchObject({ installSource: "user", origin: { sourceId: "acme" } });
     expect(git?.installedAt).toBeUndefined();
-
-    await new Promise((resolve) => setTimeout(resolve, 2));
-    await service.installLocal(source, preparedActivationOptionsForTest);
-    const second = await entry();
-    expect(second).toMatchObject({ installSource: "local-dev", manifestSha256: first?.manifestSha256 });
-    expect(second?.installedAt).toEqual(expect.any(String));
-    expect(second?.installedAt).not.toBe(first?.installedAt);
-    expect(new PluginBackgroundEffectApprovals(join(testDir, "background-effects.json"))
-      .isApproved(backgroundEffectSubject(manifest, second, true))).toBe(false);
   });
 
   it.each([

@@ -1,4 +1,5 @@
 /** Uninstall must restore every staged registry-owned path if the registry changes before removal commits. */
+import { PluginMarketplaceService } from "../marketplace.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -11,7 +12,6 @@ import {
   agentPluginsDocument,
   makeTestPluginPaths,
   makeTestTreeWritable,
-  TestPluginMarketplaceService,
 } from "./test-helpers.js";
 import * as removalTransaction from "../plugin-removal-transaction.js";
 
@@ -40,7 +40,7 @@ describe("PluginMarketplaceService uninstall()", () => {
 
   function makeService() {
     const paths = makeTestPluginPaths({ rootDir: testDir, pluginsRoot: installedDir, cacheRoot });
-    return { service: new TestPluginMarketplaceService(paths) };
+    return { service: new PluginMarketplaceService(paths) };
   }
 
   it("reads effective-config inputs from a disabled installed manifest without a runtime", async () => {

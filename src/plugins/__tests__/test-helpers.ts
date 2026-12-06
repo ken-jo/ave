@@ -117,10 +117,6 @@ export const activateAndCommitPreparedPluginForTest: PreparedMarketplacePluginAc
     };
   };
 
-export const preparedActivationOptionsForTest = Object.freeze({
-  activatePreparedArtifact: activateAndCommitPreparedPluginForTest,
-});
-
 /** Materialize runtime directories at the final root before commit, matching real candidate activation, plus the run/
  * directory an older host left behind: no current host creates it, but activation must still carry it unchanged. */
 export function materialiseCandidateRuntimeDirsForTest(
@@ -132,17 +128,6 @@ export function materialiseCandidateRuntimeDirsForTest(
   const legacyRunDir = resolve(dirname(dataDir), PLUGIN_WORKER_RUN_DIR_NAME);
   mkdirSync(legacyRunDir, { recursive: true, mode: 0o700 });
   return { dataDir, socketDir: resolvePluginSocketDir(dataDir), legacyRunDir };
-}
-
-/** Keep test lifecycle defaults here without weakening production activation requirements. */
-export class TestPluginMarketplaceService extends PluginMarketplaceService {
-  override installLocal(...args: Parameters<PluginMarketplaceService["installLocal"]>) {
-    const [sourcePath, options] = args;
-    return super.installLocal(
-      sourcePath,
-      options ?? preparedActivationOptionsForTest,
-    );
-  }
 }
 
 /** Expand names into pure model-and-app-visible tools with empty input schemas. */
@@ -905,7 +890,7 @@ export class TestPluginRuntime extends PluginRuntime {
 }
 
 export function makeTestPluginMarketplaceService(rootDir: string): PluginMarketplaceService {
-  return new TestPluginMarketplaceService(makeTestPluginPaths({ rootDir }));
+  return new PluginMarketplaceService(makeTestPluginPaths({ rootDir }));
 }
 
 /** Flat and nested binary state in both data/ and storage/ must survive root swaps. */

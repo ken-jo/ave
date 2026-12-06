@@ -1,3 +1,4 @@
+import { PluginMarketplaceService } from "../../plugins/marketplace.js";
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
 import fs, { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,7 +26,7 @@ import type { PluginManifest } from "../../plugins/types.js";
 import { treeDigest, type PluginInstallPlan } from "../../marketplace/resolve/plugin-ladder.js";
 import { verifyInstallReceipt } from "../../plugins/plugin-install-receipt.js";
 import {
-  activateAndCommitPreparedPluginForTest, agentPluginsDocument, makeTestPluginPaths, TestPluginMarketplaceService,
+  activateAndCommitPreparedPluginForTest, agentPluginsDocument, makeTestPluginPaths,
 } from "../../plugins/__tests__/test-helpers.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { approvalSurfaceRegistry } from "../../permissions/approval-surface-registry.js";
@@ -163,7 +164,7 @@ async function installOutputPlugin(source: "git" | "folder", root: string, manif
   const cacheRoot = join(pluginsRoot, ".cache");
   mkdirSync(pluginsRoot);
   writeFileSync(join(pluginsRoot, "registry.json"), JSON.stringify({ version: 1, plugins: [] }));
-  const service = new TestPluginMarketplaceService(makeTestPluginPaths({ rootDir: root, cacheRoot }));
+  const service = new PluginMarketplaceService(makeTestPluginPaths({ rootDir: root, cacheRoot }));
   const authority = { capabilities: [], requires: { minAppVersion: "0.12.0", hostProtocol: "5" } };
   const revision = source === "folder" ? `local-${"a".repeat(64)}` : "a".repeat(40);
   const plan: PluginInstallPlan = {
