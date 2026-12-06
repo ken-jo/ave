@@ -4,7 +4,7 @@ import type { TileSession } from "../components/chat-group-session-registry.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { AveApi } from "../types.js";
 import { historyToEntries } from "../utils/history.js";
-import { isRefusedChatHistory, type LiveChatHistory, type LiveChatHistoryReply } from "../../../shared/chat-history.js";
+import { isRefusedChatHistory, type LiveChatHistory, type LiveChatHistoryReply } from "../../../shared/chat-history-types.js";
 import { projectRootEquals } from "../../../shared/project-identity.js";
 import {
   SESSION_FAMILIES,

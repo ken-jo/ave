@@ -15,7 +15,7 @@ import type {
   ContinueAuthority,
   UserKeyboardIntentSnapshot,
 } from "../shared/chat-origin.js";
-import type { LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history.js";
+import type { LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../shared/subagent-transcript.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";

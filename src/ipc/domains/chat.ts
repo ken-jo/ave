@@ -37,7 +37,7 @@ import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admi
 import { listCustomCommands } from "../../core/custom-commands.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
-import type { LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history.js";
+import type { LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
