@@ -166,6 +166,31 @@ describe("Loader", () => {
     }
   });
 
+  it("does not take arrived content away when the reveal delay passes in the same turn as the data", () => {
+    // Regression: the reveal timer could fire after the data had arrived but before the hook's effects cleared it, and
+    // the minimum hold then replaced the content with the loading state for 300ms. Here the data and the 100ms mark
+    // land in one batch; the loading state was never on screen, so nothing may be held.
+    vi.useFakeTimers();
+    try {
+      const seen: string[] = [];
+      const { rerender } = renderHook(({ loading }) => {
+        const phase = useLoadingReveal(loading);
+        seen.push(phase);
+        return phase;
+      }, { initialProps: { loading: true } });
+      act(() => { vi.advanceTimersByTime(LOADING_REVEAL_DELAY_MS - 1); });
+      act(() => {
+        rerender({ loading: false });
+        vi.advanceTimersByTime(1);
+      });
+      act(() => { vi.advanceTimersByTime(LOADING_MIN_VISIBLE_MS * 2); });
+      expect(seen).not.toContain("shown");
+      expect(seen.at(-1)).toBe("settled");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("marks the folder loading states as a busy status region", () => {
     const root = join(__dirname, "../../..");
     for (const [rel, testId] of [["ui/renderer/components/folder-view/FolderColumn.tsx", "folder-column-loading"], ["ui/renderer/components/folder-view/FileViewer.tsx", "folder-viewer-loading"]] as const) {

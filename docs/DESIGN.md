@@ -141,8 +141,10 @@
     through `useLoadingReveal` (`src/components/ui/loader.tsx`): nothing but an empty `aria-busy`
     region for the first 100ms, then the loading state as a `role="status"` `aria-busy` region for
     at least 300ms, so neither a fast load nor one that ends just after the delay flashes it. These
-    are appearance timings, not motion, so they hold under reduced motion too. Waits that are
-    known to be slow show at once.
+    are appearance timings, not motion, so they hold under reduced motion too. The minimum only
+    holds a loading state that was actually on screen; content that arrived before then is never
+    hidden. Only a first load with nothing to show uses it: content already on screen stays while it
+    reloads. Waits that are known to be slow show at once.
   - Pane-local notices fade on `--motion-fast` without changing layout, using opacity and
     transform above conversation docks. Each stays mounted through its exit.
 - Keycaps: every shortcut shown as keys is the `Kbd` primitive (`src/components/ui/kbd.tsx`) —

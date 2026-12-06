@@ -62,7 +62,9 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
 }, ref) {
   const { t, locale } = useTranslation();
   const name = column.dir.split(/[\\/]/).filter(Boolean).pop() ?? column.dir;
-  const loadingPhase = useLoadingReveal(column.status === "loading");
+  // Only a first load with nothing to show yet waits and shows the loading state; a column that already has entries
+  // keeps them on screen while it is listed again.
+  const loadingPhase = useLoadingReveal(column.status === "loading" && column.entries.length === 0);
   const body = (() => {
     if (loadingPhase === "waiting") return <div aria-busy="true" className="flex-1" />;
     if (loadingPhase === "shown") {

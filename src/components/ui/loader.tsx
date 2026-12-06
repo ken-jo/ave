@@ -1,5 +1,5 @@
 import { Loader2, type LucideIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { cn } from "../../lib/utils.js";
 
 /** The icon steps of DESIGN.md: 12px beside captions, 14px in dense chrome, 16px in comfortable rows. */
@@ -47,38 +47,33 @@ export const LOADING_MIN_VISIBLE_MS = 300;
  */
 export type LoadingPhase = "waiting" | "shown" | "settled";
 
-/** When a usually-fast load shows its loading state: after the reveal delay, and then for at least the minimum time. */
+/**
+ * When a usually-fast load shows its loading state: after the reveal delay, and then for at least the minimum time.
+ *
+ * The minimum only holds a loading state that was actually on screen. The reveal timer can fire after the data has
+ * arrived but before this hook's effects have run (the result rendered, the timer was not yet cleared); that late
+ * reveal must not take the content away again. So the timer only marks the delay as passed, the phase is derived from
+ * `loading` in render, and the hold starts from the commit that really showed the loading state.
+ */
 export function useLoadingReveal(loading: boolean): LoadingPhase {
-  const [phase, setPhase] = useState<LoadingPhase>(loading ? "waiting" : "settled");
-  const shownAt = useRef<number | null>(null);
+  const [delayPassed, setDelayPassed] = useState(false);
+  const [shownSince, setShownSince] = useState<number | null>(null);
+  const phase: LoadingPhase = loading
+    ? (delayPassed || shownSince !== null ? "shown" : "waiting")
+    : (shownSince !== null ? "shown" : "settled");
+  useLayoutEffect(() => {
+    if (phase === "shown" && shownSince === null) setShownSince(Date.now());
+  }, [phase, shownSince]);
   useEffect(() => {
     if (loading) {
-      if (shownAt.current !== null) {
-        setPhase("shown");
-        return;
-      }
-      setPhase("waiting");
-      const reveal = setTimeout(() => {
-        shownAt.current = Date.now();
-        setPhase("shown");
-      }, LOADING_REVEAL_DELAY_MS);
+      if (delayPassed || shownSince !== null) return;
+      const reveal = setTimeout(() => setDelayPassed(true), LOADING_REVEAL_DELAY_MS);
       return () => clearTimeout(reveal);
     }
-    const settle = () => {
-      shownAt.current = null;
-      setPhase("settled");
-    };
-    const remaining = shownAt.current === null ? 0 : shownAt.current + LOADING_MIN_VISIBLE_MS - Date.now();
-    if (remaining <= 0) {
-      settle();
-      return;
-    }
-    const hold = setTimeout(settle, remaining);
+    if (delayPassed) setDelayPassed(false);
+    if (shownSince === null) return;
+    const hold = setTimeout(() => setShownSince(null), Math.max(0, shownSince + LOADING_MIN_VISIBLE_MS - Date.now()));
     return () => clearTimeout(hold);
-  }, [loading]);
-  // The render before the effect runs already follows `loading`, so content never shows stale and a finished fast load
-  // never renders an empty waiting frame.
-  if (loading && phase === "settled") return "waiting";
-  if (!loading && phase === "waiting") return "settled";
+  }, [loading, delayPassed, shownSince]);
   return phase;
 }
