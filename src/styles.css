@@ -1388,7 +1388,7 @@ html[data-glass] .ave-glass-tint .ave-sidebar-warning {
 /* An overlaying sidebar floats over a conversation, not over the material:
  * a see-through card there would print the transcript under the list. */
 html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
-  background-color: hsl(var(--card));
+  background-color: hsl(var(--surface));
 }
 html[data-glass] .ave-glass-tint ::-webkit-scrollbar-track {
   background-color: transparent;
@@ -1408,7 +1408,7 @@ html[data-glass] .ave-glass-tint ::-webkit-scrollbar-thumb {
     background-color: hsl(var(--background));
   }
   html[data-glass] .ave-glass-tint {
-    background-color: hsl(var(--card));
+    background-color: hsl(var(--surface));
   }
 }
 

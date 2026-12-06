@@ -390,6 +390,15 @@ describe("curated color schemes", () => {
     expect(depth(surfaces.sink)).toBeCloseTo(-0.075, 2);
     expect(depth(tokens.card)).toBeCloseTo(0, 3);
   });
+  it("paints the glass tint and its opaque fallbacks with the same surface", () => {
+    // At tint 100, under reduce-transparency and as an overlay the same element must be the same colour.
+    const css = readRepoFile("src/styles.css");
+    const rules = [...css.matchAll(/([^{}]*\.ave-glass-tint)\s*\{([^}]*)\}/g)]
+      .map(([, selector = "", body = ""]) => [selector.replace(/\/\*[\s\S]*?\*\//g, "").trim(), /background-color:\s*([^;]+);/.exec(body)?.[1] ?? ""] as const)
+      .filter(([, paint]) => paint.includes("var(--"));
+    expect(rules.length).toBeGreaterThanOrEqual(3);
+    for (const [selector, paint] of rules) expect(paint, selector).toMatch(/^hsl\(var\(--surface\)/);
+  });
   it("lets glass swap only the signal graphic for a 3:1 colour, never a text colour", () => {
     // Inside the glass tint, every token a text utility reads must point at a glass colour solved for body text; the
     // signal graphics (halo, dot ring) are declared again there so they draw with the glass fill, not the opaque one.
