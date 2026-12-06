@@ -756,6 +756,25 @@ Plugin UIs own their components and styles. The host provides standard MCP Apps 
 - Host context also carries `locale`. Keep strings externalized and use that value to select the panel's UI language.
 - The `--ave-*` type tokens mirror the host's own steps exactly: `--ave-text-micro`/`--ave-leading-micro`/`--ave-tracking-micro` are what host `text-micro` renders, and every `--ave-tracking-*` step is normal (0em). Wide tracking is opt-in on the host (`tracking-(--type-tracking-wide)`) and has no plugin token; a panel that wants it sets its own letter-spacing.
 
+### Motion tokens
+Every `--ave-motion-*` name keeps publishing; new names are only ever added. The motion scale changed some published
+values (no name was removed or renamed):
+
+| Token | Before | Now |
+|---|---|---|
+| `--ave-motion-fast` | 120ms | 120ms (unchanged) |
+| `--ave-motion-normal` | 180ms | 200ms (follows `--ave-motion-base`) |
+| `--ave-motion-slow` | 240ms | 320ms |
+| `--ave-motion-layout` | 300ms | 320ms (follows `--ave-motion-slow`) |
+| `--ave-motion-ease-standard` | `cubic-bezier(0.2, 0, 0, 1)` | unchanged |
+| `--ave-motion-ease-out` | `cubic-bezier(0.22, 1, 0.36, 1)` | `cubic-bezier(0.05, 0.7, 0.1, 1)` |
+| `--ave-motion-ease-in-out` | `cubic-bezier(0.4, 0, 0.2, 1)` | `cubic-bezier(0.2, 0, 0, 1)` (follows `--ave-motion-ease-standard`) |
+| `--ave-motion-instant` | — (new) | 0ms |
+| `--ave-motion-base` | — (new) | 200ms |
+
+Prefer `--ave-motion-base` and `--ave-motion-ease-standard` in new panels; `normal`, `layout` and `ease-in-out` are
+aliases kept for existing plugins.
+
 ### Chrome ownership
 - The host draws the page chrome: sidebar entry, `PageShell` title/back control for plugin pages, and panel framing. **Do not draw a second page title bar or back button inside your panel** — your surface starts inside the content area.
 - Inline, fullscreen, picture-in-picture, and side-panel presentation are host decisions; the same panel markup must work across them.
