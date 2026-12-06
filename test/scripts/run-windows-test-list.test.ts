@@ -25,7 +25,7 @@ describe("Windows test shard runner entry point", () => {
   const runner = join(root, "scripts/run-windows-test-list.mjs");
   function run(env: Record<string, string>, args: string[] = []) {
     const base = Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => !key.startsWith("AVE_WINDOWS_TEST_") && key !== "AVE_CI_TEST_ONLY_PLAN"));
+      .filter(([key]) => !key.startsWith("AVE_WINDOWS_") && key !== "GITHUB_EVENT_NAME" && key !== "AVE_CI_TEST_ONLY_PLAN"));
     return spawnSync(process.execPath, [runner, ...args], { cwd: root, encoding: "utf8", env: { ...base, ...env } });
   }
   function withPlan(mutate: (plan: ReturnType<typeof planWindowsTests>) => void, check: (path: string) => void) {

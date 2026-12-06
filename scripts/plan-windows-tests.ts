@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
+import { readWindowsCiPlan, windowsDefaultSelection } from "./lib/windows-test-requirements.mjs";
 import { assertWindowsPlan, defaultWindowsSuites, tierWindowsSuites, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TEST_WORKERS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, type WindowsPlanTier, type WindowsTestPlan } from "./run-windows-test-list.mjs";
 
 export const WINDOWS_TEST_TIMES = "config/windows-test-times.json";
@@ -74,8 +75,7 @@ function assignShards(ids: readonly number[], files: readonly string[], weight: 
   }));
 }
 
-export function planWindowsTests(collected: readonly string[], duration: WindowsTestDuration = () => FALLBACK_MS, tiers: readonly WindowsPlanTier[] = []): WindowsTestPlan {
-  const suites = defaultWindowsSuites(collected);
+export function planWindowsTests(collected: readonly string[], duration: WindowsTestDuration = () => FALLBACK_MS, tiers: readonly WindowsPlanTier[] = [], suites: readonly string[] = defaultWindowsSuites(collected)): WindowsTestPlan {
   const plan = {
     suites: suites.length,
     shards: assignShards(WINDOWS_TEST_SHARDS, suites, file => FALLBACK_MS + duration(file)),
@@ -83,7 +83,7 @@ export function planWindowsTests(collected: readonly string[], duration: Windows
     tierShards: tiers.length === 0 ? [] : assignShards(WINDOWS_TIER_TEST_SHARDS, tierWindowsSuites(collected, tiers),
       file => FALLBACK_MS + duration(file, NATIVE_TIER_TESTS.includes(file) ? "native" : "census")),
   };
-  assertWindowsPlan(plan, collected, tiers);
+  assertWindowsPlan(plan, collected, tiers, suites);
   return plan;
 }
 
@@ -102,7 +102,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (!output) throw new Error("Expected a Windows plan output file");
   const root = resolve(import.meta.dirname, "..");
   const times = JSON.parse(readFileSync(resolve(root, WINDOWS_TEST_TIMES), "utf8")) as WindowsTestTimes;
-  const plan = planWindowsTests(collectedVitestFiles(root), windowsTestDurations(times), windowsPlanTiers(process.env.AVE_WINDOWS_TEST_TIERS));
+  const collected = collectedVitestFiles(root);
+  const eventName = process.env.GITHUB_EVENT_NAME;
+  const impact = eventName === "pull_request" ? readWindowsCiPlan(root, collected) : null;
+  const suites = windowsDefaultSelection(root, defaultWindowsSuites(collected), eventName, impact);
+  const tiers = windowsPlanTiers(process.env.AVE_WINDOWS_TEST_TIERS);
+  const plan = planWindowsTests(collected, windowsTestDurations(times), tiers, suites);
   const summary = windowsPlanSummary(plan);
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);

@@ -768,6 +768,19 @@ for (const plan of [undefined, "config/alternate.json"]) {
 }
 
 for (const job of ["windows-permission-tests", "windows-tier-tests"]) {
+  it(`${job} binds the pull request suite plan its shards re-derive the selection from`, () => {
+    const unbound = changedWorkflow((_steps, get) => { delete get("Run Windows regressions").env.AVE_WINDOWS_CI_SUITE_PLAN; }, job);
+    assert.throws(() => checkWindowsWorkflow(unbound, parsedLines), /must use the matrix plan artifact/);
+    const missing = changedWorkflow(steps => {
+      steps.splice(steps.findIndex(step => step.name === "Download the pull request suite plan"), 1);
+    }, job);
+    assert.throws(() => checkWindowsWorkflow(missing, parsedLines), /needs the suite plan before its regressions/);
+    const narrowed = changedWorkflow((_steps, get) => {
+      get("Download the pull request suite plan").if = "steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.test_only == 'true'";
+    }, job);
+    assert.throws(() => checkWindowsWorkflow(narrowed, parsedLines), /needs the suite plan before its regressions/);
+  });
+
   it(`${job} requires the path helper and hold fixture digests from the producing job`, () => {
     for (const variable of ["AVE_WINDOWS_PATH_KIND_SHA256", "AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256", "AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256"]) {
       const changed = changedWorkflow((_steps, get) => {

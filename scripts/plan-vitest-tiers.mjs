@@ -48,7 +48,7 @@ const SUITE_PLAN_RULE = Object.fromEntries(Object.entries(SUITE_PLAN_RULES).map(
 export const TRACED_AFFECTED_REASON = /^(?:test-only diff: affected tests on every base; |integration base: traced selection, strict fallback at the main boundary; )?\d+ changed module\(s\) reach \d+ test file\(s\); \d+ changed test file\(s\); \d+ test file\(s\) name a changed path; \d+ lock suite file\(s\); \d+ must-run file\(s\)$/u;
 
 /** True only for a reason of the form "<known rule for the event>; <traced summary>". */
-function tracedPlanReason(eventName, reason) {
+export function tracedPlanReason(eventName, reason) {
   const rule = SUITE_PLAN_RULE[eventName]?.exec(reason);
   return rule !== null && rule !== undefined && TRACED_AFFECTED_REASON.test(reason.slice(rule[0].length));
 }

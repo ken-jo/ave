@@ -15,6 +15,9 @@ const modified = path => ({ path, status: "M", oldMode: "100644", newMode: "1006
 const deleted = path => ({ ...modified(path), status: "D", newMode: "000000" });
 const testOnlyReason = "test-only diff: changed test files";
 const selector = fileURLToPath(new URL("../../scripts/lib/ci-test-only-selection.mjs", import.meta.url));
+// The Windows runner reads these from the job; a CI host must not leak them into a fixture run.
+const windowsRunnerEnv = () => Object.fromEntries(Object.entries(process.env)
+  .filter(([key]) => !key.startsWith("AVE_WINDOWS_") && key !== "GITHUB_EVENT_NAME" && key !== "AVE_CI_TEST_ONLY_PLAN"));
 
 function testOnlyPlan(files, tests) {
   return { mode: "affected", reason: testOnlyReason, tests, testOnlyFiles: files, testOnlyChanges: files.map(modified) };
@@ -283,11 +286,9 @@ it("lets an empty Windows shard succeed only after validating the full assignmen
     writeFileSync(windowsPlan, JSON.stringify({
       shards: files.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] })), tiers: [], tierShards: [],
     }));
-    const env = { ...process.env };
-    delete env.AVE_WINDOWS_TEST_TIERS;
     const result = spawnSync(process.execPath, [runner], {
       cwd: repo.root, encoding: "utf8", env: {
-        ...env, ...tierDeclaration, AVE_WINDOWS_TEST_PLAN: windowsPlan, AVE_WINDOWS_TEST_SHARD: "1",
+        ...windowsRunnerEnv(), ...tierDeclaration, AVE_WINDOWS_TEST_PLAN: windowsPlan, AVE_WINDOWS_TEST_SHARD: "1",
         AVE_WINDOWS_TEST_TIER: "default", AVE_CI_TEST_ONLY_PLAN: selection,
       },
     });
@@ -342,8 +343,7 @@ for (const { name, tier, declaration, error } of [
   repo.file("prepare.mjs", 'console.log("prepared");\n');
   repo.file("run-shard.mjs", 'console.log("ran", ...process.argv.slice(2));\n');
   const runner = fileURLToPath(new URL("../../scripts/run-windows-test-list.mjs", import.meta.url));
-  const env = Object.fromEntries(Object.entries(process.env)
-    .filter(([key]) => !key.startsWith("AVE_WINDOWS_TEST_") && key !== "AVE_CI_TEST_ONLY_PLAN"));
+  const env = windowsRunnerEnv();
   if (declaration !== undefined) env.AVE_WINDOWS_TEST_TIERS = declaration;
   const result = spawnSync(process.execPath, [runner], {
     cwd: repo.root, encoding: "utf8", env: {
@@ -432,7 +432,7 @@ it("rejects a complete census-only Windows artifact when the build also selected
   for (const tier of ["default", "tiers"]) {
     const result = spawnSync(process.execPath, [runner], {
       cwd: repo.root, encoding: "utf8", env: {
-        ...process.env, AVE_WINDOWS_TEST_PLAN: join(repo.root, "windows.json"), AVE_WINDOWS_TEST_SHARD: "1",
+        ...windowsRunnerEnv(), AVE_WINDOWS_TEST_PLAN: join(repo.root, "windows.json"), AVE_WINDOWS_TEST_SHARD: "1",
         AVE_WINDOWS_TEST_TIER: tier, AVE_WINDOWS_TEST_TIERS: "native,census", AVE_CI_TEST_ONLY_PLAN: join(repo.root, "ci-plan.json"),
       },
     });

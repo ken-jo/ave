@@ -47,6 +47,8 @@ const CONTAINED_CONDITIONS = new Map([
 ]);
 const CONTAINED_JOBS = [...CONTAINED_CONDITIONS.keys()];
 const WINDOWS_PLAN_PATH = "${{ runner.temp }}/windows-ci/windows-plan.json";
+const PULL_REQUEST_PLAN_DOWNLOAD = "steps.docs-impact.outputs.docs_only != 'true' && github.event_name == 'pull_request' "
+  + "&& needs.build.outputs.test_only != 'true'";
 const TEST_LINE_RE = /\bbun[ \t]+run[ \t]+test(?::[\w-]+)?(?=[ \t]|$)|\bnode[ \t]+scripts\/test-|[ \t]--test(?:-native)?(?=[ \t]|$)|\brun-windows-test-list\b/u;
 const CONTAINED_LINE_RE = new RegExp(String.raw`^[ \t]*${CONTAINED}\S`, "u");
 
@@ -635,12 +637,21 @@ export function checkWindowsWorkflow(workflow, inspect) {
   if (!hasOneRegressionStepPerTestJob(regressions)) {
     throw new Error(`The Windows shard must run every collected suite through one ${REGRESSION_STEP_NAME} step: ${SHARD_INVOCATION}`);
   }
+  for (const id of TEST_JOBS) {
+    const steps = jobs[id].steps ?? [];
+    const download = steps.findIndex(step => step.name === "Download the pull request suite plan"
+      && step.if === PULL_REQUEST_PLAN_DOWNLOAD && step.with?.name === "ci-plan" && step.with?.path === "${{ runner.temp }}/ci-plan");
+    if (download < 0 || download > steps.findIndex(step => REGRESSION_STEP.test(step.name ?? ""))) {
+      throw new Error(`${id}: Windows pull request selection needs the suite plan before its regressions`);
+    }
+  }
   for (const step of TEST_JOBS.flatMap(id => jobs[id].steps ?? [])) {
     if (!REGRESSION_STEP.test(step.name ?? "")) continue;
     if (Object.hasOwn(step.env ?? {}, "AVE_WINDOWS_TEST_SHARD")) {
       throw new Error(`${step.name}: Windows regression steps must inherit the matrix shard ID`);
     }
-    if (step.env?.AVE_WINDOWS_TEST_PLAN !== WINDOWS_PLAN_PATH) {
+    if (step.env?.AVE_WINDOWS_TEST_PLAN !== WINDOWS_PLAN_PATH
+      || step.env.AVE_WINDOWS_CI_SUITE_PLAN !== "${{ runner.temp }}/ci-plan/ci-plan.json") {
       throw new Error(`${step.name}: Windows regression steps must use the matrix plan artifact`);
     }
     if (step.env.AVE_WINDOWS_PATH_KIND_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}"

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength, runCommand } from "./hooks/spawn-command.mjs";
 import { EMPTY_TEST_ONLY_NOTICE, intersectTestOnlyFiles, readTestOnlyFiles } from "./lib/ci-test-only-selection.mjs";
+import { readWindowsCiPlan, windowsDefaultSelection } from "./lib/windows-test-requirements.mjs";
 import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
 import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 
@@ -39,11 +40,11 @@ export function tierWindowsSuites(collected, tiers) {
 }
 
 /**
- * Check that a plan assigns every collected suite to exactly one fixed,
+ * Check that a plan assigns every selected suite to exactly one fixed,
  * non-empty shard. The reference is the caller's own checkout, not the plan.
  */
-export function assertWindowsPlan(plan, collected, expectedTiers) {
-  assertShardAssignment(plan?.shards, WINDOWS_TEST_SHARDS, defaultWindowsSuites(collected), "Windows plan");
+export function assertWindowsPlan(plan, collected, expectedTiers, defaultSuites = defaultWindowsSuites(collected)) {
+  assertShardAssignment(plan?.shards, WINDOWS_TEST_SHARDS, defaultSuites, "Windows plan");
   const tiers = plan?.tiers;
   if (!Array.isArray(tiers) || tiers.some(tier => !WINDOWS_PLAN_TIERS.includes(tier)) || new Set(tiers).size !== tiers.length) {
     throw new Error(`Windows plan tiers must be a subset of ${WINDOWS_PLAN_TIERS.join(", ")}`);
@@ -83,17 +84,19 @@ function assertShardAssignment(shards, ids, collected, what) {
 }
 
 /** The files of one default or tier shard after the plan is checked against the checkout at root. */
-function windowsShard(plan, shard, root, expectedTiers, tier = "default") {
+function windowsShard(plan, shard, root, expectedTiers, tier = "default", eventName, ciPlanPath) {
   if (tier !== "default" && tier !== "tiers") throw new Error(`Invalid Windows test tier: ${tier}`);
   const ids = tier === "default" ? WINDOWS_TEST_SHARDS : WINDOWS_TIER_TEST_SHARDS;
   if (!ids.includes(shard)) throw new Error(`Invalid Windows test shard: ${shard}`);
-  assertWindowsPlan(plan, collectedVitestFiles(root), expectedTiers);
+  const collected = collectedVitestFiles(root);
+  const impact = eventName === "pull_request" ? readWindowsCiPlan(root, collected, ciPlanPath) : null;
+  assertWindowsPlan(plan, collected, expectedTiers, windowsDefaultSelection(root, defaultWindowsSuites(collected), eventName, impact));
   if (tier === "tiers" && plan.tiers.length === 0) throw new Error("The Windows plan selects no tier");
   return (tier === "default" ? plan.shards : plan.tierShards).find(bucket => bucket.id === shard);
 }
 
-export function windowsShardFiles(plan, shard, root, expectedTiers, tier = "default") {
-  return windowsShard(plan, shard, root, expectedTiers, tier).files;
+export function windowsShardFiles(plan, shard, root, expectedTiers, tier = "default", eventName, ciPlanPath) {
+  return windowsShard(plan, shard, root, expectedTiers, tier, eventName, ciPlanPath).files;
 }
 
 function runWindowsTests(batches) {
@@ -115,7 +118,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (!planPath || !/^[1-9]\d*$/u.test(shard ?? "")) throw new Error("A Windows test shard requires AVE_WINDOWS_TEST_PLAN and AVE_WINDOWS_TEST_SHARD");
   const selection = readTestOnlyFiles();
   const expectedTiers = windowsPlanTiers(process.env.AVE_WINDOWS_TEST_TIERS);
-  const inventory = windowsShard(JSON.parse(readFileSync(planPath, "utf8")), Number(shard), process.cwd(), expectedTiers, tier);
+  const inventory = windowsShard(JSON.parse(readFileSync(planPath, "utf8")), Number(shard), process.cwd(), expectedTiers, tier, process.env.GITHUB_EVENT_NAME);
   const batches = inventory.batches.map(batch => intersectTestOnlyFiles(batch, selection)).filter(batch => batch.length > 0);
   if (batches.length === 0) {
     console.log(EMPTY_TEST_ONLY_NOTICE);

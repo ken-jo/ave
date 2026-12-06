@@ -226,11 +226,15 @@ jobs:
         env:
           AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/plan-vitest-tiers.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
+      # Traced and test-only pull requests plan the Windows-required suites
+      # plus the plan's affected suites; every other plan runs every default
+      # suite. Test-only shards then run only the changed suites.
       - name: Plan Windows regressions
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         env:
           AVE_WINDOWS_TEST_TIERS: ${{ steps.tiers.outputs.windows_tiers }}
+          AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
         run: bun run scripts/plan-windows-tests.ts "$RUNNER_TEMP/windows-ci/windows-plan.json"
       - name: Upload the Windows regression plan
         if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
@@ -1293,19 +1297,27 @@ jobs:
         with:
           path: ${{ runner.temp }}/python-archives
           key: ${{ steps.python-archive.outputs.key }}
-      # Every collected Vitest suite outside the native tier runs on Windows.
-      # The build job's plan assigns each one to exactly one shard; the runner
-      # re-derives the collected set from this checkout and refuses a plan
-      # that differs.
+      # Every collected Vitest suite outside the native tier runs on Windows,
+      # except on a traced pull request: the Windows-required suites plus the
+      # plan's affected suites. A test-only pull request still runs only its
+      # changed suites. The build job's plan assigns each selected suite to
+      # exactly one shard; the runner re-derives the selection from this
+      # checkout and refuses a plan that differs.
       - &download-test-only-plan-after-docs-impact
         name: Download the test-only suite plan
         if: steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.test_only == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: *test-only-plan-artifact
+      - &download-windows-pull-request-plan
+        name: Download the pull request suite plan
+        if: steps.docs-impact.outputs.docs_only != 'true' && github.event_name == 'pull_request' && needs.build.outputs.test_only != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: *test-only-plan-artifact
       - name: Run Windows regressions
         env:
           AVE_LIVE_REGISTRY_TESTS: '1'
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
+          AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
           AVE_WINDOWS_TEST_PLAN: ${{ runner.temp }}/windows-ci/windows-plan.json
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
@@ -1402,9 +1414,11 @@ jobs:
           key: ${{ steps.python-archive.outputs.key }}
       # The plan assigns each selected tier suite to exactly one tier shard.
       - *download-test-only-plan-after-docs-impact
+      - *download-windows-pull-request-plan
       - name: Run Windows regressions
         env:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
+          AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
           AVE_WINDOWS_TEST_PLAN: ${{ runner.temp }}/windows-ci/windows-plan.json
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
