@@ -2421,7 +2421,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const unifiedPlaceholder = subscription.activeRuntime.kind === "api" && activeModelRetirement
     ? retiredModelPlaceholder(t, activeModelRetirement, isRetiredLlmModelMarker(retiredLlmProvider) ? retiredLlmProvider.model : activeModelValue)
     : !activeRouteCanChat
-      ? t("llmTab.modelPlaceholderNoProvider")
+      // The chooser lists only connected providers' models, so a non-empty list means one is connected.
+      ? t(unifiedOptions.length > 0 ? "llmTab.modelPlaceholderPickConnected" : "llmTab.modelPlaceholderNoProvider")
       : t("llmTab.model");
 
   /** A pick moves BOTH halves of the decision: which provider answers, and with what model. It persists the way the thinking controls do;

@@ -3633,6 +3633,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "llmTab.delete": "삭제",
   "llmTab.replaceKey": "새 키로 교체",
   "llmTab.modelPlaceholderNoProvider": "모델을 고르려면 프로바이더를 연결하세요",
+  "llmTab.modelPlaceholderPickConnected": "연결된 프로바이더의 모델을 고르세요",
   "llmTab.model": "모델",
   "llmTab.modelSync": "모델 목록 동기화",
   "llmTab.modelSyncing": "모델 목록 동기화 중…",

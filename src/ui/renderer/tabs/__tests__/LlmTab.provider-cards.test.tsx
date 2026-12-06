@@ -997,6 +997,18 @@ describe("LlmTab provider cards", () => {
     expect(document.body).not.toHaveTextContent(/gpt-5\.4-mini/);
   });
 
+  it("asks for a model, not a provider, when the active route cannot chat but another provider is connected", async () => {
+    const model = "lab/listed-model";
+    const { api } = profileApi({ vendors: { openrouter: { model } } }, {
+      hasApiKey: storedKeysFor("openrouter"),
+      listLlmModels: vi.fn(() => new Promise<LlmModelListResult>(() => {})),
+    });
+    await renderTab(api, { vendor: "openai", model: "", hasKey: false });
+    await waitFor(() => expect(screen.getByTestId(TEST_IDS.llmModelSelect))
+      .toHaveTextContent(t("llmTab.modelPlaceholderPickConnected")));
+    expect(await chooserModelIds()).toContain(model);
+  });
+
   it("shows image input for the selected model once its provider holds a key (control)", async () => {
     await renderTab(makeApi({ hasApiKey: storedKeysFor("openai") }), { vendor: "openai", model: "gpt-5.4", hasKey: true });
     const control = await screen.findByRole("combobox", { name: "이미지 입력" });

@@ -3631,6 +3631,7 @@ export const en = {
   "llmTab.delete": "Delete",
   "llmTab.replaceKey": "Replace with new key",
   "llmTab.modelPlaceholderNoProvider": "Connect a provider to choose a model",
+  "llmTab.modelPlaceholderPickConnected": "Choose a model from a connected provider",
   "llmTab.model": "Model",
   "llmTab.modelSync": "Sync model list",
   "llmTab.modelSyncing": "Syncing models…",
