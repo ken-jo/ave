@@ -882,7 +882,7 @@ export function FileBrowserWorkspace({
         {matchedOnly ? null : <div role="group" aria-label={t("chatPreviewRail.fileFilterLabel")} className="flex gap-0.5 rounded-lg bg-muted p-0.5">
           {(["all", "changed", "session"] as const).map((value) => <button key={value} type="button" aria-pressed={filter === value}
             data-testid={`chat-side-panel-file-filter-${value}`} onClick={() => setFilter(value)}
-            className={cn("h-7 min-w-0 flex-1 rounded-md px-1 text-dense font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring", filter === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+            className={cn("h-7 min-w-0 flex-1 rounded-md px-1 text-dense font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring", filter === value ? "bg-background text-foreground shadow-e1" : "text-muted-foreground hover:text-foreground")}>
             {t(value === "all" ? "chatPreviewRail.fileFilterAll" : value === "changed" ? "chatPreviewRail.fileFilterChanged" : "chatPreviewRail.fileFilterSession")}
             {value !== "all" ? <span className="ml-1 tabular-nums">{value === "changed" ? changes.changedFiles.length : changes.sessionFiles.length}</span> : null}
           </button>)}

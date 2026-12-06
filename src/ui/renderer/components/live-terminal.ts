@@ -574,7 +574,7 @@ export class LiveTerminal {
     this.linkTip = tip;
     tip.setAttribute("role", "tooltip");
     tip.dataset.testid = "terminal-link-tooltip";
-    tip.className = "pointer-events-none absolute z-10 max-w-[min(32rem,calc(100%-0.5rem))] rounded border border-border bg-popover px-2 py-1 text-micro text-popover-foreground shadow-md";
+    tip.className = "pointer-events-none absolute z-10 max-w-[min(32rem,calc(100%-0.5rem))] rounded border border-border bg-popover px-2 py-1 text-micro text-popover-foreground shadow-e2";
     const url = document.createElement("div");
     url.className = "break-all font-mono";
     url.textContent = target;

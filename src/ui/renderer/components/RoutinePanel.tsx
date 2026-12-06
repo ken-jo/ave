@@ -316,7 +316,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               role="tab"
               aria-selected={tab === tabKey}
               className={`flex-1 rounded px-3 py-1.5 text-body-sm transition-colors ${
-                tab === tabKey ? "bg-background font-medium shadow-sm" : "text-muted-foreground"
+                tab === tabKey ? "bg-background font-medium shadow-e1" : "text-muted-foreground"
               }`}
               onClick={() => setTab(tabKey)}
             >

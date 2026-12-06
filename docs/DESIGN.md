@@ -99,7 +99,11 @@
 - Shape/radius/elevation:
   - Product cards stay at 8px radius or less unless an existing primitive requires otherwise.
   - Floating auxiliary surfaces may use 12px radius when they need clear separation.
-  - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating` rather than raw `shadow-xl`/`shadow-2xl`.
+  - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating`, or the
+    `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`.
+  - Radii come from the scale (`rounded-sm`/`md`/`lg`, `rounded-xl` for floating surfaces) or a
+    `--shape-radius-*` token; no literal `rounded-[10px]` and nothing above `rounded-xl`.
+    `scripts/check-shape-tokens.mjs` fails `bun run build` on either.
 - Stacking (z-order ladder):
   - Canvas content stays at `z-0`–`z-30` (sticky headers/rails at `z-10`–`z-30`).
   - Conversation notices use `z-30`, below request cards and docked auxiliary panels at `z-40`. Other floating overlays (dialog, popover, command picker, tooltip) share `z-50` and rely on portal/mount order within it.

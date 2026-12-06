@@ -44,7 +44,7 @@ export function TerminalFindBar({ live, onClose }: { live: LiveTerminal; onClose
 
   return (
     <search aria-label={t("ptyTerminal.findLabel")} data-testid="terminal-find-bar"
-      className="absolute right-3 top-1 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-1 rounded border border-border bg-popover px-1.5 py-1 text-micro text-popover-foreground shadow-md"
+      className="absolute right-3 top-1 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-1 rounded border border-border bg-popover px-1.5 py-1 text-micro text-popover-foreground shadow-e2"
       onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
       }}>

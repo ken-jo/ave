@@ -474,7 +474,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                 {/* The slot click is a pointer shortcut; keyboard users add through this button, shown when focused. */}
                 <button
                   type="button"
-                  className="pointer-events-none absolute left-1 top-1 z-20 rounded border bg-background px-2 py-1 text-micro opacity-0 shadow-sm focus-visible:pointer-events-auto focus-visible:opacity-100"
+                  className="pointer-events-none absolute left-1 top-1 z-20 rounded border bg-background px-2 py-1 text-micro opacity-0 shadow-e1 focus-visible:pointer-events-auto focus-visible:opacity-100"
                   onClick={(e) => { e.stopPropagation(); setCreate({ at: new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9) }); }}
                   data-testid="schedule-day-add"
                 >
@@ -500,7 +500,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                     <PopoverTrigger asChild>
                       <button
                         type="button"
-                        className="absolute right-0.5 z-10 rounded border bg-background px-1 text-tiny font-semibold shadow-sm"
+                        className="absolute right-0.5 z-10 rounded border bg-background px-1 text-tiny font-semibold shadow-e1"
                         style={{ top: o.top + CHIP_PX + 2 }}
                         onClick={(e) => e.stopPropagation()}
                         data-testid="schedule-more"
@@ -710,13 +710,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       )}
 
       {pendingDelete && (
-        <div role="status" className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full bg-foreground px-4 py-1.5 text-body-sm text-background shadow-lg" data-testid="schedule-undo-toast">
+        <div role="status" className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full bg-foreground px-4 py-1.5 text-body-sm text-background shadow-e3" data-testid="schedule-undo-toast">
           <span>{t("schedulePanel.deleted")}</span>
           <button type="button" className="font-semibold underline" onClick={() => setPendingDelete(null)}>{t("schedulePanel.undo")}</button>
         </div>
       )}
       {notice && (
-        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md border bg-background px-3 py-2 text-micro shadow-lg">
+        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md border bg-background px-3 py-2 text-micro shadow-e3">
           <span className="min-w-0 flex-1">{notice}</span>
           <button type="button" aria-label={t("routinePanel.closeAriaLabel")} onClick={() => setNotice("")}>✕</button>
         </div>

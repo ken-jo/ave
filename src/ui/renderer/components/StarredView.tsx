@@ -586,7 +586,7 @@ export function StarredView({
                   <button
                     key={cell.key}
                     type="button"
-                    className={`h-2.5 w-2.5 rounded-[2px] transition-transform hover:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:scale-100 ${TOKEN_HEAT_CLASS[cell.level ?? 0]} ${cell.dateKey === selectedKey ? "ring-1 ring-foreground" : ""}`}
+                    className={`h-2.5 w-2.5 rounded-(--shape-radius-xs) transition-transform hover:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:scale-100 ${TOKEN_HEAT_CLASS[cell.level ?? 0]} ${cell.dateKey === selectedKey ? "ring-1 ring-foreground" : ""}`}
                     title={t("starredView.heatmapDay", { date: cell.dateKey, tokens: formatTokensExact(cell.tokens) })}
                     aria-label={t("starredView.heatmapDay", { date: cell.dateKey, tokens: formatTokensExact(cell.tokens) })}
                     disabled={!activityDateKeys.has(cell.dateKey)}

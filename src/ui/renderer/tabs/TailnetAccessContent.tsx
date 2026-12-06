@@ -594,7 +594,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           </PairingStepRow>
         </ol>
 
-        <aside className="min-w-0 flex-[1_1_12rem] rounded-2xl border bg-card p-3">
+        <aside className="min-w-0 flex-[1_1_12rem] rounded-lg border bg-card p-3">
           <p className="text-micro font-medium">{t("tailnetAccessTab.phonePreview")}</p>
           <p className="mt-2 text-body-sm text-muted-foreground" data-testid="tailnet-access-phone-preview">
             {t(PHONE_PREVIEW[preview])}

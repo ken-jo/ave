@@ -327,7 +327,7 @@ export function TranscriptRenderer({
           >
             <div
               data-testid="subagent-report-bubble"
-              className={`min-w-0 overflow-hidden rounded-lg border border-primary/(--opacity-medium) bg-muted/(--opacity-subtle) px-3.5 py-2.5 text-body-sm text-foreground shadow-sm ${ringCls}`}
+              className={`min-w-0 overflow-hidden rounded-lg border border-primary/(--opacity-medium) bg-muted/(--opacity-subtle) px-3.5 py-2.5 text-body-sm text-foreground shadow-e1 ${ringCls}`}
             >
               <div
                 data-testid="subagent-report-label"
@@ -386,7 +386,7 @@ export function TranscriptRenderer({
           >
             <div
               data-testid="user-message-bubble"
-              className={`min-w-0 overflow-hidden rounded-lg border border-message-user-border bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-sm ${ringCls}`}
+              className={`min-w-0 overflow-hidden rounded-lg border border-message-user-border bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-e1 ${ringCls}`}
             >
               {/* Sender is implicit. Metadata stays above the selectable body. */}
               {entry.origin ? (
@@ -986,7 +986,7 @@ function AskUserAnswerBubble({
   if (entry.dismissed) {
     return (
       <div
-        className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-micro text-muted-foreground shadow-sm"
+        className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-micro text-muted-foreground shadow-e1"
         data-testid="ask-user-answer-bubble"
       >
         <div className="text-dense text-muted-foreground/(--opacity-intense)">{t("chatView.askAnswerSkippedLabel")}</div>
@@ -997,7 +997,7 @@ function AskUserAnswerBubble({
 
   return (
     <div
-      className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-micro text-card-foreground shadow-sm"
+      className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-micro text-card-foreground shadow-e1"
       data-testid="ask-user-answer-bubble"
     >
       <div className="mb-1 text-dense text-muted-foreground">

@@ -313,7 +313,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
         {/* Over the first row, never above it: a row of its own would change the terminal's size and make the shell redraw. */}
         {sticky && live ? (
           <button type="button" data-testid="terminal-sticky-command" data-block-id={sticky.blockId} title={t("ptyTerminal.stickyCommandTitle")}
-            className="absolute inset-x-0 top-0 z-10 truncate border-b border-border bg-popover px-2 py-0.5 text-left text-popover-foreground shadow-sm hover:bg-muted"
+            className="absolute inset-x-0 top-0 z-10 truncate border-b border-border bg-popover px-2 py-0.5 text-left text-popover-foreground shadow-e1 hover:bg-muted"
             style={{ fontFamily: terminalFont.family, fontSize: terminalFont.size }}
             onClick={() => { live.revealStickyCommand(); live.focus(); }}>
             {sticky.text}

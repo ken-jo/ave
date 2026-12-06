@@ -27,7 +27,7 @@ export function RetiredProviderNotice({
   return (
     <div
       role={announcedByHistory ? undefined : "alert"}
-      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 border border-warning/(--opacity-medium) bg-popover px-4 py-2 text-body-sm text-warning shadow-lg"
+      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 border border-warning/(--opacity-medium) bg-popover px-4 py-2 text-body-sm text-warning shadow-e3"
       data-testid="retired-provider-notice"
       {...(retiredModel
         ? { "data-retired-model": retiredModel.model, "data-retired-reason": retiredModel.reason }
@@ -72,7 +72,7 @@ export function DeprecatedModelNotice({
   return (
     <div
       role={announcedByHistory ? undefined : "status"}
-      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 border border-info/(--opacity-medium) bg-popover px-4 py-2 text-body-sm text-info shadow-lg"
+      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 border border-info/(--opacity-medium) bg-popover px-4 py-2 text-body-sm text-info shadow-e3"
       data-testid="deprecated-model-notice"
       data-deprecated-model={model}
     >

@@ -266,7 +266,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
                     type="button"
                     role="radio"
                     aria-checked={form.repeat === kind}
-                    className={`flex-1 rounded px-2 py-1 text-micro ${form.repeat === kind ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+                    className={`flex-1 rounded px-2 py-1 text-micro ${form.repeat === kind ? "bg-background font-medium shadow-e1" : "text-muted-foreground"}`}
                     onClick={() => set("repeat", kind)}
                   >
                     {t(labelKey)}

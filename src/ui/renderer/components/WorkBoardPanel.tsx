@@ -504,7 +504,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      className={`w-full rounded-lg border bg-background p-3 text-left shadow-sm transition-[border-color,box-shadow] hover:border-border hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
         overdue ? "border-destructive/(--opacity-half) bg-destructive/(--opacity-faint)" : "border-border/(--opacity-strong)"
       }`}
       data-testid="work-board-card"
@@ -739,7 +739,7 @@ function BoardColumn({
   // section (see WorkBoardPanel), not to the list: a min-height on the inner list left the section free to shrink to its
   // header while the list was clipped below it.
   return (
-    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined} className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border bg-muted/(--opacity-light) shadow-sm ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
+    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined} className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border bg-muted/(--opacity-light) shadow-e1 ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
       <div className={`items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
@@ -1102,7 +1102,7 @@ function RunHistorySection({
   };
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-sm" data-testid="work-board-run-history">
+    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-run-history">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
         <h4 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
           {t("workBoard.runHistoryHeading")}
@@ -1518,7 +1518,7 @@ function ReportsSection({ api, project }: { api: AveApi; project?: ProjectIdenti
   );
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-sm" data-testid="work-board-reports">
+    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-reports">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-4 py-2.5">
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{t("workBoard.reportsHeading")}</h3>
       </div>

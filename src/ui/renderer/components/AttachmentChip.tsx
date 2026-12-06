@@ -130,7 +130,7 @@ function StackVisual({ layers }: { layers: number }) {
             <div
               key={i}
               style={{ left, top, width: 40, height: 40 }}
-              className="absolute flex items-center justify-center rounded-md border border-background bg-muted text-muted-foreground shadow"
+              className="absolute flex items-center justify-center rounded-md border border-background bg-muted text-muted-foreground shadow-e1"
             >
               <FileIcon className="h-4 w-4" />
             </div>
@@ -146,7 +146,7 @@ function StackVisual({ layers }: { layers: number }) {
               height: 40,
               backgroundImage: STACK_COLORS[i % STACK_COLORS.length],
             }}
-            className="absolute rounded-md border border-background shadow"
+            className="absolute rounded-md border border-background shadow-e1"
           />
         );
       })}

@@ -47,7 +47,7 @@ export function InlineSlashMenu({
     <div
       data-testid="inline-slash-menu"
       role="listbox"
-      className="fixed z-50 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md scrollbar-thin"
+      className="fixed z-50 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-e2 scrollbar-thin"
       style={{ left: anchor.left, width: anchor.width, bottom: anchor.bottom }}
       ref={listRef}
     >

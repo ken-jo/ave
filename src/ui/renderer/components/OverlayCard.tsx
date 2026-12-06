@@ -124,7 +124,7 @@ export function OverlayCard({
   return (
     <Card
       data-testid="routine-card"
-      className="flex flex-col border-action-view/(--opacity-medium) bg-action-view/(--opacity-faint) shadow-md backdrop-blur ave-anim-slide-down"
+      className="flex flex-col border-action-view/(--opacity-medium) bg-action-view/(--opacity-faint) shadow-e2 backdrop-blur ave-anim-slide-down"
       role="status"
       aria-live="polite"
       aria-atomic

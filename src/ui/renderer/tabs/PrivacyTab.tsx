@@ -13,7 +13,7 @@ export function PrivacyTab({ piiRedactEnabled, onToggle }: PrivacyTabProps) {
   return (
     <div className="space-y-4">
       {/* ── Toggle section ── */}
-      <div className="rounded-lg border bg-background shadow-sm">
+      <div className="rounded-lg border bg-background shadow-e1">
         {/* section header bar */}
         <div className="rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
           <p className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
@@ -24,7 +24,7 @@ export function PrivacyTab({ piiRedactEnabled, onToggle }: PrivacyTabProps) {
           <p className="text-dense text-muted-foreground">
             {t("privacyTab.piiRedactDescription")}
           </p>
-          <div className="flex items-center gap-3 rounded-lg border bg-background px-3 py-3 shadow-sm focus-within:ring-2 focus-within:ring-ring">
+          <div className="flex items-center gap-3 rounded-lg border bg-background px-3 py-3 shadow-e1 focus-within:ring-2 focus-within:ring-ring">
             <Switch
               data-setting-id="privacy.piiRedactEnabled"
               checked={piiRedactEnabled}

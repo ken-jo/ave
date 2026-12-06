@@ -441,7 +441,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
             }} />
           {matches !== null ? (
             <div role="listbox" aria-label={t("folderView.searchResults")} data-testid="folder-search-results" onKeyDown={onSearchResultsKey}
-              className="absolute right-0 top-8 z-20 max-h-72 w-72 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
+              className="absolute right-0 top-8 z-20 max-h-72 w-72 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-e2">
               {matches.length === 0 ? <EmptyState className="px-2 py-1.5" title={t("folderView.searchNone")} />
                 : matches.map((match) => (
                   <button key={match.path} type="button" role="option" aria-selected={false} tabIndex={-1} onClick={() => reveal(match.path)}
