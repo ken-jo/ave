@@ -4,7 +4,7 @@ import { readPlanFile } from "../verify-ci-shard-count.mjs";
 
 // A suite is Windows-required when its path names Windows, or when it or a
 // test-support module it imports gates tests to Windows. Every other suite runs
-// on Linux and macOS, so a pull request does not repeat it on Windows.
+// on Linux CI, so a pull request does not repeat it on Windows.
 const WINDOWS_PATH = /(?:^|[/._-])(?:windows|win32)(?:[/._-]|$)/iu;
 const WINDOWS_GATE = [
   /runIf\([^\n]*(?:===\s*["']win32["']|\b[iI]s_?[wW]in(?:dows)?\b(?!\s*\()|\bonWindows\b|IS_WINDOWS)/u,
@@ -98,7 +98,7 @@ export function windowsRequiredSuites(root, suites) {
   return suites.filter(file => WINDOWS_PATH.test(file) || matches(root, file, inventory, WINDOWS_GATE, false));
 }
 
-/** Refuse a selection that leaves out a suite with a Windows-only test, which Linux and macOS would only skip. */
+/** Refuse a selection that leaves out a suite with a Windows-only test, which Linux CI would only skip. */
 export function assertWindowsExclusionsPortable(root, suites, selection) {
   const inventory = new Set(suites);
   const selected = new Set(selection);

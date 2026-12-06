@@ -1154,7 +1154,7 @@ jobs:
       # Every collected Vitest suite outside the native tier runs on Windows
       # on main and scheduled runs. A traced pull request runs the
       # Windows-required suites (Windows-named or Windows-gated) plus the
-      # plan's affected and must-run suites; the rest run on Linux and macOS.
+      # plan's affected and must-run suites; the rest run on Linux.
       # A test-only pull request still runs only its
       # changed suites. The build job's plan assigns each selected suite to
       # exactly one shard; the runner re-derives the selection from this

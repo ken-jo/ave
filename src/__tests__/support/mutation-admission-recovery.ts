@@ -558,7 +558,7 @@ function registerRecoveryCells(cells: readonly RecoveryCell[]): void {
   }
 }
 
-/** One slice of the full recovery matrix. It runs on Linux and macOS; Windows runs only `WINDOWS_RECOVERY_CELLS`. */
+/** One slice of the full recovery matrix. It runs on Linux CI; Windows runs only `WINDOWS_RECOVERY_CELLS`. */
 export function registerRecoveryMatrix(
   source: RecoverySource,
   record?: RecoveryRecord,
