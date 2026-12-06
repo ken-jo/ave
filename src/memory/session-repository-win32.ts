@@ -1,5 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
@@ -13,8 +12,8 @@ import type { IndexedSessionInput, SessionSearchIndexPolicy, SessionSearchIndexP
 import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
-import { appendJsonlRecords, removeTurnInflightRecord, rowIdsOf, sessionProgressRows, turnInflightPath, writeTurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
-import { SessionRepository, transcriptWriteStates, liveTurnJournals, statPathIfPresent, asTerminalA2ATaskState, detachProjectBinding, applyDetachedWireTerminalTombstone, MAX_SESSION_TITLE_CHARS, MAX_SUMMARY_PREAMBLE_CHARS, isValidA2AWireHandlerId, isValidA2AWireMetadataId, isCompactBoundaryRecord, normalizeSessionKind, extractSearchableContent, normalizeSessionMetadata, sessionMetadataInProject, normalizeMetadataString, MAX_PROJECT_ROOT_CHARS, MAX_PROJECT_NAME_CHARS, getFileMtimeMs, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata } from "./session-repository.js";
+import { removeTurnInflightRecord, turnInflightPath, writeTurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
+import { SessionRepository, liveTurnJournals, statPathIfPresent, asTerminalA2ATaskState, detachProjectBinding, applyDetachedWireTerminalTombstone, MAX_SESSION_TITLE_CHARS, MAX_SUMMARY_PREAMBLE_CHARS, isValidA2AWireHandlerId, isValidA2AWireMetadataId, normalizeSessionKind, extractSearchableContent, normalizeSessionMetadata, sessionMetadataInProject, normalizeMetadataString, MAX_PROJECT_ROOT_CHARS, MAX_PROJECT_NAME_CHARS, getFileMtimeMs, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata } from "./session-repository.js";
 
 const log = createLogger("memory");
 
@@ -181,45 +180,17 @@ export class WindowsSessionRepository extends SessionRepository {
     }, { createTarget: false });
   }
 
-  override async appendSessionProgress(
+  protected override async appendSessionProgressLocked(
     sessionId: string,
-    readMessages: unknown[] | (() => unknown[]),
-  ): Promise<"appended" | "rewritten" | "unchanged"> {
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`appendSessionProgress: invalid sessionId "${sessionId}"`);
-    }
-    const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-    return withFileLock(targetPath, async () => {
-      this.assertSessionWritable(sessionId);
-      const onDisk = await stat(targetPath).catch((err: unknown) => {
-        if (isMissingPathError(err)) return null;
-        throw err;
-      });
-      // Read history after acquiring the lock so a waiting writer cannot undo a newer saved snapshot.
-      const messages = typeof readMessages === "function" ? readMessages() : readMessages;
-      const ids = rowIdsOf(messages);
-      const known = transcriptWriteStates.get(targetPath);
-      const rows = ids && known ? sessionProgressRows(known.ids, ids, messages) : null;
-      if (
-        ids
-        && known
-        && onDisk
-        && onDisk.size === known.size
-        && onDisk.mtimeMs === known.mtimeMs
-        && rows !== null
-      ) {
-        if (rows.length === 0) return "unchanged";
-        await this.withSearchSourceWrite(async () => {
-          const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
-          const after = await appendJsonlRecords(targetPath, prepared.messages);
-          transcriptWriteStates.set(targetPath, { ids, ...after });
-        });
-        return "appended";
-      }
-      this.markSearchSourceChanged();
-      this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
-      return "rewritten";
-    }, { createTarget: false });
+    targetPath: string,
+    ids: string[],
+    rows: unknown[],
+  ): Promise<void> {
+    await this.withSearchSourceWrite(() => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows));
+  }
+
+  protected override beforeProgressRewrite(): void {
+    this.markSearchSourceChanged();
   }
 
   override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -250,15 +221,7 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  override endTurnJournal(sessionId: string): void {
-    if (!isValidSessionId(sessionId)) return;
-    const path = turnInflightPath(this.sessionsDir, sessionId);
-    const remaining = (liveTurnJournals.get(path) ?? 1) - 1;
-    if (remaining > 0) {
-      liveTurnJournals.set(path, remaining);
-      return;
-    }
-    liveTurnJournals.delete(path);
+  protected override onTurnJournalEnded(sessionId: string): void {
     if (this.liveSearchRecovery.delete(sessionId)) this.markSearchSourceChanged();
   }
 
@@ -507,22 +470,9 @@ export class WindowsSessionRepository extends SessionRepository {
     this.rebuildSessionSearchRows();
   }
 
-  override async saveCheckpointSnapshot(sessionId: string, compactNum: number, messages: unknown[]): Promise<void> {
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`saveCheckpointSnapshot: invalid sessionId "${sessionId}"`);
-    }
-    const sessionSnapshotDir = join(this.checkpointsDir, sessionId);
-    mkdirSync(sessionSnapshotDir, { recursive: true });
-    const targetPath = join(sessionSnapshotDir, `${compactNum}.jsonl`);
-    await withFileLock(targetPath, async () => {
-      const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
-      const lines = `${prepared.messages.map((m) => JSON.stringify(m)).join("\n")}\n`;
-      this.markSearchSourceChanged();
-      writeUtf8FileAtomicSync(targetPath, lines);
-      // Release unpublished artifact pins only after durable checkpoint ownership commits.
-      const unpublished = this.unpublishedOutputCaptures.get(sessionId);
-      for (const id of prepared.keepCaptureIds) unpublished?.delete(id);
-    });
+  protected override writeCheckpointSnapshotLocked(targetPath: string, lines: string): void {
+    this.markSearchSourceChanged();
+    writeUtf8FileAtomicSync(targetPath, lines);
   }
 
   override async saveSessionMetadata(sessionId: string, metadata: SessionMetadata): Promise<void> {
@@ -705,24 +655,8 @@ export class WindowsSessionRepository extends SessionRepository {
     return detachedCount;
   }
 
-  override touchSessionTranscript(sessionId: string, options: { bump: boolean }): boolean {
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`touchSessionTranscript: invalid sessionId "${sessionId}"`);
-    }
-    this.assertSessionWritable(sessionId);
-    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
-    try {
-      writeFileSync(path, "", { encoding: "utf-8", flag: "wx" });
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    if (options.bump) {
-      this.markSearchSourceChanged();
-      const now = new Date();
-      utimesSync(path, now, now);
-    }
-    return false;
+  protected override beforeTranscriptBump(): void {
+    this.markSearchSourceChanged();
   }
 
   private readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
@@ -760,59 +694,8 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  override async pruneCheckpointsDiscardedByRewind(
-    sessionId: string,
-    discardedMessages: readonly unknown[],
-  ): Promise<void> {
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`pruneCheckpointsDiscardedByRewind: invalid sessionId "${sessionId}"`);
-    }
-    const metadata = this.loadSessionMetadata(sessionId);
-    const checkpoints = metadata?.checkpoints ?? [];
-    if (!metadata || checkpoints.length === 0) return;
-
-    const discardedCompactNums = new Set<number>();
-    for (const message of discardedMessages) {
-      if (!isCompactBoundaryRecord(message)) continue;
-      const meta = isRecord(message) && isRecord(message.meta) ? message.meta : {};
-      if (typeof meta.compactNum === "number") discardedCompactNums.add(meta.compactNum);
-    }
-    if (discardedCompactNums.size === 0) return;
-
-    const kept = checkpoints.filter(
-      (checkpoint) =>
-        checkpoint.compactNum === undefined || !discardedCompactNums.has(checkpoint.compactNum),
-    );
-    if (kept.length === checkpoints.length) return;
-
+  protected override beforeCheckpointPrune(): void {
     this.markSearchSourceChanged();
-    for (const compactNum of discardedCompactNums) {
-      const snapshotPath = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
-      try {
-        rmSync(snapshotPath, { force: true });
-      } catch (err) {
-        log.warn(
-          { sessionId, compactNum },
-          `pruneCheckpointsDiscardedByRewind: failed to remove snapshot: ${(err as Error).message}`,
-        );
-      }
-    }
-
-    // Clear the preamble only when its latest checkpoint disappears; losing older checkpoints leaves it valid.
-    const latestCompactNum = checkpoints
-      .map((checkpoint) => checkpoint.compactNum)
-      .filter((compactNum): compactNum is number => compactNum !== undefined)
-      .reduce<number | undefined>(
-        (highest, compactNum) => (highest === undefined || compactNum > highest ? compactNum : highest),
-        undefined,
-      );
-    const latestSurvives =
-      latestCompactNum === undefined || !discardedCompactNums.has(latestCompactNum);
-    const { summaryPreamble: _describedDiscardedTurns, ...withoutPreamble } = metadata;
-    await this.saveSessionMetadata(sessionId, {
-      ...(latestSurvives ? metadata : withoutPreamble),
-      checkpoints: kept.length > 0 ? kept : undefined,
-    });
   }
 
   protected override deleteSessionSearchSource(sessionId: string, remove: () => void): void {

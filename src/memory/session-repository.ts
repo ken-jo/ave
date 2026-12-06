@@ -68,7 +68,7 @@ function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
 }
 
 // Track written row ids plus file size and mtime; append completion-order results only while the prior prefix remains valid.
-export const transcriptWriteStates
+const transcriptWriteStates
  = new Map<string, { ids: string[]; size: number; mtimeMs: number }>();
 // A process-local open journal marks a live turn; never recover its sidecar as an orphan.
 export const liveTurnJournals = new Map<string, number>();
@@ -481,7 +481,7 @@ function stampLegacyRowIds(sessionId: string, messages: unknown[]): unknown[] {
   });
 }
 
-export function isCompactBoundaryRecord(value: unknown): boolean {
+function isCompactBoundaryRecord(value: unknown): boolean {
   if (!isRecord(value)) return false;
   const meta = isRecord(value.meta) ? value.meta : {};
   return value.role === "user" && meta.compactBoundary === true;
@@ -1026,15 +1026,27 @@ export class SessionRepository {
         && rows !== null
       ) {
         if (rows.length === 0) return "unchanged";
-        const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
-        const after = await appendJsonlRecords(targetPath, prepared.messages);
-        transcriptWriteStates.set(targetPath, { ids, ...after });
+        await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows);
         return "appended";
       }
+      this.beforeProgressRewrite();
       this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
       return "rewritten";
     }, { createTarget: false });
   }
+
+  protected async appendSessionProgressLocked(
+    sessionId: string,
+    targetPath: string,
+    ids: string[],
+    rows: unknown[],
+  ): Promise<void> {
+    const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
+    const after = await appendJsonlRecords(targetPath, prepared.messages);
+    transcriptWriteStates.set(targetPath, { ids, ...after });
+  }
+
+  protected beforeProgressRewrite(): void {}
 
   // Persist the in-flight marker before the first provider call so any later crash remains recoverable.
   async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -1067,7 +1079,10 @@ export class SessionRepository {
       return;
     }
     liveTurnJournals.delete(path);
+    this.onTurnJournalEnded(sessionId);
   }
+
+  protected onTurnJournalEnded(_sessionId: string): void {}
 
   // Remove the sidecar only after its owner confirms the transcript contains the turn.
   clearTurnJournal(sessionId: string): void {
@@ -1250,11 +1265,15 @@ export class SessionRepository {
     await withFileLock(targetPath, async () => {
       const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
       const lines = prepared.messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
-      writeFileSync(targetPath, lines, "utf-8");
+      this.writeCheckpointSnapshotLocked(targetPath, lines);
       // Release unpublished artifact pins only after durable checkpoint ownership commits.
       const unpublished = this.unpublishedOutputCaptures.get(sessionId);
       for (const id of prepared.keepCaptureIds) unpublished?.delete(id);
     });
+  }
+
+  protected writeCheckpointSnapshotLocked(targetPath: string, lines: string): void {
+    writeFileSync(targetPath, lines, "utf-8");
   }
 
   loadCheckpointSnapshot(sessionId: string, compactNum: number): unknown[] | null {
@@ -1738,11 +1757,14 @@ export class SessionRepository {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
     if (options.bump) {
+      this.beforeTranscriptBump();
       const now = new Date();
       utimesSync(path, now, now);
     }
     return false;
   }
+
+  protected beforeTranscriptBump(): void {}
 
   hasSessionMetadataFile(sessionId: string): boolean {
     if (!isValidSessionId(sessionId)) {
@@ -2037,6 +2059,7 @@ export class SessionRepository {
     );
     if (kept.length === checkpoints.length) return;
 
+    this.beforeCheckpointPrune();
     for (const compactNum of discardedCompactNums) {
       const snapshotPath = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
       try {
@@ -2065,6 +2088,8 @@ export class SessionRepository {
       checkpoints: kept.length > 0 ? kept : undefined,
     });
   }
+
+  protected beforeCheckpointPrune(): void {}
 
   // Cap the preamble and return updated metadata without persisting it.
   setSummaryPreamble(metadata: SessionMetadata, preamble: string): SessionMetadata {
