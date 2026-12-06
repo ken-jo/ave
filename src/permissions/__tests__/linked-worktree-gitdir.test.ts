@@ -145,6 +145,26 @@ describe("realhome-linked-gitdir", () => {
     expect(linkedWorktreeGitReads([worktree])).toEqual([]);
   });
 
+  it.each([
+    ["named directly", false],
+    ["spelled through a junction or symbolic link", true],
+  ])("denies a policy home anchor other than the OS home as the common dir, %s", (_spelling, viaLink) => {
+    const profile = join(base, "anchor-home");
+    forgeChainUnder(profile);
+    writeFileSync(join(profile, "HEAD"), "ref: refs/heads/main\n");
+    for (const name of ["objects", "refs"]) mkdirSync(join(profile, name));
+    expect(validateLinkedWorktreeGitdir(worktree)).toMatchObject({ ok: true });
+    const link = join(base, "anchor-link");
+    if (viaLink) symlinkSync(profile, link, process.platform === "win32" ? "junction" : "dir");
+    try {
+      vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([viaLink ? link : profile]);
+      expect(validateLinkedWorktreeGitdir(worktree)).toEqual({ ok: false, reason: "common-too-broad" });
+      expect(linkedWorktreeGitReads([worktree])).toEqual([]);
+    } finally {
+      if (viaLink) unlinkSync(link);
+    }
+  });
+
   it("leaves a user's read deny over the common dir standing against the linked grant", async () => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     vi.stubEnv("AVE_HOME", join(base, "ave-home"));

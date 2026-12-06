@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, normalize, parse, resolve } from "node:path";
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
+import { policyHomeAnchors } from "../shared/policy-home.js";
 import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/shell-native-path.js";
 
@@ -50,11 +51,13 @@ function canonicalWithoutLinks(path: string, missing: LinkedGitdirRefusal): stri
   return real;
 }
 
-/** A drive root, the account's profile or anything above it is never granted as a common dir. */
+/** A drive root, any policy home anchor or anything above one is never granted as a common dir. */
 function tooBroadForCommon(common: string): boolean {
   if (pathKey(common) === pathKey(parse(common).root)) return true;
-  const home = homedir();
-  return [home, tryNativeRealpath(home) ?? home].some((profile) => atOrUnder(profile, common));
+  let anchors: string[];
+  try { anchors = [homedir(), ...policyHomeAnchors()]; }
+  catch { return true; }
+  return anchors.some((home) => [home, tryNativeRealpath(home) ?? home].some((profile) => atOrUnder(profile, common)));
 }
 
 /** A git directory has a HEAD file and objects and refs directories, none of them links. */
