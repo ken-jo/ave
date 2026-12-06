@@ -40,7 +40,7 @@ describe("unified workspace tree", () => {
   it("keeps a Windows project's files inside it whatever case the host gives its drive letter", () => {
     const windowsFiles: WorkspaceFileItem[] = [
       { ...files[0], id: "lower", path: "d:/proj/src/a.ts" },
-      { ...files[2], id: "session", path: "D:\\Proj\\notes.md" },
+      { ...files[2], id: "session", path: "D:\\proj\\notes.md" },
     ];
     const { nodes, outsideNodes } = buildWorkspaceTree({
       root: "D:\\proj", roots: ["D:\\proj"], filter: "all", query: "", changes: [], files: windowsFiles,
@@ -50,6 +50,14 @@ describe("unified workspace tree", () => {
     expect(nodes.map((node) => node.name)).toEqual(["src", "notes.md", "README.md"]);
     expect(nodes.find((node) => node.name === "src")?.children.map((node) => node.path)).toEqual(["D:/proj/src/a.ts"]);
     expect(normalizeWorkspaceTreePath("d:\\proj\\x.ts", null)).toBe("D:/proj/x.ts");
+  });
+  it("folds only the drive letter: a folder spelled in another case is a different folder", () => {
+    const { nodes, outsideNodes } = buildWorkspaceTree({
+      root: "d:/proj", roots: ["d:/proj"], filter: "all", query: "", changes: [], childrenByPath: {},
+      files: [{ ...files[0], id: "other", path: "D:/PROJ/a.ts" }, { ...files[2], id: "same", path: "D:/proj/b.md" }],
+    });
+    expect(nodes.map((node) => node.path)).toEqual(["D:/proj/b.md"]);
+    expect(outsideNodes.map((node) => node.path)).toEqual(["D:/PROJ/a.ts"]);
   });
   it("marks only explicit nonchange artifacts as session members while allowing an attachment/change overlap", () => {
     const changedOnly = buildWorkspaceTree({ ...input, filter: "all" }).nodes.find((node) => node.name === "src")!.children[0]!.children[0]!;

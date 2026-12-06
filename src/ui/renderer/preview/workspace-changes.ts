@@ -1,5 +1,5 @@
 import { countFileChangeLines } from "../../../shared/file-change-counts.js";
-import { projectRootKey } from "../../../shared/project-identity.js";
+import { drivePathKey } from "../../../shared/project-identity.js";
 import type { TurnChangeReview, TurnReviewDecision, TurnReviewError, TurnReviewFile } from "../../../shared/turn-change-review.js";
 import { isFileChangeOperation, type ChatPreviewTarget, type WorkspaceFileItem } from "./preview-targets.js";
 
@@ -52,7 +52,7 @@ export function workspaceFilePath(path: string, workspaceRoot?: string): string 
 }
 function displayPath(path: string, workspaceRoot?: string): string {
   const root = workspaceRoot ? workspaceFilePath(workspaceRoot).replace(/\/$/, "") : undefined;
-  if (root && projectRootKey(path)?.startsWith(`${projectRootKey(root)}/`)) return path.slice(root.length + 1);
+  if (root && drivePathKey(path)?.startsWith(`${drivePathKey(root)}/`)) return path.slice(root.length + 1);
   return /^(?:\/|[a-zA-Z]:\/)/.test(path) ? `…/${path.slice(path.lastIndexOf("/") + 1)}` : path;
 }
 /** One derived view joins session artifacts and their existing diff targets with the host's latest-turn capture. */
