@@ -1,3 +1,4 @@
+import { indexTurnSummaries } from "./utils/index-turn-summaries.js";
 import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
 import { chatSurface } from "./components/chat-surface.js";
 import { resolveConversationTitle } from "../../shared/conversation-title.js";
@@ -66,7 +67,7 @@ import type { ComposerSendOptions } from "./hooks/use-send-message.js";
 import { useMessageQueue } from "./hooks/use-message-queue.js";
 import { isApprovalSentenceInput } from "./hooks/use-approval-sentence.js";
 import { useAttachmentPicker } from "./hooks/use-attachment-picker.js";
-import { TranscriptRenderer, type TurnSummary } from "./components/TranscriptRenderer.js";
+import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
 import { ComposerContextNotice } from "./components/ComposerContextNotice.js";
@@ -611,33 +612,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     [visibleEntries],
   );
 
-  const turnSummaryByTurnStart = useMemo(() => {
-    const map = new Map<number, TurnSummary>();
-    let curTurnStart = -1;
-    for (let i = 0; i < visibleEntries.length; i++) {
-      const e = visibleEntries[i];
-      if (!e) continue;
-      if (isTurnStartEntry(e)) curTurnStart = i;
-      else if (e.kind === "turn_summary" && curTurnStart >= 0) {
-        map.set(curTurnStart, {
-          ...(e.endedByEndTurn === true ? { endedByEndTurn: true as const } : {}),
-          turnDurationMs: e.turnDurationMs,
-          toolCount: e.toolCount,
-          cumulativeToolMs: e.cumulativeToolMs,
-          tokensIn: e.tokensIn,
-          freshInputTokens: e.freshInputTokens,
-          tokensOut: e.tokensOut,
-          ...(e.cacheReadTokens !== undefined ? { cacheReadTokens: e.cacheReadTokens } : {}),
-          ...(e.cacheWriteTokens !== undefined ? { cacheWriteTokens: e.cacheWriteTokens } : {}),
-          ...(e.vendorProvider !== undefined ? { vendorProvider: e.vendorProvider } : {}),
-          ...(e.vendorModel !== undefined ? { vendorModel: e.vendorModel } : {}),
-          ...(e.usageByModel !== undefined ? { usageByModel: e.usageByModel } : {}),
-          ...(e.subscriptionUsage !== undefined ? { subscriptionUsage: e.subscriptionUsage } : {}),
-        });
-      }
-    }
-    return map;
-  }, [visibleEntries]);
+  const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(visibleEntries), [visibleEntries]);
 
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
     entries,
