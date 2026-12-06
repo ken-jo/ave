@@ -25,6 +25,7 @@ export function SecHead({ id, eyebrow, title, body, Item = Plain }: { id: string
 }
 
 export function Points({ points }: { points: Point[] }) {
+  if (points.length === 0) return null;
   return (
     <ul className="points">
       {points.map(([lead, rest]) => (

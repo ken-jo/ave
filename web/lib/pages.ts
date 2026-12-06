@@ -8,14 +8,12 @@ export interface PagesCopy {
     title: string;
     lead: string;
     pending: string;
-    pendingNote: string;
     get: string;
     setup: string;
-    requirements: { title: string; body: string }[];
     after: { eyebrow: string; title: string; body: string; points: [string, string][]; pic: Picture; start: string };
   };
   docs: { title: string; lead: string; pages: string };
-  changelog: { title: string; lead: string; note: string; versions: string };
+  changelog: { title: string; lead: string; versions: string };
   notFound: { title: string; lead: string; home: string };
   ui: {
     copy: string;
@@ -30,20 +28,14 @@ export interface PagesCopy {
 const ko: PagesCopy = {
   download: {
     title: "Ave 내려받기",
-    lead: "Ave는 macOS, Windows, Linux에서 실행됩니다. 공개 빌드는 아직 코드 서명이 없어서, 운영체제마다 처음 실행할 때 한 단계가 더 필요합니다. 그 단계를 아래에 그대로 적어 두었습니다.",
-    pending: "릴리스 준비 중",
-    pendingNote: "첫 공개 릴리스를 올리는 중이라 아직 설치 파일 링크가 없습니다. 무엇이 들어가는지는 변경 기록에서 볼 수 있습니다.",
+    lead: "Ave 설치와 첫 실행 방법을 확인하세요.",
+    pending: "다운로드할 수 없음",
     get: "설치 파일 받기",
     setup: "설치 단계",
-    requirements: [
-      { title: "macOS", body: "Apple Silicon(arm64) Mac. Intel Mac은 지원하지 않습니다." },
-      { title: "Windows", body: "Windows 10 이상, x64. 설치 프로그램 형식입니다." },
-      { title: "Linux", body: "x86_64 AppImage. 실행하려면 FUSE 2가 필요합니다." },
-    ],
     after: {
       eyebrow: "설치한 다음",
       title: "모델을 하나 연결하면 시작할 수 있습니다",
-      body: "처음 실행하면 Ave는 빈 상태로 시작합니다. 설정 → 모델에서 제공자를 추가하고 카드에서 저장하면 바로 대화할 수 있습니다.",
+      body: "설정 → 모델에서 제공자를 추가하고 저장한 다음 모델을 선택해 대화를 시작하세요.",
       points: [
         ["API 키.", "OpenAI, Claude, Gemini, OpenRouter는 키를 넣고 저장합니다."],
         ["직접 띄운 서버.", "OpenAI 호환 엔드포인트의 주소를 넣으면 모델 목록을 받아 옵니다."],
@@ -60,8 +52,7 @@ const ko: PagesCopy = {
   },
   changelog: {
     title: "변경 기록",
-    lead: "버전마다 바뀐 것을 저장소의 CHANGELOG.md에서 그대로 옮겨 둡니다. 최신 버전이 맨 위에 있습니다.",
-    note: "Ave는 0.14.0부터 시작합니다. 그보다 앞선 버전은 이전 앱의 기록입니다.",
+    lead: "버전별 변경 사항을 최신순으로 볼 수 있습니다.",
     versions: "버전",
   },
   notFound: {
@@ -82,20 +73,14 @@ const ko: PagesCopy = {
 const en: PagesCopy = {
   download: {
     title: "Download Ave",
-    lead: "Ave runs on macOS, Windows and Linux. Public builds are not code-signed yet, so each system needs one extra step on first launch. The steps are written out below.",
-    pending: "Release in preparation",
-    pendingNote: "The first public release is being uploaded, so there is no installer link yet. The changelog shows what it contains.",
+    lead: "Install Ave and open it for the first time.",
+    pending: "Download unavailable",
     get: "Get the installer",
     setup: "Setup steps",
-    requirements: [
-      { title: "macOS", body: "An Apple Silicon (arm64) Mac. Intel Macs are not supported." },
-      { title: "Windows", body: "Windows 10 or later, x64, as an installer." },
-      { title: "Linux", body: "An x86_64 AppImage. It needs FUSE 2 to run." },
-    ],
     after: {
       eyebrow: "After installing",
       title: "Connect one model and you can start",
-      body: "On first launch Ave starts empty. Add a provider in Settings → Model, save its card, and you can start a conversation.",
+      body: "In Settings → Model, add and save a provider, then choose a model to start chatting.",
       points: [
         ["API key.", "For OpenAI, Claude, Gemini and OpenRouter, enter a key and save."],
         ["Your own server.", "Enter an OpenAI-compatible endpoint’s address and the model list is fetched."],
@@ -112,8 +97,7 @@ const en: PagesCopy = {
   },
   changelog: {
     title: "Changelog",
-    lead: "What changed in each version, from the repository’s CHANGELOG.md, as a headline and short points per change. The newest version is at the top.",
-    note: "Ave starts at 0.14.0; earlier versions belong to its predecessor app.",
+    lead: "Changes by version, newest first.",
     versions: "Versions",
   },
   notFound: {

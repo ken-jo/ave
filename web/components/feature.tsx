@@ -17,6 +17,21 @@ export function FeatureView({ locale, feature }: { locale: Locale; feature: Feat
   const following = nextAfter(feature);
   const nextItems: { link: NavLink; body: string }[] = [{ link: doc(locale, FEATURE_DOC[feature]), body: c.next.doc }];
   if (following !== "download") nextItems.push({ link: page(locale, following), body: c.next.feature });
+  if (feature === "terminal") {
+    nextItems.push({ link: doc(locale, "permissions"), body: locale === "ko" ? "에이전트 셸 격리와 권한" : "Agent shell isolation and permissions" });
+  }
+  if (feature === "models") {
+    nextItems.push({ link: doc(locale, "data"), body: locale === "ko" ? "모델 카탈로그 갱신 설정" : "Model catalog refresh settings" });
+  }
+  if (feature === "plugins") {
+    nextItems.push({ link: doc(locale, "marketplace"), body: locale === "ko" ? "조직의 설치 정책" : "Organization install policy" });
+  }
+  if (feature === "security") {
+    nextItems.push(
+      { link: page(locale, "browser"), body: locale === "ko" ? "브라우저 탭 승인" : "Browser tab approvals" },
+      { link: doc(locale, "plugins"), body: locale === "ko" ? "플러그인 격리와 네트워크 접근" : "Plugin isolation and network access" },
+    );
+  }
   nextItems.push({ link: page(locale, "download"), body: c.next.download });
   return (
     <>
