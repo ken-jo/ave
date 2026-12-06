@@ -7,7 +7,7 @@ import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-p
 
 /** Profile and system variables for a CLI child that must see only its isolated home. Callers keep their own allowlist and temp variables.
  * win32 leaves HOME to the caller; POSIX always sets it. */
-export interface IsolatedCliEnvSpec {
+interface IsolatedCliEnvSpec {
   /** Already normalized for the target platform. */
   readonly home: string;
   /** "nested": APPDATA, LOCALAPPDATA and XDG_* are named subdirectories of `home`; "flat": each is `home`. */
