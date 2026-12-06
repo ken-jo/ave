@@ -40,6 +40,7 @@ describe("Radix motion hooks", () => {
     expect(content.className).not.toMatch(DEAD_VOCABULARY);
     expect(document.querySelector<HTMLElement>(".ave-dialog-overlay")?.style.pointerEvents).toBe("auto");
     expect(content).not.toHaveAttribute("inert");
+    expect(content).not.toHaveAttribute("data-motion-exiting");
     const overlay = document.querySelector(".ave-dialog-overlay");
     expect(overlay).not.toBeNull();
     expect(overlay?.getAttribute("class")).not.toMatch(DEAD_VOCABULARY);
@@ -127,6 +128,9 @@ describe("HoldWhileClosing", () => {
     expect(content).toHaveTextContent("Export plan");
     // Its held handlers cannot fire again: the exiting content takes no keyboard or pointer.
     expect(content).toHaveAttribute("inert");
+    // A held dialog is a leaving node: locators that skip exiting ghosts skip it too.
+    expect(content).toHaveAttribute("data-motion-exiting");
+    expect(content).toHaveAttribute("aria-hidden", "true");
     // Radix sets the overlay's pointer-events inline; while it exits it must let the pointer through.
     expect(document.querySelector<HTMLElement>(".ave-dialog-overlay")?.style.pointerEvents).toBe("none");
     // jsdom has no AnimationEvent, so carry the name Radix matches on by hand.

@@ -174,8 +174,11 @@ const DialogContent = React.forwardRef<
         ref={contentRef}
         className={cn(dialogContentVariants({ size }), className)}
         {...props}
-        // An exiting dialog is no longer the target of anything, keyboard included (Motion: never block input).
+        // An exiting dialog is no longer the target of anything, keyboard included (Motion: never block input), and no
+        // locator or role query counts it next to the live one (Motion: locator hygiene).
         inert={!open}
+        data-motion-exiting={open ? undefined : ""}
+        aria-hidden={open ? undefined : true}
       />
     </DialogPortal>
   );

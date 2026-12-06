@@ -234,6 +234,8 @@
     ave-enter-dock var(--motion-slow) var(--motion-ease-spring) backwards,
     ave-fade-in var(--motion-slow) var(--motion-ease-standard) backwards;
   --animate-exit-dock: ave-exit-dock var(--motion-base) var(--motion-ease-in) both;
+  /* The sidebar list folding toward the rail: half the 8px it slides in by. */
+  --animate-exit-start: ave-exit-start var(--motion-base) var(--motion-ease-in) both;
 }
 
 /* ─── Action color tokens ─────────────────────────────────────────────────
@@ -322,6 +324,9 @@
 }
 @keyframes ave-enter-start {
   from { opacity: 0; transform: translateX(-8px); }
+}
+@keyframes ave-exit-start {
+  to { opacity: 0; transform: translateX(-4px); }
 }
 @keyframes ave-fade-in {
   from { opacity: 0; }

@@ -1,5 +1,6 @@
 import { SidebarPreviewProvider, SidebarPreviewTrigger, type SidebarPreviewData } from "./SidebarPreview.js";
 import { Kbd } from "../../../components/ui/kbd.js";
+import { useEnterExit } from "../../../components/ui/motion/enter-exit.js";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { EdgeResizeBar } from "./EdgeResizeBar.js";
 import { AgentStatusGlyph } from "./AgentStatusGlyph.js";
@@ -818,6 +819,14 @@ export function Sidebar({
   // Card element ref — EdgeResizeBar applies the live drag width directly to this node's style (rAF-coalesced) so dragging
   // never re-renders the whole Sidebar tree, mirroring ChatSidePanel's drag-perf pattern.
   const cardRef = useRef<HTMLDivElement | null>(null);
+  // Folding the list snaps the layout's width and slides the card's content out (docs/DESIGN.md, Motion row 19); the card
+  // stays mounted, inert, only for that exit.
+  const cardMotion = useEnterExit(!collapsed);
+  const attachCard = useCallback((node: HTMLDivElement | null) => {
+    cardRef.current = node;
+    cardMotion.ref(node);
+  }, [cardMotion.ref]);
+  const cardExiting = cardMotion.phase === "exit";
   const openRowMenu = useNativeContextMenu();
   /** Expose focused-pane and new-pane actions together; settings shortcuts have no independent view to open in another pane. */
   const viewRowHandlers = useCallback((
@@ -1218,10 +1227,13 @@ export function Sidebar({
       }}
     >
       {rail}
-      {collapsed ? null : (
+      {cardMotion.mounted ? (
       <div
-        ref={cardRef}
+        ref={attachCard}
         data-testid="sidebar-card"
+        data-motion-exiting={cardExiting ? "" : undefined}
+        aria-hidden={cardExiting ? true : undefined}
+        onAnimationEnd={cardMotion.onAnimationEnd}
         data-surface="card"
         data-sidebar-preview-boundary
         // Overlaying, the card receives focus when it opens (see the overlay effect) — programmatically only, never in the Tab
@@ -1229,7 +1241,7 @@ export function Sidebar({
         tabIndex={overlayOpen ? -1 : undefined}
         // The card takes its width in one step — a width that changes every frame re-lays-out the whole canvas beside it — and
         // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3).
-        className="ave-glass-tint ave-surface-raised ave-anim-slide-in-start relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none"
+        className={`ave-glass-tint ave-surface-raised ${cardExiting ? "animate-exit-start" : "ave-anim-slide-in-start"} relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none`}
         style={{
           width: `${renderedWidth}px`,
           maxWidth: overlayOpen ? maxWidth ?? `calc(100vw - ${SHELL_GUTTER * 2}px)` : undefined,
@@ -1388,7 +1400,7 @@ export function Sidebar({
           />
         </div>
       </div>
-      )}
+      ) : null}
     </aside>
     </SidebarPreviewProvider>
   );

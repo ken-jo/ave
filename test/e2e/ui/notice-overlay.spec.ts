@@ -7,6 +7,7 @@ import { CHANNELS, MAIN_CHAT_GROUP_ID } from "../../../src/contract/app-contract
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../src/shared/test-ids.js";
 import { sendRendererEvent } from "./renderer-events.js";
 import { readWindowGeometry } from "./window-geometry.js";
+import { liveByTestId } from "./live-locator.js";
 
 async function captureWindow(app: ElectronApplication, page: Page, path: string, width: number) {
   const target = await app.browserWindow(page);
@@ -288,7 +289,7 @@ for (const [width, zoomLevel] of [[360, 0], [360, 2], [1243, 0]] as const) {
       await expectUnclippedHit(page.getByTestId("app-update-badge-available"));
     }
     await expectControlReceivesClick(page.getByTestId("marketplace-update-action"));
-    const review = page.getByTestId("git-marketplace:sheet");
+    const review = liveByTestId(page, "git-marketplace:sheet");
     await expect(review).toBeVisible();
     await expect(review).toContainText("notice-update");
     await expect(page.getByTestId("toolbar-status-menu")).toHaveCount(0);

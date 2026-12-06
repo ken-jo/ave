@@ -25,6 +25,7 @@ import type {
   SourceView,
   UpdateStatusView,
 } from '../../../src/shared/git-marketplace.js';
+import { liveByTestId } from './live-locator.js';
 
 // Run the real update scheduler against a local marketplace.
 // Unchanged consent applies automatically; added network authority must wait for review.
@@ -148,7 +149,7 @@ test.describe('git marketplace automatic updates', () => {
       await test.info().attach('auto-update-card', { body: await settings.getByTestId('git-marketplace:updates').screenshot(), contentType: 'image/png' });
 
       await held.getByTestId('git-marketplace:updates:review').click();
-      const sheet = mainWindow.getByTestId('git-marketplace:sheet');
+      const sheet = liveByTestId(mainWindow, 'git-marketplace:sheet');
       await expect(sheet.getByTestId('git-marketplace:consent-row:authority.networkAccess')).toContainText('upload.example.com');
       await sheet.getByTestId('git-marketplace:confirm').click();
       await expect(sheet.getByTestId('git-marketplace:done')).toBeVisible({ timeout: 60_000 });
