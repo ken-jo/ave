@@ -84,7 +84,7 @@ export function resolveGitBashExecutable(lookup: GitBashLookup): GitBashExecutab
   if (Object.keys(environment).some(key => STARTUP_ENV.test(key))) return undefined;
   const plain = plainCommandHead(command);
   if (plain === undefined || startsNoProgram(plain.program)) return undefined;
-  const { node, program } = plain;
+  const { program } = plain;
   try {
     return withLocalityDecision(() => {
       const executable = resolveProgram(program, lookup);

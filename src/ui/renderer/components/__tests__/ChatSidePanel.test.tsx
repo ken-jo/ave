@@ -568,7 +568,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
       },
       {
         id: "url-1",
