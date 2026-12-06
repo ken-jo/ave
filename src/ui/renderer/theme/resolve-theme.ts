@@ -121,6 +121,16 @@ function signalColor(surfaces: readonly string[], statuses: readonly string[], t
 }
 
 /**
+ * The blue/cyan-family hue for marks that once took the palette's magenta (chart-3, the view action, session files):
+ * the scheme's blue turned toward cyan. A scheme's own `cyan` is not used, because some palettes set it to their green.
+ */
+const CYAN_TURN = 55;
+function cyanFromBlue(blue: string): string {
+  const color = hexToOklch(blue);
+  return oklchToHex({ ...color, h: (color.h - CYAN_TURN + 360) % 360 });
+}
+
+/**
  * Each chart hue is made readable (3:1 on every surface) and, if that lands it too close to an earlier mark, moved
  * further from the surface (more contrast, same hue) until it is distinct; a scheme where that cannot work throws.
  */
@@ -202,6 +212,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   assertRoleSet(`terminal palette for ${scheme.id}`, TERMINAL_ROLES, scheme.terminal as unknown as Record<string, unknown>, isHex);
   const dark = scheme.shell === "dark";
   const palette = scheme.terminal;
+  const cyan = cyanFromBlue(palette.blue);
   const bg = hexToOklch(palette.background), fg = hexToOklch(palette.foreground);
   const mix = (t: number) => oklchToHex(mixOklch(bg, fg, t));
   const depth = depthGrounds(palette.background, dark);
@@ -267,9 +278,11 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "kbd-bg": mix(0.065), "kbd-border": border, "code-fg": foreground, "code-border": border,
     // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
     // their palette hue and move only in lightness, like the status colours.
-    ...Object.fromEntries(chartColors([palette.blue, palette.green, palette.magenta, palette.yellow, palette.red], surfaces, dark, scheme.id)
+    // Magenta means only "needs you" (the signal), so no other mark takes the palette's magenta: the third chart mark
+    // and the view action take the cyan turned from the scheme's blue.
+    ...Object.fromEntries(chartColors([palette.blue, palette.green, cyan, palette.yellow, palette.red], surfaces, dark, scheme.id)
       .map((color, index) => [`chart-${index + 1}`, color])),
-    ...Object.fromEntries(([["action-view", palette.magenta], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
+    ...Object.fromEntries(([["action-view", cyan], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
       .map(([key, hue]) => [key, readableColor(hue, surfaces, 4.5, dark, `${scheme.id}/${key}`)])),
     "border-subtle": mix(0.10), "border-strong": strong,
     // The command button's gradient top: a step off the primary fill, toward the ground it sits on.
@@ -297,7 +310,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   colors["file-selection-bg"] = fileSelection;
   if (contrastRatio(foreground, fileSelection) < 4.5) throw new Error(`Unreadable selected file row: ${scheme.id}`);
   for (const [kind, hue] of [["add", palette.green], ["delete", palette.red], ["modify", palette.yellow],
-    ["session", palette.magenta], ["reference", palette.blue]] as const) {
+    ["session", cyan], ["reference", palette.blue]] as const) {
     const wash = washOver(hue, 0.15);
     colors[`file-${kind}-bg`] = wash;
     colors[`file-${kind}-fg`] = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
