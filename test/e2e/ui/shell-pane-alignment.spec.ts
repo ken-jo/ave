@@ -124,7 +124,7 @@ test("empty banner text cannot reserve space above the pane cards", async () => 
   }
 });
 
-test("docked and overlay work cards share the inter-card gap", async () => {
+test("a docked work panel is flush with its pane, and an overlay card keeps the inter-card gap", async () => {
   const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
   try {
     const { app, page } = context;
@@ -145,7 +145,9 @@ test("docked and overlay work cards share the inter-card gap", async () => {
           const inside = card.getBoundingClientRect();
           return [inside.left - outside.left, outside.right - inside.right, inside.top - outside.top, outside.bottom - inside.bottom];
         });
-        expect(insets).toEqual([gap, gap, gap, gap]);
+        // Docked, the panel is a region of the pane, edged by the pane alone (11fe4f19d): its column adds no air. Floating
+        // over the conversation it is a raised card, the gap all round.
+        expect(insets).toEqual(mode === "docked" ? [0, 0, 0, 0] : [gap, gap, gap, gap]);
       }
     }
   } finally {
