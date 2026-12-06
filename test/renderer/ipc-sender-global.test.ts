@@ -159,24 +159,36 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
     return new RegExp(`ipcMain\\.handle\\(\\s*${target}\\s*,`);
   };
 
+  // Source from this channel's registration to the next ipcMain.handle (or 1000 chars), or null if unregistered.
+  const handlerSnippet = (src: string, channel: string): string | null => {
+    const channelIdx = src.search(handlePatternFor(channel));
+    if (channelIdx < 0) return null;
+    const afterChannel = src.slice(channelIdx);
+    const nextHandleRealIdx = afterChannel.indexOf("ipcMain.handle(", 10); // skip self
+    return nextHandleRealIdx > 0 ? afterChannel.slice(0, nextHandleRealIdx) : afterChannel.slice(0, 1000);
+  };
+  // admitHostRendererSender validates the sender and audits the refusal in one call.
+  const SENDER_GUARD = /\b(?:validate(?:HostRenderer)?Sender|admitHostRendererSender)\(/;
+
+  it("rejects a handler without a sender guard even when the next handler has one", () => {
+    const fixture = [
+      'ipcMain.handle("ave:chat:send", async (e, text) => { return run(text); });',
+      'ipcMain.handle("ave:chat:new", (e) => { if (!admitHostRendererSender(e, "ave:chat:new")) return UNAUTHORIZED_FRAME; });',
+    ].join("\n");
+    expect(handlerSnippet(fixture, "ave:chat:send")).not.toMatch(SENDER_GUARD);
+    expect(handlerSnippet(fixture, "ave:chat:new")).toMatch(SENDER_GUARD);
+    expect(handlerSnippet('ipcMain.handle("ave:chat:fork", (e) => { if (!validateHostRendererSender(e)) return null; });', "ave:chat:fork")).toMatch(SENDER_GUARD);
+  });
+
   for (const channel of gatedChannels) {
     it(`${channel} has sender guard`, () => {
-      // Find the ipcMain.handle block for this channel and check that a trusted-frame sender guard appears between this channel registration and the next.
-      const channelPattern = handlePatternFor(channel);
-      const channelIdx = source.search(channelPattern);
-      expect(channelIdx, `channel "${channel}" not found in ipc-bridge.ts`).toBeGreaterThan(-1);
-
-      // Grab the source from channel declaration to the next ipcMain.handle or end of registerIpcHandlers
-      const afterChannel = source.slice(channelIdx);
-      const nextHandleRealIdx = afterChannel.indexOf("ipcMain.handle(", 10); // skip self
-      const snippet = nextHandleRealIdx > 0
-        ? afterChannel.slice(0, nextHandleRealIdx)
-        : afterChannel.slice(0, 1000);
-
+      // A trusted-frame sender guard must appear between this channel registration and the next.
+      const snippet = handlerSnippet(source, channel);
+      expect(snippet, `channel "${channel}" not found in ipc-bridge.ts`).not.toBeNull();
       expect(
         snippet,
         `channel "${channel}" (${CHANNEL_MANIFEST[channel]}) is missing sender guard`,
-      ).toMatch(/\bvalidate(?:HostRenderer)?Sender\(/);
+      ).toMatch(SENDER_GUARD);
     });
   }
 
