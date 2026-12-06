@@ -5,6 +5,7 @@ import type { AveApi } from "../../types.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
 import { Button } from "../../../../components/ui/button.js";
+import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
 
 export function LocalContentView({ api, setContributionTrust, subscribe }: {
   api: PluginStudioApi;
@@ -115,6 +116,6 @@ export function LocalContentView({ api, setContributionTrust, subscribe }: {
         {source.warning && <p role="status">{source.warning}</p>}
       </li>)}
     </ul>
-    <LocalPluginPackageSheet api={api} preview={review} onClose={() => setReview(null)} onInstalled={() => void update("list")} />
+    <HoldWhileClosing>{review && <LocalPluginPackageSheet api={api} preview={review} onClose={() => setReview(null)} onInstalled={() => void update("list")} />}</HoldWhileClosing>
   </div>;
 }

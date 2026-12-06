@@ -17,6 +17,7 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ReactElement } from "react";
 import { Textarea } from "../../../components/ui/textarea.js";
+import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import {
   AttachmentChip,
   AttachmentChipCollapsed,
@@ -1054,11 +1055,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         them — never a composer draft, which would put the user's own submission between
         the offer and the read. The dialog hands back values only; the URI is main's.
       */}
-      <McpResourceTemplateDialog
-        pending={resourceMention.pendingTemplate}
-        onCancel={resourceMention.cancelTemplate}
-        onSubmit={resourceMention.submitTemplate}
-      />
+      <HoldWhileClosing>{resourceMention.pendingTemplate && (
+        <McpResourceTemplateDialog
+          pending={resourceMention.pendingTemplate}
+          onCancel={resourceMention.cancelTemplate}
+          onSubmit={resourceMention.submitTemplate}
+        />
+      )}</HoldWhileClosing>
     </div>
   );
 });

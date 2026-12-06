@@ -3,6 +3,7 @@ import { NoticeLiveRegion, NoticeToast } from "../components/StatusBar.js";
 import { useInlineNotice } from "../hooks/use-status-bar.js";
 import ReactMarkdown from "react-markdown";
 import { Button } from "../../../components/ui/button.js";
+import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import { Input } from "../../../components/ui/input.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Separator } from "../../../components/ui/separator.js";
@@ -820,14 +821,16 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
         data-settings-section="plugin-config-installed"
         tabIndex={-1}
       >
-      <PluginUninstallDialog
-        target={uninstallTarget}
-        working={saving}
-        onClose={() => {
-          if (!saving) setUninstallTarget(null);
-        }}
-        onConfirm={(id) => handleUninstall(id, uninstallTarget?.name ?? id)}
-      />
+      <HoldWhileClosing>{uninstallTarget && (
+        <PluginUninstallDialog
+          target={uninstallTarget}
+          working={saving}
+          onClose={() => {
+            if (!saving) setUninstallTarget(null);
+          }}
+          onConfirm={(id) => handleUninstall(id, uninstallTarget.name)}
+        />
+      )}</HoldWhileClosing>
       <NoticeLiveRegion toast={banner} />
       {(configRead.error || Object.values(otherSettings).some((snapshot) => snapshot.error)) && (
         <p role="alert" className="text-micro text-destructive">{t("pluginConfigTab.errorLoadConfig")}

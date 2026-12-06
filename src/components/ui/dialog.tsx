@@ -33,7 +33,53 @@ import { registerOpenModal } from "./modal-presence.js";
  *  card surface intact.
  */
 
-const Dialog = DialogPrimitive.Root;
+/**
+ * A dialog that its parent mounts only while it is open (`{item && <MoveDialog item={item} />}`) would vanish the moment
+ * the parent drops it, before its exit can play. `HoldWhileClosing` keeps the last element it was given on screen, from
+ * that snapshot and closed, until every dialog content inside it has left; then it drops it. Each open is a fresh
+ * instance, so state a dialog sets up at mount starts over the next time it opens.
+ *
+ *   <HoldWhileClosing>{item && <MoveDialog item={item} />}</HoldWhileClosing>
+ */
+type Hold = { closing: boolean; attach: () => () => void };
+const HoldContext = React.createContext<Hold | null>(null);
+
+function HoldWhileClosing({ children }: { children: React.ReactNode }) {
+  const open = React.isValidElement(children);
+  const [held, setHeld] = React.useState<{ element: React.ReactElement; key: number; closing: boolean } | null>(null);
+  // Derived from props during render: a new open starts a new instance, a close keeps the last element.
+  if (open && (held === null || held.closing || held.element !== children)) {
+    setHeld({ element: children, key: held === null || held.closing ? (held?.key ?? 0) + 1 : held.key, closing: false });
+  } else if (!open && held !== null && !held.closing) {
+    setHeld({ ...held, closing: true });
+  }
+  const contents = React.useRef(0);
+  const closing = held?.closing ?? false;
+  // Stable, so a content's ref callback does not detach and reattach when the hold starts closing.
+  const dropIfEmpty = React.useCallback(() => {
+    if (contents.current === 0) setHeld((current) => current?.closing ? null : current);
+  }, []);
+  const attach = React.useCallback(() => {
+    contents.current += 1;
+    return () => {
+      contents.current -= 1;
+      dropIfEmpty();
+    };
+  }, [dropIfEmpty]);
+  const hold = React.useMemo<Hold>(() => ({ closing, attach }), [closing, attach]);
+  // A closed dialog with no content on screen (it never opened, or it has already left) has nothing to wait for.
+  React.useEffect(() => {
+    if (closing) dropIfEmpty();
+  }, [closing, dropIfEmpty]);
+  if (held === null) return null;
+  return <HoldContext.Provider value={hold}><React.Fragment key={held.key}>{held.element}</React.Fragment></HoldContext.Provider>;
+}
+
+/** The dialog root; inside a `HoldWhileClosing` that is closing, it is closed whatever its own `open` says. */
+function Dialog({ open, ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
+  const hold = React.useContext(HoldContext);
+  return <DialogPrimitive.Root open={hold?.closing ? false : open} {...props} />;
+}
 const DialogPortal = DialogPrimitive.Portal;
 const DialogClose = DialogPrimitive.Close;
 
@@ -85,13 +131,21 @@ const DialogContent = React.forwardRef<
 >(({ className, size, ...props }, ref) => {
   // The wrapper renders while the dialog is closed too; only the content NODE exists while it is open (Radix unmounts it
   // after the exit animation), so the node's attach and detach are what count as the modal opening and closing.
+  const attach = React.useContext(HoldContext)?.attach;
   const releaseRef = React.useRef<(() => void) | null>(null);
   const contentRef = React.useCallback((node: HTMLDivElement | null) => {
     releaseRef.current?.();
-    releaseRef.current = node ? registerOpenModal() : null;
+    if (node) {
+      const releaseModal = registerOpenModal();
+      const releaseHold = attach?.();
+      releaseRef.current = () => {
+        releaseModal();
+        releaseHold?.();
+      };
+    } else releaseRef.current = null;
     if (typeof ref === "function") ref(node);
     else if (ref) ref.current = node;
-  }, [ref]);
+  }, [ref, attach]);
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -155,6 +209,7 @@ DialogDescription.displayName = DialogPrimitive.Description.displayName;
 
 export {
   Dialog,
+  HoldWhileClosing,
   DialogClose,
   DialogContent,
   DialogHeader,

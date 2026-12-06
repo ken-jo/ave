@@ -171,6 +171,9 @@
       on an animation.
     - Focus is never animated away: when a focused element leaves, focus moves to its successor before the exit starts.
       `outline` is never in a transition.
+    - A dialog stays mounted through its exit. One its parent mounts only while open (`{item && <MoveDialog … />}`)
+      goes inside `<HoldWhileClosing>`, which keeps the last element on screen, closed, until its content has left, and
+      starts each open as a fresh instance.
     - Signal marks (`[data-signal]`) have no motion of their own; they move only with the element that carries them.
     - Loops say "working now" and nothing else: the `Loader` spin, `.ave-working-pulse` (running marks and dots, the
       boot splash dots, unknown progress), the browser loading line and skeleton placeholders. Text never scrolls on

@@ -5,9 +5,10 @@
  * and select opened and closed without motion. These tests hold the hooks the stylesheet keys on.
  */
 import "../../../../test/renderer/setup.js";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../dialog.js";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, HoldWhileClosing } from "../dialog.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../dropdown-menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../popover.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../select.js";
@@ -76,5 +77,83 @@ describe("Radix motion hooks", () => {
       </Select>,
     );
     expectFloat(screen.getByTestId("select"), "--radix-select-content-transform-origin");
+  });
+});
+
+/** Radix waits for an exit only when the closed content has an animation; jsdom computes none, so give it one. */
+function stubExitAnimation() {
+  const realStyle = window.getComputedStyle.bind(window);
+  const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+    const style = realStyle(element);
+    if (!(element instanceof HTMLElement) || !element.classList.contains("ave-dialog-content")) return style;
+    // Radix keeps this declaration from mount and reads it again on close, so answer from the state at read time.
+    return new Proxy(style, {
+      get: (target, prop) => prop === "animationName"
+        ? element.dataset.state === "closed" ? "ave-exit-float" : "ave-enter-float"
+        : Reflect.get(target, prop),
+    });
+  });
+  onTestFinished(() => computed.mockRestore());
+}
+
+/** A dialog its parent mounts only while open, with state set up at mount. */
+function ItemDialog({ item, onClose }: { item: string; onClose: () => void }) {
+  const [draft] = useState(() => `draft for ${item}`);
+  const [edited, setEdited] = useState(false);
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent>
+        <DialogTitle>{item}</DialogTitle>
+        <DialogDescription>{edited ? "edited" : draft}</DialogDescription>
+        <button type="button" onClick={() => setEdited(true)}>edit</button>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Parent({ item, onClose = () => {} }: { item: string | null; onClose?: () => void }) {
+  return <HoldWhileClosing>{item && <ItemDialog item={item} onClose={onClose} />}</HoldWhileClosing>;
+}
+
+describe("HoldWhileClosing", () => {
+  it("keeps a dialog its parent dropped on screen, closed and from its last props, until its exit ends", () => {
+    stubExitAnimation();
+    const view = render(<Parent item="Export plan" />);
+    view.rerender(<Parent item={null} />);
+    const content = screen.getByRole("dialog", { hidden: true });
+    expect(content).toHaveAttribute("data-state", "closed");
+    expect(content).toHaveTextContent("Export plan");
+    // jsdom has no AnimationEvent, so carry the name Radix matches on by hand.
+    act(() => { content.dispatchEvent(Object.assign(new Event("animationend", { bubbles: true }), { animationName: "ave-exit-float" })); });
+    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
+    expect(document.querySelector(".ave-dialog-overlay")).toBeNull();
+  });
+
+  it("drops the dialog at once when the close has no exit to wait for", () => {
+    const view = render(<Parent item="Export plan" />);
+    view.rerender(<Parent item={null} />);
+    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
+  });
+
+  it("starts each open as a fresh instance, also when the same item reopens mid-exit", () => {
+    stubExitAnimation();
+    const view = render(<Parent item="Export plan" />);
+    act(() => screen.getByRole("button", { name: "edit" }).click());
+    expect(screen.getByRole("dialog")).toHaveTextContent("edited");
+    view.rerender(<Parent item={null} />);
+    view.rerender(<Parent item="Export plan" />);
+    const open = screen.getAllByRole("dialog").filter((node) => node.dataset.state === "open");
+    expect(open).toHaveLength(1);
+    expect(open[0]).toHaveTextContent("draft for Export plan");
+  });
+
+  it("closes through the dialog's own close as well, and the parent's drop then plays out", () => {
+    stubExitAnimation();
+    const onClose = vi.fn();
+    const view = render(<Parent item="Export plan" onClose={onClose} />);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.rerender(<Parent item={null} onClose={onClose} />);
+    expect(screen.getByRole("dialog", { hidden: true })).toHaveAttribute("data-state", "closed");
   });
 });
