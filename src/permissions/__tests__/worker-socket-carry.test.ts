@@ -11,7 +11,6 @@ const allocation = vi.hoisted(() => ({
   mkdirEntered: false,
   beforeMove: undefined as { to: string; wait: () => Promise<void> } | undefined,
   ready: () => {},
-  finishSpawn: undefined as Promise<never> | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -36,19 +35,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 vi.mock("../asrt-sandbox.js", () => ({
   assertExtensionStartAllowed: () => undefined,
   isAsrtSandboxActive: () => true,
-  isPluginWorkerConfinementActive: () => true,
   registerWorkerUnixSocketDir: async () => {},
   unregisterWorkerUnixSocketDir: async () => {},
   cleanupAsrtSandboxAfterCommand: async () => {},
 }));
-vi.mock("../confined-child.js", () => ({
-  spawnConfinedChild: async () => {
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  spawn: () => {
     allocation.ready();
-    return allocation.finishSpawn;
+    throw new Error("worker allocation inspected");
   },
-}));
-vi.mock("../sandbox-process-home.js", () => ({
-  createSandboxProcessHome: () => ({ path: allocation.workerDir, env: {}, cleanup: () => {} }),
 }));
 
 describe("worker allocation during runtime-directory carry", () => {
@@ -67,12 +63,9 @@ describe("worker allocation during runtime-directory carry", () => {
     const leafInode = statSync(join(backup, "run", "worker")).ino;
     let resumeMove!: () => void;
     let reachedMove!: () => void;
-    let rejectSpawn!: (error: Error) => void;
     const moveReached = new Promise<void>((resolve) => { reachedMove = resolve; });
     const moveResumed = new Promise<void>((resolve) => { resumeMove = resolve; });
     const workerReady = new Promise<void>((resolve) => { allocation.ready = resolve; });
-    allocation.finishSpawn = new Promise<never>((_, reject) => { rejectSpawn = reject; });
-    allocation.finishSpawn.catch(() => {});
     allocation.workerDir = stateDir;
     allocation.mkdirEntered = false;
     allocation.beforeMove = { to: carriedDir, wait: async () => { reachedMove(); await moveResumed; } };
@@ -94,10 +87,8 @@ describe("worker allocation during runtime-directory carry", () => {
     } finally {
       resumeMove();
       await carry.catch(() => {});
-      rejectSpawn(new Error("worker allocation inspected"));
       await worker;
       allocation.beforeMove = undefined;
-      allocation.finishSpawn = undefined;
       vi.unstubAllEnvs();
       await rm(live, { recursive: true, force: true });
       await rm(root, { recursive: true, force: true });

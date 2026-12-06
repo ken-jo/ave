@@ -4428,8 +4428,7 @@ group rather than by the user. Admission (`assertCodexLocations` in
    depend on the token's default owner. Write access there is judged by the
    access entries, not by the owner.
 
-Upgrade and uninstall do not remove [legacy sandbox state](../guides/windows-setup.md#5-windows-specific-features).
-Legacy deny entries remain recognized during home privacy checks.
+On Windows, home privacy checks still recognize legacy sandbox deny entries.
 
 - **Private storage boundaries are protected at creation.**
   On Windows, boot creates `AVE_HOME` and the `secrets`,

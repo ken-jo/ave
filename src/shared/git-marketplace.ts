@@ -319,7 +319,7 @@ export interface InstallPlanView {
   authority: AuthorityView | null;
   components: AgentPluginComponents | null;
   /** Confinement observed by the host when this review plan was issued. */
-  hookConfinement: "sandboxed" | "user-permissions" | "unavailable";
+  hookConfinement: "sandboxed" | "user-permissions";
   rungs: RungView[];
   mcp: McpRuntimeView | null;
   /** Show excluded top-level folder entries; git has no exclusions here. */

@@ -932,12 +932,9 @@ separately because the extension release record can be missing even when
 shells can use containers. The packaged background switches depend on
 release eligibility and definitive container absence.
 
-**Previously provisioned PCs.** Upgrading to this release or uninstalling it
-leaves any legacy account, group, Windows Filtering Platform entries, registry
-entries, state directories and access-control entries in place. Cleanup uses a
-[separate user-run script](../guides/windows-setup.md#5-windows-specific-features). Home privacy
-checks still recognize existing deny entries and Permissions retains its home
-privacy diagnostics and repair action.
+**Previously provisioned PCs.** Upgrading to or uninstalling a version after 0.15.0
+leaves legacy sandbox access-control entries outside the application payload
+in place. Home privacy checks still recognize existing deny entries.
 
 ### Draft catalog entries for the selection change
 

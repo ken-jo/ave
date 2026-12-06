@@ -96,7 +96,7 @@ export interface StudioLocalPreview {
   description: string;
   files: Array<{ path: string; text: string | null }>;
   components: AgentPluginComponents;
-  hookConfinement: "sandboxed" | "user-permissions" | "unavailable";
+  hookConfinement: "sandboxed" | "user-permissions";
   treeDigest: string;
   expiresAt: string;
 }

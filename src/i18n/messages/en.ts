@@ -2944,7 +2944,6 @@ export const en = {
   "gitMarketplace.review.hookConsentHelp": "Choose each event hook to run. Approval applies only to this package generation and is requested again after an update.",
   "gitMarketplace.review.hookConfinement.sandboxed": "On this machine: OS sandboxed. The hook cannot read known secret, key, or credential paths; it can write only to a fresh process home and this plugin's data directory. Network access follows the sandbox allow-list.",
   "gitMarketplace.review.hookConfinement.user-permissions": "On this machine: no OS confinement. The hook runs with your user permissions.",
-  "gitMarketplace.review.hookConfinement.unavailable": "On this machine: hooks cannot run while the Windows OS sandbox is on.",
   "gitMarketplace.review.hookConsent": "Run hook for {event}",
   "gitMarketplace.review.hookTimeout": "Timeout: {timeout} ms",
   "gitMarketplace.server.plugin": "Plugin",

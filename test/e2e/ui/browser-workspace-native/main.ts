@@ -1,4 +1,4 @@
-import { assertNativeBrowserState, clearNativeBrowserStorage } from "../native-browser-state.js";
+import { assertNativeBrowserState, clearNativeBrowserStorage, listenOnLoopback } from "../native-browser-state.js";
 import { isDeepStrictEqual } from "node:util";
 import { openFeatureNamespace } from "../../../../src/main/storage/feature-namespace.js";
 import { BrowserWorkspaceStore } from "../../../../src/main/browser/browser-workspace-store.js";
@@ -290,10 +290,7 @@ async function assertClean(): Promise<void> {
 
 void app.whenReady().then(async () => {
   await fs.mkdir(runtime, { recursive: true });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Workspace fixture server did not start");
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = await listenOnLoopback(server, "Workspace fixture server did not start");
   // The checkout's resources folder: the fixture runs from the repository root, as the app does in development.
   installSideBrowserPartitionPolicy(resolve("resources"));
   await reset();

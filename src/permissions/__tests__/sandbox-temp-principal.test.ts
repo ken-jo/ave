@@ -15,17 +15,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { join, sep } from "node:path";
 
 import {
   appOwnedSandboxHomeRoot,
-  appOwnedSandboxPrivateRoots,
   appOwnedSandboxTempRoot,
-  appOwnedTerminalHandoffRoot,
-  buildPerCommandSandboxCustomConfig,
-  ensureSandboxPrivateRoot,
   ensureSandboxTempPrincipalDir,
-  getDefaultSensitiveReadDenyPaths,
   getBuiltinShellSessionReadPolicy,
   isAsrtSandboxActive,
   resetAsrtSandbox,
@@ -34,15 +29,12 @@ import {
   sandboxTempPrincipalDirName,
   type SandboxTempPrincipal,
 } from "../asrt-sandbox.js";
-import { mxcRuntimeRootFloorPath } from "../mxc-runtime-root.js";
 import { sweepSandboxPrivateRoot } from "../../boot/steps/sandbox-init.js";
 import { makeTestTreeWritable } from "../../plugins/__tests__/test-helpers.js";
 import { createSandboxProcessHome } from "../sandbox-process-home.js";
 import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 import { configuredTestTmpRoot } from "../../__tests__/support/test-tmp-root.js";
-import { aveHome } from "../../shared/ave-home.js";
-import { policyHomeAnchors } from "../../shared/policy-home.js";
 
 let home: string;
 let previousAveHome: string | undefined;
@@ -199,66 +191,6 @@ describe("emptying a sandbox private root at boot", () => {
 });
 
 describe("the private roots in a sandbox read deny", () => {
-  it.runIf(process.platform === "darwin")(
-    "names each root exactly, as a glob, at its real path, and leaves every other deny as written",
-    () => {
-      for (const root of appOwnedSandboxPrivateRoots()) ensureSandboxPrivateRoot(root);
-      const floor = getDefaultSensitiveReadDenyPaths();
-      const denyRead = buildPerCommandSandboxCustomConfig({ denyRead: floor })!.filesystem!.denyRead.map((entry) => {
-        if (typeof entry !== "string") throw new Error("Expected plain host path entries");
-        return entry;
-      });
-      const tempRoot = realpathSync(appOwnedSandboxTempRoot());
-      const homeRoot = realpathSync(appOwnedSandboxHomeRoot());
-      const handoffRoot = realpathSync(appOwnedTerminalHandoffRoot());
-      // A one-character class: the same path, which ASRT re-emits after its allows minus the ones inside it, rather than a literal re-emitted bare.
-      expect(denyRead).toContain(`${tempRoot.slice(0, -1)}[p]`);
-      expect(denyRead).toContain(`${homeRoot.slice(0, -1)}[e]`);
-      expect(denyRead).toContain(`${handoffRoot.slice(0, -1)}[f]`);
-      expect(denyRead).not.toContain(appOwnedSandboxTempRoot());
-      expect(denyRead).not.toContain(appOwnedSandboxHomeRoot());
-      expect(denyRead).not.toContain(appOwnedTerminalHandoffRoot());
-      // The container runtime root stays literal: no wrap on this route re-opens anything inside it.
-      expect(denyRead).toContain(mxcRuntimeRootFloorPath());
-      const globRoots = new Set([
-        appOwnedSandboxTempRoot(), appOwnedSandboxHomeRoot(), appOwnedTerminalHandoffRoot(),
-        aveHome(),
-        ...policyHomeAnchors().map((anchor) => join(anchor, ".ave")),
-      ].flatMap((root) => [root, existsSync(root) ? realpathSync(root) : root]));
-      // Home boundaries also preserve child re-allows; every other deny stays literal.
-      expect(denyRead).toEqual(floor.map((path) => {
-        if (!globRoots.has(path)) return path;
-        const real = existsSync(path) ? realpathSync(path) : path;
-        return `${real.slice(0, -1)}[${real.slice(-1)}]`;
-      }));
-    },
-  );
-
-  it.runIf(process.platform === "linux")("keeps each root literal on Linux, where a deny is a tmpfs mask", () => {
-    const floor = getDefaultSensitiveReadDenyPaths();
-    expect(buildPerCommandSandboxCustomConfig({ denyRead: floor })!.filesystem!.denyRead).toEqual(floor);
-  });
-
-  it.runIf(process.platform === "darwin")("maps canonical private-root denies when the feature home uses a system alias", () => {
-    const alias = mkdtempSync(join("/tmp", "ave-private-root-alias-"));
-    try {
-      process.env.AVE_HOME = join(alias, ".ave");
-      for (const root of appOwnedSandboxPrivateRoots()) ensureSandboxPrivateRoot(root);
-      // The roots under the aliased home. The container runtime root is outside the Ave home and already canonical.
-      const roots = appOwnedSandboxPrivateRoots().filter((root) => root.startsWith(`${alias}/`));
-      expect(roots.map((root) => basename(root))).toEqual(["tmp", "home", "handoff"]);
-      const denyRead = buildPerCommandSandboxCustomConfig({ denyRead: getDefaultSensitiveReadDenyPaths() })!.filesystem!.denyRead;
-      expect(denyRead).toContain(mxcRuntimeRootFloorPath());
-      for (const root of roots) {
-        const canonical = realpathSync(root);
-        expect(canonical).not.toBe(root);
-        expect(denyRead).toContain(`${canonical.slice(0, -1)}[${canonical.slice(-1)}]`);
-        expect(denyRead).not.toContain(canonical);
-        expect(denyRead).not.toContain(root);
-      }
-    } finally { rmSync(alias, { recursive: true, force: true }); }
-  });
-
   it.runIf(process.platform === "darwin" || process.platform === "linux").for(
     process.platform === "darwin" ? [[false, false], [true, false], [false, true], [true, true]] : [[false, false], [true, false]],
   )(

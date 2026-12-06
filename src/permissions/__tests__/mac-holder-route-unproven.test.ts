@@ -8,7 +8,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
 
 import { configureHostResources } from "../../main/host-resources.js";
 import { assertLocalEmbeddingRuntime } from "../../main/memory-map/local-runtime.js";
-import { initializeAsrtSandbox, isOfflineHolderConfinementActive, isPluginWorkerConfinementActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeAsrtSandbox, isOfflineHolderConfinementActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { spawnConfinedChild } from "../confined-child.js";
 import { ExtensionStartConsentRequiredError } from "../extension-start-consent.js";
 import {
@@ -36,8 +36,7 @@ describe.runIf(process.platform === "darwin")("macOS holder route on, holder cap
     __resetSandboxRequestedAtBootForTest();
   });
 
-  it("reports extension and offline confinement unavailable", () => {
-    expect(isPluginWorkerConfinementActive()).toBe(false);
+  it("reports offline confinement unavailable", () => {
     expect(isOfflineHolderConfinementActive()).toBe(false);
   });
 

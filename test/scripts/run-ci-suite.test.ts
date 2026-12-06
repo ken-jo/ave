@@ -643,6 +643,7 @@ describe("CI selection for integration bases", () => {
       reason: `${fullReason}; integration base: traced selection, strict fallback at the main boundary; ` +
         `2 changed module(s) reach ${relatedCount} test file(s); 1 changed test file(s); ` +
         `1 test file(s) name a changed path; ${locks.length} lock suite file(s); 1 must-run file(s)`,
+      traced: false,
     });
   });
 

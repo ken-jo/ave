@@ -11,7 +11,7 @@ import * as policyHome from "../../shared/policy-home.js";
 import * as hostScriptRuntime from "../../main/host-script-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { assertExtensionStartAllowed, initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { assertExtensionStartAllowed, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
 
 withSourceHostResources();
@@ -98,7 +98,6 @@ describe("private-directory confinement gate", () => {
     const session = await initializeAsrtSandbox({ allowedDomains: [] });
     expect(session.isCurrent()).toBe(true);
     expect(isAsrtSandboxActive()).toBe(true);
-    expect(isPluginWorkerConfinementActive()).toBe(false);
   });
 
   it("refuses every start under an unverified home that carries no consent of its own", () => {
@@ -129,9 +128,7 @@ describe("private-directory confinement gate", () => {
     setAveHomePrivacyAtBoot({ enforcement: "none", home: home(), category: "read-back-failed", reason: "fixture" });
     const report = vi.fn();
     setAveHomePrivacyRefusalReporter(report);
-    expect(isPluginWorkerConfinementActive()).toBe(false);
     await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
-    expect(isPluginWorkerConfinementActive()).toBe(false);
     expect(report).not.toHaveBeenCalled();
   });
 });

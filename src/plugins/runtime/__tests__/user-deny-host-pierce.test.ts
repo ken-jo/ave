@@ -36,7 +36,7 @@ vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
     const { admittedMxcChild } = await import("../../../__tests__/support/mxc-plugin-launch.js");
     const ranked = rankMxcFilesystem(sandbox.admitMxcExtensionFilesystem({
       allowRead: [...spec.allowRead ?? []], allowWrite: [...spec.allowWrite ?? []], denyWrite: sandbox.getDefaultSensitiveWriteDenyEntries(),
-      floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
+      floorPierces: spec.floorPierces,
     }, spec.filesystemOwnership, spec.stagingRoot).model);
     rankedDenies.push([...ranked.denied]);
     return admittedMxcChild(await spawnNativeChild(spec));

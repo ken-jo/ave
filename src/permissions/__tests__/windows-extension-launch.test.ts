@@ -174,7 +174,6 @@ vi.mock("../sandbox-capability.js", async (original) => ({
 }));
 vi.mock("../asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../asrt-sandbox.js")>(),
-  isPluginWorkerConfinementActive: () => runtime.accountSelected,
   checkAsrtDependencies: () => runtime.probeAccount(),
   getUserReadDenies: () => runtime.deniedPaths,
   getUserWriteDenies: () => runtime.deniedWritePaths,

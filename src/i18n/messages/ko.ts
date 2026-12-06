@@ -2946,7 +2946,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.review.hookConsentHelp": "실행할 이벤트 훅을 각각 선택하세요. 승인은 이 패키지 세대에만 적용되며 업데이트 후 다시 요청합니다.",
   "gitMarketplace.review.hookConfinement.sandboxed": "이 컴퓨터에서는 운영체제 샌드박스가 적용됩니다. 훅은 알려진 비밀 정보, 키, 자격 증명 경로를 읽을 수 없고 새 프로세스 홈과 이 플러그인의 데이터 디렉터리에만 쓸 수 있습니다. 네트워크 접근은 샌드박스 허용 목록을 따릅니다.",
   "gitMarketplace.review.hookConfinement.user-permissions": "이 컴퓨터에서는 운영체제 격리가 없습니다. 훅은 사용자 권한으로 실행됩니다.",
-  "gitMarketplace.review.hookConfinement.unavailable": "이 컴퓨터에서는 Windows 운영체제 샌드박스가 켜져 있는 동안 훅을 실행할 수 없습니다.",
   "gitMarketplace.review.hookConsent": "{event} 훅 실행 승인",
   "gitMarketplace.review.hookTimeout": "제한 시간: {timeout}ms",
   "gitMarketplace.server.plugin": "플러그인",

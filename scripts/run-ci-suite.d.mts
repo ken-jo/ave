@@ -18,7 +18,7 @@ export declare function selectCiTests(input: {
   mustRunTests: readonly string[];
   readText: (path: string) => string | null;
   discoverRelated: (paths: string[]) => { source: string; tests: string[] }[] | null;
-}): CiSuitePlan;
+}): CiSuitePlan & { traced?: boolean };
 export declare function runsRepoCodeOutOfProcess(text: string): boolean;
 export declare function testRunsRepoCodeOutOfProcess(testPath: string, readText: (path: string) => string | null): boolean;
 export declare function parseCiShard(value: string | undefined): string | null;

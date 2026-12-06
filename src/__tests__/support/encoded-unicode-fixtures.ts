@@ -121,9 +121,7 @@ export function useEncodedUnicodeFixture() {
   return { checkCommand, traceCommand, get manager() { return manager; }, get cwd() { return cwd; } };
 }
 
-// Each partition proves its chunks at the lexical layers. The census tier adds all four layers per code point.
-// Physical files let the normal suite sharding and worker pool distribute the census.
-// Each test checks its own points against the representative classes, so no test depends on another.
+// The census tier checks all four layers in a single pass over each chunk.
 export function registerEncodedUnicodePartition(dialect: Dialect, position: Position, half: "first" | "second"): void {
   const fixture = useEncodedUnicodeFixture();
   const { traceCommand } = fixture;
@@ -158,24 +156,29 @@ export function registerEncodedUnicodePartition(dialect: Dialect, position: Posi
     return { failure, key: decision };
   }));
 
-  it.each(cases)("rejects every code point of chunk $chunk at the lexical layers, within the representative classes ($position, $half half)", ({ points }) => {
-    const represented = lexicalClasses();
-    expect(points.length).toBeGreaterThan(0);
-    for (const point of points) {
-      const { failure, key } = lexicalRejection(dialect, optionWith(point, position));
-      if (failure !== null) throw new Error(`${hex(point)} ${position}: ${failure}`);
-      if (!represented.has(key)) throw new Error(`${hex(point)} ${position}: no full-pipeline representative for ${key}`);
-    }
-  }, 300_000);
+  if (!CENSUS_TIER) {
+    it.each(cases)("rejects every code point of chunk $chunk at the lexical layers, within the representative classes ($position, $half half)", ({ points }) => {
+      const represented = lexicalClasses();
+      expect(points.length).toBeGreaterThan(0);
+      for (const point of points) {
+        const { failure, key } = lexicalRejection(dialect, optionWith(point, position));
+        if (failure !== null) throw new Error(`${hex(point)} ${position}: ${failure}`);
+        if (!represented.has(key)) throw new Error(`${hex(point)} ${position}: no full-pipeline representative for ${key}`);
+      }
+    }, 300_000);
+    return;
+  }
 
-  describe.runIf(CENSUS_TIER)("complete four-layer census", () => {
+  describe("complete four-layer census", () => {
     it.each(cases)("rejects assigned separator or other code points in chunk $chunk at the $position half $half, within the representative decisions", ({ position, points, chunk, half }) => {
       const represented = decisionClasses();
+      const representedLexical = lexicalClasses();
       expect(points.length).toBeGreaterThan(0);
       const decisions = new Set<string>();
       for (const point of points) {
-        const { failure, decision } = traceCommand(dialect, optionWith(point, position));
+        const { failure, lexical, decision } = traceCommand(dialect, optionWith(point, position));
         if (failure !== null) throw new Error(`${hex(point)} ${position}: ${failure}`);
+        if (!representedLexical.has(lexical)) throw new Error(`${hex(point)} ${position}: no full-pipeline representative for ${lexical}`);
         if (!represented.has(decision)) throw new Error(`${hex(point)} ${position}: ${decision} is not a representative decision`);
         decisions.add(decision);
       }

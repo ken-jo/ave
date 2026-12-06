@@ -34,9 +34,12 @@ export function readPlanFile(text, root) {
     && Array.isArray(plan.tests) && plan.tests.every((test) => typeof test === "string");
   if (!valid) throw new Error("the CI plan file is not a { mode, reason, tests } plan");
   const testOnlyFiles = testOnlyFilesFromPlan(plan, root);
-  const { mode, reason, tests, testOnlyChanges } = plan;
+  const { mode, reason, tests, testOnlyChanges, tracedEvent } = plan;
   if (mode === "affected" && tests.length === 0) throw new Error("affected CI selection must not be empty");
-  return testOnlyFiles === null ? { mode, reason, tests } : { mode, reason, tests, testOnlyFiles, testOnlyChanges };
+  if (testOnlyFiles !== null) return { mode, reason, tests, testOnlyFiles, testOnlyChanges };
+  // Only the suite planner's evidence of a fully traced selection narrows tiers; anything else is dropped.
+  const traced = mode === "affected" && (tracedEvent === "push" || tracedEvent === "pull_request");
+  return traced ? { mode, reason, tests, tracedEvent } : { mode, reason, tests };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

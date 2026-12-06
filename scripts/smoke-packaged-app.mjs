@@ -14,6 +14,7 @@ import {
 import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
 import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
+import { TOAST_PROBE_OVERHEAD_MS } from "./smoke-windows-nsis-installer.mjs";
 import {
   bootReadinessTimestamp,
   launchSucceeded,
@@ -370,15 +371,15 @@ async function runWindowsInstallerSmoke(releaseDir, timeoutMs) {
   const command = hosted
     ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     : process.execPath;
+  const existingOwnerBudgetMs = 2 * (180_000 + 120_000 + 30_000) + timeoutMs;
+  const addedPassBudgetMs = 180_000 + 2 * 120_000 + 30_000 + timeoutMs;
   const args = hosted ? [
     "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
     "-File", resolve(root, "scripts", "lib", "run-windows-installer-owner.ps1"),
     "-NodeExecutable", process.execPath,
     "-ArgumentsBase64", Buffer.from(JSON.stringify(smokeArgs)).toString("base64"),
     "-WorkingDirectory", root,
-    // Keep the established owner-harness ceiling for silent and GUI cases.
-    // Individual install, uninstall and postcondition limits stay fixed.
-    "-DeadlineUnixMs", String(Date.now() + 2 * (180_000 + 120_000 + 30_000) + timeoutMs),
+    "-DeadlineUnixMs", String(Date.now() + existingOwnerBudgetMs + addedPassBudgetMs + 2 * TOAST_PROBE_OVERHEAD_MS),
   ] : smokeArgs;
 
   return await new Promise((resolvePromise, reject) => {

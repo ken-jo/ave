@@ -6,6 +6,8 @@ export interface CiSuitePlan {
   tests: string[];
   testOnlyFiles?: string[];
   testOnlyChanges?: GitRawDiffEntry[];
+  /** The event whose affected selection was fully traced; absent means best-effort. */
+  tracedEvent?: "push" | "pull_request";
 }
 
 export const FULL_RUN_SHARDS: number;

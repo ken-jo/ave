@@ -430,6 +430,33 @@ describe("openInvocationProxyListener", () => {
     expect(upstream.seen).toEqual([{ kind: "http", target: "http://example.com/a", auth: "Basic aW52b2NhdGlvbi1h" }]);
   });
 
+  it("drops hop-by-hop and Connection-named headers in both directions, like the relay", async () => {
+    let received: http.IncomingHttpHeaders | undefined;
+    const origin = http.createServer((req, res) => {
+      received = req.headers;
+      res.writeHead(200, ["Connection", "X-Origin-Hop", "X-Origin-Hop", "1", "Keep-Alive", "timeout=5", "X-Origin-Kept", "yes"]);
+      res.end("ok");
+    });
+    await new Promise<void>((r) => origin.listen(0, "127.0.0.1", () => r()));
+    cleanups.push(() => new Promise<void>((r) => { origin.closeAllConnections(); origin.close(() => r()); }));
+    const listener = await openInvocationProxyListener({
+      upstream: () => ({ host: "127.0.0.1", port: (origin.address() as net.AddressInfo).port, proxyAuthorization: "Basic aWQ=" }),
+    });
+    cleanups.push(listener.close);
+    const reply = await rawRequest(
+      listener.port,
+      "GET http://example.com/h HTTP/1.1\r\nHost: example.com\r\nConnection: close, X-Client-Hop\r\nX-Client-Hop: 1\r\n" +
+        "Keep-Alive: timeout=5\r\nTE: trailers\r\nUpgrade: websocket\r\nProxy-Connection: keep-alive\r\nX-Client-Kept: yes\r\n\r\n",
+    );
+    expect(received).toMatchObject({ "x-client-kept": "yes", "proxy-authorization": "Basic aWQ=" });
+    for (const name of ["x-client-hop", "keep-alive", "te", "upgrade", "proxy-connection"]) expect(received).not.toHaveProperty(name);
+    expect(received?.connection).not.toMatch(/x-client-hop/i);
+    expect(reply).toMatch(/^HTTP\/1\.1 200/);
+    expect(reply).toMatch(/\r\nX-Origin-Kept: yes\r\n/);
+    expect(reply).not.toMatch(/x-origin-hop|keep-alive/i);
+    expect(reply).toMatch(/\r\nok\r\n/);
+  });
+
   it("re-stamps every pipelined request on one connection", async () => {
     const { listener, upstream } = await setup("Basic aWQtYQ==");
     await rawRequest(

@@ -1,4 +1,4 @@
-import { assertNativeBrowserState, clearNativeBrowserStorage } from "../native-browser-state.js";
+import { assertNativeBrowserState, clearNativeBrowserStorage, listenOnLoopback, navigateUnderBootstrapLease } from "../native-browser-state.js";
 import { app, BaseWindow, ipcMain, nativeImage, type WebContents } from "electron";
 import { configureE2eWindowPolicy } from "../../../../src/main/e2e-window-policy.js";
 import { createServer } from "node:http";
@@ -273,21 +273,14 @@ async function reset(): Promise<void> {
   const opened = await opening;
   if (!opened.ok) throw new Error(`Capture fixture opening failed: ${opened.error}`);
   tabId = opened.tabId;
-  browserTabRegistry.setActiveSurface(win.id, { kind: "browser", tabId: rendererTabId });
-  await actions.prepare({ tab: record(), signal: new AbortController().signal });
-  const bootstrap = browserTabRegistry.acquireControl(record(), actor);
-  try { await actions.navigate({ tab: record(), signal: record().actions.signal, leaseId: bootstrap.id }, `${origin}/page`, origin); }
-  finally { browserTabRegistry.releaseControl(tabId, bootstrap.id); }
+  await navigateUnderBootstrapLease(actions, record, { windowId: win.id, rendererTabId, tabId, actor, url: `${origin}/page`, origin });
   guest.setZoomFactor(1);
   win.webContents.setZoomFactor(1);
 }
 
 void app.whenReady().then(async () => {
   app.setPath("userData", join(runtime, "profile"));
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Capture fixture server is unavailable");
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = await listenOnLoopback(server, "Capture fixture server is unavailable");
   await reset();
   const fixture: CaptureNativeFixture = {
     ready: true,
