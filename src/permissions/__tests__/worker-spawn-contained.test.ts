@@ -179,6 +179,15 @@ describe("contained plugin worker", () => {
     expect(holders).toHaveLength(1);
   });
 
+  it("reads a folder named `..x` as a child, not a parent", async () => {
+    const { pluginsRoot } = resolvePluginPaths();
+    const start = (workerId: string, read: string) => spawnWorker({ ...spec("D:\\work\\a"), workerId, allowReadPaths: [read], control: "output-only-v1" });
+    await expect(start("sibling", join(pluginsRoot, "..other-plugin"))).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
+    await start("own", join(pluginsRoot, "example-plugin", "..data"));
+    await start("outside", join(dirname(pluginsRoot), "..plugins"));
+    expect(holders).toHaveLength(2);
+  });
+
   it("ends the run on stop: in-flight calls are refused, the exit is reported, and changed grants start a new holder", async () => {
     const worker = await spawnWorker({ ...spec("D:\\work\\a"), control: "stdio-control-v1" });
     const exits: unknown[] = [];

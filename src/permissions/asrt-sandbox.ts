@@ -316,7 +316,7 @@ export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly
   const fold = (path: string): string => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
   const within = (path: string, root: string): boolean => {
     const rel = relative(fold(root), fold(path));
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
   };
   const roots = pluginOwnedReadRoots();
   const { pluginsRoot, cacheRoot } = resolvePluginPaths();
