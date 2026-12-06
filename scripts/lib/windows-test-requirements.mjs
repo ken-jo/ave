@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readPlanFile } from "../verify-ci-shard-count.mjs";
-import { tracedPlanReason } from "../plan-vitest-tiers.mjs";
+import { tracedPlanReason } from "./traced-plan-reason.mjs";
 
 // A suite is Windows-required when its path names Windows or its source, or a
 // test-support module it imports, carries a Windows or host-platform marker.

@@ -588,6 +588,25 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.equal(cleanup.run, "node ave/.github/scripts/isolate-job-home.mjs --cleanup");
 });
 
+it("reads the contained-step manifest without development-only packages", () => {
+  // The arm64 path-kind job installs with --production before the launcher reads its contained-step manifest.
+  const { dependencies = {}, devDependencies = {} } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  const devOnly = Object.keys(devDependencies).filter(name => !Object.hasOwn(dependencies, name));
+  const guard = `
+    import { registerHooks } from "node:module";
+    const devOnly = new Set(${JSON.stringify(devOnly)});
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      const name = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0];
+      if (devOnly.has(name)) throw new Error("Development-only package " + specifier + " imported from " + context.parentURL);
+      return nextResolve(specifier, context);
+    } });`;
+  const launcher = new URL("../../.github/scripts/run-in-job.mjs", import.meta.url).href;
+  const result = spawnSync(process.execPath, [
+    "--import", `data:text/javascript,${encodeURIComponent(guard)}`, "--input-type=module", "-e", `await (await import(${JSON.stringify(launcher)})).containedStepManifest(${JSON.stringify(ARM64_JOB)});`,
+  ], { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 it("registers only the arm64 job's path-kind receipt in its manifest", async () => {
   const { containedStepManifest } = await import("../../.github/scripts/run-in-job.mjs");
   const manifest = await containedStepManifest(ARM64_JOB);
