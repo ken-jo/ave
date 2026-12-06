@@ -38,6 +38,21 @@ export function isExtensionStartConsentRequired(error: unknown): error is Extens
   return error instanceof ExtensionStartConsentRequiredError;
 }
 
+const UNCONFINED_CAUSES: readonly ExtensionStartUnconfinedCause[] = ["no-backend", "readiness-deadline", "home-privacy-unverified"];
+// The whole message ExtensionStartConsentRequiredError writes, at the end of the text and after its start or a "<who>: " prefix.
+const RELAYED_CONSENT_RE = new RegExp(`(?:^|: )Extension start needs approval: it would run without OS isolation \\((${UNCONFINED_CAUSES.join("|")}); ${EXTENSION_START_CONSENT_REQUIRED_CODE}\\)(?: \\[approval=[a-z]+\\])?$`);
+
+/** Why a refused start needed approval: from the error, or any error in its cause chain, or else from text that ends with the
+ * exact message the refusal writes (a process boundary relays it as text). Anything else is not a consent refusal. */
+export function extensionStartConsentCause(error: unknown): ExtensionStartUnconfinedCause | undefined {
+  for (let cause: unknown = error, depth = 0; cause instanceof Error && depth < 8; depth++, cause = cause.cause) {
+    if (isExtensionStartConsentRequired(cause)) return cause.unconfinedCause;
+  }
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
+  const relayed = text === undefined ? null : RELAYED_CONSENT_RE.exec(text);
+  return relayed ? relayed[1] as ExtensionStartUnconfinedCause : undefined;
+}
+
 declare const EXTENSION_START_CONSENT: unique symbol;
 /** Opaque, single-use, bound to one start key and the identity the person was shown. Minted only by a human answer in this module. */
 interface ExtensionStartConsent { readonly [EXTENSION_START_CONSENT]: true }

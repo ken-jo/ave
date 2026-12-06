@@ -136,9 +136,20 @@ describe("runBootInstalls (design §10.2)", () => {
   it("marks a failure that needs a person's approval to start unisolated, thrown or relayed as text", async () => {
     const refused = new ExtensionStartConsentRequiredError("no-backend");
     const thrown = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => refused });
-    expect(thrown.failed).toEqual([{ key: key("meeting"), message: refused.message, consentRequired: true }]);
-    const relayed = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => new Error(`plugin host: ${refused.message}`) });
-    expect(relayed.failed[0]).toMatchObject({ consentRequired: true });
+    expect(thrown.failed).toEqual([{ key: key("meeting"), message: refused.message, consentRequired: "no-backend" }]);
+    const wrapped = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => new Error("load failed", { cause: new ExtensionStartConsentRequiredError("home-privacy-unverified") }) });
+    expect(wrapped.failed[0]).toMatchObject({ consentRequired: "home-privacy-unverified" });
+    const deadline = new ExtensionStartConsentRequiredError("readiness-deadline", undefined, "denied");
+    const relayed = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => new Error(`plugin host: ${deadline.message}`) });
+    expect(relayed.failed[0]).toMatchObject({ consentRequired: "readiness-deadline" });
+  });
+
+  it("does not take the refusal code inside other relayed text as a consent refusal", async () => {
+    const refused = new ExtensionStartConsentRequiredError("no-backend");
+    for (const message of [`npm said "(no-backend; extension-start-consent-required)" in a log line`, `${refused.message} and then the tarball 404ed`]) {
+      const report = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => new Error(message) });
+      expect(report.failed).toEqual([{ key: key("meeting"), message }]);
+    }
   });
 
   it("records a default already installed from its source, and skips one the user installed from another source", async () => {
