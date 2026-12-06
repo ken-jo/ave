@@ -13,7 +13,7 @@ import { PageDocumentPreview } from "../../preview/PageDocumentPreview.js";
 import { previewFormatLabel } from "../../preview/preview-document-chrome.js";
 import type { AttachTextResult } from "../../preview/composer-targets.js";
 import { FileInfoCard, formatFolderTimestamp, type FileInfoReason } from "./FileInfoCard.js";
-import { revealKey } from "./FolderColumn.js";
+import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { ViewerHeader, type ViewerAction } from "./ViewerHeader.js";
 import { FOLDER_KIND_LABEL_KEYS, folderFileKind, type FolderEntry } from "./folder-columns.js";
 import { useOpenInDefaultApp } from "./use-open-in-default-app.js";
@@ -159,7 +159,7 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
       clearNotices();
       void openInEditor(projectRoot, entry.path).then((failure) => { if (failure !== null) setNotice(failure); });
     } }] : []),
-    ...(entry.type === "link" && entry.outside ? [] : [{ id: "reveal", label: t(revealKey()), icon: FolderOpen, onSelect: reveal }]),
+    ...(entry.type === "link" && entry.outside ? [] : [{ id: "reveal", label: t(fileManagerRevealKey()), icon: FolderOpen, onSelect: reveal }]),
     { id: "copy-path", label: t(pathCopy.copied ? "folderView.copied" : "folderView.copyPath"), icon: pathCopy.copied ? Check : Link2,
       onSelect: () => { clearNotices(); pathCopy.copy(entry.path); } },
   ];
@@ -195,7 +195,7 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
       {alertStrip}
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-3 py-2">
         <Document key={entry.path} path={entry.path} workspaceRoot={projectRoot} observe reloadToken={documentReloadToken}
-          onReveal={reveal} revealLabel={t(revealKey())} />
+          onReveal={reveal} revealLabel={t(fileManagerRevealKey())} />
       </div>
     </>);
   }

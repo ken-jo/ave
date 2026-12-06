@@ -10,8 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../../components/ui/dialog.js";
-import { Input } from "../../../components/ui/input.js";
-import { Label } from "../../../components/ui/label.js";
+import { MCP_FIELD_LABEL_MAX_CHARS, McpValueField } from "./McpValueField.js";
 import {
   isUsableTemplateVariableName,
   MCP_RESOURCE_TEMPLATE_MAX_VARIABLES,
@@ -20,9 +19,6 @@ import {
 import { displaySafeLabel } from "../../../shared/display-safe-text.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { PendingResourceTemplate } from "../hooks/use-resource-mention.js";
-
-/** Display cap for server-authored strings. Values are bounded again in main. */
-const MAX_LABEL_CHARS = 96;
 
 /**
  * The variables this form will offer.
@@ -97,12 +93,12 @@ export function McpResourceTemplateDialog({
         <DialogHeader>
           <DialogTitle>
             {t("app.mcpResourceTemplateTitle", {
-              name: displaySafeLabel(pending.label, MAX_LABEL_CHARS),
+              name: displaySafeLabel(pending.label, MCP_FIELD_LABEL_MAX_CHARS),
             })}
           </DialogTitle>
           <DialogDescription>
             {t("app.mcpResourceTemplateDescription", {
-              serverId: displaySafeLabel(pending.serverId, MAX_LABEL_CHARS),
+              serverId: displaySafeLabel(pending.serverId, MCP_FIELD_LABEL_MAX_CHARS),
             })}
           </DialogDescription>
         </DialogHeader>
@@ -126,30 +122,18 @@ export function McpResourceTemplateDialog({
             </p>
           ) : null}
 
-          {fields.map((name) => {
-            const inputId = `mcp-resource-template-var-${name}`;
-            return (
-              <div className="flex flex-col gap-1.5" key={name}>
-                <Label htmlFor={inputId}>
-                  <span className="break-all">{displaySafeLabel(name, MAX_LABEL_CHARS)}</span>
-                  <span className="ml-2 text-xs font-normal text-muted-foreground">
-                    {t("app.mcpResourceTemplateRequired")}
-                  </span>
-                </Label>
-                <Input
-                  autoComplete="off"
-                  data-testid={`mcp-resource-template-input-${name}`}
-                  id={inputId}
-                  maxLength={MCP_RESOURCE_TEMPLATE_VALUE_MAX_CHARS}
-                  onChange={(event) => {
-                    const next = event.target.value;
-                    setValues((prev) => new Map(prev).set(name, next));
-                  }}
-                  value={values.get(name) ?? ""}
-                />
-              </div>
-            );
-          })}
+          {fields.map((name) => (
+            <McpValueField
+              key={name}
+              id={`mcp-resource-template-var-${name}`}
+              label={displaySafeLabel(name, MCP_FIELD_LABEL_MAX_CHARS)}
+              caption={t("app.mcpResourceTemplateRequired")}
+              data-testid={`mcp-resource-template-input-${name}`}
+              maxLength={MCP_RESOURCE_TEMPLATE_VALUE_MAX_CHARS}
+              onValueChange={(value) => setValues((previous) => new Map(previous).set(name, value))}
+              value={values.get(name) ?? ""}
+            />
+          ))}
 
           <DialogFooter>
             <Button

@@ -443,18 +443,18 @@ describe("GitMarketplaceTab package sheet", () => {
     await waitFor(() => expect(fake.market.executeInstall).toHaveBeenCalledWith("plan-1", [{ kind: "hook", index: 0, digest: "a".repeat(64) }]));
   });
 
-  it("states the active hook confinement and refuses consent when unavailable", async () => {
+  it("states the active hook confinement and offers consent", async () => {
     const item = entry("team", "agent-plugin", "hook-kit");
     const components = { skills: [], prompts: [], agents: [], routineTemplates: [], mcpServers: {},
       hooks: [{ event: "pre", command: ["./hook"], timeoutMs: 1200, digest: "a".repeat(64) }] };
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
     fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item, { components }) });
-    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item, { components, hookConfinement: "unavailable" }) });
+    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item, { components, hookConfinement: "user-permissions" }) });
     const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:agent-plugin:hook-kit");
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     const review = await within(sheet).findByTestId("git-marketplace:review");
-    expect(review).toHaveTextContent("Windows 운영체제 샌드박스가 켜져 있는 동안 훅을 실행할 수 없습니다");
-    expect(within(review).getByTestId("git-marketplace:hook-consent:0").querySelector('[role="checkbox"]')).toBeDisabled();
+    expect(review).toHaveTextContent("훅은 사용자 권한으로 실행됩니다");
+    expect(within(review).getByTestId("git-marketplace:hook-consent:0").querySelector('[role="checkbox"]')).toBeEnabled();
   });
 
   it("shows plugin components and their digest changes before an update", async () => {

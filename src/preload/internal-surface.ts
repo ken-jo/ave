@@ -1,6 +1,7 @@
 // Stable preload composition and race-window primes. The large internal API
 // object lives in internal-api-surface.ts; this module retains the public
 // builder exports used by preload.ts.
+import type { SaveClipboardImageResult } from "../shared/attachment-contract.js";
 import { ipcRenderer } from "electron";
 import type { PluginConfigSourceToken } from "../shared/plugin-config.js";
 import { buildDocumentEngineApiSurface } from "./document-engine-api-surface.js";
@@ -160,7 +161,7 @@ export function buildAveNamespaceExtras() {
     openFile: () => ipcRenderer.invoke(CHANNELS.attach.openFile),
     readImage: (filePath: string) =>
       ipcRenderer.invoke(CHANNELS.attach.readImage, filePath),
-    saveClipboardImage: (base64: string) =>
+    saveClipboardImage: (base64: string): Promise<SaveClipboardImageResult> =>
       ipcRenderer.invoke(CHANNELS.attach.saveClipboardImage, { base64 }),
     release: (paths: readonly string[]) =>
       ipcRenderer.invoke(CHANNELS.attach.release, paths),

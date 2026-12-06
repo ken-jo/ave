@@ -1,3 +1,4 @@
+import type { AveAttachApi } from "../types.js";
 import { chatSurface } from "./chat-surface.js";
 import {
   forwardRef,
@@ -129,18 +130,7 @@ export interface ComposerProps {
   /** Strictly increasing N counter (parent owns the seed). */
   allocateN: () => number;
   /** Saves clipboard image to OS tmp via main process. */
-  saveClipboardImage: (
-    base64: string,
-  ) => Promise<{
-    ok: boolean;
-    path?: string;
-    width?: number;
-    height?: number;
-    bytes?: number;
-    mimeType?: string;
-    dataUrl?: string;
-    error?: string;
-  }>;
+  saveClipboardImage: AveAttachApi["saveClipboardImage"];
   /** Releases an app-owned clipboard temp image after this composer refuses it. */
   discardClipboardImage?: (path: string) => Promise<unknown>;
   /** Open via OS default app — for the overlay's open button. */

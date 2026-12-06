@@ -599,7 +599,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                   <div className="space-y-2 pt-2">
                     {reviewPlan.components.hooks.map((hook, index) => (
                       <label key={index} className="flex items-start gap-2 text-xs" data-testid={`git-marketplace:hook-consent:${index}`}>
-                        <Checkbox checked={approvedHooks[index] === true} disabled={reviewPlan.hookConfinement === "unavailable"}
+                        <Checkbox checked={approvedHooks[index] === true}
                           onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />
                         <span className="space-y-1">
                           <span className="block font-medium">{t("gitMarketplace.review.hookConsent", { event: hook.event })}</span>

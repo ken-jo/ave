@@ -1,3 +1,5 @@
+import { deferred } from "../../../__tests__/support/deferred.js";
+import { PREVIEW_RELOAD_ORDERS } from "../../../__tests__/support/preview-reload-orders.js";
 import { collectPermissionEvents, watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { localFs } from "../../../shared/local-path-io.js";
@@ -656,38 +658,40 @@ describe("read-only observation sender boundary", () => {
     } finally { event.sender.emit("destroyed"); }
   });
 
-  it.each(["latest-first", "stale-first"])("keeps the latest text baseline alive across overlapping reloads (%s)", async (order) => {
+  it.each(PREVIEW_RELOAD_ORDERS)("keeps the latest text baseline alive across overlapping reloads (%s)", async (order) => {
     const event = documentEvent(OK_FRAME);
     await registerSessionOwner(event);
     const path = join(root, "text-reload-race.ts");
     writeFileSync(path, "const value = 1;\n");
     const read = documentInput.readJudgedDocumentInput;
-    let resolveFirst!: () => void;
-    let resolveSecond!: () => void;
-    let startedFirst!: () => void;
-    let startedSecond!: () => void;
-    const firstStarted = new Promise<void>((resolve) => { startedFirst = resolve; });
-    const secondStarted = new Promise<void>((resolve) => { startedSecond = resolve; });
-    const firstGate = new Promise<void>((resolve) => { resolveFirst = resolve; });
-    const secondGate = new Promise<void>((resolve) => { resolveSecond = resolve; });
+    const firstStarted = deferred<void>();
+    const secondStarted = deferred<void>();
+    const firstGate = deferred<void>();
+    const secondGate = deferred<void>();
+    const gated = (started: typeof firstStarted, gate: typeof firstGate) => async (...args: Parameters<typeof read>) => {
+      const bytes = await read(...args);
+      started.resolve();
+      await gate.promise;
+      return bytes;
+    };
     vi.spyOn(documentInput, "readJudgedDocumentInput")
-      .mockImplementationOnce(async (...args) => { const bytes = await read(...args); startedFirst(); await firstGate; return bytes; })
-      .mockImplementationOnce(async (...args) => { const bytes = await read(...args); startedSecond(); await secondGate; return bytes; });
+      .mockImplementationOnce(gated(firstStarted, firstGate))
+      .mockImplementationOnce(gated(secondStarted, secondGate));
     const handler = handlers.get(CHANNELS.preview.readFile)!;
     const first = handler(event, path, { sessionId: "session-one" }) as Promise<PreviewReadFileResult>;
-    await firstStarted;
+    await firstStarted.promise;
     const second = handler(event, path, { sessionId: "session-one" }) as Promise<PreviewReadFileResult>;
     try {
-      await secondStarted;
+      await secondStarted.promise;
       if (order === "stale-first") {
-        resolveFirst();
+        firstGate.resolve();
         expect(await first).toMatchObject({ ok: false, error: "read-failed", message: "Preview read was superseded." });
       }
-      resolveSecond();
+      secondGate.resolve();
       const latest = await second;
       expect(latest).toMatchObject({ ok: true, observation: { sessionId: "session-one", seq: 0 } });
       expect(await ack(event, latest.observation!.targetId)).toEqual({ ok: true });
-      resolveFirst();
+      firstGate.resolve();
       const stale = await first;
       expect(stale).toMatchObject({ ok: false, error: "read-failed", message: "Preview read was superseded." });
       expect(stale.observation).toBeUndefined();
@@ -703,7 +707,7 @@ describe("read-only observation sender boundary", () => {
       }));
       expect(events().find((entry) => entry.kind === "snapshot")).toMatchObject({ after: { format: "text", lines: ["const value = 42;"] } });
     } finally {
-      resolveFirst(); resolveSecond();
+      firstGate.resolve(); secondGate.resolve();
       await Promise.allSettled([first, second]);
       event.sender.emit("destroyed");
     }

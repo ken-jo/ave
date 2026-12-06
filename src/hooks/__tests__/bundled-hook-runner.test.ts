@@ -59,8 +59,7 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
 });
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => {
   const real = await original<typeof import("../../permissions/asrt-sandbox.js")>();
-  return { ...real, isAsrtSandboxActive: () => sandboxActive, isPluginWorkerConfinementActive: () => sandboxActive,
-  };
+  return { ...real, isAsrtSandboxActive: () => sandboxActive };
 });
 
 const spawnHolder = vi.fn<typeof spawnMxcBundledHolder>();
@@ -259,25 +258,6 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     const result = await runOneHookScript(runnable(), payload);
     expect(result.decision).toBe("allow");
     expect(JSON.parse(result.reason)).toEqual({ cwd: true, root: true, data: true, event: "pre" });
-  });
-
-  it("denies a blocking event when no confined hook route is available", async () => {
-    sandboxActive = true;
-    vi.spyOn(process, "platform", "get").mockReturnValue(NO_HOLDER_PLATFORM);
-    const result = await runOneHookScript(runnable(), payload);
-    expect(result).toMatchObject({ decision: "deny", reason: "sandbox unavailable: container route is unavailable for the admitted hook" });
-    expect(spawnManaged).not.toHaveBeenCalled();
-  });
-
-  it("abandons the managed preparation when no holder can start", async () => {
-    sandboxActive = true;
-    vi.spyOn(process, "platform", "get").mockReturnValue(NO_HOLDER_PLATFORM);
-    vi.mocked(abandonManagedLaunch).mockClear();
-    const result = await runOneHookScript(runnable(), payload);
-    expect(result.decision).toBe("deny");
-    expect(abandonManagedLaunch).toHaveBeenCalledOnce();
-    expect(spawnHolder).not.toHaveBeenCalled();
-    expect(spawnManaged).not.toHaveBeenCalled();
   });
 
   it.runIf(HOST_PLATFORM !== "win32").each([["pre", "deny"], ["UserPromptSubmit", "allow"], ["SessionStart", "allow"]] as const)(

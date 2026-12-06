@@ -1,12 +1,11 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { RUN_ID_PATTERN } from "../work-decision-input.js";
+import { noteBoundRefusal, RUN_ID_PATTERN } from "../work-decision-input.js";
 /** Runs a template run's stages: one serial event queue per item, the pure reducer for every state change, and the only spawn site of a
  * stage child. Each child's tool calls still enter the ordinary permission tree; nothing here decides a permission. */
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hasUnsafeDirectiveControlChars } from "../../engine/parent-directive.js";
 import { DENY_ALL_TOOL_SCOPE, exactToolScope, MAX_STAGE_SUB_AGENTS, PARENT_ALL_TOOL_SCOPE, type SubAgentRunner, type SubAgentSpawnResult } from "../../engine/subagent-runner.js";
 import { STAGE_TOOL_CALLS_REFUSED } from "../../shared/workflow-template-types.js";
 import { createLogger } from "../../lib/logger.js";
@@ -25,7 +24,7 @@ import { projectRootEquals } from "../../shared/project-identity.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { MAX_TIMER_DELAY_MS } from "../../shared/tool-timeout-policy.js";
 import {
-  MAX_PLAN_NOTE_LENGTH, workBoardOriginSessionId,
+  MAX_STAGE_ATTEMPTS, workBoardOriginSessionId,
   type StageOutputRetryInput, type StageOutputRetryResult, type StageRetryInput, type StageGateDecideInput, type StageGateDecideResult, type StageJoinDecideInput, type StageJoinDecideResult, type OpenJoinResult, type StageRetryResult,
   type WorkBoardCancelResult, type WorkBoardRunEvent, type WorkBoardSteerAck, type WorkBoardSteerResult, type WorkItemResolved,
   type WorkItemRunResult, type WorkItemUpdateResult,
@@ -42,7 +41,7 @@ import type { AuthoriseRunSource, RunAuthorityVerdict } from "./run-authority.js
 import type { RunPin, StageFailure } from "./shipped-shapes.js";
 import type { PassConditionRegistry } from "./stage-gates.js";
 import { assertPinnedVersion, readyStages, stepsOf } from "./stage-graph.js";
-import { hasRejectedWork, MAX_STAGE_ATTEMPTS, reduceRun, type RunEffect, type RunEvent, type StageEnded } from "./stage-machine.js";
+import { hasRejectedWork, reduceRun, type RunEffect, type RunEvent, type StageEnded } from "./stage-machine.js";
 import { buildStagePrompt, stageInputsOf } from "./stage-prompt.js";
 import { maskWorkflowText, pendingWorkflowDecisions, projectWorkflowRun, savedWorkflowStageActivity, withoutWorkflowProjection, workflowStageActivity, type WorkflowRunReadSurface } from "./run-read-projection.js";
 import type { WorkflowRunPinView, WorkflowStageActivityUpdate, WorkflowStageView } from "../../shared/workflow-run-view.js";
@@ -2191,8 +2190,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
   function noteRefusal(i: StageGateDecideInput): "note_required" | "note_too_long" | "note_invalid" | null {
     const note = i.note ?? "";
     if (i.decision === "request_changes" && note.trim().length === 0) return "note_required";
-    if (note.length > MAX_PLAN_NOTE_LENGTH) return "note_too_long";
-    return hasUnsafeDirectiveControlChars(note) ? "note_invalid" : null;
+    return noteBoundRefusal(note);
   }
 
   const decidable = (itemId: number): boolean => {

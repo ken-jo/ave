@@ -1,5 +1,6 @@
 /** Respect origin-specific actions, repair damaged copies, and re-confirm newly risky addresses before sync; folder sources
  * expose paths rather than credentials. */
+import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { Folder } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "../../../../components/ui/badge.js";
@@ -22,7 +23,6 @@ import {
   originLabel,
   OTHER_SUBJECT,
   relativeTime,
-  revealLabel,
   shortSha,
   sourceStatusDetail,
   sourceStatusLabel,
@@ -325,7 +325,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                           onClick={() => void run(source.id, () => api.revealSource(source.id))}
                           data-testid={`git-marketplace:source:${source.id}:reveal`}
                         >
-                          {revealLabel(t)}
+                          {t(fileManagerRevealKey(undefined, { includePlatformAliases: true }))}
                         </Button>
                       )}
                       {source.transport === "git" && source.auth === "token" && source.tokenHost && (

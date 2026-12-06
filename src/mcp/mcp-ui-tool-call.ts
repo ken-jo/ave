@@ -11,9 +11,30 @@ export interface McpAppToolInvocation {
   expectedGenerationId?: string;
 }
 
-export interface McpOperationGrantTarget {
+interface McpOperationGrantTarget {
   pluginId: string;
   toolName: string;
+}
+
+/** A grant target with the generation the host adds for a loopback card. */
+export interface McpBoundGrantTarget extends McpOperationGrantTarget {
+  expectedGenerationId?: string;
+}
+
+/** Tool operations addressed by server id; the backend resolver binds the id. */
+export interface McpServerToolOperations {
+  resolveToolOwner(serverId: string, toolName: string): string | undefined;
+  resolveOperationGrantTarget(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): McpOperationGrantTarget | undefined;
+  callTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    invocation: McpAppToolInvocation,
+  ): Promise<unknown>;
 }
 
 function operationGrantTarget(
@@ -33,11 +54,7 @@ interface PluginToolCallRuntime {
   callFromApp(
     method: string,
     payload?: unknown,
-    options?: {
-      appSessionId?: string;
-      operationGrantToken?: string;
-      expectedGenerationId?: string;
-    },
+    options?: Partial<McpAppToolInvocation>,
   ): Promise<unknown>;
 }
 
@@ -54,20 +71,7 @@ export interface ExternalToolCallDeps {
 }
 
 /** Runtime ownership maps plugin methods; callFromApp owns visibility and execution gates. */
-export function createLoopbackToolCallSource(deps: LoopbackToolCallDeps): {
-  resolveToolOwner(serverId: string, toolName: string): string | undefined;
-  resolveOperationGrantTarget(
-    serverId: string,
-    toolName: string,
-    args: Record<string, unknown>,
-  ): McpOperationGrantTarget | undefined;
-  callTool(
-    serverId: string,
-    toolName: string,
-    args: Record<string, unknown>,
-    invocation: McpAppToolInvocation,
-  ): Promise<unknown>;
-} {
+export function createLoopbackToolCallSource(deps: LoopbackToolCallDeps): McpServerToolOperations {
   return {
     // Resolve method ownership globally, then compare it with the card server id.
     resolveToolOwner: (_serverId, toolName) => deps.runtime.resolveToolOwner(toolName),
@@ -80,20 +84,7 @@ export function createLoopbackToolCallSource(deps: LoopbackToolCallDeps): {
 }
 
 /** External tools execute the governed registry entry already bound to their server. */
-export function createExternalToolCallSource(deps: ExternalToolCallDeps): {
-  resolveToolOwner(serverId: string, toolName: string): string | undefined;
-  resolveOperationGrantTarget(
-    serverId: string,
-    toolName: string,
-    args: Record<string, unknown>,
-  ): McpOperationGrantTarget | undefined;
-  callTool(
-    serverId: string,
-    toolName: string,
-    args: Record<string, unknown>,
-    invocation: McpAppToolInvocation,
-  ): Promise<unknown>;
-} {
+export function createExternalToolCallSource(deps: ExternalToolCallDeps): McpServerToolOperations {
   // Apps use server-local names; resolve once to the governed registry name.
   const lookup = (serverId: string, toolName: string): Tool | undefined =>
     deps.findTool(deps.namespacedToolName(serverId, toolName));

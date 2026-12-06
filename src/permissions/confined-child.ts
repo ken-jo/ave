@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { join, win32 as winPath } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
-import { getDefaultSensitiveWriteDenyEntries, isPluginWorkerConfinementActive, assertExtensionStartAllowed, admitMxcExtensionFilesystem, appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, appOwnedTerminalHandoffRoot, runWithSandboxWritePreflight, userDenyInsidePierceNotices } from "./asrt-sandbox.js";
+import { getDefaultSensitiveWriteDenyEntries, assertExtensionStartAllowed, admitMxcExtensionFilesystem, appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, appOwnedTerminalHandoffRoot, runWithSandboxWritePreflight, userDenyInsidePierceNotices } from "./asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
@@ -479,7 +479,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         allowRead: [...(spec.allowRead ?? []), bootstrap.path], allowWrite: [...(spec.allowWrite ?? [])],
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
-        floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
+        floorPierces: spec.floorPierces,
       }, spec.filesystemOwnership, spec.stagingRoot);
       grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
@@ -956,7 +956,7 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
   const offline = spec.egressOwner.network === "offline";
   assertExtensionStartAllowed(offline ? { hostOwned: true }
     : { ...(spec.extensionStart ? { start: { ...spec.extensionStart, spend: false } } : {}) });
-  if (offline || spec.requireWrap || spec.requireProcessGroupReaper || isPluginWorkerConfinementActive()) {
+  if (offline || spec.requireWrap || spec.requireProcessGroupReaper) {
     throw new MxcNativeEntryRequiredError();
   }
   await spec.refreshStillValid?.();

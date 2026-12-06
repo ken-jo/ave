@@ -398,7 +398,7 @@ describe("plugin Studio IPC", () => {
       components: { hooks: Array<{ digest: string }> }; hookConfinement: string } };
     expect(first.ok).toBe(true);
     expect(first.value.components.hooks).toHaveLength(1);
-    expect(first.value.hookConfinement).toMatch(/sandboxed|user-permissions|unavailable/);
+    expect(first.value.hookConfinement).toMatch(/sandboxed|user-permissions/);
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), first.value.previewId,
       [{ kind: "hook", index: 0, digest: "0".repeat(64) }])).toMatchObject({ ok: false, code: "invalid-request" });
     const second = await previewReviewedFolder(studio) as typeof first;

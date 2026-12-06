@@ -70,9 +70,8 @@ const accountRoute = {
 };
 vi.mock("../confined-child.js", () => ({ spawnConfinedChild: () => accountRoute.spawnConfinedChild(), assertMxcDescendantOutsideParent: () => {} }));
 vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
-  // Under a selected container plan the legacy guard refuses and the legacy gate reads off; the route may consult neither.
+  // Under a selected container plan the legacy guard refuses; the route may not consult it.
   assertExtensionStartAllowed: () => { if (selected) throw new Error("legacy guard consulted"); },
-  isPluginWorkerConfinementActive: () => !selected,
   cleanupAsrtSandboxAfterCommand: async () => {},
   grantWindowsWorkerFilesystemAccess: () => accountRoute.grantWindowsWorkerFilesystemAccess(),
   pluginGrantPathsBeyondOwnRoots: (await importOriginal<typeof import("../asrt-sandbox.js")>()).pluginGrantPathsBeyondOwnRoots,
@@ -226,12 +225,9 @@ describe("contained plugin worker", () => {
     for (const reached of Object.values(accountRoute)) expect(reached).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("refuses worker confinement without a selected holder when a live parent exists=%s", async hasParent => {
+  it("refuses worker confinement without a selected holder when a live parent exists", async () => {
     selected = false;
-    if (!hasParent) withdrawParent();
-    await expect(spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" })).rejects.toThrow(
-      hasParent ? "A container worker requires its container entry" : "Windows worker confinement requires a container holder",
-    );
+    await expect(spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" })).rejects.toThrow("A container worker requires its container entry");
     expect(spawnMxcBundledHolder).not.toHaveBeenCalled();
     expect(marks.mark).not.toHaveBeenCalled();
     for (const reached of Object.values(accountRoute)) expect(reached).not.toHaveBeenCalled();

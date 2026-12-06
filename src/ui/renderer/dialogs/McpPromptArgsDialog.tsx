@@ -10,8 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../../components/ui/dialog.js";
-import { Input } from "../../../components/ui/input.js";
-import { Label } from "../../../components/ui/label.js";
+import { MCP_FIELD_LABEL_MAX_CHARS, McpValueField } from "./McpValueField.js";
 import {
   isUsablePromptName,
   MCP_PROMPT_ARG_NAME_MAX_CHARS,
@@ -20,8 +19,6 @@ import {
 import { useTranslation } from "../../../i18n/react.js";
 import type { McpPromptEntry } from "../components/slash-picker-data.js";
 
-/** Display caps for server-authored strings. Values are bounded again in main. */
-const MAX_LABEL_CHARS = 96;
 const MAX_DESCRIPTION_CHARS = 240;
 /**
  * A prompt asking for more than this many arguments is not a form a person can
@@ -129,9 +126,9 @@ export function McpPromptArgsDialog({ prompt, onCancel, onSubmit }: McpPromptArg
     >
       <DialogContent size="md" data-testid="mcp-prompt-args-dialog">
         <DialogHeader>
-          <DialogTitle>{t("app.mcpPromptArgsTitle", { name: clamp(prompt.title ?? prompt.name, MAX_LABEL_CHARS) })}</DialogTitle>
+          <DialogTitle>{t("app.mcpPromptArgsTitle", { name: clamp(prompt.title ?? prompt.name, MCP_FIELD_LABEL_MAX_CHARS) })}</DialogTitle>
           <DialogDescription>
-            {t("app.mcpPromptArgsDescription", { serverId: clamp(prompt.serverId, MAX_LABEL_CHARS) })}
+            {t("app.mcpPromptArgsDescription", { serverId: clamp(prompt.serverId, MCP_FIELD_LABEL_MAX_CHARS) })}
           </DialogDescription>
         </DialogHeader>
 
@@ -150,36 +147,20 @@ export function McpPromptArgsDialog({ prompt, onCancel, onSubmit }: McpPromptArg
             </p>
           ) : null}
 
-          {fields.map((field) => {
-            const inputId = `mcp-prompt-arg-${field.name}`;
-            return (
-              <div className="flex flex-col gap-1.5" key={field.name}>
-                <Label htmlFor={inputId}>
-                  <span className="break-all">{clamp(field.name, MAX_LABEL_CHARS)}</span>
-                  <span className="ml-2 text-xs font-normal text-muted-foreground">
-                    {field.required ? t("app.mcpPromptArgsRequired") : t("app.mcpPromptArgsOptional")}
-                  </span>
-                </Label>
-                {field.description ? (
-                  <p className="text-xs text-muted-foreground">
-                    {clamp(field.description, MAX_DESCRIPTION_CHARS)}
-                  </p>
-                ) : null}
-                <Input
-                  autoComplete="off"
-                  data-testid={`mcp-prompt-arg-input-${field.name}`}
-                  disabled={droppedRequired}
-                  id={inputId}
-                  maxLength={MCP_PROMPT_ARG_VALUE_MAX_CHARS}
-                  onChange={(event) => {
-                    const next = event.target.value;
-                    setValues((prev) => new Map(prev).set(field.name, next));
-                  }}
-                  value={values.get(field.name) ?? ""}
-                />
-              </div>
-            );
-          })}
+          {fields.map((field) => (
+            <McpValueField
+              key={field.name}
+              id={`mcp-prompt-arg-${field.name}`}
+              label={clamp(field.name, MCP_FIELD_LABEL_MAX_CHARS)}
+              caption={t(field.required ? "app.mcpPromptArgsRequired" : "app.mcpPromptArgsOptional")}
+              description={field.description ? clamp(field.description, MAX_DESCRIPTION_CHARS) : undefined}
+              data-testid={`mcp-prompt-arg-input-${field.name}`}
+              disabled={droppedRequired}
+              maxLength={MCP_PROMPT_ARG_VALUE_MAX_CHARS}
+              onValueChange={(value) => setValues((previous) => new Map(previous).set(field.name, value))}
+              value={values.get(field.name) ?? ""}
+            />
+          ))}
 
           <DialogFooter>
             <Button onClick={onCancel} type="button" variant="ghost">

@@ -107,7 +107,6 @@ describe("Windows starts without an install record", () => {
     admission.configureWindowsNoRecordPolicy(false, { AVE_DEV_WINDOWS_UNCONFINED: "1" });
     vi.stubEnv("AVE_DEV_WINDOWS_UNCONFINED", "0");
     expect(() => sandbox.assertExtensionStartAllowed()).not.toThrow();
-    expect(sandbox.isPluginWorkerConfinementActive()).toBe(false);
     const unregister = admission.registerMxcReleaseGateEvidence({ ...MXC_RELEASE_GATE_EVIDENCE, noWorkerPort: false });
     try {
       expect(() => sandbox.assertExtensionStartAllowed()).toThrow();

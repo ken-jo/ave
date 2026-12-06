@@ -23,7 +23,7 @@ import type { PaneChatSurface } from "../../../shared/browser-surface.js";
 import type { SerializedHistoryMessage } from "../../../shared/chat-history.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { historyToEntries } from "../utils/history.js";
-import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
+import { indexTurnSummaries } from "../utils/index-turn-summaries.js";
 import type { TurnSummary } from "../components/TranscriptRenderer.js";
 import type { AveApi } from "../types.js";
 import { errorMessage } from "../../../shared/error-message.js";
@@ -835,34 +835,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     setSessionId(null);
   }, [runtime, abandonTurn]);
 
-  // Per-turn provider-usage lookup keyed by turn-start index — same derivation as ChatView so the shared
-  // TranscriptRenderer's WorkGroup step-count / TurnActionBar cost badge show the SIDE loop's own token/cost totals.
-  const turnSummaryByTurnStart = useMemo(() => {
-    const map = new Map<number, TurnSummary>();
-    let curTurnStart = -1;
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i];
-      if (!e) continue;
-      if (isTurnStartEntry(e)) curTurnStart = i;
-      else if (e.kind === "turn_summary" && curTurnStart >= 0) {
-        map.set(curTurnStart, {
-          ...(e.endedByEndTurn === true ? { endedByEndTurn: true as const } : {}),
-          turnDurationMs: e.turnDurationMs,
-          toolCount: e.toolCount,
-          cumulativeToolMs: e.cumulativeToolMs,
-          tokensIn: e.tokensIn,
-          freshInputTokens: e.freshInputTokens,
-          tokensOut: e.tokensOut,
-          ...(e.cacheReadTokens !== undefined ? { cacheReadTokens: e.cacheReadTokens } : {}),
-          ...(e.cacheWriteTokens !== undefined ? { cacheWriteTokens: e.cacheWriteTokens } : {}),
-          ...(e.vendorProvider !== undefined ? { vendorProvider: e.vendorProvider } : {}),
-          ...(e.vendorModel !== undefined ? { vendorModel: e.vendorModel } : {}),
-          ...(e.usageByModel !== undefined ? { usageByModel: e.usageByModel } : {}),
-        });
-      }
-    }
-    return map;
-  }, [entries]);
+  const turnSummaryByTurnStart = useMemo(
+    () => indexTurnSummaries(entries, { includeSubscriptionUsage: false }),
+    [entries],
+  );
 
   return {
     entries,

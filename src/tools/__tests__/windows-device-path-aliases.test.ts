@@ -3,8 +3,9 @@ configureTestOwner();
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ALIASES, FORWARD_CASE, GLOBALROOT, UNPROVEN, share, type Spelling } from "../../__tests__/support/windows-device-spellings.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
@@ -63,24 +64,6 @@ vi.mock("node:fs", async importOriginal => {
 const SENTINEL = "DEVICE_ALIAS_SENTINEL";
 type Mode = ExecutionMode | "headless";
 const MODES: readonly Mode[] = ["strict", "default", "auto", "allow", "headless"];
-type Spelling = (plain: string) => string;
-const share = (host: string): Spelling => plain => `\\\\${host}\\${plain[0]}$\\${plain.slice(3)}`;
-const FORWARD_CASE: Spelling = plain => `//LocalHost/${plain.slice(0, 1).toLowerCase()}$/${plain.slice(3).replaceAll("\\", "/")}`;
-const GLOBALROOT: Spelling = plain => `\\\\?\\GLOBALROOT\\??\\${plain}`;
-const ALIASES: ReadonlyArray<[string, Spelling]> = [
-  ["\\\\.\\X:", plain => `\\\\.\\${plain}`],
-  ["\\\\localhost\\X$", share("localhost")],
-  ["\\\\127.0.0.1\\X$", share("127.0.0.1")],
-  ["\\\\?\\UNC\\localhost\\X$", share("?\\UNC\\localhost")],
-  ["\\\\.\\UNC\\localhost\\X$", share(".\\UNC\\localhost")],
-  ["//LocalHost/x$ (case, slashes)", FORWARD_CASE],
-  ["\\\\<own host name>\\X$", plain => share(hostname())(plain)],
-];
-const UNPROVEN: ReadonlyArray<[string, Spelling]> = [
-  ["\\\\?\\GLOBALROOT\\??\\X:", GLOBALROOT],
-  ["\\\\?\\Volume{GUID}", plain => `\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\${plain.slice(3)}`],
-  ["\\\\.\\X: with a trailing dot", plain => `\\\\.\\${plain}.`],
-];
 const NT_PREFIX: Spelling = plain => `\\??\\${plain}`;
 const EXTENDED_SLASH: Spelling = plain => `\\\\?\\${plain.slice(0, 3)}${plain.slice(3).replaceAll("\\", "/")}`;
 const WORKSPACE = "\\\\files.example\\share\\proj";

@@ -7,19 +7,11 @@ import { Footer, Header } from "./chrome";
 import { DownloadGlyph } from "./icons";
 import { Frame } from "./media";
 
-/**
- * Download, in the home page's Greeting system: a dawn-lit inset card with the
- * title, and the three systems rising out of it as cards, each with its
- * installer (or, before the first published release, the "release in
- * preparation" state), what it needs, and the first-launch steps. Then what to
- * do after installing, leading on to the start guide.
- */
 export function DownloadView({ locale }: { locale: Locale }) {
   const c = pagesCopy(locale).download;
   const path = PATHS.download;
   const changelog = page(locale, "changelog");
   const start = doc(locale, "start");
-  const needs = new Map(c.requirements.map((r) => [r.title, r.body]));
   return (
     <>
       <Header locale={locale} path={path} />
@@ -43,7 +35,6 @@ export function DownloadView({ locale }: { locale: Locale }) {
                       {d.title} · {d.format}
                     </p>
                   </div>
-                  {needs.get(d.osLabel) ? <p className="dl-needs">{needs.get(d.osLabel)}</p> : null}
                   {RELEASE_PUBLISHED ? (
                     <a className="btn btn-primary btn-lg dl-get" href={d.href} aria-label={`${d.osLabel} ${c.get}`}>
                       <DownloadGlyph />
@@ -52,7 +43,6 @@ export function DownloadView({ locale }: { locale: Locale }) {
                   ) : (
                     <div className="dl-state">
                       <strong>{c.pending}</strong>
-                      <p>{c.pendingNote}</p>
                       <a className="more" href={changelog.href}>
                         {changelog.label}
                       </a>

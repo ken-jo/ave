@@ -8,6 +8,7 @@ import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isTailnetListenerPort, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
 import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
+import { forwardedHeaders } from "./egress-relay/forwarded-headers.js";
 
 // An ended profile can still address its port. Keep it unavailable for reuse while late traffic is dropped.
 const INVOCATION_LISTENER_QUARANTINE_MS = 30 * 60 * 1_000;
@@ -131,18 +132,6 @@ function parseInvocationProxyDestination(authorityOrUrl: string): URL | undefine
   }
 }
 
-// Hop-by-hop and identity headers never forwarded from the client.
-const STRIPPED_REQUEST_HEADERS = new Set(["proxy-authorization", "proxy-connection", "proxy-authenticate"]);
-
-function forwardedHeaders(raw: readonly string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i + 1 < raw.length; i += 2) {
-    if (STRIPPED_REQUEST_HEADERS.has(raw[i]!.toLowerCase())) continue;
-    out.push(raw[i]!, raw[i + 1]!);
-  }
-  return out;
-}
-
 function refuse(socketOrResponse: http.ServerResponse | Duplex, status: number, reason: string): void {
   const phrase = http.STATUS_CODES[status] ?? "Refused";
   if (socketOrResponse instanceof http.ServerResponse) {
@@ -241,7 +230,7 @@ async function openListener(
       refuse(res, 502, "proxy unavailable");
       return;
     }
-    const headers = forwardedHeaders(req.rawHeaders);
+    const headers = forwardedHeaders(req.rawHeaders, req.headers.connection);
     headers.push("Proxy-Authorization", upstream.proxyAuthorization);
     const forward = http.request({
       host: upstream.host,
@@ -254,7 +243,7 @@ async function openListener(
     forwards.add(forward);
     forward.once("close", () => forwards.delete(forward));
     forward.on("response", (upRes) => {
-      res.writeHead(upRes.statusCode ?? 502, upRes.statusMessage, upRes.rawHeaders);
+      res.writeHead(upRes.statusCode ?? 502, upRes.statusMessage, forwardedHeaders(upRes.rawHeaders, upRes.headers.connection));
       upRes.pipe(res);
     });
     forward.on("error", () => refuse(res, 502, "proxy unavailable"));

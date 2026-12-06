@@ -1,5 +1,6 @@
 // Pinned process artifacts pass provenance admission, then fail spawn without active confinement.
 // The spawn refusal distinguishes admitted artifacts from provenance refusals.
+import { PluginMarketplaceService } from "../marketplace.js";
 import AdmZip from "adm-zip";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
@@ -40,7 +41,6 @@ import {
   activateAndCommitPreparedPluginForTest,
   makeTestPluginPaths,
   makeTestPluginRuntime,
-  TestPluginMarketplaceService,
 } from "./test-helpers.js";
 import { nodeFolders } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import { gitAccess } from "../../marketplace/sources/source-tree.js";
@@ -317,7 +317,7 @@ function createAdmissionFixture(name: string, zip: Buffer) {
     const pluginsDir = join(rootDir, "plugins");
     const cacheRoot = join(pluginsDir, ".cache");
     const registryPath = join(pluginsDir, "registry.json");
-    const service = new TestPluginMarketplaceService(makeTestPluginPaths({ rootDir, cacheRoot }));
+    const service = new PluginMarketplaceService(makeTestPluginPaths({ rootDir, cacheRoot }));
     const runtime = () => makeTestPluginRuntime({ rootDir, pluginsRoot: pluginsDir, registryPath }, { installReceiptCacheRoot: cacheRoot });
     const stage = (plan: PluginInstallPlan) => release.stage(rootDir, plan);
     return { plan: release.plan, stage, rootDir, pluginsDir, cacheRoot, registryPath, service, runtime };

@@ -217,7 +217,7 @@ Keep task-specific inventories in issues rather than in this instruction file.
   decides the other: `AVE_SANDBOX_ENABLED=1` forces the shell scope only and
   `AVE_PLUGIN_WORKER_CONFINEMENT=1` the worker scope. A shell spawn path gates on
   `isShellSandboxActive` / `detectShellSandboxCapability`, an extension spawn path
-  on `isPluginWorkerConfinementActive`, never the raw `isAsrtSandboxActive`.
+  on `assertExtensionStartAllowed`, never the raw `isAsrtSandboxActive`.
   On `darwin`/`linux`, explicit `AVE_SANDBOX_ENABLED=1` or
   `AVE_PLUGIN_WORKER_CONFINEMENT=1` activation failure
   aborts startup; settings activation warns and continues without OS isolation

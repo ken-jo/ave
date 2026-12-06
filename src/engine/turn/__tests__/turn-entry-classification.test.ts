@@ -338,10 +338,6 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { computedCall: 1 },
     classification: "computed: a document-engine install, cancel or uninstall action on its own API; no turn entry",
   },
-  "ui/renderer/components/InputActionBar.tsx": {
-    sites: { userKeyboardLiteral: 1 },
-    classification: "the bottom send button's empty snapshot when no gesture token can be captured",
-  },
   "ui/renderer/hooks/use-highlighted-code.ts": {
     sites: { computedCall: 1 },
     classification: "computed: a lazily loaded grammar chosen by language; no turn entry",

@@ -29,7 +29,6 @@ import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.
 import { runWithWindowsMxcWorkerParent } from "../../permissions/worker-spawn.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
-  isPluginWorkerConfinementActive,
   assertExtensionStartAllowed,
   appOwnedSandboxPrivateRoots,
   aveHomeReadBoundaryCovering,
@@ -454,7 +453,7 @@ function processLaunchRefusedOnThisPlatform(): boolean {
 export async function spawnConfinedPluginChild(
   spec: ConfinedPluginChildSpec,
 ): Promise<ConfinedPluginChild> {
-  if (process.platform === "win32" && (isMxcExtensionBackendSelected() || isPluginWorkerConfinementActive())) {
+  if (process.platform === "win32" && isMxcExtensionBackendSelected()) {
     throw new MxcProcessContractError("Windows plugin confinement requires a container holder");
   }
   // A spawn its factory did not identify presents no start, so no consent passes for it.
@@ -753,8 +752,7 @@ export function createOutOfProcessPluginFactory(
     }
     // A `process` launch requires live process confinement, and a holder admits only the reference child runtime.
     // Check this after the start gate so a start that needs per-start consent still reports that requirement first.
-    if (spec.launch.kind === "process" && !spec.prepareMxcChild
-      && (!isPluginWorkerConfinementActive() || processLaunchRefusedOnThisPlatform())) {
+    if (spec.launch.kind === "process" && !spec.prepareMxcChild) {
       throw new ProcessEntryUnconfinedError();
     }
     if (spec.launch.kind === "process" && !processLaunch) {

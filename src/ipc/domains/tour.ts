@@ -6,12 +6,12 @@ import { ipcMain, type WebContents } from "electron";
 import { broadcastToAppWindows } from "../window-fanout.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
+import type { TourState, TourStateResult } from "../../shared/tour-contract.js";
 import { createLogger } from "../../lib/logger.js";
 import {
   readTourState,
   markScenarioComplete,
   dismissScenario,
-  type TourState,
 } from "../../main/tour-state-store.js";
 import {
   isOnboardingProposalDisposition,
@@ -182,10 +182,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
     CHANNELS.tour.getState,
     async (
       e,
-    ): Promise<
-      | { ok: true; state: TourState }
-      | { ok: false; error: string; message: string }
-    > => {
+    ): Promise<TourStateResult> => {
       if (!admitHostRendererSender(e, CHANNELS.tour.getState)) {
         return {
           ok: false,
@@ -216,10 +213,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
       async (
         e,
         payload: { scenarioId?: unknown },
-      ): Promise<
-        | { ok: true; state: TourState }
-        | { ok: false; error: string; message: string }
-      > => {
+      ): Promise<TourStateResult> => {
         if (!admitHostRendererSender(e, channel)) {
           return {
             ok: false,

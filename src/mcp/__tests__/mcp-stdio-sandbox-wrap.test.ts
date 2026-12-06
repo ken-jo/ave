@@ -34,10 +34,8 @@ vi.mock("node:child_process", async (original) => ({
     execFileSyncMock(cmd, args, opts),
 }));
 
-let gateActive = false;
 vi.mock("../../permissions/asrt-sandbox.js", async original => ({
   ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
-  isPluginWorkerConfinementActive: () => gateActive,
 }));
 
 // Module imports must come AFTER the mocks above.
@@ -122,7 +120,6 @@ beforeEach(() => {
     }
     throw new Error(`unexpected execFileSync in MCP ASRT wrap test: ${cmd}`);
   });
-  gateActive = false;
   __resetActiveSandboxCapabilityForTest();
   __resetWrappedMcpServersForTest();
 });
@@ -222,8 +219,7 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
 });
 
 describe("StdioTransport launch admission", () => {
-  it.each([false, true])("refuses an unresolved POSIX executable with confinement %s", async (confined) => {
-    gateActive = confined;
+  it("refuses an unresolved POSIX executable", async () => {
     const path = ":.:relative";
     const command = "missing-mcp";
     const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
@@ -233,13 +229,8 @@ describe("StdioTransport launch admission", () => {
       vi.stubEnv("PATH", path);
       const gov = governanceWithPolicy(buildPolicy([stdioApproval("missing", command)]));
       const client = new McpClient({ id: "missing", transport: "stdio", command }, gov, new ToolRegistry(), unusedNetworkFetch);
-      if (confined) {
-        await expect(client.connect()).rejects.toThrow("MCP confinement requires a container holder");
-        expect(lookup).not.toHaveBeenCalled();
-      } else {
-        await expect(client.connect()).rejects.toThrow(/was not found on PATH/u);
-        expect(lookup).toHaveBeenCalledWith(command, expect.objectContaining({ PATH: path }));
-      }
+      await expect(client.connect()).rejects.toThrow(/was not found on PATH/u);
+      expect(lookup).toHaveBeenCalledWith(command, expect.objectContaining({ PATH: path }));
 
       expect(spawnMock).not.toHaveBeenCalled();
     } finally {
@@ -248,9 +239,8 @@ describe("StdioTransport launch admission", () => {
     }
   });
 
-  it.each([false, true])("refuses a Windows current-drive-relative command with confinement %s", async (confined) => {
+  it("refuses a Windows current-drive-relative command", async () => {
     setProcessPlatform("win32");
-    gateActive = confined;
     const command = "\\Tools\\server.exe";
     const gov = governanceWithPolicy(buildPolicy([stdioApproval("relative", command)]));
     const client = new McpClient({ id: "relative", transport: "stdio", command }, gov, new ToolRegistry(), unusedNetworkFetch);
@@ -260,7 +250,6 @@ describe("StdioTransport launch admission", () => {
   });
 
   it("refuses a relative command with guidance before launching the server", async () => {
-    gateActive = true;
     const command = "./server";
     const gov = governanceWithPolicy(buildPolicy([stdioApproval("relative", command)]));
     const client = new McpClient({ id: "relative", transport: "stdio", command }, gov, new ToolRegistry(), unusedNetworkFetch);
@@ -298,17 +287,6 @@ describe("StdioTransport launch admission", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
-
-  it("refuses Windows MCP when confinement lacks a container entry", async () => {
-    setProcessPlatform("win32");
-    gateActive = true;
-    const command = "C:/fixture/server.exe";
-    const gov = governanceWithPolicy(buildPolicy([stdioApproval("fs", command)]));
-    const client = new McpClient({ id: "fs", transport: "stdio", command }, gov, new ToolRegistry(), unusedNetworkFetch);
-    await expect(client.connect()).rejects.toThrow(/requires the managed entry/);
-    expect(spawnMock).not.toHaveBeenCalled();
-
-  });
 });
 
 describe("resolveReviewerSandboxCapability — MCP reviewer attribution", () => {
@@ -323,21 +301,18 @@ describe("resolveReviewerSandboxCapability — MCP reviewer attribution", () => 
   });
 
   it("reports no confinement for an ordinary server under a confined host", () => {
-    gateActive = true;
     expect(isMcpServerWrapped("other")).toBe(false);
     const cap = resolveReviewerSandboxCapability("mcp", "mcp_other_x", "other");
     expect(cap.kind).toBe("none");
   });
 
-  it("reports no confinement after the gate is off", () => {
+  it("reports no confinement after the wrapped servers reset", () => {
     __resetWrappedMcpServersForTest();
-    gateActive = false;
     const cap = resolveReviewerSandboxCapability("mcp", "mcp_fs_read", "fs");
     expect(cap.kind).toBe("none");
   });
 
   it("reports none for an mcp call with NO serverId (back-compat default)", () => {
-    gateActive = true;
     const cap = resolveReviewerSandboxCapability("mcp", "mcp_fs_read");
     expect(cap.kind).toBe("none");
   });

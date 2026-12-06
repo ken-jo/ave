@@ -64,6 +64,9 @@ export interface WorkItem {
 /** Longest note the user may attach to a plan decision. */
 export const MAX_PLAN_NOTE_LENGTH = 2000;
 
+/** Inclusive bound on a stage's attempts. */
+export const MAX_STAGE_ATTEMPTS = 3;
+
 export type WorkPlanApprovalStatus = "pending" | "approved" | "rejected" | "changes_requested";
 
 /** A plan approval is a work-level decision stored on the item, not a tool-approval card: it has no timeout and survives restart. */

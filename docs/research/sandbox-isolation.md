@@ -52,15 +52,11 @@ Superseded: the original design registered one runner per OS behind a host-owned
 | Platform | Backend | Availability |
 |---|---|---|
 | macOS | Seatbelt profile through the container runtime | Supported arm64 hosts with a verified runtime. |
-| Linux | Bubblewrap namespaces, Ave's seccomp filter and the loopback egress relay | Requires working OS namespaces and the Linux backend's dependencies. The workspace terminal also needs util-linux `script`. |
-| Windows | Microsoft Execution Containers (MXC) and the loopback egress relay | Supported Windows hosts. Extension containers also require a verified release record. |
+| Linux | Bubblewrap namespaces, Ave's seccomp filter and the loopback egress relay | Requires working OS namespaces and the Linux backend's dependencies. |
 
 The capability reports which of filesystem, process and network confinement
-the selected route provides. On Windows, shell and extension readiness are
-reported separately. With no Windows container route, eligible work can
-request explicit approval to run on the host. See the
-[Windows extension contract](../design/windows-extension-policy-contract.md)
-and [Windows setup guide](../guides/windows-setup.md#5-windows-specific-features).
+the selected route provides. On Windows, see Settings → Permissions for
+isolation status.
 
 The write jail comes from `src/permissions/sandbox-write-jail.ts`. Each
 confined process receives a private HOME and temporary directory. Ave's
@@ -70,10 +66,10 @@ per-invocation listeners forward to the same egress relay across platforms.
 
 `src/boot/steps/sandbox-init.ts` decides once per process, with `decideSandboxGate` in `sandbox-gate.ts`:
 
-- Shell confinement (`features.osToolSandbox` or `AVE_SANDBOX_ENABLED=1`) defaults on for macOS, Linux and Windows. Extension confinement (`features.pluginWorkerConfinement` or `AVE_PLUGIN_WORKER_CONFINEMENT=1`) is a separate opt-in for plugin children, workers, hooks and MCP stdio servers. Each spawn decides from its own scope.
+- Shell confinement (`features.osToolSandbox` or `AVE_SANDBOX_ENABLED=1`) defaults on for macOS and Linux. Extension confinement (`features.pluginWorkerConfinement` or `AVE_PLUGIN_WORKER_CONFINEMENT=1`) is a separate opt-in for plugin children, workers, hooks and MCP stdio servers. Each spawn decides from its own scope.
 - Dependencies present: initialize and publish the capability (`activate`).
 - Dependencies missing with the Settings toggle: stay unconfined, report `none`, warn loudly (`degrade`).
-- Dependencies missing with `AVE_SANDBOX_ENABLED=1` or `AVE_PLUGIN_WORKER_CONFINEMENT=1` on macOS or Linux: refuse to start (`abort`). Windows warns and continues when containment is unavailable.
+- Dependencies missing with `AVE_SANDBOX_ENABLED=1` or `AVE_PLUGIN_WORKER_CONFINEMENT=1` on macOS or Linux: refuse to start (`abort`).
 
 The outcome is logged at boot and shown in the Permissions tab.
 
@@ -81,7 +77,7 @@ The outcome is logged at boot and shown in the Permissions tab.
 
 `src/permissions/sandbox-capability.ts` owns the capability. `detectSandboxCapability()` returns the published capability, or `{ kind: "none", confidence: "verified" }` when nothing was published.
 
-- `SandboxKind`: `none`, `asrt`, `disposable-container`, `partial`, `fs-only`. The macOS and Linux container capabilities retain the `asrt` identifier. Windows MXC reports `disposable-container`; the reviewer uses the selected route's confinement dimensions.
+- `SandboxKind`: `none`, `asrt`, `disposable-container`, `partial`, `fs-only`. The macOS and Linux container capabilities retain the `asrt` identifier.
 - Confidence: `verified`, `assumed`, `policy-best-effort` (reserved; no current backend reports it).
 - `isWeakSandbox()` is true for `none`, `partial` or `assumed`. The reviewer framework (`src/shared/permission-reviewer-framework.ts`) then forbids an LLM downgrade of a rule MEDIUM or HIGH to LOW; `risk-classifier.ts` composes `max(rule, llm)`.
 - `sandboxRelaxesCategory()` decides relaxation per tool category from `confines`: network needs network, read/write/meta need filesystem, shell needs filesystem and process.
@@ -93,7 +89,7 @@ The approval surface renders the capability card (`tool-approval-sandbox`) from 
 | Path | Where |
 |---|---|
 | Shell tools | `src/tools/shell-tools.ts` (platform shell launchers) |
-| Integrated terminal | `src/main/terminal/pty-manager.ts`. macOS uses the terminal TTY handoff and Linux uses a private PTY inside the sandbox. Windows offers an eligible host-approved terminal route. |
+| Integrated terminal | `src/main/terminal/pty-manager.ts` |
 | MCP stdio servers | `src/mcp/mcp-client.ts` |
 | Out-of-process plugins | `src/plugins/isolation/out-of-process-plugin.ts` through `spawnConfinedChild` |
 | Bundled hook and server processes | `src/sandbox/wrap-bundled-command.ts`, used by `src/hooks/script-hook-runner.ts` and the MCP client |
@@ -124,11 +120,12 @@ Current producers are `PermissionManager.dispatchReviewer` (`src/permissions/per
 
 ## 4. Risks that remain
 
-- Windows container DNS can use the host resolver. The container's inbound isolation depends on the host and should be read from the reported capability.
 - Runtime-observed events and overhead are defined in the schema but not populated.
 
 ## Related
 
+- [Windows extension contract](../design/windows-extension-policy-contract.md)
+- [Windows setup guide](../guides/windows-setup.md#5-windows-specific-features)
 - [Network-restricted evaluation](./network-restricted-eval.md)
 - [Permission policy design](../architecture/permission-policy-design.md)
 - [Architecture](../architecture/architecture.md)

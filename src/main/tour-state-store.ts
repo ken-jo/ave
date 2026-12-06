@@ -2,12 +2,7 @@ import { join } from "node:path";
 import { openFeatureNamespace, readJsonFileOrEmpty } from "./storage/feature-namespace.js";
 import { isStringArray } from "../shared/is-record.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../shared/first-boot-tour.js";
-
-export interface TourState {
-  lastSeenScenario: string | null;
-  completedScenarios: string[];
-  dismissedAt: string | null;
-}
+import type { TourState } from "../shared/tour-contract.js";
 
 export const DEFAULT_TOUR_STATE: TourState = {
   lastSeenScenario: null,

@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { removeLinksUnder } from "../../__tests__/support/tmp-dir-teardown.js";
 import { isWindowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { ALIASES, UNPROVEN } from "../../__tests__/support/windows-device-spellings.js";
+import { localDriveAlias, isWindowsNetworkOrDevicePath } from "../windows-path-spelling.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { admitWindowsReparse, decodeWindowsPathFacts, evaluateWindowsReadDacl, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
 
@@ -44,6 +46,19 @@ describe("Windows path facts admission and evaluation", () => {
   ])("normalizes native and requested path spellings %s", (native, requested) => {
     expect(windowsPathKey(native)).toBe(windowsPathKey(requested));
     expect(windowsPathKey(native)).not.toBe(windowsPathKey(`${requested}-sibling`));
+  });
+
+  it.each(ALIASES)("maps %s to the same drive path without resolving the namespace", (_label, spell) => {
+    const drive = "D:\\fixture\\settings.json";
+    const spelling = spell(drive);
+    expect(localDriveAlias(spelling, "win32")).toBe(drive);
+    expect(isWindowsNetworkOrDevicePath(spelling, "win32")).toBe(true);
+  });
+
+  it.each(UNPROVEN)("keeps %s opaque without resolving the namespace", (_label, spell) => {
+    const spelling = spell("D:\\fixture\\settings.json");
+    expect(localDriveAlias(spelling, "win32")).toBeUndefined();
+    expect(isWindowsNetworkOrDevicePath(spelling, "win32")).toBe(true);
   });
 
   it("admits ordinary grant tags and resolves only supported name surrogates", () => {

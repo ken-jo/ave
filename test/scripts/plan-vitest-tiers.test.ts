@@ -8,18 +8,17 @@ import { changedPathsFor, planVitestTiers, vitestTierOutputs } from "../../scrip
 import { expandMustRunTests, MUST_RUN_TESTS_PATH, selectCiTests } from "../../scripts/run-ci-suite.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS, selectedVitestTiers, vitestTierEnabled } from "../../scripts/lib/vitest-tiers.mjs";
+import { readRepoText } from "./fixtures/ci-suite-plan.js";
 
 const root = resolve(import.meta.dirname, "../..");
 // A GitHub expression as the workflow spells it.
 const gh = (body: string) => `\${{ ${body} }}`;
-const TRACED = "1 changed module(s) reach 1 test file(s); 0 changed test file(s); 0 test file(s) name a changed path; 0 lock suite file(s); 1 must-run file(s)";
 const UNRELATED_TEST = "src/ui/renderer/hooks/__tests__/use-send-message-resource.test.tsx";
-const PR_INTO_INTEGRATION = "pull request into integration/permissions; integration base: traced selection, strict fallback at the main boundary; ";
-const affected = (tests: string[] = [UNRELATED_TEST], reason = `pull request into main; ${TRACED}`) => ({ mode: "affected", reason, tests });
+const affected = (tests: string[] = [UNRELATED_TEST], tracedEvent: unknown = "pull_request") => ({ mode: "affected", reason: "traced", tests, tracedEvent });
 const full = { mode: "full", reason: "test", tests: [] };
 const pr = (changedPaths: string[] | null, plan: unknown = affected()) => planVitestTiers({ eventName: "pull_request", ref: "refs/pull/1/merge", plan, changedPaths });
 
-type Step = { name?: string; id?: string; if?: string; run?: string; env?: Record<string, string> };
+type Step = { uses?: string; name?: string; id?: string; if?: string; run?: string; env?: Record<string, string> };
 type Job = { needs?: string | string[]; if?: string; outputs?: Record<string, string>; env?: Record<string, string>; strategy?: { matrix: { shard: number[] } }; steps: Step[] };
 const workflow = parse(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8")) as { on: { schedule?: { cron: string }[]; pull_request?: unknown }; jobs: Record<string, Job> };
 
@@ -70,7 +69,7 @@ describe("Vitest tier selection", () => {
   });
 
   it("selects the census on a main push only from the diff or the plan, and the native tier always", () => {
-    const push = (changedPaths: string[]) => planVitestTiers({ eventName: "push", ref: "refs/heads/main", plan: affected([UNRELATED_TEST], `main push: trusted selection over before..HEAD; ${TRACED}`), changedPaths });
+    const push = (changedPaths: string[]) => planVitestTiers({ eventName: "push", ref: "refs/heads/main", plan: affected([UNRELATED_TEST], "push"), changedPaths });
     expect(push(["src/permissions/rules/shell-rule-matcher.ts"]).census).toBe(true);
     expect(push(["src/ui/renderer/app.tsx"])).toMatchObject({ census: false, native: true });
   });
@@ -100,19 +99,10 @@ describe("Vitest tier selection", () => {
     expect(pr(["src/ui/renderer/app.tsx"], affected([]))).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], affected([null, 42] as unknown as string[]))).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], { mode: "affected", tests: [UNRELATED_TEST] })).toMatchObject(every);
-    for (const reason of [`pull request into integration/permissions; related test discovery failed; integration base: traced selection, strict fallback at the main boundary; ${TRACED}`,
-      `pull request into main; src/a.ts could not be read; ${TRACED}`, TRACED, `pull request from a fork; ${TRACED}`,
-      `main push: trusted selection over before..HEAD; ${TRACED}`, "test", ""]) {
-      expect(pr(["src/ui/renderer/app.tsx"], affected([UNRELATED_TEST], reason)), reason).toMatchObject(every);
+    expect(pr(["src/ui/renderer/app.tsx"], { mode: "affected", reason: "traced", tests: [UNRELATED_TEST] })).toMatchObject(every);
+    for (const evidence of [null, "push", "schedule", true, ""]) {
+      expect(pr(["src/ui/renderer/app.tsx"], affected([UNRELATED_TEST], evidence)), String(evidence)).toMatchObject(every);
     }
-    expect(pr(["src/ui/renderer/app.tsx"], affected([UNRELATED_TEST], `${PR_INTO_INTEGRATION}${TRACED}`)))
-      .toMatchObject({ census: false, native: false });
-  });
-
-  it("selects every tier when a warning path spells a whole traced summary", () => {
-    const rule = "integration base: traced selection, strict fallback at the main boundary; ";
-    const reason = `pull request into integration/permissions; ${rule}${TRACED} is not a safe command-line path; ${rule}${TRACED}`;
-    expect(pr(["src/ui/renderer/app.tsx"], affected([UNRELATED_TEST], reason))).toMatchObject({ census: true, native: true });
   });
 
   it("leaves both tiers out of an unrelated pull request", () => {
@@ -150,7 +140,7 @@ describe("Vitest tier selection", () => {
 describe("Vitest tiers for real CI suite plans", () => {
   const tracked = collectedVitestFiles(root);
   const mustRun = JSON.parse(readFileSync(resolve(root, MUST_RUN_TESTS_PATH), "utf8"));
-  const readText = (path: string) => { try { return readFileSync(resolve(root, path), "utf8"); } catch { return null; } };
+  const readText = readRepoText(root);
   const plan = (paths: string[], baseRef: string, discoverRelated: (files: string[]) => { source: string; tests: string[] }[] | null) => selectCiTests({
     changes: paths.map(path => ({ oldMode: "100644", newMode: "100644", status: "M", path })),
     trackedTests: tracked, mustRunTests: expandMustRunTests(mustRun, tracked, paths), readText, discoverRelated, baseRef,
@@ -243,9 +233,12 @@ describe("Vitest tier CI wiring", () => {
     expect(native?.if).toBe("needs.build.outputs.tier_job_native == 'true'");
     expect(native?.env).toMatchObject({ AVE_VITEST_TIERS: "native", AVE_REQUIRE_SANDBOX_CASES: "1" });
     expect(native?.run).toBe("bun run test:vitest -- run --silent=true");
-    const prove = tiers.steps.findIndex(step => step.name === "Prove the sandbox backend");
-    expect(prove).toBeGreaterThan(-1);
-    expect(prove).toBeLessThan(tiers.steps.indexOf(native as Step));
+    const sandbox = tiers.steps.findIndex(step => step.uses === "./ave/.github/actions/prepare-vitest-sandbox");
+    const dependencies = tiers.steps.findIndex(step => step.uses === "./ave/.github/actions/setup-linux-ci-dependencies");
+    expect(sandbox).toBeGreaterThan(0);
+    expect(tiers.steps[sandbox].if).toBeUndefined();
+    expect(dependencies).toBeGreaterThan(sandbox);
+    expect(tiers.steps.indexOf(native as Step)).toBeGreaterThan(dependencies);
   });
 
   it("runs the Windows tier shards when the build job selects a tier, even without the platform matrix", () => {

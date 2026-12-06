@@ -45,9 +45,8 @@ const ko: Record<DocSlug, DocPage> = {
           { dl: [
             ["macOS", "Apple Silicon(arm64)만 지원합니다. Intel Mac은 지원하지 않습니다."],
             ["Windows", "Windows 10 이상, x64 설치 파일."],
-            ["Linux", "x86_64 AppImage. 설치 없이 실행 권한만 주면 됩니다."],
+            ["Linux", "x86_64 AppImage."],
           ] },
-          { p: "지금 공개하는 빌드는 코드 서명과 공증을 거치지 않았습니다. 그래서 macOS는 처음 실행할 때 격리 표시를 지워야 하고, Windows는 SmartScreen 경고가 뜹니다. 운영체제별 단계는 내려받기 페이지에 있습니다." },
           { link: { to: "/download/", label: "운영체제별 설치 단계" } },
         ],
       },
@@ -55,7 +54,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "first-run",
         h: "처음 열면",
         blocks: [
-          { p: "처음 실행하면 회의 플러그인과 로컬 인덱서 플러그인이 공식 마켓플레이스에서 함께 설치됩니다. 설치 상태는 시작 화면에 표시됩니다." },
+          { p: "처음 실행할 때 Ave는 공식 마켓플레이스에서 회의와 로컬 인덱서 플러그인 설치를 시도합니다." },
           { p: "대화를 하려면 먼저 모델을 연결해야 합니다. 설정의 모델 탭에서 제공자를 추가하고 카드마다 저장한 뒤, 모델 선택에서 쓸 모델을 고르세요. 자세한 방법은 ‘모델과 로그인’에 있습니다." },
         ],
       },
@@ -63,14 +62,14 @@ const ko: Record<DocSlug, DocPage> = {
         id: "layout",
         h: "창 크기에 맞는 작업 화면",
         blocks: [
-          { p: "창은 화면 중앙에 1243×768 크기로 열리고, 너비를 360px까지 줄일 수 있습니다. 공간이 충분하면 대화를 최대 네 칸으로 나누고, 좁아지면 초점이 있는 칸 하나를 보여 줍니다. 숨겨진 대화는 계속 실행되고, 다시 넓히면 기존 배치와 최대화 선택이 돌아옵니다." },
+          { link: { to: "/docs/workbench/", label: "작업 화면에서 타일 배치 보기" } },
         ],
       },
       {
         id: "where",
         h: "데이터가 저장되는 곳",
         blocks: [
-          { p: "Ave가 관리하는 데이터는 대부분 홈 폴더의 ~/.ave 아래에 있습니다(앱 설정 파일만 Electron 사용자 데이터 폴더에 있습니다). AVE_HOME 환경 변수로 다른 위치를 지정할 수 있습니다. 구성은 ‘데이터와 업데이트’에서 설명합니다." },
+          { p: "Ave는 대부분의 데이터를 ~/.ave에 저장합니다. 저장 위치와 백업 방법은 데이터와 업데이트 문서를 참고하세요." },
         ],
       },
     ],
@@ -127,7 +126,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "tiles",
         h: "칸",
         blocks: [
-          { p: "공간이 충분하면 최대 네 칸을 보여 주고, 캔버스가 좁아지면 초점이 있는 칸 하나를 보여 줍니다. 칸마다 자기 대화 루프를 갖고, 숨겨진 대화도 계속 답을 받습니다. 한 대화는 한 칸에만 열립니다. 사이드바에서 이미 열린 대화를 누르면 그 칸으로 초점이 옮겨 갑니다." },
+          { p: "공간이 넉넉하면 타일이 최대 네 개 표시되고, 좁으면 활성 타일만 표시됩니다. 가려진 대화도 계속 진행됩니다. 사이드바에서 이미 열린 대화를 선택하면 해당 타일로 이동합니다." },
           { p: "넓은 캔버스에서는 ‘좌우로 분할’과 ‘위아래로 분할’ 중에서 고릅니다. 나눈 칸이 최소 크기보다 작아지는 방향은 고를 수 없게 표시되고, 둘 다 안 되면 이유를 보여 줍니다. 좁은 캔버스에서는 분할, 닫기, 최대화, 새 칸 열기를 제공하지 않습니다." },
           { p: "칸 머리에는 대화 제목과 고정, 내보내기(Markdown 또는 JSON), 가져오기, 그리고 패널 분할, 이 패널만 보기, 패널 닫기가 있습니다." },
         ],
@@ -137,9 +136,8 @@ const ko: Record<DocSlug, DocPage> = {
         h: "입력창",
         blocks: [
           { dl: [
-            ["Enter", "답하는 중이면 메시지가 대기열에 들어갑니다. 진행 중인 턴이 다음 쉼표에서 받아 가고, 턴이 끝날 때 남은 것은 새 메시지로 보냅니다."],
+            ["Enter", "답변이 진행 중일 때 메시지를 대기열에 넣습니다."],
             ["⌘ / Ctrl + Enter", "진행 중인 턴을 멈추고 바로 보냅니다."],
-            ["거절된 전송", "호스트가 보내기를 거절하면 글과 첨부가 입력창으로 돌아오고, 이유가 표시됩니다."],
           ] },
           { p: "대기했다 보낸 메시지와 끼어든 메시지에는 표시가 붙고, 사용자가 멈춘 답에는 ‘사용자가 중지함’이 남습니다." },
         ],
@@ -149,7 +147,7 @@ const ko: Record<DocSlug, DocPage> = {
         h: "메시지 동작",
         blocks: [
           { p: "내 메시지에 마우스를 올리면 편집, 포크, 여기로 돌아가기가 나옵니다. 여기로 돌아가기는 그 메시지 뒤를 대화, 대기열, 디스크의 세션에서 모두 지우고 글을 입력창에 돌려놓습니다. 아직 답이 나오는 중일 때는 쓸 수 없습니다." },
-          { p: "체크포인트에서 갈라내기, 고쳐서 다시 보내기, 내보내기, 압축도 지원합니다. 대화가 길어지면 자동 압축이 문맥을 줄입니다. 에이전트가 물어볼 것이 있으면 질문 카드가 그 대화의 칸에 나타납니다." },
+          { p: "자동 압축이 켜져 있으면 모델의 한도에 가까워질 때 컨텍스트를 줄입니다. 에이전트의 질문은 해당 대화 타일에 표시됩니다." },
         ],
       },
       {
@@ -160,7 +158,6 @@ const ko: Record<DocSlug, DocPage> = {
           { ul: [
             "브라우저 탭은 세션에서 다룬 웹 출처를 모으고, 요청한 것인지 결과로 받은 것인지 표시합니다.",
             "파일 탭은 세션의 파일과 그 파일에 한 일(읽음, 씀, 첨부, 도구)을 보여 줍니다.",
-            "플러그인과 MCP 호출 횟수는 대화 기록에서 다시 계산하므로 새로 불러와도 유지됩니다.",
           ] },
         ],
       },
@@ -199,7 +196,7 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { ul: [
             "입장 차단과 거부 규칙을 먼저 적용합니다. 보호 경로, 위험 삭제, 프로젝트 탈출, 유출, 다른 주체의 요청은 매번 사람이 확인하며 승인을 기억하지 않습니다.",
-            "일반 호스트 셸과 샌드박스 승격은 모드별 승인 경로를 따릅니다. 내 브라우저와 호스트 터미널은 아래의 별도 세션 선택을 사용합니다.",
+            "호스트 셸과 샌드박스 권한 확대는 현재 권한 모드를 따릅니다. 직접 연 브라우저 탭과 터미널 자체 채팅의 명령에는 아래 선택이 적용됩니다.",
             "auto에서 연속 3회 또는 한 턴 20회 거부하면 남은 턴은 사람이 확인합니다.",
             "일반 헤드리스 auto 요청은 리뷰어가 먼저 판단하고 사람 확인이 필요하면 거부합니다. 사용자 소유 브라우저·호스트 터미널은 항상 거부하고 재시도하지 말라고 알립니다.",
           ] },
@@ -211,16 +208,15 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "처음 맡기는 동작에서 ‘이 세션 모두 허용’, ‘오토’, ‘모두 질문’을 고릅니다. 모두 질문이 기본이고, 카드를 닫으면 실행하지 않습니다. 모두 질문으로 현재 동작을 확인해도 다음 동작은 다시 묻습니다." },
           { p: "오토는 사용자 요청과 현재 작업 단계에 맞는 동작인지, 대상 탭·페이지나 명령이 맞고 요청하지 않은 일이 섞이지 않았는지만 확인합니다. 일반 위험도 검증이 아니며, 오류·의도 부족·불확실성은 일반 카드로 확인합니다." },
-          { p: "선택은 대화 세션과 브라우저/터미널별로 따로 적용하고 세션이 끝나면 지웁니다. 전역 권한 모드나 일반 기억 승인이 대신하지 않으며, 사람이 없는 실행은 항상 거부합니다. 차단 규칙, 실제 다른 주체·유출 강제 확인, 자격증명 입력·결제·되돌릴 수 없는 제출 보호는 계속 적용됩니다. 내가 터미널에 직접 입력한 명령에는 묻지 않습니다." },
+          { p: "직접 연 탭과 터미널 자체 채팅의 명령에 대해 해당 대화에서 Ave가 언제 물을지 정할 수 있습니다. 무인 실행에서는 이 기능을 사용할 수 없습니다. 거부 규칙은 계속 적용됩니다. 직접 입력한 명령은 호스트 셸에서 실행됩니다." },
         ],
       },
       {
         id: "approve",
         h: "승인",
         blocks: [
-          { p: "앱을 열어 둔 채 자리를 비우면 승인 카드는 기본적으로 무제한 기다립니다. 설정 → 권한의 부재 중 자동 스킵 시간을 지정하면 N분 뒤 거부합니다. 최근 거부는 마스킹한 요약과 원래 저장 대화의 호출 참조를 저장합니다. 참조와 현재 도구·프로젝트·입력을 다시 확인해 복원할 수 있으면 재시작 후에도 새 승인 카드로 다시 실행할 수 있습니다. 참조가 없거나 달라졌으면 다시 실행할 수 없습니다." },
-          { p: "승인 요청은 화면 아래 독에 나타나고 대화를 가리지 않습니다. 버튼은 거부▾(항상 거부), 이번 세션 동안 허용▾(이 프로젝트에서 항상 허용 / 모든 곳에서 항상 허용), 한 번만 허용입니다. 셸·네트워크 카드에서는 기억하는 선택을 고르면 저장할 규칙과 규칙 편집 버튼이 나타납니다. 셸 명령은 그 명령의 정확한 Bash/PowerShell 규칙으로, 다른 도구는 정확히 그 도구와 그 입력으로 기억합니다. 이 프로젝트에서 항상 허용은 그 작업 폴더에, 모든 곳에서 항상 허용은 모든 프로젝트에 적용되며, 어디서든 저장한 거부가 허용보다 우선합니다. 대상 이름에 와일드카드가 들어 있으면 규칙을 저장하지 않고 한 번만 허용을 권합니다." },
-          { p: "플러그인이 제안한 대화(오버레이 제안)는 내가 받아들여야 시작되고, 그 안의 쓰기, 셸, 네트워크 도구는 다시 확인을 받습니다." },
+          { p: "자리를 비웠을 때 승인 카드를 얼마나 기다리게 할지 설정 → 권한에서 정할 수 있습니다. 최근 거부된 요청에서 다시 시도할 수 있는 항목을 골라 새 승인을 요청하세요." },
+          { p: "거부 규칙은 허용보다 우선합니다. 저장한 MCP 승인은 해당 도구 전체에 적용됩니다." },
         ],
       },
       {
@@ -236,20 +232,19 @@ const ko: Record<DocSlug, DocPage> = {
         id: "sandbox",
         h: "OS 샌드박스",
         blocks: [
-          { p: "셸 실행을 운영체제 수준에서 가둡니다. 셸 샌드박스는 macOS, Linux, Windows에서 기본으로 켜집니다. 익스텐션 격리는 별도로 켭니다." },
+          { p: "macOS, Linux에서 에이전트 셸 격리는 기본으로 켜져 있습니다. 익스텐션 격리는 별도로 켤 수 있습니다." },
           { dl: [
-            ["macOS", "Seatbelt. 파일, 프로세스, 네트워크를 가둡니다."],
-            ["Linux", "bwrap. 파일, 프로세스, 네트워크를 가둡니다."],
-            ["Windows", "지원되는 PC에서 Microsoft Execution Containers(MXC)로 셸 명령의 파일 접근, 프로세스, 송신 네트워크를 격리합니다. 익스텐션 컨테이너에는 검증된 빌드 기록이 필요합니다."],
+            ["Linux", "격리 검사를 통과하면 Bubblewrap을 사용합니다."],
+            ["Windows", "설정 → 권한에서 격리 상태를 확인하세요."],
           ] },
-          { p: "Windows 설치 프로그램은 샌드박스 계정을 만들지 않습니다. 이전 설치에서 남은 계정과 관련 시스템 상태를 정리하려면 별도의 정리 스크립트를 직접 실행합니다." },
+          { p: "0.15.0을 포함한 일부 이전 버전의 설치 프로그램은 샌드박스 계정 생성을 시도했습니다. 0.15.0 이후 버전의 설치 프로그램은 샌드박스 계정을 만들지 않습니다." },
         ],
       },
       {
         id: "audit",
-        h: "감사 로그와 가림",
+        h: "감사 로그",
         blocks: [
-          { p: "~/.ave/audit.log 는 HMAC 체인으로 이어져 있어 중간을 바꾸면 드러납니다. 감사 기록에는 비밀 값을 넣지 않습니다. API 키를 비롯한 자격 증명은 설정과 무관하게 항상 제거하고 보냅니다. 설정의 PII 리댁트(기본값 꺼짐)를 켜면 이메일, 전화번호, 카드 번호 같은 개인정보도 가려 보내고, 가린 개수가 감사 로그에 남습니다." },
+          { p: "감사 로그는 승인 내역을 기록합니다." },
         ],
       },
     ],
@@ -266,9 +261,9 @@ const ko: Record<DocSlug, DocPage> = {
           { p: "플러그인은 plugin.json 매니페스트가 있는 패키지입니다. 도구(MCP와 같은 모양), 화면 패널, 설정, 알림, 스킬, 이벤트를 선언합니다. 실행 방식은 둘 중 하나입니다." },
           { dl: [
             ["entry", "JavaScript 모듈입니다."],
-            ["process", "어떤 언어로든 만든 프로그램이 표준 입출력의 JSON-RPC로 호스트와 대화합니다. OS 샌드박스가 켜져 있어야 실행되고, Windows에서는 지원하지 않습니다."],
+            ["process", "익스텐션 격리가 작동해야 하며 Windows에서는 사용할 수 없습니다."],
           ] },
-          { p: "Ave 0.15.0용 플러그인은 호스트 프로토콜 5와 최소 앱 버전 0.15.0을 선언합니다. 0.15.0은 첫 프로토콜 5 릴리스이며, 프로토콜 3용 익스텐션은 프로토콜 5 계약에 맞춰 다시 게시해야 합니다. 루프백 OAuth에는 호스트가 발급한 state를 그대로 보내고 PKCE S256을 함께 사용해야 하며, 워커마다 stdio 제어 v1 또는 출력 전용 모드를 선언해야 합니다. 설치된 플러그인은 ~/.ave/plugins/<id>/ 에 있고, 켜진 목록은 registry.json 이 정합니다." },
+          { p: "Ave 0.15.0용 플러그인은 호스트 프로토콜 5와 최소 앱 버전 0.15.0을 선언합니다. 0.15.0은 첫 프로토콜 5 릴리스입니다." },
         ],
       },
       {
@@ -285,9 +280,9 @@ const ko: Record<DocSlug, DocPage> = {
         h: "격리와 네트워크",
         blocks: [
           { ul: [
-            "플러그인은 앱 밖의 별도 프로세스에서 돌고, 샌드박스가 켜져 있으면 그 안에서 돕니다.",
+            "실행형 플러그인은 별도 프로세스에서 실행됩니다. 권한 설정에서 익스텐션 격리를 별도로 켤 수 있습니다.",
             "위험도는 호출마다 호스트가 매기고, 플러그인이 낮출 수 없습니다.",
-            "네트워크는 networkAccess.allowedDomains 에 선언한 도메인(최대 16개)으로만 나갑니다. 호스트가 한 번에 한 홉씩 보내고 리디렉션마다 다시 검사합니다.",
+            "플러그인이 Ave를 통해 요청을 보낼 때는 선언한 도메인에만 접속할 수 있습니다. Ave는 리다이렉트도 검사합니다.",
             "하나가 시작에 실패해도 나머지 플러그인은 계속 일하고, 실패한 플러그인을 부르면 실제 이유를 돌려줍니다.",
           ] },
         ],
@@ -297,8 +292,8 @@ const ko: Record<DocSlug, DocPage> = {
         h: "기본 플러그인",
         blocks: [
           { dl: [
-            ["로컬 인덱서", "문서를 색인하고, 키워드(BM25)와 벡터 검색 결과를 순위 융합(RRF)으로 합쳐 대화에 가져옵니다. 플러그인 데이터는 ~/.ave/plugins/<id>/data 에 있습니다."],
-            ["회의", "마이크와 시스템 소리는 호스트가 받아 넘기고, 플러그인이 회의, 받아쓰기, 요약을 맡습니다."],
+            ["로컬 인덱서", "색인된 문서를 키워드와 의미로 검색합니다."],
+            ["회의", "허락을 받고 오디오를 녹음한 뒤 회의를 받아쓰고 요약합니다."],
           ] },
         ],
       },
@@ -320,7 +315,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "repo",
         h: "git 저장소 하나",
         blocks: [
-          { p: "마켓플레이스는 marketplace.json(schemaVersion 2)이 든 git 저장소입니다. 플러그인, MCP 서버, 스킬, 에이전트, 테마, 글꼴, 언어, 모델 제공자, 메시징 연결을 담을 수 있습니다." },
+          { p: "마켓플레이스는 marketplace.json(schemaVersion 2)이 있는 Git 저장소입니다. 플러그인, 에이전트 플러그인, MCP 서버, 스킬, 에이전트, 테마, 글꼴, 언어, 모델 제공자와 메시징 연결을 제공할 수 있습니다." },
         ],
       },
       {
@@ -331,16 +326,15 @@ const ko: Record<DocSlug, DocPage> = {
             ["공식", "Ave에 들어 있는 소스입니다. 호스트 비밀 값 권한을 받을 수 있는 유일한 소스입니다."],
             ["관리", "기기 정책 파일의 marketplaces.additional 로 조직이 추가합니다."],
             ["사용자 지정", "설정 → 마켓플레이스 → 추가."],
-            ["직접", "git 폴더 하나를 패키지 하나로 받습니다."],
+            ["직접 설치", "Git URL이나 로컬 폴더에서 개별 패키지를 설치합니다."],
           ] },
-          { p: "로컬 폴더도 소스로 쓸 수 있습니다." },
         ],
       },
       {
         id: "integrity",
         h: "무결성",
         blocks: [
-          { p: "설치는 동기화한 커밋에 고정되고, 받은 산출물은 SHA-256으로 고정됩니다. 설치할 때 파일마다 SHA-256을 적은 영수증을 남기고, 앱이 시작할 때 다시 확인합니다. 맞지 않으면 그 플러그인은 올라오지 않습니다." },
+          { p: "Ave는 설치할 패키지가 검토한 버전과 일치하는지 확인합니다." },
           { p: "평문 http 주소나 내부망 주소는 한 번 확인을 받고, 메타데이터 주소처럼 위험한 주소는 언제나 거부합니다." },
         ],
       },
@@ -348,15 +342,15 @@ const ko: Record<DocSlug, DocPage> = {
         id: "updates",
         h: "업데이트",
         blocks: [
-          { p: "새 버전은 부팅 때와 정해진 간격으로 확인하고, 적용은 대화가 쉬고 있을 때 한 번에 하나씩 합니다. 자동 적용은 모든 조건이 맞을 때만 일어납니다. 예를 들어 패키지가 켜져 있고, 업그레이드이고, 건너뛴 버전이 아니고, 세 번 실패하지 않았고, 권한·MCP 서버·훅이 승인한 그대로이고, 자동 업데이트 스위치가 켜져 있어야 합니다. 하나라도 어긋나면 검토나 수동 업데이트로 남습니다. 조직이 필수로 지정한 설치는 이 스위치와 상관없이 적용됩니다." },
-          { p: "배포자는 버전을 숨기거나(yank), 일부에게만 먼저 내보낼 수 있고, 사용자는 canaryOptIn 설정으로 카나리 버전을 받겠다고 고를 수 있습니다." },
+          { p: "자동 업데이트가 켜져 있으면 사용 중인 패키지의 조건을 충족한 업데이트가 대화가 쉬는 동안 적용될 수 있습니다. 일반 업데이트에서 권한, MCP 서버 또는 훅에 대한 동의 사항이 바뀌면 검토가 필요합니다. 조직에서 필수로 지정한 패키지는 조건을 충족하면 자동 업데이트 설정과 관계없이 설치를 시도합니다." },
+          { p: "게시자는 버전을 철회하거나 일부 설치에 먼저 배포할 수 있습니다." },
         ],
       },
       {
         id: "revocations",
         h: "회수",
         blocks: [
-          { p: "소스는 policy/revocations.json 으로 특정 버전을 끄거나(disable) 지울(uninstall) 수 있습니다. 회수는 그 소스에서 설치한 것에만 적용됩니다." },
+          { p: "마켓플레이스는 특정 버전을 비활성화하거나 제거할 수 있습니다. 회수는 해당 출처에서 설치한 패키지에만 적용됩니다." },
         ],
       },
       {
@@ -379,7 +373,7 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "루틴은 일정에 맞춰, 또는 앱을 끌 때 실행됩니다. 반복은 한 번, 매일, 매주, 매월, 일정 간격, cron 식 중에서 고릅니다." },
           { ul: [
-            "실행마다 따로 대화 루프가 돌고, 그 결과는 채팅 목록에 세션으로 남습니다.",
+            "예약된 대화 루틴은 기존 프로젝트 채팅을 사용하거나 첫 실행 때 새 채팅을 엽니다.",
             "루틴마다 쓸 수 있는 플러그인과 폴더를 정합니다.",
             "사람이 필요한 요청은 거부하고 재시도를 막습니다. 최근 거부에서 복원 가능한 요청만 새 승인 카드로 다시 실행할 수 있습니다.",
             "필요한 플러그인이 없으면 실행을 건너뛰거나 확인이 필요하다고 표시합니다.",
@@ -391,19 +385,14 @@ const ko: Record<DocSlug, DocPage> = {
         h: "서브에이전트와 사이드 채팅",
         blocks: [
           { p: "에이전트는 하위 에이전트를 한 단계 깊이까지 띄웁니다. 하위 에이전트는 작업 패널의 서브에이전트 탭에 보입니다." },
-          { dl: [
-            ["agent_send", "하위에서 부모나 형제에게 보냅니다."],
-            ["agent_guide", "부모가 하위에게 방향을 줍니다."],
-            ["agent_spawn(resumeId)", "멈춘 하위 에이전트를 다시 이어 갑니다."],
-          ] },
-          { p: "우편함은 디스크에 남습니다. 사이드 채팅은 작업 패널의 탭에서 여는 별도 대화로, 사이드바에서 시작한 대화 아래에 붙습니다." },
+          { p: "사이드 채팅은 작업 패널 탭에서 여는 별도 대화이며, 사이드바에서 상위 대화 아래에 표시됩니다." },
         ],
       },
       {
         id: "skills",
         h: "스킬",
         blocks: [
-          { p: "스킬은 이름, 설명, 트리거만 프롬프트에 두고, 본문은 skill_load 로 필요할 때 불러옵니다. 처음 불러올 때는 승인을 받고, 승인은 내용의 SHA-256에 묶입니다. 스킬은 ~/.ave/skills 에 있습니다." },
+          { p: "Ave는 필요한 스킬을 불러오며, 아직 승인되지 않은 콘텐츠에 승인이 필요한 경우 요청합니다. 사용자 스킬은 기본적으로 ~/.ave/skills에 둘 수 있습니다." },
         ],
       },
       {
@@ -417,6 +406,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "hooks",
         h: "훅",
         blocks: [
+          { p: "에이전트 플러그인은 지원되는 MCP 서버, 훅, 루틴 템플릿을 제공할 수 있습니다." },
           { p: "pre-*.sh 는 PreToolUse, post-*.sh 는 PostToolUse, perm-*.sh 는 PermissionRequest 에 연결되는 셸 스크립트입니다. 그 밖의 이벤트는 신뢰 확인을 거친 hooks.json 설정으로만 연결합니다." },
           { code: "PreToolUse  PostToolUse  PostToolUseFailure\nPermissionRequest  PermissionDenied\nUserPromptSubmit  SessionStart  Stop\nPreCompact  PostCompact" },
         ],
@@ -434,16 +424,15 @@ const ko: Record<DocSlug, DocPage> = {
   data: {
     slug: "data",
     title: "데이터와 업데이트",
-    summary: "~/.ave 구성, 앱 업데이트, 서명 없는 빌드, 앱이 스스로 여는 연결.",
+    summary: "~/.ave 구성, 앱 업데이트, Windows에서 앱 제거, 자동으로 열리는 연결.",
     sections: [
       {
         id: "layout",
         h: "~/.ave",
         blocks: [
-          { p: "맨 위에는 여러 기능이 함께 쓰는 것만 있습니다. 나머지는 기능마다 자기 폴더를 가지므로, 한 기능을 폴더 하나로 백업하거나 지울 수 있습니다." },
+          { p: "Ave는 데이터 디렉터리의 하위 폴더에 기능별 파일을 저장합니다. 앱 환경설정은 앱 프로필에 따로 저장합니다." },
           { dl: [
-            ["settings.json", "권한 설정(허용 디렉터리 등). 앱 설정은 Electron 사용자 데이터 폴더의 ave-settings.json 에 있습니다."],
-            ["audit.log", "HMAC 체인 감사 로그"],
+            ["settings.json", "허용 폴더 등 권한 설정. 앱 설정은 앱 프로필의 ave-settings.json에 저장됩니다."],
             ["secrets/", "비밀 값"],
             ["plugins/", "설치한 플러그인과 registry.json"],
             ["skills/", "스킬과 승인 기록"],
@@ -456,20 +445,16 @@ const ko: Record<DocSlug, DocPage> = {
         id: "updates",
         h: "앱 업데이트",
         blocks: [
-          { ul: [
-            "낮은 버전으로 내려가는 업데이트는 하지 않습니다.",
-            "특정 버전은 건너뛸 수 있습니다.",
-            "플러그인을 설치하는 중에는 적용하지 않고, 설치 전에 확인을 받습니다.",
-          ] },
-          { p: "서명 없는 Mac 빌드는 스스로 교체할 수 없습니다. 업데이트를 적용하려 하면 Ave가 이 사이트의 첫 화면을 엽니다. 그곳의 다운로드에서 새 DMG를 받아 앱을 바꾸고 격리 표시를 다시 지우면 됩니다." },
+          { p: "Ave는 새 버전을 확인합니다. 다운로드를 선택한 뒤 설치와 재시작을 확인하세요. 특정 버전은 건너뛸 수 있습니다. 플러그인 설치가 끝난 뒤 앱을 업데이트할 수 있습니다." },
+          { p: "서명되지 않은 Mac 빌드는 수동으로 업데이트합니다. Ave가 웹사이트를 열면 새 DMG를 받아 응용 프로그램 폴더의 Ave를 교체하세요." },
           { link: { to: "/download/", label: "운영체제별 설치 단계" } },
         ],
       },
       {
         id: "unsigned",
-        h: "서명 없는 빌드",
+        h: "Windows에서 제거하기",
         blocks: [
-          { p: "지금 공개 빌드는 코드 서명과 공증을 거치지 않습니다. Windows에서는 ‘알 수 없는 게시자’와 SmartScreen 경고가, macOS에서는 Gatekeeper 차단이 나타납니다. 내려받기는 downloads.agent-connector.ai 에서만 하세요." },
+          { p: "Windows에서 Ave를 제거해도 대화, 설정, 기타 사용자 데이터는 남습니다. 이 파일을 직접 지우기 전에 백업하세요." },
         ],
       },
       {
@@ -480,9 +465,9 @@ const ko: Record<DocSlug, DocPage> = {
           { p: "모델 카탈로그 갱신은 컨텍스트 창과 출력 한도 정보를 models.dev 에서 받습니다. 공급자 응답과 사용자 설정도 실제 한도를 정합니다. 사용량의 비용 계산은 기존 단가표와 사용자 단가 설정을 따릅니다." },
           { dl: [
             ["접속 대상", "공개 문서 https://models.dev/api.json 만 요청합니다. 일반 앱은 실행할 때와 매시간 확인하되 하루에 많아야 한 번 요청하고, 실패한 시도도 이 간격에 들어갑니다. 헤드리스 실행은 갱신 요청을 보내지 않습니다."],
-            ["보내는 것", "Accept: application/json 을 담은 GET 요청이며, 이전 ETag가 있으면 If-None-Match 에 넣습니다. 계정, API 키, 세션 인증, 쿠키, 프롬프트, 파일, 대화는 보내지 않습니다. 서버는 IP 주소와 사용자 에이전트, 언어 헤더 같은 일반 전송 헤더를 볼 수 있습니다."],
-            ["검사 방식", "호스트의 공개 주소 보호 경로가 내부 주소를 거부하고, 리다이렉트는 거부합니다. 인증서 오류가 나도 평문 HTTP로 다시 시도하지 않습니다. 헤더와 본문을 합쳐 15초 안에 받아야 하고, 압축을 푼 본문은 16 MB(16,777,216바이트)로 제한합니다. 유효하지 않은 다운로드는 쓰던 카탈로그를 그대로 둡니다. 다음 실행에서는 번들보다 오래되지 않은 검증된 캐시를, 없으면 번들을 씁니다. 명시적으로 고정한 카탈로그가 있으면 그것이 먼저입니다."],
-            ["캐시", "검증한 사본은 내 컴퓨터에 둡니다. 현재 사본과 직전 정상 사본을 포함해 카탈로그 파일을 최대 다섯 개 유지합니다. 오래된 해시 사본은 정리될 수 있으니 오래 재현하려면 별도 파일을 보관하고 절대 경로로 고정하세요. 쓸 수 없는 명시적 고정값은 앱 시작을 막습니다."],
+            ["보내는 것", "계정, API 키, 세션 인증, 쿠키, 프롬프트, 파일, 대화는 보내지 않습니다. 서버는 IP 주소와 사용자 에이전트, 언어 헤더 같은 일반 전송 헤더를 볼 수 있습니다."],
+            ["검사 방식", "내부 주소를 거부하며 리다이렉트는 거부합니다. 압축을 푼 본문은 16 MB로 제한합니다. 유효하지 않은 다운로드는 쓰던 카탈로그를 그대로 둡니다."],
+            ["캐시", "검증한 사본은 기기에 최대 다섯 개까지 저장됩니다. 고정한 카탈로그를 사용할 수 없으면 Ave가 시작되지 않습니다."],
             ["끄는 방법", "설정 → 모델 → 모델 카탈로그에서 ‘카탈로그 매일 갱신’을 끕니다. 관리자는 시스템 정책 파일에 { \"modelCatalog\": { \"refresh\": \"off\" } } 를 두어 끌 수 있고, 정책 파일이 손상되거나 읽히지 않아도 갱신은 꺼집니다. 실행 스크립트에서 AVE_MODEL_CATALOG 를 bundled, 보관 중인 사본의 sha256, 또는 카탈로그 파일의 절대 경로로 고정해도 꺼집니다."],
           ] },
         ],
@@ -511,9 +496,8 @@ const en: Record<DocSlug, DocPage> = {
           { dl: [
             ["macOS", "Apple Silicon (arm64) only. Intel Macs are not supported."],
             ["Windows", "Windows 10 or later, x64 installer."],
-            ["Linux", "x86_64 AppImage. No installation; make it executable and run it."],
+            ["Linux", "x86_64 AppImage."],
           ] },
-          { p: "Public builds are currently not code-signed or notarised. On macOS you clear the quarantine flag before the first launch; on Windows SmartScreen shows a warning. The steps for each system are on the download page." },
           { link: { to: "/download/", label: "Install steps for each system" } },
         ],
       },
@@ -521,7 +505,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "first-run",
         h: "On first launch",
         blocks: [
-          { p: "The meeting plugin and the local indexer plugin are installed from the official marketplace on first run. The start screen shows their progress." },
+          { p: "On first launch, Ave tries to install the Meeting and Local Indexer plugins from the official marketplace." },
           { p: "Before you can chat, connect a model. In Settings → Model, add a provider, save each card, then pick a model in the model chooser. Models and sign-in has the details." },
         ],
       },
@@ -529,14 +513,14 @@ const en: Record<DocSlug, DocPage> = {
         id: "layout",
         h: "A workspace that fits the window",
         blocks: [
-          { p: "The window opens centered at 1243×768 and can shrink to 360px wide. When there is room, the canvas holds up to four conversation tiles; when narrow, it shows the focused tile. Hidden conversations keep running, and widening restores the layout and your maximized choice." },
+          { link: { to: "/docs/workbench/", label: "See tile layout in the workbench guide" } },
         ],
       },
       {
         id: "where",
         h: "Where your data lives",
         blocks: [
-          { p: "Most of what Ave keeps is under ~/.ave in your home folder; only the app settings file sits in Electron’s user-data folder. Set the AVE_HOME environment variable to use another location. Data and updates explains the layout." },
+          { p: "Ave stores most of its data in ~/.ave. See Data and updates for locations and backups." },
         ],
       },
     ],
@@ -593,7 +577,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "tiles",
         h: "Tiles",
         blocks: [
-          { p: "The canvas shows up to four tiles when there is room and the focused tile when narrow. Each tile runs its own conversation loop, including while hidden. A conversation is open in one tile at most; choosing it in the sidebar focuses the tile that already holds it." },
+          { p: "The canvas shows up to four tiles when there is room and the focused tile when narrow. Conversations keep running while hidden. Selecting an open conversation in the sidebar focuses its existing tile." },
           { p: "On a wide canvas, splitting offers Side by side or Top and bottom. A direction that would make a tile too small is shown as unavailable, and if neither fits, Ave says why. A narrow canvas disables split, close, maximize and new-pane controls." },
           { p: "A tile’s header carries the conversation title, then pin, export (Markdown or JSON) and import, then Split pane, Show only this pane and Close pane." },
         ],
@@ -603,9 +587,8 @@ const en: Record<DocSlug, DocPage> = {
         h: "The composer",
         blocks: [
           { dl: [
-            ["Enter", "While a turn is running, the message joins the queue. The turn picks it up at its next brake point; anything still waiting when the turn ends is sent as a new message."],
+            ["Enter", "Queues your message during a reply."],
             ["⌘ / Ctrl + Enter", "Stops the running turn and sends now."],
-            ["A refused send", "If the host refuses a send, your text and attachments come back to the composer with the reason."],
           ] },
           { p: "Queued and interrupting messages are labelled in the transcript, and an answer you stopped keeps a “stopped by user” badge." },
         ],
@@ -615,7 +598,7 @@ const en: Record<DocSlug, DocPage> = {
         h: "Message actions",
         blocks: [
           { p: "Hover your own message for Edit, Fork and Return here. Return here removes everything after that message, from the transcript, the queue and the session on disk, and puts its text back in the composer. It is offered only when no turn is still producing output." },
-          { p: "You can also branch from a checkpoint, edit and resend, export and compact. Long conversations are compacted automatically. When the agent needs an answer from you, a question card appears in that conversation’s tile." },
+          { p: "With automatic compaction enabled, Ave shortens context as it nears the model’s limit. The agent asks questions in the conversation’s tile." },
         ],
       },
       {
@@ -626,7 +609,6 @@ const en: Record<DocSlug, DocPage> = {
           { ul: [
             "The Browser tab lists the session’s web sources and marks each as requested or returned in a result.",
             "The Files tab lists the session’s files with what was done to each: read, written, attached or tool.",
-            "Plugin and MCP call counts are rebuilt from the transcript, so they survive a reload.",
           ] },
         ],
       },
@@ -665,7 +647,7 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { ul: [
             "Admission blocks and deny rules run first. Protected paths, critical deletion, escape, exfiltration and other-principal requests require fresh one-shot human approval, without memory.",
-            "Ordinary host shells and sandbox escalation use mode-based approval. Your browser and host-terminal tabs use the separate session choices below.",
+            "Host shells and sandbox escalation follow your permission mode. Tabs you opened and commands in a terminal’s own chat use the choices below.",
             "In auto, three consecutive or twenty total denials in a turn send the rest of that turn to a person.",
             "Ordinary headless auto reviews first and denies human fallback. User-owned browser and host-terminal actions always deny with no-retry guidance.",
           ] },
@@ -677,16 +659,15 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "The first eligible action offers Allow all this session, Auto, or Ask every time. Ask every time is the default; closing the card does not execute. Confirming the current action with Ask every time keeps later actions on individual cards." },
           { p: "Auto checks only whether the action follows your request and current task step, targets the intended tab/page or command, and adds no unrequested steps. It is not general risk review. Errors, missing intent or uncertainty fall back to a normal card." },
-          { p: "Choices are separate for each conversation session and browser/terminal surface, and disappear when that session ends. Global permission mode and generic remembered approvals do not replace them; headless actions always deny. Deny rules, genuine other-principal and exfiltration floors, credential entry, payment and irreversible-submit protections still apply. Commands you type into the terminal yourself never ask." },
+          { p: "For tabs you opened and commands in a terminal’s own chat, choose how Ave asks during that conversation. Unattended runs cannot use these surfaces. Deny rules still apply. Commands you type yourself run in the host shell." },
         ],
       },
       {
         id: "approve",
         h: "Approving",
         blocks: [
-          { p: "When the app is open and you are away, cards wait indefinitely by default. Set the owner-away auto-skip interval in Settings → Permissions to deny after N minutes. Recently denied saves redacted summaries and references to calls in the existing saved transcript. Rerun revalidates the reference, current tool, project and input before a fresh card; it can remain available after restart. Missing or changed references make rerun unavailable." },
-          { p: "Requests appear in a dock at the bottom of the window that does not cover the conversation. The buttons are Deny ▾ (Always deny), Allow for session ▾ (Always allow in this project / Always allow everywhere) and Allow once. On a shell or network card, selecting a remembered choice shows the rule it saves and an Edit rule button. A shell command is remembered as its exact Bash/PowerShell rule, any other tool as exactly that tool and input. Always allow in this project applies to that working folder, Always allow everywhere to every project, and a deny you save anywhere wins over an allow; if the target name contains a wildcard, Ave won’t save the rule and suggests Allow once instead." },
-          { p: "A conversation a plugin proposes (an overlay suggestion) starts only when you accept it, and write, shell and network tools inside it ask again." },
+          { p: "In Settings → Permissions, set how long approval cards wait while you’re away. Use Recently denied to retry eligible requests with a fresh approval." },
+          { p: "Deny rules take precedence. A saved MCP approval applies to the whole tool." },
         ],
       },
       {
@@ -702,20 +683,19 @@ const en: Record<DocSlug, DocPage> = {
         id: "sandbox",
         h: "The OS sandbox",
         blocks: [
-          { p: "Confines shell execution at the operating-system level. The shell sandbox defaults on for macOS, Linux and Windows. Extension confinement is enabled separately." },
+          { p: "Agent shell isolation is on by default on macOS and Linux. Extension isolation is a separate opt-in setting." },
           { dl: [
-            ["macOS", "Seatbelt. Confines files, processes and network."],
-            ["Linux", "bwrap. Confines files, processes and network."],
-            ["Windows", "On supported PCs, Microsoft Execution Containers (MXC) restrict shell commands’ file access, processes and outbound network. Extension containers require a verified build record."],
+            ["Linux", "Uses Bubblewrap when its isolation checks pass."],
+            ["Windows", "See Settings → Permissions for isolation status."],
           ] },
-          { p: "The Windows installer creates no sandbox account. To remove the old account and related system state left by an earlier install, run the separate legacy sandbox cleanup script." },
+          { p: "Some older installers, including 0.15.0, attempted to create a sandbox account. Installers after 0.15.0 create none." },
         ],
       },
       {
         id: "audit",
-        h: "Audit log and masking",
+        h: "Audit log",
         blocks: [
-          { p: "~/.ave/audit.log is HMAC-chained, so a change in the middle shows. Audit records never contain raw secrets. API keys and other credentials are always removed before anything is sent, whatever the settings say. Turn on PII Redaction in settings (off by default) and personal data such as email addresses, phone numbers and card numbers is masked too, with the count recorded in the audit log." },
+          { p: "The audit log records approvals." },
         ],
       },
     ],
@@ -732,9 +712,9 @@ const en: Record<DocSlug, DocPage> = {
           { p: "A plugin is a package with a plugin.json manifest. It declares tools (shaped like MCP tools), UI panels, settings, alerts, skills and events, and runs in one of two ways." },
           { dl: [
             ["entry", "A JavaScript module."],
-            ["process", "A program in any language that talks to the host over JSON-RPC on standard input and output. It runs only with the OS sandbox on and is not supported on Windows."],
+            ["process", "Requires working extension isolation and is unavailable on Windows."],
           ] },
-          { p: "Plugins for Ave 0.15.0 declare host protocol 5 and minimum app version 0.15.0. Ave 0.15.0 is the first protocol-5 release; extensions targeting protocol 3 must be updated to protocol 5 and republished. Loopback OAuth must send the host-issued state unchanged together with PKCE S256, and each worker declares stdio control v1 or output-only. Installed plugins live in ~/.ave/plugins/<id>/, and registry.json decides which are active." },
+          { p: "Plugins for Ave 0.15.0 declare host protocol 5 and minimum app version 0.15.0. Ave 0.15.0 is the first protocol-5 release." },
         ],
       },
       {
@@ -751,9 +731,9 @@ const en: Record<DocSlug, DocPage> = {
         h: "Isolation and network",
         blocks: [
           { ul: [
-            "Plugins run in their own processes outside the app, and inside the sandbox when it is on.",
+            "Executable plugins run in separate processes. Turn on extension isolation separately in Permissions.",
             "The host rates the risk of every call, and a plugin cannot lower it.",
-            "Network goes only to the domains declared in networkAccess.allowedDomains, sixteen at most. The host sends one hop at a time and checks every redirect.",
+            "For requests made through Ave, plugins can contact only their declared domains. Ave checks redirects.",
             "If one plugin fails to start, the others keep working, and calls to the failed one return the real reason.",
           ] },
         ],
@@ -763,8 +743,8 @@ const en: Record<DocSlug, DocPage> = {
         h: "Default plugins",
         blocks: [
           { dl: [
-            ["Local indexer", "Indexes your documents and merges keyword (BM25) and vector results by reciprocal rank fusion before they reach the conversation. Plugin data lives in ~/.ave/plugins/<id>/data."],
-            ["Meeting", "The host captures microphone and system audio and hands it over; the plugin runs the meeting, the transcript and the summary."],
+            ["Local Indexer", "Searches your indexed documents by keyword and meaning."],
+            ["Meeting", "Records audio with your permission, then transcribes and summarizes the meeting."],
           ] },
         ],
       },
@@ -786,7 +766,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "repo",
         h: "One git repository",
         blocks: [
-          { p: "A marketplace is a git repository with a marketplace.json (schemaVersion 2). It can carry plugins, MCP servers, skills, agents, themes, fonts, languages, model providers and messaging connections." },
+          { p: "A marketplace is a Git repository with a marketplace.json (schemaVersion 2). It can carry plugins, agent plugins, MCP servers, skills, agents, themes, fonts, languages, model providers and messaging connections." },
         ],
       },
       {
@@ -797,16 +777,15 @@ const en: Record<DocSlug, DocPage> = {
             ["Official", "Built into Ave. The only source whose plugins can be granted host secrets."],
             ["Managed", "Added by an organisation through marketplaces.additional in the machine policy file."],
             ["Custom", "Settings → Marketplace → Add."],
-            ["Direct", "One git folder, installed as one package."],
+            ["Direct install", "Install an individual package from a Git URL or local folder."],
           ] },
-          { p: "A local folder can also be a source." },
         ],
       },
       {
         id: "integrity",
         h: "Integrity",
         blocks: [
-          { p: "Installs pin the synced commit, and artifacts are pinned by SHA-256. Each install writes a receipt with a SHA-256 per file, which is checked again at launch. A plugin that doesn’t match is not loaded." },
+          { p: "Ave verifies the package against the version you reviewed." },
           { p: "Plain http and internal-network addresses ask once; metadata and other unsafe addresses are always refused." },
         ],
       },
@@ -814,15 +793,15 @@ const en: Record<DocSlug, DocPage> = {
         id: "updates",
         h: "Updates",
         blocks: [
-          { p: "New versions are checked at launch and on a schedule, and applied one at a time while the conversation is idle. An update applies by itself only when every condition holds; among them: the package is enabled, it is an upgrade, the version is not skipped, it has not failed three times, permissions, MCP servers and hooks match what you approved, and the auto-update switch is on. Otherwise it stays for your review or a manual update. An install the organisation marks as required applies regardless of the switches." },
-          { p: "Publishers can yank a version or roll out to a share of installs first, and you can opt into canary versions with the canaryOptIn setting." },
+          { p: "With automatic updates enabled, eligible updates for enabled packages can apply while conversations are idle. Ordinary updates that change consent for permissions, MCP servers or hooks require review. Ave attempts eligible policy-required installations regardless of the automatic update setting." },
+          { p: "A publisher can withdraw a version or release it to some installs first." },
         ],
       },
       {
         id: "revocations",
         h: "Recalls",
         blocks: [
-          { p: "A source can disable or uninstall a specific version through policy/revocations.json. A recall applies only to installs from that source." },
+          { p: "A marketplace can disable or uninstall a specific version. A recall applies only to installs from that source." },
         ],
       },
       {
@@ -845,7 +824,7 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Routines run on a schedule or when the app shuts down. Repeat once, daily, weekly, monthly, on an interval, or on a cron expression." },
           { ul: [
-            "Each run has its own conversation loop and appears as a session in the chat list.",
+            "A scheduled conversation routine uses an existing project chat or creates one on its first run.",
             "Each routine has its own list of allowed plugins and folders.",
             "Requests needing a person are denied with no-retry guidance. Recently denied lets you rerun safely reconstructable calls with a fresh approval card.",
             "If a plugin it needs is missing, the run is skipped or marked as needing attention.",
@@ -857,19 +836,14 @@ const en: Record<DocSlug, DocPage> = {
         h: "Sub-agents and side chat",
         blocks: [
           { p: "An agent can start sub-agents one level deep. They appear in the Sub-agents tab of the work panel." },
-          { dl: [
-            ["agent_send", "From a sub-agent to its parent or a sibling."],
-            ["agent_guide", "From the parent to a sub-agent."],
-            ["agent_spawn(resumeId)", "Resumes a paused sub-agent."],
-          ] },
-          { p: "Mailboxes are kept on disk. Side chat is a separate conversation opened from a work-panel tab and nested under its parent in the sidebar." },
+          { p: "Side chat is a separate conversation opened from a work-panel tab and nested under its parent in the sidebar." },
         ],
       },
       {
         id: "skills",
         h: "Skills",
         blocks: [
-          { p: "Only a skill’s name, description and triggers sit in the prompt; the body is loaded on demand with skill_load. The first load asks for approval, and the approval is bound to the content’s SHA-256. Skills live in ~/.ave/skills." },
+          { p: "Ave loads skills as needed and requests approval for previously unapproved content when required. By default, you can place user-installed skills in ~/.ave/skills." },
         ],
       },
       {
@@ -883,6 +857,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "hooks",
         h: "Hooks",
         blocks: [
+          { p: "Agent plugins can supply supported MCP servers, hooks and routine templates." },
           { p: "Shell scripts named pre-*.sh, post-*.sh and perm-*.sh run on PreToolUse, PostToolUse and PermissionRequest. The other events are reached only through a hooks.json configuration you have trusted." },
           { code: "PreToolUse  PostToolUse  PostToolUseFailure\nPermissionRequest  PermissionDenied\nUserPromptSubmit  SessionStart  Stop\nPreCompact  PostCompact" },
         ],
@@ -900,16 +875,15 @@ const en: Record<DocSlug, DocPage> = {
   data: {
     slug: "data",
     title: "Data and updates",
-    summary: "The ~/.ave layout, app updates, unsigned builds and the connections the app opens itself.",
+    summary: "The ~/.ave layout, app updates, Windows uninstall and automatic connections.",
     sections: [
       {
         id: "layout",
         h: "~/.ave",
         blocks: [
-          { p: "Only what several features share sits at the top. Everything else lives in a folder per feature, so one feature can be backed up or cleared as one folder." },
+          { p: "Ave stores feature files in subfolders of its data directory. App preferences are stored separately in the app profile." },
           { dl: [
-            ["settings.json", "Permission settings, such as allowed folders. App settings live in ave-settings.json in Electron’s user-data folder."],
-            ["audit.log", "The HMAC-chained audit log"],
+            ["settings.json", "Permission settings such as allowed folders. App settings are stored in ave-settings.json in the app profile."],
             ["secrets/", "Secret values"],
             ["plugins/", "Installed plugins and registry.json"],
             ["skills/", "Skills and their approvals"],
@@ -922,20 +896,16 @@ const en: Record<DocSlug, DocPage> = {
         id: "updates",
         h: "App updates",
         blocks: [
-          { ul: [
-            "Ave never offers an older version as an update.",
-            "You can skip a specific version.",
-            "An update is not applied while a plugin is installing, and Ave asks before installing it.",
-          ] },
-          { p: "An unsigned Mac build cannot replace itself. When you apply an update, Ave opens this site’s home page: download the new DMG there, replace the app, and clear the quarantine flag again." },
+          { p: "Ave checks for newer versions. Choose Download, then confirm installation and restart. You can skip a version. Finish any plugin installation before installing an app update." },
+          { p: "Unsigned Mac builds update manually. When Ave opens the website, download the new DMG and replace Ave in Applications." },
           { link: { to: "/download/", label: "Install steps for each system" } },
         ],
       },
       {
         id: "unsigned",
-        h: "Unsigned builds",
+        h: "Uninstalling on Windows",
         blocks: [
-          { p: "Public builds are currently not code-signed or notarised. Windows shows “Unknown publisher” and a SmartScreen warning; macOS shows a Gatekeeper block. Download only from downloads.agent-connector.ai." },
+          { p: "Uninstalling Ave on Windows keeps your chats, settings and other user data. Back them up before removing those files manually." },
         ],
       },
       {
@@ -946,9 +916,9 @@ const en: Record<DocSlug, DocPage> = {
           { p: "The model catalog refresh fetches context-window and output-limit metadata from models.dev. Endpoint reports and your settings also determine the effective limits. Usage pricing still uses the app’s existing price table and your overrides." },
           { dl: [
             ["Where", "Only https://models.dev/api.json, a public document. The interactive app checks at launch and hourly, but requests at most once a day; failed attempts count too. Headless runs send no refresh request."],
-            ["What is sent", "A GET with Accept: application/json and, when available, the previous ETag in If-None-Match. It carries no account, API key, session authentication, cookie, prompt, file or conversation. The server sees your IP address and ordinary transport headers, including the user agent and language header."],
-            ["How it is checked", "The host’s public-address guard refuses internal addresses, and redirects are refused. Certificate errors do not trigger a cleartext retry. Headers and body together must arrive within 15 seconds; the body is capped at 16 MB (16,777,216 bytes) after decompression. An invalid download leaves the usable catalog in place. At the next launch the app uses a verified cache no older than its bundled catalog, or the bundle. An explicit pin takes precedence."],
-            ["Cache", "Verified copies stay on your computer. At most five catalog files are kept, including the current and the preceding usable copy. An older hash pin may be evicted; for long-term reproducibility keep a separate catalog file and pin its absolute path. An unusable explicit pin prevents startup."],
+            ["What is sent", "The request carries no account, API key, session authentication, cookie, prompt, file or conversation. The server sees your IP address and ordinary transport headers, including the user agent and language header."],
+            ["How it is checked", "Internal addresses and redirects are refused. The body is capped at 16 MB after decompression. An invalid download leaves the usable catalog in place."],
+            ["Cache", "Ave keeps up to five verified copies locally. An unusable pinned catalog prevents startup."],
             ["Turning it off", "Settings → Model → Model catalog, turn off Refresh the catalog daily. An administrator can turn refresh off with { \"modelCatalog\": { \"refresh\": \"off\" } } in the system policy file; a malformed or unreadable policy also disables it. A launcher can pin AVE_MODEL_CATALOG to bundled, a kept copy’s sha256, or an absolute catalog-file path, which disables refresh too."],
           ] },
         ],

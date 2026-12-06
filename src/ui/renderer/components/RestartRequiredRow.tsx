@@ -1,32 +1,17 @@
-import { useState } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { APP_RESTART_ERROR_KEYS, type AppRelaunchError } from "../../../shared/app-relaunch.js";
-import { getApi } from "../api-client.js";
+import { APP_RESTART_ERROR_KEYS } from "../../../shared/app-relaunch.js";
+import { useRelaunchApp } from "../hooks/use-relaunch-app.js";
 
 /** A pending next-launch change stays visible until main's boot inputs match again. */
 export function RestartRequiredRow({ pending }: { pending: boolean }) {
   const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<AppRelaunchError | null>(null);
+  const { busy, error, relaunch } = useRelaunchApp();
   if (!pending) return null;
-  const handleRestart = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await getApi().relaunchApp();
-      if (!result.ok) setError(result.error);
-    } catch {
-      setError("relaunch-failed");
-    } finally {
-      setBusy(false);
-    }
-  };
   return <div className="space-y-2 rounded-md border border-warning p-3" data-testid="settings-restart-required">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="min-w-0 flex-1 text-sm">{t("settingsRestart.pending")}</p>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRestart()}>{t("permissionsTab.sandboxRestartNow")}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void relaunch()}>{t("permissionsTab.sandboxRestartNow")}</Button>
     </div>
     {error !== null ? <p role="alert" className="text-sm text-destructive">{t(APP_RESTART_ERROR_KEYS[error])}</p> : null}
   </div>;

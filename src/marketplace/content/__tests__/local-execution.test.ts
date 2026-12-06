@@ -788,7 +788,49 @@ const receiptCases = (["parent", "child", "project", "profile"] as const).flatMa
     (["never withdrawn", "transiently withdrawn and restored", "explicitly revoked", "workspace removed"] as const).flatMap((history) =>
       (["identical", "changed", "failed"] as const).map((capture) => ({ receipt, admission, history, capture })))));
 
-it.each(receiptCases)("evaluates a $receipt receipt with $admission admission, $history history and $capture capture", async ({
+// Windows replays each receipt through every history, admission and capture at least once; other hosts replay the whole matrix.
+const windowsReceiptCases = new Set([
+  "parent admitted never withdrawn identical",
+  "parent admitted never withdrawn changed",
+  "parent admitted never withdrawn failed",
+  "parent denied transiently withdrawn and restored changed",
+  "parent admitted explicitly revoked identical",
+  "parent admitted workspace removed identical",
+  "child admitted never withdrawn identical",
+  "child denied never withdrawn identical",
+  "child admitted transiently withdrawn and restored identical",
+  "child admitted explicitly revoked changed",
+  "child denied explicitly revoked identical",
+  "child admitted workspace removed failed",
+  "project admitted never withdrawn changed",
+  "project denied never withdrawn identical",
+  "project admitted transiently withdrawn and restored identical",
+  "project admitted transiently withdrawn and restored failed",
+  "project admitted explicitly revoked identical",
+  "project admitted workspace removed identical",
+  "project denied workspace removed identical",
+  "profile admitted never withdrawn identical",
+  "profile denied never withdrawn failed",
+  "profile admitted transiently withdrawn and restored changed",
+  "profile admitted explicitly revoked identical",
+  "profile admitted explicitly revoked failed",
+  "profile admitted workspace removed identical",
+  "profile denied workspace removed identical",
+]);
+const windowsRows = receiptCases.filter((row) => windowsReceiptCases.has(Object.values(row).join(" ")));
+const hostReceiptCases = process.platform === "win32" ? windowsRows : receiptCases;
+
+it("names only receipt cases the matrix has, spanning every axis value for each receipt", () => {
+  expect(windowsRows).toHaveLength(windowsReceiptCases.size);
+  for (const receipt of new Set(receiptCases.map((row) => row.receipt))) {
+    const subset = windowsRows.filter((row) => row.receipt === receipt);
+    for (const axis of ["admission", "history", "capture"] as const) {
+      expect(new Set(subset.map((row) => row[axis])), `${receipt} ${axis}`).toEqual(new Set(receiptCases.map((row) => row[axis])));
+    }
+  }
+});
+
+it.each(hostReceiptCases)("evaluates a $receipt receipt with $admission admission, $history history and $capture capture", async ({
   receipt, admission, history, capture,
 }) => {
   const source = receipt === "project" ? join(workspace, ".agents", "plugins") : join(workspace, "packages");

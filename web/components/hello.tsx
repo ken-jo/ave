@@ -49,7 +49,7 @@ const TABS: { id: Tab; label: string }[] = [
 const TOOLS: { name: string; arg?: string; tab: Tab }[] = [
   { name: "browser snapshot", tab: "browser" },
   { name: "Edit file", arg: "src/export.js", tab: "files" },
-  { name: "terminal run", arg: "npm test", tab: "terminal" },
+  { name: "Run tests", arg: "npm test", tab: "terminal" },
 ];
 const TRAILS: [string, string][] = [
   ["Ridge Loop", "11.2 km, 640 m up"],

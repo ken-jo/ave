@@ -147,7 +147,7 @@ export function parseCliWords(input: string): string[] {
     current += char;
   }
 
-  if (escaping || quote) {
+  if (quote) {
     throw new Error(t("mcpTab.parseCliWordsUnclosed"));
   }
   if (current) tokens.push(current);

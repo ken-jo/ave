@@ -8,7 +8,6 @@ import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installProgramsOnPath } from "../../__tests__/support/planted-program-posix.js";
 import { t } from "../../i18n/runtime.js";
 import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -16,9 +15,9 @@ import type { WindowsExtensionAttempt, WindowsExtensionKey } from "../../permiss
 
 const state = vi.hoisted(() => ({
   selected: true,
+  ordinaryRetry: false,
   startTrusted: vi.fn(),
   jobHelperSpawn: vi.fn(),
-  gateActive: true,
   holderSpawn: vi.fn(),
   legacySpawn: vi.fn(),
   posixWrap: vi.fn(),
@@ -66,7 +65,7 @@ vi.mock("../../permissions/windows-extension-launch.js", async original => {
   return {
     ...actual,
     startWindowsExtension: (input: Parameters<typeof actual.startWindowsExtension>[0], adapter: Parameters<typeof actual.startWindowsExtension>[1]) =>
-      input && !adapter.mxcSelected() && state.startTrusted.getMockImplementation()
+      state.ordinaryRetry ? adapter.ordinary(true) : input && !adapter.mxcSelected() && state.startTrusted.getMockImplementation()
         ? adapter.managed(managed => state.startTrusted({ ...input, ...managed.readDefinition() }, managed.mxc))
         : actual.startWindowsExtension(input, adapter),
   };
@@ -81,7 +80,6 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
 }));
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
-  isPluginWorkerConfinementActive: () => state.gateActive,
   assertExtensionStartAllowed: () => undefined,
   cleanupAsrtSandboxAfterCommand: async () => undefined,
 }));
@@ -156,7 +154,7 @@ function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<
 beforeEach(() => {
   setProcessPlatform("win32");
   state.selected = true;
-  state.gateActive = true;
+  state.ordinaryRetry = false;
   state.startTrusted.mockReset();
   state.jobHelperSpawn.mockReset();
   state.holderSpawn.mockReset();
@@ -612,6 +610,14 @@ describe("contained MCP stdio server", () => {
     expect(state.holderSpawn).not.toHaveBeenCalled();
   });
 
+  it("refuses a retried start on the ordinary route before any launch", async () => {
+    state.ordinaryRetry = true;
+    const mcp = client();
+    await expect(mcp.connect()).rejects.toThrow("Windows MCP admission requires the managed entry");
+    expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
+  });
+
   it("starts a bash-form server as an ordinary holder on macOS, in the container and never on the wrap", async () => {
     setProcessPlatform("darwin");
     const server = containedServer(LEGACY_HANDSHAKE);
@@ -644,13 +650,6 @@ describe("contained MCP stdio server", () => {
 });
 
 describe("MCP transport selection", () => {
-  it("requires the managed entry on Windows when MXC is unavailable", async () => {
-    state.selected = false;
-    await expect(client().connect()).rejects.toThrow("Windows MCP admission requires the managed entry");
-    expect(state.legacySpawn).not.toHaveBeenCalled();
-    expect(state.holderSpawn).not.toHaveBeenCalled();
-  });
-
   it("grants a marketplace server its own data directory and no other server's", async () => {
     const { mkdirSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
@@ -675,19 +674,6 @@ describe("MCP transport selection", () => {
       } finally {
         await mcp.disconnect();
       }
-
-      setProcessPlatform("linux");
-      state.selected = false;
-      const programs = installProgramsOnPath(["ave-mcp-fs"], "linux");
-      try {
-        state.holderSpawn.mockClear();
-        await expect(client({ sandboxRoot: "/ave/mcp/fs/sandbox" }).connect())
-          .rejects.toThrow("MCP confinement requires a container holder");
-        expect(state.holderSpawn).not.toHaveBeenCalled();
-        expect(state.legacySpawn).not.toHaveBeenCalled();
-      } finally {
-        await programs.restore();
-      }
     } finally {
       rmSync(own, { recursive: true, force: true });
       rmSync(other, { recursive: true, force: true });
@@ -697,7 +683,6 @@ describe("MCP transport selection", () => {
   it.each(["darwin", "linux"] as const)("never takes the container route on %s", async (platform) => {
     setProcessPlatform(platform);
     state.selected = false;
-    state.gateActive = false;
     // The plain spawn of a missing program fails; the point is that neither holder route ran.
     await client({ command: "ave-mcp-missing-binary" }).connect().catch(() => undefined);
     expect(state.holderSpawn).not.toHaveBeenCalled();
