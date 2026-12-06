@@ -95,7 +95,7 @@ function stripCssComments(text) {
 
 // ── Class strings ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-function classViolations(line, rel) {
+function classViolations(line) {
   const found = [];
   for (const m of line.matchAll(new RegExp(`${LEFT}duration-(\\d+|\\[[^\\]\\s]*\\]|\\([^)\\s]*\\))${RIGHT}`, "g"))) {
     const arg = m[1];
@@ -142,7 +142,7 @@ function bareTransitions(line) {
 
 // ── CSS ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const TIME_LITERAL = /(?<![A-Za-z0-9_.\-])\d+(?:\.\d+)?m?s(?![A-Za-z0-9_-])/;
+const TIME_LITERAL = /(?<![A-Za-z0-9_.-])\d+(?:\.\d+)?m?s(?![A-Za-z0-9_-])/;
 const KEYWORD_CURVE = /(?<![A-Za-z0-9_-])(?:ease|ease-in|ease-out|ease-in-out|linear|step-start|step-end)(?![A-Za-z0-9_-])|cubic-bezier\(|steps\(|linear\(/;
 const SPRING = /var\(--motion-ease-spring\)/;
 const PAINT_PROPERTY = /^(?:opacity|color|background(?:-color)?|box-shadow|all|border-color|fill|stroke)$/;
@@ -302,7 +302,7 @@ for (const dir of SCAN_DIRS) {
       text.split("\n").forEach((line, i) => {
         const apply = /@apply\s+([^;]*)/.exec(line);
         if (!apply) return;
-        for (const hit of classViolations(apply[1], rel)) violations.push(`${rel}:${i + 1}  ${hit}`);
+        for (const hit of classViolations(apply[1])) violations.push(`${rel}:${i + 1}  ${hit}`);
         for (const token of apply[1].split(/\s+/)) if (token.replace(VARIANT_PREFIX, "") === "transition") violations.push(`${rel}:${i + 1}  ${token}`);
       });
       continue;
@@ -313,7 +313,7 @@ for (const dir of SCAN_DIRS) {
     }
     text.split("\n").forEach((line, i) => {
       const at = `${rel}:${i + 1}`;
-      for (const hit of classViolations(line, rel)) violations.push(`${at}  ${hit}`);
+      for (const hit of classViolations(line)) violations.push(`${at}  ${hit}`);
       for (const token of bareTransitions(line)) violations.push(`${at}  ${token}`);
     });
     for (const { line, hit } of scriptViolations(text)) violations.push(`${rel}:${line}  ${hit}`);

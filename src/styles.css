@@ -953,7 +953,8 @@
        * `--motion-loop` is deliberately absent: a loop at 1ms would strobe if
        * its own stop rule were ever missed, so every loop is stopped by
        * `animation: none` in its own reduced-motion rule instead. */
-      --motion-instant: 0ms !important;
+      /* Already 0ms everywhere, so it needs no override; named so the block lists every step. */
+      --motion-instant: 0ms;
       --motion-fast: 1ms !important;
       --motion-base: 1ms !important;
       --motion-slow: 1ms !important;

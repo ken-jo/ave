@@ -103,12 +103,12 @@ const DEPTH_IN_VALUE = /--depth-|shadow-depth-|--signal|--shadow-ink/;
 // A depth or signal name assembled at run time: a token or utility prefix (`--`, `shadow-`, `bg-` …) then the name, then an
 // interpolation or a concatenation. A word that only ends in the name (`accessibility-signal-${id}`, `p + "-signal"`) is
 // not a token.
-const SIGNAL_PREFIX = String.raw`(?<![A-Za-z0-9_-])(?:--|(?:shadow|${UTILITY})-)signal`;
+const SIGNAL_PREFIX = `(?<![A-Za-z0-9_-])(?:--|(?:shadow|${UTILITY})-)signal`;
 const DYNAMIC = [
   /(?:--|shadow-)depth-?\$\{/,
   new RegExp(String.raw`${SIGNAL_PREFIX}-?\$\{`),
   /(?:--|shadow-)depth-?["'`]\s*\+/,
-  new RegExp(String.raw`${SIGNAL_PREFIX}-?["'` + "`" + String.raw`]\s*\+`),
+  new RegExp(`${SIGNAL_PREFIX}-?["'\`]\\s*\\+`),
   /\+\s*["'`]--(?:depth-|signal\b)/,
   /(?:--|\b(?:bg|text|border|ring|fill|stroke|from|via|to|shadow)-)["'`]\s*\+\s*["'`]?(?:depth|signal|sink|canvas|raise|surface-main)/,
 ];

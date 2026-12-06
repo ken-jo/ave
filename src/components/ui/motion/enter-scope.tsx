@@ -55,7 +55,7 @@ export function EnterScope({ scopeKey, populated, children }: {
 export function useEntersLive(id: string | undefined): boolean {
   const scope = useContext(EnterScopeContext);
   const [decision] = useState(() => ({
-    enters: id !== undefined && scope !== null && scope.entersLive(id),
+    enters: id !== undefined && (scope?.entersLive(id) ?? false),
     generation: scope?.generation() ?? 0,
   }));
   useLayoutEffect(() => {

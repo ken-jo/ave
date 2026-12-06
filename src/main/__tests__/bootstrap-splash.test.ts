@@ -49,7 +49,7 @@ describe("bootstrap splash motion", () => {
     const reducedAt = style.indexOf("@media (prefers-reduced-motion: reduce)");
     expect(reducedAt).toBeGreaterThan(0);
     const [motion, reduced] = [style.slice(0, reducedAt), style.slice(reducedAt)];
-    const loops = [...motion.matchAll(/animation:([^;}]*\binfinite\b[^;}]*)/g)].map((match) => match[1]!.trim());
+    const loops = [...motion.matchAll(/animation:([^;}]*\binfinite\b[^;}]*)/g)].map(([, loop = ""]) => loop.trim());
     expect(loops).toEqual([`ave-splash-pulse ${MOTION_MS.loop}ms ${MOTION_EASE.standard} infinite`]);
     expect(motion).toContain(`ave-splash-enter ${MOTION_MS.base}ms ${MOTION_EASE.enter} both`);
     // Every timing in the motion rules is a token value, not a literal of its own.

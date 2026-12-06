@@ -16,6 +16,9 @@ function createRoot(files: Record<string, string>): string {
   return root;
 }
 
+/** An interpolation as it reads in the fixture's source text. */
+const token = (expression: string) => `${"$"}{${expression}}`;
+
 function failsWith(files: Record<string, string>, ...expected: string[]) {
   const result = runGateScript(SCRIPT, createRoot(files));
   expect(result.status).toBe(1);
@@ -151,8 +154,8 @@ describe("check-motion-tokens", () => {
     const ok = createRoot({
       "src/main/splash.ts": [
         "const html = `<style>",
-        "  .wrap{animation:enter ${MOTION_MS.base}ms ${MOTION_EASE.enter} both}",
-        "  .dot{animation:pulse ${MOTION_MS.loop}ms ${MOTION_EASE.standard} infinite;animation-delay:${MOTION_MS.loop / 6}ms}",
+        `  .wrap{animation:enter ${token("MOTION_MS.base")}ms ${token("MOTION_EASE.enter")} both}`,
+        `  .dot{animation:pulse ${token("MOTION_MS.loop")}ms ${token("MOTION_EASE.standard")} infinite;animation-delay:${token("MOTION_MS.loop / 6")}ms}`,
         "</style>`;",
         "",
       ].join("\n"),

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import { useRef, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Reorder, flipItem } from "../reorder.js";
+import { MOTION_EASE } from "../motion-tokens.js";
+import { Reorder, flipItem, useSelectionPlate } from "../reorder.js";
 import { installWaapi, stubColumnLayout, stubReducedMotion, type RecordedAnimation } from "./waapi-stub.js";
 
 function List({ ids, scopeKey = "a" }: { ids: string[]; scopeKey?: string }) {
@@ -100,10 +102,54 @@ describe("Reorder", () => {
   });
 
   it("starts a seeded item from the given rect", () => {
-    let list: Reorder | null = null;
-    const view = render(<Reorder ref={(r) => { list = r; }}>{["a", "b"].map((id) => <div key={id} {...flipItem(id)}>{id}</div>)}</Reorder>);
-    list!.seedFirstRect("b", { top: 200, left: 50 } as DOMRect);
-    view.rerender(<Reorder ref={(r) => { list = r; }}>{["a", "b"].map((id) => <div key={id} {...flipItem(id)}>{id}</div>)}</Reorder>);
+    const list = { current: null as Reorder | null };
+    const view = render(<Reorder ref={(r) => { list.current = r; }}>{["a", "b"].map((id) => <div key={id} {...flipItem(id)}>{id}</div>)}</Reorder>);
+    if (!list.current) throw new Error("Reorder did not mount");
+    list.current.seedFirstRect("b", { top: 200, left: 50 } as DOMRect);
+    view.rerender(<Reorder ref={(r) => { list.current = r; }}>{["a", "b"].map((id) => <div key={id} {...flipItem(id)}>{id}</div>)}</Reorder>);
     expect(moved(waapi.calls).map((c) => c.keyframes[0]?.transform)).toEqual(["translate(50px, 180px)"]);
+  });
+});
+
+function Plated({ selected }: { selected: string | null }) {
+  const list = useRef<HTMLDivElement | null>(null);
+  const plate = useSelectionPlate(list, selected);
+  return (
+    <div ref={list}>
+      <div ref={plate as RefObject<HTMLDivElement | null>} data-testid="plate" style={{ position: "absolute" }} />
+      <div>{["a", "b", "c"].map((id) => <div key={id} data-plate-id={id}>{id}</div>)}</div>
+    </div>
+  );
+}
+
+describe("useSelectionPlate", () => {
+  it("places the plate on first mount without moving it, then slides it by transform to the next selection", () => {
+    const view = render(<Plated selected="a" />);
+    const plate = screen.getByTestId("plate");
+    expect(plate.style.visibility).toBe("visible");
+    expect(waapi.calls).toHaveLength(0);
+    view.rerender(<Plated selected="b" />);
+    // Its box is set at once; only a transform travels, from where it was.
+    expect([plate.style.top, plate.style.height]).toEqual(["20px", "20px"]);
+    expect(waapi.calls.map((call) => [call.keyframes, call.options.easing, call.options.fill])).toEqual([
+      [[{ transform: "translateY(-20px)" }, { transform: "none" }], MOTION_EASE.spring, "none"],
+    ]);
+  });
+
+  it("fades in where nothing was selected before, and hides with no selection", () => {
+    const view = render(<Plated selected={null} />);
+    const plate = screen.getByTestId("plate");
+    expect(plate.style.visibility).toBe("hidden");
+    view.rerender(<Plated selected="c" />);
+    expect(plate.style.top).toBe("40px");
+    expect(waapi.calls.map((call) => call.keyframes)).toEqual([[{ opacity: 0 }, { opacity: 1 }]]);
+  });
+
+  it("moves at once under reduced motion", () => {
+    stubReducedMotion(true);
+    const view = render(<Plated selected="a" />);
+    view.rerender(<Plated selected="c" />);
+    expect(screen.getByTestId("plate").style.top).toBe("40px");
+    expect(waapi.calls).toHaveLength(0);
   });
 });

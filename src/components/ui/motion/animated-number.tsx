@@ -7,7 +7,7 @@ import { MOTION_EASE, MOTION_MS, timing } from "./motion-tokens.js";
 function cubicBezier(definition: string): (progress: number) => number {
   const match = /^cubic-bezier\(([^)]+)\)$/.exec(definition);
   const points = match?.[1]?.split(",").map(Number);
-  if (!points || points.length !== 4 || points.some((n) => !Number.isFinite(n))) {
+  if (points?.length !== 4 || points.some((n) => !Number.isFinite(n))) {
     throw new Error(`Not a cubic-bezier curve: ${definition}`);
   }
   const [x1, y1, x2, y2] = points as [number, number, number, number];

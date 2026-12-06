@@ -249,11 +249,11 @@ describe("Motion under reduced motion and at first paint", () => {
     for (const rule of rules) {
       if (isReduced(rule)) continue;
       const theme = rule.selectors.some((selector) => selector.startsWith("@theme"));
-      for (const m of rule.body.matchAll(/(?:^|;)\s*(animation|--animate-[\w-]+)\s*:\s*([^;]*)/g)) {
-        for (const animation of animations(m[2]!)) {
+      for (const [, property = "", value = ""] of rule.body.matchAll(/(?:^|;)\s*(animation|--animate-[\w-]+)\s*:\s*([^;]*)/g)) {
+        for (const animation of animations(value)) {
           if (animation.infinite) continue;
           checked += 1;
-          const where = theme ? m[1]! : rule.selectors.join(", ");
+          const where = theme ? property : rule.selectors.join(", ");
           // A token duration is pinned to 1ms by the block above; anything else must be stopped for its selector.
           if (!TOKEN_DURATION.test(animation.duration ?? "") && !rule.selectors.every((selector) => stopped.has(selector))) {
             offenders.push(`${where}: ${animation.name} ${animation.duration ?? "(no duration)"}`);

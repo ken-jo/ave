@@ -104,7 +104,7 @@ export class Reorder extends Component<{
       if (!meetsViewport(first, win) && !meetsViewport(last, win)) continue;
       moves.push({ node, dx, dy });
     }
-    const leaving = [...snapshot.items].filter(([id, { node }]) => !present.has(id) && !node.isConnected && meetsViewport(snapshot.items.get(id)!.rect, win));
+    const leaving = [...snapshot.items].filter(([id, { node, rect }]) => !present.has(id) && !node.isConnected && meetsViewport(rect, win));
     if (moves.length + entering.length + leaving.length > MAX_MOVING) return;
 
     const furthest = moves.reduce((max, { dx, dy }) => Math.max(max, Math.hypot(dx, dy)), 0);
