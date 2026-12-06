@@ -1050,8 +1050,11 @@ public static class NativeShortPath {
       expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICINP;0x1200a9;;;USER)", true)).toBe("D:(A;ID;0x1200a9;;;USER) 1");
       expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OI;FA;;;USER)", true)).toBe("D:(A;OIIOID;FA;;;USER) 1");
       expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 1");
-      // An explicit allow for the user already reaches it: nothing is inherited again.
-      expect(decide("O:USERD:AI(A;;FR;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FR;;;USER) 1");
+      // An allow the user keeps that takes effect here with the parent's rights already reaches it: nothing is inherited again.
+      expect(decide("O:USERD:AI(A;;FA;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FA;;;USER) 1");
+      // A narrower allow, or an inherit-only one that grants nothing here, does not: the parent's grant is inherited again.
+      expect(decide("O:USERD:AI(A;;FR;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FR;;;USER)(A;OICIID;FA;;;USER) 1");
+      expect(decide("O:USERD:AI(A;OICIIO;FA;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;OICIIO;FA;;;USER)(A;OICIID;FA;;;USER) 1");
       // A deny is never stale, inherited or not.
       expect(decide("O:USERD:AI(D;ID;0x40;;;BG)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(D;ID;DT;;;BG)(A;ID;FA;;;USER) 0");
       // Explicit entries stay unless the user asked to strip foreign ones; SYSTEM and Administrators are never foreign.

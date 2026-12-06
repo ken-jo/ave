@@ -794,6 +794,17 @@ public static class HomeDirectoryDacl {
     var acl = new RawAcl(current.Revision, current.Count + 2);
     int index = 0;
     dropped = 0;
+    // What the parent passes down to the user as effective rights on this child; an allow the user keeps covers it only when it
+    // takes effect here (not inherit-only) with at least those rights.
+    int passedToUser = 0;
+    if (parent != null) {
+      foreach (GenericAce entry in parent) {
+        var source = entry as CommonAce;
+        if (source == null || source.AceQualifier != AceQualifier.AccessAllowed || source.IsCallback) continue;
+        if ((source.AceFlags & (directory ? AceFlags.ContainerInherit : AceFlags.ObjectInherit)) == 0) continue;
+        if (source.SecurityIdentifier == user || (source.SecurityIdentifier.Value == "S-1-3-0" && owner != null && owner == user)) passedToUser |= MapFileGenericRights(source.AccessMask);
+      }
+    }
     bool userAllowed = false;
     foreach (GenericAce entry in current) {
       var ace = entry as CommonAce;
@@ -802,7 +813,8 @@ public static class HomeDirectoryDacl {
       if (allow && inherited && !PassedDown(parent, ace, directory, owner)) { dropped++; continue; }
       if (allow && !inherited && stripForeign && ace.SecurityIdentifier != user &&
           ace.SecurityIdentifier.Value != "S-1-5-18" && ace.SecurityIdentifier.Value != "${WINDOWS_ADMINISTRATORS_SID}") { dropped++; continue; }
-      if (allow && ace.SecurityIdentifier == user) userAllowed = true;
+      if (allow && ace.SecurityIdentifier == user && (entry.AceFlags & AceFlags.InheritOnly) == 0 &&
+          (passedToUser & ~MapFileGenericRights(ace.AccessMask)) == 0) userAllowed = true;
       acl.InsertAce(index++, entry.Copy());
     }
     if (dropped > 0 && !userAllowed && parent != null) {
