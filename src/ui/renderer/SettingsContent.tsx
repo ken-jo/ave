@@ -55,6 +55,7 @@ import type { ExactDenyDraft } from "./exact-permission-decision.js";
 import { clearSettingsFilter, filterRenderedSettings, highlightSettingsMatches } from "./settings-search.js";
 import { SettingsEditorFieldset, SettingsEditorProvider } from "./context/SettingsEditorContext.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
+import { MODEL_CHOOSER_SECTION } from "./utils/app-shell-requests.js";
 
 type SettingsNavItem = { value: SettingsTab; icon: LucideIcon; labelKey: string };
 
@@ -279,6 +280,10 @@ export function SettingsContent({
   // Retain narrow navigation depth across resize; a category selected while wide should remain the detail page when
   // narrowed.
   const [mobileDepth, setMobileDepth] = useState<"list" | "detail">("list");
+  // A deep link names a section, so it lands on that page rather than the category list.
+  useEffect(() => {
+    if (sectionTarget !== null) setMobileDepth("detail");
+  }, [sectionTarget]);
   const mobileBackRef = useRef<HTMLButtonElement>(null);
 
   // Focus hand-off across the narrow depth transition so keyboard focus never
@@ -580,6 +585,7 @@ export function SettingsContent({
               onSelectMarketplaceProviderPreset={s.selectMarketplaceProviderPreset}
               onClearMarketplaceProviderPreset={s.clearMarketplaceProviderPreset}
               onOpenMarketplace={openProviderMarketplace}
+              modelChooserRequested={activeSectionTarget === MODEL_CHOOSER_SECTION}
               model={s.model}
               setModel={s.setModel}
               selectApiVendorModel={s.selectApiVendorModel}

@@ -39,6 +39,7 @@ import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
 import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
+import { MODEL_CHOOSER_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
 
 export interface InputActionBarProps {
   helpSlot?: ReactNode;
@@ -978,7 +979,11 @@ function ModelQuickPicker({
         ) : null}
         <button
           type="button"
-          onClick={() => { setPickerOpen(false); onOpenModelSettings(); }}
+          onClick={() => {
+            setPickerOpen(false);
+            // The full list is the Model settings chooser, opened; without a shell to route it, the page itself.
+            if (!requestSettingsSection({ tab: "llm", section: MODEL_CHOOSER_SECTION })) onOpenModelSettings();
+          }}
           data-testid="model-quick-picker-more"
           className="flex w-full items-center justify-between border-t border-border/(--opacity-medium) px-3 py-2 text-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
         >

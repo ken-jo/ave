@@ -3658,7 +3658,7 @@ export const en = {
   "llmTab.modelDeprecatedPlaceholder": "{model} is scheduled for retirement — choose a model",
   "llmTab.modelContextTokens": "{count} ctx",
   "llmTab.moreProvidersInMarketplace": "More providers in Marketplace",
-  "llmTab.moreModelsInMarketplace": "More models",
+  "llmTab.moreModelsInMarketplace": "Find models in Marketplace",
   "llmTab.endpointBaseUrlLabel": "Endpoint (baseUrl)",
   "llmTab.vertexTitle": "Google Vertex AI",
   "llmTab.gcpProjectIdLabel": "GCP Project ID *",

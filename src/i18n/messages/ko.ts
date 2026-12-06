@@ -3660,7 +3660,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "llmTab.modelDeprecatedPlaceholder": "{model} 모델은 지원 종료 예정입니다 — 모델 선택",
   "llmTab.modelContextTokens": "{count} 컨텍스트",
   "llmTab.moreProvidersInMarketplace": "마켓플레이스에서 더 보기",
-  "llmTab.moreModelsInMarketplace": "모델 더보기",
+  "llmTab.moreModelsInMarketplace": "마켓플레이스에서 모델 찾기",
   "llmTab.endpointBaseUrlLabel": "엔드포인트 (baseUrl)",
   "llmTab.vertexTitle": "Google Vertex AI",
   "llmTab.gcpProjectIdLabel": "GCP 프로젝트 ID *",
