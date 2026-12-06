@@ -381,7 +381,9 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "depth-lip": dark ? foreground : surfaceHex.card,
   };
   // The view action sits beside the compact action, whose hue it was turned from; it keeps the chart marks' distance.
-  colors["action-view"] = apartFrom(readableColor(cyan, surfaces, 4.5, dark, `${scheme.id}/action-view`), [colors["action-compact"]!], dark);
+  const actionCompact = colors["action-compact"];
+  if (actionCompact === undefined) throw new Error(`Missing compact action: ${scheme.id}`);
+  colors["action-view"] = apartFrom(readableColor(cyan, surfaces, 4.5, dark, `${scheme.id}/action-view`), [actionCompact], dark);
   // Signal: text-capable on every surface, a filled badge whose ink is readable on it, and a quiet tinted pill.
   const signal = signalColor(surfaces, Object.values(status), 4.5, dark, `${scheme.id}/signal`);
   colors.signal = signal;
@@ -407,7 +409,9 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     const wash = washOver(hue, 0.15);
     colors[`file-${kind}-bg`] = wash;
     const readable = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
-    colors[`file-${kind}-fg`] = kind === "session" ? apartFrom(readable, [colors["file-reference-fg"]!, colors["file-add-fg"]!], dark) : readable;
+    colors[`file-${kind}-fg`] = kind === "session"
+      ? apartFrom(readable, [colors["file-reference-fg"], colors["file-add-fg"]].filter((mark): mark is string => mark !== undefined), dark)
+      : readable;
   }
   for (const state of ["success", "destructive"]) {
     for (const surface of surfaces) {

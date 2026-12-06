@@ -93,7 +93,7 @@ function* references(line, css) {
 }
 const keyOf = (name) => NAMES[name] ?? (name.startsWith("depth-a-") ? "ink" : undefined);
 // A raw box-shadow in any spelling: a declaration, `boxShadow:` (quoted or not), `[box-shadow:…]`, `setProperty("box-shadow", …)`.
-const RAW_SHADOW = /(?:^|[;{\s"'`(\[])["'`]?(?:box-shadow|boxShadow)["'`]?\s*[:,]\s*([^;}\n]*)/g;
+const RAW_SHADOW = /(?:^|[;{\s"'`([])["'`]?(?:box-shadow|boxShadow)["'`]?\s*[:,]\s*([^;}\n]*)/g;
 const DEPTH_IN_VALUE = /--depth-|shadow-depth-|--signal|--shadow-ink/;
 // A depth or signal name assembled at run time.
 const DYNAMIC = [

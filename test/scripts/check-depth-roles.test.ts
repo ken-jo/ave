@@ -131,10 +131,10 @@ describe("check-depth-roles", () => {
   it("refuses a depth or signal name built at run time", () => {
     const root = createRoot({
       "src/x/a.tsx": [
-        "const t = `shadow-(--depth-${k})`;",
+        "const t = `shadow-(--depth-$" + "{k})`;",
         `const c = "shadow-(--depth-" + "raise)";`,
         `const s = "bg-" + "signal";`,
-        "const r = `ring-signal-${tone}`;",
+        "const r = `ring-signal-$" + "{tone}`;",
         `const v = "var(--" + "depth-sink)";`,
         "",
       ].join("\n"),

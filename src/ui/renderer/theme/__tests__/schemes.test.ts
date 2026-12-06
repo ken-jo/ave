@@ -463,9 +463,9 @@ describe("curated color schemes", () => {
     expect(Object.keys(pinned).sort()).toEqual(SCHEMES.map(({ id }) => id).sort());
     for (const scheme of SCHEMES) {
       const theme = resolveTheme(scheme);
-      const all: Record<string, string> = { ...theme.tokens, ...theme.surfaces };
+      const all: Record<RoleName, string> = { ...theme.tokens, ...theme.surfaces };
       const roles = Object.fromEntries((Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] !== "ground")
-        .map((name) => [name, rgbHex(all[name]!)]));
+        .map((name) => [name, rgbHex(all[name])]));
       const glass = Object.fromEntries(Object.entries(theme.glassStatus).map(([name, value]) => [name, rgbHex(value)]));
       expect({ roles, glass, plugin: schemeToHostTokens(theme) }, scheme.id).toEqual(pinned[scheme.id]);
     }
