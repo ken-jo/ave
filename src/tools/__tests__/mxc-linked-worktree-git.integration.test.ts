@@ -2,14 +2,16 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { PowerShellTool } from "../shell-tools.js";
 
@@ -33,6 +35,9 @@ describe.runIf(process.platform === "win32")("MXC PowerShell in a linked git wor
     git("worktree", "add", "-q", "--detach", worktree, "HEAD");
     try {
       const started = await requireMxcCapability(testContext.skip);
+      vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
+      establishMxcRuntimeRoot();
+      establishMxcSandboxHomesParent();
       await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
         mxc: { state: "available" }, windowsBuild: started.windowsBuild });
@@ -50,8 +55,11 @@ describe.runIf(process.platform === "win32")("MXC PowerShell in a linked git wor
       const write = await new PowerShellTool().execute({ command: "git update-ref refs/heads/ave-container-probe HEAD", timeoutSeconds }, context);
       expect(write.metadata?.sandboxed, write.output).toBe(true);
       expect(write.isError, write.output).toBe(true);
+      // git itself ran and was refused the lock file, so a launch failure cannot pass this leg.
+      expect(write.output).toMatch(/cannot lock ref 'refs\/heads\/ave-container-probe': Unable to create '[^']*ave-container-probe\.lock': Permission denied/u);
       expect(existsSync(join(main, ".git", "refs", "heads", "ave-container-probe"))).toBe(false);
     } finally {
+      vi.restoreAllMocks();
       await resetAsrtSandbox();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
