@@ -4,7 +4,6 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { testOnlyFilesFromPlan } from "./lib/ci-test-only-selection.mjs";
-import { tracedPlanReason } from "./lib/traced-plan-reason.mjs";
 import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 import { readPlanFile } from "./run-ci-suite.mjs";
 
@@ -37,8 +36,6 @@ export const NATIVE_TRIGGERS = [
   "src/sandbox/",
   "tools/mxc-probes/",
 ];
-export { SUITE_PLAN_RULES, TRACED_AFFECTED_REASON } from "./lib/traced-plan-reason.mjs";
-
 // Paths naming the MXC, srt-win, sandbox or Windows native helper runtimes anywhere in the tree.
 const NATIVE_TRIGGER_NAME = /mxc|srt-win|asrt|sandbox|windows-job|path-kind/iu;
 
@@ -80,7 +77,7 @@ export function planVitestTiers({ eventName, ref, baseRef, plan, changedPaths })
   const decoded = decodePlan(plan);
   if (decoded === null) return all("the suite plan is unreadable");
   if (decoded.mode === "full") return all("the full plan runs every tier");
-  if (!tracedPlanReason(eventName, decoded.reason)) return all("the affected plan is best-effort");
+  if (decoded.tracedEvent !== eventName) return all("the affected plan is best-effort");
   const infrastructure = changedPaths.find(path => TIER_INFRASTRUCTURE.includes(path));
   if (infrastructure) return all(`${infrastructure} defines the tiers`);
   const planned = tests => decoded.tests.find(test => tests.includes(test));

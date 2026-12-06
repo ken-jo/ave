@@ -17,5 +17,3 @@ export interface VitestTierOutputs {
 export function planVitestTiers(input: { eventName: string; ref: string | undefined; baseRef?: string; plan: unknown; changedPaths: readonly string[] | null }): VitestTierSelection;
 export function vitestTierOutputs(eventName: string, ref: string | undefined, tiers: VitestTierSelection): VitestTierOutputs;
 export function changedPathsFor(eventName: string, before: string | undefined, run?: (args: string[]) => string): string[] | null;
-export const SUITE_PLAN_RULES: Readonly<{ push: readonly string[]; pull_request: readonly string[] }>;
-export const TRACED_AFFECTED_REASON: RegExp;

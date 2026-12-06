@@ -98,7 +98,6 @@ export function ChangelogPage({ locale }: { locale: Locale }) {
         <div className="wrap hero-copy">
           <h1 id="title" className="h1">{c.title}</h1>
           <p className="lead">{c.lead}</p>
-          {c.note ? <p className="hero-note">{c.note}</p> : null}
         </div>
       </section>
       <div className="wrap">

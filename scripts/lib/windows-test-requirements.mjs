@@ -1,7 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readPlanFile } from "../verify-ci-shard-count.mjs";
-import { tracedPlanReason } from "./traced-plan-reason.mjs";
 
 // A suite is Windows-required when its path names Windows or its source, or a
 // test-support module it imports, carries a Windows or host-platform marker.
@@ -41,7 +40,7 @@ export function windowsRequiredSuites(root, suites) {
  */
 export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   if (eventName !== "pull_request" || plan?.mode !== "affected"
-    || (!plan.testOnlyFiles && !tracedPlanReason(eventName, plan.reason))) return defaultSuites;
+    || (!plan.testOnlyFiles && plan.tracedEvent !== eventName)) return defaultSuites;
   const impact = new Set(plan.tests);
   if (impact.size === 0 || impact.size !== plan.tests.length) return defaultSuites;
   const required = new Set(windowsRequiredSuites(root, defaultSuites));

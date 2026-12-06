@@ -9,7 +9,7 @@ import { planWindowsTests, windowsTestDurations, WINDOWS_TEST_TIMES } from "../.
 import { expandMustRunTests, MUST_RUN_TESTS_PATH, selectCiTests } from "../../scripts/run-ci-suite.mjs";
 import { defaultWindowsSuites, WINDOWS_TEST_SHARDS, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
 import type { CiSuitePlan } from "../../scripts/verify-ci-shard-count.mjs";
-import { affectedPlan as traced, readRepoText, TRACED_REASON as TRACED } from "./fixtures/ci-suite-plan.js";
+import { affectedPlan as traced, readRepoText } from "./fixtures/ci-suite-plan.js";
 
 const root = resolve(import.meta.dirname, "../..");
 const collected = collectedVitestFiles(root);
@@ -74,7 +74,7 @@ describe("Windows pull request selection", () => {
 
   it("selects through test-only and integration plans", () => {
     const testOnly = { mode: "affected", reason: "test-only diff: changed test files", tests: [PORTABLE], testOnlyFiles: [PORTABLE] } as CiSuitePlan;
-    const integration = traced([PORTABLE], `pull request into integration/core; integration base: traced selection, strict fallback at the main boundary; ${TRACED}`);
+    const integration = traced([PORTABLE], "pull_request", "pull request into integration/core; integration base: traced selection, strict fallback at the main boundary; traced");
     for (const plan of [testOnly, integration]) {
       const selection = windowsDefaultSelection(root, defaultSuites, "pull_request", plan);
       expect(selection).toHaveLength(required.length + 1);
@@ -83,14 +83,14 @@ describe("Windows pull request selection", () => {
   });
 
   it.each([
-    ["a main push", "push", traced([PORTABLE], `main push: trusted selection over before..HEAD; ${TRACED}`)],
+    ["a main push", "push", traced([PORTABLE], "push")],
     ["a scheduled run", "schedule", traced([PORTABLE])],
     ["a manual run", "workflow_dispatch", traced([PORTABLE])],
     ["an unset event", undefined, traced([PORTABLE])],
     ["a missing suite plan", "pull_request", null],
     ["a full plan", "pull_request", { mode: "full", reason: "the pull request renames or copies files", tests: [] }],
-    ["a best-effort plan", "pull_request", traced([PORTABLE], `pull request into main; related test discovery failed; ${TRACED}`)],
-    ["an unknown rule", "pull_request", traced([PORTABLE], `merge queue; ${TRACED}`)],
+    ["a best-effort plan", "pull_request", traced([PORTABLE], null, "pull request into main; related test discovery failed")],
+    ["a plan traced for another event", "pull_request", traced([PORTABLE], "push")],
     ["an empty affected set", "pull_request", traced([])],
     ["a repeated affected suite", "pull_request", traced([PORTABLE, PORTABLE])],
   ] as const)("runs every default suite for %s", (_name, event, plan) => {
@@ -101,12 +101,12 @@ describe("Windows pull request selection", () => {
     const mustRun = JSON.parse(readFileSync(resolve(root, MUST_RUN_TESTS_PATH), "utf8"));
     const readText = readRepoText(root);
     const plan = (paths: string[]) => {
-      const selected = selectCiTests({
+      const { traced: isTraced, ...selected } = selectCiTests({
         changes: paths.map(path => ({ oldMode: "100644", newMode: "100644", status: "M", path })),
         trackedTests: collected, mustRunTests: expandMustRunTests(mustRun, collected, paths), readText, baseRef: "main",
         discoverRelated: files => files.map(source => ({ source, tests: [PORTABLE] })),
       });
-      return { ...selected, reason: `pull request into main; ${selected.reason}` };
+      return { ...selected, reason: `pull request into main; ${selected.reason}`, ...(isTraced && { tracedEvent: "pull_request" as const }) };
     };
 
     it.each([

@@ -372,74 +372,8 @@ jobs:
           fetch-depth: 0
           # No later step pushes or fetches with the job token.
           persist-credentials: false
-      # Install and save package archives before dependency scripts can run.
-      # The suite's sandbox tests need bwrap, socat and rg, and the terminal's
-      # real-shell tests (typing, and the differential check of what zsh and
-      # bash run against what the permission rules read) need zsh, which the
-      # runner image lacks.
-      - name: Install Linux sandbox and real-shell tools
-        uses: ./ave/.github/actions/linux-packages
-        with:
-          packages: bubblewrap socat ripgrep zsh
-          commands: bwrap socat rg zsh
-      # Only when the knob exists and is not already 0. The next step proves
-      # the namespace either way.
-      - name: Allow unprivileged user namespaces
-        run: |
-          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [ -r "$knob" ] && [ "$(cat "$knob")" != "0" ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          else
-            echo "unprivileged user namespaces already allowed"
-          fi
-      # Fails here, with its own message, on a runner that cannot create the
-      # namespace — rather than inside a test.
-      - name: Prove the sandbox backend
-        run: bwrap --version && socat -V | head -1 && rg --version | head -1 && bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc /bin/true
-      # The stage-workspace regressions need at least the git release their
-      # hook events were validated against; an older one fails here, not in a
-      # test, and the exact version is logged.
-      - name: Require the validated git release or newer
-        run: node ave/.github/scripts/require-validated-git.mjs
-      - uses: ./ave/.github/actions/setup-bun
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          bun-version-file: ave/.bun-version
-      # Cache the built node_modules (Electron dist + electron-rebuilt native
-      # modules) keyed on os+arch+lockfile. On a hit, `bun install` restores the
-      # ABI-correct binaries without re-downloading Electron or recompiling
-      # better-sqlite3/node-pty. Exact-key only — a lockfile change (which pins
-      # the Electron version) misses and rebuilds, so a stale ABI never leaks in.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: node-modules-cache
-        with:
-          path: ave/node_modules
-          key: ${{ runner.os }}-${{ runner.arch }}-ci-nm-${{ hashFiles('ave/bun.lock', 'ave/patches/**') }}
-      # Bun's download cache only feeds an install that has to fetch packages.
-      # After an exact node_modules hit `bun install` finds every package in
-      # place (2-3 s in every measured run), so restoring this cache there was
-      # ~45 s of download for nothing. It is restored, and saved, only when
-      # node_modules missed.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cache/bun
-          key: ${{ runner.os }}-ci-bun-workspace-v1-${{ hashFiles('ave/bun.lock') }}
-          restore-keys: ${{ runner.os }}-ci-bun-workspace-v1-
-      - uses: ./ave/.github/actions/cache-runtime-tools
-        with:
-          repository: ave
-      - name: Restore runtime download archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cache/electron
-          key: ${{ runner.os }}-${{ runner.arch }}-runtime-electron-v1-${{ hashFiles('ave/bun.lock') }}
-      - run: bun install --frozen-lockfile
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        working-directory: ave
+      - uses: ./ave/.github/actions/prepare-vitest-sandbox
+      - uses: ./ave/.github/actions/setup-linux-ci-dependencies
       # uv is fetched to resources/ (outside node_modules) by the postinstall,
       # which bun skips when node_modules is already satisfied from cache. Ensure
       # it explicitly — fetch-uv is idempotent (no-op when already present).
@@ -527,63 +461,8 @@ jobs:
         with:
           path: ave
           persist-credentials: false
-      # The suite's sandbox tests need bwrap, socat and rg, and the terminal's
-      # real-shell tests (typing, and the differential check of what zsh and
-      # bash run against what the permission rules read) need zsh, which the
-      # runner image lacks.
-      - name: Install Linux sandbox and real-shell tools
-        uses: ./ave/.github/actions/linux-packages
-        with:
-          packages: bubblewrap socat ripgrep zsh
-          commands: bwrap socat rg zsh
-      # Only when the knob exists and is not already 0. The next step proves
-      # the namespace either way.
-      - name: Allow unprivileged user namespaces
-        run: |
-          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [ -r "$knob" ] && [ "$(cat "$knob")" != "0" ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          else
-            echo "unprivileged user namespaces already allowed"
-          fi
-      # Fails here, with its own message, on a runner that cannot create the
-      # namespace — rather than inside a test.
-      - name: Prove the sandbox backend
-        run: bwrap --version && socat -V | head -1 && rg --version | head -1 && bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc /bin/true
-      # The stage-workspace regressions need at least the git release their
-      # hook events were validated against; an older one fails here, not in a
-      # test, and the exact version is logged.
-      - name: Require the validated git release or newer
-        run: node ave/.github/scripts/require-validated-git.mjs
-      - uses: ./ave/.github/actions/setup-bun
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          bun-version-file: ave/.bun-version
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: node-modules-cache
-        with:
-          path: ave/node_modules
-          key: ${{ runner.os }}-${{ runner.arch }}-ci-nm-${{ hashFiles('ave/bun.lock', 'ave/patches/**') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cache/bun
-          key: ${{ runner.os }}-ci-bun-workspace-v1-${{ hashFiles('ave/bun.lock') }}
-          restore-keys: ${{ runner.os }}-ci-bun-workspace-v1-
-      - uses: ./ave/.github/actions/cache-runtime-tools
-        with:
-          repository: ave
-      - name: Restore runtime download archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cache/electron
-          key: ${{ runner.os }}-${{ runner.arch }}-runtime-electron-v1-${{ hashFiles('ave/bun.lock') }}
-      - run: bun install --frozen-lockfile
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        working-directory: ave
+      - uses: ./ave/.github/actions/prepare-vitest-sandbox
+      - uses: ./ave/.github/actions/setup-linux-ci-dependencies
       # uv is fetched to resources/ (outside node_modules) by the postinstall,
       # which bun skips when node_modules is already satisfied from cache. Ensure
       # it explicitly — fetch-uv is idempotent (no-op when already present).
@@ -651,35 +530,7 @@ jobs:
           path: ave
           fetch-depth: 1
           persist-credentials: false
-      - uses: ./ave/.github/actions/setup-bun
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          bun-version-file: ave/.bun-version
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: node-modules-cache
-        with:
-          path: ave/node_modules
-          key: ${{ runner.os }}-${{ runner.arch }}-ci-nm-${{ hashFiles('ave/bun.lock', 'ave/patches/**') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cache/bun
-          key: ${{ runner.os }}-ci-bun-workspace-v1-${{ hashFiles('ave/bun.lock') }}
-          restore-keys: ${{ runner.os }}-ci-bun-workspace-v1-
-      - uses: ./ave/.github/actions/cache-runtime-tools
-        with:
-          repository: ave
-      - name: Restore runtime download archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cache/electron
-          key: ${{ runner.os }}-${{ runner.arch }}-runtime-electron-v1-${{ hashFiles('ave/bun.lock') }}
-      - run: bun install --frozen-lockfile
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        working-directory: ave
+      - uses: ./ave/.github/actions/setup-linux-ci-dependencies
       - name: Remove root-level binary shims before the hygiene gates
         working-directory: ave
         run: rm -f ajv pino

@@ -265,6 +265,7 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
       `${lockSuites.length} lock suite file(s); ` +
       `${mustRunTests.length} must-run file(s)`,
     tests,
+    traced: fullReasons.length === 0,
   };
 }
 
@@ -360,7 +361,7 @@ export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
   }
   const mustRunTests = expandMustRunTests(mustRunDocument, trackedTests, changes.entries.map(({ path }) => path));
   const textCache = new Map();
-  const plan = selectCiTests({
+  const { traced, ...plan } = selectCiTests({
     changes: changes.entries,
     baseRef: mainPush ? "main" : baseRef,
     trackedTests,
@@ -389,7 +390,7 @@ export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
   });
   const rule = mainPush ? "main push: trusted selection over before..HEAD" : isCategoryMergeToMain(headRef, baseRef)
     ? (isTestOnlyDiff(changes.entries) ? "test-only category merge" : "category merge: affected checks") : `pull request into ${baseRef}`;
-  return { ...plan, reason: `${rule}; ${plan.reason}` };
+  return { ...plan, reason: `${rule}; ${plan.reason}`, ...(traced && { tracedEvent: eventName }) };
 }
 
 // Only proven renderer-only patches omit native regression runners. Unknown
