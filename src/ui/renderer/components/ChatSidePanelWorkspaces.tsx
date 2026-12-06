@@ -2,6 +2,7 @@ import type { AttachTextResult } from "../preview/composer-targets.js";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from "react";
 import { cn } from "../../../lib/utils.js";
 import { projectRootEquals } from "../../../shared/project-identity.js";
+import { reportProjectAdded } from "../utils/project-list-signal.js";
 import {
   ArrowLeft,
   ChevronDown,
@@ -456,6 +457,8 @@ function ProjectRootsBrowser({
     if (outcome.status !== "added") return;
     setOpError(null);
     applyRoots(outcome.roots, outcome.added);
+    // As from the sidebar: the shell switches to the project and says whether it was added or already listed.
+    reportProjectAdded(outcome.added, outcome.alreadyListed);
   }, [applyRoots, formatOpError]);
 
   const addFolder = useCallback(async () => {
@@ -492,6 +495,13 @@ function ProjectRootsBrowser({
       const paths = window.aveDrop.resolveDroppedPaths(Array.from(files));
       const dropped = paths[0]; // first dropped item only — no multi-add fan-out
       if (!dropped) return; // non-file drag (text/url) or unresolvable — no-op
+      // A folder already in the list is not asked about or added again; the panel shows it and the shell switches to it.
+      const listed = roots.find((root) => projectRootEquals(root.path, dropped));
+      if (listed) {
+        setActiveRoot(listed.path);
+        reportProjectAdded(listed.path, true);
+        return;
+      }
       const res = await window.ave.workspace.dropPrepare(dropped);
       if (!res.ok) {
         setOpError(formatOpError(res.error, undefined));
@@ -505,7 +515,7 @@ function ProjectRootsBrowser({
         });
       }
     },
-    [formatOpError],
+    [formatOpError, roots],
   );
 
   const confirmPendingFolder = async () => {
@@ -698,15 +708,22 @@ function ProjectRootsBrowser({
           data-testid="chat-side-panel-root-warning"
           className="space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-dense"
         >
-          <div className="font-medium text-destructive">{t("chatPreviewRail.rootWarningTitle")}</div>
+          {/* A drop with no adjacency warning is still confirmed, since no dialog vouched for the path; it names that reason instead. */}
+          <div className="font-medium text-destructive">
+            {t(pendingWarning.warnings.length > 0 ? "chatPreviewRail.rootWarningTitle" : "chatPreviewRail.rootDropConfirmTitle")}
+          </div>
           <div data-testid="chat-side-panel-root-warning-folder" className="[overflow-wrap:anywhere]" title={pendingWarning.path}>
             {t("chatPreviewRail.rootWarningFolder", { name: addedRootDisplayName(pendingWarning.path) })}
           </div>
-          <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground [overflow-wrap:anywhere]">
-            {pendingWarning.warnings.map((warning) => (
-              <li key={warning}>{warning}</li>
-            ))}
-          </ul>
+          {pendingWarning.warnings.length > 0 ? (
+            <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground [overflow-wrap:anywhere]">
+              {pendingWarning.warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          ) : (
+            <div data-testid="chat-side-panel-root-drop-reason" className="text-muted-foreground">{t("chatPreviewRail.rootDropConfirmReason")}</div>
+          )}
           <div className="flex gap-2">
             <Button
               type="button"
@@ -715,7 +732,7 @@ function ProjectRootsBrowser({
               data-testid="chat-side-panel-root-warning-confirm"
               onClick={() => void confirmPendingFolder()}
             >
-              {t("chatPreviewRail.rootWarningConfirm")}
+              {t(pendingWarning.warnings.length > 0 ? "chatPreviewRail.rootWarningConfirm" : "chatPreviewRail.rootDropConfirm")}
             </Button>
             <Button
               type="button"
