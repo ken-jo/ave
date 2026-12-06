@@ -56,6 +56,14 @@ describe("EnterScope", () => {
     expect(entering(view.container)).toEqual(["item-c"]);
   });
 
+  it("drops a live arrival's enter when the same item is reused by the next population", () => {
+    const view = render(<Surface scope="s1" ids={["0"]} />);
+    view.rerender(<Surface scope="s1" ids={["0", "1"]} />);
+    expect(entering(view.container)).toEqual(["item-1"]);
+    view.rerender(<Surface scope="s2" ids={["0", "1"]} />);
+    expect(entering(view.container)).toEqual([]);
+  });
+
   it("enters nothing outside a scope or before the motion gate opens", () => {
     const outside = render(<Item id="x" />);
     expect(entering(outside.container)).toEqual([]);

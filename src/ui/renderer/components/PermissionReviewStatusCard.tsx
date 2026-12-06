@@ -5,6 +5,7 @@ import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useStatusLiveRegion } from "./transcript-log-context.js";
+import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -68,6 +69,8 @@ export function PermissionReviewStatusCard({
 }) {
   const { t: tComp } = useTranslation();
   const liveRegion = useStatusLiveRegion();
+  // Attached to a tool row, the row carries the arrival; standalone, the card is its own transcript entry.
+  const enter = useEntersLive(variant === "standalone" ? `review:${entry.toolUseId}` : undefined);
   const source = entry.source === "plugin" ? tComp("permissionReviewStatusCard.sourcePlugin") :
     entry.source === "mcp" ? "MCP" :
     entry.source === "builtin" ? tComp("permissionReviewStatusCard.sourceBuiltin") :
@@ -101,7 +104,7 @@ export function PermissionReviewStatusCard({
       data-status={entry.status}
       data-variant="standalone"
       {...liveRegion}
-      className={`w-full max-w-full min-w-0 rounded-md border px-3 py-2 text-micro ave-anim-message-in ${toneClass(entry)}`}
+      className={`w-full max-w-full min-w-0 rounded-md border px-3 py-2 text-micro${enter ? " ave-anim-message-in" : ""} ${toneClass(entry)}`}
     >
       <div className="flex min-w-0 items-center gap-2">
         <StatusIcon entry={entry} />

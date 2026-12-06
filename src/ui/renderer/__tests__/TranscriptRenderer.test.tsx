@@ -1035,3 +1035,37 @@ it.each([150, 250])("shows one host schedule record around the original assistan
   fireEvent.click(view.getByRole("button", { name: "스케줄에서 보기" }));
   expect(onOpenRoutine).toHaveBeenCalledExactlyOnceWith("digest");
 });
+
+describe("TranscriptRenderer — entry motion plays only for live arrivals", () => {
+  // The enter class is gated in CSS on the motion-ready root; the gate is open here so only the per-surface rule decides.
+  const ENTER = "ave-anim-message-in";
+  const entering = (container: HTMLElement) =>
+    [...container.querySelectorAll(`.${ENTER}`)].map((node) => (node.textContent ?? "").trim().slice(0, 24));
+  const saved = (tag: string): ChatEntry[] => [
+    userEntry(`${tag} q1`),
+    { kind: "reasoning", text: `${tag} thought` },
+    assistant(`${tag} a1`),
+    userEntry(`${tag} q2`),
+    toolGroup(`${tag}-tool`),
+    assistant(`${tag} a2`),
+  ];
+  const view = (entries: ChatEntry[], sessionId: string) =>
+    <TranscriptRenderer entries={entries} streaming={false} currentSessionId={sessionId} />;
+
+  it("opens a saved chat still, enters one live reply, and treats a session switch as a new population", () => {
+    document.documentElement.dataset.motion = "ready";
+    try {
+      const first = saved("s1");
+      const rendered = renderCore(view(first, "s1"));
+      // A restored transcript is what was already there: none of it may play the entry animation.
+      expect(entering(rendered.container)).toEqual([]);
+      rendered.rerender(<TooltipProvider>{view([...first, userEntry("s1 q3"), assistant("s1 live reply")], "s1")}</TooltipProvider>);
+      // Exactly the arrival enters — not every message again, and not nothing.
+      expect(entering(rendered.container)).toEqual(["s1 live reply"]);
+      rendered.rerender(<TooltipProvider>{view([...saved("s2"), assistant("s2 more"), assistant("s2 most")], "s2")}</TooltipProvider>);
+      expect(entering(rendered.container)).toEqual([]);
+    } finally {
+      delete document.documentElement.dataset.motion;
+    }
+  });
+});

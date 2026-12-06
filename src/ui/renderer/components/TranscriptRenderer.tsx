@@ -40,6 +40,7 @@ import {
 import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
 import { fileMentionReferenceLabel, parseFileMentionReferences } from "../../../shared/file-mention-reference.js";
 import { fileMentionPreviewTarget, type ChatPreviewTarget } from "../preview/preview-targets.js";
+import { EnterScope, useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -251,7 +252,7 @@ export function TranscriptRenderer({
             data-chat-entry-index={idx}
             className={`min-w-0 w-full max-w-full rounded-md${ringCls ? ` ${ringCls}` : ""}`}
           >
-            <ReasoningCard entry={entry} />
+            <ReasoningCard entry={entry} enterId={`entry:${idx}`} />
           </div>,
         );
       }
@@ -585,7 +586,7 @@ export function TranscriptRenderer({
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
             if (!groupIsActiveTurn && processingDisplayLevel !== "tools") {
-              groupEntries.push({ idx: i, node: <ReasoningCard key={i} entry={e} /> });
+              groupEntries.push({ idx: i, node: <ReasoningCard key={i} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -643,6 +644,7 @@ export function TranscriptRenderer({
                     entry={e}
                     isStarred={starred}
                     isFinal={false}
+                    enterId={`entry:${i}`}
                   />
                 ),
               });
@@ -775,6 +777,7 @@ export function TranscriptRenderer({
                 entry={entry}
                 isStarred={!!isEntryStarred(idx)}
                 isFinal={true}
+                enterId={`entry:${idx}`}
               />
             </div>
           );
@@ -807,6 +810,7 @@ export function TranscriptRenderer({
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
             isFinal={true}
+            enterId={`entry:${idx}`}
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
@@ -878,7 +882,12 @@ export function TranscriptRenderer({
     terminalObservation,
   ]);
 
-  return <>{rendered}</>;
+  // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new.
+  return (
+    <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} populated={entries.length > 0}>
+      {rendered}
+    </EnterScope>
+  );
 }
 
 function renderUserMessageText(text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void): React.ReactNode {
@@ -1018,10 +1027,14 @@ function AskUserAnswerBubble({
 /** Keep reasoning collapsed during and after streaming; only user interaction reveals it. */
 export function ReasoningCard({
   entry,
+  enterId,
 }: {
   entry: Extract<ChatEntry, { kind: "reasoning" }>;
+  /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
+  enterId?: string;
 }) {
   const { locale, t } = useTranslation();
+  const enter = useEntersLive(enterId);
   const streaming = entry.streaming === true;
   // Always collapsed by default — even while streaming. Expands only on click.
   const [open, setOpen] = useState(false);
@@ -1038,7 +1051,7 @@ export function ReasoningCard({
   const bodyVisible = open && hasBody;
 
   return (
-    <div className="min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground ave-anim-message-in">
+    <div className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         type="button"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-dense text-muted-foreground hover:bg-muted/(--opacity-muted)"
