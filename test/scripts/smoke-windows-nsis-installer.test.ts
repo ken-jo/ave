@@ -462,7 +462,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(smoke).toContain(
       'const appGuid = packageJson.build?.nsis?.guid || registryPath.split("\\\\").at(-1);',
     );
-    expect(smoke).toContain("installMetadataPath: `Software\\\\${appGuid}`");
+    expect(smoke).toContain("installMetadataPath: `Software\\\\$" + "{appGuid}`");
     expect(refusal).toMatch(
       /InstallLocation: installDir,\s*KeepShortcuts: "true",\s*ShortcutName: shortcutName,\s*MenuDirectory: undefined/,
     );
