@@ -1101,6 +1101,12 @@ describe("workflow run file", () => {
 
 describe("stale inherited access across the home", () => {
   const users = "S-1-5-32-545";
+  /** A staging parent that owns its inheritance: only the user's full control and the Users group's read pass down, whatever the temp volume grants. */
+  function ownStaging(staging: string): void {
+    const sid = readWindowsDacls([dirname(staging)])[0]?.currentUserSid;
+    if (!sid) throw new Error("no current user SID");
+    execFileSync(win32SystemBinary("icacls"), [staging, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`, `*${users}:(OI)(CI)(RX)`, "/q"], { windowsHide: true, stdio: "pipe" });
+  }
 
   it("reads the boundary's scan result", () => {
     expect(parseStaleHomeInheritance("0 0 0")).toEqual({});
@@ -1181,7 +1187,7 @@ describe("stale inherited access across the home", () => {
     const staging = join(dirname(root), "staging");
     put(staging, "archive/day/one.jsonl", "{}");
     put(staging, "sealed/two.jsonl", "{}");
-    icacls(staging, "/grant", `*${users}:(OI)(CI)(RX)`);
+    ownStaging(staging);
     renameSync(join(staging, "archive"), join(root, "archive"));
     const kept = put(dir, "kept/explicit.txt", "kept");
     icacls(kept, "/grant", `*${users}:(R)`);
@@ -1197,8 +1203,8 @@ describe("stale inherited access across the home", () => {
     const review = getAveHomeTrustReview();
     if (!review) throw new Error("The review is unavailable");
     const row = review.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY);
-    // The staging parent also passed down the temp volume's own inherited grants, a write among them.
-    expect(row).toMatchObject({ scope: "home", reason: "foreign-access", approvable: false, summary: "archive" });
+    // The protected staging parent passed down only the Users group's read, whatever the temp volume grants.
+    expect(row).toMatchObject({ scope: "home", reason: "foreign-read", approvable: false, summary: "archive" });
     expect(() => removeAveHomeTrustItem(review.snapshotId, AVE_HOME_INHERITANCE_KEY)).toThrowError(expect.objectContaining({ code: "not-approvable" }));
     expect(() => approveAveHomeTrustItems(review.snapshotId, [AVE_HOME_INHERITANCE_KEY])).toThrowError(expect.objectContaining({ code: "not-approvable" }));
 
@@ -1216,7 +1222,7 @@ describe("stale inherited access across the home", () => {
     expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
     const staging = join(dirname(root), "staging");
     put(staging, "notes/day/one.md", "x");
-    execFileSync(win32SystemBinary("icacls"), [staging, "/grant", `*${users}:(OI)(CI)(RX)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    ownStaging(staging);
     renameSync(join(staging, "notes"), join(root, "notes"));
     expect(bootWithScan(dir, { stop: "budget" }).pending).toBe(false);
     expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
@@ -1249,7 +1255,7 @@ describe("stale inherited access across the home", () => {
     expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
     const staging = join(dirname(root), "staging");
     put(staging, "notes/day/one.md", "x");
-    execFileSync(win32SystemBinary("icacls"), [staging, "/grant", `*${users}:(OI)(CI)(RX)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    ownStaging(staging);
     renameSync(join(staging, "notes"), join(root, "notes"));
     bootWithScan(dir, { stale: { reason: "foreign-read", count: 1, paths: ["notes"] } });
     return { dir, root };
