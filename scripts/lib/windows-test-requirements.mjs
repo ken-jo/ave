@@ -13,13 +13,18 @@ const WINDOWS_GATE = [
   /===\s*["']win32["']\s*\?\s*(?:describe|it|test)\b(?!\.skip)/u,
 ];
 // Broader signals of a Windows-only test, checked independently of the gate
-// above: multi-line gates, negated ternaries, early returns and Windows-named
-// helpers. A suite outside the selection must show none of them.
+// above: multi-line gates, negated ternaries, early returns, Windows-only blocks
+// and table rows, and Windows-named helpers. A suite outside the selection must
+// show none of them.
 const WIN = String.raw`(?:===\s*["']win32["']|["']win32["']\s*===|\b[iI]s_?[wW]in(?:dows|32)?\b(?!\s*\()|\bonWindows\b|\bIS_WINDOWS\b)`;
 const NOT_WIN = String.raw`(?:!==\s*["']win32["']|["']win32["']\s*!==|!\s*[iI]s_?[wW]in(?:dows|32)?\b|!\s*onWindows\b|!\s*IS_WINDOWS\b)`;
+// Gate arguments may call a function, as in `runIf(platform() === "win32")`.
+const ARGS = String.raw`(?:[^()]|\([^()]*\)){0,200}?`;
 const WINDOWS_ONLY_SIGNALS = [
-  new RegExp(String.raw`runIf\(\s*[^)]{0,200}?${WIN}`, "su"),
-  new RegExp(String.raw`skipIf\(\s*[^)]{0,200}?${NOT_WIN}`, "su"),
+  new RegExp(String.raw`runIf\(\s*${ARGS}${WIN}`, "su"),
+  new RegExp(String.raw`skipIf\(\s*${ARGS}${NOT_WIN}`, "su"),
+  new RegExp(String.raw`\bif\s*\(\s*${ARGS}${WIN}\s*\)\s*\{\s*(?:\/\/[^\n]*\n\s*)*(?:describe|it|test)\b`, "su"),
+  new RegExp(String.raw`\.\.\.\s*\(?\s*${ARGS}${WIN}\s*\)?\s*\?\s*\[(?:[^[\]]|\[[^[\]]*\])*\]\s*:\s*\[\s*\]`, "su"),
   new RegExp(String.raw`${WIN}\s*\)?\s*\?\s*(?:describe|it|test)\b(?!\.skip)`, "u"),
   new RegExp(String.raw`${NOT_WIN}\s*\)?\s*\?\s*(?:describe|it|test)\.skip\b`, "u"),
   new RegExp(String.raw`\b(?:it|test)(?:\.\w+)*\(\s*["'\x60][^\n]*?,\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>\s*\{\s*if\s*\(\s*(?:process\.platform\s*)?${NOT_WIN}\s*\)\s*(?:\{\s*)?(?:return\b|\w+\.skip\()`, "u"),
@@ -73,7 +78,7 @@ function aliasGates(texts, multiline) {
   for (const text of texts) {
     for (const [, name, value] of text.matchAll(BINDING)) if (WIN_TEST.test(value) && !/\|\||\?/u.test(value)) names.add(name);
   }
-  const lead = multiline ? "[^)]{0,200}?" : String.raw`[^\n)]*?`;
+  const lead = multiline ? ARGS : String.raw`(?:[^\n()]|\([^\n()]*\))*?`;
   return [...names].flatMap(name => [
     new RegExp(String.raw`runIf\(\s*${lead}(?<![!\w$])${name}\b(?!\s*(?:\(|\|\||[!=]==?))`, "su"),
     new RegExp(String.raw`skipIf\(\s*${lead}!\s*${name}\b(?!\s*\()`, "su"),

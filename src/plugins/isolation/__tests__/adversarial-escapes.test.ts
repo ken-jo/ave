@@ -728,19 +728,17 @@ describe("the controls, which must hold before any escape is asserted", () => {
     controls.secrets = "held";
   });
 
-  if (process.platform === "win32") {
-    it("protects the fixture root with an incompatible inherited security module", () => {
-      const scratch = mkdtempSync(join(tmpdir(), "adv-acl-"));
-      try {
-        installIncompatibleSecurityModule(scratch);
-        const root = join(scratch, "root");
-        mkdirSync(root);
-        protectWindowsTestRoot(root, { ...windowsPowerShellEnv(), PSModulePath: scratch });
-      } finally {
-        rmSync(scratch, { recursive: true, force: true });
-      }
-    });
-  }
+  it.runIf(process.platform === "win32")("protects the fixture root with an incompatible inherited security module", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "adv-acl-"));
+    try {
+      installIncompatibleSecurityModule(scratch);
+      const root = join(scratch, "root");
+      mkdirSync(root);
+      protectWindowsTestRoot(root, { ...windowsPowerShellEnv(), PSModulePath: scratch });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 
   it("connects to the loopback listener from the test process", async () => {
     const before = listenerConnections.length;
