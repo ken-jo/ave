@@ -8,6 +8,7 @@ import { changedPathsFor, planVitestTiers, vitestTierOutputs } from "../../scrip
 import { expandMustRunTests, MUST_RUN_TESTS_PATH, selectCiTests } from "../../scripts/run-ci-suite.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS, selectedVitestTiers, vitestTierEnabled } from "../../scripts/lib/vitest-tiers.mjs";
+import { readRepoText } from "./fixtures/ci-suite-plan.js";
 
 const root = resolve(import.meta.dirname, "../..");
 // A GitHub expression as the workflow spells it.
@@ -139,7 +140,7 @@ describe("Vitest tier selection", () => {
 describe("Vitest tiers for real CI suite plans", () => {
   const tracked = collectedVitestFiles(root);
   const mustRun = JSON.parse(readFileSync(resolve(root, MUST_RUN_TESTS_PATH), "utf8"));
-  const readText = (path: string) => { try { return readFileSync(resolve(root, path), "utf8"); } catch { return null; } };
+  const readText = readRepoText(root);
   const plan = (paths: string[], baseRef: string, discoverRelated: (files: string[]) => { source: string; tests: string[] }[] | null) => selectCiTests({
     changes: paths.map(path => ({ oldMode: "100644", newMode: "100644", status: "M", path })),
     trackedTests: tracked, mustRunTests: expandMustRunTests(mustRun, tracked, paths), readText, discoverRelated, baseRef,

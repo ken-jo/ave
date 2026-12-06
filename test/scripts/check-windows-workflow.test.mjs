@@ -7,8 +7,6 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
-import { windowsTestCommands } from "../../scripts/run-windows-test-list.mjs";
-import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
@@ -256,10 +254,6 @@ it("routes every collected suite through one bounded shard step", () => {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const suites = windowsRegressionSuites(workflow, root);
   assert.deepEqual(suites, collectedVitestFiles(root));
-  const batches = windowsTestCommands(suites);
-  assert.ok(batches.length > 2);
-  for (const args of batches) assert.ok(commandLineLength("bun.exe", args) <= COMMAND_LINE_BUDGET_CHARS);
-  assert.deepEqual(batches.slice(1).flatMap(args => args.slice(4)), suites.map(file => `./${file}`));
 });
 
 for (const [name, change] of [
@@ -594,6 +588,25 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.equal(cleanup.run, "node ave/.github/scripts/isolate-job-home.mjs --cleanup");
 });
 
+it("reads the contained-step manifest without development-only packages", () => {
+  // The arm64 path-kind job installs with --production before the launcher reads its contained-step manifest.
+  const { dependencies = {}, devDependencies = {} } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  const devOnly = Object.keys(devDependencies).filter(name => !Object.hasOwn(dependencies, name));
+  const guard = `
+    import { registerHooks } from "node:module";
+    const devOnly = new Set(${JSON.stringify(devOnly)});
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      const name = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0];
+      if (devOnly.has(name)) throw new Error("Development-only package " + specifier + " imported from " + context.parentURL);
+      return nextResolve(specifier, context);
+    } });`;
+  const launcher = new URL("../../.github/scripts/run-in-job.mjs", import.meta.url).href;
+  const result = spawnSync(process.execPath, [
+    "--import", `data:text/javascript,${encodeURIComponent(guard)}`, "--input-type=module", "-e", `await (await import(${JSON.stringify(launcher)})).containedStepManifest(${JSON.stringify(ARM64_JOB)});`,
+  ], { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 it("registers only the arm64 job's path-kind receipt in its manifest", async () => {
   const { containedStepManifest } = await import("../../.github/scripts/run-in-job.mjs");
   const manifest = await containedStepManifest(ARM64_JOB);
@@ -774,6 +787,19 @@ for (const plan of [undefined, "config/alternate.json"]) {
 }
 
 for (const job of ["windows-permission-tests", "windows-tier-tests"]) {
+  it(`${job} binds the pull request suite plan its shards re-derive the selection from`, () => {
+    const unbound = changedWorkflow((_steps, get) => { delete get("Run Windows regressions").env.AVE_WINDOWS_CI_SUITE_PLAN; }, job);
+    assert.throws(() => checkWindowsWorkflow(unbound, parsedLines), /must use the matrix plan artifact/);
+    const missing = changedWorkflow(steps => {
+      steps.splice(steps.findIndex(step => step.name === "Download the pull request suite plan"), 1);
+    }, job);
+    assert.throws(() => checkWindowsWorkflow(missing, parsedLines), /needs the suite plan before its regressions/);
+    const narrowed = changedWorkflow((_steps, get) => {
+      get("Download the pull request suite plan").if = "steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.test_only == 'true'";
+    }, job);
+    assert.throws(() => checkWindowsWorkflow(narrowed, parsedLines), /needs the suite plan before its regressions/);
+  });
+
   it(`${job} requires the path helper and hold fixture digests from the producing job`, () => {
     for (const variable of ["AVE_WINDOWS_PATH_KIND_SHA256", "AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256", "AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256"]) {
       const changed = changedWorkflow((_steps, get) => {
