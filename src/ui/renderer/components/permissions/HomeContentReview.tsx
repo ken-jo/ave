@@ -105,7 +105,7 @@ export function HomeContentReview() {
                   )}
                   {/* An ACL-only row is the user's own file with another account's access on it: repair, never delete. */}
                   {isAccessReason(row.reason) ? (row.accessRepaired ? (
-                    <p data-testid="home-trust-access-repaired" className="text-xs">{t("permissionsTab.homeTrustAccessRepaired")}</p>
+                    <p data-testid="home-trust-access-repaired" className="text-micro">{t("permissionsTab.homeTrustAccessRepaired")}</p>
                   ) : (
                     <Button size="sm" variant="outline" data-testid="home-trust-repair-access" disabled={busy}
                       onClick={() => void act(() => window.ave.permission.homeTrustRepairAccess(snapshotId, row.key), false)}>
