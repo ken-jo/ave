@@ -23,8 +23,8 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
       if (await onOpenSession?.(sessionId, messageId) === false) setOpenFailed(true);
     } catch { setOpenFailed(true); }
   };
-  if (!detail) return <p role="status" className="text-xs text-muted-foreground">{t("memorySearchPanel.loading")}</p>;
-  if (!detail.ok) return <p role="alert" className="text-xs text-destructive">{t("memorySearchPanel.detailFailed")}</p>;
+  if (!detail) return <p role="status" className="text-micro text-muted-foreground">{t("memorySearchPanel.loading")}</p>;
+  if (!detail.ok) return <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.detailFailed")}</p>;
   const origin = detail.origin;
   const usage = [...detail.usage.entries].sort((a, b) => b.at.localeCompare(a.at));
   const visibleUsage = usage.filter((row) => via === "all" || row.via === via);
@@ -43,8 +43,8 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
       const heading = nextDay !== day;
       day = nextDay;
       return <li key={`${row.at}-${index}`} className="min-w-0">
-        {heading && <h4 className="pt-3 pb-1 text-xs font-medium text-muted-foreground">{nextDay}</h4>}
-        <button type="button" disabled={!onOpenSession} onClick={() => void open(row.sessionId, row.anchorMessageId)} className="flex w-full min-w-0 items-center gap-2 rounded-md py-2 text-left text-xs hover:bg-muted disabled:text-muted-foreground">
+        {heading && <h4 className="pt-3 pb-1 text-micro font-medium text-muted-foreground">{nextDay}</h4>}
+        <button type="button" disabled={!onOpenSession} onClick={() => void open(row.sessionId, row.anchorMessageId)} className="flex w-full min-w-0 items-center gap-2 rounded-md py-2 text-left text-micro hover:bg-muted disabled:text-muted-foreground">
           <span className="min-w-0 flex-1 truncate">{row.title || t("memorySearchPanel.sessionFallbackTitle", { id: row.sessionId.slice(0, 8) })}</span>
           <span className="shrink-0 rounded border px-1">{labelVia(row.via)}</span>
           <time dateTime={row.at}>{new Date(row.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
@@ -53,7 +53,7 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
     });
   };
   return <div className="min-w-0 space-y-3">
-    {openFailed && <p role="alert" className="text-xs text-destructive">{t("memorySearchPanel.loadFailed")}</p>}
+    {openFailed && <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.loadFailed")}</p>}
     <Tabs defaultValue="overview">
       <TabsList className="flex w-full flex-wrap h-auto">
         <TabsTrigger value="overview">{t("memorySearchPanel.overview")}</TabsTrigger>
@@ -61,7 +61,7 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
         <TabsTrigger value="history">{t("memorySearchPanel.history")} {detail.history.entries.length}</TabsTrigger>
       </TabsList>
       <TabsContent value="overview" className="space-y-4">
-        <section className="space-y-2 text-xs" aria-label={t("memorySearchPanel.origin")}>
+        <section className="space-y-2 text-micro" aria-label={t("memorySearchPanel.origin")}>
           <h3 className="font-semibold">{t("memorySearchPanel.origin")}</h3>
           {origin.status === "absent" ? <p className="text-muted-foreground">{t("memorySearchPanel.noOrigin")}</p>
             : origin.status === "unavailable" ? <p className="rounded-md border border-dashed p-3 text-muted-foreground">{t("memorySearchPanel.originUnavailable")}</p>
@@ -80,18 +80,18 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
               </>}
         </section>
         <section className="border-t pt-3" aria-label={t("memorySearchPanel.recentUse")}>
-          <h3 className="text-xs font-semibold">{t("memorySearchPanel.recentUse")}</h3>
-          {usage.length ? <ul>{usageRows(usage.slice(0, 3))}</ul> : <p className="py-3 text-xs text-muted-foreground">{t("memorySearchPanel.noUse")}</p>}
+          <h3 className="text-micro font-semibold">{t("memorySearchPanel.recentUse")}</h3>
+          {usage.length ? <ul>{usageRows(usage.slice(0, 3))}</ul> : <p className="py-3 text-micro text-muted-foreground">{t("memorySearchPanel.noUse")}</p>}
         </section>
       </TabsContent>
       <TabsContent value="usage">
         <div className="flex flex-wrap gap-1" aria-label={t("memorySearchPanel.useFilter")}>
-          {(["all", "injected", "searched", "read"] as const).map((value) => <button key={value} type="button" aria-pressed={via === value} className={`rounded-full border px-2 py-1 text-xs ${via === value ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`} onClick={() => setVia(value)}>{labelVia(value)} {value === "all" ? usage.length : usage.filter((row) => row.via === value).length}</button>)}
+          {(["all", "injected", "searched", "read"] as const).map((value) => <button key={value} type="button" aria-pressed={via === value} className={`rounded-full border px-2 py-1 text-micro ${via === value ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`} onClick={() => setVia(value)}>{labelVia(value)} {value === "all" ? usage.length : usage.filter((row) => row.via === value).length}</button>)}
         </div>
-        {visibleUsage.length ? <ul>{usageRows(visibleUsage)}</ul> : <p className="py-3 text-xs text-muted-foreground">{t("memorySearchPanel.noUse")}</p>}
-        {(detail.usage.incomplete || detail.usage.limited) && <p role="status" className="text-xs text-muted-foreground">{t("memorySearchPanel.useIncomplete")}</p>}
+        {visibleUsage.length ? <ul>{usageRows(visibleUsage)}</ul> : <p className="py-3 text-micro text-muted-foreground">{t("memorySearchPanel.noUse")}</p>}
+        {(detail.usage.incomplete || detail.usage.limited) && <p role="status" className="text-micro text-muted-foreground">{t("memorySearchPanel.useIncomplete")}</p>}
       </TabsContent>
-      <TabsContent value="history" className="space-y-3 text-xs">
+      <TabsContent value="history" className="space-y-3 text-micro">
         {detail.history.historyIncomplete && <p role="status" className="rounded border p-2 text-muted-foreground">{t("memorySearchPanel.historyIncomplete")}</p>}
         {detail.history.entries.length === 0 && <p className="text-muted-foreground">{t("memorySearchPanel.noHistory")}</p>}
         <ol className="space-y-4 border-l pl-3">

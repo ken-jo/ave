@@ -105,7 +105,7 @@ function WorkGroupImpl({ stepCount, streaming, children, turnDurationMs, complet
   }
 
   return (
-    <div className="min-w-0 w-full max-w-full overflow-x-hidden text-xs text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
+    <div className="min-w-0 w-full max-w-full overflow-x-hidden text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
       <button
         type="button"
         className="flex max-w-full min-w-0 items-center gap-1.5 px-1 py-1 enabled:hover:opacity-80 disabled:cursor-default"

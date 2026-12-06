@@ -254,7 +254,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
   if (loading) {
     return (
       <SettingsSection title={t("tailnetObserver.sectionTitle")}>
-        <p className="text-sm text-muted-foreground" data-testid="tailnet-observer-loading">
+        <p className="text-body-sm text-muted-foreground" data-testid="tailnet-observer-loading">
           {t("tailnetObserver.loading")}
         </p>
       </SettingsSection>
@@ -276,7 +276,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </Button>
         }
       >
-        <p className="text-sm text-destructive" data-testid="tailnet-observer-error">
+        <p className="text-body-sm text-destructive" data-testid="tailnet-observer-error">
           {feedback?.text ?? t("tailnetObserver.errorUnavailable")}
         </p>
       </SettingsSection>
@@ -310,7 +310,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       {/* What Tailscale says, read by this app rather than asked for. Every
           value below that used to be a text field comes from here. */}
       <p
-        className="rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-xs text-muted-foreground"
+        className="rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-micro text-muted-foreground"
         data-testid="tailnet-observer-environment"
       >
         {tailnetEnvironmentText(environment, t)}
@@ -331,7 +331,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       ) : null}
 
       <p
-        className="mt-2 rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-xs text-muted-foreground"
+        className="mt-2 rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-micro text-muted-foreground"
         data-testid="tailnet-observer-status"
       >
         {snapshot.listeningPort === null
@@ -344,7 +344,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           className="mt-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2"
           data-testid="tailnet-observer-config-file-error"
         >
-          <p className="text-xs text-destructive">{tailnetObserverErrorText(snapshot.configFileError, t)}</p>
+          <p className="text-micro text-destructive">{tailnetObserverErrorText(snapshot.configFileError, t)}</p>
           <p className="mt-1 text-dense text-muted-foreground">
             {t("tailnetObserver.configFileRecovery")}
           </p>
@@ -362,26 +362,26 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       ) : null}
 
       {startErrorText !== null ? (
-        <p className="mt-2 text-xs text-destructive" role="alert" data-testid="tailnet-observer-start-error">
+        <p className="mt-2 text-micro text-destructive" role="alert" data-testid="tailnet-observer-start-error">
           {startErrorText}
         </p>
       ) : null}
 
       {snapshot.pairedSharingBootstrapFailed ? (
-        <p className="mt-2 text-xs text-destructive" data-testid="tailnet-observer-pairing-failed">
+        <p className="mt-2 text-micro text-destructive" data-testid="tailnet-observer-pairing-failed">
           {t("tailnetObserver.pairedSharingBootstrapFailed")}
         </p>
       ) : null}
 
       {envOverridden.length > 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground" data-testid="tailnet-observer-env-override">
+        <p className="mt-2 text-micro text-muted-foreground" data-testid="tailnet-observer-env-override">
           {t("tailnetObserver.envOverrideNotice")}
         </p>
       ) : null}
 
       <div className="mt-4 space-y-4">
         <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 text-sm font-medium">{t("tailnetObserver.enabledLabel")}</span>
+          <span className="min-w-0 text-body-sm font-medium">{t("tailnetObserver.enabledLabel")}</span>
           <Switch
             checked={draft.enabled}
             onCheckedChange={(next: boolean) => patch({ enabled: next })}
@@ -392,7 +392,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         </div>
 
         <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 text-sm font-medium">
+          <span className="min-w-0 text-body-sm font-medium">
             {t("tailnetObserver.appCapabilityLabel")}
             {sourceLabel("authorization", snapshot, t) !== null
               ? ` (${sourceLabel("authorization", snapshot, t)})`
@@ -410,14 +410,14 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
             data-testid="tailnet-observer-app-capability"
           />
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-micro text-muted-foreground">
           {draft.authorization.kind === "app-capability"
             ? t("tailnetObserver.appCapabilityHint")
             : t("tailnetObserver.tailnetIdentityHint")}
         </p>
 
         {draft.authorization.kind === "app-capability" ? (
-          <label className="grid gap-1 text-xs font-medium">
+          <label className="grid gap-1 text-micro font-medium">
             <span>{t("tailnetObserver.capabilityLabel")}</span>
             <Input
               value={draft.authorization.capability}
@@ -436,7 +436,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </label>
         ) : null}
 
-        <label className="grid gap-1 text-xs font-medium">
+        <label className="grid gap-1 text-micro font-medium">
           <span>{t("tailnetObserver.portLabel")}</span>
           <Input
             type="number"
@@ -448,7 +448,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         </label>
 
         <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 text-sm font-medium">
+          <span className="min-w-0 text-body-sm font-medium">
             {t("tailnetObserver.pairedSharingLabel")}
           </span>
           <Switch
@@ -461,7 +461,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         </div>
 
         <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 text-sm font-medium">
+          <span className="min-w-0 text-body-sm font-medium">
             {t("tailnetObserver.controllerLabel")}
           </span>
           <Switch
@@ -472,10 +472,10 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
             data-testid="tailnet-observer-controller"
           />
         </div>
-        <p className="text-xs text-muted-foreground">{t("tailnetObserver.controllerHint")}</p>
+        <p className="text-micro text-muted-foreground">{t("tailnetObserver.controllerHint")}</p>
 
         <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 text-sm font-medium">{t("tailnetObserver.webLabel")}</span>
+          <span className="min-w-0 text-body-sm font-medium">{t("tailnetObserver.webLabel")}</span>
           <Switch
             checked={draft.webEnabled}
             onCheckedChange={(next: boolean) => patch({ webEnabled: next })}
@@ -487,7 +487,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
         {/* Derived, never typed. An origin that disagrees with the name
             Tailscale serves fails as a bare 403 in the remote browser. */}
-        <p className="text-xs text-muted-foreground" data-testid="tailnet-observer-web-origin">
+        <p className="text-micro text-muted-foreground" data-testid="tailnet-observer-web-origin">
           {webOriginUnavailable
             ? t("tailnetObserver.webOriginUnavailable")
             : `${t("tailnetObserver.webOriginLabel")}: ${snapshot.derivedWebOrigin}`}
@@ -510,14 +510,14 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           before anything runs; approving it is the only way it runs. */}
       {snapshot.serveCommand !== null ? (
         <div className="mt-4 border-t border-border pt-3" data-testid="tailnet-observer-serve">
-          <p className="text-sm font-medium">{t("tailnetObserver.serveTitle")}</p>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="text-body-sm font-medium">{t("tailnetObserver.serveTitle")}</p>
+          <p className="mt-1 text-micro text-muted-foreground">
             {environment.serveTargetPort === snapshot.listeningPort
               ? t("tailnetObserver.serveAlreadyConfigured")
               : t("tailnetObserver.serveDescription")}
           </p>
           <code
-            className="mt-2 block max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-xs"
+            className="mt-2 block max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro"
             data-testid="tailnet-observer-serve-command"
           >
             {snapshot.serveCommand}
@@ -541,7 +541,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
             </Button>
           </div>
           {serveUrl !== null ? (
-            <p className="mt-2 text-xs" data-testid="tailnet-observer-serve-url">
+            <p className="mt-2 text-micro" data-testid="tailnet-observer-serve-url">
               {t("tailnetObserver.serveReachableAt", { url: serveUrl })}
             </p>
           ) : null}
@@ -558,7 +558,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
       {feedback !== null ? (
         <p
-          className={`mt-3 text-xs ${feedback.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+          className={`mt-3 text-micro ${feedback.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
           data-testid="tailnet-observer-feedback"
         >
           {feedback.text}

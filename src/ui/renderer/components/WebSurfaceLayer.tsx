@@ -603,15 +603,15 @@ export function WebSurfaceSlot({
       {native && showsPage ? <NativePageSentinel surface={native} /> : null}
       {mount.owned && loadError !== null ? <BrowserLoadErrorView tabId={tabId} error={loadError} /> : null}
       {blocked !== null ? (
-        <div role="alert" className="flex h-full flex-col items-center justify-center gap-1 p-4 text-center text-sm text-muted-foreground"
+        <div role="alert" className="flex h-full flex-col items-center justify-center gap-1 p-4 text-center text-body-sm text-muted-foreground"
           data-testid="web-surface-attach-blocked">
           <p className="font-medium text-foreground">{t("webSurface.attachBlocked")}</p>
-          <p className="max-w-full break-all text-xs">{blocked}</p>
+          <p className="max-w-full break-all text-micro">{blocked}</p>
         </div>
       ) : null}
       {mount.owned ? null : (
         <div
-          className="flex h-full items-center justify-center p-4 text-center text-sm text-muted-foreground"
+          className="flex h-full items-center justify-center p-4 text-center text-body-sm text-muted-foreground"
           data-testid="web-surface-mounted-elsewhere"
           data-owner-location={mount.ownerLocation ?? ""}
         >

@@ -51,13 +51,13 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQ
 
   return (
     <div
-      className={`${chatSurface()} mb-2 min-w-0 text-xs text-input-bar-foreground`}
+      className={`${chatSurface()} mb-2 min-w-0 text-micro text-input-bar-foreground`}
       data-testid="message-queue-panel"
     >
       <button
         type="button"
         onClick={() => setExpanded((e) => !e)}
-        className="flex w-full min-w-0 items-center gap-2 rounded-t-[inherit] px-3 py-2 text-left text-xs transition-colors duration-(--motion-fast) ease-(--motion-ease-out) hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+        className="flex w-full min-w-0 items-center gap-2 rounded-t-[inherit] px-3 py-2 text-left text-micro transition-colors duration-(--motion-fast) ease-(--motion-ease-out) hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         aria-expanded={expanded}
       >
         {expanded ? (
@@ -286,14 +286,14 @@ function MessageQueueRow({
             }
           }}
           data-testid="message-queue-row-edit"
-          className="min-w-0 flex-1 rounded border border-input-bar-border bg-background px-1.5 py-0.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-input-bar-focus"
+          className="min-w-0 flex-1 rounded border border-input-bar-border bg-background px-1.5 py-0.5 text-micro text-foreground focus:outline-none focus:ring-1 focus:ring-input-bar-focus"
           maxLength={8000}
           aria-label={t("messageQueuePanel.editInputAriaLabel")}
         />
       ) : (
         <span
           className={
-            "min-w-0 flex-1 truncate text-xs " +
+            "min-w-0 flex-1 truncate text-micro " +
             (locked ? "text-muted-foreground" : "cursor-text text-foreground")
           }
           onDoubleClick={locked ? undefined : enterEdit}

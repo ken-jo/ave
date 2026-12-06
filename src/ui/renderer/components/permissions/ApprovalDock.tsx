@@ -343,7 +343,7 @@ export function ApprovalDock({
       {/* One visible header for every kind — same title placement, same
           queue-depth chip, regardless of what raised the request. */}
       <header className="flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-2">
-        <h2 id={titleId} className="min-w-0 flex-1 truncate text-sm font-semibold">
+        <h2 id={titleId} className="min-w-0 flex-1 truncate text-body-sm font-semibold">
           {title}
         </h2>
         {remaining > 0 ? (
@@ -358,7 +358,7 @@ export function ApprovalDock({
         ) : null}
       </header>
       {onOpenConversation ? (
-        <div className="border-b px-3 py-2 text-xs">
+        <div className="border-b px-3 py-2 text-micro">
           <button type="button" className="text-primary underline" onClick={onOpenConversation}>
             {t("approvalAttribution.returnToConversation")}
           </button>
@@ -439,7 +439,7 @@ export function ApprovalLaneCard({
       aria-labelledby={titleId}
     >
       <header className="flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-2">
-        <h2 id={titleId} className="min-w-0 flex-1 truncate text-sm font-semibold">
+        <h2 id={titleId} className="min-w-0 flex-1 truncate text-body-sm font-semibold">
           {title}
         </h2>
         {remaining > 0 ? (

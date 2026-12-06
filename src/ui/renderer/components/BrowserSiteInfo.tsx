@@ -32,13 +32,13 @@ export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceA
     return () => { current = false; };
   }, [api, tabId, generation, origin]);
   if (!snapshot || !tab || origin === null || generation === undefined) {
-    return <section className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground" data-native-page-chrome={chrome} data-testid="browser-site-info">{t("browserSiteInfo.noSite")}</section>;
+    return <section className="shrink-0 border-b px-3 py-2 text-micro text-muted-foreground" data-native-page-chrome={chrome} data-testid="browser-site-info">{t("browserSiteInfo.noSite")}</section>;
   }
   const target = { tabId, documentGeneration: generation };
   const secure = origin.startsWith("https://");
   const decision = (permission: string): BrowserSiteDecision => snapshot.sitePermissions.find((rule) => rule.origin === origin && rule.permission === permission)?.decision ?? "ask";
   return (
-    <section aria-label={t("browserSiteInfo.title")} className="shrink-0 space-y-2 border-b px-3 py-2 text-xs" data-native-page-chrome={chrome} data-testid="browser-site-info">
+    <section aria-label={t("browserSiteInfo.title")} className="shrink-0 space-y-2 border-b px-3 py-2 text-micro" data-native-page-chrome={chrome} data-testid="browser-site-info">
       <p className="break-all font-medium" data-testid="browser-site-info-origin">{origin}</p>
       <p data-testid="browser-site-info-connection" data-secure={secure}>{t(secure ? "browserSiteInfo.secure" : "browserSiteInfo.notSecure")}</p>
       <div className="grid grid-cols-2 gap-1">
@@ -52,7 +52,7 @@ export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceA
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="outline" className="h-7 text-xs" data-testid="browser-site-info-clear"
+        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" data-testid="browser-site-info-clear"
           onClick={() => { void api.clearSiteData({ ...target, origin }).then((result) => { setCleared(result.ok); setFailed(!result.ok); }); }}>{t("browserWorkspace.clearSiteData")}</Button>
         {cleared ? <span role="status" className="text-muted-foreground" data-testid="browser-site-info-cleared">{t("browserWorkspace.siteDataCleared")}</span> : null}
       </div>
@@ -60,7 +60,7 @@ export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceA
         <div className="flex flex-wrap items-center gap-2" data-testid="browser-site-info-agent" data-grant={grant ?? "none"}>
           <span>{t(grant === "any-site" ? "browserSiteInfo.agentAny" : grant === "this-site" ? "browserSiteInfo.agentSite" : "browserSiteInfo.agentNone")}</span>
           {grant === null ? null : (
-            <Button type="button" size="sm" variant="outline" className="h-7 text-xs" data-testid="browser-site-info-revoke"
+            <Button type="button" size="sm" variant="outline" className="h-7 text-micro" data-testid="browser-site-info-revoke"
               onClick={() => { void api.revokeAgentSiteGrant({ ...target, origin }).then((result) => { if (result.ok) setGrant(null); else setFailed(true); }); }}>{t("browserSiteInfo.revoke")}</Button>
           )}
         </div>

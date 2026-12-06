@@ -129,7 +129,7 @@ export function SideChatView({ api, openRequest, onSessionsChanged, shown = true
   if (!sideChat) {
     return (
       <div
-        className="p-4 text-xs text-muted-foreground"
+        className="p-4 text-micro text-muted-foreground"
         data-testid="chat-side-panel-side-chat-unavailable"
       >
         {t("chatPreviewRail.sideChat.unavailable")}
@@ -579,7 +579,7 @@ function SideChatSession({
         data-testid="side-chat-transcript"
       >
         {paneError ? (
-          <div className="text-xs text-destructive" role="alert" data-testid="side-chat-pane-error">{paneError}</div>
+          <div className="text-micro text-destructive" role="alert" data-testid="side-chat-pane-error">{paneError}</div>
         ) : null}
         {entries.length === 0 ? (
           <EmptyState align="center" className="p-0 pt-6" title={t("chatPreviewRail.sideChat.empty")} />

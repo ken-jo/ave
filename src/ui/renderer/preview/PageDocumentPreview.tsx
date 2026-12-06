@@ -203,7 +203,7 @@ export function PageDocumentPreview({ path, sessionId, workspaceRoot, canOpenExt
     <PreviewDocumentLiveStrip status={state.phase === "ok" ? state.status : undefined} summary={summary} ts={latest?.ts}
       error={openFailed ? t(openFailed) : undefined} />
     {state.phase === "loading" ? <div role="status">{t("chatPreviewRail.filePreviewLoading")}</div>
-      : state.phase === "error" ? <div role="alert" className="text-xs text-destructive" data-testid="chat-side-panel-file-error">
+      : state.phase === "error" ? <div role="alert" className="text-micro text-destructive" data-testid="chat-side-panel-file-error">
         <p>{t(state.code === "superseded" ? "pagePreview.superseded"
           : state.code === "corrupt-document" ? "pagePreview.corrupt" : state.code === "too-large" ? "pagePreview.tooLarge" : tableErrorKey(state.code),
         { mb: PREVIEW_DOCUMENT_LIMITS.maxFileBytes / (1024 * 1024) })}</p>
@@ -219,7 +219,7 @@ export function PageDocumentPreview({ path, sessionId, workspaceRoot, canOpenExt
               ? { phase: "error", code: "read-failed" } : current);
           }}
           className="h-auto max-w-full rounded border" data-testid="chat-side-panel-pdf-page" />}
-        <div className="space-y-2 text-sm [overflow-wrap:anywhere]" data-testid="chat-side-panel-page-text">
+        <div className="space-y-2 text-body-sm [overflow-wrap:anywhere]" data-testid="chat-side-panel-page-text">
           {elements?.length ? elements.map((entry) => {
             const changed = state.changes.some((change) => sameTextContainer(change.element, entry.element));
             const current = Boolean(latest && sameTextContainer(latest.element, entry.element));

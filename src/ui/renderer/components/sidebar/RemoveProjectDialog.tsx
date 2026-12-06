@@ -43,20 +43,20 @@ export function RemoveProjectDialog({ prompt, projectName, onConfirm, onCancel }
           <DialogDescription>{t("sidebar.removeProjectDescription")}</DialogDescription>
         </DialogHeader>
         {losses.length > 0 ? (
-          <ul className="list-disc space-y-1 pl-5 text-sm" data-testid="remove-project-losses">
+          <ul className="list-disc space-y-1 pl-5 text-body-sm" data-testid="remove-project-losses">
             {losses.map(([key, count, label]) => (
               <li key={key} data-testid={`remove-project-loss-${key}`}>{t(label, { count })}</li>
             ))}
           </ul>
         ) : null}
         {counts && counts.detachableSessions > 0 ? (
-          <div className="text-sm" data-testid="remove-project-keeps">
-            <p className="text-xs font-medium text-muted-foreground">{t("sidebar.removeProjectKeepsHeading")}</p>
+          <div className="text-body-sm" data-testid="remove-project-keeps">
+            <p className="text-micro font-medium text-muted-foreground">{t("sidebar.removeProjectKeepsHeading")}</p>
             <p>{t("sidebar.removeProjectKeepsSessions", { count: counts.detachableSessions })}</p>
           </div>
         ) : null}
         {/* The dialog opens only when something is lost, and 되돌리기 brings back none of it. */}
-        {prompt ? <p className="text-xs text-muted-foreground" data-testid="remove-project-undo-limit">{t("sidebar.removeProjectUndoLimit")}</p> : null}
+        {prompt ? <p className="text-micro text-muted-foreground" data-testid="remove-project-undo-limit">{t("sidebar.removeProjectUndoLimit")}</p> : null}
         <DialogFooter>
           <Button ref={cancelButton} variant="secondary" onClick={onCancel} data-testid="remove-project-cancel">
             {t("sidebar.removeProjectCancel")}

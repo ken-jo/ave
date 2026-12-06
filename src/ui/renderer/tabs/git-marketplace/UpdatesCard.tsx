@@ -223,7 +223,7 @@ export function PackageAutoUpdate({ api, packageKey, displayName, onSwitch }: {
   if (!entry) return null;
   const id = rowId(packageKey);
   return (
-    <div className="space-y-1 text-xs" data-testid={`git-marketplace:auto-update:${id}`}>
+    <div className="space-y-1 text-micro" data-testid={`git-marketplace:auto-update:${id}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 font-medium">{t("gitMarketplace.updates.automaticUpdates")}</span>
         <SwitchSelect
@@ -422,7 +422,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
     const { question, earlier } = removal.current;
     const confirming = question?.rowId === id ? question : null;
     return (
-      <li key={id} className="space-y-1 px-3 py-2 text-xs" data-testid={`git-marketplace:updates:unmet:${id}`}>
+      <li key={id} className="space-y-1 px-3 py-2 text-micro" data-testid={`git-marketplace:updates:unmet:${id}`}>
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{unmet.key.name}</span>
@@ -522,7 +522,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
     const id = rowId(update.key);
     const review = reviewAction(update);
     return (
-      <li key={id} className="space-y-1 px-3 py-2 text-xs" data-testid={`git-marketplace:updates:row:${id}`}>
+      <li key={id} className="space-y-1 px-3 py-2 text-micro" data-testid={`git-marketplace:updates:row:${id}`}>
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{update.displayName}</span>
@@ -593,7 +593,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
   return (
     <div className="space-y-2" data-testid="git-marketplace:updates">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-medium">{t("gitMarketplace.updates.title")}</span>
+        <span className="text-body-sm font-medium">{t("gitMarketplace.updates.title")}</span>
         <div className="flex flex-wrap items-center gap-2">
           {status?.waitingSince && (
             <Button size="sm" variant="outline" disabled={applying} onClick={() => void applyNow()} data-testid="git-marketplace:updates:apply-now">
@@ -613,11 +613,11 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
         <MarketplaceProblem tone="error" text={t("gitMarketplace.maintenance.saveFailed")} details={saveFailure} testId="git-marketplace:updates:save-error" />
       )}
       {status === null || autoUpdate === null ? (
-        failure === null && <p className="text-xs text-muted-foreground">{t("gitMarketplace.loading")}</p>
+        failure === null && <p className="text-micro text-muted-foreground">{t("gitMarketplace.loading")}</p>
       ) : (
         <>
           <div className="flex items-center justify-between gap-4">
-            <span className="text-sm">{t("gitMarketplace.updates.automatic")}</span>
+            <span className="text-body-sm">{t("gitMarketplace.updates.automatic")}</span>
             <Switch
               checked={autoUpdate.enabled}
               disabled={saving || autoUpdate.lockedByPolicy !== null}
@@ -627,18 +627,18 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             />
           </div>
           {autoUpdate.lockedByPolicy !== null && (
-            <p className="text-xs text-muted-foreground" data-testid="git-marketplace:updates:automatic:policy">
+            <p className="text-micro text-muted-foreground" data-testid="git-marketplace:updates:automatic:policy">
               {autoUpdate.lockedByPolicy === "on" ? t("gitMarketplace.updates.policyOn") : t("gitMarketplace.updates.policyOff")}
             </p>
           )}
-          <p className="text-xs text-muted-foreground" data-testid="git-marketplace:updates:cadence">
+          <p className="text-micro text-muted-foreground" data-testid="git-marketplace:updates:cadence">
             {t("gitMarketplace.updates.cadence")}
             {" · "}
             {lastChecked === null ? t("gitMarketplace.updates.neverChecked") : t("gitMarketplace.updates.lastChecked", { time: lastChecked })}
             {!running && ` · ${t("gitMarketplace.updates.next", { time: relativeTime(status.discovery.nextAt, locale) })}`}
           </p>
           {status.escalated && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-xs" data-testid="git-marketplace:updates:escalated">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:escalated">
               <span className="min-w-0 flex-1">{t("gitMarketplace.updates.escalated", { count: waiting })}</span>
               <Button size="sm" variant="outline" className="h-6 px-2 text-dense" disabled={applying} onClick={() => void applyNow()}>
                 {t("gitMarketplace.updates.applyNow")}
@@ -646,17 +646,17 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             </div>
           )}
           {status.historyReset && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-xs" data-testid="git-marketplace:updates:history-reset">
+            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:history-reset">
               {t("gitMarketplace.updates.historyReset")}
             </p>
           )}
           {!running && discovery?.result === "offline" && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-xs" data-testid="git-marketplace:updates:offline">
+            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:offline">
               {lastChecked === null ? t("gitMarketplace.updates.offlineNever") : t("gitMarketplace.updates.offline", { time: lastChecked })}
             </p>
           )}
           {!running && discovery?.result === "partial" && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-xs" data-testid="git-marketplace:updates:partial">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:partial">
               <span className="min-w-0 flex-1">{t("gitMarketplace.updates.partial")}</span>
               <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onShowSources}>
                 {t("gitMarketplace.updates.showSources")}
@@ -664,20 +664,20 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             </div>
           )}
           {!running && discovery?.result === "error" && (
-            <p className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-soft) px-3 py-2 text-xs text-destructive" data-testid="git-marketplace:updates:failed">
+            <p className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-soft) px-3 py-2 text-micro text-destructive" data-testid="git-marketplace:updates:failed">
               {t("gitMarketplace.updates.error")}
             </p>
           )}
           {status.unmetRequired.length > 0 && (
             <div className="space-y-1" data-testid="git-marketplace:updates:unmet">
-              <p className="text-xs font-medium">{t("gitMarketplace.updates.unmet.title")}</p>
+              <p className="text-micro font-medium">{t("gitMarketplace.updates.unmet.title")}</p>
               <ul className="divide-y rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft)">
                 {status.unmetRequired.map(unmetRow)}
               </ul>
             </div>
           )}
           {needsYou.length === 0 && inProgress.length === 0 ? (
-            discovery?.result === "ok" && <p className="text-xs text-muted-foreground" data-testid="git-marketplace:updates:none">{t("gitMarketplace.updates.none")}</p>
+            discovery?.result === "ok" && <p className="text-micro text-muted-foreground" data-testid="git-marketplace:updates:none">{t("gitMarketplace.updates.none")}</p>
           ) : (
             <ul className="divide-y rounded-md border" data-testid="git-marketplace:updates:list">
               {[...needsYou, ...inProgress].map(updateRow)}
@@ -685,12 +685,12 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
           )}
           {recent.length > 0 && (
             <div className="space-y-1" data-testid="git-marketplace:updates:recent">
-              <p className="text-xs font-medium">{t("gitMarketplace.updates.recent")}</p>
+              <p className="text-micro font-medium">{t("gitMarketplace.updates.recent")}</p>
               <ul className="divide-y rounded-md border">
                 {recent.map((update) => {
                   const id = rowId(update.key);
                   return (
-                    <li key={id} className="space-y-1 px-3 py-2 text-xs" data-testid={`git-marketplace:updates:recent:${id}`}>
+                    <li key={id} className="space-y-1 px-3 py-2 text-micro" data-testid={`git-marketplace:updates:recent:${id}`}>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-medium">{update.displayName}</span>
@@ -718,10 +718,10 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
           )}
           {autoUpdate.sources.length > 0 && (
             <div className="space-y-1" data-testid="git-marketplace:updates:sources">
-              <p className="text-xs font-medium">{t("gitMarketplace.updates.bySource")}</p>
+              <p className="text-micro font-medium">{t("gitMarketplace.updates.bySource")}</p>
               <ul className="divide-y rounded-md border">
                 {autoUpdate.sources.map((source) => ({ ...source, name: source.origin === "official" ? originLabel(t, "official") : source.label })).map((source) => (
-                  <li key={source.id} className="space-y-1 px-3 py-2 text-xs" data-testid={`git-marketplace:updates:source:${source.id}`}>
+                  <li key={source.id} className="space-y-1 px-3 py-2 text-micro" data-testid={`git-marketplace:updates:source:${source.id}`}>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="min-w-0 flex-1 truncate">{source.name}</span>
                       <SwitchSelect

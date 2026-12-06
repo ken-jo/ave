@@ -78,7 +78,7 @@ export function ModelCatalogRefreshSection() {
       description={t("llmTab.modelCatalogDesc")}
     >
       <div className="flex items-center justify-between gap-4">
-        <span className="text-sm font-medium">{t("llmTab.modelCatalogRefresh")}</span>
+        <span className="text-body-sm font-medium">{t("llmTab.modelCatalogRefresh")}</span>
         <Switch
           checked={enabled && !envForced && !policyOff}
           disabled={!loaded || catalogState !== "ready" || saving || envForced || policyOff}
@@ -88,16 +88,16 @@ export function ModelCatalogRefreshSection() {
         />
       </div>
       {catalogState === "failed" && (
-        <p role="alert" className="mt-1 text-xs text-destructive">
+        <p role="alert" className="mt-1 text-micro text-destructive">
           {t("llmTab.modelCatalogUnavailable")}
         </p>
       )}
       {saveFailed && (
-        <p role="alert" className="mt-1 text-xs text-destructive">
+        <p role="alert" className="mt-1 text-micro text-destructive">
           {t("settingsContent.saveErrorMessage", { tab: t("llmTab.pageTitle") })}
         </p>
       )}
-      <p className="mt-1 text-xs text-muted-foreground" data-testid="llm-model-catalog-help">
+      <p className="mt-1 text-micro text-muted-foreground" data-testid="llm-model-catalog-help">
         {t("llmTab.modelCatalogHelp")}
       </p>
       <EnvForcedNotice
@@ -108,12 +108,12 @@ export function ModelCatalogRefreshSection() {
         className="mt-1"
       />
       {policyOff && (
-        <p className="mt-1 text-xs text-muted-foreground" data-testid="llm-model-catalog-policy">
+        <p className="mt-1 text-micro text-muted-foreground" data-testid="llm-model-catalog-policy">
           {t("llmTab.modelCatalogPolicyOff")}
         </p>
       )}
       {inForce && (
-        <p className="mt-2 text-xs text-muted-foreground" data-testid="llm-model-catalog-in-force">
+        <p className="mt-2 text-micro text-muted-foreground" data-testid="llm-model-catalog-in-force">
           {t("llmTab.modelCatalogInForce", { date: inForce.fetchedAt.slice(0, 10), sha: inForce.sha256.slice(0, 12) })}
         </p>
       )}

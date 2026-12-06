@@ -66,7 +66,7 @@ export function ProjectPicker({ model, launchLabel, open, onOpenChange, onPick, 
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent data-testid="project-picker" side="right" align="start" sideOffset={SHELL_GUTTER} className="w-72 p-2">
-        <p className="px-1 pb-1.5 text-xs font-medium">{t("sidebar.projectPickerTitle", { label: launchLabel })}</p>
+        <p className="px-1 pb-1.5 text-micro font-medium">{t("sidebar.projectPickerTitle", { label: launchLabel })}</p>
         <ProjectCombobox
           ariaLabel={t("sidebar.projectPickerTitle", { label: launchLabel })}
           placeholder={t("sidebar.projectMenuSearch")}

@@ -505,7 +505,7 @@ export function PaneFrame({
               data-testid="pane-split-choice"
             >
               {splitChoice && !splitChoice.row && !splitChoice.column ? (
-                <p className="px-2 py-1 text-xs text-muted-foreground" data-testid="pane-split-no-room">
+                <p className="px-2 py-1 text-micro text-muted-foreground" data-testid="pane-split-no-room">
                   {t("pane.splitNoRoom")}
                 </p>
               ) : (["row", "column"] as const).map((axis) => (
@@ -513,7 +513,7 @@ export function PaneFrame({
                   key={axis}
                   variant="ghost"
                   size="sm"
-                  className="h-8 gap-2 px-2 text-xs"
+                  className="h-8 gap-2 px-2 text-micro"
                   disabled={splitChoice ? !splitChoice[axis] : false}
                   data-testid={`pane-split-${axis}`}
                   onClick={() => {

@@ -31,7 +31,7 @@ export function SubscriptionPlanUsageView({ usage }: { usage?: SubscriptionPlanU
     month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
   }).format(timestamp);
   return (
-    <div className="space-y-2 rounded-md border px-3 py-2 text-xs" data-testid="subscription-plan-usage">
+    <div className="space-y-2 rounded-md border px-3 py-2 text-micro" data-testid="subscription-plan-usage">
       <p className="font-medium">{t("subscriptionPlanUsage.title")}</p>
       {windows.map((window) => {
         const duration = window.windowDurationMins !== undefined

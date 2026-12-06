@@ -344,7 +344,7 @@ export function SettingsContent({
 
   // Override primitive active/alignment styles for vertical rows; keep scaled labels on one clipped line.
   const sideTriggerCls =
-    "flex w-full items-center justify-start gap-2.5 whitespace-normal rounded-md px-3 py-2 text-sm font-medium " +
+    "flex w-full items-center justify-start gap-2.5 whitespace-normal rounded-md px-3 py-2 text-body-sm font-medium " +
     "text-muted-foreground hover:bg-accent/(--opacity-strong) hover:text-foreground " +
     "data-[state=active]:bg-accent data-[state=active]:text-accent-foreground " +
     "data-[state=active]:shadow-none";
@@ -368,12 +368,12 @@ export function SettingsContent({
         onChange={(event) => { setSearchQuery(event.target.value); setMobileDepth("detail"); }}
         onKeyDown={(event) => { if ((event.key === "ArrowDown" || event.key === "Enter") && filterActive) { event.preventDefault(); focusFirstMatch(); } }}
         aria-label={t("settingsContent.search")} placeholder={t("settingsContent.search")}
-        className="min-w-32 flex-1 rounded-md border border-input bg-background px-2 py-1.5 text-sm" />
+        className="min-w-32 flex-1 rounded-md border border-input bg-background px-2 py-1.5 text-body-sm" />
       <Button type="button" size="sm" variant={modifiedOnly ? "default" : "outline"} aria-pressed={modifiedOnly}
         onClick={() => { setModifiedOnly(!modifiedOnly); setMobileDepth("detail"); }}>{t("settingsEditor.modifiedOnly")}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => { setEditorActionFailed(false); void api.openSettingsFile().then((result) => { if (!result.ok) setEditorActionFailed(true); }).catch(() => setEditorActionFailed(true)); }}>{t("settingsEditor.openFile")}</Button>
-      {filterActive && <p role="status" aria-live="polite" className="w-full text-xs text-muted-foreground">{filterCount === 0 ? t(modifiedOnly ? "settingsEditor.noModified" : "settingsContent.searchEmpty") : t("settingsEditor.filteredCount", { count: filterCount })}</p>}
-      {editorActionFailed && <p role="alert" className="w-full text-xs text-destructive">{t("settingsEditor.actionFailed")}</p>}
+      {filterActive && <p role="status" aria-live="polite" className="w-full text-micro text-muted-foreground">{filterCount === 0 ? t(modifiedOnly ? "settingsEditor.noModified" : "settingsContent.searchEmpty") : t("settingsEditor.filteredCount", { count: filterCount })}</p>}
+      {editorActionFailed && <p role="alert" className="w-full text-micro text-destructive">{t("settingsEditor.actionFailed")}</p>}
     </div>
     <Tabs
       orientation="vertical"
@@ -519,7 +519,7 @@ export function SettingsContent({
             onClick={() => setMobileDepth("list")}
             aria-label={t("settingsContent.mobileBackAria")}
             data-testid={TEST_IDS.settingsMobileBack}
-            className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent/(--opacity-strong) hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+            className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-body-sm font-medium text-muted-foreground transition-colors hover:bg-accent/(--opacity-strong) hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
           >
             <ChevronLeft className="size-4 shrink-0" aria-hidden="true" />
             {t("settingsContent.sidebarHeading")}
@@ -538,11 +538,11 @@ export function SettingsContent({
           isNarrow ? "px-4" : "px-8",
         )}
       >
-        {s.loadError && <div role="alert" className="mb-3 rounded-md border border-destructive p-3 text-sm text-destructive">{s.loadError} <Button size="sm" variant="outline" onClick={retrySettingsLoad}>{t("settingsEditor.retry")}</Button></div>}
+        {s.loadError && <div role="alert" className="mb-3 rounded-md border border-destructive p-3 text-body-sm text-destructive">{s.loadError} <Button size="sm" variant="outline" onClick={retrySettingsLoad}>{t("settingsEditor.retry")}</Button></div>}
         {s.lastSaveError && (
           <div
             role="alert"
-            className="mb-3 flex items-start justify-between gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
+            className="mb-3 flex items-start justify-between gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
             data-testid="settings-save-error"
           >
             <div className="min-w-0">

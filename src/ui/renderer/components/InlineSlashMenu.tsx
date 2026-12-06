@@ -47,7 +47,7 @@ export function InlineSlashMenu({
     <div
       data-testid="inline-slash-menu"
       role="listbox"
-      className="fixed z-50 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md scrollbar-thin"
+      className="fixed z-50 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-e2 scrollbar-thin"
       style={{ left: anchor.left, width: anchor.width, bottom: anchor.bottom }}
       ref={listRef}
     >
@@ -77,7 +77,7 @@ export function InlineSlashMenu({
             }`}
           >
             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className={`${item.category === "command" ? "font-mono " : ""}text-xs`}>
+            <span className={`${item.category === "command" ? "font-mono " : ""}text-micro`}>
               {item.label}
             </span>
             {item.hint && (

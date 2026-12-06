@@ -51,7 +51,7 @@ The disclosure keeps native keyboard operation, sentence-case text, quiet
 surface edges and a focus ring only on keyboard focus. History cards and usage
 notices use `chatSurface` with its quiet, flat variant: the composer's
 `rounded-xl` radius, `bg-input-bar`, `border-border-subtle`, no shadow, and
-`text-xs` base typography. They use the shared motion tokens and reduced-motion rule.
+`text-micro` base typography. They use the shared motion tokens and reduced-motion rule.
 
 Per-turn change review ("Review latest turn changes") belongs to the stack of
 panels above the composer, alongside the queue, expanded task panel and question

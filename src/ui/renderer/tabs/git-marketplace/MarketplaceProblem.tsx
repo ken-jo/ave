@@ -62,7 +62,7 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
     return (
       <div
         role="alert"
-        className={cn("space-y-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-sm text-warning", props.className)}
+        className={cn("space-y-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-body-sm text-warning", props.className)}
         data-testid={props.testId}
         data-tone="warning"
       >
@@ -95,7 +95,7 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
     <div
       role="alert"
       className={cn(
-        "space-y-2 rounded-md border px-3 py-2 text-sm",
+        "space-y-2 rounded-md border px-3 py-2 text-body-sm",
         policy
           ? "border-border bg-muted/(--opacity-light) text-foreground"
           : allowable
@@ -107,7 +107,7 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
       data-tone={policy ? "policy" : allowable ? "warning" : "error"}
     >
       {policy && (
-        <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <p className="flex items-center gap-1.5 text-micro font-medium text-muted-foreground">
           <Lock className="size-3.5" aria-hidden="true" />
           {t("gitMarketplace.policy.setByOrganization")}
         </p>

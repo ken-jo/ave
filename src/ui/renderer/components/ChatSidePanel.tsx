@@ -1,4 +1,5 @@
 import { EmptyState } from "../../../components/ui/empty-state.js";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { BrowserAddressRow, SIDE_PANEL_ADDRESS_ROW_TEST_IDS } from "./BrowserAddressRow.js";
 import { TerminalFileReviewBadge } from "./TerminalFileReviewBadge.js";
 import { forgetTerminalFileReview } from "../preview/terminal-file-review.js";
@@ -139,7 +140,7 @@ const SubAgentRow = memo(function SubAgentRow({
       data-testid="chat-side-panel-subagent-row"
       aria-selected={active}
       className={cn(
-        "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-muted/(--opacity-muted)",
+        "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-micro hover:bg-muted/(--opacity-muted)",
         active ? "bg-accent text-accent-foreground" : "",
       )}
       onClick={() => onSelect(spawn.spawnId)}
@@ -284,12 +285,12 @@ export function SubAgentTranscriptDetail({
   return (
     <div className="min-h-0 min-w-0 space-y-3 py-1" data-testid="chat-side-panel-subagent-transcript">
       {isHydrating ? (
-        <div role="status" className="py-1 text-xs text-muted-foreground">
+        <div role="status" className="py-1 text-micro text-muted-foreground">
           {t("subAgentCard.transcriptLoading")}
         </div>
       ) : null}
       {isHydrationFailed ? (
-        <div role="alert" className="py-1 text-xs text-destructive">
+        <div role="alert" className="py-1 text-micro text-destructive">
           {t("subAgentCard.transcriptLoadFailed")}
         </div>
       ) : null}
@@ -305,7 +306,7 @@ export function SubAgentTranscriptDetail({
           }
         />
       ) : !isHydrating && !isHydrationFailed ? (
-        <div className="py-1 text-xs text-muted-foreground">
+        <div className="py-1 text-micro text-muted-foreground">
           {spawn.status === "running"
             ? t("subAgentCard.statusRunning")
             : spawn.status === "waiting"
@@ -425,7 +426,7 @@ function SubAgentViewer({
                 spawn={selectedSpawn}
               />
             ) : (
-              <div className="text-xs text-muted-foreground">{t("chatPreviewRail.subagentSelectHint")}</div>
+              <div className="text-micro text-muted-foreground">{t("chatPreviewRail.subagentSelectHint")}</div>
             )}
           </div>
         }
@@ -579,7 +580,7 @@ function ContentTabView({
   const target = content.source === "preview" ? targetById.get(content.targetId) : undefined;
   if (!target) {
     return (
-      <div className="p-4 text-xs text-muted-foreground" data-testid="chat-side-panel-content-unavailable" data-tab-id={tab.id}>
+      <div className="p-4 text-micro text-muted-foreground" data-testid="chat-side-panel-content-unavailable" data-tab-id={tab.id}>
         {t("chatPreviewRail.contentUnavailable")}
       </div>
     );
@@ -623,9 +624,7 @@ function LauncherItems({
             <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{label}</span>
             {hint ? (
-              <kbd className="shrink-0 rounded bg-muted/(--opacity-muted) px-1.5 py-0.5 font-mono text-tiny text-muted-foreground">
-                {hint}
-              </kbd>
+              <Kbd>{hint}</Kbd>
             ) : null}
           </>
         );
@@ -691,7 +690,7 @@ function WorkspaceLauncher({
       <div className={cn("w-full max-w-xs space-y-3", (showActivity || showVisited) && "self-center")}>
         <div className="flex flex-col items-center gap-1 text-center">
           <LayoutGrid className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          <div className="text-sm font-semibold">{t("chatPreviewRail.launcher.title")}</div>
+          <div className="text-body-sm font-semibold">{t("chatPreviewRail.launcher.title")}</div>
           <div className="text-dense text-muted-foreground">{t("chatPreviewRail.launcher.subtitle")}</div>
         </div>
         <div className="space-y-1" role="menu" aria-label={t("chatPreviewRail.launcher.title")}>
@@ -703,7 +702,7 @@ function WorkspaceLauncher({
                 type="button"
                 role="menuitem"
                 data-testid={chatSidePanelLauncherTestId(item.kind)}
-                className="flex w-full items-center gap-3 rounded-md border px-3 py-2.5 text-left text-sm hover:bg-muted/(--opacity-muted)"
+                className="flex w-full items-center gap-3 rounded-md border px-3 py-2.5 text-left text-body-sm hover:bg-muted/(--opacity-muted)"
                 onClick={onSelect}
               >
                 {children}
@@ -1176,7 +1175,7 @@ export function ChatSidePanel({
                   role="presentation"
                   data-tab-id={tab.id}
                   data-tab-mode={tab.mode}
-                  className={`group flex h-8 min-w-0 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
+                  className={`group flex h-8 min-w-0 items-center gap-1 rounded-md px-2 text-micro transition-colors ${
                     active ? "bg-primary/(--opacity-subtle) text-primary" : "text-muted-foreground hover:bg-muted/(--opacity-muted) hover:text-foreground"
                   }`}
                 >

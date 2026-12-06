@@ -67,26 +67,35 @@
 - Color:
   - Components consume semantic tokens (`bg-card`, `text-foreground`, `border-border`, `text-primary`, etc.).
   - Theme bundles map semantic tokens to palettes. Components do not consume primitive palette values directly.
-  - The new `executive-graphite` bundle is the reference restrained dark theme: warm graphite chrome, teal work accent, amber branch/caution accent, and limited secondary emphasis.
+  - Themes are colour schemes (`src/ui/renderer/theme/schemes/catalog.ts`, six per shell, chosen in Settings › Appearance). A scheme supplies only a terminal palette; `src/ui/renderer/theme/resolve-theme.ts` derives every semantic token from it — surfaces, status, diff and file-change colours — and enforces their contrast, so no scheme sets a component colour directly.
+  - Every derived role has a declared contrast class in `schemes.test.ts` (`ROLE_CLASS`), checked on every scheme: text 4.5:1 on every text ground (body, muted, status, action and file-change colours), graphics 3:1 (focus ring, control lines, chart marks), inks 4.5:1 on their own fill, decorative lines only told apart from their ground. A new token without a class fails the test. Hover never drops a label below its floor (hover fills move toward the foreground, so it may be lower than rest, never under the floor). A colour that misses its floor is moved in lightness by the resolver with its hue kept; floors are not lowered. Chart marks must also stay apart from each other (OKLab distance ≥ 0.08 between any two, `CHART_MIN_DISTANCE`); the resolver moves a mark further from the surface when solving for contrast brings it too close to another.
+  - The scheme contract is strict: a palette that misses, invents or malforms a role, or a derivation that misses or invents a token, throws once with every offending name. Nothing is filled in with a default.
+  - The light first-paint block in `src/styles.css` is exactly the resolver's output for the default light scheme (tested); regenerate it when a derivation changes.
+  - Every `var(--x)`, `(--x)` shorthand (including the `/(--opacity-*)` modifier) and `getPropertyValue("--x")` the renderer reads is written somewhere: a CSS or style-object declaration or `setProperty`. Optional knobs read only with a fallback (`var(--expand-max-h, 1200px)`) and names built at runtime (`var(--${token})`) are listed in the test with a reason; retired names (with their replacement) cannot come back (`css-variables.test.ts`). Paired colours are named `-fg`/`-bg` (`--file-add-fg`/`--file-add-bg`, `--diff-add-fg`/`--diff-add-bg`); a diff hunk adds and removes lines, a file mark adds, deletes and modifies files.
+  - Colour literals are not allowed in renderer source or in stylesheets under `src/`: hex, named colours, and `rgb()`/`hsl()`/`oklch()`/`oklab()`/`lab()`/`lch()`/`hwb()`/`color()` with literal channels. A relative colour built from a token and `color-mix()` of tokens are fine. `scripts/check-color-tokens.mjs` fails `bun run build` on them, with a short, reasoned allow-list (mask stops, the shell hairline ink), and fails closed when it cannot read the trees it checks.
 - Typography:
   - Use system UI text for renderer surfaces and monospace only for code, paths, commands, counters, and technical metadata.
-  - Type scale (matches shipped de-facto usage — `text-xs` dominates dense surfaces). Every step is
-    rem-based, so it follows the user's appearance font-size setting. Sizes below are what renders at
-    the default setting (root 14px, 1rem = 14px); the named-by-px primitives (`--type-size-12`,
-    `text-xs`) are nominal at a 16px root and render at 0.875 of their name by default:
+  - Type scale: one name per step. Every step is rem-based, so it follows the user's appearance
+    font-size setting. Sizes below are what renders at the default setting (root 14px, 1rem = 14px);
+    the named-by-px primitives (`--type-size-12`) are nominal at a 16px root and render at 0.875 of
+    their name by default:
     - `text-tiny` (10px, 15px line): badges, counters, keycaps, and status pills.
     - `text-dense` (11px, 16.5px line): dense chrome, tool-card metadata, row secondary text.
-    - `text-micro` (10.5px, 14px line) and `text-caption` (10.5px, 15.75px line): captions and compact
-      labels; `micro` for single-line chrome, `caption` for wrapping copy.
-    - `text-xs` (10.5px): default body inside dense panels, lists, metadata, and chrome.
-    - `text-sm` and `text-body-sm` (12.25px, 17.5px line): comfortable body, control labels, dialog copy.
-    - `text-base` (14px): lead paragraphs only; rare by design.
+    - `text-micro` (10.5px, 14px line): the default body inside dense panels, lists, metadata, and
+      chrome. Add `tracking-(--type-tracking-wide)` where single-line chrome wants the wider spacing.
+    - `text-caption` (10.5px, 15.75px line): captions and compact labels that wrap. It is a separate
+      step from `micro` because its line is taller.
+    - `text-body-sm` (12.25px, 17.5px line): comfortable body, control labels, dialog copy.
+    - `text-body` (14px, 21px line): lead paragraphs and compact headings; rare by design.
     - `text-lg` and above: page titles and section headers only — never inside repeated items.
+  - Tailwind's stock `text-xs`, `text-sm` and `text-base` are second names for `micro`, `body-sm`
+    and `body`, so they are not used.
   - Arbitrary sizes (`text-[11px]`, `text-[0.7rem]`) are not allowed anywhere Tailwind scans
     (`src/**`): a fixed length ignores the user's font-size setting and splits the ladder. Add a
     step to the scale instead; a new step also needs a `TYPE_SCALE` entry in `src/lib/utils.ts`,
     or `cn()` reads it as a text colour and drops the real one. `scripts/check-type-tokens.mjs`
-    fails `bun run build` on any of them.
+    fails `bun run build` on any of them and on the retired stock names, including with a
+    line-height modifier (`text-sm/6`) and inside a stylesheet's `@apply`.
   - No viewport-scaled type and no negative letter spacing in app UI.
   - Compact panels use compact headings; hero-scale type belongs only to real hero surfaces, which the app generally should not need.
 - Spacing/layout rhythm:
@@ -96,7 +105,16 @@
 - Shape/radius/elevation:
   - Product cards stay at 8px radius or less unless an existing primitive requires otherwise.
   - Floating auxiliary surfaces may use 12px radius when they need clear separation.
-  - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating` rather than raw `shadow-xl`/`shadow-2xl`.
+  - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating`, or the
+    `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`.
+  - Radii come from the scale (`rounded-sm`/`md`/`lg`, `rounded-xl` for floating surfaces) or a
+    `--shape-radius-*` token; no literal `rounded-[10px]` and nothing above `rounded-xl`. An
+    arbitrary radius is built from tokens alone: a token mixed with a length
+    (`rounded-[min(var(--radius-md),10px)]`) gets its own `--radius-*` name in `src/styles.css`
+    (`rounded-control-sm`) and a `RADIUS` entry in `src/lib/utils.ts`.
+    `scripts/check-shape-tokens.mjs` fails `bun run build` on any of these, on a stock shadow with
+    an opacity modifier (`shadow-md/20`), on the bare `shadow` class, and inside `@apply`.
+    Elevation steps are registered as shadows in `src/lib/utils.ts`, so `shadow-none` replaces them.
 - Stacking (z-order ladder):
   - Canvas content stays at `z-0`–`z-30` (sticky headers/rails at `z-10`–`z-30`).
   - Conversation notices use `z-30`, below request cards and docked auxiliary panels at `z-40`. Other floating overlays (dialog, popover, command picker, tooltip) share `z-50` and rely on portal/mount order within it.
@@ -115,9 +133,23 @@
   - One loader: every in-progress spin is the `Loader` primitive (`src/components/ui/loader.tsx`),
     at the 12/14/16 icon steps, never a raw `animate-spin`. Under `prefers-reduced-motion` it
     stands still and the adjacent label or disabled control carries the busy state; pulses on
-    skeletons and activity dots stop the same way (`motion-reduce:animate-none`).
+    skeletons and activity dots stop the same way (`motion-reduce:animate-none`, a `motion-safe:`
+    prefix, or the motion branch of a conditional on the preference); `loader.test.tsx` fails on
+    any other, and on any endless stylesheet animation without a reduced-motion rule for the same
+    selector that ends it.
+  - A loading state that usually resolves at once (a local folder listing, a cached file) goes
+    through `useLoadingReveal` (`src/components/ui/loader.tsx`): nothing but an empty `aria-busy`
+    region for the first 100ms, then the loading state as a `role="status"` `aria-busy` region for
+    at least 300ms, so neither a fast load nor one that ends just after the delay flashes it. These
+    are appearance timings, not motion, so they hold under reduced motion too. The minimum only
+    holds a loading state that was actually on screen; content that arrived before then is never
+    hidden. Only a first load with nothing to show uses it: content already on screen stays while it
+    reloads. Waits that are known to be slow show at once.
   - Pane-local notices fade on `--motion-fast` without changing layout, using opacity and
     transform above conversation docks. Each stays mounted through its exit.
+- Keycaps: every shortcut shown as keys is the `Kbd` primitive (`src/components/ui/kbd.tsx`) —
+  `sm` inline in hints, menus and buttons, `md` in shortcut lists and the tour; `tone="inherit"` inside a
+  tinted button or pill, `tone="plain"` for a bare chord at the end of a row. No local `<kbd>` recipes.
 - Imagery/iconography:
   - Use lucide icons for actions and categories when available.
   - Icon sizes (de-facto standard): 14px (`h-3.5 w-3.5`) is the default in dense chrome and buttons; 12px (`h-3 w-3`) inline beside captions/metadata; 16px (`h-4 w-4`) in comfortable rows and dialogs. Larger sizes are reserved for identity marks (plugin/app icons), not actions.
@@ -499,6 +531,7 @@ Plugin UIs own their components and styles. The host provides standard MCP Apps 
 - Plugin panels render served MCP Apps HTML through `McpAppView` in a per-server origin. The host stylesheet and components do not cross that boundary.
 - Read the initial theme and standard `styles.variables` from `app.getHostContext()`; handle subsequent changes with `onhostcontextchanged`. The host maps its existing theme tokens to that standard vocabulary in `mcp-app-host-context.ts`. See the [authoring guide](guides/mcp-app-authoring.md#realtime-state-without-a-private-push-channel).
 - Host context also carries `locale`. Keep strings externalized and use that value to select the panel's UI language.
+- The `--ave-*` type tokens mirror the host's own steps exactly: `--ave-text-micro`/`--ave-leading-micro`/`--ave-tracking-micro` are what host `text-micro` renders, and every `--ave-tracking-*` step is normal (0em). Wide tracking is opt-in on the host (`tracking-(--type-tracking-wide)`) and has no plugin token; a panel that wants it sets its own letter-spacing.
 
 ### Chrome ownership
 - The host draws the page chrome: sidebar entry, `PageShell` title/back control for plugin pages, and panel framing. **Do not draw a second page title bar or back button inside your panel** — your surface starts inside the content area.
@@ -523,7 +556,7 @@ Plugin UIs own their components and styles. The host provides standard MCP Apps 
 - Implemented direction:
   - Add product-wide motion tokens in `src/styles.css`.
   - Add surface/elevation tokens and utilities in `src/styles.css`.
-  - Add `executive-graphite` as a reference-quality restrained theme bundle.
+  - Derive every semantic colour per scheme in `theme/resolve-theme.ts` from the scheme catalog, with contrast enforced when a scheme resolves.
   - Update `docs/development/theme-system.md` so future work follows the new token contract.
 - Not needed now:
   - Replacing the theme bundle model.

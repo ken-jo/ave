@@ -238,14 +238,14 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
         {approvals && <section aria-label={t("workBoard.liveRowToolApproval")} className="grid min-w-0 gap-3 sm:grid-cols-2">{approvals}</section>}
         {showParkedApprovals && (
           <section ref={parkedApprovalSection} tabIndex={-1} aria-label={t("workApprovals.stageToolApprovals")} className="space-y-2 rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
-            <h2 className="text-sm font-semibold">{t("workApprovals.stageToolApprovals")}</h2>
+            <h2 className="text-body-sm font-semibold">{t("workApprovals.stageToolApprovals")}</h2>
             <div className="grid min-w-0 gap-3 sm:grid-cols-2">{parkedApprovals}</div>
           </section>
         )}
-        {run?.phase === "error" && <p role="alert" className="text-sm text-destructive">{run.reason ?? t("workflowTemplates.runFailed")}</p>}
-        {run?.busy && !item.runId && <p role="status" className="text-sm">{t("workBoard.loadingLabel")}</p>}
+        {run?.phase === "error" && <p role="alert" className="text-body-sm text-destructive">{run.reason ?? t("workflowTemplates.runFailed")}</p>}
+        {run?.busy && !item.runId && <p role="status" className="text-body-sm">{t("workBoard.loadingLabel")}</p>}
         {!!item.workflowRunPins?.some(entry => entry.runId !== item.runId) && (
-          <label className="flex flex-wrap items-center gap-2 text-sm">
+          <label className="flex flex-wrap items-center gap-2 text-body-sm">
             {t("workBoard.runHistoryHeading")}
             <select className="rounded-md border border-input bg-background p-1" value={inspectedRun ?? ""}
               onChange={event => { setInspectedRun(event.target.value || undefined); setSelected(undefined); }}>
@@ -256,9 +256,9 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
             </select>
           </label>
         )}
-        {readError && <p role="alert" className="text-sm text-destructive">{t("workflowTemplates.runReadFailed")}</p>}
+        {readError && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.runReadFailed")}</p>}
         {!showingHistory && (pending.length > 0 || (parked && !showParkedApprovals)) && (
-          <section className="space-y-1 rounded-lg border border-warning bg-background p-3 text-sm" onFocusCapture={event => {
+          <section className="space-y-1 rounded-lg border border-warning bg-background p-3 text-body-sm" onFocusCapture={event => {
             focusedDecision.current = event.target.closest<HTMLElement>("[data-workflow-decision-key]")?.dataset.workflowDecisionKey;
           }}>
             <h2 className="font-semibold text-warning">{t("workflowTemplates.parked")}</h2>
@@ -270,7 +270,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
         )}
         {graph ? (
           <section className="min-w-0 space-y-2">
-            <h2 className="text-base font-semibold">{t(pin ? "workflowTemplates.pinnedVersion" : "workflowTemplates.requestedVersion", { version: graph.version })}</h2>
+            <h2 className="text-body font-semibold">{t(pin ? "workflowTemplates.pinnedVersion" : "workflowTemplates.requestedVersion", { version: graph.version })}</h2>
             <WorkflowStageGraph graph={graph}
               selection={{ id: selected ?? "", onSelect: setSelected }}
               stageStatus={id => {
@@ -278,7 +278,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
                 return stage ? t(`workflowTemplates.stageStatus.${stage.status}`) : !showingHistory && updates[id] ? t(STAGE_STATE_KEYS[updates[id].phase]) : undefined;
               }} />
             {selectedStage && (
-              <div className="space-y-2 rounded-lg border bg-background p-3 text-sm">
+              <div className="space-y-2 rounded-lg border bg-background p-3 text-body-sm">
                 <h3 className="break-words font-semibold">{stageDisplayName(selectedStage.name)}</h3>
                 <p className="whitespace-pre-wrap break-words">{revealHiddenCharacters(selectedStage.goal, { lineBreaks: false })}</p>
                 {selectedSnapshot ? <>
@@ -308,15 +308,15 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
             )}
           </section>
         ) : (
-          <p className="text-sm text-muted-foreground">{t("workflowTemplates.runGraphUnavailable")}</p>
+          <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.runGraphUnavailable")}</p>
         )}
         {!snapshot && !showingHistory && stageUpdates.length > 0 && (
           <section className="min-w-0 space-y-2" aria-label={t("workflowTemplates.stageUpdates")}>
-            <h2 className="text-base font-semibold">{t("workflowTemplates.stageUpdates")}</h2>
+            <h2 className="text-body font-semibold">{t("workflowTemplates.stageUpdates")}</h2>
             <ul className="grid gap-2 sm:grid-cols-2">
               {stageUpdates.map(update => (
-                <li key={update.stageId} className="min-w-0 space-y-1 rounded-md border p-2 text-xs">
-                  <h3 className="break-words text-sm font-medium">{stageName(update.stageId)}</h3>
+                <li key={update.stageId} className="min-w-0 space-y-1 rounded-md border p-2 text-micro">
+                  <h3 className="break-words text-body-sm font-medium">{stageName(update.stageId)}</h3>
                   {updateDetails(update)}
                   {update.phase === "stage_failed" && canStop && item.runId && startedAt && update.at >= startedAt && (
                     <Button type="button" size="sm" variant="outline"
@@ -331,13 +331,13 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
         )}
         {snapshot && <WorkflowRunEvidence run={snapshot} stageName={stageName} />}
         {!showingHistory && item.runStatus === "completed" && (
-          <section className="space-y-2 rounded-lg border bg-background p-3 text-sm">
+          <section className="space-y-2 rounded-lg border bg-background p-3 text-body-sm">
             <h2 className="font-semibold">{t("workBoard.reviewInspector")}</h2>
             {item.output && <pre className="whitespace-pre-wrap break-words">{revealHiddenCharacters(item.output, { lineBreaks: false })}</pre>}
             {canComplete && <Button type="button" onClick={() => void handleComplete()} disabled={busy}>{t("workBoard.completeButton")}</Button>}
           </section>
         )}
-        {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
+        {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
       </DialogContent>
     </Dialog>
   );

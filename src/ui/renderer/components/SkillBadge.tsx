@@ -29,7 +29,7 @@ export function SkillBadge({ name, description }: SkillBadgeProps) {
           {t("skillBadge.loadedLabel", { name: displayName })}
         </span>
       </TooltipTrigger>
-      <TooltipContent className="text-xs">
+      <TooltipContent className="text-micro">
         {displayDescription || t("skillBadge.loadedFallback", { name: displayName })}
       </TooltipContent>
     </Tooltip>

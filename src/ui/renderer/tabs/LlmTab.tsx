@@ -358,7 +358,7 @@ function ProviderSelect({
             placeholder={t("llmTab.vendorSearchPlaceholder")}
             aria-label={t("llmTab.vendorSearchAriaLabel")}
             data-testid="llm-tab:vendor-search"
-            className="h-8 text-xs"
+            className="h-8 text-micro"
           />
         </div>
         <SelectGroup className="p-1" data-testid="llm-tab:vendor-options">
@@ -379,7 +379,7 @@ function ProviderSelect({
               </SelectItem>
             ))
           ) : (
-            <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+            <div className="px-2 py-3 text-center text-micro text-muted-foreground">
               {t("llmTab.vendorNoResults")}
             </div>
           )}
@@ -483,7 +483,7 @@ function SectionSaveBar({
 function ImmediateBadge() {
   const { t } = useTranslation();
   return (
-    <span data-testid="llm-tab:immediate-badge" className="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full border border-transparent bg-secondary px-2.5 text-xs font-semibold text-secondary-foreground">
+    <span data-testid="llm-tab:immediate-badge" className="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full border border-transparent bg-secondary px-2.5 text-micro font-semibold text-secondary-foreground">
       {t("llmTab.immediateApply")}
     </span>
   );
@@ -985,7 +985,7 @@ export function SystemSubagentModelSelect({ id, snapshot, value, unsetLabel, pla
           if (model) onChange(model);
         }}
       />
-      {selectedDestination && <p data-testid={`${id}-destination`} className="break-all text-xs text-muted-foreground">{selectedDestination}</p>}
+      {selectedDestination && <p data-testid={`${id}-destination`} className="break-all text-micro text-muted-foreground">{selectedDestination}</p>}
     </div>
   );
 }
@@ -1241,7 +1241,7 @@ function UnifiedModelSelect({
             placeholder={t("llmTab.modelSearchPlaceholder")}
             aria-label={t("llmTab.modelSearchAriaLabel")}
             data-testid="llm-tab:model-search"
-            className="h-8 text-xs"
+            className="h-8 text-micro"
           />
         </div>
         {leadingOption && (
@@ -1273,14 +1273,14 @@ function UnifiedModelSelect({
           </SelectGroup>
         ))}
         {options.length === 0 && (
-          <div className="px-2 py-3 text-center text-xs text-muted-foreground" data-testid="llm-tab:model-none">
+          <div className="px-2 py-3 text-center text-micro text-muted-foreground" data-testid="llm-tab:model-none">
             {t("llmTab.modelNoConnectedProvider")}
           </div>
         )}
         <div
           aria-live="polite"
           role="status"
-          className={normalizedQuery ? "px-2 py-2 text-center text-xs text-muted-foreground" : "sr-only"}
+          className={normalizedQuery ? "px-2 py-2 text-center text-micro text-muted-foreground" : "sr-only"}
           data-testid="llm-tab:model-search-status"
         >
           {normalizedQuery && (matches.size === 0 ? (
@@ -1290,7 +1290,7 @@ function UnifiedModelSelect({
       </SelectContent>
     </Select>
     {selectedOption && modelBillingDisclosure(selectedOption.billingRoute, t) ? (
-      <p className="text-xs text-muted-foreground" data-testid="llm-tab:model-billing">
+      <p className="text-micro text-muted-foreground" data-testid="llm-tab:model-billing">
         {modelBillingDisclosure(selectedOption.billingRoute, t)}
       </p>
     ) : null}
@@ -2700,7 +2700,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       const logout = subscription.props.actions.logout;
       return (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/(--opacity-muted) px-3 py-2 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/(--opacity-muted) px-3 py-2 text-micro text-muted-foreground"
           data-testid={`llm-tab:other-credential:${row.id}:subscription`}
         >
           <span>{t("subscriptionProvidersSection.otherSubscriptionSignedIn", { plan: view.descriptor.planName })}</span>
@@ -2709,7 +2709,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               type="button"
               size="sm"
               variant="ghost"
-              className="h-7 text-xs text-destructive"
+              className="h-7 text-micro text-destructive"
               disabled={Boolean(view.busyAction) || view.refreshPending === true}
               data-testid={`llm-tab:other-credential:${row.id}:sign-out`}
               onClick={() => {
@@ -2757,7 +2757,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         )}
         {rowVendorId !== "vertex-ai" && endpointIsUserSupplied(rowVendorId, rowInfo, rowEndpointLocked) && (
           <div className="space-y-2" data-setting-row={`llm.vendors.${rowVendorId}.baseUrl`}>
-            <Label className="text-sm font-medium">
+            <Label className="text-body-sm font-medium">
               {t("llmTab.endpointBaseUrlLabel")} *
             </Label>
             <Input
@@ -2781,13 +2781,13 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         )}
         {rowVendorId === "vertex-ai" && (
           <div className="space-y-2 rounded-md border p-3">
-            <p className="text-sm font-medium">{t("llmTab.vertexTitle")}</p>
+            <p className="text-body-sm font-medium">{t("llmTab.vertexTitle")}</p>
             <p className="text-dense text-muted-foreground">
               {t("llmTab.vertexAuthDesc1")}<code>gcloud auth application-default login</code>{t("llmTab.vertexAuthDesc2")}
               {t("llmTab.vertexAuthDesc3")}<code>GOOGLE_APPLICATION_CREDENTIALS</code>{t("llmTab.vertexAuthDesc4")}
             </p>
             <div className="space-y-1" data-setting-row={`llm.vendors.${rowVendorId}.vertexProject`}>
-              <Label className="text-xs text-muted-foreground">{t("llmTab.gcpProjectIdLabel")}</Label>
+              <Label className="text-micro text-muted-foreground">{t("llmTab.gcpProjectIdLabel")}</Label>
               <Input
                 data-setting-id={`llm.vendors.${rowVendorId}.vertexProject`}
                 value={draft.vertexProject}
@@ -2796,7 +2796,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               />
             </div>
             <div className="space-y-1" data-setting-row={`llm.vendors.${rowVendorId}.vertexLocation`}>
-              <Label className="text-xs text-muted-foreground">
+              <Label className="text-micro text-muted-foreground">
                 {t("llmTab.vertexLocationLabel", { optional: t("llmTab.optional") })}
               </Label>
               <Input
@@ -2816,14 +2816,14 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             data-api-key-required={rowNeedsApiKey ? "true" : "false"}
           >
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Label className="min-w-0 text-sm font-medium" data-testid="llm-tab:api-key-label">
+              <Label className="min-w-0 text-body-sm font-medium" data-testid="llm-tab:api-key-label">
               {row.label} {t("llmTab.apiKey")}
               {!rowNeedsApiKey ? ` (${t("llmTab.optional")})` : ""}
             </Label>
               {rowHasKey ? (
-                <Badge variant="default" data-testid="llm-tab:api-key-status" className="h-5 shrink-0 whitespace-nowrap px-2.5 text-xs">{t("llmTab.apiKeySet")}</Badge>
+                <Badge variant="default" data-testid="llm-tab:api-key-status" className="h-5 shrink-0 whitespace-nowrap px-2.5 text-micro">{t("llmTab.apiKeySet")}</Badge>
               ) : (
-                <Badge variant="secondary" data-testid="llm-tab:api-key-status" className="h-5 shrink-0 whitespace-nowrap px-2.5 text-xs">
+                <Badge variant="secondary" data-testid="llm-tab:api-key-status" className="h-5 shrink-0 whitespace-nowrap px-2.5 text-micro">
                   {rowNeedsApiKey ? t("llmTab.apiKeyNotSet") : t("llmTab.optional")}
                 </Badge>
               )}
@@ -2831,7 +2831,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-7 text-xs text-destructive"
+                  className="h-7 text-micro text-destructive"
                   onClick={() => deleteRowKey(row)}
                 >
                   {t("llmTab.delete")}
@@ -2839,7 +2839,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               )}
             </div>
             {apiModelBillingRoute(rowVendorId, rowNeedsApiKey, rowHasKey).kind === "api-key" ? (
-              <p className="text-xs text-muted-foreground" data-testid="llm-tab:api-billing-disclosure">
+              <p className="text-micro text-muted-foreground" data-testid="llm-tab:api-billing-disclosure">
                 {t("modelBilling.apiKey")}
               </p>
             ) : null}
@@ -3089,13 +3089,13 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
 
   const connectionsList = (
     <div className="space-y-3" data-testid="llm-tab:connections" ref={connectionsRef}>
-      <p className="rounded-md border bg-muted/(--opacity-muted) px-3 py-2 text-xs text-muted-foreground">
+      <p className="rounded-md border bg-muted/(--opacity-muted) px-3 py-2 text-micro text-muted-foreground">
         {t("subscriptionProvidersSection.securityNotice")}
       </p>
       {subscription.props.apiChatError ? (
         <p
           role="alert"
-          className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
+          className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
           data-testid="llm-tab:connections-error"
         >
           {t(ERROR_MESSAGE_KEYS[subscription.props.apiChatError])}
@@ -3187,7 +3187,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 {saveFailedRowIds.includes(row.id) ? (
                   <p
                     role="alert"
-                    className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
+                    className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
                     data-testid={`llm-tab:connection-save-failed:${row.id}`}
                   >
                     {t("llmTab.connectionSaveFailed")}
@@ -3202,7 +3202,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       <div className="flex flex-wrap items-center gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="outline" className="h-7 gap-1.5 text-xs" data-testid="llm-tab:add-provider">
+            <Button type="button" size="sm" variant="outline" className="h-7 gap-1.5 text-micro" data-testid="llm-tab:add-provider">
               <Plus className="size-3.5" aria-hidden={true} />
               {t("llmTab.addProvider")}
             </Button>
@@ -3222,7 +3222,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             {PROVIDER_PICKER_GROUPS.map((group) => (
               <div key={group}>
                 {group === "custom" ? <DropdownMenuSeparator /> : null}
-                <h3 className="px-2 py-1.5 text-xs font-semibold text-muted-foreground" data-provider-group={group}>{t(PROVIDER_GROUP_LABEL_KEYS[group])}</h3>
+                <h3 className="px-2 py-1.5 text-micro font-semibold text-muted-foreground" data-provider-group={group}>{t(PROVIDER_GROUP_LABEL_KEYS[group])}</h3>
                 {pickerEntries.filter((entry) => entry.group === group).map((entry) => {
                   const runtime = isSubscriptionRuntimeId(entry.id) ? entry.id : undefined;
                   const runtimeRowId = runtime ? SUBSCRIPTION_RUNTIME_ROW_PARTNER[runtime] ?? runtime : undefined;
@@ -3274,7 +3274,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         title={t("llmTab.pageTitle")}
         description={t("llmTab.pageDescription")}
       />
-      {persistence.error && <p role="alert" data-testid="llm-settings-persist-error" className="text-xs text-destructive">{persistence.error}</p>}
+      {persistence.error && <p role="alert" data-testid="llm-settings-persist-error" className="text-micro text-destructive">{persistence.error}</p>}
 
       {/* Provider configuration — API keys and endpoint settings are edited
           directly here. */}
@@ -3287,7 +3287,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             type="button"
             size="sm"
             variant="outline"
-            className="h-7 gap-1.5 text-xs"
+            className="h-7 gap-1.5 text-micro"
             data-testid="llm-tab:marketplace-providers"
             onClick={onOpenMarketplace}
           >
@@ -3303,7 +3303,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         >
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="model-select" className="text-sm font-medium">{t("llmTab.model")}</Label>
+              <Label htmlFor="model-select" className="text-body-sm font-medium">{t("llmTab.model")}</Label>
               <div className="flex items-center gap-1">
                 {onOpenMarketplace && (
                   <Tooltip>
@@ -3312,7 +3312,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-7 gap-1.5 px-2 text-xs"
+                        className="h-7 gap-1.5 px-2 text-micro"
                         data-testid="llm-tab:marketplace-models"
                         onClick={onOpenMarketplace}
                       >
@@ -3368,10 +3368,10 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                   <SelectItem value="unsupported">{t("llmTab.imageInputUnsupported")}</SelectItem>
                 </SelectContent>
               </Select>
-              <p id="model-image-input-help" className="break-words text-xs text-muted-foreground">
+              <p id="model-image-input-help" className="break-words text-micro text-muted-foreground">
                 {t("llmTab.imageInputHelp", { model: activeModelValue })}
               </p>
-              {imageInputError === imageInputSelection && <p role="alert" className="text-xs text-destructive">{t("llmTab.imageInputSaveFailed")}</p>}
+              {imageInputError === imageInputSelection && <p role="alert" className="text-micro text-destructive">{t("llmTab.imageInputSaveFailed")}</p>}
             </div>
           )}
           {connectionsList}
@@ -3394,14 +3394,14 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             disabled={!settingsLoaded || !compactionSnapshot || compactionSaving}
             onChange={(model) => { void handleCompactionModelChange(model ?? null); }}
           />
-          <p id="compaction-model-description" className="text-xs text-muted-foreground">
+          <p id="compaction-model-description" className="text-micro text-muted-foreground">
             {t("compactionSettings.description")}
           </p>
           {(compactionUnavailableSelection || (compactionModel && compactionSnapshot && !compactionSnapshot.modelOptions.some(
             (option) => sameSystemSubagentModel(option, compactionModel),
-          ))) && <p role="alert" data-testid="compaction-model-unavailable" className="text-xs text-destructive">{t("compactionSettings.selectedUnavailable")}</p>}
-          {compactionOptionsFailed && <p role="alert" className="text-xs text-destructive">{t("permissionJudge.readFailed")}</p>}
-          {compactionSaveFailed && <p role="alert" className="text-xs text-destructive">{t("compactionSettings.saveFailed")}</p>}
+          ))) && <p role="alert" data-testid="compaction-model-unavailable" className="text-micro text-destructive">{t("compactionSettings.selectedUnavailable")}</p>}
+          {compactionOptionsFailed && <p role="alert" className="text-micro text-destructive">{t("permissionJudge.readFailed")}</p>}
+          {compactionSaveFailed && <p role="alert" className="text-micro text-destructive">{t("compactionSettings.saveFailed")}</p>}
         </div>
       </SettingsSection>
 
@@ -3431,12 +3431,12 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             <div data-setting-row={`llm.vendors.${vendor}.thinkingBudgetTokens`} className="space-y-2">
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <Label className="text-xs text-muted-foreground">{t("llmTab.reasoningEffortLabel")}</Label>
+                  <Label className="text-micro text-muted-foreground">{t("llmTab.reasoningEffortLabel")}</Label>
                   <SettingsHelpPopover ariaLabel={t("llmTab.reasoningEffortLabel")}>
                     {t("llmTab.reasoningEffortDesc")}
                   </SettingsHelpPopover>
                 </span>
-                <span className="text-xs font-medium tabular-nums">
+                <span className="text-micro font-medium tabular-nums">
                   {reasoningBudgetLabel(thinkingBudget, reasoningDepths)}
                   <span className="ml-2 text-muted-foreground">
                     · {t("llmTab.reasoningBudgetTokens", { count: formatTokensExact(thinkingBudget) })}
@@ -3499,7 +3499,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         >
           {fallbackOpen && (
             <div id="fallback-chain-content" className="min-w-0 space-y-3">
-              {marketplaceProviderPresetId && <p className="text-xs text-muted-foreground" role="status">{t("llmTab.fallbackPresetUnavailable")}</p>}
+              {marketplaceProviderPresetId && <p className="text-micro text-muted-foreground" role="status">{t("llmTab.fallbackPresetUnavailable")}</p>}
               {fallbackDirty && <Badge variant="secondary">{t("llmTab.unsavedChanges")}</Badge>}
               {fallbackChain.map((entry, idx) => {
                 const trimmedFallbackModel = entry.model.trim();
@@ -3533,7 +3533,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                         };
                         setFallbackChain(next);
                       }}
-                      triggerClassName="w-full text-xs sm:w-36"
+                      triggerClassName="w-full text-micro sm:w-36"
                       vendorOptions={visibleVendorsFor()}
                       disabledOptionIds={marketplaceProviderPresetId ? ["openai-compatible"] : []}
                     />
@@ -3545,7 +3545,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                         setFallbackChain(next);
                       }}
                     >
-                      <SelectTrigger className="min-w-0 flex-1 text-xs">
+                      <SelectTrigger className="min-w-0 flex-1 text-micro">
                         <SelectValue
                           placeholder={retiredFallbackModel && fallbackRetirement
                             ? retiredModelPlaceholder(t, fallbackRetirement, retiredFallbackModel)
@@ -3583,7 +3583,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-8 self-end text-xs text-destructive sm:self-auto"
+                      className="h-8 self-end text-micro text-destructive sm:self-auto"
                       onClick={() => setFallbackChain((c) => c.filter((_, i) => i !== idx))}
                     >
                       {t("llmTab.delete")}
@@ -3594,7 +3594,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 text-xs"
+                className="h-8 text-micro"
                 onClick={() => setFallbackChain((c) => [
                   ...c,
                   { provider: "openai", model: "" },

@@ -120,7 +120,7 @@ function DetailHeader({ target }: { target: ChatPreviewTarget }) {
     <div className="min-w-0">
       <div className="flex min-w-0 items-center gap-2">
         <span className="text-muted-foreground">{targetIcon(target.kind)}</span>
-        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{target.title}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-body-sm font-semibold">{target.title}</h3>
       </div>
       <div className="mt-1 flex flex-wrap gap-1 text-dense text-muted-foreground">
         <Badge variant="outline" className="px-1 py-0 text-tiny">{target.kind}</Badge>
@@ -178,7 +178,7 @@ function OpenInDefaultAppButton({ path }: { path: string }) {
         <ExternalLink className="h-3.5 w-3.5" />
         <span>{t("chatPreviewRail.openFile")}</span>
       </Button>
-      {errorKey ? <p role="alert" className="w-full basis-full text-xs text-destructive" data-testid="preview-image-open-error">{t(errorKey)}</p> : null}
+      {errorKey ? <p role="alert" className="w-full basis-full text-micro text-destructive" data-testid="preview-image-open-error">{t(errorKey)}</p> : null}
     </>
   );
 }
@@ -282,7 +282,7 @@ export function PreviewBody({
         <div className="overflow-hidden rounded-md border bg-muted/(--opacity-muted)">
           <img src={target.dataUrl} alt={target.title} className="max-h-[28rem] w-full object-contain" />
         </div>
-        <div className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{target.path}</div>
+        <div className="text-micro text-muted-foreground [overflow-wrap:anywhere]">{target.path}</div>
         <div className="flex flex-wrap gap-2">
           <OpenInDefaultAppButton path={target.path} />
           <CopyButton value={rawText} />
@@ -301,7 +301,7 @@ export function PreviewBody({
 
   if (target.kind === "plugin") {
     return (
-      <div className="space-y-3 text-xs">
+      <div className="space-y-3 text-micro">
         <McpAppView payload={target.payload} />
         <dl className="space-y-2 rounded-md border bg-muted/(--opacity-muted) p-3">
           <div>
@@ -337,9 +337,9 @@ export function PreviewBody({
 
   return (
     <div className="space-y-3">
-      {loadError ? <div className="text-xs text-destructive">{loadError}</div> : null}
+      {loadError ? <div className="text-micro text-destructive">{loadError}</div> : null}
       {target.kind === "tool-result" && target.isStub && loadedStub == null && !loadError ? (
-        <div className="text-xs text-muted-foreground">{t("chatPreviewRail.loadingFullResult")}</div>
+        <div className="text-micro text-muted-foreground">{t("chatPreviewRail.loadingFullResult")}</div>
       ) : null}
       <PreviewContent descriptor={{ text: rawText, filename: target.title }} />
       <CopyButton value={rawText} />
@@ -468,8 +468,8 @@ export function UrlDocumentViewer({
   if (!url) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-background">
-        <div className="border-b bg-muted/(--opacity-muted) px-3 py-2 text-xs font-medium">{target.title}</div>
-        <div className="min-h-0 flex-1 overflow-auto p-3 text-xs">
+        <div className="border-b bg-muted/(--opacity-muted) px-3 py-2 text-micro font-medium">{target.title}</div>
+        <div className="min-h-0 flex-1 overflow-auto p-3 text-micro">
           <TextBlock text={target.url} />
           <CopyButton value={target.url} />
         </div>

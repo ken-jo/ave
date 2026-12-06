@@ -21,8 +21,8 @@ import {
 type JudgeStage = PermissionJudgeSettings["chain"][number];
 type JudgeTransport = "builtin-llm" | "command" | "url";
 
-const SELECT_CLASS = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
-const TEXTAREA_CLASS = "min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
+const SELECT_CLASS = "h-9 w-full rounded-md border border-input bg-background px-3 text-body-sm";
+const TEXTAREA_CLASS = "min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-body-sm";
 
 function nextStage(chain: readonly JudgeStage[]): JudgeStage {
   let number = 1;
@@ -232,20 +232,20 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
 
   return (
     <SettingsSection data-settings-section="permissions-judge" title={t("permissionJudge.title")} description={t("permissionJudge.description")}>
-      {errorText && <p role={error === "read" ? "status" : "alert"} className="text-sm text-destructive">{errorText}</p>}
+      {errorText && <p role={error === "read" ? "status" : "alert"} className="text-body-sm text-destructive">{errorText}</p>}
       {error === "read" && <Button type="button" variant="outline" onClick={reload}>{t("permissionJudge.retry")}</Button>}
-      {!draft && !error && <p role="status" className="text-sm text-muted-foreground">{t("permissionJudge.loading")}</p>}
+      {!draft && !error && <p role="status" className="text-body-sm text-muted-foreground">{t("permissionJudge.loading")}</p>}
       {snapshot?.storedChainRejected === true && (
-        <p role="alert" data-testid="permission-judge-chain-rejected" className="text-sm text-destructive">
+        <p role="alert" data-testid="permission-judge-chain-rejected" className="text-body-sm text-destructive">
           {t("permissionJudge.storedChainRejected")}
         </p>
       )}
       {snapshot && snapshot.issues.length > 0 && (
-        <p role="status" className="text-sm text-warning">{t("permissionJudge.warnings", { count: snapshot.issues.length })}</p>
+        <p role="status" className="text-body-sm text-warning">{t("permissionJudge.warnings", { count: snapshot.issues.length })}</p>
       )}
       {externalChange && (
         <div className="space-y-2">
-          <p role="status" className="text-sm text-warning">{t("permissionJudge.externalChange")}</p>
+          <p role="status" className="text-body-sm text-warning">{t("permissionJudge.externalChange")}</p>
           <Button type="button" variant="outline" disabled={busy} onClick={reload}>{t("permissionJudge.reload")}</Button>
         </div>
       )}
@@ -266,9 +266,9 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
                 unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
                 onChange={(model) => void persist({ model: model ?? null })}
               />
-              <p className="text-xs text-muted-foreground">{t("permissionJudge.reviewerModelHelp")}</p>
+              <p className="text-micro text-muted-foreground">{t("permissionJudge.reviewerModelHelp")}</p>
               {snapshot?.reviewerModelUnavailable === true && !(pendingPatch && "model" in pendingPatch) && (
-                <p role="alert" data-testid="permission-reviewer-model-unavailable" className="text-sm text-destructive">
+                <p role="alert" data-testid="permission-reviewer-model-unavailable" className="text-body-sm text-destructive">
                   {t("permissionJudge.reviewerModelUnavailable")}
                 </p>
               )}
@@ -288,12 +288,12 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
                 <option value="shadow">{t("permissionJudge.shadow")}</option>
                 <option value="active">{t("permissionJudge.active")}</option>
               </select>
-              <p className="text-xs text-muted-foreground">{t("permissionJudge.modeHelp")}</p>
+              <p className="text-micro text-muted-foreground">{t("permissionJudge.modeHelp")}</p>
             </div>
             {draft.chain.length > 0 && (
               <>
                 <fieldset className="flex flex-wrap gap-4" data-setting-id="permissions.judge.categories">
-                  <legend className="mb-2 text-sm font-medium">{t("permissionJudge.categories")}</legend>
+                  <legend className="mb-2 text-body-sm font-medium">{t("permissionJudge.categories")}</legend>
                   {(["shell", "write", "network"] as const).map((category) => (
                     <Label key={category} className="flex items-center gap-2">
                       <input type="checkbox" checked={controls.categories[category]} disabled={busy} onChange={(event) => void persist({ categories: { ...snapshot.settings.categories, [category]: event.target.checked } })} />
@@ -301,7 +301,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
                     </Label>
                   ))}
                 </fieldset>
-                <p className="text-xs text-muted-foreground">{t("permissionJudge.chainHelp")}</p>
+                <p className="text-micro text-muted-foreground">{t("permissionJudge.chainHelp")}</p>
                 <ol className="space-y-3" data-setting-id="permissions.judge.chain">
                   {draft.chain.map((stage, index) => {
                     const transport = transportFor(stage);
@@ -309,7 +309,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
                     return (
                       <li key={index} className="space-y-3 rounded-md border p-3" aria-label={t("permissionJudge.stage", { number: index + 1 })}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-sm font-medium">{t("permissionJudge.stage", { number: index + 1 })}</span>
+                          <span className="text-body-sm font-medium">{t("permissionJudge.stage", { number: index + 1 })}</span>
                           <div className="flex gap-2">
                             <Button type="button" variant="outline" size="sm" disabled={index === 0} onClick={() => moveStage(index, -1)} aria-label={t("permissionJudge.moveUpStage", { number: index + 1 })}>{t("permissionJudge.moveUp")}</Button>
                             <Button type="button" variant="outline" size="sm" disabled={index === draft.chain.length - 1} onClick={() => moveStage(index, 1)} aria-label={t("permissionJudge.moveDownStage", { number: index + 1 })}>{t("permissionJudge.moveDown")}</Button>
@@ -387,13 +387,13 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
                 </ol>
               </>
             )}
-            {dirtyRef.current && <p role="status" className="text-sm text-warning">{t("permissionJudge.chainUnsaved")}</p>}
+            {dirtyRef.current && <p role="status" className="text-body-sm text-warning">{t("permissionJudge.chainUnsaved")}</p>}
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" disabled={draft.chain.length >= MAX_PERMISSION_JUDGE_STAGES} onClick={() => update({ ...draft, mode: draft.chain.length ? draft.mode : DEFAULT_PERMISSION_JUDGE_MODE, chain: [...draft.chain, nextStage(draft.chain)] })}>{t("permissionJudge.addStage")}</Button>
               <Button type="submit" disabled={busy || !dirtyRef.current}>{savingChain ? t("permissionJudge.saving") : t("permissionJudge.save")}</Button>
             </div>
           </fieldset>
-          {saved && <p role="status" className="text-sm text-muted-foreground">{t("permissionJudge.saved")}</p>}
+          {saved && <p role="status" className="text-body-sm text-muted-foreground">{t("permissionJudge.saved")}</p>}
         </form>
       )}
     </SettingsSection>

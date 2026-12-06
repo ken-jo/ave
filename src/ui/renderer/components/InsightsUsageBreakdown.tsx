@@ -17,7 +17,7 @@ function byTokensDesc<T extends { totalTokens?: number }>(rows: readonly T[] | u
 function UsageTable({ testId, label, children }: { testId: string; label: string; children: ReactNode }) {
   const { t } = useTranslation();
   return (
-    <table data-testid={testId} className="w-full text-xs">
+    <table data-testid={testId} className="w-full text-micro">
       <thead>
         <tr className="text-left text-muted-foreground">
           <th className="pb-1 font-medium">{label}</th>
@@ -57,8 +57,8 @@ export function InsightsUsageBreakdown({
         className="min-w-0 overflow-hidden rounded-md border bg-background"
       >
         <header className="border-b px-3 py-2">
-          <h3 className="text-sm font-semibold text-foreground">{t("usageDashboard.perVendor")}</h3>
-          <p className="text-xs text-muted-foreground">{monthLabel}</p>
+          <h3 className="text-body-sm font-semibold text-foreground">{t("usageDashboard.perVendor")}</h3>
+          <p className="text-micro text-muted-foreground">{monthLabel}</p>
         </header>
         <div className="max-h-64 space-y-3 overflow-y-auto p-3">
           {apiProviders.length > 0 ? (
@@ -74,7 +74,7 @@ export function InsightsUsageBreakdown({
 
           {subscriptionProviders.length > 0 ? (
             <div className={apiProviders.length > 0 ? "border-t pt-3" : undefined}>
-              <p className="mb-1 text-xs font-medium text-muted-foreground">
+              <p className="mb-1 text-micro font-medium text-muted-foreground">
                 {t("usageDashboard.subscriptionUsageTitle")}
               </p>
               <UsageTable testId="insights-subscription-provider-usage" label={t("usageDashboard.subscriptionRuntime")}>
@@ -89,7 +89,7 @@ export function InsightsUsageBreakdown({
           ) : null}
 
           {apiProviders.length === 0 && subscriptionProviders.length === 0 ? (
-            <p className="text-xs text-muted-foreground">{stateMessage}</p>
+            <p className="text-micro text-muted-foreground">{stateMessage}</p>
           ) : null}
         </div>
       </section>
@@ -99,8 +99,8 @@ export function InsightsUsageBreakdown({
         className="min-w-0 overflow-hidden rounded-md border bg-background"
       >
         <header className="border-b px-3 py-2">
-          <h3 className="text-sm font-semibold text-foreground">{t("usageDashboard.perModel")}</h3>
-          <p className="text-xs text-muted-foreground">{monthLabel}</p>
+          <h3 className="text-body-sm font-semibold text-foreground">{t("usageDashboard.perModel")}</h3>
+          <p className="text-micro text-muted-foreground">{monthLabel}</p>
         </header>
         <div className="max-h-64 space-y-3 overflow-y-auto p-3">
           {apiModels.length > 0 ? (
@@ -118,7 +118,7 @@ export function InsightsUsageBreakdown({
 
           {subscriptionModels.length > 0 ? (
             <div className={apiModels.length > 0 ? "border-t pt-3" : undefined}>
-              <p className="mb-1 text-xs font-medium text-muted-foreground">
+              <p className="mb-1 text-micro font-medium text-muted-foreground">
                 {t("usageDashboard.subscriptionUsageTitle")}
               </p>
               <UsageTable testId="insights-subscription-model-usage" label={t("usageDashboard.colModel")}>
@@ -135,7 +135,7 @@ export function InsightsUsageBreakdown({
           ) : null}
 
           {apiModels.length === 0 && subscriptionModels.length === 0 ? (
-            <p className="text-xs text-muted-foreground">{stateMessage}</p>
+            <p className="text-micro text-muted-foreground">{stateMessage}</p>
           ) : null}
         </div>
       </section>

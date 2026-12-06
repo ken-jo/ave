@@ -91,8 +91,10 @@ export const DockedPanelColumn = forwardRef<HTMLDivElement, {
         ...(motion.present ? {} : { display: "none" }),
       }}
       className={[
-        // This card is inside a pane; its surrounding air uses the inter-card gap rather than the window inset.
-        "z-40 flex min-w-0 shrink-0 origin-right justify-end p-(--shell-card-gap) will-change-[width,opacity,transform]",
+        // Docked, the panel is part of the pane and shares its edge: no air, no card of its own (see WorkPanelCard). Floating over
+        // the conversation, it is a card with the inter-card gap around it rather than the window inset.
+        "group/dock z-40 flex min-w-0 shrink-0 origin-right justify-end will-change-[width,opacity,transform]",
+        mode === "docked" ? "" : "p-(--shell-card-gap)",
         floating ? "absolute inset-y-0 right-0" : "relative self-stretch",
         resizing
           ? "transition-none"
@@ -121,9 +123,9 @@ export const DockedPanelColumn = forwardRef<HTMLDivElement, {
 });
 
 /**
- * The panel itself: a raised card — the floating sidebar's own recipe — filling the box its column reserves for it (the
- * column carries the card's insets), so a docked panel and a floating one are one surface at two positions. Its leading
- * edge resizes the column.
+ * The panel itself, filling the box its column reserves for it. Floating over the conversation it is a raised card — the
+ * floating sidebar's own recipe, with the column carrying its insets. Docked, it is a region of the pane: flush with the
+ * pane's border, divided from the conversation by one hairline. Its leading edge resizes the column.
  */
 export function WorkPanelCard({
   testId, className, width, minWidth, maxWidth, onWidthChange, onWidthCommit, resizeElementRef, splitterTestId, children,
@@ -145,6 +147,10 @@ export function WorkPanelCard({
       data-testid={testId}
       className={[
         "ave-surface-raised h-full w-full min-h-0 min-w-0 overflow-hidden rounded-(--shell-card-radius) bg-card backdrop-blur",
+        // Docked inside the pane, the pane's border is the one outer edge (DESIGN.md: no box-in-box), so the card drops its own
+        // raised edge and corners and keeps a single hairline against the conversation.
+        "group-data-[panel-mode=docked]/dock:rounded-none group-data-[panel-mode=docked]/dock:shadow-none",
+        "group-data-[panel-mode=docked]/dock:border-s group-data-[panel-mode=docked]/dock:border-(--hairline)",
         className,
       ].join(" ")}
     >

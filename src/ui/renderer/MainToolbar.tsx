@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Kbd } from "../../components/ui/kbd.js";
 import { ArrowDownToLine, Download, RefreshCw, Wrench, X, MoreHorizontal } from "lucide-react";
 import { Button } from "../../components/ui/button.js";
 import { Badge } from "../../components/ui/badge.js";
@@ -102,7 +103,7 @@ export function MainToolbar({
             title={t("mainToolbar.devToolsTooltip")}
             ariaLabel={t("mainToolbar.devToolsTitle")}
             trailing={
-              <kbd className="rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-1 text-tiny">⇧⌘D</kbd>
+              <Kbd tone="inherit">⇧⌘D</Kbd>
             }
             onClick={onOpenDevTools}
             testId="dev-tools-toggle"

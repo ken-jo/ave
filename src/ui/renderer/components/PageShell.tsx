@@ -27,12 +27,12 @@ export function SettingsHelpPopover({
           type="button"
           aria-label={ariaLabel}
           data-testid={testId}
-          className="inline-flex size-(--chrome-icon-button) shrink-0 items-center justify-center rounded-full border border-border text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          className="inline-flex size-(--chrome-icon-button) shrink-0 items-center justify-center rounded-full border border-border text-micro font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           ?
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 text-sm leading-6 text-muted-foreground">
+      <PopoverContent align="start" className="w-80 text-body-sm leading-6 text-muted-foreground">
         {children}
       </PopoverContent>
     </Popover>
@@ -97,7 +97,7 @@ export function PageShell({
                     </h2>
                   ) : null}
                   {description ? (
-                    <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
+                    <p className="max-w-3xl text-body-sm leading-6 text-muted-foreground">
                       {description}
                     </p>
                   ) : null}
@@ -210,7 +210,7 @@ export function SettingsSection({
         <header className="mb-4 flex min-w-0 items-start justify-between gap-4">
           <div className="min-w-0 space-y-1">
             {title ? (
-              <h3 className="flex min-w-0 items-center gap-2 text-base font-semibold leading-6 text-foreground">
+              <h3 className="flex min-w-0 items-center gap-2 text-body font-semibold leading-6 text-foreground">
                 <span className="min-w-0 truncate">{title}</span>
                 {description ? (
                   <SettingsHelpPopover
@@ -224,7 +224,7 @@ export function SettingsSection({
               </h3>
             ) : null}
             {!title && description ? (
-              <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{description}</p>
+              <p className="max-w-3xl text-body-sm leading-6 text-muted-foreground">{description}</p>
             ) : null}
           </div>
           {actions ? <div className="shrink-0">{actions}</div> : null}

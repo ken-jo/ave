@@ -23,7 +23,7 @@ export function RewindDialog({ open, onCancel, onRestore }: {
           <DialogTitle>{t("codeRewind.title")}</DialogTitle>
           <DialogDescription>{t("codeRewind.description")}</DialogDescription>
         </DialogHeader>
-        <p className="text-sm text-muted-foreground">{t("codeRewind.limits", {
+        <p className="text-body-sm text-muted-foreground">{t("codeRewind.limits", {
           turns: CODE_CHECKPOINT_POLICY.maxSessionTurns,
           storage: CODE_CHECKPOINT_POLICY.maxStorageBytes / (1024 * 1024),
           file: CODE_CHECKPOINT_POLICY.maxFileBytes / (1024 * 1024),

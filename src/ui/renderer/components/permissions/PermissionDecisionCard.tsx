@@ -27,8 +27,8 @@ export function ReviewRow({
       className="grid min-w-0 grid-cols-1 gap-1 border-b px-3 py-2 last:border-b-0 sm:grid-cols-[112px_minmax(0,1fr)] sm:gap-3"
       data-testid={testId}
     >
-      <b className="text-xs">{label}</b>
-      <div className="min-w-0 break-words text-xs leading-relaxed">
+      <b className="text-micro">{label}</b>
+      <div className="min-w-0 break-words text-micro leading-relaxed">
         {children}
       </div>
     </div>

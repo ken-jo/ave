@@ -151,9 +151,9 @@ export function MemoryEmbeddingsSection({ api }: { api: MemoryMapApi }) {
   }]);
   const downloading = !localRuntimeRefusal && status?.status === "downloading";
   return <section data-settings-section="memory-embeddings" tabIndex={-1} aria-labelledby="memory-embeddings-heading" className="space-y-3 rounded-lg border p-4">
-    <h2 id="memory-embeddings-heading" className="text-sm font-semibold">{t("memoryEmbeddings.title")}</h2>
-    <p className="text-xs text-muted-foreground">{t("memoryEmbeddings.localDefault")}</p>
-    <fieldset {...sourceControl} className="space-y-3 text-xs">
+    <h2 id="memory-embeddings-heading" className="text-body-sm font-semibold">{t("memoryEmbeddings.title")}</h2>
+    <p className="text-micro text-muted-foreground">{t("memoryEmbeddings.localDefault")}</p>
+    <fieldset {...sourceControl} className="space-y-3 text-micro">
       <legend>{t('memoryEmbeddings.source')}</legend>
       <div className="flex gap-4">
         <label><input type="radio" name="memory-embedding-source" checked={source === 'local'} disabled={busy || !settings} onChange={() => void handleSave('local')}/>{t('memoryEmbeddings.local')}</label>
@@ -175,7 +175,7 @@ export function MemoryEmbeddingsSection({ api }: { api: MemoryMapApi }) {
         <p>{t('memoryEmbeddings.rebuildNotice')}</p>
       </>}
     </fieldset>
-    {localInferenceWithoutSandbox !== undefined && <div data-setting-id={LOCAL_INFERENCE_SETTING} className="space-y-1 text-xs">
+    {localInferenceWithoutSandbox !== undefined && <div data-setting-id={LOCAL_INFERENCE_SETTING} className="space-y-1 text-micro">
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={localInferenceWithoutSandbox} disabled={busy}
           aria-describedby={inferenceDescriptionId} onChange={event => void saveLocalInferencePreference(event.target.checked)} />
@@ -183,12 +183,12 @@ export function MemoryEmbeddingsSection({ api }: { api: MemoryMapApi }) {
       </label>
       <p id={inferenceDescriptionId} className="text-muted-foreground">{t("memoryEmbeddings.localInferenceWithoutSandboxDescription")}</p>
     </div>}
-    <p role="status" className="text-xs">{localRuntimeRefusal
+    <p role="status" className="text-micro">{localRuntimeRefusal
       ? t(MEMORY_MAP_ERROR_KEYS[localRuntimeRefusal])
       : <>{t(status ? `memoryEmbeddings.${status.status}` : "memoryEmbeddings.loading")}{status?.status === "ready" && revision ? ` · ${revision}` : ""}</>}</p>
-    {downloading && <div className="space-y-1 text-xs"><progress aria-label={t("memoryEmbeddings.downloading")} value={status.receivedBytes} max={Math.max(1, status.totalBytes)} className="w-full"/><p>{t("memoryEmbeddings.bytes", { received: status.receivedBytes.toLocaleString(), total: status.totalBytes.toLocaleString() })}</p></div>}
-    {error && <p role="alert" className="text-xs text-destructive">{t(`memoryMap.error.${error}`)}</p>}
-    {!localRuntimeRefusal && <p className="text-xs text-muted-foreground">{t("memoryEmbeddings.downloadNotice")}</p>}
+    {downloading && <div className="space-y-1 text-micro"><progress aria-label={t("memoryEmbeddings.downloading")} value={status.receivedBytes} max={Math.max(1, status.totalBytes)} className="w-full"/><p>{t("memoryEmbeddings.bytes", { received: status.receivedBytes.toLocaleString(), total: status.totalBytes.toLocaleString() })}</p></div>}
+    {error && <p role="alert" className="text-micro text-destructive">{t(`memoryMap.error.${error}`)}</p>}
+    {!localRuntimeRefusal && <p className="text-micro text-muted-foreground">{t("memoryEmbeddings.downloadNotice")}</p>}
     <div className="flex flex-wrap gap-2">
       {downloading ? <Button variant="outline" size="sm" onClick={() => void handleAction("cancel")}>{t("memoryEmbeddings.cancel")}</Button> : <>
         <Button size="sm" disabled={busy || Boolean(localRuntimeRefusal) || !status} onClick={() => void handleAction("download")}>{t(status?.status === "failed" ? "memoryEmbeddings.retry" : "memoryEmbeddings.download")}</Button>

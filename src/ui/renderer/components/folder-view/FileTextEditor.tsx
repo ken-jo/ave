@@ -32,7 +32,7 @@ export function FileTextEditor({ name, text, busy, onChange, onSave }: {
           onSave();
         }
       }}
-      className="min-h-0 w-full flex-1 resize-none overflow-auto bg-background px-4 py-3 font-mono text-xs leading-[1.55] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="min-h-0 w-full flex-1 resize-none overflow-auto bg-background px-4 py-3 font-mono text-micro leading-[1.55] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     />
   );
 }

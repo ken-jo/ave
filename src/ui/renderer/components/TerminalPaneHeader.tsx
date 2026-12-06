@@ -56,7 +56,7 @@ export function TerminalPaneHeader({ blocks, cwdNote, inline, access }: {
     );
   }
   return (
-    <div className="flex h-9 min-w-0 shrink-0 items-center gap-(--chrome-gap-tight) border-b border-border px-2 text-xs" data-testid="terminal-pane-header">
+    <div className="flex h-9 min-w-0 shrink-0 items-center gap-(--chrome-gap-tight) border-b border-border px-2 text-micro" data-testid="terminal-pane-header">
       {chip}
       <span className="min-w-0 flex-1 truncate font-mono text-dense text-muted-foreground" title={inline.cwd ?? undefined} data-testid="terminal-pane-cwd">
         {inline.cwd ? directoryName(inline.cwd) : ""}

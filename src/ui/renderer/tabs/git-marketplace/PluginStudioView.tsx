@@ -15,7 +15,7 @@ const COMPONENT = /^[a-z][a-z0-9-]{0,62}$/u;
 function DiagnosticGroup({ title, diagnostics }: { title: string; diagnostics: StudioDiagnostic[] }) {
   const { t } = useTranslation();
   if (!diagnostics.length) return null;
-  return <section className="space-y-1 rounded-md border p-3"><h4 className="text-sm font-semibold">{title}</h4><ul className="list-disc pl-5 text-xs">{diagnostics.map((item, index) => <li key={`${item.path}:${index}`}><code>{item.path}</code>: {isAgentPluginMcpDiagnostic(item.mcpDiagnostic)
+  return <section className="space-y-1 rounded-md border p-3"><h4 className="text-body-sm font-semibold">{title}</h4><ul className="list-disc pl-5 text-micro">{diagnostics.map((item, index) => <li key={`${item.path}:${index}`}><code>{item.path}</code>: {isAgentPluginMcpDiagnostic(item.mcpDiagnostic)
     ? t(`gitMarketplace.mcpDiagnostic.${item.mcpDiagnostic.reason}`) : item.message}</li>)}</ul></section>;
 }
 
@@ -47,30 +47,30 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
     <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" data-testid="plugin-studio:package-sheet">
       <DialogHeader><DialogTitle>{preview?.name} {installed?.authoredVersion}</DialogTitle><DialogDescription>{local ? <>{t("pluginStudio.localDevelopment")} · {t(local.scope === "project" ? "pluginStudio.projectScope" : "pluginStudio.profileScope")} · {local.path}</> : installed?.description}</DialogDescription></DialogHeader>
       {installed && <DiagnosticGroup title={t("pluginStudio.lost")} diagnostics={installed.diagnostics} />}
-      {installed?.generatedReceipt && <p className="break-all text-xs text-muted-foreground">{t("gitMarketplace.version.generatedReceipt", { receipt: installed.generatedReceipt })}</p>}
-      {installed?.incompatible && <p role="alert" className="text-sm text-destructive">
+      {installed?.generatedReceipt && <p className="break-all text-micro text-muted-foreground">{t("gitMarketplace.version.generatedReceipt", { receipt: installed.generatedReceipt })}</p>}
+      {installed?.incompatible && <p role="alert" className="text-body-sm text-destructive">
         {t("gitMarketplace.detail.incompatible", { version: installed.incompatible.minAppVersion, app: installed.incompatible.appVersion })}
       </p>}
-      {preview && <div className="space-y-3 text-sm">
-        {installed && <><p className="text-xs text-muted-foreground">{t("pluginStudio.installNoSource")}</p>
-        <p className="text-xs text-muted-foreground">{t("pluginStudio.provenanceNotice")}</p></>}
+      {preview && <div className="space-y-3 text-body-sm">
+        {installed && <><p className="text-micro text-muted-foreground">{t("pluginStudio.installNoSource")}</p>
+        <p className="text-micro text-muted-foreground">{t("pluginStudio.provenanceNotice")}</p></>}
         {installed?.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2">
-          <h4 className="font-mono text-xs font-semibold">{file.path}</h4>
-          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{file.text ?? t("pluginStudio.binaryFile")}</pre>
+          <h4 className="font-mono text-micro font-semibold">{file.path}</h4>
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-micro">{file.text ?? t("pluginStudio.binaryFile")}</pre>
         </section>)}
         {Object.entries(preview.components.mcpServers).filter(([name]) => !local || local.pendingMcp.includes(name)).map(([name, server]) => <label key={name} className="flex items-start gap-2 rounded-md border p-2">
           <Checkbox checked={Object.hasOwn(approved, name) && approved[name] === true} onCheckedChange={(checked) => setApproved((current) => ({ ...current, [name]: checked === true }))} />
-          <span className="text-xs"><strong>{local ? t("gitMarketplace.review.mcpConsent", { name }) : name}</strong> · {server.transport === "stdio" ? `${server.command} ${(server.args ?? []).join(" ")}` : server.url}
+          <span className="text-micro"><strong>{local ? t("gitMarketplace.review.mcpConsent", { name }) : name}</strong> · {server.transport === "stdio" ? `${server.command} ${(server.args ?? []).join(" ")}` : server.url}
             {!local && <><br />{t("pluginStudio.mcpConsent")}</>}</span>
         </label>)}
         {(local ? local.pendingHooks.length : preview.components.hooks.length) > 0 && <section className="space-y-2 rounded-md border p-3">
           <h4 className="font-semibold">{t("gitMarketplace.review.hookConsentTitle")}</h4>
-          <p className="text-xs text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
-          <p className="text-xs text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${preview.hookConfinement}`)}</p>
+          <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
+          <p className="text-micro text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${preview.hookConfinement}`)}</p>
           {preview.components.hooks.map((hook, index) => (!local || local.pendingHooks.includes(index)) && <label key={index} className="flex items-start gap-2" data-testid={`plugin-studio:hook-consent:${index}`}>
             <Checkbox checked={approvedHooks[index] === true}
               onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />
-            <span className="text-xs"><strong>{t("gitMarketplace.review.hookConsent", { event: hook.event })}</strong>
+            <span className="text-micro"><strong>{t("gitMarketplace.review.hookConsent", { event: hook.event })}</strong>
               <code className="block break-all">{JSON.stringify(hook.command)}</code>
               {hook.matcher && <span className="block">{hook.matcher}</span>}
               <span className="block">{t("gitMarketplace.review.hookTimeout", { timeout: hook.timeoutMs })}</span>
@@ -78,7 +78,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
             </span>
           </label>)}
         </section>}
-        {installed && installed.components.routineTemplates.length > 0 && <p className="text-xs text-muted-foreground">{t("pluginStudio.routineNotScheduled")}</p>}
+        {installed && installed.components.routineTemplates.length > 0 && <p className="text-micro text-muted-foreground">{t("pluginStudio.routineNotScheduled")}</p>}
         {failure && <p className="text-destructive" role="alert">{failure}</p>}
         <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={busy || (installed !== null && installed.incompatible !== null)} onClick={() => void install()} data-testid="plugin-studio:install-confirm">{t(local ? "pluginStudio.applyLocalExecution" : "pluginStudio.install")}</Button></div>
       </div>}
@@ -245,17 +245,17 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
       <Button size="sm" variant="outline" onClick={() => void importPackage()} data-testid="plugin-studio:import">{t("pluginStudio.import")}</Button>
       <Button size="sm" variant="outline" onClick={() => void installFile()} data-testid="plugin-studio:install-file">{t("pluginStudio.installFile")}</Button>
     </div>
-    {failure && <p className="text-sm text-destructive" role="alert">{failure}</p>}
+    {failure && <p className="text-body-sm text-destructive" role="alert">{failure}</p>}
     {view ? <div className="space-y-3" data-testid="plugin-studio:review">
-      <div className="flex items-center justify-between"><h3 className="text-base font-semibold">{t("pluginStudio.reviewTitle", { name: view.draft.name })}</h3><Button size="sm" variant="ghost" onClick={() => setView(null)}>{t("pluginStudio.back")}</Button></div>
-      {view.reviewStatus === "needs-review" && <p className="text-xs text-muted-foreground" data-testid="plugin-studio:review-status">{t("pluginStudio.needsReview")}</p>}
+      <div className="flex items-center justify-between"><h3 className="text-body font-semibold">{t("pluginStudio.reviewTitle", { name: view.draft.name })}</h3><Button size="sm" variant="ghost" onClick={() => setView(null)}>{t("pluginStudio.back")}</Button></div>
+      {view.reviewStatus === "needs-review" && <p className="text-micro text-muted-foreground" data-testid="plugin-studio:review-status">{t("pluginStudio.needsReview")}</p>}
       <DiagnosticGroup title={t("pluginStudio.lost")} diagnostics={view.diagnostics.filter((item) => item.group === "lost")} />
       <DiagnosticGroup title={t("pluginStudio.rewritten")} diagnostics={view.diagnostics.filter((item) => item.group === "rewritten")} />
       <DiagnosticGroup title={t("pluginStudio.needsInput")} diagnostics={view.diagnostics.filter((item) => item.group === "needs-input")} />
       {view.connectorStatuses.map((status) => {
         const connector = connectorPreviews[status.serverId];
-        return <section key={status.serverId} className="space-y-2 rounded-md border p-3 text-xs" data-testid={`plugin-studio:connector:${status.serverId}`}>
-          <h4 className="text-sm font-semibold">{t("pluginStudio.confirmConnector", { name: status.serverId })}</h4>
+        return <section key={status.serverId} className="space-y-2 rounded-md border p-3 text-micro" data-testid={`plugin-studio:connector:${status.serverId}`}>
+          <h4 className="text-body-sm font-semibold">{t("pluginStudio.confirmConnector", { name: status.serverId })}</h4>
           <p>{t("pluginStudio.connectorStatus", { status: status.status === "confirmed" ? t("pluginStudio.connectorConfirmed")
             : status.status === "stale" ? t("pluginStudio.connectorStale") : t("pluginStudio.connectorPending"),
             confirmed: status.confirmedArgs + status.confirmedEnv, total: status.argsCount + status.envCount })}</p>
@@ -277,34 +277,34 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
           </>}
         </section>;
       })}
-      {view.errors.map((error, index) => <p key={index} className="text-xs text-destructive">{error}</p>)}
+      {view.errors.map((error, index) => <p key={index} className="text-micro text-destructive">{error}</p>)}
       <div className="grid gap-2 sm:grid-cols-2"><Input value={reviewVersion} onChange={(event) => setReviewVersion(event.target.value)} aria-label={t("pluginStudio.version")} /><Input value={reviewDescription} onChange={(event) => setReviewDescription(event.target.value)} aria-label={t("pluginStudio.description")} /></div>
-      {view.draft.pendingHooks.map((hook, index) => <div key={index} className="space-y-1 rounded border p-2 text-xs" data-testid={`plugin-studio:pending-hook:${index}`}><strong>{hook.event} · {t("pluginStudio.needsAdaptation")}</strong><p>{hook.sourcePath}</p><p>{t("pluginStudio.hookAdaptation")}</p><Textarea value={hookCommands[index] ?? ""} onChange={(event) => setHookCommands((current) => current.map((value, i) => i === index ? event.target.value : value))} aria-label={`${hook.event} argv`} /></div>)}
-      {view.draft.pendingHooks.length > 0 && <label className="flex items-center gap-2 text-xs"><Checkbox checked={adaptedHooksConfirmed} onCheckedChange={(value) => setAdaptedHooksConfirmed(value === true)} />{t("pluginStudio.hooksConfirmed")}</label>}
+      {view.draft.pendingHooks.map((hook, index) => <div key={index} className="space-y-1 rounded border p-2 text-micro" data-testid={`plugin-studio:pending-hook:${index}`}><strong>{hook.event} · {t("pluginStudio.needsAdaptation")}</strong><p>{hook.sourcePath}</p><p>{t("pluginStudio.hookAdaptation")}</p><Textarea value={hookCommands[index] ?? ""} onChange={(event) => setHookCommands((current) => current.map((value, i) => i === index ? event.target.value : value))} aria-label={`${hook.event} argv`} /></div>)}
+      {view.draft.pendingHooks.length > 0 && <label className="flex items-center gap-2 text-micro"><Checkbox checked={adaptedHooksConfirmed} onCheckedChange={(value) => setAdaptedHooksConfirmed(value === true)} />{t("pluginStudio.hooksConfirmed")}</label>}
       <Button size="sm" variant="outline" onClick={() => void saveReviewEdits()} data-testid="plugin-studio:save-review">{t("pluginStudio.saveReview")}</Button>
-      {view.lint.length > 0 && <section className="rounded-md border p-3"><h4 className="text-sm font-semibold">{t("pluginStudio.lintTitle")}</h4><p className="text-xs text-muted-foreground">{t("pluginStudio.lintAdvisory")}</p><ul className="list-disc pl-5 text-xs">{view.lint.map((item, index) => <li key={index}>{item.path}: {item.message} · <code>{item.matched}</code></li>)}</ul></section>}
-      {view.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2"><h4 className="font-mono text-xs font-semibold">{file.path}</h4>{file.text !== null && (/^skills\/[a-z][a-z0-9-]*\/SKILL\.md$/u.test(file.path) || /^ai\.agent-connector\.ave\/prompts\/[a-z][a-z0-9-]*\.md$/u.test(file.path) || file.path === "ai.agent-connector.ave/routines.json" || file.path === "mcp.json")
-        ? <Textarea className="min-h-28 font-mono text-xs" value={fileEdits[file.path] ?? ""} onChange={(event) => setFileEdits((current) => ({ ...current, [file.path]: event.target.value }))} aria-label={file.path} />
-        : <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{file.text ?? t("pluginStudio.binaryFile")}</pre>}</section>)}
+      {view.lint.length > 0 && <section className="rounded-md border p-3"><h4 className="text-body-sm font-semibold">{t("pluginStudio.lintTitle")}</h4><p className="text-micro text-muted-foreground">{t("pluginStudio.lintAdvisory")}</p><ul className="list-disc pl-5 text-micro">{view.lint.map((item, index) => <li key={index}>{item.path}: {item.message} · <code>{item.matched}</code></li>)}</ul></section>}
+      {view.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2"><h4 className="font-mono text-micro font-semibold">{file.path}</h4>{file.text !== null && (/^skills\/[a-z][a-z0-9-]*\/SKILL\.md$/u.test(file.path) || /^ai\.agent-connector\.ave\/prompts\/[a-z][a-z0-9-]*\.md$/u.test(file.path) || file.path === "ai.agent-connector.ave/routines.json" || file.path === "mcp.json")
+        ? <Textarea className="min-h-28 font-mono text-micro" value={fileEdits[file.path] ?? ""} onChange={(event) => setFileEdits((current) => ({ ...current, [file.path]: event.target.value }))} aria-label={file.path} />
+        : <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-micro">{file.text ?? t("pluginStudio.binaryFile")}</pre>}</section>)}
       <div className="flex flex-wrap items-center gap-3">{localDraft?.name === view.draft.name
         ? <Button onClick={() => void reloadLocal()} data-testid="plugin-studio:reload-local">{t("pluginStudio.reloadLocalContent")}</Button>
         : <Button disabled={view.errors.length > 0} onClick={() => void runLocal()} data-testid="plugin-studio:run-local">{t("pluginStudio.runLocal")}</Button>}
-        <label className="flex items-center gap-2 text-xs"><Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} />{t("pluginStudio.readConfirm")}</label>
+        <label className="flex items-center gap-2 text-micro"><Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} />{t("pluginStudio.readConfirm")}</label>
         <Button size="sm" variant="outline" disabled={!confirmed || view.errors.length > 0 || reviewed} onClick={() => void markReviewed()} data-testid="plugin-studio:mark-reviewed">{t("pluginStudio.markReviewed")}</Button>
-        <label className="flex items-center gap-2 text-xs"><Checkbox checked={projection} onCheckedChange={(value) => setProjection(value === true)} />{t("pluginStudio.legacyProjection")}</label>
+        <label className="flex items-center gap-2 text-micro"><Checkbox checked={projection} onCheckedChange={(value) => setProjection(value === true)} />{t("pluginStudio.legacyProjection")}</label>
         <Button size="sm" variant="outline" disabled={!reviewed} onClick={() => void share()} data-testid="plugin-studio:share">{t("pluginStudio.share")}</Button>
         <Button size="sm" variant="outline" disabled={!reviewed} onClick={() => void shareCheckout()} data-testid="plugin-studio:share-checkout">{t("pluginStudio.shareCheckout")}</Button>
       </div>
-      {checkoutSteps.length > 0 && <ol className="list-decimal pl-5 text-xs" data-testid="plugin-studio:checkout-steps">{checkoutSteps.map((step) => <li key={step}>{step}</li>)}</ol>}
+      {checkoutSteps.length > 0 && <ol className="list-decimal pl-5 text-micro" data-testid="plugin-studio:checkout-steps">{checkoutSteps.map((step) => <li key={step}>{step}</li>)}</ol>}
     </div> : <div className="space-y-3">
-      <h3 className="text-sm font-semibold">{t("pluginStudio.createTitle")}</h3>
+      <h3 className="text-body-sm font-semibold">{t("pluginStudio.createTitle")}</h3>
       <div className="grid gap-2 sm:grid-cols-2"><Input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("pluginStudio.name")} aria-label={t("pluginStudio.name")} data-testid="plugin-studio:name" /><Input value={version} onChange={(event) => setVersion(event.target.value)} placeholder={t("pluginStudio.version")} aria-label={t("pluginStudio.version")} data-testid="plugin-studio:version" /></div>
       <Input value={description} onChange={(event) => setDescription(event.target.value)} placeholder={t("pluginStudio.description")} aria-label={t("pluginStudio.description")} data-testid="plugin-studio:description" />
-      {available && <div className="grid gap-2 sm:grid-cols-2">{(["skills", "routines", "connectors", "prompts", "agents"] as const).map((group) => <fieldset key={group} className="rounded border p-2"><legend className="px-1 text-xs font-semibold">{t(`pluginStudio.${group}`)}</legend>{available[group].map((item) => <label key={item.name} className="flex items-center gap-2 text-xs"><Checkbox data-testid={`plugin-studio:select:${group.slice(0, -1)}:${item.name}`} checked={selected[`${group.slice(0, -1)}:${item.name}`] === true} onCheckedChange={(value) => setSelected((current) => ({ ...current, [`${group.slice(0, -1)}:${item.name}`]: value === true }))} />{item.name} · {item.description}</label>)}</fieldset>)}</div>}
-      <p className="text-xs text-muted-foreground">{t("pluginStudio.hooksNotComposable")}</p>
+      {available && <div className="grid gap-2 sm:grid-cols-2">{(["skills", "routines", "connectors", "prompts", "agents"] as const).map((group) => <fieldset key={group} className="rounded border p-2"><legend className="px-1 text-micro font-semibold">{t(`pluginStudio.${group}`)}</legend>{available[group].map((item) => <label key={item.name} className="flex items-center gap-2 text-micro"><Checkbox data-testid={`plugin-studio:select:${group.slice(0, -1)}:${item.name}`} checked={selected[`${group.slice(0, -1)}:${item.name}`] === true} onCheckedChange={(value) => setSelected((current) => ({ ...current, [`${group.slice(0, -1)}:${item.name}`]: value === true }))} />{item.name} · {item.description}</label>)}</fieldset>)}</div>}
+      <p className="text-micro text-muted-foreground">{t("pluginStudio.hooksNotComposable")}</p>
       <div className="grid gap-2 sm:grid-cols-2"><Input value={skillName} onChange={(event) => setSkillName(event.target.value)} placeholder={t("pluginStudio.newSkillName")} aria-label={t("pluginStudio.newSkillName")} /><Input value={promptName} onChange={(event) => setPromptName(event.target.value)} placeholder={t("pluginStudio.newPromptName")} aria-label={t("pluginStudio.newPromptName")} /><Textarea value={skillBody} onChange={(event) => setSkillBody(event.target.value)} placeholder={t("pluginStudio.newSkillBody")} aria-label={t("pluginStudio.newSkillBody")} /><Textarea value={promptBody} onChange={(event) => setPromptBody(event.target.value)} placeholder={t("pluginStudio.newPromptBody")} aria-label={t("pluginStudio.newPromptBody")} /></div>
       <Button disabled={busy} onClick={() => void create()} data-testid="plugin-studio:create">{t("pluginStudio.create")}</Button>
-      {drafts.length > 0 && <section className="space-y-1"><h3 className="text-sm font-semibold">{t("pluginStudio.drafts")}</h3>{drafts.map((draft) => <Button key={draft.name} size="sm" variant="ghost" onClick={() => void open(draft.name)}>{draft.name}</Button>)}</section>}
+      {drafts.length > 0 && <section className="space-y-1"><h3 className="text-body-sm font-semibold">{t("pluginStudio.drafts")}</h3>{drafts.map((draft) => <Button key={draft.name} size="sm" variant="ghost" onClick={() => void open(draft.name)}>{draft.name}</Button>)}</section>}
     </div>}
     <LocalPluginPackageSheet api={api} preview={preview} onClose={() => setPreview(null)} onInstalled={onInstalled} />
   </div>;

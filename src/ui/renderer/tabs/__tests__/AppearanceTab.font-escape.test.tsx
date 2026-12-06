@@ -157,7 +157,7 @@ it("uses equally compact plain font chips without primary fill on unselected cod
  const ui = within(screen.getByTestId("font-family-presets")).getAllByRole("radio");
  const code = within(screen.getByTestId("code-font-presets")).getAllByRole("radio");
  for (const button of [...ui, ...code]) {
-  expect(button).toHaveClass("rounded-full", "px-3", "py-1", "text-xs", "transition-colors");
+  expect(button).toHaveClass("rounded-full", "px-3", "py-1", "text-micro", "transition-colors");
   expect(button).not.toHaveClass("h-10");
   if (button.getAttribute("aria-checked") === "false") expect(button).not.toHaveClass("bg-primary");
  }

@@ -268,7 +268,7 @@ export function PlanDecisionControls({ api, itemId, runId, planHash, stale, onDe
           size="sm"
           disabled={busy}
           aria-disabled={stale ? true : undefined}
-          className={stale ? "opacity-(--opacity-disabled) cursor-not-allowed" : undefined}
+          className={stale ? "cursor-not-allowed" : undefined}
           title={stale ? t("workBoard.planDecisionStale") : undefined}
           {...workBoardDecisionProps(WORK_BOARD.decidePlan, itemId, { runId, planHash, decision: "approve", ...(note.trim() && { note: note.trim() }) })}
           onClick={() => void decide("approve")}

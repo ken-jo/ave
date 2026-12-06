@@ -504,7 +504,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      className={`w-full rounded-lg border bg-background p-3 text-left shadow-sm transition-[border-color,box-shadow] hover:border-border hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
         overdue ? "border-destructive/(--opacity-half) bg-destructive/(--opacity-faint)" : "border-border/(--opacity-strong)"
       }`}
       data-testid="work-board-card"
@@ -519,7 +519,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
               disabled={dragLocked} onClick={(event) => event.stopPropagation()} className="cursor-grab rounded p-1 text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default" data-testid="work-board-drag-handle">
               <GripVertical className="h-3 w-3" />
             </button>
-            <button type="button" onClick={(event) => { event.stopPropagation(); onOpenDetail(item.id); }} className={`min-w-0 line-clamp-1 text-left text-sm font-semibold leading-snug ${isCompleted ? "text-muted-foreground line-through" : "text-foreground"}`}>
+            <button type="button" onClick={(event) => { event.stopPropagation(); onOpenDetail(item.id); }} className={`min-w-0 line-clamp-1 text-left text-body-sm font-semibold leading-snug ${isCompleted ? "text-muted-foreground line-through" : "text-foreground"}`}>
               {item.title}
             </button>
           </div>
@@ -739,9 +739,9 @@ function BoardColumn({
   // section (see WorkBoardPanel), not to the list: a min-height on the inner list left the section free to shrink to its
   // header while the list was clipped below it.
   return (
-    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined} className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border bg-muted/(--opacity-light) shadow-sm ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
+    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined} className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border bg-muted/(--opacity-light) shadow-e1 ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
       <div className={`items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
+        <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
           className="flex h-5 min-w-[20px] items-center justify-center whitespace-nowrap rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground"
           data-testid={`${testId}-count`}
@@ -751,7 +751,7 @@ function BoardColumn({
       </div>
       <ScrollArea className="min-h-0 flex-1 px-2 pb-2" data-testid={`${testId}-list`}>
         {loading ? (
-          <div className="py-8 text-center text-sm text-muted-foreground">{t("workBoard.loadingLabel")}</div>
+          <div className="py-8 text-center text-body-sm text-muted-foreground">{t("workBoard.loadingLabel")}</div>
         ) : items.length === 0 && !hasSchedule ? (
           <EmptyState align="center" className="px-0 py-8" title={emptyLabel} />
         ) : (
@@ -787,7 +787,7 @@ function PriorityPicker({
             aria-checked={active}
             disabled={disabled}
             onClick={() => onChange(opt)}
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors disabled:opacity-50 ${
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-micro transition-colors disabled:opacity-50 ${
               active ? "border-primary bg-primary/(--opacity-subtle) font-medium" : "text-muted-foreground hover:bg-muted/(--opacity-strong)"
             }`}
             data-testid={`work-board-priority-${opt}`}
@@ -864,7 +864,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent size="md" data-testid="work-board-create-dialog">
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
-          <DialogTitle className="text-base">{t("workBoard.createTitle")}</DialogTitle>
+          <DialogTitle className="text-body">{t("workBoard.createTitle")}</DialogTitle>
           <DialogClose asChild>
             <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
           </DialogClose>
@@ -872,7 +872,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
 
         <div className="space-y-3">
           <Label className="space-y-1">
-            <div className="text-xs font-medium text-muted-foreground">{t("workBoard.titleRequiredLabel")}</div>
+            <div className="text-micro font-medium text-muted-foreground">{t("workBoard.titleRequiredLabel")}</div>
             <Input
               value={title}
               maxLength={TITLE_MAX}
@@ -883,7 +883,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
             />
           </Label>
           <Label className="space-y-1">
-            <div className="text-xs font-medium text-muted-foreground">{t("workBoard.detailFieldLabel")}</div>
+            <div className="text-micro font-medium text-muted-foreground">{t("workBoard.detailFieldLabel")}</div>
             <Textarea
               value={detail}
               maxLength={DESCRIPTION_MAX}
@@ -895,7 +895,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
           </Label>
           <div className="grid gap-3 sm:grid-cols-2">
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">{t("workBoard.dueDateLabel")}</div>
+              <div className="text-micro font-medium text-muted-foreground">{t("workBoard.dueDateLabel")}</div>
               <Input
                 type="date"
                 value={dueDate}
@@ -904,7 +904,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
                 data-testid="work-board-create-due"
               />
             </Label>
-            <Label className="flex items-end gap-2 pb-1.5 text-xs">
+            <Label className="flex items-end gap-2 pb-1.5 text-micro">
               <Checkbox
                 checked={noDeadline}
                 onCheckedChange={(c) => setNoDeadline(c === true)}
@@ -914,11 +914,11 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
             </Label>
           </div>
           <Label className="space-y-1">
-            <div className="text-xs font-medium text-muted-foreground">{t("workBoard.priorityLabel")}</div>
+            <div className="text-micro font-medium text-muted-foreground">{t("workBoard.priorityLabel")}</div>
             <PriorityPicker value={priority} onChange={setPriority} disabled={submitting} />
           </Label>
           <p className="text-dense text-muted-foreground">{t("workBoard.createHint")}</p>
-          {error && <p className="text-sm text-destructive" data-testid="work-board-create-error">{error}</p>}
+          {error && <p className="text-body-sm text-destructive" data-testid="work-board-create-error">{error}</p>}
         </div>
 
         <DialogFooter>
@@ -1025,7 +1025,7 @@ function PlanDecisionPanel({ api, item, onDecided }: { api: AveApi; item: WorkIt
   return (
     <section className="space-y-2 rounded-md border border-primary/(--opacity-medium) p-2.5" data-testid="work-board-plan-decision">
       <div className="flex items-baseline justify-between gap-2">
-        <h4 className="text-xs font-semibold">{t("workBoard.planDecisionHeading")}</h4>
+        <h4 className="text-micro font-semibold">{t("workBoard.planDecisionHeading")}</h4>
         {approval.revision > 0 && (
           <span className="text-dense text-muted-foreground">{t("workBoard.planDecisionRevision", { count: approval.revision })}</span>
         )}
@@ -1102,9 +1102,9 @@ function RunHistorySection({
   };
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-sm" data-testid="work-board-run-history">
+    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-run-history">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        <h4 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
           {t("workBoard.runHistoryHeading")}
         </h4>
         <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground">
@@ -1314,7 +1314,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent size="md" data-testid="work-board-detail-dialog">
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
-          <DialogTitle className="text-base">{t("workBoard.detailTitle")}</DialogTitle>
+          <DialogTitle className="text-body">{t("workBoard.detailTitle")}</DialogTitle>
           <DialogClose asChild>
             <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
           </DialogClose>
@@ -1322,16 +1322,16 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
 
         {loadError ? (
           <div className="space-y-2">
-            <p role="alert" className="text-sm text-destructive" data-testid="work-board-detail-load-error">{loadError}</p>
+            <p role="alert" className="text-body-sm text-destructive" data-testid="work-board-detail-load-error">{loadError}</p>
             <Button size="sm" variant="outline" onClick={() => setReloadKey((k) => k + 1)}>{t("workBoard.reloadItem")}</Button>
           </div>
         ) : !item ? (
-          <div className="py-8 text-center text-sm text-muted-foreground" data-testid="work-board-detail-loading">
+          <div className="py-8 text-center text-body-sm text-muted-foreground" data-testid="work-board-detail-loading">
             {t("workBoard.loadingLabel")}
           </div>
         ) : (
           <div className="space-y-3">
-            {!!item.delegatedSessions?.length && <section className="space-y-1 text-sm">
+            {!!item.delegatedSessions?.length && <section className="space-y-1 text-body-sm">
               <h3 className="font-semibold">{t("workflowTemplates.delegatedSessions")}</h3>
               <ul className="space-y-1">
                 {item.delegatedSessions.map(edge => <li key={edge.childSessionId} className="break-words">
@@ -1340,7 +1340,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
               </ul>
             </section>}
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">{t("workBoard.titleLabel")}</div>
+              <div className="text-micro font-medium text-muted-foreground">{t("workBoard.titleLabel")}</div>
               <Input
                 value={title}
                 maxLength={TITLE_MAX}
@@ -1350,7 +1350,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
               />
             </Label>
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">{t("workBoard.detailFieldLabel")}</div>
+              <div className="text-micro font-medium text-muted-foreground">{t("workBoard.detailFieldLabel")}</div>
               <Textarea
                 value={detail}
                 maxLength={DESCRIPTION_MAX}
@@ -1362,7 +1362,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             </Label>
             <div className="grid gap-3 sm:grid-cols-2">
               <Label className="space-y-1">
-                <div className="text-xs font-medium text-muted-foreground">{t("workBoard.dueDateLabel")}</div>
+                <div className="text-micro font-medium text-muted-foreground">{t("workBoard.dueDateLabel")}</div>
                 <Input
                   type="date"
                   value={dueDate}
@@ -1371,7 +1371,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
                   data-testid="work-board-detail-due"
                 />
               </Label>
-              <Label className="flex items-end gap-2 pb-1.5 text-xs">
+              <Label className="flex items-end gap-2 pb-1.5 text-micro">
                 <Checkbox
                   checked={noDeadline}
                   disabled={busy}
@@ -1382,7 +1382,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
               </Label>
             </div>
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">{t("workBoard.priorityLabel")}</div>
+              <div className="text-micro font-medium text-muted-foreground">{t("workBoard.priorityLabel")}</div>
               <PriorityPicker value={priority} onChange={setPriority} disabled={busy} />
             </Label>
             <div className="flex flex-wrap items-center justify-between gap-1 text-dense text-muted-foreground">
@@ -1396,7 +1396,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             </div>
             {actionError && (
               <div className="space-y-2">
-                <p role="alert" className="text-sm text-destructive" data-testid="work-board-detail-error">{actionError.message}</p>
+                <p role="alert" className="text-body-sm text-destructive" data-testid="work-board-detail-error">{actionError.message}</p>
                 {actionError.stale && (
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => setReloadKey((k) => k + 1)} data-testid="work-board-detail-reload">
                     {t("workBoard.reloadItem")}
@@ -1518,9 +1518,9 @@ function ReportsSection({ api, project }: { api: AveApi; project?: ProjectIdenti
   );
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-sm" data-testid="work-board-reports">
+    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-reports">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-4 py-2.5">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("workBoard.reportsHeading")}</h3>
+        <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{t("workBoard.reportsHeading")}</h3>
       </div>
       <div className="p-4">
       <p className="text-dense text-muted-foreground">{t("workBoard.reportPlaceholder")}</p>
@@ -1676,7 +1676,7 @@ function UnreadableRowCards({ rows, onDelete }: { rows: readonly WorkItemUnreada
   return (
     <ul className="flex flex-col gap-2 pb-3" aria-label={t("workBoard.unreadableRowsLabel")} data-testid="work-board-unreadable-rows">
       {rows.map((row) => (
-        <li key={`${row.position}-${row.hash}`} className="rounded-lg border border-destructive/(--opacity-half) bg-destructive/(--opacity-faint) p-3 text-sm" data-testid="work-board-unreadable-row">
+        <li key={`${row.position}-${row.hash}`} className="rounded-lg border border-destructive/(--opacity-half) bg-destructive/(--opacity-faint) p-3 text-body-sm" data-testid="work-board-unreadable-row">
           <Badge variant="outline" className="mb-1.5 border-destructive text-destructive">{t("workBoard.unreadableRowBadge")}</Badge>
           <p>{row.id === undefined ? t("workBoard.unreadableRowNoId") : t("workBoard.unreadableRow", { id: row.id })}</p>
           <Button
@@ -1698,7 +1698,7 @@ function UnreadableRunCards({ runs, onDiscard }: { runs: readonly WorkItemUnread
   return (
     <ul className="flex flex-col gap-2 pb-3" aria-label={t("workBoard.unreadableRunsLabel")} data-testid="work-board-unreadable-runs">
       {runs.map((run) => (
-        <li key={`${run.position}-${run.hash}`} className="rounded-lg border border-destructive/(--opacity-half) bg-destructive/(--opacity-faint) p-3 text-sm" data-testid="work-board-unreadable-run">
+        <li key={`${run.position}-${run.hash}`} className="rounded-lg border border-destructive/(--opacity-half) bg-destructive/(--opacity-faint) p-3 text-body-sm" data-testid="work-board-unreadable-run">
           <Badge variant="outline" className="mb-1.5 border-destructive text-destructive">{t("workBoard.unreadableRunBadge")}</Badge>
           <p>{run.itemId === undefined ? t("workBoard.unreadableRunNoRow") : t("workBoard.unreadableRun", { id: run.itemId })}</p>
           <Button
@@ -2331,12 +2331,12 @@ export function WorkBoardPanel({
     }}>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="flex flex-col gap-3 pb-4 sm:flex-row sm:items-start sm:justify-between">
-        <p className="min-w-0 text-sm text-muted-foreground">{t("workBoard.panelDescription")}</p>
+        <p className="min-w-0 text-body-sm text-muted-foreground">{t("workBoard.panelDescription")}</p>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button ref={templatesButton} type="button" variant="outline" size="sm" onClick={() => openWorkflowDialog({ kind: "library" })}>
             {t("workflowTemplates.library")}
           </Button>
-          <Label className="flex items-center gap-1.5 whitespace-nowrap text-xs">
+          <Label className="flex items-center gap-1.5 whitespace-nowrap text-micro">
             <Checkbox
               checked={showSchedule}
               onCheckedChange={(c) => {
@@ -2349,7 +2349,7 @@ export function WorkBoardPanel({
             <span>{t("workBoard.showSchedule")}</span>
           </Label>
           {onOpenSchedule && (
-            <Button type="button" variant="link" size="sm" className="h-auto px-0 text-xs" onClick={onOpenSchedule}>
+            <Button type="button" variant="link" size="sm" className="h-auto px-0 text-micro" onClick={onOpenSchedule}>
               {t("workBoard.openSchedule")}
             </Button>
           )}
@@ -2358,10 +2358,10 @@ export function WorkBoardPanel({
           </Badge>
         </div>
       </div>
-      {loadFailed && <p role="alert" className="pb-3 text-sm text-destructive" data-testid="work-board-load-error">{t(loadFailed)}</p>}
-      {writesRefused && <p role="alert" className="pb-3 text-sm text-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
-      {pendingReview && <p role="alert" className="pb-3 text-sm text-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
-      {entryError && <p role="alert" className="pb-3 text-sm text-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
+      {loadFailed && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-load-error">{t(loadFailed)}</p>}
+      {writesRefused && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
+      {pendingReview && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
+      {entryError && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
       {unreadableRows.length > 0 && <UnreadableRowCards rows={unreadableRows} onDelete={(row) => { void removeEntry({ invalidRow: { position: row.position, hash: row.hash } }, "workBoard.unreadableRowChanged", row.id); }} />}
       {unreadableRuns.length > 0 && <UnreadableRunCards runs={unreadableRuns} onDiscard={(run) => { void removeEntry({ runRecord: { position: run.position, hash: run.hash } }, "workBoard.unreadableRunChanged", run.itemId); }} />}
       <div className="@container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">

@@ -14,9 +14,9 @@ function SkillMemoryLessonText({ lesson }: { lesson: SkillMemoryLesson }) {
     scheduled: t("skillMemory.scheduled"),
   };
   return <>
-    <h4 className="break-words text-sm font-medium">{lesson.description}</h4>
-    <p className="whitespace-pre-wrap break-words text-sm">{lesson.body}</p>
-    <p className="text-xs text-muted-foreground">{source[lesson.origin.runKind]}</p>
+    <h4 className="break-words text-body-sm font-medium">{lesson.description}</h4>
+    <p className="whitespace-pre-wrap break-words text-body-sm">{lesson.body}</p>
+    <p className="text-micro text-muted-foreground">{source[lesson.origin.runKind]}</p>
   </>;
 }
 
@@ -85,7 +85,7 @@ export function SkillMemoryContent({ api }: { api: SkillMemoryApi }) {
     const digest = deletedDigests[scopeId];
     if (!digest) return null;
     const change = history.findLast(row => row.action === "delete" && row.before?.digest === digest);
-    return <div className="flex items-center gap-2 text-sm">
+    return <div className="flex items-center gap-2 text-body-sm">
       <span role="status">{t("skillMemory.deleted")}</span>
       {change && undo[digest] === change.id && <>
         <span aria-hidden="true">·</span>
@@ -103,29 +103,29 @@ export function SkillMemoryContent({ api }: { api: SkillMemoryApi }) {
   </div>;
   return <div className="min-h-0 flex-1 space-y-4 overflow-auto rounded-lg border p-4">
     {(snapshot === null || decisionFailed) && <div className="flex flex-wrap items-center gap-2">
-      <p className="text-sm text-destructive" role="alert">{t(snapshot === null ? "skillMemory.storeUnavailable" : "skillMemory.unavailable")}</p>
+      <p className="text-body-sm text-destructive" role="alert">{t(snapshot === null ? "skillMemory.storeUnavailable" : "skillMemory.unavailable")}</p>
       {retry}
     </div>}
     {snapshot?.review === "unavailable" && <div className="flex flex-wrap items-center gap-2 rounded-md border p-3">
-      <p className="text-sm" role="status">{t("skillMemory.reviewUnavailable")}</p>
+      <p className="text-body-sm" role="status">{t("skillMemory.reviewUnavailable")}</p>
       {!decisionFailed && retry}
     </div>}
     {snapshot?.review === "off" && <div className="rounded-md border p-3">
-      <p className="text-sm" role="status">{t("skillMemory.reviewOff")}</p>
+      <p className="text-body-sm" role="status">{t("skillMemory.reviewOff")}</p>
     </div>}
     {snapshot?.review === "capacity" && <div className="rounded-md border p-3">
-      <p className="text-sm" role="status">{t("skillMemory.reviewCapacity")}</p>
+      <p className="text-body-sm" role="status">{t("skillMemory.reviewCapacity")}</p>
     </div>}
-    {snapshot === undefined && <p className="text-sm" role="status">{t("skillMemory.loading")}</p>}
-    {snapshot?.groups.length === 0 && <p className="text-sm text-muted-foreground">{t("skillMemory.empty")}</p>}
+    {snapshot === undefined && <p className="text-body-sm" role="status">{t("skillMemory.loading")}</p>}
+    {snapshot?.groups.length === 0 && <p className="text-body-sm text-muted-foreground">{t("skillMemory.empty")}</p>}
     {snapshot?.groups.map(({ scope, active, staged, retired, history, undo }) => <section key={scope.id} className="space-y-4 rounded-lg border p-4">
       <header>
         <h2 className="break-words font-semibold">{scope.skill}</h2>
-        <p className="break-all text-xs text-muted-foreground">{scope.projectRoot}</p>
+        <p className="break-all text-micro text-muted-foreground">{scope.projectRoot}</p>
       </header>
       {renderDeleteNotice(scope.id, history, undo)}
       {staged.length > 0 && <section className="space-y-2">
-        <h3 className="text-sm font-semibold">{t("skillMemory.needsReview")}</h3>
+        <h3 className="text-body-sm font-semibold">{t("skillMemory.needsReview")}</h3>
         {staged.map(lesson => <article key={lesson.id} className="space-y-2 rounded-md border p-3">
           <SkillMemoryLessonText lesson={lesson} />
           <div className="flex flex-wrap gap-2">
@@ -139,27 +139,27 @@ export function SkillMemoryContent({ api }: { api: SkillMemoryApi }) {
         </article>)}
       </section>}
       {active.length > 0 && <section className="space-y-2">
-        <h3 className="text-sm font-semibold">{t("skillMemory.active")}</h3>
+        <h3 className="text-body-sm font-semibold">{t("skillMemory.active")}</h3>
         {active.map(lesson => <article key={lesson.id} className="space-y-2 rounded-md border p-3">
           <SkillMemoryLessonText lesson={lesson} />
           {renderLessonActions(scope.id, lesson, undo[lesson.digest])}
         </article>)}
       </section>}
       {retired.length > 0 && <details>
-        <summary className="cursor-pointer text-sm font-semibold">{t("skillMemory.retired")}</summary>
-        <p className="my-2 text-sm text-muted-foreground">{t("skillMemory.retiredHint")}</p>
+        <summary className="cursor-pointer text-body-sm font-semibold">{t("skillMemory.retired")}</summary>
+        <p className="my-2 text-body-sm text-muted-foreground">{t("skillMemory.retiredHint")}</p>
         {retired.map(lesson => <article key={lesson.digest} className="my-2 space-y-2 rounded-md border p-3">
           <SkillMemoryLessonText lesson={lesson} />
           {renderLessonActions(scope.id, lesson, undo[lesson.digest])}
         </article>)}
       </details>}
       <details>
-        <summary className="cursor-pointer text-sm font-semibold">{t("skillMemory.history")}</summary>
+        <summary className="cursor-pointer text-body-sm font-semibold">{t("skillMemory.history")}</summary>
         <ul className="mt-2 space-y-2">
           {history.toReversed().map(change => {
             const lesson = change.after ?? change.before;
             return <li key={change.id} className="space-y-2 rounded-md border p-3">
-              <p className="text-xs text-muted-foreground">{actions[change.action]} · <time dateTime={change.at}>{formatMediumDateTime(change.at, locale)}</time></p>
+              <p className="text-micro text-muted-foreground">{actions[change.action]} · <time dateTime={change.at}>{formatMediumDateTime(change.at, locale)}</time></p>
               {lesson && <SkillMemoryLessonText lesson={lesson} />}
               {change.action === "delete" && change.before && undo[change.before.digest] === change.id
                 && renderUndo(scope.id, change.id, change.before.digest)}

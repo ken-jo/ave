@@ -11,5 +11,5 @@ export function RunMetrics({ metrics, className }: { metrics?: RoutineRunMetrics
   });
   const text = metrics.tokens === undefined ? duration
     : t("schedulePanel.runMetrics", { duration, tokens: formatTokens(metrics.tokens.total) });
-  return <span className={cn("block truncate text-xs tabular-nums text-muted-foreground", className)} title={text} data-testid="routine-run-metrics">{text}</span>;
+  return <span className={cn("block truncate text-micro tabular-nums text-muted-foreground", className)} title={text} data-testid="routine-run-metrics">{text}</span>;
 }

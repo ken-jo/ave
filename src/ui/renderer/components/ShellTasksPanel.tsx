@@ -178,7 +178,7 @@ export function ShellTasksScope({ api, sessionId, open, tasks, working, handleAc
     {!all || grouped.size === 0
       ? <ShellTaskCommands tasks={visible} working={working || stopping} handleAction={handleAction} loadOutput={all ? loadAllOutput : loadOutput} />
       : [...grouped].map(([owner, rows]) => <section key={owner} className="space-y-1">
-        <h3 className="truncate text-xs font-medium">{rows[0]?.conversationTitle ?? t("shellTasks.untitledConversation")}</h3>
+        <h3 className="truncate text-micro font-medium">{rows[0]?.conversationTitle ?? t("shellTasks.untitledConversation")}</h3>
         <ShellTaskCommands tasks={rows} working={stopping} handleAction={async (_action, shellId) => stop({ sessionId: owner, shellId })}
           loadOutput={loadAllOutput} showLimits={false} />
       </section>)}
@@ -210,9 +210,9 @@ function ShellTaskOutput({ task, loadOutput }: { task: ShellTask; loadOutput: Lo
     setExpanded(event.currentTarget.open);
     if (!event.currentTarget.open) { setOutput(undefined); setFailed(false); }
   }}>
-    <summary className="cursor-pointer text-xs">{t("shellTasks.output")}</summary>
+    <summary className="cursor-pointer text-micro">{t("shellTasks.output")}</summary>
     {expanded && (failed ? <p role="alert">{t("shellTasks.listFailed")}</p>
-      : <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs">{task.output || output}</pre>)}
+      : <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all text-micro">{task.output || output}</pre>)}
   </details>;
 }
 
@@ -220,19 +220,19 @@ export function ShellTaskCommands({ tasks, working, handleAction, loadOutput, sh
   const { t } = useTranslation();
   const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
   return <>
-      {showLimits && <p className="text-xs text-muted-foreground">{t("shellTasks.limits", { shortcut: backgroundHint })}</p>}
+      {showLimits && <p className="text-micro text-muted-foreground">{t("shellTasks.limits", { shortcut: backgroundHint })}</p>}
       {tasks.length === 0 && <EmptyState role="status" className="p-0" title={t("shellTasks.empty")} />}
       <ul className="max-h-80 space-y-3 overflow-y-auto" aria-label={t("shellTasks.title")}>
         {tasks.map((task) => <li key={task.shellId} className="space-y-1 rounded border border-border p-2">
-          <code className="block whitespace-pre-wrap break-all text-xs">{task.command}</code>
-          {task.route && <p className="text-xs text-muted-foreground">{commandRouteLabel(task.route, t)}</p>}
-          {task.cwd && <p className="truncate font-mono text-xs text-muted-foreground" title={task.cwd}>{task.cwd}</p>}
-          <p className="text-xs text-muted-foreground" role="status">{t(`shellTasks.${task.status}`)} · {t(task.backgrounded ? "shellTasks.background" : "shellTasks.foreground")}</p>
-          {task.endedBy && <p className="text-xs text-muted-foreground">{t(`shellTasks.endedBy.${task.endedBy}`)}</p>}
+          <code className="block whitespace-pre-wrap break-all text-micro">{task.command}</code>
+          {task.route && <p className="text-micro text-muted-foreground">{commandRouteLabel(task.route, t)}</p>}
+          {task.cwd && <p className="truncate font-mono text-micro text-muted-foreground" title={task.cwd}>{task.cwd}</p>}
+          <p className="text-micro text-muted-foreground" role="status">{t(`shellTasks.${task.status}`)} · {t(task.backgrounded ? "shellTasks.background" : "shellTasks.foreground")}</p>
+          {task.endedBy && <p className="text-micro text-muted-foreground">{t(`shellTasks.endedBy.${task.endedBy}`)}</p>}
           {task.canBackground && <Button size="sm" variant="outline" disabled={working} onClick={() => void handleAction("background", task.shellId)}>{t("shellTasks.moveBackground")}</Button>}
           {task.canStop && <Button size="sm" variant="outline" disabled={working} onClick={() => void handleAction("stop", task.shellId)}>{t("shellTasks.stop")}</Button>}
           {(task.hasOutput || task.output) && <ShellTaskOutput task={task} loadOutput={loadOutput} />}
-          {task.outputTruncated && <p className="text-xs text-muted-foreground">{t("shellTasks.outputPreview")}</p>}
+          {task.outputTruncated && <p className="text-micro text-muted-foreground">{t("shellTasks.outputPreview")}</p>}
         </li>)}
       </ul>
   </>;

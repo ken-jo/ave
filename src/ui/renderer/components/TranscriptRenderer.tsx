@@ -327,11 +327,11 @@ export function TranscriptRenderer({
           >
             <div
               data-testid="subagent-report-bubble"
-              className={`min-w-0 overflow-hidden rounded-lg border border-primary/(--opacity-medium) bg-muted/(--opacity-subtle) px-3.5 py-2.5 text-body-sm text-foreground shadow-sm ${ringCls}`}
+              className={`min-w-0 overflow-hidden rounded-lg border border-primary/(--opacity-medium) bg-muted/(--opacity-subtle) px-3.5 py-2.5 text-body-sm text-foreground shadow-e1 ${ringCls}`}
             >
               <div
                 data-testid="subagent-report-label"
-                className="mb-1 inline-flex items-center gap-1 rounded bg-muted/(--opacity-medium) px-1.5 py-0.5 text-micro text-muted-foreground"
+                className="mb-1 inline-flex items-center gap-1 rounded bg-muted/(--opacity-medium) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-muted-foreground"
                 title={t("chatView.subAgentReportTitle")}
               >
                 <Bot className="h-3 w-3 text-primary" />
@@ -386,24 +386,24 @@ export function TranscriptRenderer({
           >
             <div
               data-testid="user-message-bubble"
-              className={`min-w-0 overflow-hidden rounded-lg border border-message-user-border bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-sm ${ringCls}`}
+              className={`min-w-0 overflow-hidden rounded-lg border border-message-user-border bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-e1 ${ringCls}`}
             >
               {/* Sender is implicit. Metadata stays above the selectable body. */}
               {entry.origin ? (
                 <div
                   data-testid="user-message-origin-badge"
-                  className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro text-message-user-muted"
+                  className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted"
                   title={trustOriginLabel(entry.origin)}
                 >
                   {trustOriginLabel(entry.origin)}
                 </div>
               ) : null}
               {entry.injectHint === "queue" ? (
-                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro text-message-user-muted" title={t("chatView.queueInjectTitle")}>
+                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted" title={t("chatView.queueInjectTitle")}>
                   {t("chatView.queueInjectLabel")}
                 </div>
               ) : entry.injectHint === "interrupt" ? (
-                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro text-message-user-muted" title={t("chatView.interruptTitle")}>
+                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted" title={t("chatView.interruptTitle")}>
                   {t("chatView.interruptLabel")}
                 </div>
               ) : null}
@@ -444,7 +444,7 @@ export function TranscriptRenderer({
                   </div>
                 ) : null}
                 {sentAtLabel ? (
-                  <span data-testid="user-message-time" className="shrink-0 px-1 text-xs text-muted-foreground">
+                  <span data-testid="user-message-time" className="shrink-0 px-1 text-micro text-muted-foreground">
                     {sentAtLabel}
                   </span>
                 ) : null}
@@ -497,7 +497,7 @@ export function TranscriptRenderer({
         <div
           key={idx}
           data-testid="system-entry"
-          className="mx-auto text-center text-xs text-muted-foreground py-1 px-3 rounded-full bg-muted/(--opacity-medium) border border-border/(--opacity-medium)"
+          className="mx-auto text-center text-micro text-muted-foreground py-1 px-3 rounded-full bg-muted/(--opacity-medium) border border-border/(--opacity-medium)"
         >
           {entry.text}
         </div>,
@@ -898,7 +898,7 @@ function renderUserMessageText(text: string, searchHighlight: string, onPreviewT
     const label = fileMentionReferenceLabel(reference);
     parts.push(
       <button key={`reference-${start}`} type="button"
-        className="inline rounded border border-message-user-border bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 align-baseline font-mono text-xs hover:bg-message-user-muted/(--opacity-medium) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline rounded border border-message-user-border bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 align-baseline font-mono text-micro hover:bg-message-user-muted/(--opacity-medium) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         title={reference.turnId}
         onClick={() => onPreviewTarget(fileMentionPreviewTarget(reference))}>
         {plain(label)}
@@ -936,12 +936,12 @@ export function SummaryToast({ summary }: { summary: string }) {
       data-testid="summary-toast"
       className="group w-full min-w-0 max-w-full text-foreground"
     >
-      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-lg text-xs font-medium normal-case tracking-normal text-muted-foreground marker:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-lg text-micro font-medium normal-case tracking-normal text-muted-foreground marker:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform duration-(--motion-fast) ease-(--motion-ease-out) group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
         <span className="inline-block lowercase first-letter:uppercase">{t("summaryToast.previousSummary")}</span>
       </summary>
       <div
-        className="prose prose-sm ave-prose mt-2 max-w-none break-words text-xs text-muted-foreground [overflow-wrap:anywhere]"
+        className="prose prose-sm ave-prose mt-2 max-w-none break-words text-micro text-muted-foreground [overflow-wrap:anywhere]"
         data-testid="summary-toast-body"
       >
         <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>
@@ -960,7 +960,7 @@ function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
   const envelopeSource = parseStagedEnvelope(entry.prompt)?.source;
   return (
     <div
-      className="mx-3 my-1 rounded border border-action-view/(--opacity-light) bg-action-view/(--opacity-faint) px-3 py-2 text-xs"
+      className="mx-3 my-1 rounded border border-action-view/(--opacity-light) bg-action-view/(--opacity-faint) px-3 py-2 text-micro"
     >
       <div className="flex min-w-0 items-center gap-1 text-action-view font-medium">
         <span className="shrink-0">●</span>
@@ -986,7 +986,7 @@ function AskUserAnswerBubble({
   if (entry.dismissed) {
     return (
       <div
-        className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-xs text-muted-foreground shadow-sm"
+        className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-micro text-muted-foreground shadow-e1"
         data-testid="ask-user-answer-bubble"
       >
         <div className="text-dense text-muted-foreground/(--opacity-intense)">{t("chatView.askAnswerSkippedLabel")}</div>
@@ -997,7 +997,7 @@ function AskUserAnswerBubble({
 
   return (
     <div
-      className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-xs text-card-foreground shadow-sm"
+      className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-micro text-card-foreground shadow-e1"
       data-testid="ask-user-answer-bubble"
     >
       <div className="mb-1 text-dense text-muted-foreground">
@@ -1038,7 +1038,7 @@ export function ReasoningCard({
   const bodyVisible = open && hasBody;
 
   return (
-    <div className="min-w-0 w-full max-w-full rounded-md text-sm text-muted-foreground ave-anim-message-in">
+    <div className="min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground ave-anim-message-in">
       <button
         type="button"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-dense text-muted-foreground hover:bg-muted/(--opacity-muted)"
@@ -1164,13 +1164,13 @@ export function CheckpointDivider({
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className={`h-px flex-1 ${variant.lineCls}`} />
-        <span className={`min-w-0 text-center text-xs ${variant.textCls} font-medium`}>
+        <span className={`min-w-0 text-center text-micro ${variant.textCls} font-medium`}>
           {t("checkpointDivider.checkpoint")}{compactNum !== undefined ? ` #${compactNum}` : ""} · {t(variant.label)} ({t("checkpointDivider.messageCount", { count: messageCount })})
         </span>
         <span className={`h-px flex-1 ${variant.lineCls}`} />
       </div>
       {truncatedDir !== undefined && (
-        <div className="break-words text-center text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        <div className="break-words text-center text-micro text-muted-foreground [overflow-wrap:anywhere]">
           {t("checkpointDivider.originalPreserved", { dir: truncatedDir })}
         </div>
       )}

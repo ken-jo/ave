@@ -22,10 +22,41 @@ describe("cn — theme type scale vs colour", () => {
     expect(cn("text-body", "text-caption")).toBe("text-caption");
   });
 
-  it("does not regress the stock font-size scale", () => {
-    const merged = cn("bg-primary text-primary-foreground", "text-xs");
-    expect(merged).toContain("text-primary-foreground");
-    expect(merged).toContain("text-xs");
-    expect(cn("text-xs", "text-lg")).toBe("text-lg");
+  it("still merges a scale step against the stock title steps above it", () => {
+    expect(cn("text-micro", "text-lg")).toBe("text-lg");
+    expect(cn("text-xl", "text-body-sm")).toBe("text-body-sm");
+  });
+});
+
+describe("cn — elevation steps are shadows", () => {
+  for (const step of ["shadow-e1", "shadow-e2", "shadow-e3", "shadow-e4"]) {
+    it(`lets shadow-none replace ${step}`, () => {
+      expect(cn(step, "shadow-none")).toBe("shadow-none");
+      expect(cn("shadow-none", step)).toBe(step);
+    });
+
+    it(`keeps ${step} beside a shadow colour`, () => {
+      expect(cn(step, "shadow-black/20")).toBe(`${step} shadow-black/20`);
+    });
+  }
+
+  it("merges token shadows with the elevation steps, last one winning", () => {
+    expect(cn("shadow-e1", "shadow-[var(--elevation-raised)]")).toBe("shadow-[var(--elevation-raised)]");
+    expect(cn("shadow-[var(--elevation-raised)]", "shadow-e2")).toBe("shadow-e2");
+    expect(cn("shadow-[var(--elevation-floating)]", "shadow-none")).toBe("shadow-none");
+    expect(cn("shadow-e3", "shadow-(--elevation-pane)")).toBe("shadow-(--elevation-pane)");
+    expect(cn("shadow-(--elevation-pane)", "shadow-[var(--elevation-raised)]")).toBe("shadow-[var(--elevation-raised)]");
+    expect(cn("shadow-[var(--elevation-raised)]", "shadow-black/20")).toBe("shadow-[var(--elevation-raised)] shadow-black/20");
+  });
+
+  it("collapses two elevation steps down to the last one", () => {
+    expect(cn("shadow-e1", "shadow-e3")).toBe("shadow-e3");
+  });
+});
+
+describe("cn — named radius tokens are radii", () => {
+  it("merges rounded-control-sm with the other corner steps", () => {
+    expect(cn("rounded-control-sm", "rounded-none")).toBe("rounded-none");
+    expect(cn("rounded-lg", "rounded-control-sm")).toBe("rounded-control-sm");
   });
 });

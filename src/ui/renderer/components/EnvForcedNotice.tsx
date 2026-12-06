@@ -50,7 +50,7 @@ export function EnvForcedNotice({
   return (
     <p
       data-setting-row={settingsPath}
-      className={`text-xs text-muted-foreground${className ? ` ${className}` : ""}`}
+      className={`text-micro text-muted-foreground${className ? ` ${className}` : ""}`}
       data-testid={testId}
     >
       {t(messageKey, { envVar })}

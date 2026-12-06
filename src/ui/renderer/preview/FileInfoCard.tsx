@@ -33,11 +33,11 @@ export function FileInfoCard({ name, kindLabel, icon, reason, size, modified, cr
           {icon ? <span className="mb-2 flex h-14 w-14 items-center justify-center rounded-xl bg-muted">
             {icon}
           </span> : null}
-          <div className="max-w-full truncate text-base font-semibold" title={name}>{name}</div>
-          {kindLabel ? <div className="text-xs text-muted-foreground">{kindLabel}</div> : null}
+          <div className="max-w-full truncate text-body font-semibold" title={name}>{name}</div>
+          {kindLabel ? <div className="text-micro text-muted-foreground">{kindLabel}</div> : null}
         </div>
         {reason ? <div role="note" data-testid="file-info-reason" data-reason={reason}
-          className={cn("mt-4 flex gap-2 rounded-lg border px-3 py-2 text-xs leading-5",
+          className={cn("mt-4 flex gap-2 rounded-lg border px-3 py-2 text-micro leading-5",
             reason === "unsupported" ? "bg-muted/(--opacity-muted)" : "border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) text-warning")}>
           <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{reason === "too-large"
@@ -46,7 +46,7 @@ export function FileInfoCard({ name, kindLabel, icon, reason, size, modified, cr
             : reason === "binary-file" ? t("folderView.reasonBinary")
               : t(defaultAppAvailable ? "folderView.reasonUnsupported" : "folderView.reasonUnsupportedNoDefaultApp")}</span>
         </div> : null}
-        <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
+        <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-micro">
           {facts.map(([label, value]) => (
             <div key={label} className="contents">
               <dt className="text-muted-foreground">{label}</dt>

@@ -123,7 +123,7 @@ export function McpAppPipPanel() {
     <div
       ref={occluderRef}
       data-testid="mcp-app-pip-panel"
-      className="fixed z-50 flex flex-col overflow-hidden rounded-lg border bg-background shadow-lg"
+      className="fixed z-50 flex flex-col overflow-hidden rounded-lg border bg-background shadow-e3"
       style={{ left: position.x, top: position.y, width: PIP_WIDTH, maxHeight: PIP_HEIGHT }}
     >
       <div className="flex items-center justify-between gap-1 border-b bg-muted/(--opacity-muted) px-1 py-1">

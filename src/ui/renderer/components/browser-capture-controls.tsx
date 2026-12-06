@@ -92,7 +92,7 @@ function CaptureAreaOverlay({ selection, overlayRef, onCancel, onSelect }: {
       const zoom = selection.tab.zoomFactor;
       onSelect({ x: Math.min(current.x, start.x) / zoom, y: Math.min(current.y, start.y) / zoom, width: width / zoom, height: height / zoom });
     }}>
-    <span className="pointer-events-none absolute left-2 top-2 rounded bg-popover px-2 py-1 text-xs text-popover-foreground shadow-e2">{t("browserCapture.areaHint")}</span>
+    <span className="pointer-events-none absolute left-2 top-2 rounded bg-popover px-2 py-1 text-micro text-popover-foreground shadow-e2">{t("browserCapture.areaHint")}</span>
     {rectangle ? <div data-testid="browser-capture-rectangle" className="pointer-events-none absolute border-2 border-primary bg-primary/(--opacity-subtle)"
       style={{ left: rectangle.x, top: rectangle.y, width: rectangle.width, height: rectangle.height }} /> : null}
   </div>, document.body);
@@ -161,7 +161,7 @@ export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGr
   return <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button ref={triggerRef} type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" disabled={busy}
+        <Button ref={triggerRef} type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-micro" disabled={busy}
           data-testid="browser-capture-menu"><Camera className="h-3.5 w-3.5" aria-hidden="true" />{t("browserCapture.capture")}</Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" onCloseAutoFocus={(event) => {

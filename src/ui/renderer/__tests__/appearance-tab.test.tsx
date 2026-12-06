@@ -223,7 +223,7 @@ it("renders size segments at one body size with nominal pixels and a default", (
   const chips = within(view.getByTestId("font-size-scale")).getAllByRole("radio");
   chips.forEach((chip, index) => {
     expect(chip.style.fontSize).toBe("");
-    expect(chip).toHaveClass("text-sm");
+    expect(chip).toHaveClass("text-body-sm");
     expect(chip).toHaveTextContent(`${12 + index * 2}px`);
   });
   expect(chips[1]).toHaveTextContent("기본값");

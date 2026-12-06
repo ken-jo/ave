@@ -166,14 +166,14 @@ export function TextDocumentPreview({ target, sessionId, observe }: {
     <PreviewDocumentLiveStrip status={state.phase === "ok" ? state.status : undefined} summary={summary} ts={latest?.ts}
       error={openFailed ? t(openFailed) : undefined} />
     {inlineText !== undefined ? <PreviewContent descriptor={{ text: inlineText, path: target.path }} />
-      : state.phase === "loading" ? <div className="text-xs text-muted-foreground" data-testid="chat-side-panel-file-loading">{t("chatPreviewRail.filePreviewLoading")}</div>
+      : state.phase === "loading" ? <div className="text-micro text-muted-foreground" data-testid="chat-side-panel-file-loading">{t("chatPreviewRail.filePreviewLoading")}</div>
       : state.phase === "error" && !selected && (state.code === "binary-file" || state.code === "too-large")
         ? <FileInfoCard name={pathParts(target.path).name} kindLabel={previewFormatLabel(target.path)}
           location={workspaceRelativePath(target.path, target.workspaceRoot)} reason={state.code}
           defaultAppAvailable={canOpenInDefaultApp(target.path)} />
       : state.phase === "error" ? <div className="text-dense text-destructive" data-testid="chat-side-panel-file-error">{t(readErrorKey(state.code))}</div>
       : state.image ? <img src={state.image.dataUrl} alt={target.title} referrerPolicy="no-referrer" className="max-h-(--preview-block-max-height) max-w-full rounded-md object-contain" data-testid="file-preview-image" />
-      : sourceVisible ? <pre className="max-h-(--preview-block-max-height) overflow-auto border-t py-2 font-mono text-xs"
+      : sourceVisible ? <pre className="max-h-(--preview-block-max-height) overflow-auto border-t py-2 font-mono text-micro"
         data-testid={selected ? "file-preview-selected-range" : "document-text-lines"}>
         {lines.slice(0, selected ? Math.min(state.lineCount, endLine - startLine + 1) : undefined).map((line, index) => {
           const number = (selected ? startLine : 1) + index;

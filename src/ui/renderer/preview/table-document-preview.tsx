@@ -332,7 +332,7 @@ export function TableDocumentPreview({ path, sessionId, workspaceRoot, canOpenEx
     <div className="text-dense text-destructive" data-testid="chat-side-panel-file-error">
       {t(tableErrorKey(state.code), { mb: PREVIEW_DOCUMENT_LIMITS.maxFileBytes / (1024 * 1024) })}
     </div></div>;
-  const loading = <div className="text-xs text-muted-foreground" data-testid="chat-side-panel-table-loading">
+  const loading = <div className="text-micro text-muted-foreground" data-testid="chat-side-panel-table-loading">
     {t("chatPreviewRail.tableLoading")}
   </div>;
   if (state.phase === "loading") return <div className="space-y-2">{header}

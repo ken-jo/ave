@@ -16,6 +16,8 @@ import {
   PopoverContent,
 } from "../../../components/ui/popover.js";
 import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
+import { Kbd } from "../../../components/ui/kbd.js";
+import { useModalOpen } from "../../../components/ui/modal-presence.js";
 
 /** markComplete/dismiss results stay opaque: test fixtures supply none. */
 export interface SpotlightTourApi {
@@ -112,6 +114,16 @@ export function SpotlightTour({
 
   const currentStep: TourStep | null = scenario?.steps[stepIndex] ?? null;
 
+  // A modal dialog owns the person's attention and focus, so the tour holds while one is open — one that was already open
+  // when the tour was asked to start, and one that opens after it (an extension's background-effects card on first run) —
+  // and comes back at the same step once it closes. Held is not dismissed: nothing is persisted and Escape belongs to the
+  // dialog. DESIGN.md holds notices behind a modal the same way.
+  const modalOpen = useModalOpen();
+  const modalOpenRef = useRef(modalOpen);
+  useEffect(() => {
+    modalOpenRef.current = modalOpen;
+  }, [modalOpen]);
+
   // Queue tours behind open modals and ignore duplicate active scenarios so progress is not reset; partial harness APIs may
   // omit tour subscriptions.
   const activeScenarioIdRef = useRef<string | null>(null);
@@ -128,8 +140,8 @@ export function SpotlightTour({
         // Same scenario already running — ignore the re-broadcast.
         return;
       }
-      if (anyBlockingSurfaceOpen()) {
-        // Queue the scenario; the MutationObserver below will pick it up when the offending dialog unmounts.
+      if (modalOpenRef.current || anyBlockingSurfaceOpen()) {
+        // Queue the scenario; the modal effect or the MutationObserver below picks it up when the offending surface closes.
         pendingScenarioRef.current = scenarioId;
         return;
       }
@@ -151,7 +163,7 @@ export function SpotlightTour({
         anchorElRef.current = null;
         setAnchorEpoch((n) => n + 1);
       }
-      if (pendingScenarioRef.current && !anyBlockingSurfaceOpen()) {
+      if (pendingScenarioRef.current && !modalOpenRef.current && !anyBlockingSurfaceOpen()) {
         const next = pendingScenarioRef.current;
         pendingScenarioRef.current = null;
         // Same-scenario guard — see the onStart subscriber comment above.
@@ -167,6 +179,15 @@ export function SpotlightTour({
     });
     return () => observer.disconnect();
   }, []);
+
+  // Release a queued start when the last modal closes; the observer above covers the other blocking surfaces.
+  useEffect(() => {
+    if (modalOpen || !pendingScenarioRef.current || anyBlockingSurfaceOpen()) return;
+    const next = pendingScenarioRef.current;
+    pendingScenarioRef.current = null;
+    if (activeScenarioIdRef.current === next) return;
+    setActiveScenarioId(next);
+  }, [modalOpen]);
 
   // Anchor the ring and card to the live node so layout shifts track automatically; cleanup must unmark the original node,
   // not a newly resolved target.
@@ -268,9 +289,9 @@ export function SpotlightTour({
     setStepIndex((n) => Math.max(0, n - 1));
   }, []);
 
-  // Keyboard wiring — only active while a scenario is mounted.
+  // Keyboard wiring — only active while a scenario is shown, not while a modal holds it.
   useEffect(() => {
-    if (!scenario) return;
+    if (!scenario || modalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -299,7 +320,7 @@ export function SpotlightTour({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [scenario, handleNext, handlePrev, closeAfterDismissal]);
+  }, [scenario, modalOpen, handleNext, handlePrev, closeAfterDismissal]);
 
   // U8 — Interactive auto-advance. When the current step declares a `completionTrigger`, attach a listener that fires
   // `handleNext` the moment the user performs the matching action. This is what makes
@@ -307,7 +328,9 @@ export function SpotlightTour({
   const triggerForStep: CompletionTrigger | undefined =
     scenario?.steps[stepIndex]?.completionTrigger;
   useEffect(() => {
-    if (!scenario) return;
+    // A held tour (a modal dialog is over it) must not advance on the user's work in that dialog; the listener is
+    // re-attached for the same step when the dialog closes.
+    if (!scenario || modalOpen) return;
     if (!triggerForStep || triggerForStep.kind === "manual") return;
 
     let cleanup: (() => void) | null = null;
@@ -341,10 +364,10 @@ export function SpotlightTour({
     return () => {
       if (cleanup) cleanup();
     };
-  }, [scenario, stepIndex, triggerForStep, handleNext]);
+  }, [scenario, stepIndex, triggerForStep, handleNext, modalOpen]);
 
   const reduceMotion = usePrefersReducedMotion();
-  if (!scenario || !currentStep) return null;
+  if (!scenario || !currentStep || modalOpen) return null;
 
   const total = scenario.steps.length;
   const isLast = stepIndex >= total - 1;
@@ -440,20 +463,9 @@ export function SpotlightTour({
           style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
         >
           {currentStep.keyHint.map((id) => shortcutHint(id)).filter((label): label is string => label !== null).map((label) => (
-            <kbd
-              key={label}
-              aria-label={t("spotlightTour.shortcutAriaLabel", { label })}
-              className="font-mono text-dense"
-              style={{
-                background: "hsl(var(--kbd-bg))",
-                border: "1px solid hsl(var(--kbd-border))",
-                borderRadius: "var(--radius-sm)",
-                padding: "1px 6px",
-                color: "hsl(var(--popover-foreground))",
-              }}
-            >
+            <Kbd key={label} size="md" aria-label={t("spotlightTour.shortcutAriaLabel", { label })}>
               {label}
-            </kbd>
+            </Kbd>
           ))}
         </div>
       ) : null}

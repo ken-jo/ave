@@ -57,7 +57,7 @@ describe("SelectContent placement", () => {
     renderOpen("text-[11px]");
     const item = screen.getByTestId("item-a");
     expect(item.className).toContain("text-inherit");
-    expect(item.className).not.toContain("text-sm");
+    expect(item.className).not.toContain("text-body-sm");
     expect(document.querySelector('[data-slot="select-content"]')!.className).toContain("text-[11px]");
   });
 

@@ -46,23 +46,23 @@ export class ErrorBoundary extends Component<Props, State> {
       const showRetry = typeof this.props.onReset === "function";
       if (this.props.compact) {
         return (
-          <div className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground border-b border-warning bg-warning/(--opacity-subtle)" data-testid={this.props.fallbackTestId}>
+          <div className="flex items-center gap-2 px-3 py-1 text-micro text-muted-foreground border-b border-warning bg-warning/(--opacity-subtle)" data-testid={this.props.fallbackTestId}>
             <span>{this.props.fallback ?? t("errorBoundary.compactFallback")}</span>
             {showRetry && (
-              <Button variant="link" size="sm" className="text-xs h-auto p-0" onClick={this.handleRetry}>{t("errorBoundary.retryButton")}</Button>
+              <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={this.handleRetry}>{t("errorBoundary.retryButton")}</Button>
             )}
-            <Button variant="link" size="sm" className="text-xs h-auto p-0" onClick={() => window.location.reload()}>{t("errorBoundary.reloadButton")}</Button>
+            <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={() => window.location.reload()}>{t("errorBoundary.reloadButton")}</Button>
           </div>
         );
       }
       return (
         <div className="flex flex-col items-center justify-center h-full gap-4 p-8 text-center" data-testid={this.props.fallbackTestId}>
-          <p className="text-sm text-muted-foreground">{this.props.fallback ?? t("errorBoundary.fullFallback")}</p>
+          <p className="text-body-sm text-muted-foreground">{this.props.fallback ?? t("errorBoundary.fullFallback")}</p>
           <div className="flex items-center gap-3">
             {showRetry && (
-              <Button variant="link" size="sm" className="text-xs h-auto p-0" onClick={this.handleRetry}>{t("errorBoundary.retryButton")}</Button>
+              <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={this.handleRetry}>{t("errorBoundary.retryButton")}</Button>
             )}
-            <Button variant="link" size="sm" className="text-xs h-auto p-0" onClick={() => window.location.reload()}>{t("errorBoundary.reloadButton")}</Button>
+            <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={() => window.location.reload()}>{t("errorBoundary.reloadButton")}</Button>
           </div>
         </div>
       );

@@ -235,8 +235,8 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
           <p
             role={feedback.tone === "error" ? "alert" : "status"}
             className={feedback.tone === "error"
-              ? "rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
-              : "rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) px-3 py-2 text-xs text-foreground"}
+              ? "rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
+              : "rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) px-3 py-2 text-micro text-foreground"}
             data-testid="telegram-connection-feedback"
           >
             {feedback.text}
@@ -244,23 +244,23 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
         ) : null}
 
         {loading ? (
-          <p className="text-sm text-muted-foreground" data-testid="telegram-connection-loading">
+          <p className="text-body-sm text-muted-foreground" data-testid="telegram-connection-loading">
             {t("telegramConnection.loading")}
           </p>
         ) : null}
 
         {!loading && snapshot ? (
           <>
-            <p className="text-sm font-medium" data-testid="telegram-connection-state">
+            <p className="text-body-sm font-medium" data-testid="telegram-connection-state">
               {stateLabel(snapshot, t)}
               {snapshot.botUsername === null ? "" : ` · ${t("telegramConnection.botLabel")} @${snapshot.botUsername}`}
             </p>
 
             {!readOnly ? (
               <div data-setting-row="telegram.ownerIdentity" className="space-y-2 rounded-md border border-border p-3" data-testid="telegram-connection-owner-form">
-                <p className="text-xs text-muted-foreground">{t("telegramConnection.ownerOnlyBody")}</p>
-                {snapshot.ownerUserId === null ? <p role="status" className="text-xs text-destructive" data-testid="telegram-connection-owner-required">{t("telegramConnection.ownerRequiredBody")}</p> : null}
-                <label className="grid gap-1 text-xs font-medium">
+                <p className="text-micro text-muted-foreground">{t("telegramConnection.ownerOnlyBody")}</p>
+                {snapshot.ownerUserId === null ? <p role="status" className="text-micro text-destructive" data-testid="telegram-connection-owner-required">{t("telegramConnection.ownerRequiredBody")}</p> : null}
+                <label className="grid gap-1 text-micro font-medium">
                   <span>{t("telegramConnection.ownerUserIdLabel")}</span>
                   <Input data-setting-id="telegram.ownerIdentity" value={ownerUserId} inputMode="numeric" autoComplete="off" spellCheck={false}
                     disabled={busy} onChange={(event) => setOwnerUserId(event.target.value)} data-testid="telegram-connection-owner-user-id" />
@@ -274,23 +274,23 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             ) : null}
 
             {snapshot.lastErrorCode !== null ? (
-              <p className="text-xs text-destructive" data-testid="telegram-connection-last-error">
+              <p className="text-micro text-destructive" data-testid="telegram-connection-last-error">
                 {formatIpcError(snapshot.lastErrorCode, undefined)}
               </p>
             ) : null}
 
             {snapshot.state === "unsupported" ? (
-              <p className="text-xs text-muted-foreground">{t("telegramConnection.unsupportedBody")}</p>
+              <p className="text-micro text-muted-foreground">{t("telegramConnection.unsupportedBody")}</p>
             ) : null}
 
             {snapshot.state === "pairing-unrecognized" ? (
-              <p className="text-xs text-destructive" data-testid="telegram-connection-pairing-unrecognized">
+              <p className="text-micro text-destructive" data-testid="telegram-connection-pairing-unrecognized">
                 {t("telegramConnection.pairingUnrecognizedBody")}
               </p>
             ) : null}
 
             {snapshot.state === "shared-conversation-missing" ? (
-              <p className="text-xs text-destructive" data-testid="telegram-connection-shared-conversation-missing">
+              <p className="text-micro text-destructive" data-testid="telegram-connection-shared-conversation-missing">
                 {t("telegramConnection.sharedConversationMissingBody")}
               </p>
             ) : null}
@@ -302,7 +302,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
               sends them looking for something that no longer exists.
             */}
             {snapshot.state !== "shared-conversation-missing" && !sharedConversationIsOpen(snapshot) ? (
-              <p className="text-xs text-muted-foreground" data-testid="telegram-connection-shared-conversation-closed">
+              <p className="text-micro text-muted-foreground" data-testid="telegram-connection-shared-conversation-closed">
                 {t("telegramConnection.sharedConversationNotOpenBody")}
               </p>
             ) : null}
@@ -315,9 +315,9 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
 
             {snapshot.state === "disconnected" && connecting ? (
               <div className="rounded-md border border-border bg-card/(--opacity-half) p-3" data-testid="telegram-connection-connect-form">
-                <p className="text-xs font-medium">{t("telegramConnection.connectDialogTitle")}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{t("telegramConnection.connectDialogBody")}</p>
-                <label className="mt-2 grid gap-1 text-xs font-medium">
+                <p className="text-micro font-medium">{t("telegramConnection.connectDialogTitle")}</p>
+                <p className="mt-1 text-micro text-muted-foreground">{t("telegramConnection.connectDialogBody")}</p>
+                <label className="mt-2 grid gap-1 text-micro font-medium">
                   <span>{t("telegramConnection.botTokenLabel")}</span>
                   <Input
                     data-settings-transient="new-connection-credential-draft"
@@ -360,17 +360,17 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
 
             {issuedCode ? (
               <div className="rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) p-3" data-testid="telegram-connection-issued-code">
-                <p className="text-xs font-medium">{t("telegramConnection.pairingCodeTitle")}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{t("telegramConnection.pairingCodeBody")}</p>
+                <p className="text-micro font-medium">{t("telegramConnection.pairingCodeTitle")}</p>
+                <p className="mt-1 text-micro text-muted-foreground">{t("telegramConnection.pairingCodeBody")}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-xs" data-testid="telegram-connection-pairing-code">
+                  <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro" data-testid="telegram-connection-pairing-code">
                     {issuedCode.code}
                   </code>
                   <Button size="sm" variant="outline" onClick={copyCode} data-testid="telegram-connection-copy-code">
                     {copied ? t("telegramConnection.copied") : t("telegramConnection.copy")}
                   </Button>
                   <a
-                    className="text-xs underline"
+                    className="text-micro underline"
                     href={`https://t.me/${issuedCode.botUsername}`}
                     target="_blank"
                     rel="noreferrer"
@@ -391,14 +391,14 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             ) : null}
 
             {snapshot.pairing !== null ? (
-              <p className="font-mono text-xs" data-testid="telegram-connection-pairing">
+              <p className="font-mono text-micro" data-testid="telegram-connection-pairing">
                 {t("telegramConnection.pairedAccount")} · {snapshot.pairing.accountFingerprint}
               </p>
             ) : null}
 
             {canApprove && !readOnly && snapshot.ownerUserId !== null ? (
               <div className="flex flex-wrap items-end gap-3">
-                <label className="grid gap-1 text-xs font-medium">
+                <label className="grid gap-1 text-micro font-medium">
                   <span>{t("telegramConnection.approvalDurationLabel")}</span>
                   <NativeSelect
                     data-settings-transient="approval-duration-draft"

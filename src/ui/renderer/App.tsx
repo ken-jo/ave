@@ -2281,7 +2281,7 @@ export function App() {
       const surface = mainSurfaces.surfaces.find((each) => each.tabId === surfaceId && each.kind === "folder");
       if (!surface) {
         return viewPane(view, (
-          <p className="text-sm text-muted-foreground" data-testid="surface-pane-gone">{t("mainPanels.surfaceGone")}</p>
+          <p className="text-body-sm text-muted-foreground" data-testid="surface-pane-gone">{t("mainPanels.surfaceGone")}</p>
         ));
       }
       const projectRoot = surface.projectRoot;
@@ -2338,7 +2338,7 @@ export function App() {
       if (!surface) {
         // Report a missing surface and offer navigation away.
         return viewPane(view, (
-          <p className="text-sm text-muted-foreground" data-testid="surface-pane-gone">{t("mainPanels.surfaceGone")}</p>
+          <p className="text-body-sm text-muted-foreground" data-testid="surface-pane-gone">{t("mainPanels.surfaceGone")}</p>
         ));
       }
       const name = `${t(BUILTIN_LABEL_KEYS[view])} ${surface.ordinal}`;

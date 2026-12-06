@@ -264,7 +264,7 @@ export function SubscriptionAuthControls({
       type="button"
       size="sm"
       variant="outline"
-      className="h-7 gap-1.5 text-xs"
+      className="h-7 gap-1.5 text-micro"
       onClick={() => invoke(() => actions.refreshStatus?.(descriptor.id))}
       disabled={provider.disabled === true || isBusy || checking}
       data-testid={`subscription-provider:${descriptor.id}:check-again`}
@@ -292,7 +292,7 @@ export function SubscriptionAuthControls({
       {connection === "connected" ? <SubscriptionPlanUsageView usage={status?.planUsage} /> : null}
       {usesOwnCli ? (
         <p
-          className="text-xs text-muted-foreground"
+          className="text-micro text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:billing-disclosure`}
         >
           {t("subscriptionProvidersSection.claudeCliBillingDisclosure", planNameVars)}
@@ -300,7 +300,7 @@ export function SubscriptionAuthControls({
       ) : null}
       {usesChatGptPlan ? (
         <p
-          className="text-xs text-muted-foreground"
+          className="text-micro text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:billing-disclosure`}
         >
           {t("subscriptionProvidersSection.chatgptPlanDisclosure", planNameVars)}
@@ -333,7 +333,7 @@ export function SubscriptionAuthControls({
       {status?.notice && status.notice !== "welcome" ? (
         <div
           role="status"
-          className="flex flex-wrap items-start gap-2 rounded-md border bg-muted/(--opacity-muted) px-3 py-2 text-xs text-muted-foreground"
+          className="flex flex-wrap items-start gap-2 rounded-md border bg-muted/(--opacity-muted) px-3 py-2 text-micro text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:notice`}
           data-notice={status.notice}
         >
@@ -343,7 +343,7 @@ export function SubscriptionAuthControls({
               type="button"
               size="sm"
               variant="ghost"
-              className="h-6 text-xs"
+              className="h-6 text-micro"
               onClick={() => invoke(() => actions.acknowledgeNotice?.(descriptor.id))}
               data-testid={`subscription-provider:${descriptor.id}:notice-dismiss`}
             >
@@ -354,7 +354,7 @@ export function SubscriptionAuthControls({
       ) : null}
       {usesChatGptPlan && runtime === "not-configured" && !status?.errorCode ? (
         <p
-          className="text-xs text-muted-foreground"
+          className="text-micro text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:not-configured`}
         >
           {t("subscriptionProvidersSection.chatgptPlanNotConfigured", planNameVars)}
@@ -362,7 +362,7 @@ export function SubscriptionAuthControls({
       ) : null}
       {usesChatGptPlan && chatReady ? (
         <div
-          className="flex flex-wrap items-center gap-2 text-xs"
+          className="flex flex-wrap items-center gap-2 text-micro"
           data-testid={`subscription-provider:${descriptor.id}:plan-in-use`}
         >
           <span className="font-medium">{t("subscriptionProvidersSection.planInUse", planNameVars)}</span>
@@ -371,7 +371,7 @@ export function SubscriptionAuthControls({
               type="button"
               size="sm"
               variant="link"
-              className="h-auto p-0 text-xs"
+              className="h-auto p-0 text-micro"
               onClick={() => invoke(() => actions.manageUsage?.(descriptor.id))}
               data-testid={`subscription-provider:${descriptor.id}:manage-usage`}
             >
@@ -383,7 +383,7 @@ export function SubscriptionAuthControls({
       {status?.errorCode && !(cliMissing && status.errorCode === "subscription-runtime-not-configured") ? (
         <p
           role="alert"
-          className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
+          className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
           data-testid={`subscription-provider:${descriptor.id}:error`}
         >
           {t(errorMessageKey(descriptor, status.errorCode), planNameVars)}
@@ -392,7 +392,7 @@ export function SubscriptionAuthControls({
 
       {cliFound && status?.version ? (
         <p
-          className="text-xs text-muted-foreground"
+          className="text-micro text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:cli-found`}
         >
           {t("subscriptionProvidersSection.cliFound", { version: status.version })}
@@ -401,7 +401,7 @@ export function SubscriptionAuthControls({
 
       {showGuidance && descriptor.installGuidance ? (
         <div
-          className="space-y-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground"
+          className="space-y-2 rounded-md border border-dashed px-3 py-2 text-micro text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:${cliNeedsNativeInstall ? "native-install-guidance" : cliUnauthenticated ? "publisher-verification-guidance" : cliNeedsUpdate ? "update-guidance" : "install-guidance"}`}
         >
           <p className="font-medium text-foreground">
@@ -458,7 +458,7 @@ export function SubscriptionAuthControls({
 
       {cliUnavailable ? (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-dashed px-3 py-2 text-micro text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:cli-unavailable`}
         >
           <p>{t("subscriptionProvidersSection.cliUnavailable")}</p>
@@ -467,13 +467,13 @@ export function SubscriptionAuthControls({
       ) : null}
 
       {pending ? (
-        <div className="space-y-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground" aria-live="polite">
+        <div className="space-y-2 rounded-md border border-dashed px-3 py-2 text-micro text-muted-foreground" aria-live="polite">
           <p>{t("subscriptionProvidersSection.loginPendingNotice")}</p>
           {safeDeviceCode ? (
             <div className="space-y-1 rounded-sm bg-muted/(--opacity-muted) px-2 py-2">
               <p className="font-medium text-foreground">{t("subscriptionProvidersSection.deviceCodeLabel")}</p>
               <code
-                className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-sm text-foreground"
+                className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-body-sm text-foreground"
                 data-testid={`subscription-provider:${descriptor.id}:device-code`}
               >
                 {safeDeviceCode}
@@ -648,7 +648,7 @@ export function SignInMethodChoice({
   ] as const;
   return (
     <div className="space-y-2" data-testid={`llm-tab:sign-in-method:${rowId}`}>
-      <p id={labelId} className="text-sm font-medium">{t("subscriptionProvidersSection.methodQuestion")}</p>
+      <p id={labelId} className="text-body-sm font-medium">{t("subscriptionProvidersSection.methodQuestion")}</p>
       <RadioGroup
         aria-labelledby={labelId}
         value={value === "subscription" || value === "plan" ? value : ""}
@@ -672,9 +672,9 @@ export function SignInMethodChoice({
                 aria-describedby={`${optionId(method)}-billing`}
                 data-testid={`llm-tab:sign-in-method:${rowId}:${method}`}
               />
-              <Label htmlFor={optionId(method)} className="cursor-pointer text-sm font-normal">
+              <Label htmlFor={optionId(method)} className="cursor-pointer text-body-sm font-normal">
                 <span className="block">{label}</span>
-                <span id={`${optionId(method)}-billing`} className="block text-xs text-muted-foreground">
+                <span id={`${optionId(method)}-billing`} className="block text-micro text-muted-foreground">
                   {t("modelBilling.subscription", { plan: planName })}
                 </span>
               </Label>

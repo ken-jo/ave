@@ -87,7 +87,7 @@ export function FileEditDiff({ data: toolData, review, source }: { data: FileEdi
           <ReviewHunk key={review.hunks[index]?.id ?? index} hunk={hunk} reviewHunk={requireReviewHunk(review, index)} review={review}
             path={data.path} hunkNumber={(review.hunkOffset ?? 0) + index + 1} />
         ))}
-        {data.hunks.length === 0 && <p className="text-xs text-muted-foreground">{t("fileEditDiff.noChanges")}</p>}
+        {data.hunks.length === 0 && <p className="text-micro text-muted-foreground">{t("fileEditDiff.noChanges")}</p>}
       </div>
     );
   }
@@ -187,7 +187,7 @@ export function FileEditDiff({ data: toolData, review, source }: { data: FileEdi
         </div>
       )}
       {open && (
-        <div id={contentId} className="font-mono text-xs leading-[1.55]">
+        <div id={contentId} className="font-mono text-micro leading-[1.55]">
           <FileDiffRows view={view} numbered={data.view !== undefined} />
           {stored.state === "error" ? (
             <div className="flex items-center gap-2 px-3 py-2 font-sans text-tiny text-destructive" data-testid="file-diff-load-error">
@@ -257,14 +257,14 @@ function ReviewHunk({
           aria-label={t("fileEditDiff.reviewReferenceHunk", { number: hunkNumber, path, start: reviewHunk.startLine, end: reviewHunk.endLine })}
           onClick={() => review.onReference?.({ path, startLine: reviewHunk.startLine, endLine: reviewHunk.endLine,
             turnId: review.turnId, hunkId: reviewHunk.id })}
-          className="group block w-full min-w-0 overflow-hidden rounded-[10px] border border-border bg-background text-left outline-none enabled:hover:border-(--file-reference-fg) focus-visible:border-(--file-reference-fg) focus-visible:ring-2 focus-visible:ring-(--file-reference-fg) disabled:cursor-default">
+          className="group block w-full min-w-0 overflow-hidden rounded-lg border border-border bg-background text-left outline-none enabled:hover:border-file-reference-fg focus-visible:border-file-reference-fg focus-visible:ring-2 focus-visible:ring-file-reference-fg disabled:cursor-default">
           <span className="flex min-w-0 items-center gap-2 bg-muted/(--opacity-muted) px-2.5 py-1.5 font-mono text-dense text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">@@ -{reviewHunk.oldStartLine},{preview.oldCount} +{reviewHunk.newStartLine},{preview.newCount} @@</span>
-            {!disabled && <span className="shrink-0 font-sans font-medium text-(--file-reference-fg) opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+            {!disabled && <span className="shrink-0 font-sans font-medium text-file-reference-fg opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
               {t("fileEditDiff.hunkReferenceCue", { start: reviewHunk.startLine, end: reviewHunk.endLine })}
             </span>}
           </span>
-          <span className="block font-mono text-xs leading-5">
+          <span className="block font-mono text-micro leading-5">
             {removed.map((text, index) => <DiffLine key={`r-${index}`} kind="removed" lineNo={oldLine++} text={text} columns />)}
             {added.map((text, index) => <DiffLine key={`a-${index}`} kind="added" lineNo={newLine++} text={text} columns />)}
           </span>
@@ -356,9 +356,9 @@ function DiffLine({
   // themes. Keep body text on the normal foreground pair and reserve the
   // status color for the redundant border state cue.
   const colors = kind === "added"
-    ? { background: "var(--diff-add)", accent: "var(--diff-add-fg)" }
+    ? { background: "var(--diff-add-bg)", accent: "var(--diff-add-fg)" }
     : kind === "removed"
-      ? { background: "var(--diff-remove)", accent: "var(--diff-remove-fg)" }
+      ? { background: "var(--diff-remove-bg)", accent: "var(--diff-remove-fg)" }
       : { background: "transparent", accent: "transparent" };
   const sigil = kind === "added" ? "+" : kind === "removed" ? "−" : " ";
   if (columns) {

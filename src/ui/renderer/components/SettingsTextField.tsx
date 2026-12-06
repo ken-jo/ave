@@ -67,7 +67,7 @@ export function SettingsTextField({
 
   return (
     <div className={`space-y-2${className ? ` ${className}` : ""}`}>
-      <Label className="text-sm font-medium" htmlFor={id}>{label}</Label>
+      <Label className="text-body-sm font-medium" htmlFor={id}>{label}</Label>
       <div className="flex items-center gap-2">
         <Input
           id={id}
@@ -91,9 +91,9 @@ export function SettingsTextField({
           {t("common.save")}
         </Button>
       </div>
-      {validationError !== null ? <p role="alert" id={`${id}-error`} className="text-xs text-destructive">{validationError}</p> : null}
+      {validationError !== null ? <p role="alert" id={`${id}-error`} className="text-micro text-destructive">{validationError}</p> : null}
       {help ? (
-        <p className="text-xs text-muted-foreground" data-testid={`${id}-help`}>{help}</p>
+        <p className="text-micro text-muted-foreground" data-testid={`${id}-help`}>{help}</p>
       ) : null}
       {children}
     </div>

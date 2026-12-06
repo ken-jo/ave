@@ -77,15 +77,15 @@ export function LocalContentView({ api, setContributionTrust, subscribe }: {
     </div>
     <div className="flex flex-wrap items-center gap-2">
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("skills")}>{t("pluginStudio.registerSkills")}</Button>
-      <div className="flex items-center gap-1 text-sm">
+      <div className="flex items-center gap-1 text-body-sm">
         <Checkbox aria-labelledby={profileScopeLabel} checked={profileSkills} onCheckedChange={(value) => setProfileSkills(value === true)} />
         <span id={profileScopeLabel}>{t("pluginStudio.profileScope")}</span>
       </div>
     </div>
-    <p className="text-sm text-muted-foreground">{t("pluginStudio.windowsLocalFolderHelp")}</p>
+    <p className="text-body-sm text-muted-foreground">{t("pluginStudio.windowsLocalFolderHelp")}</p>
     {failed && <p role="alert">{t("pluginStudio.localContentFailed")}</p>}
     <ul className="space-y-2">
-      {sources.map((source) => <li key={source.id} className="space-y-1 rounded border p-2 text-sm">
+      {sources.map((source) => <li key={source.id} className="space-y-1 rounded border p-2 text-body-sm">
         <div className="flex items-center justify-between gap-2">
           <span className="break-all">{source.path}</span>
           {!source.automatic && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update("unlink", source.id)}>{t("pluginStudio.unlinkFolder")}</Button>}

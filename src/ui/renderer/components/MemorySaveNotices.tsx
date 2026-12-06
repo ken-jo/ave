@@ -187,7 +187,7 @@ export function MemorySaveNoticeRows({ notices, controller, onOpenMemory, retry 
           <div
             key={notice.key}
             role="status"
-            className="flex min-w-0 flex-col gap-1 rounded-md border bg-background px-3 py-1.5 text-xs text-muted-foreground"
+            className="flex min-w-0 flex-col gap-1 rounded-md border bg-background px-3 py-1.5 text-micro text-muted-foreground"
           >
             <div className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 flex-1 truncate">

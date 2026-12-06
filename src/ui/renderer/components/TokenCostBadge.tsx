@@ -95,7 +95,7 @@ function TokenCostBadgeImpl({
             <span className="text-muted-foreground">{sourceBadgeLabels.join(" · ")}</span>
           </span>
         </TooltipTrigger>
-        <TooltipContent side="top" className="text-xs tabular-nums">
+        <TooltipContent side="top" className="text-micro tabular-nums">
           <div className="text-tiny uppercase tracking-wider opacity-60 mb-1">
             {t("tokenCostBadge.breakdownTitle")}
           </div>
@@ -193,7 +193,7 @@ function TokenCostBadgeImpl({
           {cost !== null && <span className="text-tiny opacity-50">⇅</span>}
         </button>
       </TooltipTrigger>
-      <TooltipContent side="top" className="text-xs tabular-nums">
+      <TooltipContent side="top" className="text-micro tabular-nums">
         <div className="text-tiny uppercase tracking-wider opacity-60 mb-1">{t("tokenCostBadge.breakdownTitle")}</div>
         <div className="space-y-0.5">
           <div className="flex justify-between gap-3">

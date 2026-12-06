@@ -110,11 +110,11 @@ export function McpResourceTemplateDialog({
             submit();
           }}
         >
-          <p className="text-xs text-muted-foreground">{t("app.mcpResourceTemplateUntrusted")}</p>
+          <p className="text-micro text-muted-foreground">{t("app.mcpResourceTemplateUntrusted")}</p>
 
           {unrunnable ? (
             <p
-              className="text-xs text-destructive"
+              className="text-micro text-destructive"
               data-testid="mcp-resource-template-unrunnable"
               role="alert"
             >

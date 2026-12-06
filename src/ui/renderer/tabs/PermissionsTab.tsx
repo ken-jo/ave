@@ -397,7 +397,7 @@ function preserveSettingsScrollPosition(): () => void {
 }
 
 /** This tab's fields are 11px, and a popup that opens from an 11px control must be 11px too; `SelectContent` carries the size so
- * its items inherit it, rather than each item pinning `text-sm` and the menu reading a size larger than the field it belongs to. */
+ * its items inherit it, rather than each item pinning `text-body-sm` and the menu reading a size larger than the field it belongs to. */
 const DENSE_SELECT_POPUP = "text-dense";
 
 function permissionRuleSettingId(rule: ScopedPermissionRule): string {
@@ -605,7 +605,7 @@ export function PermissionsTab({
         <div
           role="alert"
           data-testid={`permissions-load-error-${scope}`}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-sm text-destructive"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-body-sm text-destructive"
         >
           <span className="min-w-0 break-words">{t("permissionsTab.errorLoadFailed")}</span>
           <Button type="button" size="sm" variant="outline" onClick={() => void fetchAll()}>
@@ -615,7 +615,7 @@ export function PermissionsTab({
       );
     }
     return (
-      <p data-testid={`permissions-loading-${scope}`} className="py-2 text-sm text-muted-foreground">
+      <p data-testid={`permissions-loading-${scope}`} className="py-2 text-body-sm text-muted-foreground">
         {t("permissionsTab.loading")}
       </p>
     );
@@ -1116,7 +1116,7 @@ export function PermissionsTab({
         >
           <SandboxStatusBadge capability={sandboxCapability} statusQueryFailed={sandboxStatusQueryFailed} onRetry={() => { void refreshSandboxCapability(); }} />
           <SandboxRestartDialog open={sandboxRestartOpen} onOpenChange={setSandboxRestartOpen} />
-          {sandboxRestartPending && <div className="space-y-2"><p className="text-sm text-muted-foreground">{t("settingsRestart.pending")}</p><Button variant="outline" onClick={() => setSandboxRestartOpen(true)}>{t("permissionsTab.sandboxRestartNow")}</Button></div>}
+          {sandboxRestartPending && <div className="space-y-2"><p className="text-body-sm text-muted-foreground">{t("settingsRestart.pending")}</p><Button variant="outline" onClick={() => setSandboxRestartOpen(true)}>{t("permissionsTab.sandboxRestartNow")}</Button></div>}
           {/* The two rows read the stored settings that the panel load returns; until it has, they would state a setting nobody read. */}
           {panelStaleNotice("os-sandbox-settings", ["settings"])}
           {settingsNotice ?? (
@@ -1132,7 +1132,7 @@ export function PermissionsTab({
               onCheckedChange={() => void handleSandboxToggle()}
             />
             <div className="min-w-0 space-y-0.5">
-              <p className="text-sm">{t("permissionsTab.osSandboxShellLabel")}</p>
+              <p className="text-body-sm">{t("permissionsTab.osSandboxShellLabel")}</p>
               <p className="text-dense text-muted-foreground">
                 {t(terminalPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
@@ -1162,7 +1162,7 @@ export function PermissionsTab({
                 onCheckedChange={(enabled) => void handleLocalPortsToggle(enabled)}
               />
               <div className="min-w-0 space-y-0.5">
-                <p id="isolated-command-local-ports-label" className="text-sm">{t("permissionsTab.localPortsLabel")}</p>
+                <p id="isolated-command-local-ports-label" className="text-body-sm">{t("permissionsTab.localPortsLabel")}</p>
                 <p id="isolated-command-local-ports-hint" className="text-dense text-muted-foreground">{t("permissionsTab.localPortsHint")}</p>
               </div>
             </div>
@@ -1181,7 +1181,7 @@ export function PermissionsTab({
               onCheckedChange={() => void handleWorkerConfinementToggle()}
             />
             <div className="min-w-0 space-y-0.5">
-              <p className="text-sm">{t("permissionsTab.workerConfinementLabel")}</p>
+              <p className="text-body-sm">{t("permissionsTab.workerConfinementLabel")}</p>
               <p className="text-dense text-muted-foreground">{t("permissionsTab.workerConfinementHint")}</p>
             </div>
           </div>
@@ -1394,7 +1394,7 @@ export function PermissionsTab({
               description={t("permissionsTab.exactDenyDraftDescription")}
             >
               <div className="rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-faint) p-3" data-testid="exact-deny-draft">
-              <div className="grid gap-2 text-xs sm:grid-cols-2">
+              <div className="grid gap-2 text-micro sm:grid-cols-2">
                 <div>
                   <p className="text-tiny text-muted-foreground">{t("permissionsTab.approvalsColTool")}</p>
                   <code className="break-all font-mono">{exactDenyDraft.toolName}</code>
@@ -1405,7 +1405,7 @@ export function PermissionsTab({
                 </div>
               </div>
               <details className="group mt-3 overflow-hidden rounded-md border bg-background">
-                <summary className="cursor-pointer px-3 py-2 text-xs font-semibold">
+                <summary className="cursor-pointer px-3 py-2 text-micro font-semibold">
                   {t("permissionsTab.exactDenyReviewInput")}
                 </summary>
                 <pre className="max-h-48 overflow-auto border-t px-3 py-2 whitespace-pre-wrap break-all font-mono text-dense">
@@ -1497,11 +1497,11 @@ export function PermissionsTab({
           <div className="grid gap-2 sm:grid-cols-2">
             <div className="rounded-md border px-3 py-2">
               <p className="text-dense font-medium text-muted-foreground">{t("permissionsTab.summaryPolicyPreset")}</p>
-              <p className="mt-1 text-sm font-medium">{EXEC_MODE_OPTIONS.find((opt) => opt.value === mode)?.label ?? t("permissionModeBadge.labelUnknown")}</p>
+              <p className="mt-1 text-body-sm font-medium">{EXEC_MODE_OPTIONS.find((opt) => opt.value === mode)?.label ?? t("permissionModeBadge.labelUnknown")}</p>
             </div>
             <div className="rounded-md border px-3 py-2">
               <p className="text-dense font-medium text-muted-foreground">{t("permissionsTab.summaryApprovalDialog")}</p>
-              <p className="mt-1 text-sm font-medium">{requireExplicit ? t("permissionsTab.summaryExplicitRequired") : t("permissionsTab.summaryCloseDenies")}</p>
+              <p className="mt-1 text-body-sm font-medium">{requireExplicit ? t("permissionsTab.summaryExplicitRequired") : t("permissionsTab.summaryCloseDenies")}</p>
             </div>
           </div>
           </>
@@ -1510,14 +1510,14 @@ export function PermissionsTab({
 
         {reviewerModeInvalid ? (
           <div
-            className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-3 text-sm"
+            className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-3 text-body-sm"
             data-testid="reviewer-mode-fault"
             data-setting-id="permissions.reviewer.mode"
             id="reviewer-mode-fault"
             role="alert"
           >
             <p className="font-medium">{t("permissionsTab.reviewerModeFaultTitle")}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{t("permissionsTab.reviewerModeFaultDescription")}</p>
+            <p className="mt-1 text-micro text-muted-foreground">{t("permissionsTab.reviewerModeFaultDescription")}</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button type="button" size="sm" disabled={reviewerRecoveryBusy || modeBusy}
                 data-testid="reviewer-mode-repair-llm"
@@ -1560,7 +1560,7 @@ export function PermissionsTab({
                 key={opt.value}
                 htmlFor={`exec-mode-${opt.value}-radio`}
                 data-testid={execModeTestId(opt.value)}
-                className={`flex h-auto min-w-0 w-full cursor-pointer items-start justify-start gap-2.5 rounded-md border px-3 py-2 text-left text-sm font-normal ${mode === opt.value ? "border-primary bg-primary/(--opacity-subtle) hover:bg-primary/(--opacity-subtle)" : "border-muted hover:border-muted-foreground/(--opacity-medium)"}`}
+                className={`flex h-auto min-w-0 w-full cursor-pointer items-start justify-start gap-2.5 rounded-md border px-3 py-2 text-left text-body-sm font-normal ${mode === opt.value ? "border-primary bg-primary/(--opacity-subtle) hover:bg-primary/(--opacity-subtle)" : "border-muted hover:border-muted-foreground/(--opacity-medium)"}`}
               >
                 <RadioGroupItem
                   id={`exec-mode-${opt.value}-radio`}
@@ -1622,12 +1622,12 @@ export function PermissionsTab({
               className="shrink-0"
               onCheckedChange={() => void handleExplicitToggle()}
             />
-            <span className="text-sm">{requireExplicit ? t("permissionsTab.policyEnabled") : t("permissionsTab.policyDisabled")}</span>
-            {policyManaged && <span className="text-base" title={t("permissionsTab.adminManagedTitle")}>🔒</span>}
+            <span className="text-body-sm">{requireExplicit ? t("permissionsTab.policyEnabled") : t("permissionsTab.policyDisabled")}</span>
+            {policyManaged && <span className="text-body" title={t("permissionsTab.adminManagedTitle")}>🔒</span>}
           </div>
           <div className="space-y-1.5" data-setting-row="permissions.ownerAwayAutoSkipMinutes">
             <Label htmlFor="owner-away-auto-skip">{t("permissionsTab.ownerAwayAutoSkipLabel")}</Label>
-            <p id="owner-away-hint" className="text-xs text-muted-foreground">{t("permissionsTab.ownerAwayAutoSkipHint", { max: OWNER_AWAY_AUTO_SKIP_MAX_MINUTES })}</p>
+            <p id="owner-away-hint" className="text-micro text-muted-foreground">{t("permissionsTab.ownerAwayAutoSkipHint", { max: OWNER_AWAY_AUTO_SKIP_MAX_MINUTES })}</p>
             <Input
               key={ownerAwayRevision}
               data-setting-id="permissions.ownerAwayAutoSkipMinutes"
@@ -1646,7 +1646,7 @@ export function PermissionsTab({
               onChange={() => setOwnerAwayError(null)}
               onBlur={(event) => void handleOwnerAwayAutoSkip(event.currentTarget.value === "" ? Number.NaN : Number(event.currentTarget.value))}
             />
-            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-xs text-destructive">{ownerAwayError}</p> : null}
+            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro text-destructive">{ownerAwayError}</p> : null}
           </div>
           {policyManaged && (
             <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning">
@@ -1689,7 +1689,7 @@ export function PermissionsTab({
           {panelLoadNotice("rules", ["rules"]) ?? (
           <>
           {ruleLoadErrors.length > 0 || approvalLoadError ? (
-            <div role="alert" data-testid="permissions-rule-load-error" className="text-xs text-destructive">
+            <div role="alert" data-testid="permissions-rule-load-error" className="text-micro text-destructive">
               {t("permissionsTab.unifiedRulesLoadError")}
               {ruleLoadErrors.map((failure, index) => <p key={`${failure.filePath}:${index}`} className="break-all">{failure.filePath}</p>)}
               {approvalLoadError ? <p>{t("permissionsTab.savedApprovalsFile")}</p> : null}
@@ -1699,7 +1699,7 @@ export function PermissionsTab({
             <EmptyState className="p-0" title={t("permissionsTab.rulesEmpty")} />
           ) : (
             <div className="min-w-0 overflow-x-auto rounded-md border">
-              <table data-testid="permissions-rules-table" className="min-w-[560px] w-full text-xs">
+              <table data-testid="permissions-rules-table" className="min-w-[560px] w-full text-micro">
                 <thead><tr className="border-b bg-muted/(--opacity-medium)">
                   <th className="px-3 py-2 text-left">{t("permissionsTab.rulesColPattern")}</th>
                   <th className="px-3 py-2 text-left">{t("permissionsTab.rulesColAction")}</th>
@@ -1763,7 +1763,7 @@ export function PermissionsTab({
           )}
           <div className="flex items-center gap-2">
             <Input
-              className="h-8 flex-1 text-xs"
+              className="h-8 flex-1 text-micro"
               placeholder={t("permissionsTab.patternInputPlaceholder")}
               data-testid="permissions-rule-pattern-input"
               data-settings-transient
@@ -1781,7 +1781,7 @@ export function PermissionsTab({
                 setNewAction(value); setRuleWarningPending(false); setRuleInputError(null);
               }}
             >
-              <SelectTrigger className="h-8 w-24 text-xs" aria-label={t("permissionsTab.rulesColAction")} data-testid="permissions-rule-action" data-settings-transient>
+              <SelectTrigger className="h-8 w-24 text-micro" aria-label={t("permissionsTab.rulesColAction")} data-testid="permissions-rule-action" data-settings-transient>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className={DENSE_SELECT_POPUP}>
@@ -1794,9 +1794,9 @@ export function PermissionsTab({
               {t("permissionsTab.addButton")}
             </Button>
           </div>
-          {ruleInputError ? <p role="alert" id="permission-rule-input-error" data-testid="permissions-rule-input-error" className="text-xs text-destructive">{ruleInputError}</p> : null}
+          {ruleInputError ? <p role="alert" id="permission-rule-input-error" data-testid="permissions-rule-input-error" className="text-micro text-destructive">{ruleInputError}</p> : null}
           {ruleWarningPending ? (
-            <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning p-3 text-sm">
+            <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning p-3 text-body-sm">
               <p>{t(newPattern.trim() === "*" ? "permissionsTab.ruleAllowAllWarning" : "permissionsTab.ruleWildcardWarning")}</p>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" data-testid="permissions-rule-confirm" disabled={rulesBusy} onClick={() => void handleAddRule(true)}>{t("permissionsTab.ruleWarningConfirm")}</Button>
@@ -1832,7 +1832,7 @@ export function PermissionsTab({
             <EmptyState className="p-0" title={t("permissionsTab.directoriesEmpty")} />
           ) : (
             <div className="rounded-md border">
-              <table className="w-full text-xs">
+              <table className="w-full text-micro">
                 <thead>
                   <tr className="border-b bg-muted/(--opacity-medium)">
                     <th className="px-3 py-2 text-left font-medium">{t("permissionsTab.directoriesColPath")}</th>
@@ -1865,7 +1865,7 @@ export function PermissionsTab({
           )}
           <div className="flex items-center gap-2">
             <Input
-              className="h-8 flex-1 text-xs"
+              className="h-8 flex-1 text-micro"
               placeholder={t("permissionsTab.directoryInputPlaceholder")}
               data-settings-transient
               value={newDirectory}

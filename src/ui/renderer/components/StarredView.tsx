@@ -445,10 +445,10 @@ export function StarredView({
 
   return (
     <div data-testid="insights-scroll-root" className="mx-auto flex min-h-0 min-w-0 flex-1 w-full max-w-6xl flex-col overflow-y-auto [scrollbar-gutter:stable] pb-8">
-      <p className="shrink-0 pb-4 text-sm text-muted-foreground">{t("starredView.description")}</p>
+      <p className="shrink-0 pb-4 text-body-sm text-muted-foreground">{t("starredView.description")}</p>
       <div data-testid="insights-overview-grid" className="grid min-h-0 shrink-0 gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <section className="min-h-0 rounded-md border bg-background p-2">
-          <div className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-foreground">
+          <div className="mb-2 flex items-center gap-2 px-1 text-body-sm font-semibold text-foreground">
             <CalendarDays className="h-4 w-4 text-primary" />
             {t("starredView.calendarTitle")}
           </div>
@@ -483,35 +483,35 @@ export function StarredView({
 
         <div className="grid gap-4 md:grid-cols-3">
           <section className="rounded-md border bg-background p-3 md:col-span-3">
-            <h3 className="mb-1 text-sm font-semibold text-foreground">{t("starredView.dailySummaryTitle")}</h3>
-            <p className="text-sm leading-6 text-muted-foreground">{summaryText}</p>
+            <h3 className="mb-1 text-body-sm font-semibold text-foreground">{t("starredView.dailySummaryTitle")}</h3>
+            <p className="text-body-sm leading-6 text-muted-foreground">{summaryText}</p>
             {llmSummaryState === "loading" && (
-              <p className="mt-2 text-xs text-muted-foreground">{t("starredView.dailySummaryGenerating")}</p>
+              <p className="mt-2 text-micro text-muted-foreground">{t("starredView.dailySummaryGenerating")}</p>
             )}
             {llmSummaryState === "error" && hasDailySignal && (
-              <p className="mt-2 text-xs text-muted-foreground">{t("starredView.dailySummaryFallback")}</p>
+              <p className="mt-2 text-micro text-muted-foreground">{t("starredView.dailySummaryFallback")}</p>
             )}
           </section>
           <section className="rounded-md border bg-background p-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <div className="flex items-center gap-2 text-body-sm font-semibold text-foreground">
               <MessageSquareText className="h-4 w-4 text-primary" />
               {t("starredView.sessionsTitle")}
             </div>
             <p className="mt-3 text-2xl font-semibold text-foreground">{conversationsForDay.length}</p>
           </section>
           <section className="rounded-md border bg-background p-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <div className="flex items-center gap-2 text-body-sm font-semibold text-foreground">
               <Pin className="h-4 w-4 text-primary" />
               {t("starredView.starredTitle")}
             </div>
             <p className="mt-3 text-2xl font-semibold text-foreground">{starredForDay.length}</p>
           </section>
           <section className="rounded-md border bg-background p-3">
-            <h3 className="text-sm font-semibold text-foreground">{t("starredView.tokensTitle")}</h3>
+            <h3 className="text-body-sm font-semibold text-foreground">{t("starredView.tokensTitle")}</h3>
             <p className="mt-3 text-2xl font-semibold text-foreground">
               {dailyUsage ? formatTokensExact(dailyUsage.totalTokens) : "—"}
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-micro text-muted-foreground">
               {dailyUsage && `${formatTokensExact(dailyUsage.inputTokens)} / ${formatTokensExact(dailyUsage.outputTokens)} · `}
               {dailyUsageReady ? formatUsageCost(dailyUsage ?? {}, t) : t("usageDashboard.loading")}
             </p>
@@ -522,8 +522,8 @@ export function StarredView({
       <section data-testid="insights-heatmap" className="mt-4 shrink-0 rounded-md border bg-background p-3">
         <div className="mb-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-foreground">{t("starredView.heatmapTitle")}</h3>
-            <p className="text-xs text-muted-foreground">{t("starredView.heatmapYear", { year: visibleYear })}</p>
+            <h3 className="text-body-sm font-semibold text-foreground">{t("starredView.heatmapTitle")}</h3>
+            <p className="text-micro text-muted-foreground">{t("starredView.heatmapYear", { year: visibleYear })}</p>
           </div>
           <div className="flex items-center gap-1">
             <Button
@@ -586,7 +586,7 @@ export function StarredView({
                   <button
                     key={cell.key}
                     type="button"
-                    className={`h-2.5 w-2.5 rounded-[2px] transition-transform hover:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:scale-100 ${TOKEN_HEAT_CLASS[cell.level ?? 0]} ${cell.dateKey === selectedKey ? "ring-1 ring-foreground" : ""}`}
+                    className={`h-2.5 w-2.5 rounded-(--shape-radius-xs) transition-transform hover:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:scale-100 ${TOKEN_HEAT_CLASS[cell.level ?? 0]} ${cell.dateKey === selectedKey ? "ring-1 ring-foreground" : ""}`}
                     title={t("starredView.heatmapDay", { date: cell.dateKey, tokens: formatTokensExact(cell.tokens) })}
                     aria-label={t("starredView.heatmapDay", { date: cell.dateKey, tokens: formatTokensExact(cell.tokens) })}
                     disabled={!activityDateKeys.has(cell.dateKey)}
@@ -615,7 +615,7 @@ export function StarredView({
       <div data-testid="insights-lists-grid" className="mt-4 grid shrink-0 gap-4 lg:h-(--insights-panel-height) lg:min-h-(--insights-panel-height) lg:grid-cols-2">
         <section data-testid="insights-conversations-panel" className="flex h-(--insights-panel-height) min-h-0 flex-col overflow-hidden rounded-md border bg-background lg:h-full">
           <div className="flex items-center justify-between border-b px-3 py-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("starredView.sessionsTitle")}</h3>
+            <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{t("starredView.sessionsTitle")}</h3>
             <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground">
               {conversationsForDay.length}
             </span>
@@ -645,8 +645,8 @@ export function StarredView({
                       onActivateHome();
                     }}
                   >
-                    <span className="block truncate text-sm font-semibold text-foreground">{conversation.title}</span>
-                    <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="block truncate text-body-sm font-semibold text-foreground">{conversation.title}</span>
+                    <span className="mt-1 flex min-w-0 items-center gap-1.5 text-micro text-muted-foreground">
                       {conversation.projectName ? <span className="truncate">{conversation.projectName}</span> : null}
                       {conversation.totalTokens !== undefined ? (
                         <span className="shrink-0">{formatTokensExact(conversation.totalTokens)} {t("starredView.tokensTitle")}</span>
@@ -666,7 +666,7 @@ export function StarredView({
 
         <section data-testid="insights-pins-panel" className="flex h-(--insights-panel-height) min-h-0 flex-col overflow-hidden rounded-md border bg-background lg:h-full">
           <div className="flex items-center justify-between border-b px-3 py-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("starredView.starredTitle")}</h3>
+            <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{t("starredView.starredTitle")}</h3>
             <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground">
               {starredForDay.length}
             </span>
@@ -694,7 +694,7 @@ export function StarredView({
                       </Button>
                     </div>
                     <button
-                      className="w-full whitespace-pre-wrap break-words p-3 text-left text-sm font-semibold leading-snug text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:opacity-80"
+                      className="w-full whitespace-pre-wrap break-words p-3 text-left text-body-sm font-semibold leading-snug text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:opacity-80"
                       onClick={async () => {
                         if (s.sessionId !== currentSessionId) {
                           const jumped = await onJumpToSession(s.sessionId);

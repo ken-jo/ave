@@ -339,6 +339,6 @@ function ObservedShellStop({ sessionId, shellId }: { sessionId: string; shellId:
   return <>
     <button type="button" disabled={busy} className="ml-2 rounded px-1.5 py-0.5 text-dense text-primary hover:bg-muted"
       onClick={() => void handleStop()}>{t("shellTasks.stop")}</button>
-    {failed && <span role="alert" className="text-xs text-destructive">{t("shellTasks.unavailable")}</span>}
+    {failed && <span role="alert" className="text-micro text-destructive">{t("shellTasks.unavailable")}</span>}
   </>;
 }

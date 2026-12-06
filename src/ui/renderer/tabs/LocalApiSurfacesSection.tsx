@@ -201,7 +201,7 @@ export function LocalApiSurfacesSection() {
   if (loading) {
     return (
       <SettingsSection data-settings-section="remote-local-api" title={t("localApiSurfaces.sectionTitle")}>
-        <p className="text-sm text-muted-foreground" data-testid="local-api-surfaces-loading">
+        <p className="text-body-sm text-muted-foreground" data-testid="local-api-surfaces-loading">
           {t("localApiSurfaces.loading")}
         </p>
       </SettingsSection>
@@ -219,7 +219,7 @@ export function LocalApiSurfacesSection() {
           return (
             <div key={row.path} data-setting-row={row.path} className="grid gap-1">
               <div className="flex items-center justify-between gap-4">
-                <span className="min-w-0 text-sm font-medium">{t(row.labelKey)}</span>
+                <span className="min-w-0 text-body-sm font-medium">{t(row.labelKey)}</span>
                 <Switch
                   checked={gates[row.path]}
                   onCheckedChange={(next: boolean) => void toggle(row.path, next)}
@@ -229,7 +229,7 @@ export function LocalApiSurfacesSection() {
                   data-testid={row.testId}
                 />
               </div>
-              <span className="text-xs text-muted-foreground">{t(row.hintKey)}</span>
+              <span className="text-micro text-muted-foreground">{t(row.hintKey)}</span>
               <EnvForcedNotice
                 settingsPath={row.path}
                 forcedPaths={forced}
@@ -242,29 +242,29 @@ export function LocalApiSurfacesSection() {
       </div>
 
       {receiverPort !== null ? (
-        <p className="mt-4 text-xs text-muted-foreground" data-testid="local-api-surfaces-remote-a2a-receiver-port">
+        <p className="mt-4 text-micro text-muted-foreground" data-testid="local-api-surfaces-remote-a2a-receiver-port">
           {t("localApiSurfaces.remoteA2aReceiverPort", { port: String(receiverPort) })}
         </p>
       ) : null}
 
       {remoteA2ARestartPending ? (
-        <p className="mt-4 text-xs text-foreground" data-testid="local-api-surfaces-remote-a2a-restart-pending">
+        <p className="mt-4 text-micro text-foreground" data-testid="local-api-surfaces-remote-a2a-restart-pending">
           {t("localApiSurfaces.remoteA2aRestartPending")}
         </p>
       ) : null}
 
       {remoteA2AStartFailure !== null ? (
-        <p role="alert" className="mt-4 text-xs text-destructive" data-testid="local-api-surfaces-remote-a2a-start-failed">
+        <p role="alert" className="mt-4 text-micro text-destructive" data-testid="local-api-surfaces-remote-a2a-start-failed">
           {t("localApiSurfaces.remoteA2aStartFailed", { reason: remoteA2AStartFailure })}
         </p>
       ) : null}
 
-      <p className="mt-4 text-xs text-muted-foreground" data-testid="local-api-surfaces-restart-note">
+      <p className="mt-4 text-micro text-muted-foreground" data-testid="local-api-surfaces-restart-note">
         {t("localApiSurfaces.restartRequired")}
       </p>
 
       {error !== null ? (
-        <p role="alert" className="mt-2 text-xs text-destructive" data-testid="local-api-surfaces-error">
+        <p role="alert" className="mt-2 text-micro text-destructive" data-testid="local-api-surfaces-error">
           {error}
         </p>
       ) : null}

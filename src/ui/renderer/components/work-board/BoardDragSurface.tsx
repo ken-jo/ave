@@ -25,7 +25,7 @@ function BoardDropFeedback() {
     const reason = workBoardMoveRefusal(item, stage);
     return reason && stage !== workBoardStage(item) ? [{ stage, reason }] : [];
   });
-  return <div role="status" className="pointer-events-none absolute inset-x-3 bottom-3 z-50 rounded-md border bg-background p-2 text-dense text-warning shadow-sm" data-testid="work-board-drop-feedback">
+  return <div role="status" className="pointer-events-none absolute inset-x-3 bottom-3 z-50 rounded-md border bg-background p-2 text-dense text-warning shadow-e1" data-testid="work-board-drop-feedback">
     {refused.map(({ stage, reason }) => <p key={stage}>{t(BOARD_STAGE_LABELS[stage])}: {t(`workBoard.${reason}`)}</p>)}
   </div>;
 }
@@ -63,7 +63,7 @@ export function BoardDragSurface({ children, items, onMove }: { children: ReactN
         }}>
         <BoardDropFeedback />
         {children}
-        <DragOverlay dropAnimation={null}>{dragTitle !== null && <div className="rounded-lg border bg-background p-3 text-sm shadow-lg">{dragTitle}</div>}</DragOverlay>
+        <DragOverlay dropAnimation={null}>{dragTitle !== null && <div className="rounded-lg border bg-background p-3 text-body-sm shadow-e3">{dragTitle}</div>}</DragOverlay>
       </DndContext>
       </BoardItemsContext.Provider>
     </BoardMoveContext.Provider>

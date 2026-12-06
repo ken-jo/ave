@@ -217,14 +217,14 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
           aria-activedescendant={chosen ? `${suggestionListId}-${suggestionIndex}` : undefined}
           autoComplete="off"
           placeholder={t("chatPreviewRail.browserAddressPlaceholder")}
-          className="h-7 min-w-0 flex-1 text-xs"
+          className="h-7 min-w-0 flex-1 text-micro"
         />
         {api.browserWorkspace && zoomTab ? (
           <select
             aria-label={t("browserWorkspace.zoom")}
             title={t("browserWorkspace.zoom")}
             data-testid="browser-zoom"
-            className="h-7 shrink-0 rounded-md border bg-background px-1 text-xs tabular-nums"
+            className="h-7 shrink-0 rounded-md border bg-background px-1 text-micro tabular-nums"
             value={zoomTab.zoomFactor}
             onChange={(event) => { void api.browserWorkspace?.zoom({ tabId, documentGeneration: zoomTab.documentGeneration, factor: Number(event.target.value) }).then((result) => setError(result.ok ? null : t("browserWorkspace.failed"))); }}
           >
@@ -256,7 +256,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
         </div>
       ) : null}
       {suggestions.length > 0 ? (
-        <div id={suggestionListId} role="listbox" aria-label={t("browserAddressRow.suggestions")} className="shrink-0 border-b py-1 text-xs" data-native-page-chrome={chrome} data-testid="browser-address-suggestions">
+        <div id={suggestionListId} role="listbox" aria-label={t("browserAddressRow.suggestions")} className="shrink-0 border-b py-1 text-micro" data-native-page-chrome={chrome} data-testid="browser-address-suggestions">
           {suggestions.map((suggestion, index) => (
             // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard reaches an option through the field that owns this list (arrow keys and Enter there); an option never holds focus itself.
             <div key={suggestion.url} id={`${suggestionListId}-${index}`} role="option" tabIndex={-1} aria-selected={index === suggestionIndex} data-testid="browser-address-suggestion" data-source={suggestion.source}

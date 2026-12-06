@@ -99,13 +99,13 @@ export function WorkflowRunEvidence({ run, stageName }: { run: WorkflowRunView; 
   const { t } = useTranslation();
   return (
     <>
-      {run.joins.length > 0 && <section className="space-y-1 text-sm">
+      {run.joins.length > 0 && <section className="space-y-1 text-body-sm">
         <h3 className="font-semibold">{t("workflowTemplates.handoffHistory")}</h3>
         <ul className="space-y-1">{run.joins.map(join => <li key={join.joinId}>
           {join.stageIds.map(stageName).join(", ")} · {t(`workflowTemplates.joinStatus.${join.status}`)}
         </li>)}</ul>
       </section>}
-      {run.decisions.length > 0 && <section className="space-y-1 text-sm">
+      {run.decisions.length > 0 && <section className="space-y-1 text-body-sm">
         <h3 className="font-semibold">{t("workflowTemplates.gateHistory")}</h3>
         <ul className="space-y-1">{run.decisions.map(entry => <li key={workflowDecisionHistoryKey(entry)}>
           {entry.kind === "stage-gate" ? `${stageName(entry.stageId)} · ${t("workflowTemplates.attempt", { attempt: entry.attempt })}` : stageDisplayName(entry.joinId)}

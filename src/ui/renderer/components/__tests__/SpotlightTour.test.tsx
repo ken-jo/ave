@@ -12,6 +12,7 @@ import {
 import type { TourScenario } from "../../onboarding/default-tour-scenarios.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { BLOCKING_SURFACE_SELECTOR, TEST_IDS } from "../../../../shared/test-ids.js";
+import { registerOpenModal } from "../../../../components/ui/modal-presence.js";
 
 /**
  * Tutorial-C — SpotlightTour component tests.
@@ -229,6 +230,56 @@ describe("SpotlightTour", () => {
     document.body.removeChild(modal);
   });
 
+  // First run: an extension's background-effects dialog can open after the tour has started. The tour must not stack over
+  // it; it holds (nothing persisted, Escape left to the dialog) and comes back at the same step once the dialog closes.
+  it("holds an active tour while a modal dialog is open over it, then resumes at the same step", async () => {
+    const { api, fireStart, dismiss, markComplete } = spotlightTourHarness();
+    const { findByTestId, queryByTestId } = render(
+      <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} />,
+    );
+    fireStart("test-scenario");
+    const next = await findByTestId("spotlight-tour:next");
+    act(() => {
+      next.click();
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("1");
+
+    let release = () => {};
+    act(() => {
+      release = registerOpenModal();
+    });
+    expect(queryByTestId("spotlight-tour:card")).toBeNull();
+    expect(queryByTestId("spotlight-tour:backdrop")).toBeNull();
+    // Escape closes the dialog, not the held tour.
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(markComplete).not.toHaveBeenCalled();
+
+    act(() => {
+      release();
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("1");
+  });
+
+  it("queues tour.start while a modal dialog is registered and starts once it closes", async () => {
+    const { api, fireStart } = spotlightTourHarness();
+    let release = () => {};
+    act(() => {
+      release = registerOpenModal();
+    });
+    const { queryByTestId, findByTestId } = render(
+      <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} />,
+    );
+    fireStart("test-scenario");
+    expect(queryByTestId("spotlight-tour:card")).toBeNull();
+    act(() => {
+      release();
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("0");
+  });
+
   // A question card is a turn waiting on the user exactly as an approval card is. A tour backdrop over it hides the thing
   // that has to be answered before anything else can move, so the tour queues behind one too.
   it("queues tour.start while a user-question card is waiting for an answer", async () => {
@@ -290,6 +341,48 @@ describe("SpotlightTour", () => {
     });
     card = await findByTestId("spotlight-tour:card");
     expect(card.getAttribute("data-step-index")).toBe("1");
+    document.body.removeChild(composer);
+  });
+
+  it("does not advance a held tour on the step's completion trigger while a modal dialog is open", async () => {
+    const scenario: TourScenario = {
+      id: "held-trigger",
+      title: "Held trigger",
+      steps: [
+        { anchorSelector: "#held-composer", title: "Type", body: "Type here", completionTrigger: { kind: "input", selector: "#held-composer" } },
+        { anchorSelector: "#held-composer", title: "Done", body: "Done" },
+      ],
+    };
+    const composer = document.createElement("input");
+    composer.id = "held-composer";
+    stubRect(composer, ANCHOR_WIDTH, ANCHOR_HEIGHT);
+    document.body.appendChild(composer);
+    const { api, fireStart } = spotlightTourHarness();
+    const { findByTestId, queryByTestId } = render(
+      <SpotlightTour api={api} scenarios={Object.freeze({ [scenario.id]: scenario })} />,
+    );
+    fireStart("held-trigger");
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("0");
+
+    let release = () => {};
+    act(() => {
+      release = registerOpenModal();
+    });
+    act(() => {
+      fireEvent.input(composer, { target: { value: "typed in the dialog's flow" } });
+    });
+    expect(queryByTestId("spotlight-tour:card")).toBeNull();
+
+    act(() => {
+      release();
+    });
+    // Resumes on the same step: the input during the hold did not count.
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("0");
+    // And the trigger is live again once the dialog is gone.
+    act(() => {
+      fireEvent.input(composer, { target: { value: "now" } });
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("1");
     document.body.removeChild(composer);
   });
 

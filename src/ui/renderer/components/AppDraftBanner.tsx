@@ -15,8 +15,8 @@ export function AppDraftBanner({ appName, text, onReplace, onDismiss }: AppDraft
   return (
     <div className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 min-w-0 px-3 py-2`} data-testid="app-draft-banner">
       <div role="status" aria-live="polite" aria-atomic="true">
-        <p className="text-xs font-medium">{t("app.replaceAppDraftTitle", { appName })}</p>
-        <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-sm text-muted-foreground">{text}</p>
+        <p className="text-micro font-medium">{t("app.replaceAppDraftTitle", { appName })}</p>
+        <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-body-sm text-muted-foreground">{text}</p>
       </div>
       <div className="mt-2 flex gap-2">
         <Button type="button" size="sm" variant="outline" onClick={onReplace}>{t("app.replaceAppDraft")}</Button>
