@@ -12,7 +12,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
-import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan } from "./ave-home.js";
+import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
@@ -999,7 +999,7 @@ export function getAveHomeTrustReview(): AveHomeTrustReview | undefined {
 
 /** Thrown for a review action the host cannot honour; the message is safe to show. */
 export class AveHomeTrustReviewError extends Error {
-  constructor(readonly code: "unavailable" | "stale" | "not-approvable" | "not-offered" | "not-repairable" | "repair-incomplete", message: string) {
+  constructor(readonly code: "unavailable" | "stale" | "not-approvable" | "not-offered" | "not-repairable" | "repair-incomplete" | "repair-denied", message: string) {
     super(message);
     this.name = "AveHomeTrustReviewError";
   }
@@ -1110,13 +1110,13 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
  * stale inherited allows leave each directory between the home and the item, the item and its tree. The item stays withdrawn
  * for this run (R1: evidence read now never restores trust); the next boot reads its evidence again.
  */
-export function repairAveHomeTrustItemAccess(snapshotId: string, key: string): void {
+export async function repairAveHomeTrustItemAccess(snapshotId: string, key: string): Promise<void> {
   const { trust, rows } = reviewTarget(snapshotId);
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   const row = reviewRow(rows, key);
   if (row === undefined) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
   if (row.scope === "home") {
-    repairHomeInheritance(trust);
+    await repairHomeInheritance(trust);
     return;
   }
   if (!isAccessReason(row.reason)) throw new AveHomeTrustReviewError("not-repairable", `${row.path} has no permission problem to repair.`);
@@ -1135,15 +1135,28 @@ export function repairAveHomeTrustItemAccess(snapshotId: string, key: string): v
 }
 
 /** The whole-home row: re-inherit every unprotected entry from the root, then scan again; the row clears at the next boot (R1). */
-function repairHomeInheritance(trust: ActiveTrust): void {
+async function repairHomeInheritance(trust: ActiveTrust): Promise<void> {
   assertAveHomeRootWritable(trust.home, trust.home, "repair permissions");
-  const incomplete = () => new AveHomeTrustReviewError("repair-incomplete", `Some permissions in ${trust.home} could not be repaired. Close what uses them and try again.`);
-  let result: ReturnType<typeof repairWindowsHomeInheritance>;
-  try { result = repairWindowsHomeInheritance(trust.home); }
-  catch { throw incomplete(); }
-  if (result.left > 0 || result.unfinished || result.after.stop !== undefined || result.after.stale !== undefined) throw incomplete();
-  trust.accessRepaired.add(AVE_HOME_INHERITANCE_KEY);
+  let result: WindowsHomeInheritanceRepair;
+  try { result = await repairWindowsHomeInheritance(trust.home); }
+  catch { throw new AveHomeTrustReviewError("repair-incomplete", `The permissions in ${trust.home} could not be repaired. Try again.`); }
   reviewSnapshot = undefined;
+  const named = (paths: readonly string[]) => paths.map((path) => join(trust.home, path)).join(", ");
+  if (result.denied.length > 0) {
+    throw new AveHomeTrustReviewError("repair-denied", `Ave may not change the permissions of ${named(result.denied)}: another account owns them or keeps you from changing their permissions. Fix their owner or permissions, then repair again.`);
+  }
+  if (result.unfinished || result.after.stop === "budget") {
+    const where = result.stoppedAt === undefined ? trust.home : join(trust.home, result.stoppedAt);
+    throw new AveHomeTrustReviewError("repair-incomplete", `Repairing the permissions in ${trust.home} reached its time limit at ${where}. Repair again to continue.`);
+  }
+  if (result.left > 0) {
+    throw new AveHomeTrustReviewError("repair-incomplete", `Some permissions in ${result.failed.length > 0 ? named(result.failed) : trust.home} could not be repaired. Close what uses them and try again.`);
+  }
+  if (result.after.stop === "error") throw new AveHomeTrustReviewError("repair-incomplete", `Ave could not check every entry in ${trust.home} after the repair. Try again.`);
+  if (result.after.stale !== undefined) {
+    throw new AveHomeTrustReviewError("repair-incomplete", `Another account still has access to ${named(result.after.stale.paths)} after the repair. Try again.`);
+  }
+  trust.accessRepaired.add(AVE_HOME_INHERITANCE_KEY);
 }
 
 /**

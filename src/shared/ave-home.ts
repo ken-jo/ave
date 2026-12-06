@@ -888,19 +888,48 @@ export function repairWindowsItemAccess(anchor: string, segments: readonly strin
  * The content review's whole-folder repair (the boundary's RepairInheritance): every unprotected entry below a RootSafe home loses
  * the inherited allows its parent no longer passes down. Explicit entries, owners, the root and protected subtrees stay.
  */
-export function repairWindowsHomeInheritance(home: string): { rewritten: number; left: number; unfinished: boolean; after: ReturnType<typeof parseStaleHomeInheritance> } {
-  const [repaired = "", after] = runWindowsAccessRepair("[HomeDirectoryDacl]::RepairInheritance($request.anchor,$identity.User,$elevated,$request.budgetMs)", { anchor: home }).trim().split(/\r?\n/);
-  return { ...repairCounts(repaired), after: parseStaleHomeInheritance(after) };
+export async function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeInheritanceRepair> {
+  const output = await runWindowsBoundary("[HomeDirectoryDacl]::RepairInheritance($request.anchor,$identity.User,$elevated,$request.budgetMs)",
+    { anchor: home }, windowsHomeRepairBudgetMs);
+  const [repaired = "", after, denied = "", failed = "", stoppedAt = ""] = output.replace(/\r?\n$/, "").split(/\r?\n/);
+  const paths = (line: string) => line.split("|").filter((path) => path.length > 0);
+  return { ...repairCounts(repaired), after: parseStaleHomeInheritance(after), denied: paths(denied), failed: paths(failed), ...(stoppedAt.length > 0 ? { stoppedAt } : {}) };
+}
+
+/** A whole-home repair: counts, the scan after it, and by home-relative path what it could not rewrite and where it stopped. */
+export interface WindowsHomeInheritanceRepair {
+  readonly rewritten: number;
+  readonly left: number;
+  readonly unfinished: boolean;
+  readonly after: StaleHomeScan;
+  /** Entries Ave may not rewrite: another account's, or ones that withhold the right to change permissions from the user. */
+  readonly denied: readonly string[];
+  readonly failed: readonly string[];
+  readonly stoppedAt?: string;
+}
+
+/** The user starts the whole-home repair, so it is not held to the boot budget; a stop at this limit names where to resume. */
+const WINDOWS_HOME_REPAIR_BUDGET_MS = 10 * 60_000;
+let windowsHomeRepairBudgetMs = WINDOWS_HOME_REPAIR_BUDGET_MS;
+
+/** Test hook: the whole-home repair's time limit (default restored with no argument). */
+export function _setWindowsHomeRepairBudgetForTest(budgetMs?: number): void {
+  windowsHomeRepairBudgetMs = budgetMs ?? WINDOWS_HOME_REPAIR_BUDGET_MS;
 }
 
 /** The whole-home scan after a boot scan stopped at its time limit: read-only, off the main thread's critical path, no deadline. */
 export async function scanWindowsHomeInheritance(home: string): Promise<StaleHomeScan> {
+  return parseStaleHomeInheritance(await runWindowsBoundary("[HomeDirectoryDacl]::ScanHome($request.anchor,$identity.User)", { anchor: home }));
+}
+
+async function runWindowsBoundary(call: string, request: { anchor: string }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS): Promise<string> {
+  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
   const run = promisify(execFile);
   const pending = runWindowsNative(() => run(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
-    encoding: "utf-8", windowsHide: true, maxBuffer: 1024 * 1024, env: boundaryEnv({ anchor: home }),
+    encoding: "utf-8", windowsHide: true, maxBuffer: 1024 * 1024, env: boundaryEnv(request, budgetMs),
   }));
-  pending.child.stdin?.end(boundaryScript("[HomeDirectoryDacl]::ScanHome($request.anchor,$identity.User)"));
-  return parseStaleHomeInheritance(String((await pending).stdout));
+  pending.child.stdin?.end(boundaryScript(call));
+  return String((await pending).stdout);
 }
 
 function boundaryScript(call: string): string {
@@ -918,8 +947,8 @@ function boundaryArguments(): string[] {
   return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")];
 }
 
-function boundaryEnv(request: { anchor: string; segments?: readonly string[] }): NodeJS.ProcessEnv {
-  return windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ ...request, budgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS }) });
+function boundaryEnv(request: { anchor: string; segments?: readonly string[] }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS): NodeJS.ProcessEnv {
+  return windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ ...request, budgetMs }) });
 }
 
 function runWindowsAccessRepair(call: string, request: { anchor: string; segments?: readonly string[] }): string {

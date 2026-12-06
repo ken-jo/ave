@@ -672,10 +672,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (typeof body.snapshotId !== "string" || typeof body.key !== "string") {
       return { ok: false, error: "invalid-payload", message: "snapshotId and key are required" };
     }
-    return homeTrustAction("home_content_access_repaired", () => {
-      repairAveHomeTrustItemAccess(body.snapshotId as string, body.key as string);
-      return { ok: true as const, detail: { key: body.key } };
-    });
+    try {
+      await repairAveHomeTrustItemAccess(body.snapshotId, body.key);
+    } catch (error) {
+      return homeTrustAction("home_content_access_repaired", () => { throw error; });
+    }
+    return homeTrustAction("home_content_access_repaired", () => ({ ok: true as const, detail: { key: body.key } }));
   });
 
   let securitySettingsWrite: Promise<unknown> = Promise.resolve();

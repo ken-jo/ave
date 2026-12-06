@@ -791,13 +791,29 @@ public static class HomeDirectoryDacl {
   // (counts[0]), one that cannot be opened, read or written is left (counts[1]), and the deadline stops the walk (counts[2] = 1).
   // A link is neither followed nor rewritten. A protected directory is a boundary of its own and is entered only on request.
   private static void ReinheritBelow(SafeFileHandle directory, RawAcl acl, SecurityIdentifier user, bool stripForeign, bool enterProtected, DateTime deadline, int[] counts) {
+    ReinheritBelow(directory, "", acl, user, stripForeign, enterProtected, deadline, counts, null);
+  }
+  // What a whole-home repair could not do, by home-relative path: entries it may not rewrite (access denied: another account's
+  // entry, or one that withholds WRITE_DAC from the user), entries that failed otherwise, and where the deadline stopped it.
+  private sealed class RepairLog {
+    public readonly System.Collections.Generic.List<string> Denied = new System.Collections.Generic.List<string>();
+    public readonly System.Collections.Generic.List<string> Failed = new System.Collections.Generic.List<string>();
+    public string StoppedAt;
+    public void Left(string path, Exception error) {
+      var native = error as Win32Exception;
+      var list = native != null && native.NativeErrorCode == 5 ? Denied : Failed;
+      if (list.Count < 12) list.Add(path);
+    }
+  }
+  private static void ReinheritBelow(SafeFileHandle directory, string prefix, RawAcl acl, SecurityIdentifier user, bool stripForeign, bool enterProtected, DateTime deadline, int[] counts, RepairLog log) {
     string[] names;
     try { names = RepairEntries(directory); }
-    catch (Exception) { counts[1]++; return; }
+    catch (Exception error) { counts[1]++; if (log != null) log.Left(prefix.Length == 0 ? "." : prefix, error); return; }
     // The workspace holds the user's projects and is the largest subtree, so the rest of the home goes first.
     Array.Sort(names, (left, right) => (Named(left, "workspace") ? 1 : 0) - (Named(right, "workspace") ? 1 : 0));
     foreach (string name in names) {
-      if (DateTime.UtcNow > deadline) { counts[2] = 1; return; }
+      string path = prefix.Length == 0 ? name : prefix + "/" + name;
+      if (DateTime.UtcNow > deadline) { counts[2] = 1; if (log != null && log.StoppedAt == null) log.StoppedAt = path; return; }
       try {
         using (var child = OpenRelative(directory, name, user, 1u, false, false, false, false, 7u, ReinheritAccess)) {
           if (child == null) continue;
@@ -807,9 +823,9 @@ public static class HomeDirectoryDacl {
           RawAcl next;
           bool isProtected;
           if (ReinheritObject(child, acl, isDirectory, user, stripForeign, out next, out isProtected)) counts[0]++;
-          if (isDirectory && next != null && (!isProtected || enterProtected)) ReinheritBelow(child, next, user, stripForeign, enterProtected, deadline, counts);
+          if (isDirectory && next != null && (!isProtected || enterProtected)) ReinheritBelow(child, path, next, user, stripForeign, enterProtected, deadline, counts, log);
         }
-      } catch (Exception) { counts[1]++; }
+      } catch (Exception error) { counts[1]++; if (log != null) log.Left(path, error); }
     }
   }
   // After the boot repair removed root grants: drop from every unprotected descendant the inherited allows the root no longer
@@ -829,15 +845,18 @@ public static class HomeDirectoryDacl {
     } finally { Marshal.FreeHGlobal(memory); GC.KeepAlive(directory); }
   }
   public static string ReinheritHome(SafeFileHandle home, SecurityIdentifier user, int budgetMs) {
+    return ReinheritHome(home, user, budgetMs, null);
+  }
+  private static string ReinheritHome(SafeFileHandle home, SecurityIdentifier user, int budgetMs, RepairLog log) {
     var counts = new int[3];
     try {
       // The pinned boot handle cannot list; a reopen of the same object adds FILE_LIST_DIRECTORY.
       using (var listing = Reopen(home, 0x00120081u)) {
         var acl = new RawSecurityDescriptor(ReadDescriptor(listing), 0).DiscretionaryAcl;
         if (acl == null) counts[1]++;
-        else ReinheritBelow(listing, acl, user, false, false, DateTime.UtcNow.AddMilliseconds(budgetMs), counts);
+        else ReinheritBelow(listing, "", acl, user, false, false, DateTime.UtcNow.AddMilliseconds(budgetMs), counts, log);
       }
-    } catch (Exception) { counts[1]++; }
+    } catch (Exception error) { counts[1]++; if (log != null) log.Left(".", error); }
     return counts[0] + " " + counts[1] + " " + counts[2];
   }
   // Read-only: the unprotected entries below the home that keep another account's inherited allow their parent no longer passes
@@ -911,12 +930,13 @@ public static class HomeDirectoryDacl {
     return result;
   }
   // The content review's whole-folder repair: below a RootSafe home, ReinheritHome from the root, then StaleHome again. Explicit
-  // entries, owners, the root and protected subtrees are left.
+  // entries, owners, the root and protected subtrees are left. Lines: counts, the scan, denied paths, failed paths, where it stopped.
   public static string RepairInheritance(string path, SecurityIdentifier user, bool elevated, int budgetMs) {
     using (var home = OpenHome(path, user, false)) {
       if (home == null || !RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Repair home protection is unverified");
-      var repaired = ReinheritHome(home, user, budgetMs);
-      return repaired + "\\n" + StaleHome(home, user, budgetMs, 0);
+      var log = new RepairLog();
+      var repaired = ReinheritHome(home, user, budgetMs, log);
+      return repaired + "\\n" + StaleHome(home, user, budgetMs, 0) + "\\n" + String.Join("|", log.Denied) + "\\n" + String.Join("|", log.Failed) + "\\n" + (log.StoppedAt ?? "");
     }
   }
   // The content review's "repair permissions": below a RootSafe home, each directory on the way to the item, the item and (for a

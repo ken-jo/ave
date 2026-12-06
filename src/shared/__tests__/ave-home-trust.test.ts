@@ -17,14 +17,14 @@ vi.mock("../windows-path-facts.js", async (original) => {
 
 import { execFileSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { _resetAveHomePrivacyForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, parseStaleHomeInheritance, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
+import { _resetAveHomePrivacyForTest, _setWindowsHomeRepairBudgetForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, parseStaleHomeInheritance, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
 import * as configurationAccess from "../ave-home-configuration-access.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../ave-home-configuration-access.js";
 import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
@@ -710,7 +710,7 @@ describe("Windows owner and ACL overlay", () => {
     expect(ownerThenRead.withdrawn.get("skills/notes")).toBe("foreign-owner");
   });
 
-  it("offers a permission repair, never removal or approval, for a read-only foreign entry, and keeps it withdrawn after", () => {
+  it("offers a permission repair, never removal or approval, for a read-only foreign entry, and keeps it withdrawn after", async () => {
     const dir = home();
     put(dir, "agents.custom.md", "# custom");
     boot(dir);
@@ -729,8 +729,8 @@ describe("Windows owner and ACL overlay", () => {
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-read", approvable: false });
       expect(() => approveAveHomeTrustItems(review.snapshotId, ["memories/MEMORY.md"]))
         .toThrowError(expect.objectContaining({ code: "not-approvable", message: expect.stringContaining("repair its permissions") }));
-      expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "agents.custom.md")).toThrowError(expect.objectContaining({ code: "not-repairable" }));
-      repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md");
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "agents.custom.md")).rejects.toThrowError(expect.objectContaining({ code: "not-repairable" }));
+      await repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md");
       expect(repair).toHaveBeenCalledWith(dir, ["memories", "MEMORY.md"]);
       expect(readFileSync(memory, "utf8")).toBe("user notes");
       // R1: the clean evidence read now does not restore trust this run; the row says so until the next boot.
@@ -743,7 +743,7 @@ describe("Windows owner and ACL overlay", () => {
     }
   });
 
-  it("reports a repair that left another account's access in place", () => {
+  it("reports a repair that left another account's access in place", async () => {
     const dir = home();
     put(dir, "agents.custom.md", "# custom");
     boot(dir);
@@ -757,7 +757,7 @@ describe("Windows owner and ACL overlay", () => {
       const review = getAveHomeTrustReview();
       if (!review) throw new Error("The review is unavailable");
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-access" });
-      expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).rejects.toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
       expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
     } finally {
       setProcessPlatform(platform);
@@ -1167,7 +1167,7 @@ describe("stale inherited access across the home", () => {
     expect(scan).not.toHaveBeenCalled();
   });
 
-  it.runIf(process.platform === "win32")("detects a stale inherited allow on an unlisted subtree and clears it with one repair", () => {
+  it.runIf(process.platform === "win32")("detects a stale inherited allow on an unlisted subtree and clears it with one repair", async () => {
     const dir = home();
     const root = resolve(dir);
     // Fixtures only: the home under test is a temp directory, never the real Ave folder.
@@ -1202,7 +1202,7 @@ describe("stale inherited access across the home", () => {
     expect(() => removeAveHomeTrustItem(review.snapshotId, AVE_HOME_INHERITANCE_KEY)).toThrowError(expect.objectContaining({ code: "not-approvable" }));
     expect(() => approveAveHomeTrustItems(review.snapshotId, [AVE_HOME_INHERITANCE_KEY])).toThrowError(expect.objectContaining({ code: "not-approvable" }));
 
-    repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+    await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
     expect(daclOf(join(root, "archive", "day", "one.jsonl"))?.aces.map((ace) => ace.sid)).toEqual([sid]);
     for (const [path, before] of untouched) expect(daclOf(path)).toEqual(before);
     expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
@@ -1222,5 +1222,56 @@ describe("stale inherited access across the home", () => {
     expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
     await finishAveHomeInheritanceScan();
     expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ scope: "home", summary: "notes" });
+  }, 120_000);
+
+  /** A temp home holding a moved-in tree that keeps the Users group's inherited read; the boot reports it as stale. */
+  function staleFixture(): { dir: string; root: string } {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const staging = join(dirname(root), "staging");
+    put(staging, "notes/day/one.md", "x");
+    execFileSync(win32SystemBinary("icacls"), [staging, "/grant", `*${users}:(OI)(CI)(RX)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    renameSync(join(staging, "notes"), join(root, "notes"));
+    bootWithScan(dir, { stale: { reason: "foreign-read", count: 1, paths: ["notes"] } });
+    return { dir, root };
+  }
+
+  it.runIf(process.platform === "win32")("names where a repair stopped at its time limit, and a second repair finishes", async () => {
+    const { root } = staleFixture();
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    _setWindowsHomeRepairBudgetForTest(-1);
+    try {
+      const stopped = await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY).then(() => undefined, (error: unknown) => error);
+      expect(stopped).toMatchObject({ code: "repair-incomplete" });
+      const named = readdirSync(root).map((name) => join(root, name));
+      expect(named.some((path) => (stopped as Error).message.includes(path))).toBe(true);
+    } finally {
+      _setWindowsHomeRepairBudgetForTest();
+    }
+    const again = getAveHomeTrustReview();
+    expect(again?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).not.toHaveProperty("accessRepaired");
+    await repairAveHomeTrustItemAccess(again?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("names an entry that withholds the right to change its permissions as its own repair failure", async () => {
+    const { root } = staleFixture();
+    // OWNER RIGHTS with read only: the owner (this user) loses the implicit right to change the entry's permissions.
+    const locked = put(root, "locked.txt", "x");
+    execFileSync(win32SystemBinary("icacls"), [locked, "/inheritance:r", "/grant:r", "*S-1-3-4:(R)", "/q"], { windowsHide: true, stdio: "pipe" });
+    try {
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
+      const denied = await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY).then(() => undefined, (error: unknown) => error);
+      expect(denied).toMatchObject({ code: "repair-denied" });
+      expect((denied as Error).message).toContain(locked);
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).not.toHaveProperty("accessRepaired");
+    } finally {
+      // The folder's own full control lets the user delete the entry it can no longer change.
+      rmSync(locked, { force: true });
+    }
+    expect(existsSync(locked)).toBe(false);
   }, 120_000);
 });
