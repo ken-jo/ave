@@ -243,7 +243,7 @@ export async function bootstrap(
   if (homePrivacy.enforcement === "none") setAveHomeConfigurationRefusedAtBoot(homePrivacy.home);
   for (const diagnostic of configurationDiagnostics) log.warn(`boot: ${diagnostic}`);
   // Before any loader or boot-time writer: which home inputs Ave can vouch for this run. A pending verdict forces confinement.
-  const homeTrust = evaluateAveHomeTrustAtBoot(homePrivacy.home);
+  const homeTrust = evaluateAveHomeTrustAtBoot(homePrivacy.home, homePrivacy.enforcement === "win32-dacl" ? homePrivacy.staleInheritance : undefined);
   recordBootPhase("home-trust");
 
   // The application-owned scratch directory the agent may stage work in

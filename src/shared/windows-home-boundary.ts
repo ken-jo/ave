@@ -738,12 +738,14 @@ public static class HomeDirectoryDacl {
     return false;
   }
   // The child's entries without the inherited allows its parent no longer passes down and, with stripForeign, without explicit
-  // allows for a principal other than the user, SYSTEM or Administrators. Denies and the order are kept, so the result never
-  // grants anything the input did not.
+  // allows for a principal other than the user, SYSTEM or Administrators. Denies and the order are kept. When something was dropped
+  // and no inherited allow for the user is left, the user's FullControl the parent passes down is inherited again (a tree moved in
+  // reached the user only through a dropped group entry), so the result grants no one but the user anything the input did not.
   public static RawAcl Reinherited(RawAcl current, RawAcl parent, bool directory, SecurityIdentifier owner, SecurityIdentifier user, bool stripForeign, out int dropped) {
-    var acl = new RawAcl(current.Revision, current.Count);
+    var acl = new RawAcl(current.Revision, current.Count + 1);
     int index = 0;
     dropped = 0;
+    bool userInherited = false;
     foreach (GenericAce entry in current) {
       var ace = entry as CommonAce;
       bool allow = ace != null && ace.AceQualifier == AceQualifier.AccessAllowed;
@@ -751,7 +753,13 @@ public static class HomeDirectoryDacl {
       if (allow && inherited && !PassedDown(parent, ace, directory, owner)) { dropped++; continue; }
       if (allow && !inherited && stripForeign && ace.SecurityIdentifier != user &&
           ace.SecurityIdentifier.Value != "S-1-5-18" && ace.SecurityIdentifier.Value != "${WINDOWS_ADMINISTRATORS_SID}") { dropped++; continue; }
+      if (allow && inherited && ace.SecurityIdentifier == user) userInherited = true;
       acl.InsertAce(index++, entry.Copy());
+    }
+    if (dropped > 0 && !userInherited && parent != null) {
+      var full = new CommonAce(directory ? AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited : AceFlags.Inherited,
+        AceQualifier.AccessAllowed, 0x1f01ff, user, false, null);
+      if (PassedDown(parent, full, directory, owner)) acl.InsertAce(index, full);
     }
     return acl;
   }
@@ -831,6 +839,71 @@ public static class HomeDirectoryDacl {
       }
     } catch (Exception) { counts[1]++; }
     return counts[0] + " " + counts[1] + " " + counts[2];
+  }
+  // Read-only, every boot: the topmost unprotected entries below the home that keep another account's inherited allow their parent
+  // no longer passes down, which ReinheritHome drops. Links and protected directories are not entered, the workspace goes last and
+  // the deadline stops the walk. "count unfinished writes" then up to 12 home-relative paths, each after a "|" (never in a name).
+  public static string StaleHome(SafeFileHandle home, SecurityIdentifier user, int budgetMs) {
+    var found = new System.Collections.Generic.List<string>();
+    var state = new int[3];
+    try {
+      using (var listing = Reopen(home, 0x00120081u)) {
+        var acl = new RawSecurityDescriptor(ReadDescriptor(listing), 0).DiscretionaryAcl;
+        if (acl == null) state[1] = 1;
+        else StaleBelow(listing, "", acl, user, DateTime.UtcNow.AddMilliseconds(budgetMs), state, found);
+      }
+    } catch (Exception) { state[1] = 1; }
+    var text = state[0] + " " + state[1] + " " + state[2];
+    foreach (var path in found) text += "|" + path;
+    return text;
+  }
+  private static void StaleBelow(SafeFileHandle directory, string prefix, RawAcl acl, SecurityIdentifier user, DateTime deadline, int[] state, System.Collections.Generic.List<string> found) {
+    string[] names;
+    try { names = RepairEntries(directory); }
+    catch (Exception) { state[1] = 1; return; }
+    Array.Sort(names, (left, right) => (Named(left, "workspace") ? 1 : 0) - (Named(right, "workspace") ? 1 : 0));
+    foreach (string name in names) {
+      if (DateTime.UtcNow > deadline) { state[1] = 1; return; }
+      try {
+        using (var child = OpenRelative(directory, name, user, 1u, false, false, false, false, 7u, 0x00120081u)) {
+          if (child == null) continue;
+          long attributes = Attributes(child);
+          if ((attributes & 0x400) != 0) continue;
+          bool isDirectory = (attributes & 0x10) != 0;
+          var raw = new RawSecurityDescriptor(ReadDescriptor(child), 0);
+          if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 || raw.DiscretionaryAcl == null) continue;
+          string path = prefix.Length == 0 ? name : prefix + "/" + name;
+          int stale = StaleForeign(raw.DiscretionaryAcl, acl, isDirectory, raw.Owner, user);
+          if (stale > 0) {
+            state[0]++;
+            if (stale == 2) state[2] = 1;
+            if (found.Count < 12) found.Add(path);
+          }
+          if (isDirectory) StaleBelow(child, path, raw.DiscretionaryAcl, user, deadline, state, found);
+        }
+      } catch (Exception) { state[1] = 1; }
+    }
+  }
+  // 2 when another account keeps an inherited allow beyond read rights that the parent no longer passes down, 1 for read only.
+  private static int StaleForeign(RawAcl acl, RawAcl parent, bool directory, SecurityIdentifier owner, SecurityIdentifier user) {
+    int result = 0;
+    foreach (GenericAce entry in acl) {
+      var ace = entry as CommonAce;
+      if (ace == null || ace.AceQualifier != AceQualifier.AccessAllowed || (entry.AceFlags & AceFlags.Inherited) == 0) continue;
+      string sid = ace.SecurityIdentifier.Value;
+      if (ace.SecurityIdentifier == user || sid == "S-1-5-18" || sid == "${WINDOWS_ADMINISTRATORS_SID}" || PassedDown(parent, ace, directory, owner)) continue;
+      result = (MapFileGenericRights(ace.AccessMask) & ~${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS}) != 0 ? 2 : Math.Max(result, 1);
+    }
+    return result;
+  }
+  // The content review's whole-folder repair: below a RootSafe home, ReinheritHome from the root, then StaleHome again. Explicit
+  // entries, owners, the root and protected subtrees are left.
+  public static string RepairInheritance(string path, SecurityIdentifier user, bool elevated, int budgetMs) {
+    using (var home = OpenHome(path, user, false)) {
+      if (home == null || !RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Repair home protection is unverified");
+      var repaired = ReinheritHome(home, user, budgetMs);
+      return repaired + "\\n" + StaleHome(home, user, budgetMs);
+    }
   }
   // The content review's "repair permissions": below a RootSafe home, each directory on the way to the item, the item and (for a
   // directory) its whole tree lose explicit foreign allows and the inherited allows their parent no longer passes down.

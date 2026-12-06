@@ -4498,6 +4498,7 @@ export const en = {
   "permissionsTab.homeTrustReasonForeignAccess": "Another account can change it: repair its permissions",
   "permissionsTab.homeTrustReasonForeignRead": "Another account can read it: repair its permissions",
   "permissionsTab.homeTrustRepairAccess": "Repair permissions",
+  "permissionsTab.homeTrustWholeFolder": "Ave folder: entries still open to another account",
   "permissionsTab.homeTrustAccessRepaired": "Permissions repaired. Ave checks this item again after a restart.",
   "permissionsTab.homeTrustReasonHomeRefused": "The Ave folder is not protected",
   "permissionsTab.homeTrustReasonHomeRecovery": "The configuration folder needs recovery",

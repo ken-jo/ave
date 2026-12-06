@@ -101,6 +101,17 @@ describe("HomeContentReview", () => {
     expect(screen.getAllByTestId("home-trust-repair-access")).toHaveLength(1);
   });
 
+  it("names the whole-folder row and its entries, with a repair and no removal", async () => {
+    const folder = { key: ".", path: "/home/u/.ave", kind: "entry", reason: "foreign-read", approvable: false, scope: "home", summary: "sessions, audit" } as const;
+    install(review({ rows: [folder] }));
+    render(<HomeContentReview />);
+    const row = await screen.findByTestId("home-trust-row");
+    expect(row.textContent).toContain(t("permissionsTab.homeTrustWholeFolder"));
+    expect(row.textContent).toContain("sessions, audit");
+    expect(screen.getByTestId("home-trust-repair-access")).toBeTruthy();
+    expect(screen.queryByTestId("home-trust-remove")).toBeNull();
+  });
+
   it("says why nothing can be reviewed while config/ requires recovery", async () => {
     install(review({ rows: [], approveAllOffered: false, unavailable: "recovery", state: undefined, configurationFolder: "/home/u/.ave/config" }));
     render(<HomeContentReview />);

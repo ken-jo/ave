@@ -4500,6 +4500,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.homeTrustReasonForeignAccess": "다른 계정이 바꿀 수 있음: 권한을 고치세요",
   "permissionsTab.homeTrustReasonForeignRead": "다른 계정이 읽을 수 있음: 권한을 고치세요",
   "permissionsTab.homeTrustRepairAccess": "권한 고치기",
+  "permissionsTab.homeTrustWholeFolder": "Ave 폴더: 다른 계정에 아직 열린 항목",
   "permissionsTab.homeTrustAccessRepaired": "권한을 고쳤습니다. Ave를 다시 시작하면 이 항목을 다시 확인합니다.",
   "permissionsTab.homeTrustReasonHomeRefused": "Ave 폴더가 보호되지 않음",
   "permissionsTab.homeTrustReasonHomeRecovery": "설정 폴더 복구 필요",

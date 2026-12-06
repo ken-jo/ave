@@ -1043,6 +1043,9 @@ public static class NativeShortPath {
       const OWNER_ONLY = "D:P(A;OICI;FA;;;USER)";
       expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;ID;0x1200a9;;;BG)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
       expect(decide("O:USERD:AI(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 2");
+      // A tree moved in reached the user only through a group entry: the user's grant the parent passes down is inherited again.
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 1");
+      expect(decide("O:USERD:AI(A;ID;0x1301bf;;;AU)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
       // A deny is never stale, inherited or not.
       expect(decide("O:USERD:AI(D;ID;0x40;;;BG)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(D;ID;DT;;;BG)(A;ID;FA;;;USER) 0");
       // Explicit entries stay unless the user asked to strip foreign ones; SYSTEM and Administrators are never foreign.

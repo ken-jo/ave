@@ -15,19 +15,22 @@ vi.mock("../windows-path-facts.js", async (original) => {
       : (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown)(paths, options) };
 });
 
+import { execFileSync } from "node:child_process";
+import { homedir, tmpdir } from "node:os";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { _resetAveHomePrivacyForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
+import { _resetAveHomePrivacyForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, parseStaleHomeInheritance, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
 import * as configurationAccess from "../ave-home-configuration-access.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../ave-home-configuration-access.js";
 import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
 import {
   _resetAveHomeTrustForTest,
+  AVE_HOME_INHERITANCE_KEY,
   AVE_HOME_INPUT_MAX_BYTES,
   approveAveHomeTrustItems,
   batchAveHomeInputWritesSync,
@@ -57,7 +60,8 @@ import { guardAtomicWrite } from "../../lib/atomic-file.js";
 import { updatePermissionsFile } from "../../permissions/permissions-store.js";
 import { storedFileRulesLocation, updateProjectRulesFile } from "../../permissions/rules/project-rule-files.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
-import type { WindowsDaclFacts } from "../windows-path-facts.js";
+import { readWindowsDacls, type WindowsDaclFacts } from "../windows-path-facts.js";
+import { win32SystemBinary } from "../windows-system-path.js";
 import type { WorkflowRunRecord } from "../workflow-template-types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
@@ -94,7 +98,7 @@ function boot(dir: string): ReturnType<typeof evaluateAveHomeTrustAtBoot> {
   _resetAveHomePrivacyForTest();
   const privacy = ensureAveHomePrivate(dir);
   migrateAveHomeConfiguration(dir, privacy);
-  return evaluateAveHomeTrustAtBoot(dir);
+  return evaluateAveHomeTrustAtBoot(dir, privacy.enforcement === "win32-dacl" ? privacy.staleInheritance : undefined);
 }
 
 /** The manifest keys a name the way the platform compares names: case-folded on Windows, as written elsewhere. */
@@ -1084,4 +1088,58 @@ describe("workflow run file", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).runs.map((entry: { runId: string }) => entry.runId)).toEqual(["standing"]);
     expect(await board.getRun(standing)).toMatchObject({ status: "found", run: { runId: "standing" } });
   }, 240_000);
+});
+
+describe("stale inherited access across the home", () => {
+  const users = "S-1-5-32-545";
+
+  it("reads the boundary's scan result", () => {
+    expect(parseStaleHomeInheritance("0 0 0")).toEqual({ finished: true });
+    expect(parseStaleHomeInheritance("14 1 1|sessions|audit")).toEqual({
+      stale: { reason: "foreign-access", count: 14, paths: ["sessions", "audit"] }, finished: false });
+    expect(parseStaleHomeInheritance("1 0 0|logs/day")).toEqual({ stale: { reason: "foreign-read", count: 1, paths: ["logs/day"] }, finished: true });
+    expect(() => parseStaleHomeInheritance("x")).toThrow();
+  });
+
+  it.runIf(process.platform === "win32")("detects a stale inherited allow on an unlisted subtree and clears it with one repair", () => {
+    const dir = home();
+    const root = resolve(dir);
+    // Fixtures only: the home under test is a temp directory, never the real Ave folder.
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    expect(root.toLowerCase()).not.toBe(resolve(homedir(), ".ave").toLowerCase());
+    const icacls = (...args: string[]) => execFileSync(win32SystemBinary("icacls"), [...args, "/q"], { windowsHide: true, stdio: "pipe" });
+    const daclOf = (path: string) => readWindowsDacls([path])[0]!.dacl;
+    const sid = readWindowsDacls([root])[0]!.currentUserSid;
+    // A staged tree inherits another account's read from its staging parent, then moves into the home keeping that inherited entry.
+    const staging = join(dirname(root), "staging");
+    put(staging, "archive/day/one.jsonl", "{}");
+    put(staging, "sealed/two.jsonl", "{}");
+    icacls(staging, "/grant", `*${users}:(OI)(CI)(RX)`);
+    renameSync(join(staging, "archive"), join(root, "archive"));
+    const kept = put(dir, "kept/explicit.txt", "kept");
+    icacls(kept, "/grant", `*${users}:(R)`);
+    mkdirSync(join(root, "vault"));
+    icacls(join(root, "vault"), "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`);
+    renameSync(join(staging, "sealed"), join(root, "vault", "sealed"));
+    const inherited = daclOf(join(root, "archive", "day", "one.jsonl"))!.aces.find((ace) => ace.sid === users);
+    expect(inherited?.flags ?? 0).toBeGreaterThanOrEqual(0x10);
+    const untouched = [root, kept, join(root, "vault"), join(root, "vault", "sealed")].map((path) => [path, daclOf(path)] as const);
+
+    boot(dir);
+    expect(isAveHomeTrustPendingAtBoot()).toBe(true);
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    const row = review.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY);
+    // The staging parent also passed down the temp volume's own inherited grants, a write among them.
+    expect(row).toMatchObject({ scope: "home", reason: "foreign-access", approvable: false, summary: "archive" });
+    expect(() => removeAveHomeTrustItem(review.snapshotId, AVE_HOME_INHERITANCE_KEY)).toThrowError(expect.objectContaining({ code: "not-approvable" }));
+    expect(() => approveAveHomeTrustItems(review.snapshotId, [AVE_HOME_INHERITANCE_KEY])).toThrowError(expect.objectContaining({ code: "not-approvable" }));
+
+    repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+    expect(daclOf(join(root, "archive", "day", "one.jsonl"))!.aces.map((ace) => ace.sid)).toEqual([sid]);
+    for (const [path, before] of untouched) expect(daclOf(path)).toEqual(before);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    boot(dir);
+    expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+  }, 120_000);
 });
