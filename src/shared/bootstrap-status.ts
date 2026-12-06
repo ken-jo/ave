@@ -13,7 +13,7 @@ export const BOOTSTRAP_SKIP_MESSAGE_KEY: Record<BootstrapSkipReason, string> = {
 };
 
 /** A retry cannot clear a file Ave holds for review; the user approves it in Settings. */
-export type BootstrapErrorReason = "pending-review";
+type BootstrapErrorReason = "pending-review";
 
 export type AppBootstrapStatus =
   | { phase: "start" }
