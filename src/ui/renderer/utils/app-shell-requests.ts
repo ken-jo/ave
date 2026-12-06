@@ -47,6 +47,8 @@ export function requestFolderViewAt(request: FolderViewAtRequest): boolean {
 
 /** The Model settings section whose chooser opens on arrival. */
 export const MODEL_CHOOSER_SECTION = "llm-model-chooser";
+/** Model settings' provider list, where a provider is connected. */
+export const MODEL_PROVIDERS_SECTION = "llm-providers";
 
 /** A settings tab and, optionally, the section of it to bring into view. */
 export interface SettingsSectionRequest {

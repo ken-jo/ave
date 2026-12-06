@@ -26,7 +26,7 @@ import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.
 import { t } from "../../../../i18n/runtime.js";
 import { ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../../hooks/use-approval.js";
 import { HOME_FOLDER_REFUSED } from "../../../../shared/permissions-events.js";
-import { handleSettingsSectionRequests, MODEL_CHOOSER_SECTION, type SettingsSectionRequest } from "../../utils/app-shell-requests.js";
+import { handleSettingsSectionRequests, MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, type SettingsSectionRequest } from "../../utils/app-shell-requests.js";
 
 const mockPreset: RolePreset = { id: "default", name: "기본", systemPromptAdd: "", isDefault: true };
 const codingPreset: RolePreset = { id: "coding", name: "코딩", systemPromptAdd: "Code carefully." };
@@ -598,6 +598,20 @@ describe("status row with no connected provider", () => {
     expect(getByTestId("iab-status-row").textContent).not.toMatch(/gpt-/);
     fireEvent.click(cta);
     expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the providers section of Model settings when the shell can route it", () => {
+    const requests: SettingsSectionRequest[] = [];
+    const unregister = handleSettingsSectionRequests((request) => { requests.push(request); });
+    try {
+      const onOpenModelSettings = vi.fn();
+      const { getByTestId } = renderBar({ statusRow: noProvider, onOpenModelSettings });
+      fireEvent.click(getByTestId("iab-status-model-setup"));
+      expect(requests).toEqual([{ tab: "llm", section: MODEL_PROVIDERS_SECTION }]);
+      expect(onOpenModelSettings).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 
   it("keeps the picker for a retired provider, where picking resolves the notice", () => {

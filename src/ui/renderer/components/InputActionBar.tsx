@@ -39,7 +39,7 @@ import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
 import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
-import { MODEL_CHOOSER_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
+import { MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
 
 export interface InputActionBarProps {
   helpSlot?: ReactNode;
@@ -398,7 +398,8 @@ export function ComposerStatusRow({
           type="button"
           data-testid="iab-status-model-setup"
           data-tour-anchor="model-picker"
-          onClick={onOpenModelSettings}
+          // A section link lands on the provider list even in a narrow pane, which opens Settings at its category list.
+          onClick={() => { if (!requestSettingsSection({ tab: "llm", section: MODEL_PROVIDERS_SECTION })) onOpenModelSettings(); }}
           className="inline-flex min-w-4 shrink items-center gap-1 text-left text-input-bar-action transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         >
           <Brain className="h-3 w-3 shrink-0" aria-hidden="true" />

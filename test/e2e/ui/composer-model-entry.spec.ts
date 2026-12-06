@@ -39,13 +39,21 @@ test("model settings open in place, a rate limit names its reason, and a read ca
     const projectLabel = `Project: ${basename(workspace)}`;
     await expect(projectButton).toHaveAttribute("aria-label", projectLabel, { timeout: 60_000 });
 
-    // From a fresh chat, "Set up a provider" opens Model settings and the project stays selected.
+    // From a fresh chat beside a second pane, "Set up a provider" opens Model settings and the project stays selected.
     await page.getByTestId("sidebar-new-chat").click();
-    const composer = page.locator('[data-composer-surface="main"]');
-    await composer.getByTestId("iab-status-model-setup").click();
-    await expect(page.locator('[data-settings-section="llm-model-chooser"]')).toBeVisible();
+    await page.getByTestId("pane-split").first().click();
+    await page.getByTestId("pane-split-row").click();
+    const setups = page.locator('[data-testid="iab-status-model-setup"]:visible');
+    await expect(setups).toHaveCount(2);
+    await setups.last().click();
     await expect(projectButton).toHaveAttribute("aria-label", projectLabel);
+    await test.info().attach("model-setup-second-pane", { body: await page.screenshot(), contentType: "image/png" });
+    await expect(page.locator('[data-settings-section="llm-providers"]')).toBeVisible();
     expect(await page.evaluate(async () => (await window.aveApi.getSettings()).system?.projectSelection)).toEqual({ kind: "root", root: workspace });
+    await page.locator('[data-testid="iab-status-model-setup"]:visible').first().click();
+    await expect(projectButton).toHaveAttribute("aria-label", projectLabel);
+    await test.info().attach("model-setup-two-panes", { body: await page.screenshot(), contentType: "image/png" });
+    const composer = page.locator('[data-composer-surface="main"]:visible').first();
 
     // Connect the scripted provider.
     const llm = buildLlmSettings("openai-compatible", model.model).llm as { vendors: Record<string, { baseUrl?: string }> };
