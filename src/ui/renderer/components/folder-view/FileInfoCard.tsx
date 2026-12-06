@@ -1,9 +1,10 @@
 /** What the folder view shows for a file Ave cannot preview: its facts and the ways to open it elsewhere (cases 35, 36). */
+import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { useCopyFlash } from "../../hooks/use-copy-flash.js";
-import { folderEntryIcon, revealKey } from "./FolderColumn.js";
+import { folderEntryIcon } from "./FolderColumn.js";
 import { FOLDER_KIND_LABEL_KEYS, folderFileKind, pathSegments, type FolderEntry } from "./folder-columns.js";
 import type { useOpenInDefaultApp } from "./use-open-in-default-app.js";
 import { canOpenInDefaultApp } from "../../../../shared/preview-external-open.js";
@@ -68,7 +69,7 @@ export function FileInfoCard({ projectRoot, entry, reason, open, report }: {
               const failed = (): void => report("folderView.revealFailed");
               void window.ave.workspace.reveal(entry.path).then((res) => { if (!res.ok) failed(); }, failed);
             }}>
-            {t(revealKey())}
+            {t(fileManagerRevealKey())}
           </Button>
           <Button type="button" variant="outline" size="sm" data-testid="folder-copy-path"
             onClick={() => { report(null); open.clearError(); copy(entry.path); }}>

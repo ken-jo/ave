@@ -1,4 +1,5 @@
 /** One column of the folder view: a folder's listing as tree items, or its empty, loading, locked or gone state. */
+import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader } from "../../../../components/ui/loader.js";
 import { forwardRef, type KeyboardEvent } from "react";
@@ -75,11 +76,11 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
           title={t(lockedOut ? "folderView.lockedTitle" : column.error === "not-found" ? "folderView.goneTitle" : "folderView.failedTitle")}
           description={lockedOut ? t("folderView.lockedBody") : undefined}
           {...(lockedOut ? {
-            action: { label: t(revealKey()), onClick: onReveal, testId: "folder-column-reveal" },
+            action: { label: t(fileManagerRevealKey()), onClick: onReveal, testId: "folder-column-reveal" },
             links: [{ label: t("folderView.retry"), onClick: onRetry, testId: "folder-column-retry" }],
           } : {
             action: { label: t("folderView.retry"), icon: <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />, onClick: onRetry, testId: "folder-column-retry" },
-            links: column.error !== "not-found" ? [{ label: t(revealKey()), onClick: onReveal, testId: "folder-column-reveal" }] : undefined,
+            links: column.error !== "not-found" ? [{ label: t(fileManagerRevealKey()), onClick: onReveal, testId: "folder-column-reveal" }] : undefined,
           })} />
       );
     }
@@ -168,10 +169,3 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
     </div>
   );
 });
-
-/** The file manager the reveal action opens, named for this computer. */
-export function revealKey(userAgent: string = globalThis.navigator?.userAgent ?? ""): string {
-  if (/Macintosh|Mac OS X/iu.test(userAgent)) return "folderView.revealFinder";
-  if (/Windows/iu.test(userAgent)) return "folderView.revealExplorer";
-  return "folderView.revealFileManager";
-}
