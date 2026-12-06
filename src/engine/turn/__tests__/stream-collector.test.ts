@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../../llm/types.js";
 import { collectActiveRuntimeRoundStream, collectRoundStream } from "../stream-collector.js";
 import { VercelUnifiedProvider } from "../../llm/vercel/adapter.js";
+import { FallbackProvider } from "../../llm/vercel/fallback-chain.js";
 import { RetiredModelError } from "../../llm/retired-model-error.js";
 import { classifyProviderError } from "../../llm/error-classifier.js";
 import { getLocale, setLocale } from "../../../i18n/index.js";
@@ -111,18 +112,25 @@ describe("provider reason behind a retry wrapper", () => {
     return new RetryError({ message: "Failed after 3 attempts. Last error: Provider returned error", reason: "maxRetriesExceeded", errors: [lastError, lastError, lastError] });
   }
 
-  it.each((["en", "ko"] as const).flatMap(locale => (["event", "throw"] as const).map(delivery => ({ locale, delivery }))))(
+  it.each((["en", "ko"] as const).flatMap(locale => (["event", "throw", "fallback chain"] as const).map(delivery => ({ locale, delivery }))))(
     "names the upstream rate-limit reason for $locale $delivery", async ({ locale, delivery }) => {
       setLocale(locale);
       const err = rateLimitedAfterRetries();
-      const provider: LLMProvider = {
+      // The adapter turns a stream error part into this event.
+      const adapter: LLMProvider = {
         vendor: "openai",
         async *streamTurn() {
           if (delivery === "throw") throw err;
           yield { type: "error", error: providerErrorMessage(err), providerError: extractProviderErrorDiagnostics(err) };
         },
       };
-      const result = await collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      // The chat path retries a retryable event and then throws what it kept.
+      const provider = delivery === "fallback chain" ? new FallbackProvider(adapter, [], () => "fixture-key") : adapter;
+      vi.useFakeTimers();
+      const pending = collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await pending;
+      vi.useRealTimers();
       expect(result).toMatchObject({
         kind: "stream_error",
         classification: "unknown",

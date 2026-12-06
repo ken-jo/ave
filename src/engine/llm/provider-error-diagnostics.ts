@@ -114,11 +114,18 @@ export function extractProviderErrorDiagnostics(
 
 /**
  * The failed call's own reason: a gateway's upstream `metadata.raw` (OpenRouter puts the real cause there), else the
- * body's error message. Walks the SDK retry wrapper (`lastError`) and `cause`; never returns the whole body.
+ * body's error message. Walks the SDK retry wrapper (`lastError`), `cause`, and an error that carries the stream's error
+ * event after the fallback chain's retries; never returns the whole body.
  */
 function providerReasonOf(error: unknown): ProviderErrorReason | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && isRecord(current); depth += 1) {
+    const carried = recordValue(recordValue(recordValue(current.event)?.providerError)?.providerReason);
+    const carriedMessage = stringValue(carried?.message);
+    if (carriedMessage) {
+      const statusCode = numberValue(carried?.statusCode);
+      return { message: sanitizeMessage(carriedMessage), ...(statusCode !== undefined ? { statusCode } : {}) };
+    }
     const apiError = asApiCallErrorLike(current);
     const body = parseResponseBodyError(apiError?.responseBody);
     const message = stringValue(recordValue(body?.metadata)?.raw) ?? stringValue(body?.message);
