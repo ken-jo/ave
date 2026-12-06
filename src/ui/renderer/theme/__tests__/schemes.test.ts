@@ -453,6 +453,23 @@ describe("curated color schemes", () => {
       }
     }
   });
+  it("pins every non-ground role, opaque and on glass, and the plugin projection, for every scheme", () => {
+    // Only destructive and warning are pinned by the depth solve; every other role re-solves against the grounds, so a
+    // change to a ground, a floor or a derivation could move them by a few RGB units without failing a floor. This
+    // fixture holds them exactly. A deliberate change regenerates it and lists the moved values in its commit.
+    const pinned = JSON.parse(readRepoFile("src/ui/renderer/theme/__tests__/resolved-roles.json")) as Record<string, {
+      roles: Record<string, string>; glass: Record<string, string>; plugin: Record<string, string>;
+    }>;
+    expect(Object.keys(pinned).sort()).toEqual(SCHEMES.map(({ id }) => id).sort());
+    for (const scheme of SCHEMES) {
+      const theme = resolveTheme(scheme);
+      const all: Record<string, string> = { ...theme.tokens, ...theme.surfaces };
+      const roles = Object.fromEntries((Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] !== "ground")
+        .map((name) => [name, rgbHex(all[name]!)]));
+      const glass = Object.fromEntries(Object.entries(theme.glassStatus).map(([name, value]) => [name, rgbHex(value)]));
+      expect({ roles, glass, plugin: schemeToHostTokens(theme) }, scheme.id).toEqual(pinned[scheme.id]);
+    }
+  });
   it("lets a scheme theme no signal: the palette schema rejects the role", () => {
     const scheme = requireScheme("github-light");
     expect(() => resolveTheme({ ...scheme, terminal: { ...scheme.terminal, signal: "#00ff00" } as typeof scheme.terminal }))
