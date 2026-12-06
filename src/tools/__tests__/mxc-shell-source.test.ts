@@ -83,7 +83,7 @@ describe("background shell lifetime contract", () => {
     expect(bashSection).toMatch(/trackManagedChildProcess\(child,\s*\{\s*label:\s*"tool:bash:background",\s*killProcessGroup,?\s*\}\)/);
     expect(bashSection).toContain('spawnWindowsJobProcess(shell.cmd, [...argv], { cwd, env }, hold)');
     expect(bashSection).toContain("detached: true");
-    expect(bashSection).toContain('killProcessGroup: process.platform !== "win32"');
+    expect(bashSection).toContain("killProcessGroup: hostPlatform.spawn.killGroup");
   });
 
   it("states the lifetime in the parameter the model chooses from", () => {
