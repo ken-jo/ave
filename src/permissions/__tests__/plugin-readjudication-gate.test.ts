@@ -28,7 +28,7 @@ async function request(): Promise<EligibleRequest> {
     toolName: "document_update", source: "plugin", category: "write", pathFields: ["path"],
     trustOrigin: "llm-tool-arg", finalInput: { operation: "update" }, executionCwd: cwd,
     allowedDirectories: [cwd], sensitivePathsAdjacent: [],
-    sandboxCapability: { kind: "asrt", confidence: "verified", platform: process.platform,
+    sandboxCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform,
       reason: "Host-created process", confines: { filesystem: true, process: true, network: true } },
   };
   const ruleVerdict = new RuleBasedRiskClassifier().classify(context);

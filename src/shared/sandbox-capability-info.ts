@@ -100,7 +100,7 @@ export interface ShellSandboxStatusInput {
   readonly requestedAtBoot: boolean;
   readonly boot: SandboxBootOutcomeView | null;
   /** The route the host shell execution plan selects for a default shell. */
-  readonly shellPlanMode: "asrt" | "plain" | "blocked";
+  readonly shellPlanMode: "os-sandbox" | "plain" | "blocked";
   /** That plan's fallback reason. */
   readonly shellPlanFallback:
     | "none"
@@ -127,10 +127,10 @@ export function describeShellSandboxStatus(input: ShellSandboxStatusInput): Shel
   if (!requestedNow && input.requestedAtBoot) {
     // Pending only when a restart changes something for shells: a sandbox that never contained them (a
     // degraded boot, Windows Plan B) is already off for shells, and saying it "stays on" would be false.
-    return { ...base, state: input.shellPlanMode === "asrt" ? "pending-off" : "off", causes: [] };
+    return { ...base, state: input.shellPlanMode === "os-sandbox" ? "pending-off" : "off", causes: [] };
   }
   if (!requestedNow) return { ...base, state: "off", causes: [] };
-  if (input.shellPlanMode === "asrt") return { ...base, state: "on", causes: [] };
+  if (input.shellPlanMode === "os-sandbox") return { ...base, state: "on", causes: [] };
   if (input.boot.action === "degrade" || input.boot.action === "abort") {
     if (input.boot.causes.length === 0) {
       throw new Error(`describeShellSandboxStatus: boot ${input.boot.action} (${input.boot.reason}) recorded no cause`);
@@ -191,7 +191,7 @@ const MXC_EGRESS_PROTOCOL_COVERAGE: EgressProtocolCoverage = Object.freeze({ dns
 const MEASURED_MXC_EGRESS_PROTOCOL_COVERAGE: EgressProtocolCoverage = Object.freeze({ dns: "host-resolver", rawIp: "blocked" });
 const UNKNOWN_EGRESS_PROTOCOL_COVERAGE: EgressProtocolCoverage = Object.freeze({ dns: "unknown", rawIp: "unknown" });
 
-export function egressProtocolCoverageFor(substrate: "mxc" | "asrt" | "approved-host" | "none"): EgressProtocolCoverage {
+export function egressProtocolCoverageFor(substrate: "mxc" | "os-sandbox" | "approved-host" | "none"): EgressProtocolCoverage {
   return substrate === "mxc" ? MXC_EGRESS_PROTOCOL_COVERAGE : UNKNOWN_EGRESS_PROTOCOL_COVERAGE;
 }
 

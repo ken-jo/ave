@@ -413,8 +413,8 @@ export function executionRouteForHostShellPlan(
   plan: Pick<HostShellExecutionPlan, "mode" | "capability">,
 ): ExecutionRoute | null {
   if (
-    plan.mode === "asrt" &&
-    plan.capability.kind === "asrt" &&
+    plan.mode === "os-sandbox" &&
+    plan.capability.kind === "os-sandbox" &&
     plan.capability.confines?.filesystem === true &&
     plan.capability.confines.process === true
   ) {
@@ -472,7 +472,7 @@ export function buildExecutionPlan(input: {
 
   if (route === null) {
     decision = "blocked";
-    if (input.legacyPlan.mode === "asrt") fallback = "route-unavailable";
+    if (input.legacyPlan.mode === "os-sandbox") fallback = "route-unavailable";
   } else if (
     route === "host" &&
     input.effect.unresolvedRequirements.length > 0 &&

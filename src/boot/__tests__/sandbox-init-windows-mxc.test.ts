@@ -889,7 +889,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     if (shells) {
       await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel" }));
       expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
-      expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" });
+      expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
       expect(detectShellSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
       expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
     } else {
@@ -1042,7 +1042,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     await initSandboxGate(harness.context(true, true));
 
     expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
-    await vi.waitFor(() => expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" }));
+    await vi.waitFor(() => expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc" }));
   });
 
   it("keeps the ordinary sandbox-off plan when a worker-only boot fails for another reason", async () => {
@@ -1156,7 +1156,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     finishProbe({ state: "available", windowsBuild: "10.0.26300.9711" });
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" }, shells: "mxc" }));
     expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc", requiresExplicitUserApproval: false });
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc", requiresExplicitUserApproval: false });
   });
 
   it("reports a status change once the start probe settles, with the settled plan already readable", async () => {
@@ -1175,7 +1175,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     });
     finishProbe({ state: "available", windowsBuild: "10.0.26300.9711" });
 
-    await vi.waitFor(() => expect(observed).toContainEqual({ mxc: "available", mode: "asrt" }));
+    await vi.waitFor(() => expect(observed).toContainEqual({ mxc: "available", mode: "os-sandbox" }));
     expect(observed.every((entry) => entry.mxc === "available")).toBe(true);
   });
 
@@ -1272,7 +1272,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       causes: [],
     });
     expect(detectSandboxCapability()).toMatchObject({
-      kind: "asrt",
+      kind: "os-sandbox",
       reason: expect.stringContaining("containers unavailable; agent shell commands require host approval"),
       confines: { filesystem: false, process: false, network: false },
     });

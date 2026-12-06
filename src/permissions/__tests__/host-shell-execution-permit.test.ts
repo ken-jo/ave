@@ -53,7 +53,7 @@ function windowsPlan() {
     platform: "win32",
     requestedSandbox: true,
     activeCapability: {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
       reason: "partial sandbox",
@@ -395,7 +395,7 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
       requestedSandbox: true,
       executionMode: "host",
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
         reason: "fixture full sandbox",
@@ -540,7 +540,7 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
 
   const floorCases = [
     { label: "no backend", activeCapability: { kind: "none", confidence: "verified", platform: "linux", reason: "fixture unavailable sandbox" } },
-    { label: "backend without shell containment", activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture partial containment",
+    { label: "backend without shell containment", activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture partial containment",
       confines: { filesystem: true, process: false, network: true } } },
   ] as const;
   it.each(floorCases.flatMap(entry => (["default", "host"] as const).map(executionMode => ({ ...entry, executionMode }))))(
@@ -755,11 +755,11 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
     const sandboxedPlan = buildHostShellExecutionPlan({
       platform: "linux", requestedSandbox: true,
       activeCapability: {
-        kind: "asrt", confidence: "verified", platform: "linux", reason: "fixture full sandbox",
+        kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full sandbox",
         confines: { filesystem: true, process: true, network: true },
       },
     });
-    expect(sandboxedPlan).toMatchObject({ mode: "asrt", executionRequest: "default" });
+    expect(sandboxedPlan).toMatchObject({ mode: "os-sandbox", executionRequest: "default" });
     const decision = pm.checkDetailed("bash", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "bash", command: binding.command, cwd },
       hostShellExecutionPlan: sandboxedPlan, shellExecution: { runsSandboxed: true },
@@ -1050,7 +1050,7 @@ describe.skipIf(process.platform !== "win32")("host permits on a sandbox-capable
       const executionCwd = directory.replaceAll("\\", "/").replace(/^[A-Z]:/, (drive) => drive.toLowerCase());
       const planInput = {
         platform: "win32" as const, requestedSandbox: true, shellSubstrate: "mxc" as const,
-        activeCapability: { kind: "asrt" as const, confidence: "verified" as const, platform: "win32" as const,
+        activeCapability: { kind: "os-sandbox" as const, confidence: "verified" as const, platform: "win32" as const,
           reason: "Full shell confinement", confines: { filesystem: true, process: true, network: true } },
       };
       expect(buildHostShellExecutionPlan(planInput)).toMatchObject({ sandboxed: true, substrate: "mxc" });

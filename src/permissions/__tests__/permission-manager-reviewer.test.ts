@@ -85,7 +85,7 @@ describe("PermissionManager.dispatchReviewer", () => {
     const sessionId = "shell-floor-memory";
     const finalInput = { command };
     const plan = buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "darwin", reason: "confined",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "darwin", reason: "confined",
         confines: { filesystem: true, process: true, network: true } } });
     const permissionDecision = pm.checkDetailed("bash", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, shellExecution: { runsSandboxed: true }, hostShellExecutionPlan: plan,
@@ -224,7 +224,7 @@ describe("PermissionManager.dispatchReviewer", () => {
   it("uses the sealed full-sandbox host plan for reviewer capability and cache partitioning", async () => {
     const classifier: RiskClassifier = {
       classify: vi.fn((ctx: ToolInvocationContext): RiskVerdict => (
-        ctx.sandboxCapability.kind === "asrt"
+        ctx.sandboxCapability.kind === "os-sandbox"
           ? { level: "low", reason: "sealed full the sandbox runtime" }
           : { level: "high", reason: "unconfined shell" }
       )),
@@ -234,7 +234,7 @@ describe("PermissionManager.dispatchReviewer", () => {
       platform: "darwin",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
         reason: "full the sandbox runtime sealed before review",
@@ -299,7 +299,7 @@ describe("PermissionManager.dispatchReviewer", () => {
   });
   it("does not replay a plugin-worker relaxed verdict after the worker un-wraps", async () => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime active",
@@ -307,7 +307,7 @@ describe("PermissionManager.dispatchReviewer", () => {
     });
     const classifier: RiskClassifier = {
       classify: vi.fn((ctx: ToolInvocationContext): RiskVerdict => (
-        ctx.sandboxCapability.kind === "asrt"
+        ctx.sandboxCapability.kind === "os-sandbox"
           ? { level: "low", reason: "wrapped worker relaxation" }
           : { level: "high", reason: "unwrapped worker must re-review" }
       )),
@@ -342,7 +342,7 @@ describe("PermissionManager.dispatchReviewer", () => {
 
   it("does not return or cache a relaxed verdict if the worker unwraps during async classification", async () => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime active",
@@ -353,12 +353,12 @@ describe("PermissionManager.dispatchReviewer", () => {
       classify: vi.fn(async (ctx: ToolInvocationContext): Promise<RiskVerdict> => {
         if (firstCall) {
           firstCall = false;
-          expect(ctx.sandboxCapability.kind).toBe("asrt");
+          expect(ctx.sandboxCapability.kind).toBe("os-sandbox");
           unmarkPluginWorkerWrapped("local-indexer", "embed");
           await Promise.resolve();
           return { level: "low", reason: "stale wrapped worker relaxation" };
         }
-        return ctx.sandboxCapability.kind === "asrt"
+        return ctx.sandboxCapability.kind === "os-sandbox"
           ? { level: "low", reason: "wrapped worker relaxation" }
           : { level: "high", reason: "unwrapped worker must re-review" };
       }),
@@ -541,7 +541,7 @@ describe("PermissionManager.dispatchReviewer", () => {
 
   it("threads plugin worker identity into reviewer sandbox capability and cache identity", async () => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime active for plugin workers",

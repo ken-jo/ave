@@ -33,7 +33,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
       setProcessPlatform("linux");
       setShellSandboxRequestedAtBoot(true);
       setActiveSandboxCapability({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
         reason: "the sandbox runtime (bwrap) active — fs+process+network contained",
@@ -43,7 +43,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
 
       for (const toolName of ["bash", "powershell"]) {
         const cap = resolveReviewerSandboxCapability("builtin", toolName);
-        expect(cap.kind).toBe("asrt");
+        expect(cap.kind).toBe("os-sandbox");
         // The host-shell substrate genuinely runs wrapped → NOT weak → reviewer may relax for these calls.
         expect(isWeakSandbox(cap)).toBe(false);
       }
@@ -59,7 +59,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
       setProcessPlatform("darwin");
       setShellSandboxRequestedAtBoot(true);
       setActiveSandboxCapability({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
         reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
@@ -75,7 +75,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
       setContainerShellSubstrate("darwin", { state: "available" });
       for (const toolName of ["bash", "powershell"]) {
         const cap = resolveReviewerSandboxCapability("builtin", toolName);
-        expect(cap).toMatchObject({ kind: "asrt", platform: "darwin", reason: "macOS container shell verified" });
+        expect(cap).toMatchObject({ kind: "os-sandbox", platform: "darwin", reason: "macOS container shell verified" });
         expect(cap.confines).toEqual({ filesystem: true, process: true, network: true });
         expect(isWeakSandbox(cap)).toBe(false);
       }
@@ -85,11 +85,11 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
     }
   });
 
-  it("forces kind=none (weak) for plugin/MCP tools EVEN WHEN the global capability is asrt", () => {
-    // Gate ON: the process-global capability is asrt…
+  it("forces kind=none (weak) for plugin/MCP tools EVEN WHEN the global capability is os-sandbox", () => {
+    // Gate ON: the process-global capability is os-sandbox…
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "linux",
       reason: "the sandbox runtime (bwrap) active — fs+process+network contained",
@@ -112,7 +112,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
   it("forces kind=none (weak) for in-process builtin tools (not bash/powershell) even when gate is ON", () => {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime (Seatbelt) active",
@@ -129,7 +129,7 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
   it.each([true, false])("terminal_run has no confinement with the shell sandbox requested at boot: %s", (requested) => {
     setShellSandboxRequestedAtBoot(requested);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "Shell confinement active",
@@ -170,10 +170,10 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
     return { provider: { complete }, complete };
   };
 
-  it("a plugin-sourced tool presents executionSandbox=none to the reviewer EVEN WHEN the global cap is asrt", async () => {
+  it("a plugin-sourced tool presents executionSandbox=none to the reviewer EVEN WHEN the global cap is os-sandbox", async () => {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "linux",
       reason: "the sandbox runtime (bwrap) active",
@@ -188,7 +188,7 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
         source: "plugin",
         category: "shell",
         finalInput: { command: "make build" },
-        // The substrate resolver is what production threads in — a plugin call resolves to none even though the global capability is asrt.
+        // The substrate resolver is what production threads in — a plugin call resolves to none even though the global capability is os-sandbox.
         sandboxCapability: resolveReviewerSandboxCapability("plugin", "plugin_run"),
         conversationContext: { recentUserMessage: "please build the project for me" },
       }),
@@ -196,18 +196,18 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
     const userPrompt = complete.mock.calls[0]![0].userPrompt as string;
     // PROOF: the worker-routed (unwrapped) substrate is reported as none — the reviewer is told NOT to relax for this unsandboxed effect.
     expect(userPrompt).toContain("executionSandbox=none");
-    expect(userPrompt).not.toContain("executionSandbox=asrt");
+    expect(userPrompt).not.toContain("executionSandbox=os-sandbox");
   });
 
   it.each([
     ["the proven Linux container", "linux", "the sandbox runtime (bwrap) active"],
     ["the proven macOS container", "darwin", "the sandbox runtime (Seatbelt) active"],
-  ] as const)("a host bash tool contained by %s presents executionSandbox=asrt to the reviewer when the gate is ON", async (_name, platform, reason) => {
+  ] as const)("a host bash tool contained by %s presents executionSandbox=os-sandbox to the reviewer when the gate is ON", async (_name, platform, reason) => {
     try {
       setProcessPlatform(platform);
       setShellSandboxRequestedAtBoot(true);
       setActiveSandboxCapability({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform,
         reason,
@@ -228,8 +228,8 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
         }),
       );
       const userPrompt = complete.mock.calls[0]?.[0].userPrompt as string;
-      // The genuinely-wrapped host-shell substrate earns the asrt report.
-      expect(userPrompt).toContain("executionSandbox=asrt");
+      // The genuinely-wrapped host-shell substrate earns the os-sandbox report.
+      expect(userPrompt).toContain("executionSandbox=os-sandbox");
     } finally {
       setContainerShellSubstrate(platform, { state: "unavailable", reason: "shell-start-failed" });
       setProcessPlatform(HOST_PLATFORM);
@@ -239,7 +239,7 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
   it("the weak-sandbox no-downgrade guard fires for the plugin substrate (rule MEDIUM not downgraded to LOW)", async () => {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "linux",
       reason: "the sandbox runtime (bwrap) active",
@@ -263,10 +263,10 @@ describe("substrate-aware capability — end-to-end reviewer prompt + downgrade 
   });
 });
 
-describe("synthetic network-only asrt — per-category relaxation gating", () => {
+describe("synthetic network-only os-sandbox — per-category relaxation gating", () => {
   // Network-only isolation cannot relax filesystem risk. Where the category is unconfined, reject model downgrades and keep the rule floor; otherwise normal max(rule, model) composition still honors escalation.
   const networkOnlySandbox = (): SandboxCapability => ({
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "win32",
     reason: "sandbox active — network egress contained, no fs jail",

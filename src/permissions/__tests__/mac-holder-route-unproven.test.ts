@@ -23,7 +23,7 @@ describe.runIf(process.platform === "darwin")("macOS holder route on, holder cap
     setShellSandboxRequestedAtBoot(true);
     setPluginWorkerConfinementRequestedAtBoot(true);
     await initializeOsSandbox({ allowedDomains: [] }, async () => false);
-    setActiveSandboxCapability({ platform: "darwin", kind: "asrt", confidence: "verified", reason: "Active sandbox",
+    setActiveSandboxCapability({ platform: "darwin", kind: "os-sandbox", confidence: "verified", reason: "Active sandbox",
       confines: { filesystem: true, process: true, network: true } });
     setContainerShellSubstrate("darwin", { state: "available" });
     setMacHolderCapability({ state: "unavailable", reason: "holder-start-failed" });
@@ -56,7 +56,7 @@ describe.runIf(process.platform === "darwin")("macOS holder route on, holder cap
   it("gives a user hook no substrate while shell commands stay in the container", () => {
     expect(getHostShellExecutionPlan().identity).toBe("host-shell-execution-plan/v4:darwin:mxc");
     const hook = getHostShellExecutionPlan("default", "hook");
-    expect(hook.identity).not.toContain(":asrt");
+    expect(hook.identity).not.toContain(":os-sandbox");
     expect(hook.substrate).not.toBe("mxc");
     expect(hook.sandboxed).toBe(false);
   });

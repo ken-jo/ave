@@ -125,7 +125,7 @@ test("rejects package imports, re-exports, lazy access and retired terminal rout
     ["permissions/deferred.ts", `void import("${packageName}");`],
     ["permissions/resolve.ts", `require.resolve("${packageName}/package.json");`],
     ["permissions/windows-wrap-utils.ts", `export function lazy() { return import("${packageName}"); }`],
-    ["main/terminal/route.ts", 'const route = { lane: "agent", substrate: "asrt" };'],
+    ["main/terminal/route.ts", 'const route = { lane: "agent", substrate: "os-sandbox" };'],
     ["shared/terminal-session.ts", 'interface Route { "lane": "agent" }'],
     ["main/app-shutdown.ts", "loadSandboxManager();"],
     ["permissions/types.ts", `import type { Type } from "${packageName}"; type Config = typeof import("${packageName}");`],

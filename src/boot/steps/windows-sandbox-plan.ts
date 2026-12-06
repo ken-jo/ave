@@ -101,7 +101,7 @@ export function windowsProxyOnlyLabel(substrate: SandboxWindowsSubstrateInfo | n
 /** Container confinement covers processes and applies endpoint-scoped proxy policy. */
 export function mxcShellCapability(): SandboxCapability {
   return {
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "win32",
     reason:
@@ -121,7 +121,7 @@ export function windowsProxyOnlyCapability(substrate?: SandboxWindowsSubstrateIn
         ? "container start check pending; agent shell commands require host approval"
         : "containers unavailable; agent shell commands require host approval";
   return {
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "win32",
     reason:

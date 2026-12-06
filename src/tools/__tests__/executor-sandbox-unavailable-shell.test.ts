@@ -268,7 +268,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
 
       for (const backend of ["missing", "filesystem-only"] as const) {
         if (backend === "filesystem-only") {
-          setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform, reason: "fixture",
+          setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
             confines: { filesystem: true, process: false, network: false } });
         }
         for (const verified of [true, false]) {

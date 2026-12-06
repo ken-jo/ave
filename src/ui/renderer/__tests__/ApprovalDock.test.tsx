@@ -809,14 +809,14 @@ describe("ApprovalDock", () => {
     });
   });
 
-  it("renders the sandbox capability row WITHOUT ⚠ when kind=asrt + confidence=verified", async () => {
+  it("renders the sandbox capability row WITHOUT ⚠ when kind=os-sandbox + confidence=verified", async () => {
     render(
       <ApprovalDock conversationLabel="conversation"
         queue={[makeRequest({
           toolName: "bash",
           toolCategory: "shell",
           sandboxCapability: {
-            kind: "asrt",
+            kind: "os-sandbox",
             confidence: "verified",
             platform: "linux",
             reason: "the sandbox runtime (bwrap) active — fs+process+network contained",
@@ -830,7 +830,7 @@ describe("ApprovalDock", () => {
       expect(row).toBeTruthy();
       // Round-5 UX MAJOR; strong sandbox renders "OS 격리 활성".
       expect(row!.textContent).toContain("OS 격리 활성");
-      expect(row!.textContent).not.toContain("asrt");
+      expect(row!.textContent).not.toContain("os-sandbox");
       expect(row!.textContent).not.toContain("⚠");
     });
   });

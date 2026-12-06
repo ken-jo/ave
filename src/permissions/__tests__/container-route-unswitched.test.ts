@@ -28,7 +28,7 @@ describe.runIf(platform === "darwin" || platform === "linux")("POSIX shell and h
   function publishWrap() {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      platform, kind: "asrt", confidence: "verified", reason: "Active sandbox",
+      platform, kind: "os-sandbox", confidence: "verified", reason: "Active sandbox",
       confines: { filesystem: true, process: true, network: true },
     });
   }

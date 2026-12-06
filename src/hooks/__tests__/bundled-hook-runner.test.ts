@@ -131,7 +131,7 @@ function admitLinuxHolder() {
     helperSha256: "fixture-filter", captureFolder: "/test/capture", bwrap: { path: "/test/bwrap", identity: "fixture-bwrap" },
   });
   const plan = getHostShellExecutionPlan("default", "hook");
-  expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc" });
+  expect(plan).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
   return { cwd: dataDir, authorizeCommand: async () => ({ decision: "allow" as const, reason: "fixture admission", plan }) };
 }
 

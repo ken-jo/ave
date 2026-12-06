@@ -14,7 +14,7 @@ import {
 import { posixContainerMeasuredEgress, type ContainerRawIpProbeVerdict } from "../../shared/sandbox-capability-info.js";
 
 const FULL_SANDBOX = {
-  kind: "asrt" as const,
+  kind: "os-sandbox" as const,
   confidence: "verified" as const,
   platform: "darwin" as const,
   reason: "full the sandbox runtime",
@@ -22,7 +22,7 @@ const FULL_SANDBOX = {
 };
 
 const WINDOWS_PARTIAL_SANDBOX = {
-  kind: "asrt" as const,
+  kind: "os-sandbox" as const,
   confidence: "verified" as const,
   platform: "win32" as const,
   reason: "partial sandbox",
@@ -46,7 +46,7 @@ describe("host shell execution plan", () => {
       ...buildHostShellExecutionPlan(input), egressProtocolCoverage: measuredContainerEgress,
     });
     for (const overrides of [{ executionMode: "host" }, { requestedSandbox: false },
-      { activeCapability: NONE }, { shellSubstrate: "asrt" }, { shellSubstrate: "none" }] as const) {
+      { activeCapability: NONE }, { shellSubstrate: "os-sandbox" }, { shellSubstrate: "none" }] as const) {
       expect(buildHostShellExecutionPlan({ ...input, ...overrides, measuredContainerEgress }))
         .toEqual(buildHostShellExecutionPlan({ ...input, ...overrides }));
     }
@@ -60,15 +60,15 @@ describe("host shell execution plan", () => {
   it.each([
     // A POSIX container publishes raw IP only from this boot's own measurement, so unmeasured is `unknown`.
     ["darwin", "mxc", { dns: "unknown", rawIp: "unknown" }],
-    ["darwin", "asrt", { dns: "unknown", rawIp: "unknown" }],
-    ["linux", "asrt", { dns: "unknown", rawIp: "unknown" }],
+    ["darwin", "os-sandbox", { dns: "unknown", rawIp: "unknown" }],
+    ["linux", "os-sandbox", { dns: "unknown", rawIp: "unknown" }],
     ["linux", "mxc", { dns: "unknown", rawIp: "unknown" }],
   ] as const)("preserves the complete %s %s plan from before measured coverage", (platform, shellSubstrate, egressProtocolCoverage) => {
     const activeCapability = { ...FULL_SANDBOX, platform };
     const input = { platform, shellSubstrate, requestedSandbox: true, activeCapability } as const;
     const expected = {
       version: "host-shell-execution-plan/v4", platform, requestedSandbox: true, executionRequest: "default",
-      mode: "asrt", sandboxed: true, substrate: shellSubstrate, egressProtocolCoverage,
+      mode: "os-sandbox", sandboxed: true, substrate: shellSubstrate, egressProtocolCoverage,
       capability: activeCapability, fallbackReason: "none", requiresExplicitUserApproval: false,
       identity: `host-shell-execution-plan/v4:${platform}:${shellSubstrate}`,
     };
@@ -102,7 +102,7 @@ describe("host shell execution plan", () => {
     });
     expect(plan).toMatchObject({
       identity: "host-shell-execution-plan/v4:win32:mxc",
-      mode: "asrt", substrate: "mxc", requiresExplicitUserApproval: false,
+      mode: "os-sandbox", substrate: "mxc", requiresExplicitUserApproval: false,
       egressProtocolCoverage: { dns: "host-resolver", rawIp: "unknown" },
     });
   });
@@ -113,7 +113,7 @@ describe("host shell execution plan", () => {
         const plan = buildHostShellExecutionPlan({ platform, requestedSandbox, executionMode, activeCapability: { ...FULL_SANDBOX, platform } });
         const sandboxed = requestedSandbox && executionMode === "default";
         expect(plan.sandboxed).toBe(sandboxed);
-        expect(plan.mode === "asrt").toBe(sandboxed);
+        expect(plan.mode === "os-sandbox").toBe(sandboxed);
         expect(plan.egressProtocolCoverage).toEqual({ dns: "unknown", rawIp: "unknown" });
         expect(getHostShellExecutionPlanAuditProjection(plan).sandboxed).toBe(sandboxed);
       }
@@ -262,7 +262,7 @@ describe("host shell execution plan", () => {
   });
 
   it.each([
-    ["linux", "asrt"],
+    ["linux", "os-sandbox"],
     ["win32", "partial"],
   ] as const)("puts an explicit host request under the floor with an uncontained %s %s backend", (platform, kind) => {
     const plan = buildHostShellExecutionPlan({
@@ -334,11 +334,11 @@ describe("host shell execution plan", () => {
         activeCapability: { ...FULL_SANDBOX, platform },
       });
 
-      expect(plan.mode).toBe("asrt");
+      expect(plan.mode).toBe("os-sandbox");
       expect(plan.fallbackReason).toBe("none");
       expect(plan.requiresExplicitUserApproval).toBe(false);
       expect(plan.capability).toMatchObject({
-        kind: "asrt",
+        kind: "os-sandbox",
         confines: { filesystem: true, process: true, network: true },
       });
     },
@@ -467,7 +467,7 @@ describe("host shell execution plan", () => {
 
 describe("host shell execution plan — Windows MXC substrate", () => {
   const MXC = {
-    kind: "asrt" as const,
+    kind: "os-sandbox" as const,
     confidence: "verified" as const,
     platform: "win32" as const,
     reason: "MXC BaseContainer",
@@ -481,7 +481,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
       activeCapability: MXC,
       shellSubstrate: "mxc",
     });
-    expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc", requiresExplicitUserApproval: false });
+    expect(plan).toMatchObject({ mode: "os-sandbox", substrate: "mxc", requiresExplicitUserApproval: false });
     expect(plan.identity).toBe(`${HOST_SHELL_EXECUTION_PLAN_VERSION}:win32:mxc`);
     expect(getHostShellExecutionPlanAuditProjection(plan).substrate).toBe("mxc");
   });
@@ -489,9 +489,9 @@ describe("host shell execution plan — Windows MXC substrate", () => {
   it("keys the cache by substrate, so an MXC verdict never serves a sandbox-wrapped command", () => {
     const base = { platform: "win32" as const, requestedSandbox: true, activeCapability: MXC };
     const mxc = buildHostShellExecutionPlan({ ...base, shellSubstrate: "mxc" });
-    const asrt = buildHostShellExecutionPlan({ ...base, shellSubstrate: "asrt" });
-    expect(asrt.substrate).toBe("asrt");
-    expect(getHostShellExecutionPlanCacheIdentity(mxc)).not.toBe(getHostShellExecutionPlanCacheIdentity(asrt));
+    const osSandbox = buildHostShellExecutionPlan({ ...base, shellSubstrate: "os-sandbox" });
+    expect(osSandbox.substrate).toBe("os-sandbox");
+    expect(getHostShellExecutionPlanCacheIdentity(mxc)).not.toBe(getHostShellExecutionPlanCacheIdentity(osSandbox));
   });
 
   it.each([
@@ -509,7 +509,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
       platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform }, shellSubstrate: "mxc",
       ...(measuredContainerEgress === undefined ? {} : { measuredContainerEgress }),
     })).toMatchObject({
-      mode: "asrt", substrate: "mxc", sandboxed: true,
+      mode: "os-sandbox", substrate: "mxc", sandboxed: true,
       egressProtocolCoverage: coverage,
     });
   });
@@ -526,7 +526,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
       platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform }, shellSubstrate: "mxc",
       ...(rawIpProbe === undefined ? {} : { measuredContainerEgress: posixContainerMeasuredEgress(rawIpProbe) }),
     });
-    expect(plan()).toMatchObject({ identity, mode: "asrt", substrate: "mxc", sandboxed: true, egressProtocolCoverage: unmeasured });
+    expect(plan()).toMatchObject({ identity, mode: "os-sandbox", substrate: "mxc", sandboxed: true, egressProtocolCoverage: unmeasured });
     expect(plan({ rawIp: "unknown", reason: "timeout", reachableTargets: [], udpArrival: "absent" }).egressProtocolCoverage)
       .toEqual(unmeasured);
     expect(plan(blockedProbe("measured")).egressProtocolCoverage).toEqual(measured);
@@ -543,12 +543,12 @@ describe("host shell execution plan — Windows MXC substrate", () => {
   });
 
   it.each([
-    ["darwin", "host-shell-execution-plan/v4:darwin:asrt"],
-    ["linux", "host-shell-execution-plan/v4:linux:asrt"],
+    ["darwin", "host-shell-execution-plan/v4:darwin:os-sandbox"],
+    ["linux", "host-shell-execution-plan/v4:linux:os-sandbox"],
   ] as const)("keeps the %s wrap identity buildable", (platform, identity) => {
     expect(buildHostShellExecutionPlan({
       platform, requestedSandbox: true, activeCapability: { ...FULL_SANDBOX, platform },
-    })).toMatchObject({ identity, mode: "asrt", substrate: "asrt", sandboxed: true });
+    })).toMatchObject({ identity, mode: "os-sandbox", substrate: "os-sandbox", sandboxed: true });
   });
 
   it("refuses the container substrate on an OS without a backend", () => {
@@ -571,7 +571,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
   it("reports substrate none for every non-sandboxed route", () => {
     for (const activeCapability of [WINDOWS_PARTIAL_SANDBOX, NONE]) {
       const plan = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability });
-      expect(plan.mode).not.toBe("asrt");
+      expect(plan.mode).not.toBe("os-sandbox");
       expect(plan.substrate).toBe("none");
     }
   });
@@ -587,7 +587,7 @@ describe("host shell execution plan — Windows under a boot home-privacy failur
     { label: "partial the sandbox runtime", requestedSandbox: true, activeCapability: WINDOWS_PARTIAL_SANDBOX, expected: "ask" },
     { label: "MXC", requestedSandbox: true, activeCapability: MXC, shellSubstrate: "mxc", expected: "confined" },
     { label: "full the sandbox runtime", requestedSandbox: true, activeCapability: MXC, expected: "confined" },
-    { label: "uncontained capability", requestedSandbox: true, activeCapability: { ...NONE, kind: "asrt" as const, platform: "linux" as const }, platform: "linux", expected: "ask" },
+    { label: "uncontained capability", requestedSandbox: true, activeCapability: { ...NONE, kind: "os-sandbox" as const, platform: "linux" as const }, platform: "linux", expected: "ask" },
   ] as const;
 
   it.each(branches)("$label: $expected", (branch) => {
@@ -616,7 +616,7 @@ describe("host shell execution plan — Windows under a boot home-privacy failur
       unconfinedShellDenied: true,
     });
     if (branch.expected === "confined") {
-      expect(plan).toMatchObject({ mode: "asrt", sandboxed: true });
+      expect(plan).toMatchObject({ mode: "os-sandbox", sandboxed: true });
       return;
     }
     expect(plan).toMatchObject({ mode: "blocked", sandboxed: false, fallbackReason: "home-privacy-helper-unavailable", requiresExplicitUserApproval: false,

@@ -43,7 +43,7 @@ beforeEach(() => {
   manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode("default");
   setShellSandboxRequestedAtBoot(true);
-  setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform, reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } });
+  setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } });
   // Shell containment requires the boot canary’s container proof.
   if (process.platform === "darwin" || process.platform === "linux") setContainerShellSubstrate(process.platform, { state: "available" });
 });
@@ -178,7 +178,7 @@ describe("shell confinement and escape rules", () => {
 
   it.each([
     { route: "a sandbox plan confining the filesystem", expected: { decision: "allow", reasonCode: "read-only-shell" },
-      plan: () => buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "asrt", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }) },
+      plan: () => buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }) },
     // Runtime confinement remains responsible for descendants not present in the command operands.
     { route: "the MXC container route", expected: { decision: "allow", reasonCode: "read-only-shell" },
       plan: () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }) },
@@ -310,7 +310,7 @@ describe("shell confinement and escape rules", () => {
   describe("definite PowerShell recursion on every host route", () => {
     const routes = {
       mxc: () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }),
-      asrt: () => buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "asrt", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
+      os-sandbox: () => buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
       "approved host": () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: windowsProxyOnlyCapability() }),
     };
     const forms = (operand: string) => [
@@ -343,7 +343,7 @@ describe("shell confinement and escape rules", () => {
   it("keeps ordinary commands and wildcard allows unchanged on the MXC route", () => {
     const plans = {
       mxc: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }),
-      asrt: buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "asrt", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
+      os-sandbox: buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
     };
     const checkOn = (route: keyof typeof plans, command: string) => manager.checkDetailed("bash", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd: dir },
@@ -352,11 +352,11 @@ describe("shell confinement and escape rules", () => {
     });
     for (const command of ["printf ready", "grep term notes.txt", "ls -la"]) {
       expect(checkOn("mxc", command)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
-      expect(checkOn("mxc", command)).toEqual(checkOn("asrt", command));
+      expect(checkOn("mxc", command)).toEqual(checkOn("os-sandbox", command));
     }
     manager.setRules(([{ pattern: "Bash(printf *)", action: "allow" }] as const).map(withCurrentShellRuleVersion));
     expect(checkOn("mxc", "printf other")).toMatchObject({ decision: "allow" });
-    expect(checkOn("mxc", "printf other")).toEqual(checkOn("asrt", "printf other"));
+    expect(checkOn("mxc", "printf other")).toEqual(checkOn("os-sandbox", "printf other"));
     expect(checkOn("mxc", "env grep -R term .")).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
     expect(checkOn("mxc", "env grep -R term ../outside")).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
   });

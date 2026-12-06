@@ -11,7 +11,7 @@ export function partialWindowsSandbox(): void {
   setProcessPlatform("win32");
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "win32",
     reason: "partial sandbox",

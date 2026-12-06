@@ -116,7 +116,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     establishMxcRuntimeRoot();
     configureHostResources(resources);
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability({ kind: "asrt", platform: "linux", confidence: "verified", reason: "Test relay",
+    setActiveSandboxCapability({ kind: "os-sandbox", platform: "linux", confidence: "verified", reason: "Test relay",
       confines: { filesystem: true, process: true, network: true } });
     setContainerShellSubstrate("linux", { state: "available" });
     leases = [];

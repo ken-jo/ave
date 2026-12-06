@@ -14,7 +14,7 @@ function plan(sandbox: boolean) {
     requestedSandbox: sandbox,
     activeCapability: {
       reason: "Fixture execution environment",
-      kind: sandbox ? "asrt" : "none",
+      kind: sandbox ? "os-sandbox" : "none",
       confidence: "verified",
       platform: "darwin",
       confines: { filesystem: sandbox, process: sandbox, network: sandbox },
@@ -49,7 +49,7 @@ describe("shell execution environment", () => {
       platform: "win32",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt", platform: "win32", confidence: "verified", reason: "Fixture",
+        kind: "os-sandbox", platform: "win32", confidence: "verified", reason: "Fixture",
         confines: { filesystem: true, process: true, network: true },
       },
     }));
@@ -103,7 +103,7 @@ describe("shell execution environment", () => {
       const input = {
         platform: "win32", requestedSandbox: true, executionMode: "host",
         activeCapability: {
-          kind: "asrt", platform: "win32", confidence: "verified", reason: "Fixture",
+          kind: "os-sandbox", platform: "win32", confidence: "verified", reason: "Fixture",
           confines: { filesystem: true, process: false, network: true },
         },
       } as const;
@@ -197,7 +197,7 @@ describe("shell execution environment", () => {
       shellSubstrate: "mxc",
       activeCapability: {
         reason: "Fixture MXC",
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "win32",
         confines: { filesystem: true, process: true, network: true },

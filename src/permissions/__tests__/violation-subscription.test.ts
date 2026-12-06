@@ -67,7 +67,7 @@ describe.each(["win32", "linux"] as const)("relay violation subscription on %s",
       emit: async (row) => {
         if (row.entryKind === "egress-deny") auditedHosts.push(row.deny.host);
       },
-      capability: () => ({ kind: "asrt", confidence: "verified" }),
+      capability: () => ({ kind: "os-sandbox", confidence: "verified" }),
     });
     const relay = await startRelay();
     relay.recordRefusal("first.example", 443, "blocked");

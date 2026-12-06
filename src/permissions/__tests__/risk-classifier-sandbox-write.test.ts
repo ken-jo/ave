@@ -94,14 +94,14 @@ describe("RuleBasedRiskClassifier — #664 P1 / #885 v6 host-derived sandbox-wri
 describe("RuleBasedRiskClassifier — OS-confined no-declared-write-path LOW", () => {
   const rb = new RuleBasedRiskClassifier();
   const SANDBOX_FULL = {
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "darwin",
     reason: "the sandbox runtime (Seatbelt) active",
     confines: { filesystem: true, process: true, network: true },
   } as const;
 
-  it("write + owner root + NO resolvable path + asrt-full substrate → LOW", () => {
+  it("write + owner root + NO resolvable path + os-sandbox-full substrate → LOW", () => {
     const v = rb.classify(
       ctx({
         toolName: "sampleassistant_list_detectors",
@@ -170,7 +170,7 @@ describe("RuleBasedRiskClassifier — OS-confined no-declared-write-path LOW", (
     expect(v.reason).toBe("write outside allowed dirs");
   });
 
-  it("declared path OUTSIDE the owner root stays on the lexical rules even under asrt", () => {
+  it("declared path OUTSIDE the owner root stays on the lexical rules even under os-sandbox", () => {
     const v = rb.classify(
       ctx({
         ownerPluginSandboxRoot: SANDBOX_ROOT,

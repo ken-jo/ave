@@ -159,7 +159,7 @@ describe("native governed XLSX command", () => {
         : `ELECTRON_RUN_AS_NODE=1 ${[runtime.javascriptRuntime, script, target, request].map(shellQuote).join(" ")}`;
       const context = { cwd: directory, extraAllowedDirectories: [], metadata: {}, blockReadsOutsideWorkingDirectories: true,
         hostShellExecutionPlan: getHostShellExecutionPlan() };
-      expect(context.hostShellExecutionPlan).toMatchObject({ mode: "asrt", substrate: "mxc" });
+      expect(context.hostShellExecutionPlan).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
       const timeoutSeconds = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000;
       const records: DocumentEditJournalRecord[] = [];
       const leases: Array<{ finish(): Promise<void> }> = [];

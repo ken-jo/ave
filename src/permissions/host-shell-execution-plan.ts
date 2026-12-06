@@ -19,10 +19,10 @@ export const HOST_SHELL_EXECUTION_PLAN_VERSION = "host-shell-execution-plan/v4" 
 
 export type HostShellExecutionRequest = "default" | "host";
 
-export type HostShellExecutionMode = "asrt" | "plain" | "blocked";
+export type HostShellExecutionMode = "os-sandbox" | "plain" | "blocked";
 
 // What confines the shell child: a runtime wrap, a per-command container, or no sandbox.
-type HostShellSubstrate = "asrt" | "mxc" | "none";
+type HostShellSubstrate = "os-sandbox" | "mxc" | "none";
 
 // Machine-readable, host-owned fallback state. Never derive authority from UI text.
 export type HostShellFallbackReason =
@@ -54,7 +54,7 @@ export interface HostShellExecutionPlan {
   readonly mode: HostShellExecutionMode;
   // True only for the confined route this invocation will actually use.
   readonly sandboxed: boolean;
-  // What confines the child when `mode` is `asrt`; `none` otherwise.
+  // What confines the child when `mode` is `os-sandbox`; `none` otherwise.
   readonly substrate: HostShellSubstrate;
   readonly egressProtocolCoverage: EgressProtocolCoverage;
   // Honest capability of the child selected by this plan.
@@ -205,7 +205,7 @@ function noneCapability(platform: NodeJS.Platform, reason: string): SandboxCapab
 }
 
 function hasShellContainment(capability: SandboxCapability): boolean {
-  if (capability.kind !== "asrt" || capability.confidence !== "verified") return false;
+  if (capability.kind !== "os-sandbox" || capability.confidence !== "verified") return false;
   return capability.confines?.filesystem === true &&
     capability.confines.process === true && capability.confines.network === true;
 }
@@ -216,7 +216,7 @@ export function buildHostShellExecutionPlan(input: {
   requestedSandbox: boolean;
   activeCapability: SandboxCapability;
   // What would confine a sandboxed child: `mxc` only when the host's MXC route is live and `activeCapability` is that route's capability. Defaults to the sandbox wrap.
-  shellSubstrate?: "asrt" | "mxc" | "none";
+  shellSubstrate?: "os-sandbox" | "mxc" | "none";
   // The container route's coverage as this boot measured it (Windows MXC probe, POSIX canary). It counts only through
   // `acceptMeasuredContainerEgress` for this platform's own backend; absent or rejected means unmeasured: `unknown` raw IP.
   measuredContainerEgress?: EgressProtocolCoverage;
@@ -252,7 +252,7 @@ export function buildHostShellExecutionPlan(input: {
       identity: `${HOST_SHELL_EXECUTION_PLAN_VERSION}:${route.platform}:${route.executionRequest === "host" ? "explicit-host" : "default"}:${fallbackReason}`,
     });
   }
-  const shellSubstrate = input.shellSubstrate ?? "asrt";
+  const shellSubstrate = input.shellSubstrate ?? "os-sandbox";
   const container = shellSubstrate === "mxc" ? containerPlatform(input.platform) : undefined;
   if (shellSubstrate === "mxc" && container === undefined) {
     throw new Error(`No container backend exists on ${input.platform}`);
@@ -376,7 +376,7 @@ export function buildHostShellExecutionPlan(input: {
     platform: input.platform,
     requestedSandbox,
     executionRequest,
-    mode: "asrt" as const,
+    mode: "os-sandbox" as const,
     sandboxed: true,
     substrate: shellSubstrate,
     egressProtocolCoverage: container === undefined
@@ -464,6 +464,6 @@ export function isConfinedHostShellExecution(
   plan: HostShellExecutionPlan | undefined,
   disposableSubstrate: DisposableSubstrate | undefined,
 ): boolean {
-  return disposableSubstrate === undefined && plan?.sandboxed === true && plan.mode === "asrt"
-    && (plan.substrate === "asrt" || plan.substrate === "mxc");
+  return disposableSubstrate === undefined && plan?.sandboxed === true && plan.mode === "os-sandbox"
+    && (plan.substrate === "os-sandbox" || plan.substrate === "mxc");
 }

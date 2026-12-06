@@ -40,7 +40,7 @@ it("admits the real bound stage workspace for an all-tools schedule with measure
   const plan = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue({
     ...buildHostShellExecutionPlan({
       platform: process.platform, requestedSandbox: true, activeCapability: {
-        kind: "asrt", platform: process.platform, confidence: "verified", reason: "Test boundary",
+        kind: "os-sandbox", platform: process.platform, confidence: "verified", reason: "Test boundary",
         confines: { filesystem: true, process: true, network: true },
       },
     }),

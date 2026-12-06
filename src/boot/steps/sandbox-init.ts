@@ -487,7 +487,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             setActiveSandboxCapability(posixContainerOnlyCapability(process.platform));
           } else {
             setActiveSandboxCapability({
-              kind: "asrt",
+              kind: "os-sandbox",
               confidence: "verified",
               platform: process.platform,
               reason: "Windows wrap runtime initialized",

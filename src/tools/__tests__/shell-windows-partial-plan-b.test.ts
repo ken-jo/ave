@@ -110,7 +110,7 @@ function fakeChild(parser: boolean, control = false): FakeChild {
 function issueWindowsPlanB(): HostShellExecutionPlan {
   setProcessPlatform("win32");
   setActiveSandboxCapability({
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "win32",
     reason: "partial sandbox",

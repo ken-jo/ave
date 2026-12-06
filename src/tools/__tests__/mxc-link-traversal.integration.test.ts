@@ -54,7 +54,7 @@ describe.runIf(process.platform === "win32")("MXC link traversal into a denied p
       setShellSandboxRequestedAtBoot(true);
       const context = { cwd: directory, extraAllowedDirectories: [], metadata: {}, blockReadsOutsideWorkingDirectories: true,
         hostShellExecutionPlan: getHostShellExecutionPlan() };
-      expect(context.hostShellExecutionPlan.mode).toBe("asrt");
+      expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
       const timeoutSeconds = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000;
       const listing = `Get-ChildItem -LiteralPath ${quotePowerShell(clean)}`;
       const pipeRead = `${listing} | Get-ChildItem -File | Get-Content`;

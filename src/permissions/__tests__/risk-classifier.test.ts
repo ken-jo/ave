@@ -1501,7 +1501,7 @@ describe("LlmRiskClassifier — R-1 weak context no-downgrade", () => {
         category: "shell",
         finalInput: { command: "make build" },
         sandboxCapability: {
-          kind: "asrt",
+          kind: "os-sandbox",
           confidence: "verified",
           platform: "linux",
           reason: "the sandbox runtime (bwrap) active",
@@ -1525,7 +1525,7 @@ describe("LlmRiskClassifier — R-1 weak context no-downgrade", () => {
         category: "shell",
         finalInput: { command: "make build" },
         sandboxCapability: {
-          kind: "asrt",
+          kind: "os-sandbox",
           confidence: "verified",
           platform: "linux",
           reason: "the sandbox runtime (bwrap) active",
@@ -1549,7 +1549,7 @@ describe("LlmRiskClassifier — R-1 weak context no-downgrade", () => {
         category: "write",
         finalInput: { path: "/Users/example/work/note.md" },
         sandboxCapability: {
-          kind: "asrt",
+          kind: "os-sandbox",
           confidence: "verified",
           platform: "linux",
           reason: "the sandbox runtime (bwrap) active",

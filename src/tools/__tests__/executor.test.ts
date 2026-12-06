@@ -3557,7 +3557,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
   it("threads plugin worker identity through headless reviewer dispatch", async () => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime active for plugin workers",
@@ -4125,7 +4125,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
   it("approvalRequest carries the genuine sandbox capability for a wrapped plugin worker", async () => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime active for plugin workers",
@@ -4171,7 +4171,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       expect(requestSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           sandboxCapability: expect.objectContaining({
-            kind: "asrt",
+            kind: "os-sandbox",
             reason: expect.stringContaining("plugin worker 'test-plugin/worker-main' sandbox-wrapped"),
           }),
         }),

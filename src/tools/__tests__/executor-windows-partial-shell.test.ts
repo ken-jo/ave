@@ -126,7 +126,7 @@ function fullDarwinSandbox(): void {
   setProcessPlatform("darwin");
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "darwin",
     reason: "full the sandbox runtime",
@@ -614,10 +614,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     expect(executedPlan).toMatchObject({
       platform: "darwin",
       requestedSandbox: true,
-      mode: "asrt",
+      mode: "os-sandbox",
       substrate: "mxc",
       fallbackReason: "none",
-      capability: { kind: "asrt", confines: { filesystem: true, process: true, network: true } },
+      capability: { kind: "os-sandbox", confines: { filesystem: true, process: true, network: true } },
     });
     expect(reviewerInput?.hostShellExecutionPlan).toBe(executedPlan);
     expect(checkDetailed.mock.calls[0]?.[4]).toMatchObject({

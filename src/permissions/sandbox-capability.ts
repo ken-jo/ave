@@ -36,8 +36,8 @@ import { claimHostShellExecutionPlanIssuer, issuedHostShellExecutionPlanGenerati
 
 export type SandboxKind =
   | "none"
-  // OS isolation provided by the OS sandbox. Backend is bwrap on Linux, Seatbelt on macOS (both full-confine), and the egress relay plus MXC on Windows. All report as a single `asrt` kind; the per-substrate `confines` field distinguishes full vs partial, which is what sandboxRelaxesCategory reads.
-  | "asrt"
+  // OS isolation provided by the OS sandbox. Backend is bwrap on Linux, Seatbelt on macOS (both full-confine), and the egress relay plus MXC on Windows. All report as a single `os-sandbox` kind; the per-substrate `confines` field distinguishes full vs partial, which is what sandboxRelaxesCategory reads.
+  | "os-sandbox"
   // The invocation executes inside a host-issued disposable Linux guest (the workload broker only — the operator-attested container is same-process and never earns this kind; see DisposableSubstrate), not in this process. The guest owns its filesystem and process tree; the controller host, its profile and its environment are unreachable from it. Network is the guest's own policy and is NOT claimed as confined.
   | "disposable-container"
   // OS-level isolation present but evidence quality is PARTIAL.
@@ -381,21 +381,21 @@ export function getExtensionHolderReadiness(): SandboxMacExtensionPlan["readines
 
 const containerShellSubstrates: Partial<Record<"darwin" | "linux", SandboxContainerShellSupport>> = {};
 const MAC_CONTAINER_SHELL_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "darwin", confidence: "verified", reason: "macOS container shell verified",
+  kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "macOS container shell verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 
 const LINUX_CONTAINER_SHELL_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "linux", confidence: "verified", reason: "Linux container shell verified",
+  kind: "os-sandbox", platform: "linux", confidence: "verified", reason: "Linux container shell verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 
 const MAC_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "darwin", confidence: "verified", reason: "macOS extension container verified",
+  kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "macOS extension container verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 const LINUX_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "linux", confidence: "verified", reason: "Linux extension container verified",
+  kind: "os-sandbox", platform: "linux", confidence: "verified", reason: "Linux extension container verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 
@@ -424,7 +424,7 @@ export function getContainerShellSubstrate(platform: "darwin" | "linux"): Sandbo
 // The capability of a Bash/PowerShell tool command launched in an MXC container, or undefined when that route is not live: MXC carries the shells this boot, the shell sandbox was requested, and the process-wide sandbox runtime (whose proxy the containers reach) is still published.
 export function posixContainerOnlyCapability(platform: "darwin" | "linux"): SandboxCapability {
   return {
-    kind: "asrt", platform, confidence: "verified",
+    kind: "os-sandbox", platform, confidence: "verified",
     reason: "Containers confine individual launches. The host relay has no process-wide confinement.",
     confines: { filesystem: false, process: false, network: false },
   };
@@ -432,12 +432,12 @@ export function posixContainerOnlyCapability(platform: "darwin" | "linux"): Sand
 
 function isPosixRelayCapability(capability: SandboxCapability): boolean {
   return (capability.platform === "darwin" || capability.platform === "linux")
-    && capability.kind === "asrt" && capability.confines?.filesystem === false
+    && capability.kind === "os-sandbox" && capability.confines?.filesystem === false
     && !capability.confines.process && !capability.confines.network;
 }
 
 export function detectMxcShellCapability(): SandboxCapability | undefined {
-  if (!_shellSandboxRequestedAtBoot || _activeCapability?.kind !== "asrt") return undefined;
+  if (!_shellSandboxRequestedAtBoot || _activeCapability?.kind !== "os-sandbox") return undefined;
   const platform = process.platform;
   if ((platform === "darwin" || platform === "linux") && isContainerShellRouteEnabled(platform)) {
     if (getContainerShellSubstrate(platform)?.state !== "available") return undefined;
@@ -605,7 +605,7 @@ export function getHostShellExecutionPlan(
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
     activeCapability: mxc ?? (posix && isShellSandboxRequestedAtBoot() ? detectSandboxCapability() : detectShellSandboxCapability()),
-    shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "asrt",
+    shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "os-sandbox",
     measuredContainerEgress: process.platform === "win32" && _windowsSubstrate?.shells === "mxc"
       ? getWindowsMxcShellEgressMeasurement()?.coverage
       : posixContainerMeasuredEgress(containerRawIpProbe),
@@ -671,7 +671,7 @@ export function isMcpServerWrapped(serverId: string): boolean {
   return _wrappedMcpServerOwners.has(serverId);
 }
 
-// Drop every wrapped-MCP-server marker. Called by resetOsSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
+// Drop every wrapped-MCP-server marker. Called by resetOsSandbox on sandbox teardown so no stale `os-sandbox` signal survives, and by test teardown. @internal
 export function clearWrappedMcpServers(): void {
   if (_wrappedMcpServerOwners.size > 0) _sandboxGeneration += 1;
   _wrappedMcpServerOwners.clear();
@@ -731,7 +731,7 @@ export function isPluginChildConfined(pluginId: string): boolean {
   return _confinedPluginChildIds.has(pluginId);
 }
 
-// Drop every wrapped-plugin-worker marker. Called by resetOsSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
+// Drop every wrapped-plugin-worker marker. Called by resetOsSandbox on sandbox teardown so no stale `os-sandbox` signal survives, and by test teardown. @internal
 export function clearWrappedPluginWorkers(): void {
   if (_wrappedPluginWorkerIds.size > 0) _sandboxGeneration += 1;
   _wrappedPluginWorkerIds.clear();
@@ -790,14 +790,14 @@ export function resolveReviewerSandboxCapability(
     isPluginWorkerWrapped(pluginId, workerId)
   ) {
     const active = detectMarkedExtensionCapability();
-    if (active.kind === "asrt") {
+    if (active.kind === "os-sandbox") {
       return {
         ...active,
         reason: `plugin worker '${pluginId}/${workerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "sandbox-wrapped"} — ${active.reason}`,
       };
     }
   }
-  // An admitted OUT-OF-PROCESS plugin executes every tool inside its one host-spawned sandbox-confined child (`spawnConfinedPluginChild`) — no workerId exists on those Tool descriptors because the substrate is the plugin child itself, keyed by pluginId. Same TWO main-process-only signals as the branches around it: (1) the pluginId is in the confined-child registry (populated only by the confined spawn's wrapped path, cleared on exit/failure/teardown); (2) the active capability is a genuine verified `asrt`. Both must hold (no-leak). The wrapped-worker branch above stays first so a worker-backed call keeps its more specific reason string.
+  // An admitted OUT-OF-PROCESS plugin executes every tool inside its one host-spawned sandbox-confined child (`spawnConfinedPluginChild`) — no workerId exists on those Tool descriptors because the substrate is the plugin child itself, keyed by pluginId. Same TWO main-process-only signals as the branches around it: (1) the pluginId is in the confined-child registry (populated only by the confined spawn's wrapped path, cleared on exit/failure/teardown); (2) the active capability is a genuine verified `os-sandbox`. Both must hold (no-leak). The wrapped-worker branch above stays first so a worker-backed call keeps its more specific reason string.
   if (
     source === "plugin" &&
     pluginId !== undefined &&
@@ -805,7 +805,7 @@ export function resolveReviewerSandboxCapability(
     !isPosixRelayCapability(detectSandboxCapability())
   ) {
     const active = detectMarkedExtensionCapability();
-    if (active.kind === "asrt") {
+    if (active.kind === "os-sandbox") {
       return {
         ...active,
         reason: `plugin child '${pluginId}' sandbox-confined — ${active.reason}`,
@@ -815,7 +815,7 @@ export function resolveReviewerSandboxCapability(
   // External server confinement needs both its successful local wrap record and the still-live verified published capability; teardown or missing markers returns none without renderer-unsafe runtime imports.
   if (source === "mcp" && mcpServerId !== undefined && isMcpServerWrapped(mcpServerId)) {
     const active = detectMarkedExtensionCapability();
-    if (active.kind === "asrt") {
+    if (active.kind === "os-sandbox") {
       return {
         ...active,
         reason: `external MCP stdio worker '${mcpServerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "sandbox-wrapped"} — ${active.reason}`,
@@ -896,12 +896,12 @@ export function resolveReviewerSandboxCacheState(
   const wrapped =
     substrate === "host-shell"
       ? hostShellExecutionPlan !== undefined
-        ? hostShellExecutionPlan.mode === "asrt"
-        : capability.kind === "asrt"
+        ? hostShellExecutionPlan.mode === "os-sandbox"
+        : capability.kind === "os-sandbox"
       : substrate === "mcp-worker" && mcpServerId !== undefined
-        ? isMcpServerWrapped(mcpServerId) && capability.kind === "asrt"
+        ? isMcpServerWrapped(mcpServerId) && capability.kind === "os-sandbox"
         : substrate === "plugin-worker" && pluginId !== undefined && workerId !== undefined
-          ? isPluginWorkerWrapped(pluginId, workerId) && capability.kind === "asrt"
+          ? isPluginWorkerWrapped(pluginId, workerId) && capability.kind === "os-sandbox"
           : false;
 
   return {
@@ -930,7 +930,7 @@ export function formatSandboxCapabilityForPrompt(capability: SandboxCapability):
   const kindLabel = (() => {
     switch (capability.kind) {
       case "none":         return "none";
-      case "asrt":         return "asrt";
+      case "os-sandbox":         return "os-sandbox";
       case "disposable-container": return "disposable-container";
       case "partial":      return t("be_sandboxCapability.partialLabel");
       case "fs-only":      return t("be_sandboxCapability.fsOnlyLabel");
@@ -952,7 +952,7 @@ export function formatSandboxCapabilityForPrompt(capability: SandboxCapability):
   );
 }
 
-// Returns true when the capability is "weak" — i.e. the LLM reviewer MUST NOT downgrade a rule-based MEDIUM/HIGH verdict to LOW on this invocation. Centralised here so the reviewer + audit + UI agree. - `kind === "none"` → weak (no isolation) - `kind === "partial"` → weak (partial isolation = evidence gap) - `confidence === "assumed"` → weak (unverified isolation = no isolation) `fs-only` is NOT weak — it is strong-for-fs. The composition rule handles network egress separately for fs-only runners. Anything else (verified `asrt`) is "strong".
+// Returns true when the capability is "weak" — i.e. the LLM reviewer MUST NOT downgrade a rule-based MEDIUM/HIGH verdict to LOW on this invocation. Centralised here so the reviewer + audit + UI agree. - `kind === "none"` → weak (no isolation) - `kind === "partial"` → weak (partial isolation = evidence gap) - `confidence === "assumed"` → weak (unverified isolation = no isolation) `fs-only` is NOT weak — it is strong-for-fs. The composition rule handles network egress separately for fs-only runners. Anything else (verified `os-sandbox`) is "strong".
 export function isWeakSandbox(cap: SandboxCapability): boolean {
   if (cap.kind === "none") return true;
   if (cap.kind === "partial") return true;

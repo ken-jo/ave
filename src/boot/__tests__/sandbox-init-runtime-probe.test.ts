@@ -164,7 +164,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(h.initialize).toHaveBeenCalledOnce();
     expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(true);
     expect(isShellSandboxRequestedAtBoot()).toBe(false);
-    expect(detectSandboxCapability()).toMatchObject({ kind: "asrt" });
+    expect(detectSandboxCapability()).toMatchObject({ kind: "os-sandbox" });
     expect(getHostShellExecutionPlan()).toMatchObject({
       requestedSandbox: false,
       mode: "plain",
@@ -182,7 +182,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(h.checkDeps).not.toHaveBeenCalled();
     expect(isShellSandboxRequestedAtBoot()).toBe(true);
     expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(false);
-    expect(getHostShellExecutionPlan()).toMatchObject({ requestedSandbox: true, mode: "asrt" });
+    expect(getHostShellExecutionPlan()).toMatchObject({ requestedSandbox: true, mode: "os-sandbox" });
   });
 
   it("installs the upstream proxy route hook from the live setting, and on a change clears its cache and closes open connections", async () => {
@@ -246,7 +246,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     h.detectLinuxHolder.mockResolvedValue({ support: { state: "unavailable", reason: "holder-start-failed" } });
     await initSandboxGate(harness.context(true, false));
     expect(getSandboxBootOutcome()).toMatchObject({ action: "activate" });
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" });
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
   });
 
   it("continues boot if the relay for a forced holder fails to start", async () => {

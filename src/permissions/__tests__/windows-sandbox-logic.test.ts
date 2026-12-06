@@ -99,7 +99,7 @@ describe("windows sandbox — capability is fs+network partial confinement", () 
   it("the published win32 capability declares process confinement false", () => {
     // The shape boot.ts publishes on win32 (partial the sandbox runtime).
     const winCap: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
       reason: "sandbox active — filesystem + network contained, process isolation unavailable",
@@ -115,7 +115,7 @@ describe("windows sandbox — capability is fs+network partial confinement", () 
 
 describe("windows sandbox — PR1 sandboxRelaxesCategory now LIVE for win32", () => {
   const winCap = (): SandboxCapability => ({
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "win32",
     reason: "sandbox active — filesystem + network contained, process isolation unavailable",
@@ -135,7 +135,7 @@ describe("windows sandbox — PR1 sandboxRelaxesCategory now LIVE for win32", ()
 
   it("mac/linux full the sandbox runtime still relaxes ALL categories (dormancy preserved)", () => {
     const fullCap: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",

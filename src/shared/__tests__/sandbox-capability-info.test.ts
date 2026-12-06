@@ -97,7 +97,7 @@ function input(overrides: Partial<ShellSandboxStatusInput>): ShellSandboxStatusI
 describe("describeShellSandboxStatus", () => {
   it("is on only when shells actually run under the sandbox plan", () => {
     expect(describeShellSandboxStatus(input({
-      setting: true, requestedAtBoot: true, boot: ACTIVATED, shellPlanMode: "asrt",
+      setting: true, requestedAtBoot: true, boot: ACTIVATED, shellPlanMode: "os-sandbox",
     }))).toEqual({ state: "on", setting: true, envForced: false, causes: [] });
   });
 
@@ -131,7 +131,7 @@ describe("describeShellSandboxStatus", () => {
 
   it("is pending-off while a booted sandbox keeps running after the setting went off", () => {
     expect(describeShellSandboxStatus(input({
-      requestedAtBoot: true, boot: ACTIVATED, shellPlanMode: "asrt",
+      requestedAtBoot: true, boot: ACTIVATED, shellPlanMode: "os-sandbox",
     })).state).toBe("pending-off");
   });
 
@@ -153,7 +153,7 @@ describe("describeShellSandboxStatus", () => {
 
   it("counts the environment override as a request", () => {
     expect(describeShellSandboxStatus(input({
-      envForced: true, requestedAtBoot: true, boot: ACTIVATED, shellPlanMode: "asrt",
+      envForced: true, requestedAtBoot: true, boot: ACTIVATED, shellPlanMode: "os-sandbox",
     }))).toEqual({ state: "on", setting: false, envForced: true, causes: [] });
   });
 

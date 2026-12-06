@@ -105,7 +105,7 @@ describe.runIf(process.platform === "win32")("container shell and sibling sandbo
       // What `getTurnAdditionalDirectories` hands every tool when the user added no directory.
       const context = { cwd: cwdInside === true ? dirname(sibling.path) : directory, extraAllowedDirectories: [...(grantsBase ? baseAllowedDirectories() : []), ...floor], metadata: {},
         blockReadsOutsideWorkingDirectories: false, hostShellExecutionPlan: getHostShellExecutionPlan() };
-      expect(context.hostShellExecutionPlan.mode).toBe("asrt");
+      expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
       const result = await new PowerShellTool().execute({
         command: probeScript({ siblingName: basename(sibling.path), tempRoot, nonce }),
         timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000,

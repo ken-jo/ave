@@ -410,7 +410,7 @@ describe("InputActionBar (unified bar)", () => {
           shellExecutionPlan: getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
             platform, requestedSandbox: true, shellSubstrate: "mxc",
             activeCapability: {
-              kind: "asrt", confidence: "verified", platform, reason: "fixture",
+              kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
               confines: { filesystem: true, process: true, network: true },
             },
           })),

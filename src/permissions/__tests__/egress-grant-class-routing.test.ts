@@ -224,7 +224,7 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
     const stop = await startEgressDenyMonitor({
       subscribe: async (listener) => subscribeEgressRelayViolations(listener),
       emit: async (entry) => { rows.push(entry); },
-      capability: () => ({ kind: "asrt", confidence: "verified" }),
+      capability: () => ({ kind: "os-sandbox", confidence: "verified" }),
     });
     const launch = await launchFor(invocation.token);
     try {

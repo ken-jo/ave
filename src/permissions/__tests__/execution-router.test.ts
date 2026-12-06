@@ -99,7 +99,7 @@ vi.mock("../../workload/runtime.js", async (importOriginal) => {
 });
 
 const fullSandbox = {
-  kind: "asrt" as const,
+  kind: "os-sandbox" as const,
   confidence: "verified" as const,
   platform: process.platform,
   reason: "test",
@@ -223,7 +223,7 @@ afterEach(() => {
 
 describe("execution router", () => {
   it("maps the current the sandbox runtime/plain/blocked plans without selecting the unavailable container", () => {
-    const asrt = buildHostShellExecutionPlan({
+    const osSandbox = buildHostShellExecutionPlan({
       platform: "linux", requestedSandbox: true, activeCapability: fullSandbox,
     });
     const plain = buildHostShellExecutionPlan({
@@ -238,12 +238,12 @@ describe("execution router", () => {
       },
     });
 
-    expect(executionRouteForHostShellPlan(asrt)).toBe("workspace-sandbox");
+    expect(executionRouteForHostShellPlan(osSandbox)).toBe("workspace-sandbox");
     expect(executionRouteForHostShellPlan(plain)).toBe("host");
     expect(executionRouteForHostShellPlan(blocked)).toBeNull();
 
     const contained = issuedSandbox();
-    expect(contained).toMatchObject({ mode: "asrt", substrate: process.platform === "darwin" || process.platform === "linux" ? "mxc" : "asrt" });
+    expect(contained).toMatchObject({ mode: "os-sandbox", substrate: process.platform === "darwin" || process.platform === "linux" ? "mxc" : "os-sandbox" });
     const plan = buildExecutionPlan({ legacyPlan: contained, effect: effect(), capability: capability() });
     expect(plan).toMatchObject({ decision: "selected", route: "workspace-sandbox", fallback: "none" });
     const projection = getExecutionPlanAuditProjection(plan);
@@ -275,7 +275,7 @@ describe("execution router", () => {
       resetSandbox();
       setShellSandboxRequestedAtBoot(true);
       setActiveSandboxCapability({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
         reason: "legacy fixture without declared confinement",
@@ -318,7 +318,7 @@ describe("execution router", () => {
 
       setContainerShellSubstrate("darwin", { state: "available" });
       const proven = getHostShellExecutionPlan();
-      expect(proven).toMatchObject({ mode: "asrt", sandboxed: true, substrate: "mxc", requiresExplicitUserApproval: false, fallbackReason: "none" });
+      expect(proven).toMatchObject({ mode: "os-sandbox", sandboxed: true, substrate: "mxc", requiresExplicitUserApproval: false, fallbackReason: "none" });
       expect(buildExecutionPlan({ legacyPlan: proven, effect: effect(), capability: capability() }))
         .toMatchObject({ decision: "selected", route: "workspace-sandbox", fallback: "none" });
     } finally {
@@ -342,7 +342,7 @@ describe("execution router", () => {
 
   it("orders workspace confinement before a verified disposable guest and that guest before host", () => {
     const disposableCapability = issuedDisposableCapability();
-    const asrt = buildHostShellExecutionRoute({
+    const osSandbox = buildHostShellExecutionRoute({
       legacyPlan: issuedSandbox(),
       toolName: "bash",
       command: "printf ok",
@@ -351,7 +351,7 @@ describe("execution router", () => {
       background: false,
       disposableCapability,
     });
-    expect(asrt.plan).toMatchObject({ decision: "selected", route: "workspace-sandbox" });
+    expect(osSandbox.plan).toMatchObject({ decision: "selected", route: "workspace-sandbox" });
 
     const plain = buildHostShellExecutionRoute({
       legacyPlan: issuedPlain(),

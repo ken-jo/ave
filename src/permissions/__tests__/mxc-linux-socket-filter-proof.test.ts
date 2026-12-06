@@ -74,7 +74,7 @@ function proveShell(): void {
 }
 
 function publishShellRuntime(): void {
-  setActiveSandboxCapability({ kind: "asrt", platform: "linux", confidence: "verified", reason: "Runtime ready" });
+  setActiveSandboxCapability({ kind: "os-sandbox", platform: "linux", confidence: "verified", reason: "Runtime ready" });
 }
 
 describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter proof", () => {
@@ -161,7 +161,7 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
     publishShellRuntime();
     setProvenLinuxHolderRoute(holderRoute);
     setLinuxHolderSupport({ state: "available" });
-    expect(getHostShellExecutionPlan("default", "hook")).toMatchObject({ mode: "asrt", substrate: "mxc" });
+    expect(getHostShellExecutionPlan("default", "hook")).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
     expect(isLinuxSocketFilterProven()).toBe(true);
     holderPrograms.validate.mockImplementationOnce(() => { throw new Error("Program changed"); });
     expect(isLinuxSocketFilterProven()).toBe(false);

@@ -80,7 +80,7 @@ describe("Windows substrate helpers", () => {
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD });
     expect(mxcShellCapability().confines).toEqual({ filesystem: true, process: true, network: true });
     expect(windowsProxyOnlyCapability(substrate)).toMatchObject({
-      kind: "asrt",
+      kind: "os-sandbox",
       reason: expect.stringContaining("agent shell commands run in containers"),
       confines: { filesystem: false, process: false, network: false },
     });
@@ -103,7 +103,7 @@ describe("Windows substrate helpers", () => {
     const substrate = windowsSubstrateFor({ ...input, mxc: UNAVAILABLE }, "proxy-only");
     expect(substrate).toMatchObject({ shells: "approved-host", extensions: "none" });
     expect(windowsProxyOnlyCapability(substrate)).toMatchObject({
-      kind: "asrt",
+      kind: "os-sandbox",
       reason: expect.stringContaining("containers unavailable; agent shell commands require host approval"),
       confines: { filesystem: false, process: false, network: false },
     });

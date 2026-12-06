@@ -366,7 +366,7 @@ describe("terminal_run host permission", () => {
   it("shows no isolation on the card while the shell sandbox is active", async () => {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform: process.platform, reason: "test confinement",
+      kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "test confinement",
       confines: { filesystem: true, process: true, network: true },
     });
     const { request } = await run("printf ready");

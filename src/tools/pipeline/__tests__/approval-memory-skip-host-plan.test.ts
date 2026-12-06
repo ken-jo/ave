@@ -51,7 +51,7 @@ describe("foreground approval memory — sealed host shell plan", () => {
       platform: "darwin",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
         reason: "sealed full the sandbox runtime",
@@ -85,7 +85,7 @@ describe("foreground approval memory — sealed host shell plan", () => {
     });
     // No live capability was published in this test. An accidental recompute would report `none`; the audit proves the same invocation plan was used.
     expect(logs.events).toContainEqual(expect.objectContaining({
-      event: "permission_approval_memory_hit", tool: "bash", sandboxKind: "asrt", sandboxConfidence: "verified",
+      event: "permission_approval_memory_hit", tool: "bash", sandboxKind: "os-sandbox", sandboxConfidence: "verified",
     }));
   });
 

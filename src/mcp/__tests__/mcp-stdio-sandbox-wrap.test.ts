@@ -292,7 +292,7 @@ describe("StdioTransport launch admission", () => {
 describe("resolveReviewerSandboxCapability — MCP reviewer attribution", () => {
   beforeEach(() => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",

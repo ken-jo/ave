@@ -444,9 +444,9 @@ describe("shell path policy — working directory tracking", () => {
     });
 
     it("models cd faults only for the unsandboxed host substrate", () => {
-      const facts = (substrate: "none" | "asrt" | "mxc") => hostShellAnalysisFacts(undefined, { substrate, executionRequest: "default", fallbackReason: "none" });
+      const facts = (substrate: "none" | "os-sandbox" | "mxc") => hostShellAnalysisFacts(undefined, { substrate, executionRequest: "default", fallbackReason: "none" });
       expect(findShellPathPolicyViolation("cd sub; touch ../y", ROOT, ROOT, EXTRAS, true, facts("none"))?.kind).toBe("sandbox-boundary");
-      expect(findShellPathPolicyViolation("cd sub; touch ../y", ROOT, ROOT, EXTRAS, true, facts("asrt"))).toBeNull();
+      expect(findShellPathPolicyViolation("cd sub; touch ../y", ROOT, ROOT, EXTRAS, true, facts("os-sandbox"))).toBeNull();
       expect(findShellPathPolicyViolation("cd sub; touch ../y", ROOT, ROOT, EXTRAS, true, facts("mxc"))).toBeNull();
     });
 
@@ -458,7 +458,7 @@ describe("shell path policy — working directory tracking", () => {
       expect(continues("host", "none")).toBe(false);
       expect(continues("default", "requested-sandbox-unavailable")).toBe(false);
       expect(continues("default", "active-sandbox-not-shell-contained")).toBe(false);
-      expect(hostShellAnalysisFacts(undefined, { substrate: "asrt", executionRequest: "default", fallbackReason: "none" })).toBeUndefined();
+      expect(hostShellAnalysisFacts(undefined, { substrate: "os-sandbox", executionRequest: "default", fallbackReason: "none" })).toBeUndefined();
     });
   });
 });

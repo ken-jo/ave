@@ -120,7 +120,7 @@ async function fixture(sandboxed = false, command = "bash --noprofile --norc -p 
   expect(verifiedShellCommand).toBeDefined();
   setShellSandboxRequestedAtBoot(sandboxed);
   __resetActiveSandboxCapabilityForTest();
-  if (sandboxed) setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform,
+  if (sandboxed) setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform,
     reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } });
   // The Linux shell's sandbox is its container: boot published a live one.
   if (sandboxed) setContainerShellSubstrate("linux", { state: "available" });

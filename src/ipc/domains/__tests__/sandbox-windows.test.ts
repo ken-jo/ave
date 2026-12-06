@@ -160,7 +160,7 @@ describe("sandboxCapability platform reconciliation", () => {
     const capability = await import("../../../permissions/sandbox-capability.js");
     capability.setPluginWorkerConfinementRequestedAtBoot(true);
     capability.setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "Sandbox runtime registered at boot",
@@ -323,7 +323,7 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
     const capability = await import("../../../permissions/sandbox-capability.js");
     capability.setShellSandboxRequestedAtBoot(true);
     capability.setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform,
       reason: "the sandbox runtime active",

@@ -231,7 +231,7 @@ export function isLinuxSocketFilterProven(): boolean {
   const shellRequested = isShellSandboxRequestedAtBoot();
   const hookPlan = getHostShellExecutionPlan("default", "hook");
   const onlineHolderRequired = isPluginWorkerConfinementRequestedAtBoot()
-    || (hookPlan.mode === "asrt" && hookPlan.substrate === "mxc");
+    || (hookPlan.mode === "os-sandbox" && hookPlan.substrate === "mxc");
   const offlineHolderRequired = isOfflineHolderConfinementActive();
   try {
     if (shellRequested) requireLinuxShellLaunchReadiness();

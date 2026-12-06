@@ -102,7 +102,7 @@ describe("terminal observation egress correlation", () => {
     command();
     const store = new TestViolationStore();
     stop = await startEgressDenyMonitor({ subscribe: async (listener) => store.subscribe(listener),
-      emit: async () => {}, capability: () => ({ kind: "asrt", confidence: "verified" }) });
+      emit: async () => {}, capability: () => ({ kind: "os-sandbox", confidence: "verified" }) });
     store.addViolation({ line: "deny network-outbound denied.example:443 (blocked by sandbox)",
       timestamp: new Date(), encodedCommand: Buffer.from(token.token).toString("base64") });
     await vi.advanceTimersByTimeAsync(100);

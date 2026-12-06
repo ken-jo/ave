@@ -126,7 +126,7 @@ describe("each spawn path reads only its own scope's gate", () => {
   it("hooks/script-hook-runner.ts takes a user hook's sandbox from the host-shell plan", () => {
     // A user hook runs the user's own command: its scope is the host shell, read through the plan it was admitted under (or the live plan), while a bundled hook is never wrapped here.
     const text = source("hooks/script-hook-runner.ts");
-    expect(text).toMatch(/!confinement\s*&&\s*\(admittedPlan \?\? getHostShellExecutionPlan\("default", "hook"\)\)\.mode === "asrt"/);
+    expect(text).toMatch(/!confinement\s*&&\s*\(admittedPlan \?\? getHostShellExecutionPlan\("default", "hook"\)\)\.mode === "os-sandbox"/);
   });
 
   it("the host PTY manager does not read any sandbox gate", () => {
@@ -176,7 +176,7 @@ describe("each spawn path reads only its own scope's gate", () => {
     expect(body).toContain('const holderReady = posix && posixHolderRouteProven(darwin ? "darwin" : "linux");');
     expect(body).toContain('const shellContainer = posix && consumer === "hook" && !holderHook ? undefined : detectMxcShellCapability();');
     expect(body).toContain("const mxc = holderHook && !holderReady ? undefined : shellContainer;");
-    expect(body).toContain('shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "asrt"');
+    expect(body).toContain('shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "os-sandbox"');
   });
 
   // A Windows or macOS holder's release must run its egress release and identity cleanup in the same turn as before the

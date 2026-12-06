@@ -2646,7 +2646,7 @@ async function runToolInvocationAttempt(
       }
     }
 
-    if (preparedShellInvocation && hostShellExecutionPlan?.mode === "asrt") {
+    if (preparedShellInvocation && hostShellExecutionPlan?.mode === "os-sandbox") {
       bindPreparedShellExecutableReadPaths(preparedShellInvocation);
     }
 
@@ -3268,7 +3268,7 @@ async function runToolInvocationAttempt(
       }, rationaleBatchContext);
       return "tool_use_id" in retryResult ? { ...retryResult, tool_use_id: toolUse.id } : retryResult;
     }
-    if (blockedSandbox !== undefined && hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "asrt"
+    if (blockedSandbox !== undefined && hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "os-sandbox"
       && executedResult.is_error === true && blockedSandbox.command === finalInput.command && !abortSignal?.aborted
       && rationaleResumeContext === undefined && registeredUnattendedStageOf(sessionId) === undefined) {
       // A recorded filesystem refusal creates a new exact host request. Every permission stage runs again.

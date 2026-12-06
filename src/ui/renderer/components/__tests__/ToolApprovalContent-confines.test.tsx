@@ -68,7 +68,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
         const commandRoute = { kind: "contained", backend } as const;
         const executionPlan = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
           platform, requestedSandbox: true,
-          activeCapability: { kind: "asrt", confidence: "verified", platform, reason: "fixture",
+          activeCapability: { kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
             confines: { filesystem: true, process: true, network: true } },
         }));
         const { container, summary } = renderSandboxSummary({ ...makeRequest(undefined), ...variant.request, executionPlan, commandRoute });
@@ -99,7 +99,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
   ] as const)("shows the same card and block route for %j", (options, expected) => {
     const projection = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
       platform: "darwin", requestedSandbox: true,
-      activeCapability: { platform: "darwin", kind: "asrt", confidence: "verified", reason: "fixture",
+      activeCapability: { platform: "darwin", kind: "os-sandbox", confidence: "verified", reason: "fixture",
         confines: { filesystem: true, process: true, network: true } },
       ...options,
     }));
@@ -145,7 +145,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
   it("shows the partial breakdown for a win32 partial the sandbox runtime (process not confined)", () => {
     const { summary } = renderSandboxSummary(
       makeRequest({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "win32",
         reason: "sandbox fs+network partial",
@@ -165,7 +165,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
   it("shows full-isolation active for a mac/linux full-confine the sandbox runtime", () => {
     const { summary } = renderSandboxSummary(
       makeRequest({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
         reason: "Seatbelt full",
@@ -189,7 +189,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
   });
   it("uses the safe host execution plan instead of a contradictory process capability", () => {
     const request = makeRequest({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
       reason: "process-wide capability must not override the sealed shell plan",
@@ -266,7 +266,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
     // A verified non-none the sandbox runtime with no declared confines keeps the old all-or-nothing label; preserving existing fixtures.
     const { summary } = renderSandboxSummary(
       makeRequest({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
         reason: "legacy",

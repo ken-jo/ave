@@ -70,7 +70,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_HOME", profile);
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt", confidence: "verified", platform: process.platform,
+    kind: "os-sandbox", confidence: "verified", platform: process.platform,
     reason: "Controlled holder fixture",
     confines: { filesystem: true, process: true, network: true },
   });

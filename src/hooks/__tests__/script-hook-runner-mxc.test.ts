@@ -106,10 +106,10 @@ function pluginHook(command: string[] = [`${GEN}\\hook.exe`, "--check"]): Runnab
   };
 }
 
-function shellPlan(substrate: "asrt" | "mxc"): HostShellExecutionPlan {
+function shellPlan(substrate: "os-sandbox" | "mxc"): HostShellExecutionPlan {
   return __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
     platform: "win32", requestedSandbox: true, shellSubstrate: substrate,
-    activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "confined shell fixture",
+    activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "confined shell fixture",
       confines: { filesystem: true, process: true, network: true } },
   }));
 }
@@ -172,7 +172,7 @@ beforeEach(() => {
   state.plainSpawn.mockImplementation(() => { throw new Error("unexpected plain launch"); });
   state.treeKill.mockReset();
   state.startAllowed.mockReset();
-  state.shellPlan = shellPlan("asrt");
+  state.shellPlan = shellPlan("os-sandbox");
 });
 
 afterEach(() => setProcessPlatform(REAL_PLATFORM));
@@ -278,7 +278,7 @@ describe("plugin hook under a selected container backend", () => {
     state.holderSpawn.mockImplementationOnce(async () => {
       prepared = true;
       if (scenario === "cancelled") controller.abort();
-      if (scenario === "stale") state.shellPlan = shellPlan("asrt");
+      if (scenario === "stale") state.shellPlan = shellPlan("os-sandbox");
       return fake.holder;
     });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -353,7 +353,7 @@ describe("plugin hook under a selected container backend", () => {
 
   it("ignores user shell admission for a plugin hook and follows the extension plan", async () => {
     state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow","reason":"ok"}' }).holder);
-    await runOneHookScript(pluginHook(), PAYLOAD, { authorizeCommand: async () => ({ decision: "allow", reason: "x", plan: shellPlan("asrt") }) });
+    await runOneHookScript(pluginHook(), PAYLOAD, { authorizeCommand: async () => ({ decision: "allow", reason: "x", plan: shellPlan("os-sandbox") }) });
     state.selected = false;
     await runOneHookScript(pluginHook(), PAYLOAD);
     expect(state.plainSpawn).toHaveBeenCalledOnce();
@@ -381,7 +381,7 @@ describe("user hook follows its admitted host-shell plan", () => {
         capability.setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
         capability.setWindowsSandboxSubstrate(substrate, mxcShellCapability());
         const plan = capability.getHostShellExecutionPlan();
-        expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc" });
+        expect(plan).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
         if (record === "absent") {
           expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "none", reason: "native-validation-required" });
         }
@@ -452,7 +452,7 @@ describe("user hook follows its admitted host-shell plan", () => {
   });
 
   it("refuses a Windows user hook on an admitted non-container confinement plan", async () => {
-    const options = admitUnder(shellPlan("asrt"));
+    const options = admitUnder(shellPlan("os-sandbox"));
     const result = await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
     expect(result.decision).toBe("deny");
     expect(state.holderSpawn).not.toHaveBeenCalled();
@@ -528,10 +528,10 @@ describe("user hook follows its admitted host-shell plan", () => {
 });
 
 describe("macOS user hook under its admitted shell plan", () => {
-  function darwinPlan(requestedSandbox: boolean, shellSubstrate?: "asrt" | "mxc"): HostShellExecutionPlan {
+  function darwinPlan(requestedSandbox: boolean, shellSubstrate?: "os-sandbox" | "mxc"): HostShellExecutionPlan {
     return __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
       platform: "darwin", requestedSandbox, ...(shellSubstrate === undefined ? {} : { shellSubstrate }),
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "darwin", reason: "confined shell fixture",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "darwin", reason: "confined shell fixture",
         confines: { filesystem: true, process: true, network: true } },
     }));
   }
@@ -575,7 +575,7 @@ describe("macOS user hook under its admitted shell plan", () => {
   it.runIf(REAL_PLATFORM !== "win32")("is never a holder when the sandbox is requested but nothing confines the hook", async () => {
     const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
       platform: "darwin", requestedSandbox: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "darwin", reason: "partial wrap fixture",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "darwin", reason: "partial wrap fixture",
         confines: { filesystem: false, process: false, network: false } },
     }));
     expect(plan.sandboxed).toBe(false);
@@ -585,8 +585,8 @@ describe("macOS user hook under its admitted shell plan", () => {
   });
 
   it("keeps today's route on the plan a real macOS hook is issued, which never names the container", async () => {
-    const plan = darwinPlan(true, "asrt");
-    expect(plan.identity).toBe("host-shell-execution-plan/v4:darwin:asrt");
+    const plan = darwinPlan(true, "os-sandbox");
+    expect(plan.identity).toBe("host-shell-execution-plan/v4:darwin:os-sandbox");
     await runOneHookScript(macHook(["/usr/bin/true"]), PAYLOAD, admitUnder(plan));
     expect(state.holderSpawn).not.toHaveBeenCalled();
   });
@@ -595,10 +595,10 @@ describe("macOS user hook under its admitted shell plan", () => {
 // Linux with its holder route on: as on macOS, a user hook admitted under a container shell plan is a holder of its own,
 // whatever the extension setting, and never falls back to the wrap.
 describe("Linux user hook under its admitted shell plan", () => {
-  function linuxPlan(shellSubstrate: "asrt" | "mxc"): HostShellExecutionPlan {
+  function linuxPlan(shellSubstrate: "os-sandbox" | "mxc"): HostShellExecutionPlan {
     return __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
       platform: "linux", requestedSandbox: true, shellSubstrate,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "linux", reason: "confined shell fixture",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "confined shell fixture",
         confines: { filesystem: true, process: true, network: true } },
     }));
   }

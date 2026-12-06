@@ -76,7 +76,7 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["Set-Content -Path .agents/commands::x -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
 ];
 
-const CAPABILITY = (platform: NodeJS.Platform) => ({ kind: "asrt", confidence: "verified", platform, reason: "fixture",
+const CAPABILITY = (platform: NodeJS.Platform) => ({ kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
   confines: { filesystem: true, process: true, network: true } }) as const;
 const COLUMNS = [["win32", "default"], ["win32", "allow"], ["darwin", "default"], ["darwin", "allow"]] as const;
 const originalPlatform = process.platform;

@@ -53,7 +53,7 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => {
     ...actual,
     getHostShellExecutionPlan: (mode?: Parameters<typeof actual.getHostShellExecutionPlan>[0]) => {
       if (sandboxedHost.active) {
-        return { ...actual.getHostShellExecutionPlan(mode), mode: "asrt", sandboxed: true, requiresExplicitUserApproval: false };
+        return { ...actual.getHostShellExecutionPlan(mode), mode: "os-sandbox", sandboxed: true, requiresExplicitUserApproval: false };
       }
       if (!plans.windowsPartial) return actual.getHostShellExecutionPlan(mode);
       const platform = process.platform;
@@ -107,7 +107,7 @@ function windowsPartialPlan(): void {
   plans.windowsPartial = true;
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt", confidence: "verified", platform: "win32", reason: "partial sandbox",
+    kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "partial sandbox",
     confines: { filesystem: true, process: false, network: true },
   });
 }

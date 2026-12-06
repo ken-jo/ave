@@ -2348,7 +2348,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         metadata: { sandboxed: false, isolation: "none" },
       };
     }
-    if (!disposableExecution && hostShellPlan.mode === "asrt" && isWindowsContainerShell(hostShellPlan)) {
+    if (!disposableExecution && hostShellPlan.mode === "os-sandbox" && isWindowsContainerShell(hostShellPlan)) {
       // Git Bash (MSYS2) cannot start inside an MXC container: its runtime is
       // denied the named-object directory it creates at startup (measured,
       // 0xC0000022, in every session). The PowerShell tool runs contained;
@@ -2361,7 +2361,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
       };
     }
-    if (hostShellPlan.mode === "asrt") {
+    if (hostShellPlan.mode === "os-sandbox") {
       const spawnCwd = hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd;
       const sessionId = boundarySessionOf(ctx);
       const contained = hostShellPlan.substrate === "mxc" &&
@@ -4307,7 +4307,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
-    const parsesInMxc = hostShellPlan.mode === "asrt" && isWindowsContainerShell(hostShellPlan);
+    const parsesInMxc = hostShellPlan.mode === "os-sandbox" && isWindowsContainerShell(hostShellPlan);
     const mxcCwdIdentity = parsesInMxc && process.platform === "win32"
       ? ctx.windowsContainerShellCwd !== undefined ? ctx.windowsContainerShellCwd
         : ctx.hostShellExecutionPermit !== undefined ? hostShellPermitDirectoryIdentity(ctx.hostShellExecutionPermit)
@@ -4340,7 +4340,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       ctx.extraAllowedDirectories,
       ctx.blockReadsOutsideWorkingDirectories === true,
       input.command,
-      hostShellPlan.mode === "asrt" && hostShellPlan.platform === "win32"
+      hostShellPlan.mode === "os-sandbox" && hostShellPlan.platform === "win32"
         ? (path) => { commandReadPaths.push(path); }
         : undefined,
     );
@@ -4387,7 +4387,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if ("reason" in access) return { output: access.reason, isError: true };
       workbookIdentity = access.identity;
     }
-    if (hostShellPlan.mode === "asrt") {
+    if (hostShellPlan.mode === "os-sandbox") {
       const sessionId = boundarySessionOf(ctx);
       // Namespace-scoped write-jail (owner plugin sandbox root ∪ allowed
       // directories), not the bare cwd. cwd stays readable. A container shell's

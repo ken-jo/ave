@@ -2414,7 +2414,7 @@ async function resetSandboxRuntime(): Promise<void> {
     // The runtime release ended every grant; what a writer left at a watched name is moved before the watches are dropped.
     await sweepWatchedRowsForNextResult({ commandId: "sandbox-reset" });
     resetWatchedRows();
-    // Drop every wrapped-worker marker (MCP servers AND host-spawned plugin workers) so a torn-down sandbox cannot leave a stale `asrt` signal the reviewer would honour. Lazy import keeps the module-load edge one-way (sandbox-capability is renderer-safe and never imports back into this main-only module).
+    // Drop every wrapped-worker marker (MCP servers AND host-spawned plugin workers) so a torn-down sandbox cannot leave a stale `os-sandbox` signal the reviewer would honour. Lazy import keeps the module-load edge one-way (sandbox-capability is renderer-safe and never imports back into this main-only module).
     const { clearWrappedMcpServers, clearWrappedPluginWorkers, clearConfinedPluginChildren } =
       await import("./sandbox-capability.js");
     clearWrappedMcpServers();

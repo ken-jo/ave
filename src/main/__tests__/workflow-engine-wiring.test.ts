@@ -466,7 +466,7 @@ function isolationPlan(rawIp: "blocked" | "unknown") {
     ...buildHostShellExecutionPlan({
       platform: process.platform,
       requestedSandbox: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: process.platform, reason: "Test boundary",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Test boundary",
         confines: { filesystem: true, process: true, network: true } },
     }),
     substrate: "mxc" as const,
@@ -496,7 +496,7 @@ async function pinIsolationSchedule(h: Awaited<ReturnType<typeof stageRunHarness
 it.each([
   ["boundary-unverified", { egressProtocolCoverage: { dns: "brokered", rawIp: "unknown" } }, false],
   ["sandbox-unavailable", { sandboxed: false }, false],
-  ["platform-not-qualified", { substrate: "asrt" }, false],
+  ["platform-not-qualified", { substrate: "os-sandbox" }, false],
   ["read-narrowing-unavailable", {}, true],
 ] as const)("persists and projects %s when admission refuses before spawn", async (reason, patch, narrow) => {
   const plan = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue({ ...isolationPlan("blocked"), ...patch });
