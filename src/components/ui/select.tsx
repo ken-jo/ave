@@ -4,6 +4,7 @@ import * as React from "react"
 import { Select as SelectPrimitive } from "radix-ui"
 
 import { cn } from "#lib/utils"
+import { useClosingLayerGuard } from "./closing-layer.js"
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react"
 
 function Select({
@@ -80,8 +81,12 @@ function SelectContent({
   position = "popper",
   align = "start",
   sideOffset = 4,
+  ref,
+  onPointerDownOutside,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
+  const guard = useClosingLayerGuard(ref);
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -92,6 +97,9 @@ function SelectContent({
         align={align}
         sideOffset={sideOffset}
         {...props}
+        ref={guard.ref}
+        onPointerDownOutside={guard.outside(onPointerDownOutside)}
+        onEscapeKeyDown={guard.escapeKey(onEscapeKeyDown)}
       >
         <SelectScrollUpButton />
         <SelectPrimitive.Viewport

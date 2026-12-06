@@ -9,6 +9,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../dropdown-menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../popover.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../select.js";
 
 /** Radix waits for an exit only when the closed content has an animation; jsdom computes none, so give every float one. */
 function stubFloatExit() {
@@ -111,5 +112,28 @@ describe("a layer reopened during its exit", () => {
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await settle();
     expect(popoverState()).not.toBe("open");
+  });
+
+  it("a select opened again during its exit stays open", async () => {
+    stubFloatExit();
+    render(
+      <Select defaultValue="a">
+        <SelectTrigger aria-label="choice"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="a">A</SelectItem><SelectItem value="b">B</SelectItem></SelectContent>
+      </Select>,
+    );
+    const trigger = screen.getByRole("combobox", { name: "choice" });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await settle();
+    const listbox = () => document.querySelector('[role="listbox"]')?.closest("[data-state]")?.getAttribute("data-state") ?? "gone";
+    expect(listbox()).toBe("open");
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    await settle();
+    expect(listbox()).toBe("closed");
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: "mouse" });
+    fireEvent.click(trigger);
+    await settle();
+    expect(listbox()).toBe("open");
   });
 });
