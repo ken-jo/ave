@@ -3,13 +3,12 @@
 
 import { assertBundledRendererNotices } from "./lib/bundled-renderer-notices.cjs";
 import * as asar from "@electron/asar";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { gunzipSync } from "node:zlib";
 import { assertImageRuntimeFiles } from "./lib/image-runtime-files.cjs";
+import { assertPackagedUv } from "./lib/packaged-uv.cjs";
 import { assertRipgrepRuntimeFiles, RIPGREP_LICENSE_NOTICES } from "./lib/ripgrep-runtime-files.cjs";
 import { assertCanvasRuntimeFiles, assertPdfRuntimeEntries, assertPdfUnpackedData, PAGE_RENDERER_LICENSE_NOTICES } from "./lib/page-runtime-files.cjs";
 
@@ -393,37 +392,15 @@ if (existsSync(betterSqliteBuildSources)) {
   fail(`better-sqlite3 build sources leaked into app.asar.unpacked: ${betterSqliteBuildSources}`);
 }
 
-const uvDir = resolve(resourcesDir, "uv");
-if (!existsSync(uvDir)) fail(`packaged uv resource missing: ${uvDir}`);
-const uvTargets = readdirSync(uvDir, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
-  .map((entry) => entry.name);
-if (uvTargets.length !== 1) fail("packaged uv resource must contain exactly one target", uvTargets);
-
-const uvTargetDir = resolve(uvDir, uvTargets[0]);
-const uvFiles = new Set(readdirSync(uvTargetDir));
-const uvBin = uvTargets[0].startsWith("win32-") ? "uv.exe" : "uv";
-if (uvFiles.has(uvBin)) fail("raw packaged uv binary leaked; expected compressed archive", [...uvFiles]);
-if (!uvFiles.has(`${uvBin}.gz`)) fail("compressed packaged uv binary missing", [...uvFiles]);
-if (!uvFiles.has("uv.meta.json")) fail("packaged uv metadata missing", [...uvFiles]);
-
-const uvMetaPath = resolve(uvTargetDir, "uv.meta.json");
-const uvCompressedBin = resolve(uvTargetDir, `${uvBin}.gz`);
-const uvMeta = JSON.parse(readFileSync(uvMetaPath, "utf8"));
-if (typeof uvMeta.binarySha256 !== "string" || !/^[0-9a-f]{64}$/.test(uvMeta.binarySha256)) {
-  fail(`packaged uv metadata has invalid binarySha256: ${uvMetaPath}`);
-}
-const actualUvBinarySha256 = sha256Hex(gunzipSync(readFileSync(uvCompressedBin)));
-if (actualUvBinarySha256 !== uvMeta.binarySha256) {
-  fail(`packaged uv binary SHA mismatch: expected ${uvMeta.binarySha256}, got ${actualUvBinarySha256}`, [
-    uvCompressedBin,
-  ]);
+let uvTarget;
+try {
+  uvTarget = assertPackagedUv(resourcesDir);
+} catch (error) {
+  fail(error.message, error.samples);
 }
 
 assertBundledRendererNotices(resourcesDir);
 
-const uvLicense = resolve(resourcesDir, "licenses", "uv", "LICENSE-MIT");
-if (!existsSync(uvLicense)) fail(`uv license notice missing: ${uvLicense}`);
 // The bundled model catalog is models.dev data (MIT); its notice ships beside it.
 const modelCatalogLicense = resolve(resourcesDir, "licenses", "models.dev", "LICENSE-MIT");
 if (!existsSync(modelCatalogLicense)) fail(`models.dev license notice missing: ${modelCatalogLicense}`);
@@ -475,11 +452,7 @@ process.stdout.write(
     `[package-footprint] OK`,
     `app.asar=${appAsarMb.toFixed(1)} MB`,
     `entries=${entries.length}`,
-    `uvTarget=${uvTargets[0]}`,
+    `uvTarget=${uvTarget}`,
     `locales=${localeCount}`,
   ].join(" ") + "\n",
 );
-
-function sha256Hex(buffer) {
-  return createHash("sha256").update(buffer).digest("hex");
-}

@@ -2577,12 +2577,12 @@ describe("installer smoke and packaging discipline", () => {
     expect(buildInstallers).toContain("staged uv runtime must contain only");
     expect(buildInstallers).toContain("compressed uv archive missing from staged runtime");
     expect(buildInstallers).toContain("staged uv binary SHA mismatch");
-    expect(afterPack).toContain("assertBundledUvResource(context)");
-    expect(afterPack).toContain("packaged uv resource must contain exactly one target");
-    expect(afterPack).toContain("packaged uv binary SHA mismatch");
-    expect(afterPack).toContain("uv license notice missing");
-    expect(packageFootprint).toContain("packaged uv binary SHA mismatch");
-    expect(packageFootprint).toContain("uv license notice missing");
+    expect(afterPack).toContain("assertPackagedUv(electronResourcesDir(context), context.electronPlatformName)");
+    expect(packageFootprint).toContain("assertPackagedUv(resourcesDir)");
+    const packagedUv = readRepoFile("scripts/lib/packaged-uv.cjs");
+    expect(packagedUv).toContain("packaged uv resource must contain exactly one target");
+    expect(packagedUv).toContain("packaged uv binary SHA mismatch");
+    expect(packagedUv).toContain("uv license notice missing");
   });
 
   it("keeps packaged Windows smoke launch flags on the same launcher SOT", () => {
