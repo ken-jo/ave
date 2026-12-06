@@ -239,6 +239,31 @@ export async function authorizeToolInvocation(
     sessionId,
     startTime,
   } = context;
+  async function finishAuthorizationRefusal(
+    message: string,
+    permission: PermissionCheckResult,
+    { endMeta = meta, hookChain, durationMs = Date.now() - startTime }: {
+      endMeta?: typeof meta;
+      hookChain?: ReturnType<typeof hookChainFromDispatch>;
+      durationMs?: number;
+    } = {},
+  ): Promise<ToolResult> {
+    emitToolStart(callbacks, toolUse.name, finalInput, meta);
+    callbacks?.onToolEnd?.(toolUse.name, message, true, endMeta, undefined, durationMs);
+    await auditCurrentToolCall(
+      sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
+      permission, Infinity, invocationPermissionContext, invocationCategory, executionCwd,
+      undefined, undefined, hookChain,
+    );
+    return withHostShellExecutionPlan({
+      tool_use_id: toolUse.id,
+      content: message,
+      is_error: true,
+      hostRefused: true,
+      durationMs,
+    });
+  }
+
   let { permissionResult, hostShellAnswer } = context;
   const cardAction = toolUseAction(toolUse.id);
   // The directory lane has already consumed this exact invocation's central
@@ -761,40 +786,8 @@ export async function authorizeToolInvocation(
       }
       const msg = permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? permissionResult.reason
         : t("be_executor.permBlockDeny", { name: toolUse.name, source, trust, reason: permissionResult.reason });
-      const durationMs = Date.now() - startTime;
-      // Use finalInput (post-PreToolUse hook) so audit/UI never show stale
-      // pre-hook args for a hook-modified invocation.
-      emitToolStart(callbacks, toolUse.name, finalInput, meta);
-      callbacks?.onToolEnd?.(
-        toolUse.name,
-        msg,
-        true,
-        permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? { ...meta, hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE } : meta,
-        undefined,
-        durationMs,
-      );
-      await auditCurrentToolCall(
-        sessionId,
-        toolUse.name,
-        source,
-        trust,
-        finalInput,
-        msg,
-        true,
-        startTime,
-        permissionResult,
-        Infinity,
-        invocationPermissionContext,
-        invocationCategory,
-        executionCwd,
-      );
-      return withHostShellExecutionPlan({
-        tool_use_id: toolUse.id,
-        content: msg,
-        is_error: true,
-        hostRefused: true,
-        durationMs,
-      });
+      return finishAuthorizationRefusal(msg, permissionResult, permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE
+        ? { endMeta: { ...meta, hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE } } : undefined);
     }
     if (unattendedReview || permissionResult.decision === "ask" && !rationaleResumeContext?.prepared) {
       if (invocationPermissionContext.headless === true || permissionResult.reviewer?.route === "headless") {
@@ -810,38 +803,7 @@ export async function authorizeToolInvocation(
             source,
             reason: headlessDeny.reason,
           });
-          const durationMs = Date.now() - startTime;
-          emitToolStart(callbacks, toolUse.name, finalInput, meta);
-          callbacks?.onToolEnd?.(
-            toolUse.name,
-            msg,
-            true,
-            meta,
-            undefined,
-            durationMs,
-          );
-          await auditCurrentToolCall(
-            sessionId,
-            toolUse.name,
-            source,
-            trust,
-            finalInput,
-            msg,
-            true,
-            startTime,
-            headlessDeny,
-            Infinity,
-            invocationPermissionContext,
-            invocationCategory,
-            executionCwd,
-          );
-          return withHostShellExecutionPlan({
-            tool_use_id: toolUse.id,
-            content: msg,
-            is_error: true,
-            hostRefused: true,
-            durationMs,
-          });
+          return finishAuthorizationRefusal(msg, headlessDeny);
         }
         const reviewerResult = await dispatchReviewerForHeadlessImpl(
           services.permissionManager,
@@ -878,39 +840,7 @@ export async function authorizeToolInvocation(
               invocationPermissionContext.approvalSurface === "unavailable") {
             return returnAuthorizationRequired(reviewerResult.permissionResult);
           }
-          const msg = reviewerResult.message;
-          const durationMs = Date.now() - startTime;
-          emitToolStart(callbacks, toolUse.name, finalInput, meta);
-          callbacks?.onToolEnd?.(
-            toolUse.name,
-            msg,
-            true,
-            meta,
-            undefined,
-            durationMs,
-          );
-          await auditCurrentToolCall(
-            sessionId,
-            toolUse.name,
-            source,
-            trust,
-            finalInput,
-            msg,
-            true,
-            startTime,
-            reviewerResult.permissionResult,
-            Infinity,
-            invocationPermissionContext,
-            invocationCategory,
-            executionCwd,
-          );
-          return withHostShellExecutionPlan({
-            tool_use_id: toolUse.id,
-            content: msg,
-            is_error: true,
-            hostRefused: true,
-            durationMs,
-          });
+          return finishAuthorizationRefusal(reviewerResult.message, reviewerResult.permissionResult);
         }
       }
     }
@@ -1158,40 +1088,8 @@ export async function authorizeToolInvocation(
           const msg = t("be_executor.hookPermissionBlock", {
             reason: permHook.reason,
           });
-          const durationMs = Date.now() - startTime;
-          emitToolStart(callbacks, toolUse.name, finalInput, meta);
-          callbacks?.onToolEnd?.(
-            toolUse.name,
-            msg,
-            true,
-            meta,
-            undefined,
-            durationMs,
-          );
-          await auditCurrentToolCall(
-            sessionId,
-            toolUse.name,
-            source,
-            trust,
-            finalInput,
-            msg,
-            true,
-            startTime,
-            scriptHookRefusal(permHook),
-            Infinity,
-            invocationPermissionContext,
-            invocationCategory,
-            executionCwd,
-            undefined,
-            undefined,
-            hookChainFromDispatch("perm", permHook),
-          );
-          return withHostShellExecutionPlan({
-            tool_use_id: toolUse.id,
-            content: msg,
-            is_error: true,
-            hostRefused: true,
-            durationMs,
+          return finishAuthorizationRefusal(msg, scriptHookRefusal(permHook), {
+            hookChain: hookChainFromDispatch("perm", permHook),
           });
         }
 
@@ -1235,40 +1133,7 @@ export async function authorizeToolInvocation(
             error:
               errorMessage(approvalErr),
           });
-          const durationMs = Date.now() - startTime;
-          // finalInput keeps audit/UI consistent with the args shown to the
-          // approval gate (which already uses finalInput in approvalRequest).
-          emitToolStart(callbacks, toolUse.name, finalInput, meta);
-          callbacks?.onToolEnd?.(
-            toolUse.name,
-            msg,
-            true,
-            meta,
-            undefined,
-            durationMs,
-          );
-          await auditCurrentToolCall(
-            sessionId,
-            toolUse.name,
-            source,
-            trust,
-            finalInput,
-            msg,
-            true,
-            startTime,
-            refusal(`approval gate error: ${errorMessage(approvalErr)}`, HOST_PROVENANCE),
-            Infinity,
-            invocationPermissionContext,
-            invocationCategory,
-            executionCwd,
-          );
-          return withHostShellExecutionPlan({
-            tool_use_id: toolUse.id,
-            content: msg,
-            is_error: true,
-            hostRefused: true,
-            durationMs,
-          });
+          return finishAuthorizationRefusal(msg, refusal(`approval gate error: ${errorMessage(approvalErr)}`, HOST_PROVENANCE));
         }
         if (!abortSignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
         // Outside the gate-error handling above: an answer to another card ends this call as the host's own failure.
@@ -1442,39 +1307,7 @@ export async function authorizeToolInvocation(
         });
         const durationMs = Date.now() - startTime;
         log.error(msg);
-        // finalInput so audit reflects post-hook args even when the gate is
-        // unavailable.
-        emitToolStart(callbacks, toolUse.name, finalInput, meta);
-        callbacks?.onToolEnd?.(
-          toolUse.name,
-          msg,
-          true,
-          meta,
-          undefined,
-          durationMs,
-        );
-        await auditCurrentToolCall(
-          sessionId,
-          toolUse.name,
-          source,
-          trust,
-          finalInput,
-          msg,
-          true,
-          startTime,
-          refusal(`approval gate missing: ${permissionResult.reason}`, HOST_PROVENANCE),
-          Infinity,
-          invocationPermissionContext,
-          invocationCategory,
-          executionCwd,
-        );
-        return withHostShellExecutionPlan({
-          tool_use_id: toolUse.id,
-          content: msg,
-          is_error: true,
-          hostRefused: true,
-          durationMs,
-        });
+        return finishAuthorizationRefusal(msg, refusal(`approval gate missing: ${permissionResult.reason}`, HOST_PROVENANCE), { durationMs });
       }
     }
   }
