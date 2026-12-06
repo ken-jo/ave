@@ -67,7 +67,23 @@ function wire(
   const send = vi.fn();
   const touchSessionTranscript = vi.fn();
   const appendScheduleRunRecord = vi.fn(memory ? memory.sessions.appendScheduleRunRecord.bind(memory.sessions) : async () => true);
-  const window = { isDestroyed: () => false, webContents: { send, isDestroyed: () => false } };
+  // Resolves once `send` has been called on the channel, counting calls since its last clear. A run with real stores makes several durable
+  // writes before its result card, which can outlast a polling timeout on a loaded runner, so tests await the send itself instead.
+  const sentWaiters: { channel: string; resolve: () => void }[] = [];
+  const sentOn = (channel: string): Promise<void> => send.mock.calls.some(([sent]) => sent === channel)
+    ? Promise.resolve()
+    : new Promise((resolve) => { sentWaiters.push({ channel, resolve }); });
+  const deliverToWindow = (channel: string, payload: unknown): unknown => {
+    try {
+      return send(channel, payload);
+    } finally {
+      for (const waiter of sentWaiters.filter((entry) => entry.channel === channel)) {
+        sentWaiters.splice(sentWaiters.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+    }
+  };
+  const window = { isDestroyed: () => false, webContents: { send: deliverToWindow, isDestroyed: () => false } };
   const routinesScheduler = {
     onLlmSession: (handler: Handler) => { handlers.llm = handler; return () => {}; },
     onSkipped: (handler: NonNullable<typeof handlers.skipped>) => { handlers.skipped = handler; return () => {}; },
@@ -102,7 +118,7 @@ function wire(
     },
   } as unknown as BootContext;
   const ready = wireRoutinesScheduler(ctx);
-  return { ready, handlers, send, touchSessionTranscript, appendScheduleRunRecord, routinesStore, routinesScheduler, notificationService };
+  return { ready, handlers, send, sentOn, touchSessionTranscript, appendScheduleRunRecord, routinesStore, routinesScheduler, notificationService };
 }
 
 it("broadcasts a payload-free change after the schedule breaker pause is stored", withRoutinesStore(async ({ store, dir }) => {
@@ -173,12 +189,16 @@ describe("routine run outcome persistence", () => {
       if (proof) proof.finished = true;
       return { summary: "Done", sessionId };
     });
-    const { handlers, send } = wire(run, {}, store, { queueUnattended }, memory);
+    const { ready, handlers, send, sentOn } = wire(run, {}, store, { queueUnattended }, memory);
+    // Boot awaits the wiring's startup recovery before the scheduler admits fires.
+    await ready;
     const fired = await store.markFired(item.id);
     if (!fired) throw new Error("Routine fire was not recorded");
     try {
       requiredFixture(handlers.llm)({ routine: { ...fired } });
-      await vi.waitFor(() => expect(queueUnattended).toHaveBeenCalledOnce());
+      // Review is queued in the same tick as the result card, so the card marks the end of the run.
+      await sentOn(ROUTINES.fired);
+      expect(queueUnattended).toHaveBeenCalledOnce();
       const delivered = send.mock.calls.findIndex(([channel]) => channel === ROUTINES.fired);
       expect(delivered).toBeGreaterThanOrEqual(0);
       expect(send.mock.invocationCallOrder[delivered]).toBeLessThan(requiredFixture(queueUnattended.mock.invocationCallOrder[0]));
@@ -190,7 +210,7 @@ describe("routine run outcome persistence", () => {
       if (!next) throw new Error("Edited routine fire was not recorded");
       send.mockClear();
       requiredFixture(handlers.llm)({ routine: { ...next } });
-      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+      await sentOn(ROUTINES.fired);
       expect(queueUnattended).toHaveBeenCalledOnce();
     } finally {
       release.resolve();
@@ -471,7 +491,7 @@ it.each(["startup", "failed append"] as const)("recovers missing connected run r
       await store.markChatBusy(item.id, recoveredAt, target);
       await store.load();
     }
-    const { handlers, appendScheduleRunRecord, send } = wire(run, { [target]: {} }, store, undefined, memory);
+    const { handlers, appendScheduleRunRecord, sentOn } = wire(run, { [target]: {} }, store, undefined, memory);
     if (scenario === "startup") {
       await vi.waitFor(() => expect(memory.sessions.listScheduleRunRecords(target).map((row) => row.run.firedAt)).toEqual([presentAt, recoveredAt]));
       expect(run).not.toHaveBeenCalled();
@@ -480,7 +500,7 @@ it.each(["startup", "failed append"] as const)("recovers missing connected run r
       appendScheduleRunRecord.mockRejectedValueOnce(new Error("Transient transcript failure"));
       const fired = requiredFixture(await store.markFired(item.id));
       requiredFixture(handlers.llm)({ routine: { ...fired } });
-      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+      await sentOn(ROUTINES.fired);
       expect(appendScheduleRunRecord).toHaveBeenCalledTimes(2);
       expect(memory.sessions.listScheduleRunRecords(target).map((row) => row.run.firedAt)).toEqual([fired.lastFiredAt]);
       expect(run).toHaveBeenCalledTimes(1);
@@ -501,12 +521,12 @@ it("recovers a failed transcript append once after 21 later fires and a restart"
     const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
       title: routine.title, prePrompt: "check the build", targetSessionId: target, schedule: { at: futureIso(), repeat: { kind: "daily" } },
     });
-    const { handlers, appendScheduleRunRecord, send } = wire(run, chats, store, undefined, memory);
+    const { handlers, appendScheduleRunRecord, sentOn } = wire(run, chats, store, undefined, memory);
     const failure = new Error("Transcript unavailable");
     appendScheduleRunRecord.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
     const fired = requiredFixture(await store.markFired(item.id));
     requiredFixture(handlers.llm)({ routine: { ...fired } });
-    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    await sentOn(ROUTINES.fired);
     expect(appendScheduleRunRecord).toHaveBeenCalledTimes(2);
     expect(memory.sessions.listScheduleRunRecords(target)).toEqual([]);
 
@@ -569,7 +589,7 @@ it.each(["during the turn", "before startup recovery"] as const)("delivers to th
       } finally {
         finish.resolve();
       }
-      await vi.waitFor(() => expect(live.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+      await live.sentOn(ROUTINES.fired);
       expect(run).toHaveBeenCalledOnce();
     } else {
       await store.recordRunOutcome(item.id, firedAt, { ok: true }, undefined, owner, owner);
@@ -654,7 +674,7 @@ it.each([false, true])("delivers a deleted in-flight routine once (restart requi
     } finally {
       finish.resolve();
     }
-    await vi.waitFor(() => expect(live.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    await live.sentOn(ROUTINES.fired);
     expect(memory.sessions.listScheduleRunRecords(target)).toHaveLength(restart ? 0 : 1);
 
     const reopened = new RoutinesStore(join(dir, "routines.json"));
@@ -754,7 +774,7 @@ it("discards a late result after deleting its owner even after the schedule is r
     await memory.sessions.deleteSession(deleted);
     await store.edit(item.id, { targetSessionId: replacement });
     release.resolve();
-    await vi.waitFor(() => expect(live.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    await live.sentOn(ROUTINES.fired);
     expect(store.list()[0]?.runs?.[0]?.owningChatId).toBe(deleted);
     expect(store.listPendingChatDeliveries()).toEqual([]);
     expect(live.appendScheduleRunRecord).not.toHaveBeenCalled();
@@ -798,7 +818,7 @@ it.each([false, true])("recovers an interrupted first fire after restart with pa
     await next.ready;
     const retry = requiredFixture(await afterDeletion.markFired(item.id));
     requiredFixture(next.handlers.llm)({ routine: { ...retry } });
-    await vi.waitFor(() => expect(next.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    await next.sentOn(ROUTINES.fired);
     const target = requiredFixture(afterDeletion.list()[0]?.targetSessionId);
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: target }));
     expect(restarted.sessions.loadSessionMetadata(target)?.title).toBe("Morning check");
@@ -829,7 +849,7 @@ it("keeps a transcript-only chat linked across a temporary miss, fire and store 
     await unavailable.ready;
     const first = requiredFixture(await store.markFired(item.id));
     requiredFixture(unavailable.handlers.llm)({ routine: { ...first } });
-    await vi.waitFor(() => expect(unavailable.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    await unavailable.sentOn(ROUTINES.fired);
     expect(store.list()[0]).toMatchObject({ targetSessionId: chat, lastFailure: { firedAt: first.lastFiredAt } });
     expect(store.listPendingChatDeliveries()).toHaveLength(1);
     expect(run).not.toHaveBeenCalled();
@@ -844,7 +864,7 @@ it("keeps a transcript-only chat linked across a temporary miss, fire and store 
     expect(memory.sessions.listScheduleRunRecords(chat)[0]?.run).toMatchObject({ status: "failed", firedAt: first.lastFiredAt });
     const second = requiredFixture(await reopened.markFired(item.id));
     requiredFixture(recovered.handlers.llm)({ routine: { ...second } });
-    await vi.waitFor(() => expect(recovered.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    await recovered.sentOn(ROUTINES.fired);
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: chat }));
     expect(memory.sessions.listScheduleRunRecords(chat).map(({ run }) => run.status)).toEqual(["failed", "done"]);
   } finally {
