@@ -64,21 +64,40 @@ function supportTexts(root, file, suites) {
   return [...texts.values()];
 }
 
-function matches(root, file, suites, patterns) {
-  return supportTexts(root, file, suites).some(text => patterns.some(pattern => pattern.test(text)));
+// A name bound to a Windows test, such as `const windows = process.platform === "win32"`, gates like the test itself.
+const BINDING = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*boolean\s*)?=\s*([^;\n]*)/gu;
+const WIN_TEST = new RegExp(WIN, "u");
+
+function aliasGates(texts, multiline) {
+  const names = new Set();
+  for (const text of texts) {
+    for (const [, name, value] of text.matchAll(BINDING)) if (WIN_TEST.test(value) && !/\|\||\?/u.test(value)) names.add(name);
+  }
+  const lead = multiline ? String.raw`[^)]{0,200}?` : String.raw`[^\n)]*?`;
+  return [...names].flatMap(name => [
+    new RegExp(String.raw`runIf\(\s*${lead}(?<![!\w$])${name}\b(?!\s*(?:\(|\|\||[!=]==?))`, "su"),
+    new RegExp(String.raw`skipIf\(\s*${lead}!\s*${name}\b(?!\s*\()`, "su"),
+    new RegExp(String.raw`(?<![!\w$])${name}\s*\?\s*(?:describe|it|test)\b(?!\.skip)`, "u"),
+  ]);
+}
+
+function matches(root, file, suites, patterns, multiline) {
+  const texts = supportTexts(root, file, suites);
+  const all = [...patterns, ...aliasGates(texts, multiline)];
+  return texts.some(text => all.some(pattern => pattern.test(text)));
 }
 
 /** The suites Windows runs on every pull request: Windows-named suites and suites gated to Windows directly or through test support. */
 export function windowsRequiredSuites(root, suites) {
   const inventory = new Set(suites);
-  return suites.filter(file => WINDOWS_PATH.test(file) || matches(root, file, inventory, WINDOWS_GATE));
+  return suites.filter(file => WINDOWS_PATH.test(file) || matches(root, file, inventory, WINDOWS_GATE, false));
 }
 
 /** Refuse a selection that leaves out a suite with a Windows-only test, which Linux and macOS would only skip. */
 export function assertWindowsExclusionsPortable(root, suites, selection) {
   const inventory = new Set(suites);
   const selected = new Set(selection);
-  const gated = suites.filter(file => !selected.has(file) && matches(root, file, inventory, WINDOWS_ONLY_SIGNALS));
+  const gated = suites.filter(file => !selected.has(file) && matches(root, file, inventory, WINDOWS_ONLY_SIGNALS, true));
   if (gated.length > 0) throw new Error(`The Windows selection leaves out suites with Windows-only tests: ${gated.join(", ")}`);
 }
 

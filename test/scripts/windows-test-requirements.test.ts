@@ -38,6 +38,9 @@ describe("Windows-required suites", () => {
       "src/a/__tests__/path.win32.test.ts": "// no marker\n",
       "src/a/__tests__/direct.test.ts": "it.runIf(process.platform === \"win32\")(\"x\", () => {});\n",
       "src/a/__tests__/ternary.test.ts": "const itWin = process.platform === \"win32\" ? it : it.skip;\n",
+      "src/a/__tests__/alias.test.ts": "const windows = process.platform === \"win32\";\nit.runIf(windows && ready)(\"x\", () => {});\n",
+      "src/a/__tests__/negated.test.ts": "const windows = process.platform === \"win32\";\nit.runIf(!windows)(\"x\", () => {});\n",
+      "src/a/__tests__/either.test.ts": "const local = process.platform === \"win32\" || process.platform === \"darwin\";\nit.runIf(local)(\"x\", () => {});\n",
       "src/a/__tests__/hold.test.ts": "it.runIf(process.platform === \"darwin\")(\"x\", () => {});\n",
       "src/a/__tests__/posix.test.ts": "describe.skipIf(process.platform === \"win32\")(\"x\", () => {});\n",
       "src/a/__tests__/shell.test.ts": "const shell = process.platform === \"win32\" ? \"PowerShell\" : \"bash\";\n",
@@ -52,7 +55,7 @@ describe("Windows-required suites", () => {
       "test/inner.ts": "describe.skipIf(process.platform !== \"win32\")(\"x\", () => {});\n",
       "src/a/helper.ts": "export const x = it.runIf(process.platform === \"win32\");\n",
     });
-    expect(windowsRequiredSuites(base, Object.keys(files))).toEqual(Object.keys(files).slice(0, 6));
+    expect(windowsRequiredSuites(base, Object.keys(files))).toEqual(Object.keys(files).slice(0, 7));
   });
 
   it("selects the gated and Windows-named default suites without the native tier", () => {
@@ -73,6 +76,7 @@ describe("Windows-required suites", () => {
     ["an early return in the test body", "it(\"x\", () => {\n  if (process.platform !== \"win32\") return;\n  expect(1).toBe(1);\n});\n"],
     ["a negated ternary", "const itWin = process.platform !== \"win32\" ? it.skip : it;\n"],
     ["a Windows-named helper", "itIfWindows(\"x\", () => {});\n"],
+    ["a multi-line gate on a Windows binding", "const windows = process.platform === \"win32\";\nit.runIf(\n  ready &&\n  windows,\n)(\"x\", () => {});\n"],
     ["a gate in imported test support", "import \"./support/gate\";\n"],
   ])("refuses to leave out a suite with %s", (_name, text) => {
     const base = join(tmp, "signals", _name.replaceAll(" ", "-"));
