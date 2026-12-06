@@ -575,14 +575,22 @@ export function registerRecoveryMatrix(
   });
 }
 
+const rotate = <T>(list: readonly T[], start: number): T[] => [...list.slice(start % list.length), ...list.slice(0, start % list.length)];
+
 /**
- * The Windows representatives: one live cell per source and step, with the record state rotating across the steps.
- * They keep the settings directory hold, the DACL home and the source A startup race on a real Windows filesystem.
+ * The Windows representatives: one live cell per source and step. R0, RT and RK take their seeded cells, so every step
+ * runs through checkRecoveryMatrix with an absent payload and with both held payloads (a held reinstall crosses a boot
+ * and reaches the write-through ledger). The payload rotates so source A meets an absent payload, which races
+ * settings.patch against the real settings directory hold. The other sources rotate their record state.
  */
-const WINDOWS_RECOVERY_CELLS = RECOVERY_SOURCES.flatMap(({ source }) => RECOVERY_STEPS.map((step, index) => {
-  const live = recoveryCells.filter((cell) => cell.source === source && cell.step === step
-    && cell.record === RECOVERY_RECORDS[index % RECOVERY_RECORDS.length] && cell.excluded === undefined);
-  const cell = live[(index * 7) % live.length];
+const WINDOWS_RECOVERY_CELLS = RECOVERY_SOURCES.flatMap(({ source }, s) => RECOVERY_STEPS.map((step, t) => {
+  const seeded = source === "R0" || source === "RT" || source === "RK";
+  const payload = RECOVERY_PAYLOADS[(s + t) % RECOVERY_PAYLOADS.length];
+  const live = recoveryCells.filter((cell) => cell.source === source && cell.step === step && cell.payload === payload
+    && cell.excluded === undefined && (!seeded || cell.original));
+  const cell = rotate(RECOVERY_RECORDS, t).flatMap((record) => rotate(RECOVERY_SELECTORS, s + t)
+    .map((selector) => live.find((candidate) => candidate.record === record && candidate.selector === selector)))
+    .find((candidate) => candidate !== undefined);
   if (!cell) throw new Error(`Expected a live recovery cell for source ${source} step ${step}`);
   return cell;
 }));
