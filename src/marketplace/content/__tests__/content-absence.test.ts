@@ -12,6 +12,9 @@ import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-na
 import { retainedCommitsFrom } from "../../sources/retained.js";
 import { SourceSyncer, type SourceSyncOptions } from "../../sources/sync.js";
 import { contentLedgerOrigins } from "../ledger.js";
+import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../../updates/history.js";
+import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
+import { MarketplaceError } from "../../errors.js";
 
 describe("content inventory loss", () => {
   withSourceHostResources();
@@ -33,6 +36,32 @@ describe("content inventory loss", () => {
       expect(await fs.readFile(file)).toEqual(bytes);
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  // The scheduler writes its update history beside the sources before a first content install seals the ledger.
+  it.each([
+    ["no host record", null, "installed"],
+    ["update history", UPDATE_HISTORY_FILE, "installed"],
+    ["service move record", SERVICE_MOVE_RECORD_FILES.production, "installed"],
+    ["staging move record", SERVICE_MOVE_RECORD_FILES.staging, "installed"],
+    ["stray file", "notes.json", "withheld"],
+  ] as const)("installs into a legacy-sealed ledger beside %s", async (_label, file, expected) => {
+    if (process.platform === "win32") await fixture.bootStore();
+    else vi.stubEnv("AVE_HOME", fixture.root);
+    try {
+      const root = join(fixture.root, "marketplaces");
+      await fs.mkdir(root, { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(fixture.root, "packages", "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      if (file === UPDATE_HISTORY_FILE) await updateHistoryStore(join(root, file)).save(emptyUpdateHistory());
+      else if (file) await writeAuthorityFileAtomicAtPath(join(root, file), "{}");
+      const outcome = await fixture.store.install(fixture.staged()).then(() => "installed", (error: unknown) => {
+        if (!(error instanceof MarketplaceError)) throw error;
+        return `${error.code}: ${error.message}`;
+      });
+      expect(outcome).toBe(expected === "installed" ? "installed" : "PACKAGE_ID_CONFLICT: Content recovery requires an admitted repair");
+    } finally {
+      if (process.platform !== "win32") vi.unstubAllEnvs();
     }
   });
 

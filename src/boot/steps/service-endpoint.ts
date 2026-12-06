@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import { telemetryLevel } from "../../shared/telemetry-policy.js";
 import type { TelemetrySettings } from "../../data/settings-store.js";
-import { AVE_SERVICE_BASE_URL, ServiceClient, readPolicyServiceBase } from "../../marketplace/service/client.js";
+import { AVE_SERVICE_BASE_URL, SERVICE_MOVE_RECORD_FILES, ServiceClient, readPolicyServiceBase } from "../../marketplace/service/client.js";
 import { getAdminPolicyPath } from "../../permissions/policy-store.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { aveHome } from "../../shared/ave-home.js";
@@ -34,7 +34,7 @@ export function createServiceClient(
     fetchImpl,
     buildBase: stagingBase ?? AVE_SERVICE_BASE_URL,
     policyBase: () => readPolicyServiceBase(getAdminPolicyPath()),
-    statePath: join(aveHome(), "marketplaces", stagingBase === undefined ? "service.json" : "service.staging.json"),
+    statePath: join(aveHome(), "marketplaces", SERVICE_MOVE_RECORD_FILES[stagingBase === undefined ? "production" : "staging"]),
     appVersion: getAveAppVersion(),
     allowLoopbackHttp: stagingBase !== undefined,
   });

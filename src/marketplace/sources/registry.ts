@@ -412,6 +412,9 @@ export function fsErrorCode(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
+/** The source registry, in the marketplaces root. */
+export const SOURCES_FILE = "sources.json";
+
 export class SourceRegistry {
   private sourcesBytes: Buffer | null = null;
   private rawEntries: unknown[] = [];
@@ -559,7 +562,7 @@ export class SourceRegistry {
   }
 
   private get sourcesPath(): string {
-    return join(this.options.root, "sources.json");
+    return join(this.options.root, SOURCES_FILE);
   }
 
   private statePath(id: string): string {

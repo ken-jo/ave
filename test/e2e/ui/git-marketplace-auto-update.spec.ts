@@ -108,6 +108,20 @@ test.describe('git marketplace automatic updates', () => {
   test('applies a consent-free update by itself and holds one that asks for more for review', async ({ app: seededApp, mainWindow: seededWindow, aveHome, userDataDir, tempHome, launchEnv, t }) => {
     // The seeded plugin registry waits for the home trust review; admit it the way a user does, keeping the scheduler env.
     const { app, mainWindow } = await admitFixturePlugins({ app: seededApp, mainWindow: seededWindow, aveHome, userDataDir, tempHome }, launchEnv);
+    // The scheduler's boot pass also installs the official default plugins when that source is reachable, and each one that
+    // runs with undeclared background effects asks once (since 65404bebc). It can open at any later step; decline it like a user.
+    const backgroundCards: string[] = [];
+    for (const [testId, button] of [
+      ['plugin-background-effects-dialog', t('pluginBackgroundEffectsDialog.cancelButton')],
+      ['plugin-background-effects-upgrade-dialog', t('pluginBackgroundEffectsUpgradeDialog.laterButton')],
+    ] as const) {
+      const card = mainWindow.getByTestId(testId);
+      await mainWindow.addLocatorHandler(card, async () => {
+        backgroundCards.push(`${testId}: ${((await card.textContent()) ?? '').slice(0, 80)}`);
+        await card.getByRole('button', { name: button, exact: true }).click();
+        await expect(card).toBeHidden();
+      });
+    }
     try {
       const preview = await call<SourcePreviewResultView>(mainWindow, 'previewSource', { input: server.url(SOURCE_ID), auth: 'none' });
       if (preview.type !== 'marketplace') throw new Error(`expected a marketplace preview, got ${preview.type}`);
@@ -154,6 +168,10 @@ test.describe('git marketplace automatic updates', () => {
       await expect(sheet.getByTestId('git-marketplace:done')).toBeVisible({ timeout: 60_000 });
       await sheet.getByTestId('git-marketplace:sheet:close').click();
       await closeInlineSettings(app, settings);
-    } finally { await quitElectron(app); }
+    } finally {
+      await test.info().attach('background-effects-cards', { body: JSON.stringify(backgroundCards, null, 2), contentType: 'application/json' });
+      console.log(`[gmau] background effects cards declined: ${JSON.stringify(backgroundCards)}`);
+      await quitElectron(app);
+    }
   });
 });
