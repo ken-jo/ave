@@ -118,6 +118,23 @@ function Parent({ item, onClose = () => {} }: { item: string | null; onClose?: (
   return <HoldWhileClosing>{item && <ItemDialog item={item} onClose={onClose} />}</HoldWhileClosing>;
 }
 
+/** A controlled dialog beside the control that reopens it; the test drives `open` through `control`. */
+function Reopenable({ control }: { control: { setOpen: (open: boolean) => void } }) {
+  const [open, setOpen] = useState(true);
+  control.setOpen = setOpen;
+  return (
+    <>
+      <button type="button">return here</button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogTitle>t</DialogTitle>
+          <DialogDescription>d</DialogDescription>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 describe("HoldWhileClosing", () => {
   it("keeps a dialog its parent dropped on screen, closed and from its last props, until its exit ends", () => {
     stubExitAnimation();
@@ -158,6 +175,24 @@ describe("HoldWhileClosing", () => {
     const open = screen.getAllByRole("dialog").filter((node) => node.dataset.state === "open");
     expect(open).toHaveLength(1);
     expect(open[0]).toHaveTextContent("draft for Export plan");
+  });
+
+  it("a press that lands while the dialog exits does not close the dialog that press reopens", async () => {
+    stubExitAnimation();
+    const control: { setOpen: (open: boolean) => void } = { setOpen: () => {} };
+    render(<Reopenable control={control} />);
+    // Radix arms its outside-press listener a task after mount.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    act(() => control.setOpen(false));
+    expect(screen.getByRole("dialog", { hidden: true })).toHaveAttribute("data-motion-exiting");
+    // Radix defers a left press outside to the click that ends it. In the app the button's click handler reopens the dialog
+    // and React commits that before the click reaches the document, so play the press, the committed reopen, then the click.
+    const press = screen.getByRole("button", { name: "return here", hidden: true });
+    fireEvent.pointerDown(press, { button: 0 });
+    act(() => control.setOpen(true));
+    fireEvent.click(press);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "open");
   });
 
   it("closes through the dialog's own close as well, and the parent's drop then plays out", () => {

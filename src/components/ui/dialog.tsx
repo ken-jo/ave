@@ -148,11 +148,33 @@ interface DialogContentProps
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, size, ...props }, ref) => {
+>(({ className, size, onPointerDownOutside, ...props }, ref) => {
   // The wrapper renders while the dialog is closed too; only the content NODE exists while it is open (Radix unmounts it
   // after the exit animation), so the node's attach and detach are what count as the modal opening and closing.
   const attach = React.useContext(HoldContext)?.attach;
   const open = React.useContext(DialogOpenContext);
+  // Radix defers a left press outside to the click that ends it, and an exiting content still listens. A press that
+  // starts while the dialog exits (say, on the control that opens it again) would then dismiss the dialog its own click
+  // just reopened, so each press keeps the state it started in and only a press begun while open may dismiss.
+  const openRef = React.useRef(open);
+  React.useLayoutEffect(() => {
+    openRef.current = open;
+  }, [open]);
+  const pressesWhileClosed = React.useRef(new WeakSet<Event>());
+  React.useEffect(() => {
+    const note = (event: PointerEvent) => {
+      if (!openRef.current) pressesWhileClosed.current.add(event);
+    };
+    document.addEventListener("pointerdown", note, true);
+    return () => document.removeEventListener("pointerdown", note, true);
+  }, []);
+  const pointerDownOutside = React.useCallback<NonNullable<DialogContentProps["onPointerDownOutside"]>>((event) => {
+    if (pressesWhileClosed.current.has(event.detail.originalEvent)) {
+      event.preventDefault();
+      return;
+    }
+    onPointerDownOutside?.(event);
+  }, [onPointerDownOutside]);
   const releaseRef = React.useRef<(() => void) | null>(null);
   const contentRef = React.useCallback((node: HTMLDivElement | null) => {
     releaseRef.current?.();
@@ -174,6 +196,7 @@ const DialogContent = React.forwardRef<
         ref={contentRef}
         className={cn(dialogContentVariants({ size }), className)}
         {...props}
+        onPointerDownOutside={pointerDownOutside}
         // An exiting dialog is no longer the target of anything, keyboard included (Motion: never block input), and no
         // locator or role query counts it next to the live one (Motion: locator hygiene).
         inert={!open}
