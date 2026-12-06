@@ -111,15 +111,51 @@ function assertRoleSet(label: string, expected: readonly string[], actual: Recor
 
 const isHex = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 
+/** The same colour `dL` lighter (or darker) in OKLCH, hue and chroma kept; `mix()` can only move toward the foreground. */
+function step(hex: string, dL: number): string {
+  if (dL === 0) return hex;
+  const color = hexToOklch(hex);
+  return oklchToHex({ ...color, l: Math.min(1, Math.max(0, color.l + dL)) });
+}
+
+/**
+ * Depth steps per shell, in OKLCH lightness from the scheme background (docs/DESIGN.md, Depth). Light planes are the
+ * brightest step and every recess sits below them; dark planes step up from the canvas and recesses step below it.
+ * A convex control is the plane at its top and `raiseBottom` below it at its foot.
+ *
+ * The steps are bounded by the existing ground ladder of the lowest-contrast scheme in each shell (solarized and
+ * tokyo-night-day in light, solarized in dark): a deeper light ground or a brighter dark ground would re-solve the
+ * danger and approval colours, which never change. The separation floor (1.06:1 between neighbouring grounds) bounds
+ * them from the other side; both are asserted in theme/__tests__/schemes.test.ts.
+ */
+const DEPTH_STEPS = {
+  light: { canvas: -0.025, card: 0, sink: -0.04, sinkSoft: -0.035, raiseBottom: -0.015 },
+  dark: { canvas: 0, card: 0.04, sink: -0.045, sinkSoft: -0.025, raiseBottom: -0.015 },
+} as const;
+
+/** The opaque depth grounds. Every one joins the contrast solver's surface set, so text stays readable on each. */
+function depthGrounds(background: string, dark: boolean) {
+  const steps = dark ? DEPTH_STEPS.dark : DEPTH_STEPS.light;
+  const card = step(background, steps.card), canvas = step(background, steps.canvas);
+  // The main session panel sits between the plane and the canvas; it is flat, never recessed.
+  const main = oklchToHex(mixOklch(hexToOklch(card), hexToOklch(canvas), 0.5));
+  return {
+    card, canvas, "surface-main": main,
+    sink: step(background, steps.sink), "sink-soft": step(background, steps.sinkSoft),
+    "raise-top": card, "raise-bottom": step(card, steps.raiseBottom),
+  };
+}
+
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   assertRoleSet(`terminal palette for ${scheme.id}`, TERMINAL_ROLES, scheme.terminal as unknown as Record<string, unknown>, isHex);
   const dark = scheme.shell === "dark";
   const palette = scheme.terminal;
   const bg = hexToOklch(palette.background), fg = hexToOklch(palette.foreground);
   const mix = (t: number) => oklchToHex(mixOklch(bg, fg, t));
+  const depth = depthGrounds(palette.background, dark);
   const surfaceHex = {
     background: palette.background,
-    card: mix(0.025),
+    ...depth,
     popover: mix(0.055),
     muted: mix(0.065),
     secondary: mix(0.075),
@@ -144,10 +180,12 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   const readableOn = (color: string) => contrastRatio("#ffffff", color) >= contrastRatio("#111111", color) ? "#ffffff" : "#111111";
   // The worst neutral material at the default cover bounds every supported tint
   // above it. Include opaque theme surfaces for selected rows and status-dot rings.
+  // The glass tint paints `surface`, not the plane: the plane's step is a depth cue for opaque windows, and the tint
+  // stays on the ladder the glass status colours were solved for.
   const material = dark ? 140 : 168;
   const roundGround = dark ? Math.ceil : Math.floor;
   const glassGround = `#${[1, 3, 5].map((offset) => roundGround(
-    Number.parseInt(surfaceHex.card.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
+    Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
     + material * (1 - DEFAULT_GLASS_TINT / 100),
   ).toString(16).padStart(2, "0")).join("")}`;
   const glassStatus = Object.fromEntries(Object.entries(status).flatMap(([key, color]) => {
@@ -182,6 +220,11 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     ...Object.fromEntries(([["action-view", palette.magenta], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
       .map(([key, hue]) => [key, readableColor(hue, surfaces, 4.5, dark, `${scheme.id}/${key}`)])),
     "border-subtle": mix(0.10), "border-strong": strong,
+    // The command button's gradient top: a step off the primary fill, toward the ground it sits on.
+    "primary-top": step(foreground, dark ? -0.04 : 0.08),
+    // The one shadow ink every depth recipe draws with, and the bevel highlight a convex control catches.
+    "shadow-ink": dark ? "#000000" : oklchToHex({ l: 0.2, c: Math.min(fg.c, 0.03), h: fg.h }),
+    "depth-lip": dark ? foreground : surfaceHex.card,
   };
   // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
   // palette hue over the surface for the badge, and keep the hue as text readable on that wash and on every surface.

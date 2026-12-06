@@ -1183,7 +1183,7 @@
  * `html[data-glass]` is set by preload when main created the window with the
  * system material behind it (`window-chrome.ts`: macOS vibrancy or Windows
  * Mica, reduce-transparency off). The window ground — body, the main column, the title band — goes
- * clear so the material shows; the sidebar rail and list paint the card
+ * clear so the material shows; the sidebar rail and list paint the surface
  * colour over it at `--glass-tint-alpha`; the chat tiles stay opaque (their
  * own `bg-card`), as do headers, the terminal and every popover.
  *
@@ -1199,10 +1199,10 @@
  * The rules sit outside every cascade layer so they outrank the `bg-*`
  * utilities on the same elements without `!important`.
  *
- * `--glass-tint-alpha` — how much of the card colour covers the material —
+ * `--glass-tint-alpha` — how much of the surface colour covers the material —
  * is set by `applyAppearance` from the user's `appearance.glassTint` slider,
  * as percent cover in both shells (`glassTintAlpha`): 0 leaves the material
- * bare, 100 paints an opaque card, and the default is 40. */
+ * bare, 100 paints an opaque surface, and the default is 40. */
 html[data-glass],
 html[data-glass] body,
 html[data-glass] .ave-glass-clear {
@@ -1220,7 +1220,7 @@ html[data-glass] .ave-glass-tint {
   --info-foreground: var(--glass-info-foreground);
   --emphasis: var(--glass-emphasis);
   color: hsl(var(--foreground));
-  background-color: hsl(var(--card) / var(--glass-tint-alpha));
+  background-color: hsl(var(--surface) / var(--glass-tint-alpha));
 }
 /* Explicit alpha and archived/disabled content opacity must not weaken a glass label.
  * Filled badges use paired glass status ink; portalled popovers retain normal tokens. */
