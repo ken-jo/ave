@@ -140,16 +140,17 @@ const DEV_PROFILE_NAME = process.env.AVE_DEV_PROFILE_NAME || `Electron-Ave-Dev-$
 const binDir = resolve(repoRoot, "node_modules/.bin");
 const mainOutput = resolve(repoRoot, "dist/src/main/main.js");
 // Dev and shipped builds share the asset registry and the preload table.
-const copyAssets = [
-  ...resolveBuildAssets(repoRoot, "app-shell").map((asset) => ({ ...asset, tag: "html" })),
-  ...resolveBuildAssets(repoRoot, "runtime-script").map((asset) => ({ ...asset, tag: "runtime-script" })),
-];
+const copyAssets = resolveBuildAssets(repoRoot).map((asset) => ({
+  ...asset,
+  tag: asset.category === "app-shell" ? "html" : asset.category,
+}));
 const preloads = JSON.parse(readFileSync(resolve(repoRoot, "src/shared/preload-bundles.json"), "utf8"));
 const preloadBundle = (bundle) => ({ entry: bundle.entry, out: `dist/src/${bundle.file}`, platform: "node" });
 // esbuild watchers, in readiness order after main.
 const devBundles = [
   { tag: "preload", label: "Preload (esbuild)", ...preloadBundle(preloads.preload) },
   { tag: "mcp-app-preload", label: "App preload (esbuild)", ...preloadBundle(preloads.mcpAppPreload) },
+  { tag: "dock-preload", label: "Dock preload (esbuild)", ...preloadBundle(preloads.floatingDockPreload) },
   { tag: "dock", label: "Floating dock (esbuild)", entry: "src/floating-dock-window.tsx", out: "dist/src/floating-dock-window.js", platform: "browser" },
   { tag: "renderer", label: "Renderer (esbuild)", entry: "src/renderer.tsx", out: "dist/src/renderer.js", platform: "browser" },
 ];
