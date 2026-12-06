@@ -66,6 +66,33 @@ describe("useInputStatusRow", () => {
     expect(unsubscribe).toHaveBeenCalled();
   });
 
+  it("counts only this chat's recent denials and recounts on each change", async () => {
+    const denial = (id: string, sessionId?: string) => ({
+      id, ts: "2026-12-06T00:00:00.000Z", toolName: "write_file", source: "builtin", category: "write",
+      inputSummary: "a.txt", reason: "denied", rerunAvailable: false, ...(sessionId ? { sessionId } : {}),
+    });
+    let entries = [denial("d1", "chat-a"), denial("d2", "chat-b"), denial("d3")];
+    let changed!: (summary: { total: number }) => void;
+    window.ave.permission = {
+      getMode: vi.fn(async () => ({ mode: "strict" })),
+      recentlyDeniedList: vi.fn(async () => ({ ok: true, entries })),
+      onRecentlyDeniedChanged: vi.fn((callback) => { changed = callback; return () => {}; }),
+      sandboxCapability: vi.fn(async () => null),
+    } as unknown as AvePermissionApi;
+    const api = apiWith(fakeAppSettings());
+    const { result, rerender } = renderHook(({ sessionId }) => useInputStatusRow(api, sessionId), {
+      initialProps: { sessionId: "chat-a" as string | null },
+    });
+    await waitFor(() => expect(result.current.pendingApprovals).toBe(1));
+    entries = [...entries, denial("d4", "chat-a"), denial("d5", "chat-b")];
+    act(() => changed({ total: entries.length }));
+    await waitFor(() => expect(result.current.pendingApprovals).toBe(2));
+    rerender({ sessionId: "chat-b" });
+    await waitFor(() => expect(result.current.pendingApprovals).toBe(2));
+    rerender({ sessionId: "chat-new" });
+    await waitFor(() => expect(result.current.pendingApprovals).toBe(0));
+  });
+
   it.each([
     [{ kind: "subscription", provider: "claude-code" }, `Claude · ${t("llmTab.cliDefaultModel")}`],
     [{ kind: "subscription", provider: "claude-code", model: "claude-sonnet-5-5" }, "Claude · claude-sonnet-5-5"],

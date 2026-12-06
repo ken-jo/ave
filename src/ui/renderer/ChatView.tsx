@@ -787,7 +787,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     );
   }, [contextBudget, costBadgeClass, costEstimate, effectiveBudget, tpmLimit, usageAvailable, usedTokens]);
 
-  const inputStatusRow = useInputStatusRow(api);
+  const inputStatusRow = useInputStatusRow(api, currentSessionId);
   const onOpenModelSettings = useCallback(() => onOpenSettings("llm"), [onOpenSettings]);
   const onOpenInputPermissions = useCallback(() => onOpenSettings("permissions"), [onOpenSettings]);
 

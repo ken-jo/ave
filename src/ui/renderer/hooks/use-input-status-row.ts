@@ -18,7 +18,7 @@ export interface InputStatusRow {
   activeChatModel: ActiveChatModel | null;
   /** Permission policy mode for per-mode text color + label. */
   permissionMode: ExecutionModeDisplay;
-  /** Recent denial count (appended to the permission cell). */
+  /** Recent denials in this chat (appended to the permission cell). */
   pendingApprovals: number;
   /** Host-issued shell execution status, independent of the desired setting. */
   sandboxCapability?: SandboxCapabilityInfo | null;
@@ -26,7 +26,8 @@ export interface InputStatusRow {
   refreshSandboxStatus?: () => void;
 }
 
-export function useInputStatusRow(api: AveApi): InputStatusRow {
+/** `sessionId` is the composer's chat; a chat with none yet has no denials of its own. */
+export function useInputStatusRow(api: AveApi, sessionId?: string | null): InputStatusRow {
   const [vendorModel, setVendorModel] = useState("");
   const [activeChatModel, setActiveChatModel] = useState<ActiveChatModel | null>(null);
   const [permissionMode, setPermissionMode] = useState<ExecutionModeDisplay>("unknown");
@@ -97,23 +98,33 @@ export function useInputStatusRow(api: AveApi): InputStatusRow {
       }
     })();
 
-    void (async () => {
-      try {
-        const result = await perm.recentlyDeniedList();
-        if (!cancelled && result.ok) setPendingApprovals(result.entries.length);
-      } catch { if (!cancelled) setPendingApprovals(0); }
-    })();
-    const unsubs: Array<() => void> = [];
-    const offHistory = perm.onRecentlyDeniedChanged((summary) => setPendingApprovals(summary.total));
-    unsubs.push(offHistory);
     const offMode = perm.onModeChanged?.((next) => setPermissionMode(normalizeExecutionMode(next)));
-    if (offMode) unsubs.push(offMode);
-
     return () => {
       cancelled = true;
-      for (const u of unsubs) u();
+      offMode?.();
     };
   }, [api]);
+
+  // The history is app-wide and its change event carries only the app-wide total, so every change is recounted for this chat.
+  useEffect(() => {
+    const perm = window.ave?.permission;
+    if (!perm) return;
+    let generation = 0;
+    const recount = async () => {
+      const mine = ++generation;
+      if (!sessionId) { setPendingApprovals(0); return; }
+      try {
+        const result = await perm.recentlyDeniedList();
+        if (mine === generation && result.ok) setPendingApprovals(result.entries.filter((entry) => entry.sessionId === sessionId).length);
+      } catch { if (mine === generation) setPendingApprovals(0); }
+    };
+    void recount();
+    const offHistory = perm.onRecentlyDeniedChanged(() => { void recount(); });
+    return () => {
+      generation += 1;
+      offHistory();
+    };
+  }, [api, sessionId]);
 
   return { vendorModel, activeChatModel, permissionMode, pendingApprovals, sandboxCapability, sandboxStatusQueryFailed, refreshSandboxStatus };
 }
