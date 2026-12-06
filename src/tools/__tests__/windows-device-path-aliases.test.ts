@@ -180,10 +180,12 @@ const allowed = (decision: string) => decision.startsWith("allow/");
 const admission = (row: { decision: string; checked?: boolean; content?: string }) =>
   row.decision === "deny/credential-store" || (row.checked === false && /\(rule: sensitive-paths\//u.test(row.content ?? "")) ? "credential-store" : row.decision;
 type Kind = "plain" | "alias" | "unproven";
+// One spelling per class: windows-path-facts classifies every spelling of the shared table, and this layer branches only
+// on the class. The other loopback host and the other opaque device forms are replayed through the shells further down.
 const SPELLINGS: ReadonlyArray<[string, Kind, Spelling]> = [
   ["plain", "plain", plain => plain],
-  ...ALIASES.map(([label, spell]) => [label, "alias", spell] as [string, Kind, Spelling]),
-  ...UNPROVEN.map(([label, spell]) => [label, "unproven", spell] as [string, Kind, Spelling]),
+  ...ALIASES.filter(([label]) => !label.includes("127.0.0.1")).map(([label, spell]) => [label, "alias", spell] as [string, Kind, Spelling]),
+  ...UNPROVEN.slice(0, 1).map(([label, spell]) => [label, "unproven", spell] as [string, Kind, Spelling]),
 ];
 const CASES = MODES.flatMap(mode => SPELLINGS.map(([label, kind, spell]) => ({ mode, label, kind, spell })));
 const shellRead = (dialect: "powershell" | "bash", path: string) =>
