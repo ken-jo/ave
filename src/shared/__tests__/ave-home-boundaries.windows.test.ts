@@ -1008,8 +1008,9 @@ public static class NativeShortPath {
       const privacy = ensureAveHomePrivate(dir);
       expect(privacy, JSON.stringify(privacy)).toMatchObject({ enforcement: "win32-dacl", removedRootAces: 1 });
       expect(guests(dir)).toEqual([]);
-      for (const path of [...files, dirname(files[0]!), dirname(files[1]!)]) expect(guests(path), path).toEqual([]);
-      const user = readWindowsDirectoryDacls([dir])[0]!.currentUserSid!;
+      const [memory = "", registry = ""] = files;
+      for (const path of [...files, dirname(memory), dirname(registry)]) expect(guests(path), path).toEqual([]);
+      const user = readWindowsDirectoryDacls([dir])[0]?.currentUserSid ?? "";
       for (const file of files) expect(sidsOf(file)).toEqual([`${user}:True`]);
       expect(guests(outside)).toEqual([`${GUESTS}:False`]);
       expect(guests(join(outside, "keep.txt"))).toEqual([`${GUESTS}:True`]);

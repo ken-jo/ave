@@ -710,7 +710,8 @@ describe("Windows owner and ACL overlay", () => {
     });
     try {
       setProcessPlatform("win32");
-      const review = getAveHomeTrustReview()!;
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-read", approvable: false });
       expect(() => approveAveHomeTrustItems(review.snapshotId, ["memories/MEMORY.md"]))
         .toThrowError(expect.objectContaining({ code: "not-approvable", message: expect.stringContaining("repair its permissions") }));
@@ -719,7 +720,7 @@ describe("Windows owner and ACL overlay", () => {
       expect(repair).toHaveBeenCalledWith(dir, ["memories", "MEMORY.md"]);
       expect(readFileSync(memory, "utf8")).toBe("user notes");
       // R1: the clean evidence read now does not restore trust this run; the row says so until the next boot.
-      expect(getAveHomeTrustReview()!.rows.find((entry) => entry.key === "memories/MEMORY.md"))
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md"))
         .toMatchObject({ reason: "foreign-read", approvable: false, accessRepaired: true });
     } finally {
       dacls.override = undefined;
@@ -737,10 +738,11 @@ describe("Windows owner and ACL overlay", () => {
     const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockReturnValue({ rewritten: 1, left: 0, unfinished: false });
     try {
       setProcessPlatform("win32");
-      const review = getAveHomeTrustReview()!;
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-access" });
       expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
-      expect(getAveHomeTrustReview()!.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
     } finally {
       dacls.override = undefined;
       repair.mockRestore();

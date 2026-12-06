@@ -80,22 +80,22 @@ describe("HomeContentReview", () => {
   });
 
   it("offers a permission repair, never removal, for a row whose only problem is another account's access", async () => {
-    const access = review({ rows: [
-      { key: "memories/MEMORY.md", path: "/home/u/.ave/memories/MEMORY.md", kind: "file", reason: "foreign-read", approvable: false },
-      { key: "AGENTS.md", path: "/home/u/.ave/AGENTS.md", kind: "file", reason: "foreign-access", approvable: false },
-    ] });
-    const repaired = review({ rows: [{ ...access.rows[0]!, accessRepaired: true }, access.rows[1]!] });
+    const readable = { key: "memories/MEMORY.md", path: "/home/u/.ave/memories/MEMORY.md", kind: "file", reason: "foreign-read", approvable: false } as const;
+    const writable = { key: "AGENTS.md", path: "/home/u/.ave/AGENTS.md", kind: "file", reason: "foreign-access", approvable: false } as const;
+    const access = review({ rows: [readable, writable] });
+    const repaired = review({ rows: [{ ...readable, accessRepaired: true }, writable] });
     install(access, repaired);
     const homeTrustRepairAccess = vi.fn(async () => ({ ok: true }));
     (window as unknown as { ave: { permission: Record<string, unknown> } }).ave.permission.homeTrustRepairAccess = homeTrustRepairAccess;
     render(<HomeContentReview />);
     await screen.findByTestId("home-trust-review");
-    const rows = screen.getAllByTestId("home-trust-row");
-    expect(rows[0]!.textContent).toContain(t("permissionsTab.homeTrustReasonForeignRead"));
-    expect(rows[1]!.textContent).toContain(t("permissionsTab.homeTrustReasonForeignAccess"));
-    const repairs = screen.getAllByTestId("home-trust-repair-access");
-    expect(repairs).toHaveLength(2);
-    await act(async () => { fireEvent.click(repairs[0]!); });
+    expect(screen.getAllByTestId("home-trust-row").map((row) => row.textContent)).toEqual([
+      expect.stringContaining(t("permissionsTab.homeTrustReasonForeignRead")),
+      expect.stringContaining(t("permissionsTab.homeTrustReasonForeignAccess")),
+    ]);
+    const [repairRead, repairWrite] = screen.getAllByTestId("home-trust-repair-access");
+    expect(repairWrite).toBeTruthy();
+    await act(async () => { if (repairRead) fireEvent.click(repairRead); });
     expect(homeTrustRepairAccess).toHaveBeenCalledWith("snap-1", "memories/MEMORY.md");
     await screen.findByTestId("home-trust-access-repaired");
     expect(screen.getAllByTestId("home-trust-repair-access")).toHaveLength(1);

@@ -859,9 +859,9 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ anchor, segments, budgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS }) }),
   }));
-  const [rewritten, left, unfinished] = String(output).trim().split(" ").map(Number);
+  const [rewritten = Number.NaN, left = Number.NaN, unfinished = Number.NaN] = String(output).trim().split(" ").map(Number);
   if (![rewritten, left, unfinished].every((value) => Number.isInteger(value))) throw new Error("Permission repair returned an invalid result");
-  return { rewritten: rewritten!, left: left!, unfinished: unfinished === 1 };
+  return { rewritten, left, unfinished: unfinished === 1 };
 }
 
 export function acknowledgeHomeBoundaryRepair(home: string, path: string): void {
