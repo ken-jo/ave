@@ -101,12 +101,17 @@ export function createStageWorkspacesMatcher(): (path: string) => boolean {
       memo.set("homes", homes);
     }
     // This matcher applies a protection floor, including to case variants.
-    if (process.platform === "win32") return homes.some(home => isWindowsPathAtOrUnder(resolve(path), join(home, "worktrees")));
+    if (process.platform === "win32") return homes.some(home => isWindowsPathAtOrUnder(win32Opened(resolve(path)), win32Opened(join(home, "worktrees"))));
     const fold = (value: string): string => process.platform === "darwin" ? value.toLowerCase() : value;
     return homes.some(home => below(fold(home), fold(resolve(path)))?.[0] === "worktrees");
   });
   if (process.platform !== "win32") match(resolve(aveHome()));
   return match;
+}
+
+// Win32 trims trailing dots and spaces from each component, so `worktrees.` opens `worktrees`.
+function win32Opened(path: string): string {
+  return path.split(/[\\/]/u).map(component => component === "." || component === ".." ? component : component.replace(/[. ]+$/u, "")).join("\\");
 }
 
 export function isStageWorkspacesPath(path: string): boolean {
