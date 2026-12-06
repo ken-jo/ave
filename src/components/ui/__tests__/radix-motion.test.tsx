@@ -208,6 +208,59 @@ describe("HoldWhileClosing", () => {
     expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "open");
   });
 
+  it("reopens a menu and a popover pressed again while their last close still plays", async () => {
+    const realStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = realStyle(element);
+      if (!(element instanceof HTMLElement) || !element.matches(".ave-float")) return style;
+      return new Proxy(style, {
+        get: (target, prop) => prop === "animationName"
+          ? element.dataset.state === "closed" ? "ave-exit-float" : "ave-enter-float"
+          : Reflect.get(target, prop),
+      });
+    });
+    onTestFinished(() => computed.mockRestore());
+    render(
+      <>
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger>add</DropdownMenuTrigger>
+          <DropdownMenuContent><DropdownMenuItem>browser</DropdownMenuItem></DropdownMenuContent>
+        </DropdownMenu>
+        <Popover>
+          <PopoverTrigger>details</PopoverTrigger>
+          <PopoverContent>body</PopoverContent>
+        </Popover>
+      </>,
+    );
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const trigger = screen.getByRole("button", { name: "add" });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    await settle();
+    fireEvent.click(screen.getByRole("menuitem", { name: "browser" }));
+    await settle();
+    // Closed, still on screen for its exit.
+    expect(document.querySelector('[role="menu"]')).toHaveAttribute("data-state", "closed");
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.pointerUp(trigger, { button: 0 });
+    fireEvent.click(trigger);
+    await settle();
+    expect(screen.getByRole("menu")).toHaveAttribute("data-state", "open");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await settle();
+
+    const details = screen.getByRole("button", { name: "details" });
+    fireEvent.click(details);
+    await settle();
+    fireEvent.click(details);
+    await settle();
+    expect(screen.getByText("body").closest("[data-state]")).toHaveAttribute("data-state", "closed");
+    fireEvent.pointerDown(details, { button: 0 });
+    fireEvent.pointerUp(details, { button: 0 });
+    fireEvent.click(details);
+    await settle();
+    expect(screen.getByText("body").closest("[data-state]")).toHaveAttribute("data-state", "open");
+  });
+
   it("listens for presses on the document only while its content is on screen, open or exiting", () => {
     stubExitAnimation();
     const added = vi.spyOn(document, "addEventListener");
