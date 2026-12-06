@@ -7,7 +7,8 @@ import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, watch, copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { waitForAllFirstBuilds } from "./lib/dev-watcher-gate.mjs";
-import { shouldRelaunchDevChild } from "./lib/dev-relaunch-policy.mjs";
+import { devRunnerExitCode, shouldRelaunchDevChild } from "./lib/dev-relaunch-policy.mjs";
+import { ensureGeneratedAssets } from "./lib/generated-assets.mjs";
 import { resolveBuildAssets } from "./lib/build-assets.mjs";
 import { ensureElectronNativeModules } from "./lib/electron-native-modules.mjs";
 import { windowsPathKindSourceDigest } from "./lib/windows-path-kind-build.mjs";
@@ -449,8 +450,9 @@ function launchElectron() {
       launchElectron();
       return;
     }
+    // A failed boot or crash fails the launcher too, so a caller sees it.
     if (!shuttingDown && !restartInFlight && signal !== "SIGTERM" && signal !== "SIGKILL") {
-      shutdown(0);
+      shutdown(devRunnerExitCode(code, signal));
     }
   });
 }
@@ -543,6 +545,15 @@ process.on("exit", () => {
 
 async function main() {
   log("dev", "AVE_DEV=1");
+  // A fresh worktree has no generated branding assets (the tray icon among them): generate them, or stop before anything
+  // launches.
+  try {
+    ensureGeneratedAssets({ cwd: repoRoot, tag: "dev-assets", log: (line) => log("assets", line) });
+  } catch (err) {
+    log("dev", err.message);
+    await shutdown(1);
+    return;
+  }
   ensureElectronNativeModules({
     repoRoot,
     log: (message) => log("native", message),
