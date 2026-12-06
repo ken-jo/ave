@@ -322,9 +322,22 @@ export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly
   const roots = pluginOwnedReadRoots().map(windowsDriveSpelling);
   const own = [join(pluginsRoot, pluginId), join(cacheRoot, pluginId)].map(windowsDriveSpelling);
   if (!isDefinedList(roots) || !isDefinedList(own)) return [...paths];
+  // Win32 trims a trailing dot or space and opens an 8.3 alias as its long name, so such a component where a root's path
+  // continues may name that root's own component; it is refused rather than compared as written.
+  const respelled = (segment: string): boolean => segment !== "." && segment !== ".." && (/[. ]$/u.test(segment) || /~\d+(?:\.|$)/u.test(segment));
+  const respellsRoot = (path: string): boolean => {
+    if (process.platform !== "win32") return false;
+    const segments = fold(path).split(sep);
+    return roots.some((root) => {
+      const rootSegments = fold(root).split(sep);
+      return segments.some((segment, index) => index <= rootSegments.length && respelled(segment) && segment !== rootSegments[index]
+        && segments.slice(0, index).every((prefix, at) => prefix === rootSegments[at]));
+    });
+  };
   return paths.filter((spelled) => {
     const path = windowsDriveSpelling(spelled);
     return path === undefined
+      || respellsRoot(path)
       || roots.some((root) => within(root, path))
       || (roots.some((root) => within(path, root)) && !own.some((ownRoot) => within(path, ownRoot)));
   });
