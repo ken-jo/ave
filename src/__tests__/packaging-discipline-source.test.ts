@@ -1205,9 +1205,11 @@ describe("installer smoke and packaging discipline", () => {
     );
     expect(readRepoFile(".bun-version")).toMatch(/^\d+\.\d+\.\d+\n$/u);
     const ci = readRepoFile(".github/workflows/ci.yml");
-    const ciSetups = ci.match(/uses: \.\/ave\/\.github\/actions\/setup-bun\n/gu)?.length ?? 0;
+    const dependencies = readRepoFile(".github/actions/setup-linux-ci-dependencies/action.yml");
+    const ciSetupSource = ci + dependencies;
+    const ciSetups = ciSetupSource.match(/uses: \.\/ave\/\.github\/actions\/setup-bun\n/gu)?.length ?? 0;
     expect(ciSetups).toBeGreaterThan(0);
-    expect(ci.match(/bun-version-file: ave\/\.bun-version\n/gu)?.length).toBe(ciSetups);
+    expect(ciSetupSource.match(/bun-version-file: ave\/\.bun-version\n/gu)?.length).toBe(ciSetups);
     for (const name of readdirSync(resolve(root, ".github/workflows")).filter((entry) => /\.ya?ml$/u.test(entry))) {
       expect(
         readRepoFile(`.github/workflows/${name}`),
@@ -1722,9 +1724,15 @@ describe("installer smoke and packaging discipline", () => {
     expect(job.if).toBeUndefined();
     expect(job["continue-on-error"]).not.toBe(true);
     expect(job.steps.some((step: Record<string, unknown>) => String(step.uses).startsWith("actions/checkout@"))).toBe(true);
-    expect(job.steps.some((step: Record<string, unknown>) => step.uses === "./ave/.github/actions/setup-bun")).toBe(true);
-    expect(job.steps.some((step: Record<string, unknown>) => step.run === "bun install --frozen-lockfile")).toBe(true);
-    for (const step of job.steps) {
+    const setup = job.steps.find((step: Record<string, unknown>) => step.uses === "./ave/.github/actions/setup-linux-ci-dependencies");
+    expect(Boolean(setup)).toBe(name === "gate-core");
+    expect(setup?.if).toBeUndefined();
+    const steps = setup
+      ? parseYaml(readRepoFile(".github/actions/setup-linux-ci-dependencies/action.yml")).runs.steps
+      : job.steps;
+    expect(steps.some((step: Record<string, unknown>) => step.uses === "./ave/.github/actions/setup-bun")).toBe(true);
+    expect(steps.some((step: Record<string, unknown>) => step.run === "bun install --frozen-lockfile")).toBe(true);
+    for (const step of [...job.steps, ...steps]) {
       expect(step.if === undefined || (String(step.uses).startsWith("actions/cache@") &&
         step.if === "steps.node-modules-cache.outputs.cache-hit != 'true'")).toBe(true);
     }
@@ -1984,16 +1992,22 @@ describe("installer smoke and packaging discipline", () => {
     const source = readRepoFile(".github/workflows/ci.yml");
     const workflow = parseYaml(source);
     const steps = workflow.jobs[jobId].steps;
-    const install = steps.find((step: { uses?: string }) => step.uses === "./ave/.github/actions/linux-packages");
+    const sandbox = steps.find((step: { uses?: string }) => step.uses === "./ave/.github/actions/prepare-vitest-sandbox");
+    expect(Boolean(sandbox)).toBe(jobId === "vitest");
+    expect(sandbox?.if).toBeUndefined();
+    const preparation = sandbox
+      ? parseYaml(readRepoFile(".github/actions/prepare-vitest-sandbox/action.yml")).runs.steps
+      : steps;
+    const install = preparation.find((step: { uses?: string }) => step.uses === "./ave/.github/actions/linux-packages");
     expect(install).toMatchObject({ with: { packages, commands } });
     expect(install.if).toBe(gate);
-    const runtime = steps.filter((step: { name?: string }) => [
+    const runtime = preparation.filter((step: { name?: string }) => [
       "Allow unprivileged user namespaces", "Prove the sandbox backend",
     ].includes(step.name ?? ""));
     expect(runtime).toHaveLength(2);
     for (const step of runtime) {
       expect(step.if).toBe(gate);
-      expect(steps.indexOf(step)).toBeGreaterThan(steps.indexOf(install));
+      expect(preparation.indexOf(step)).toBeGreaterThan(preparation.indexOf(install));
     }
     expect(runtime[0].run).toContain("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0");
     expect(runtime[1].run).toContain("bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc /bin/true");
@@ -2003,7 +2017,7 @@ describe("installer smoke and packaging discipline", () => {
     // cannot start fails instead of skipping them.
     const tests = steps.findIndex((step: { run?: string }) =>
       step.run?.includes(jobId === "vitest" ? "bun run test:ci" : "bun run test --"));
-    expect(tests).toBeGreaterThan(steps.indexOf(runtime[1]));
+    expect(tests).toBeGreaterThan(steps.indexOf(sandbox ?? runtime[1]));
     expect(steps[tests].env?.AVE_REQUIRE_SANDBOX_CASES).toBe("1");
     const mustRun = JSON.parse(readRepoFile("config/ci-must-run-tests.json")) as { groups: Record<string, string[]> };
     expect(mustRun.groups.permissions).toContain("src/permissions/");
@@ -2030,7 +2044,10 @@ describe("installer smoke and packaging discipline", () => {
 
   it.each(["vitest", "linux-confinement-tests"])("installs and saves packages before dependency code in %s", (jobId) => {
     const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const steps = workflow.jobs[jobId].steps;
+    const steps = workflow.jobs[jobId].steps.flatMap((step: { uses?: string }) =>
+      /\/(?:prepare-vitest-sandbox|setup-linux-ci-dependencies)$/u.test(step.uses ?? "")
+        ? parseYaml(readRepoFile(`${step.uses?.slice("./ave/".length)}/action.yml`)).runs.steps
+        : [step]);
     const install = steps.find((step: { uses?: string }) => step.uses === "./ave/.github/actions/linux-packages");
     expect(install).toBeDefined();
     const dependencySteps = steps.filter((step: { run?: string }) => /\bbun\s+(?:install|run)\b/u.test(step.run ?? ""));

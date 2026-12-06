@@ -19,7 +19,7 @@ const affected = (tests: string[] = [UNRELATED_TEST], reason = `pull request int
 const full = { mode: "full", reason: "test", tests: [] };
 const pr = (changedPaths: string[] | null, plan: unknown = affected()) => planVitestTiers({ eventName: "pull_request", ref: "refs/pull/1/merge", plan, changedPaths });
 
-type Step = { name?: string; id?: string; if?: string; run?: string; env?: Record<string, string> };
+type Step = { uses?: string; name?: string; id?: string; if?: string; run?: string; env?: Record<string, string> };
 type Job = { needs?: string | string[]; if?: string; outputs?: Record<string, string>; env?: Record<string, string>; strategy?: { matrix: { shard: number[] } }; steps: Step[] };
 const workflow = parse(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8")) as { on: { schedule?: { cron: string }[]; pull_request?: unknown }; jobs: Record<string, Job> };
 
@@ -243,9 +243,12 @@ describe("Vitest tier CI wiring", () => {
     expect(native?.if).toBe("needs.build.outputs.tier_job_native == 'true'");
     expect(native?.env).toMatchObject({ AVE_VITEST_TIERS: "native", AVE_REQUIRE_SANDBOX_CASES: "1" });
     expect(native?.run).toBe("bun run test:vitest -- run --silent=true");
-    const prove = tiers.steps.findIndex(step => step.name === "Prove the sandbox backend");
-    expect(prove).toBeGreaterThan(-1);
-    expect(prove).toBeLessThan(tiers.steps.indexOf(native as Step));
+    const sandbox = tiers.steps.findIndex(step => step.uses === "./ave/.github/actions/prepare-vitest-sandbox");
+    const dependencies = tiers.steps.findIndex(step => step.uses === "./ave/.github/actions/setup-linux-ci-dependencies");
+    expect(sandbox).toBeGreaterThan(0);
+    expect(tiers.steps[sandbox].if).toBeUndefined();
+    expect(dependencies).toBeGreaterThan(sandbox);
+    expect(tiers.steps.indexOf(native as Step)).toBeGreaterThan(dependencies);
   });
 
   it("runs the Windows tier shards when the build job selects a tier, even without the platform matrix", () => {

@@ -1,0 +1,29 @@
+name: Prepare the Vitest sandbox
+description: Install the sandbox and real-shell tools, prove the namespace backend, and require the validated Git release.
+runs:
+  using: composite
+  steps:
+    # Sandbox tests need bwrap, socat and rg; real-shell terminal tests need zsh,
+    # which the runner image lacks.
+    - name: Install Linux sandbox and real-shell tools
+      uses: ./ave/.github/actions/linux-packages
+      with:
+        packages: bubblewrap socat ripgrep zsh
+        commands: bwrap socat rg zsh
+    - name: Allow unprivileged user namespaces
+      shell: bash -e {0}
+      run: |
+        knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+        if [ -r "$knob" ] && [ "$(cat "$knob")" != "0" ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        else
+          echo "unprivileged user namespaces already allowed"
+        fi
+    # Fails here, not inside a test, on a runner that cannot create the namespace.
+    - name: Prove the sandbox backend
+      shell: bash -e {0}
+      run: bwrap --version && socat -V | head -1 && rg --version | head -1 && bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc /bin/true
+    # Stage-workspace regressions need the git release their hook events were validated against.
+    - name: Require the validated git release or newer
+      shell: bash -e {0}
+      run: node ave/.github/scripts/require-validated-git.mjs
