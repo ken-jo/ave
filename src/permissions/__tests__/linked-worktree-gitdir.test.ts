@@ -5,6 +5,7 @@ import { join, relative, isAbsolute } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import * as policyHome from "../../shared/policy-home.js";
 import { getBuiltinShellReadPolicy, initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { linkedWorktreeGitReads, validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
 
@@ -45,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   return cleanupTmpDir(base);
 });
@@ -127,6 +129,13 @@ describe("realhome-linked-gitdir", () => {
   it("leaves a user's read deny over the common dir standing against the linked grant", async () => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     vi.stubEnv("AVE_HOME", join(base, "ave-home"));
+    // A fixture home holding a credential file the default deny list names, so its targets stay out of the real home.
+    const home = join(base, "home");
+    mkdirSync(join(home, ".docker"), { recursive: true });
+    writeFileSync(join(home, ".docker", "config.json"), "{}\n");
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("HOME", home);
+    vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
     await initializeAsrtSandbox({ allowedDomains: [], denyRead: [common], windows: { externalConfinement: true } }, async () => false);
     try {
       const reads = linkedWorktreeGitReads([worktree]);
