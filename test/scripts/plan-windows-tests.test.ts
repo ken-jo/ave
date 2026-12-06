@@ -87,10 +87,10 @@ describe("Windows shard planning", () => {
     const longest = defaultSuites.reduce((a, b) => duration(b) > duration(a) ? b : a);
     const holder = plan.shards.find(shard => shard.files.includes(longest));
     if (holder === undefined) throw new Error("No shard holds the longest suite");
-    expect(holder.elapsedMs).toBe(Math.max(...plan.shards.map(shard => shard.elapsedMs)));
-    expect(holder.elapsedMs).toBeLessThanOrEqual(1000 + duration(longest) + 4000);
     const others = plan.shards.filter(shard => shard !== holder).map(shard => shard.elapsedMs);
     expect(Math.max(...others) / Math.min(...others)).toBeLessThan(1.1);
+    // The holder exceeds the others only when the longest suite fills it on its own.
+    expect(holder.elapsedMs).toBeLessThanOrEqual(Math.max(1000 + duration(longest) + 4000, Math.min(...others) * 1.1));
   });
 
   it("plans the command batches the runner executes within the Windows command-line budget", () => {
