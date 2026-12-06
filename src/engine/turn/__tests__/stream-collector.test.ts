@@ -148,7 +148,7 @@ describe("provider reason behind a retry wrapper", () => {
       statusCode: 400, isRetryable: false,
       responseBody: JSON.stringify({ error: { message: "tools are not supported by fixture-model", code: 400 } }),
     });
-    const provider: LLMProvider = { vendor: "openai", async *streamTurn() { throw err; } };
+    const provider: LLMProvider = { vendor: "openai", streamTurn: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(err) }) }) };
     const result = await collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
     expect(result).toMatchObject({ kind: "stream_error", userMessage: "An error occurred: tools are not supported by fixture-model" });
   });
