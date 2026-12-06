@@ -579,7 +579,7 @@ export function registerRecoveryMatrix(
  * The Windows representatives: one live cell per source and step, with the record state rotating across the steps.
  * They keep the settings directory hold, the DACL home and the source A startup race on a real Windows filesystem.
  */
-export const WINDOWS_RECOVERY_CELLS = RECOVERY_SOURCES.flatMap(({ source }) => RECOVERY_STEPS.map((step, index) => {
+const WINDOWS_RECOVERY_CELLS = RECOVERY_SOURCES.flatMap(({ source }) => RECOVERY_STEPS.map((step, index) => {
   const live = recoveryCells.filter((cell) => cell.source === source && cell.step === step
     && cell.record === RECOVERY_RECORDS[index % RECOVERY_RECORDS.length] && cell.excluded === undefined);
   const cell = live[(index * 7) % live.length];
