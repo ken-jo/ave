@@ -378,6 +378,15 @@ describe("curated color schemes", () => {
       }
     }
   });
+  it("gives the default light scheme the full target depth", () => {
+    // The target is the mockup's depth; github-light has the room for all of it.
+    const { tokens, surfaces } = resolveTheme(requireScheme("github-light"));
+    const background = hexToOklch(requireScheme("github-light").terminal.background).l;
+    const depth = (color: string) => hexToOklch(rgbHex(color)).l - background;
+    expect(depth(surfaces.canvas)).toBeCloseTo(-0.055, 2);
+    expect(depth(surfaces.sink)).toBeCloseTo(-0.075, 2);
+    expect(depth(tokens.card)).toBeCloseTo(0, 3);
+  });
   it("lets a scheme theme no signal: the palette schema rejects the role", () => {
     const scheme = requireScheme("github-light");
     expect(() => resolveTheme({ ...scheme, terminal: { ...scheme.terminal, signal: "#00ff00" } as typeof scheme.terminal }))

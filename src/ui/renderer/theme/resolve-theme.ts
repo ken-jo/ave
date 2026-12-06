@@ -36,7 +36,10 @@ function hexToTriple(hex: string): string {
 function readableColor(color: string, surfaces: readonly string[], minimum: number, light: boolean, label: string): string {
   const source = hexToOklch(color);
   const ink = (l: number) => oklchToHex({ ...source, l });
-  const worst = (l: number) => Math.min(...surfaces.map((surface) => contrastRatio(ink(l), surface)));
+  const worst = (l: number) => {
+    const candidate = ink(l);
+    return Math.min(...surfaces.map((surface) => contrastRatio(candidate, surface)));
+  };
   let fails = source.l;
   let passes = light ? 1 : 0;
   if (worst(fails) >= minimum + 0.01) return ink(fails);
@@ -183,31 +186,80 @@ function step(hex: string, dL: number): string {
 }
 
 /**
- * Depth steps per shell, in OKLCH lightness from the scheme background (docs/DESIGN.md, Depth). Light planes are the
- * brightest step and every recess sits below them; dark planes step up from the canvas and recesses step below it.
- * A convex control is the plane at its top and `raiseBottom` below it at its foot.
- *
- * The steps are bounded by the existing ground ladder of the lowest-contrast scheme in each shell (solarized and
- * tokyo-night-day in light, solarized in dark): a deeper light ground or a brighter dark ground would re-solve the
- * danger and approval colours, which never change. The separation floor (1.06:1 between neighbouring grounds) bounds
- * them from the other side; both are asserted in theme/__tests__/schemes.test.ts.
+ * The deepest depth each shell aims for, in OKLCH lightness from the scheme background (docs/DESIGN.md, Depth). Light
+ * planes are the brightest step and every recess sits below them; dark planes step up from the canvas and recesses
+ * step below it. A convex control's gradient starts `raiseTop` above the plane and ends `raiseSpan` below its top.
  */
-const DEPTH_STEPS = {
-  light: { canvas: -0.025, card: 0, sink: -0.04, sinkSoft: -0.035, raiseBottom: -0.015 },
-  dark: { canvas: 0, card: 0.04, sink: -0.045, sinkSoft: -0.025, raiseBottom: -0.015 },
+const DEPTH_TARGET = {
+  light: { canvas: -0.055, card: 0, sink: -0.075, sinkSoft: -0.035, raiseTop: 0, raiseSpan: 0.02 },
+  dark: { canvas: 0, card: 0.04, sink: -0.035, sinkSoft: -0.015, raiseTop: 0.05, raiseSpan: 0.025 },
 } as const;
+/** Neighbouring grounds stay this far apart (contrast ratio): a visible step, not a WCAG figure. */
+const DEPTH_SEPARATION = 1.06;
+const DEPTH_SCALE_STEP = 0.005;
 
-/** The opaque depth grounds. Every one joins the contrast solver's surface set, so text stays readable on each. */
-function depthGrounds(background: string, dark: boolean) {
-  const steps = dark ? DEPTH_STEPS.dark : DEPTH_STEPS.light;
-  const card = step(background, steps.card), canvas = step(background, steps.canvas);
+/**
+ * The opaque depth grounds: the plane, canvas and recesses at `plane` of the target, the convex gradient's top lifted
+ * `raise` of the target above the plane; the gradient keeps its full span.
+ * Every one joins the contrast solver's surface set, so text stays readable on each.
+ */
+function depthGrounds(background: string, dark: boolean, plane: number, raise: number) {
+  const target = dark ? DEPTH_TARGET.dark : DEPTH_TARGET.light;
+  const card = step(background, target.card * plane), canvas = step(background, target.canvas * plane);
   // The main session panel sits between the plane and the canvas; it is flat, never recessed.
   const main = oklchToHex(mixOklch(hexToOklch(card), hexToOklch(canvas), 0.5));
+  // A recess starts at its scaled target and goes no shallower than a visible step below the main panel.
+  const recess = (dL: number) => {
+    let l = dL;
+    while (contrastRatio(step(background, l), main) < DEPTH_SEPARATION) {
+      l -= DEPTH_SCALE_STEP;
+      if (l < -1) throw new Error("A recess cannot step below the main panel");
+    }
+    return step(background, l);
+  };
   return {
     card, canvas, "surface-main": main,
-    sink: step(background, steps.sink), "sink-soft": step(background, steps.sinkSoft),
-    "raise-top": card, "raise-bottom": step(card, steps.raiseBottom),
+    sink: recess(target.sink * plane), "sink-soft": recess(target.sinkSoft * plane),
+    "raise-top": step(card, target.raiseTop * raise), "raise-bottom": step(card, target.raiseTop * raise - target.raiseSpan),
   };
+}
+
+/**
+ * Each scheme takes the deepest fraction of the target depth that keeps danger and approval exactly as the scheme's
+ * ground ladder solves them without the depth grounds (opaque and on glass): first for the plane, the canvas and the
+ * recesses, with the plane apart from the canvas, then for the convex gradient on that plane. A deeper light ground or
+ * a brighter dark ground would re-solve those colours, which never change; a scheme that cannot have a visible step on
+ * those terms throws rather than loosen a floor. A raise of 0 leaves the gradient's top on the plane.
+ */
+function solveDepth(background: string, dark: boolean, ladder: readonly string[], glassGround: string,
+  pinned: readonly (readonly [string, string, string])[], label: string) {
+  const keeps = (grounds: ReturnType<typeof depthGrounds>) => {
+    const surfaces = [...ladder, ...Object.values(grounds)];
+    return pinned.every(([source, opaque, glass]) => {
+      const solved = readableColor(source, surfaces, 4.5, dark, label);
+      return solved === opaque && readableColor(solved, [...surfaces, glassGround], 4.5, dark, label) === glass;
+    });
+  };
+  // Deeper only ever re-solves more, so the deepest passing scale on the grid is found by bisection.
+  const deepest = (passes: (scale: number) => boolean) => {
+    const scale = (index: number) => Math.round((1 - index * DEPTH_SCALE_STEP) * 1000) / 1000;
+    if (passes(1)) return 1;
+    let fails = 0, passing = Math.round(1 / DEPTH_SCALE_STEP);
+    if (!passes(scale(passing))) return undefined;
+    while (passing - fails > 1) {
+      const middle = Math.floor((fails + passing) / 2);
+      if (passes(scale(middle))) passing = middle;
+      else fails = middle;
+    }
+    return scale(passing);
+  };
+  const plane = deepest((scale) => keeps(depthGrounds(background, dark, scale, 0)));
+  if (plane === undefined || contrastRatio(...(({ card, canvas }) => [card, canvas] as const)(depthGrounds(background, dark, plane, 0))) < DEPTH_SEPARATION) {
+    throw new Error(`Depth grounds cannot keep danger and approval: ${label}`);
+  }
+  const raise = deepest((scale) => keeps(depthGrounds(background, dark, plane, scale)));
+  if (raise === undefined) throw new Error(`The convex gradient cannot keep danger and approval: ${label}`);
+  return { plane, raise, grounds: depthGrounds(background, dark, plane, raise) };
 }
 
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
@@ -217,10 +269,9 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   const cyan = cyanFromBlue(palette.blue);
   const bg = hexToOklch(palette.background), fg = hexToOklch(palette.foreground);
   const mix = (t: number) => oklchToHex(mixOklch(bg, fg, t));
-  const depth = depthGrounds(palette.background, dark);
-  const surfaceHex = {
+  // The ground ladder every scheme had before the depth grounds; danger and approval are solved against it.
+  const ladder = {
     background: palette.background,
-    ...depth,
     popover: mix(0.055),
     muted: mix(0.065),
     secondary: mix(0.075),
@@ -233,6 +284,22 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "surface-raised": mix(0.045),
     "surface-overlay": mix(0.055),
   };
+  // The worst neutral material at the default cover bounds every supported tint
+  // above it. Include opaque theme surfaces for selected rows and status-dot rings.
+  // The glass tint paints `surface`, not the plane: the plane's step is a depth cue for opaque windows, and the tint
+  // stays on the ladder the glass status colours were solved for.
+  const material = dark ? 140 : 168;
+  const roundGround = dark ? Math.ceil : Math.floor;
+  const glassGround = `#${[1, 3, 5].map((offset) => roundGround(
+    Number.parseInt(ladder.surface.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
+    + material * (1 - DEFAULT_GLASS_TINT / 100),
+  ).toString(16).padStart(2, "0")).join("")}`;
+  const pinned = [palette.red, palette.yellow].map((source) => {
+    const opaque = readableColor(source, Object.values(ladder), 4.5, dark, `${scheme.id}/ladder`);
+    return [source, opaque, readableColor(opaque, [...Object.values(ladder), glassGround], 4.5, dark, `${scheme.id}/ladder`)] as const;
+  });
+  const depth = solveDepth(palette.background, dark, Object.values(ladder), glassGround, pinned, `${scheme.id}/depth`).grounds;
+  const surfaceHex = { ...ladder, ...depth };
   const ink = (lightness: number) => oklchToHex({ l: lightness, c: Math.min(fg.c, 0.012), h: fg.h });
   const foreground = ink(dark ? 0.985 : 0.16);
   const surfaces = Object.values(surfaceHex);
@@ -243,16 +310,6 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   const selectionForeground = readableColor(foreground, [palette.selectionBackground], 4.5,
     contrastRatio("#ffffff", palette.selectionBackground) > contrastRatio("#000000", palette.selectionBackground), `${scheme.id}/selection`);
   const readableOn = (color: string) => contrastRatio("#ffffff", color) >= contrastRatio("#111111", color) ? "#ffffff" : "#111111";
-  // The worst neutral material at the default cover bounds every supported tint
-  // above it. Include opaque theme surfaces for selected rows and status-dot rings.
-  // The glass tint paints `surface`, not the plane: the plane's step is a depth cue for opaque windows, and the tint
-  // stays on the ladder the glass status colours were solved for.
-  const material = dark ? 140 : 168;
-  const roundGround = dark ? Math.ceil : Math.floor;
-  const glassGround = `#${[1, 3, 5].map((offset) => roundGround(
-    Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
-    + material * (1 - DEFAULT_GLASS_TINT / 100),
-  ).toString(16).padStart(2, "0")).join("")}`;
   // Status text shares these colours with icons, so require body-text contrast too.
   const glassHex = Object.fromEntries(Object.entries(status)
     .map(([key, color]) => [key, readableColor(color, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-${key}`)]));
