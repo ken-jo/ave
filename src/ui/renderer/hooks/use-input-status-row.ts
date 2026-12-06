@@ -124,7 +124,7 @@ export function useInputStatusRow(api: AveApi, sessionId?: string | null): Input
       generation += 1;
       offHistory();
     };
-  }, [api, sessionId]);
+  }, [sessionId]);
 
   return { vendorModel, activeChatModel, permissionMode, pendingApprovals, sandboxCapability, sandboxStatusQueryFailed, refreshSandboxStatus };
 }
