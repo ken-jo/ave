@@ -435,12 +435,20 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(glassStatus[glass as keyof typeof glassStatus]), ground), `${scheme.id} ${token} on glass`).toBeGreaterThanOrEqual(floor);
       }
     }
+    // The glass block declares the signal graphics again only so they resolve against the glass fill; the recipe itself
+    // is the depth-recipes one, character for character, so the two never drift apart.
+    const recipes = css.slice(css.indexOf("/* depth-recipes */"), css.indexOf("/* /depth-recipes */"));
+    expect(recipes.length, "depth-recipes block").toBeGreaterThan(0);
+    const declared = (source: string, graphic: string) => {
+      const at = source.indexOf(graphic);
+      return at === -1 ? undefined : source.slice(at + graphic.length, source.indexOf(";", at)).replace(/\s+/g, " ").trim();
+    };
     for (const graphic of ["--signal-halo:", "--signal-dot-ring:"]) {
-      const at = block.indexOf(graphic);
-      expect(at, graphic).toBeGreaterThan(-1);
-      const value = block.slice(at, block.indexOf(";", at));
+      const value = declared(block, graphic);
+      expect(value, graphic).toBeDefined();
       expect(value).toContain("var(--signal-fill)");
       expect(value).not.toContain("var(--signal)");
+      expect(value, `${graphic} on glass is the depth-recipes recipe`).toBe(declared(recipes, graphic));
     }
   });
   it("keeps the marks that sit together apart", () => {
