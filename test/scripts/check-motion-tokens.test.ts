@@ -34,7 +34,7 @@ describe("check-motion-tokens", () => {
     const root = createRoot({
       "src/ui/renderer/Card.tsx": [
         `const a = "transition-opacity duration-(--motion-fast) ease-standard hover:ease-enter";`,
-        `const b = "transition-[opacity,transform] duration-(--motion-slow) ease-exit motion-safe:ease-spring";`,
+        `const b = "transition-[transform] duration-(--motion-slow) ease-exit motion-safe:ease-spring";`,
         `const c = "transition-colors delay-(--motion-stagger) delay-[calc(var(--motion-stagger)*2)]";`,
         `const d = { "--ave-motion-ease-in-out": "x" };`,
         `// a transition-all comment and ease-in-out prose are not classes`,
@@ -192,6 +192,118 @@ describe("check-motion-tokens", () => {
       "src/components/ui/motion/slide.tsx:3  literal easing beside .animate()",
       "src/components/ui/motion/slide.tsx:5  PANEL_TRANSITION_MS",
       "src/components/ui/motion/slide.tsx:6  FADE_ANIMATION_MS: number",
+    );
+  });
+
+  it("reads inline style timings and script assignments as declarations", () => {
+    const ok = createRoot({
+      "src/ui/renderer/Ring.tsx": [
+        `const a = <circle style={{ transition: "stroke-dashoffset var(--motion-slow) var(--motion-ease-standard)" }} />;`,
+        `const b = <div style={{ transitionDuration: "var(--motion-fast)", transition: "none" }} />;`,
+        `node.style.transition = "none";`,
+        `node.style.transitionDuration = \`${token("MOTION_MS.fast")}ms\`;`,
+        `const options = { transitionDuration: 0 };`,
+        "",
+      ].join("\n"),
+    });
+    expect(runGateScript(SCRIPT, ok).stderr).toBe("");
+    failsWith(
+      {
+        "src/ui/renderer/Ring.tsx": [
+          `const a = <div style={{ transition: "opacity 200ms ease-out" }} />;`,
+          `const b = <div style={{`,
+          `  transitionDuration: "300ms",`,
+          `}} />;`,
+          `node.style.transition = "width var(--motion-base) var(--motion-ease-standard)";`,
+          `node.style.transitionDuration = duration;`,
+          `node.style.setProperty("transition-timing-function", "ease-in");`,
+          "",
+        ].join("\n"),
+      },
+      `src/ui/renderer/Ring.tsx:1  style transition: literal time in "opacity 200ms ease-out"`,
+      `src/ui/renderer/Ring.tsx:1  style transition: curve outside --motion-ease-*`,
+      `src/ui/renderer/Ring.tsx:3  style transition-duration: literal time in "300ms"`,
+      "src/ui/renderer/Ring.tsx:5  style transition names width",
+      "src/ui/renderer/Ring.tsx:6  style transition-duration not from the motion tokens: duration",
+      `src/ui/renderer/Ring.tsx:7  style transition-timing-function: curve outside --motion-ease-*`,
+    );
+  });
+
+  it("rejects layout properties named through transition-property", () => {
+    failsWith(
+      { "src/styles.css": `.panel { transition-property: opacity, height; transition-duration: var(--motion-base); }\n` },
+      "src/styles.css:1  transition-property names height",
+    );
+  });
+
+  it("pairs a spring longhand with its property, and refuses the spring on a non-transform class list", () => {
+    const ok = createRoot({
+      "src/styles.css": `.p { transition-property: box-shadow, transform; transition-timing-function: var(--motion-ease-standard), var(--motion-ease-spring); }\n`,
+      "src/ui/renderer/Move.tsx": `const a = "transition-transform duration-(--motion-base) ease-spring";\n`,
+    });
+    expect(runGateScript(SCRIPT, ok).stderr).toBe("");
+    failsWith(
+      {
+        "src/styles.css": `.p { transition-property: opacity; transition-timing-function: var(--motion-ease-spring); }\n`,
+        "src/ui/renderer/Fade.tsx": `const a = "transition-opacity duration-(--motion-base) ease-spring";\nconst b = "transition-[transform,opacity] ease-spring";\n`,
+      },
+      "src/styles.css:1  spring on opacity",
+      "src/ui/renderer/Fade.tsx:1  ease-spring on opacity",
+      "src/ui/renderer/Fade.tsx:2  ease-spring on opacity",
+    );
+  });
+
+  it("keeps loops to the working-now set", () => {
+    const ok = createRoot({ "src/ui/renderer/Busy.tsx": `const a = "animate-spin";\nconst b = "animate-pulse bg-muted";\nconst c = "animate-none";\n` });
+    expect(runGateScript(SCRIPT, ok).stderr).toBe("");
+    failsWith(
+      { "src/ui/renderer/Busy.tsx": `const a = "animate-bounce";\nconst b = "hover:animate-ping";\nconst c = "animate-[wiggle_1s_ease-in-out_infinite]";\n` },
+      "src/ui/renderer/Busy.tsx:1  animate-bounce",
+      "src/ui/renderer/Busy.tsx:2  animate-ping",
+      "src/ui/renderer/Busy.tsx:3  animate-[wiggle_1s_ease-in-out_infinite]",
+    );
+  });
+
+  it("rejects an unnamed transition list and a stagger past four steps", () => {
+    const ok = createRoot({ "src/ui/renderer/List.tsx": `const a = "delay-[calc(var(--motion-stagger)*4)]";\n` });
+    expect(runGateScript(SCRIPT, ok).stderr).toBe("");
+    failsWith(
+      { "src/ui/renderer/List.tsx": `const a = "transition-(--my-props)";\nconst b = "delay-[calc(var(--motion-stagger)*5)]";\n` },
+      "src/ui/renderer/List.tsx:1  transition-(--my-props)",
+      "src/ui/renderer/List.tsx:2  delay-[calc(var(--motion-stagger)*5)]",
+    );
+  });
+
+  it("takes .animate() options only from the motion token module", () => {
+    const ok = createRoot({
+      "src/components/ui/motion/slide.tsx": [
+        `import { timing as t } from "./motion-tokens.js";`,
+        `node.animate([{ transform: "translate(1px, 2px)" }, { transform: "none" }], t("base", "spring", false));`,
+        "",
+      ].join("\n"),
+    });
+    expect(runGateScript(SCRIPT, ok).stderr).toBe("");
+    failsWith(
+      {
+        "src/components/ui/motion/slide.tsx": [
+          `import { SLIDE_OPTIONS } from "./slide-options.js";`,
+          `node.animate([{ opacity: 0 }, { opacity: 1 }], SLIDE_OPTIONS);`,
+          `node.animate([{ opacity: 0 }], { ...base });`,
+          "",
+        ].join("\n"),
+      },
+      "src/components/ui/motion/slide.tsx:2  .animate() options not from the motion token module: SLIDE_OPTIONS",
+      "src/components/ui/motion/slide.tsx:3  .animate() options not from the motion token module: { ...base }",
+    );
+  });
+
+  it("refuses a box-shadow transition on an element with a focus ring", () => {
+    const ok = createRoot({ "src/ui/renderer/Card.tsx": `const a = "transition-colors focus-visible:ring-2 focus-visible:ring-ring";\nconst b = "transition-shadow hover:shadow-e2 focus-visible:outline-2";\n` });
+    expect(runGateScript(SCRIPT, ok).stderr).toBe("");
+    failsWith(
+      { "src/ui/renderer/Card.tsx": `const a = "transition-shadow focus-visible:ring-2";\nconst b = "transition-[color,box-shadow] focus-visible:ring-3";\n` },
+      "src/ui/renderer/Card.tsx:1  box-shadow transition beside focus-visible:ring",
+      "src/ui/renderer/Card.tsx:2  box-shadow transition beside focus-visible:ring",
     );
   });
 
