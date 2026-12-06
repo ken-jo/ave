@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { readWindowsCiPlan, windowsDefaultSelection, windowsRequiredSuites } from "../../scripts/lib/windows-test-requirements.mjs";
+import { assertWindowsExclusionsPortable, readWindowsCiPlan, windowsDefaultSelection, windowsRequiredSuites } from "../../scripts/lib/windows-test-requirements.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
 import { planWindowsTests, windowsTestDurations, WINDOWS_TEST_TIMES } from "../../scripts/plan-windows-tests.js";
@@ -21,41 +21,70 @@ const PORTABLE_TOO = "src/ui/renderer/components/__tests__/MarqueeText.test.tsx"
 const tmp = mkdtempSync(join(process.env.AVE_TEST_TMP_ROOT ?? tmpdir(), "windows-requirements-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
+const write = (base: string, files: Record<string, string>) => {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(base, path)), { recursive: true });
+    writeFileSync(join(base, path), text);
+  }
+};
+
 describe("Windows-required suites", () => {
-  it("derives the requirement from each suite's path, source and test-support imports", () => {
+  it("selects Windows-named suites and suites gated to Windows directly or through test support", () => {
+    const base = join(tmp, "required");
     const files: Record<string, string> = {
       "src/a/__tests__/gated.test.ts": "import { hostOnly } from \"./support/host\";\n",
       "src/a/__tests__/nested.test.ts": "import \"../../../test/outer.ts\";\n",
       "src/a/__tests__/windows-acl.test.ts": "// no marker\n",
       "src/a/__tests__/path.win32.test.ts": "// no marker\n",
+      "src/a/__tests__/direct.test.ts": "it.runIf(process.platform === \"win32\")(\"x\", () => {});\n",
+      "src/a/__tests__/ternary.test.ts": "const itWin = process.platform === \"win32\" ? it : it.skip;\n",
       "src/a/__tests__/hold.test.ts": "it.runIf(process.platform === \"darwin\")(\"x\", () => {});\n",
-      "src/a/__tests__/shell.test.ts": "const shell = \"PowerShell\";\n",
+      "src/a/__tests__/posix.test.ts": "describe.skipIf(process.platform === \"win32\")(\"x\", () => {});\n",
+      "src/a/__tests__/shell.test.ts": "const shell = process.platform === \"win32\" ? \"PowerShell\" : \"bash\";\n",
       "src/a/__tests__/owner.test.ts": "expect(acl).toContain(\"DACL\");\n",
-      "src/a/__tests__/view.test.ts": "expect(1).toBe(1);\n",
       "src/a/__tests__/windowsill.test.ts": "expect(1).toBe(1);\n",
       "src/a/__tests__/product.test.ts": "import { x } from \"../helper\";\n",
     };
-    const support: Record<string, string> = {
-      "src/a/__tests__/support/host.ts": "export const hostOnly = process.platform === \"win32\";\n",
+    write(base, {
+      ...files,
+      "src/a/__tests__/support/host.ts": "export const hostOnly = it.runIf(process.platform === \"win32\");\n",
       "test/outer.ts": "import \"./inner\";\n",
-      "test/inner.ts": "const shell = \"powershell.exe\";\n",
-      "src/a/helper.ts": "export const x = process.platform;\n",
-    };
-    for (const [path, text] of Object.entries({ ...files, ...support })) {
-      mkdirSync(dirname(join(tmp, path)), { recursive: true });
-      writeFileSync(join(tmp, path), text);
-    }
-    expect(windowsRequiredSuites(tmp, Object.keys(files))).toEqual(Object.keys(files).slice(0, 7));
+      "test/inner.ts": "describe.skipIf(process.platform !== \"win32\")(\"x\", () => {});\n",
+      "src/a/helper.ts": "export const x = it.runIf(process.platform === \"win32\");\n",
+    });
+    expect(windowsRequiredSuites(base, Object.keys(files))).toEqual(Object.keys(files).slice(0, 6));
   });
 
-  it("covers a substantial, collected default inventory without the native tier", () => {
-    expect(required.length).toBeGreaterThan(500);
-    expect(required.length).toBeLessThan(defaultSuites.length);
+  it("selects the gated and Windows-named default suites without the native tier", () => {
+    expect(required.length).toBeGreaterThan(200);
+    expect(required.length).toBeLessThan(defaultSuites.length / 4);
     for (const file of NATIVE_TIER_TESTS) expect(required).not.toContain(file);
     expect(required).toContain("src/tools/__tests__/windows-device-path-aliases.test.ts");
-    expect(required).toContain("src/permissions/__tests__/powershell-encoded-unicode/bash-head-first.test.ts");
     expect(required).not.toContain(PORTABLE);
     expect(required).not.toContain(PORTABLE_TOO);
+  });
+
+  it("leaves out no default suite with a Windows-only test, directly or through test support", () => {
+    expect(() => assertWindowsExclusionsPortable(root, defaultSuites, required)).not.toThrow();
+  });
+
+  it.each([
+    ["a multi-line gate", "it.runIf(\n  process.platform === \"win32\",\n)(\"x\", () => {});\n"],
+    ["an early return in the test body", "it(\"x\", () => {\n  if (process.platform !== \"win32\") return;\n  expect(1).toBe(1);\n});\n"],
+    ["a negated ternary", "const itWin = process.platform !== \"win32\" ? it.skip : it;\n"],
+    ["a Windows-named helper", "itIfWindows(\"x\", () => {});\n"],
+    ["a gate in imported test support", "import \"./support/gate\";\n"],
+  ])("refuses to leave out a suite with %s", (_name, text) => {
+    const base = join(tmp, "signals", _name.replaceAll(" ", "-"));
+    const suite = "src/a/__tests__/hidden.test.ts";
+    write(base, {
+      [suite]: text,
+      "src/a/__tests__/other.test.ts": "expect(1).toBe(1);\n",
+      "src/a/__tests__/support/gate.ts": "it.runIf(\n  isWindows,\n)(\"x\", () => {});\n" });
+    expect(windowsRequiredSuites(base, [suite])).toEqual([]);
+    expect(() => assertWindowsExclusionsPortable(base, [suite], [])).toThrow(suite);
+    expect(() => windowsDefaultSelection(base, [suite, "src/a/__tests__/other.test.ts"], "pull_request", traced(["src/a/__tests__/other.test.ts"])))
+      .toThrow("leaves out suites with Windows-only tests");
   });
 });
 

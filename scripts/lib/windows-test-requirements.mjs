@@ -2,41 +2,90 @@ import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readPlanFile } from "../verify-ci-shard-count.mjs";
 
-// A suite is Windows-required when its path names Windows or its source, or a
-// test-support module it imports, carries a Windows or host-platform marker.
+// A suite is Windows-required when its path names Windows, or when it or a
+// test-support module it imports gates tests to Windows. Every other suite runs
+// on Linux and macOS, so a pull request does not repeat it on Windows.
 const WINDOWS_PATH = /(?:^|[/._-])(?:windows|win32)(?:[/._-]|$)/iu;
-const WINDOWS_MARKER = /win32|windows|powershell|icacls|ntquery|dacl|\bacls?\b|reparse|junction|process\.platform/iu;
+const WINDOWS_GATE = [
+  /runIf\([^\n]*(?:===\s*["']win32["']|\b[iI]s_?[wW]in(?:dows)?\b(?!\s*\()|\bonWindows\b|IS_WINDOWS)/u,
+  /skipIf\([^\n]*(?:!==\s*["']win32["']|!\s*[iI]s_?[wW]in(?:dows)?\b|!\s*onWindows\b|!\s*IS_WINDOWS)/u,
+  /\b(?:itOnWindows|describeOnWindows|windowsOnly(?:It|Describe)?|itWindows|describeWindows)\b/u,
+  /===\s*["']win32["']\s*\?\s*(?:describe|it|test)\b(?!\.skip)/u,
+];
+// Broader signals of a Windows-only test, checked independently of the gate
+// above: multi-line gates, negated ternaries, early returns and Windows-named
+// helpers. A suite outside the selection must show none of them.
+const WIN = String.raw`(?:===\s*["']win32["']|["']win32["']\s*===|\b[iI]s_?[wW]in(?:dows|32)?\b(?!\s*\()|\bonWindows\b|\bIS_WINDOWS\b)`;
+const NOT_WIN = String.raw`(?:!==\s*["']win32["']|["']win32["']\s*!==|!\s*[iI]s_?[wW]in(?:dows|32)?\b|!\s*onWindows\b|!\s*IS_WINDOWS\b)`;
+const WINDOWS_ONLY_SIGNALS = [
+  new RegExp(String.raw`runIf\(\s*[^)]{0,200}?${WIN}`, "su"),
+  new RegExp(String.raw`skipIf\(\s*[^)]{0,200}?${NOT_WIN}`, "su"),
+  new RegExp(String.raw`${WIN}\s*\)?\s*\?\s*(?:describe|it|test)\b(?!\.skip)`, "u"),
+  new RegExp(String.raw`${NOT_WIN}\s*\)?\s*\?\s*(?:describe|it|test)\.skip\b`, "u"),
+  new RegExp(String.raw`\b(?:it|test)(?:\.\w+)*\(\s*["'\x60][^\n]*?,\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>\s*\{\s*if\s*\(\s*(?:process\.platform\s*)?${NOT_WIN}\s*\)\s*(?:\{\s*)?(?:return\b|\w+\.skip\()`, "u"),
+  /\b\w*(?:OnWindows|WindowsOnly|IfWindows)\s*\(/u,
+];
 
 const RELATIVE_IMPORT = /(?:from\s+|import\s*\(?\s*|require\(\s*)["'](\.{1,2}\/[^"']+)["']/gu;
 const SUPPORT_EXTENSIONS = [".ts", ".tsx", ".mts", ".mjs", ".js", "/index.ts"];
 
-function supportImports(root, file, text, suites) {
-  const imports = [];
-  for (const [, specifier] of text.matchAll(RELATIVE_IMPORT)) {
-    const path = posix.join(posix.dirname(file), specifier);
-    const stem = path.replace(/\.(?:[cm]?js|jsx|tsx?|mts)$/u, "");
-    const target = [path, ...SUPPORT_EXTENSIONS.map(ext => stem + ext)].find(candidate => statSync(join(root, candidate), { throwIfNoEntry: false })?.isFile());
-    if (target && !suites.has(target) && (target.includes("/__tests__/") || target.startsWith("test/"))) imports.push(target);
+// Suite and support files do not change while a plan is derived, so each is read and resolved once per process.
+const sources = new Map();
+
+function source(root, file) {
+  const key = join(root, file);
+  let entry = sources.get(key);
+  if (!entry) {
+    const text = readFileSync(key, "utf8");
+    const imports = [];
+    for (const [, specifier] of text.matchAll(RELATIVE_IMPORT)) {
+      const path = posix.join(posix.dirname(file), specifier);
+      const stem = path.replace(/\.(?:[cm]?js|jsx|tsx?|mts)$/u, "");
+      const target = [path, ...SUPPORT_EXTENSIONS.map(ext => stem + ext)].find(candidate => statSync(join(root, candidate), { throwIfNoEntry: false })?.isFile());
+      if (target && (target.includes("/__tests__/") || target.startsWith("test/"))) imports.push(target);
+    }
+    entry = { text, imports };
+    sources.set(key, entry);
   }
-  return imports;
+  return entry;
 }
 
-function marked(root, file, suites, seen) {
-  if (seen.has(file)) return false;
-  seen.add(file);
-  const text = readFileSync(join(root, file), "utf8");
-  return WINDOWS_MARKER.test(text) || supportImports(root, file, text, suites).some(path => marked(root, path, suites, seen));
+/** The texts of a suite and of every test-support module it imports, transitively. */
+function supportTexts(root, file, suites) {
+  const texts = new Map();
+  const pending = [file];
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (texts.has(next)) continue;
+    const { text, imports } = source(root, next);
+    texts.set(next, text);
+    pending.push(...imports.filter(path => !suites.has(path)));
+  }
+  return [...texts.values()];
 }
 
-/** The default suites Windows runs on every pull request, derived from each suite's path, source and test-support imports. */
+function matches(root, file, suites, patterns) {
+  return supportTexts(root, file, suites).some(text => patterns.some(pattern => pattern.test(text)));
+}
+
+/** The suites Windows runs on every pull request: Windows-named suites and suites gated to Windows directly or through test support. */
 export function windowsRequiredSuites(root, suites) {
   const inventory = new Set(suites);
-  return suites.filter(file => WINDOWS_PATH.test(file) || marked(root, file, inventory, new Set()));
+  return suites.filter(file => WINDOWS_PATH.test(file) || matches(root, file, inventory, WINDOWS_GATE));
+}
+
+/** Refuse a selection that leaves out a suite with a Windows-only test, which Linux and macOS would only skip. */
+export function assertWindowsExclusionsPortable(root, suites, selection) {
+  const inventory = new Set(suites);
+  const selected = new Set(selection);
+  const gated = suites.filter(file => !selected.has(file) && matches(root, file, inventory, WINDOWS_ONLY_SIGNALS));
+  if (gated.length > 0) throw new Error(`The Windows selection leaves out suites with Windows-only tests: ${gated.join(", ")}`);
 }
 
 /**
  * Pull requests with a traced or test-only affected plan run the Windows-required
- * suites plus the plan's affected suites. Every other case runs every default suite.
+ * suites plus the plan's affected suites, which include the must-run list. Every
+ * other case runs every default suite.
  */
 export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   if (eventName !== "pull_request" || plan?.mode !== "affected"
@@ -44,7 +93,9 @@ export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   const impact = new Set(plan.tests);
   if (impact.size === 0 || impact.size !== plan.tests.length) return defaultSuites;
   const required = new Set(windowsRequiredSuites(root, defaultSuites));
-  return defaultSuites.filter(file => required.has(file) || impact.has(file));
+  const selection = defaultSuites.filter(file => required.has(file) || impact.has(file));
+  assertWindowsExclusionsPortable(root, defaultSuites, selection);
+  return selection;
 }
 
 /** The pull request's suite plan, or null when it is missing, unreadable or names an uncollected suite. */
