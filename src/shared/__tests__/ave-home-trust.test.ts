@@ -708,6 +708,7 @@ describe("Windows owner and ACL overlay", () => {
       dacls.override = (paths) => paths.map(() => row(user, [{ sid: user, allow: true }]));
       return { rewritten: 2, left: 0, unfinished: false };
     });
+    const platform = process.platform;
     try {
       setProcessPlatform("win32");
       const review = getAveHomeTrustReview();
@@ -723,6 +724,7 @@ describe("Windows owner and ACL overlay", () => {
       expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md"))
         .toMatchObject({ reason: "foreign-read", approvable: false, accessRepaired: true });
     } finally {
+      setProcessPlatform(platform);
       dacls.override = undefined;
       repair.mockRestore();
     }
@@ -736,6 +738,7 @@ describe("Windows owner and ACL overlay", () => {
     dacls.override = (paths) => paths.map((path) => path === memory
       ? row(user, [{ sid: user, allow: true }, { sid: other, allow: true }]) : row(user, [{ sid: user, allow: true }]));
     const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockReturnValue({ rewritten: 1, left: 0, unfinished: false });
+    const platform = process.platform;
     try {
       setProcessPlatform("win32");
       const review = getAveHomeTrustReview();
@@ -744,6 +747,7 @@ describe("Windows owner and ACL overlay", () => {
       expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
       expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
     } finally {
+      setProcessPlatform(platform);
       dacls.override = undefined;
       repair.mockRestore();
     }
