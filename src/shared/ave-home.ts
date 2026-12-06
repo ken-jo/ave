@@ -1220,7 +1220,7 @@ export function ensureAveHomePrivate(
     if (homeEntry?.workspaceState === "rewritten") diagnostics.push('Directory "workspace" re-inherited from the protected root');
     if (homeEntry?.workspaceState === "unavailable") diagnostics.push('Directory "workspace" could not be opened to check its inheritance');
     diagnostics.push(...homeInheritanceDiagnostics(homeEntry?.inheritance));
-    const staleScan = parseStaleHomeInheritance(homeEntry?.staleInheritance);
+    const staleScan = homeEntry?.staleInheritance === undefined ? { finished: true } as ReturnType<typeof parseStaleHomeInheritance> : parseStaleHomeInheritance(homeEntry.staleInheritance);
     if (!staleScan.finished) diagnostics.push("Checking the Ave folder for stale inherited access stopped before its end");
     if (homeEntry?.workspaceLink) diagnostics.push('Directory "workspace" is a link or junction; its entries were not checked');
     const workspaceRules = homeEntry?.workspaceRules ?? [];
