@@ -1343,7 +1343,7 @@ setTimeout(() => process.exit(0), 2000).unref?.();
 
   it.skipIf(!canCreateSymlinks())("throws rather than granting a root that is a dangling symlink", async () => {
     // The containment answer for a path that does not resolve is the nearest existing ancestor plus the missing tail, which for a link planted inside the data dir is a path INSIDE the ceiling; correct, because that is where a write through it would land today. Where
-    // the link would point once its target exists is unknowable, so the grant must not be handed to a kernel: materialisation refuses it and the plugin does not load. Note what fails here is the spawn, ahead of the wrap; an sandbox-inactive harness reaches this first.
+    // the link would point once its target exists is unknowable, so the grant must not be handed to a kernel: materialisation refuses it and the plugin does not load. Note what fails here is the spawn, ahead of the wrap; a sandbox-inactive harness reaches this first.
     const fx = fixture!;
     const dangling = join(fx.pluginDataDir, "dangling");
     symlinkSync(join(fx.root, "target-that-does-not-exist"), dangling);

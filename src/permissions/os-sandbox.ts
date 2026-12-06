@@ -126,7 +126,7 @@ export interface TrustedSandboxSettings {
     // Trust an upstream proxy that runs on this host (cntlm, px, …) to resolve names this host cannot. Off (the default), such a name is refused, with a reason saying so: a proxy on this host resolves the name itself after Ave's check and could connect back to this host (DNS rebinding). On, the name is forwarded like to a remote upstream and treated as unverified (at most This conversation) — accepting that residual risk. A remote upstream always gets that treatment; names this host resolves are pinned either way. TRUSTED-ONLY, like the URLs.
     readonly resolvesNames?: boolean;
   };
-  // The per-destination route hook (carried the sandbox runtime patch part 4, `SandboxManager.setParentProxyRouter`). TRUSTED-ONLY. When present it replaces upstreamProxy for routing: the sandbox runtime asks it once per destination decision and dials over the answered routes in order. Boot passes the router built from the main-owned `upstreamProxy` setting (`src/permissions/upstream-proxy.ts`); the static `parentProxy` stays the explicit-empty floor, so the ambient environment is never inherited by the sandbox runtime itself.
+  // The per-destination route hook (carried sandbox-runtime patch part 4, `SandboxManager.setParentProxyRouter`). TRUSTED-ONLY. When present it replaces upstreamProxy for routing: the sandbox runtime asks it once per destination decision and dials over the answered routes in order. Boot passes the router built from the main-owned `upstreamProxy` setting (`src/permissions/upstream-proxy.ts`); the static `parentProxy` stays the explicit-empty floor, so the ambient environment is never inherited by the sandbox runtime itself.
   readonly upstreamRouter?: ParentProxyRouter;
   // Windows-only sandbox settings (egress proxy). TRUSTED-ONLY — the proxy port range must agree with what the install flow WFP-permits. `proxyPortRange`: the loopback PERMIT range the egress proxy binds. Defaults to DEFAULT_WINDOWS_PROXY_PORT_RANGE when omitted (which is also what the install WFP-permits by default), so the proxy bind range always matches the WFP rule. Set explicitly only when an enterprise install used a non-default range. Has no effect off win32.
   readonly windows?: {
@@ -156,7 +156,7 @@ export interface HolderFilesystemRequest {
   readonly floorPierces?: readonly string[];
 }
 
-// `network.allowLocalBinding` opens outbound loopback to every port, which would let any sandboxed process reach any other invocation's proxy listener and be attributed to it. Ave never sets it; a config that does is a bug, refused here (the carried the sandbox runtime patch refuses the wrap as well).
+// `network.allowLocalBinding` opens outbound loopback to every port, which would let any sandboxed process reach any other invocation's proxy listener and be attributed to it. Ave never sets it; a config that does is a bug, refused here (the carried sandbox-runtime patch refuses the wrap as well).
 function assertNoLocalBinding(config: SandboxRuntimeConfig): void {
   if (config.network.allowLocalBinding === true) {
     throw new Error("Sandbox runtime config: network.allowLocalBinding would void per-invocation egress identity; Ave never sets it");
@@ -1998,7 +1998,7 @@ export function buildSandboxConfig(
       ...(allowRead !== undefined ? { allowRead: lists.allowRead } : {}),
     };
 
-    // Windows-only: pin the egress proxy bind range so it matches the WFP permit (the install flow permits the SAME range — see DEFAULT_WINDOWS_PROXY_PORT_RANGE). Always emitted on win32 (default range when not supplied) so the runtime config and the WFP rule never desync. Inert on mac/linux — the sandbox runtime ignores the `windows` section off Windows, but we only emit it on win32 to keep the config minimal and the non-Windows config shape unchanged. Part 6 of the carried the sandbox runtime patch reads `externalConfinement`; the package's own WindowsConfig type does not declare it.
+    // Windows-only: pin the egress proxy bind range so it matches the WFP permit (the install flow permits the SAME range — see DEFAULT_WINDOWS_PROXY_PORT_RANGE). Always emitted on win32 (default range when not supplied) so the runtime config and the WFP rule never desync. Inert on mac/linux — the sandbox runtime ignores the `windows` section off Windows, but we only emit it on win32 to keep the config minimal and the non-Windows config shape unchanged. Part 6 of the carried sandbox-runtime patch reads `externalConfinement`; the package's own WindowsConfig type does not declare it.
     const windows: (WindowsConfig & { externalConfinement?: "embedder" }) | undefined =
       process.platform === "win32"
         ? {
@@ -2302,7 +2302,7 @@ export function useAppOwnedSandboxTempRoot(): string {
   const root = appOwnedSandboxTempRoot();
   if (appOwnedTempRootReady) return root;
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  // The current name and the one the sandbox runtime keeps for compatibility. Both, because reading which one a given the sandbox runtime version prefers is a fact that can change under us, and disagreeing with ourselves would put the child somewhere neither we nor the reader expects.
+  // The current name and the one the sandbox runtime keeps for compatibility. Both, because reading which one a given sandbox-runtime version prefers is a fact that can change under us, and disagreeing with ourselves would put the child somewhere neither we nor the reader expects.
   process.env.CLAUDE_CODE_TMPDIR = root;
   process.env.CLAUDE_TMPDIR = root;
   appOwnedTempRootReady = true;

@@ -486,7 +486,7 @@ describe("host shell execution plan — Windows MXC substrate", () => {
     expect(getHostShellExecutionPlanAuditProjection(plan).substrate).toBe("mxc");
   });
 
-  it("keys the cache by substrate, so an MXC verdict never serves an sandbox-wrapped command", () => {
+  it("keys the cache by substrate, so an MXC verdict never serves a sandbox-wrapped command", () => {
     const base = { platform: "win32" as const, requestedSandbox: true, activeCapability: MXC };
     const mxc = buildHostShellExecutionPlan({ ...base, shellSubstrate: "mxc" });
     const asrt = buildHostShellExecutionPlan({ ...base, shellSubstrate: "asrt" });

@@ -210,7 +210,7 @@ function hasShellContainment(capability: SandboxCapability): boolean {
     capability.confines.process === true && capability.confines.network === true;
 }
 
-// Build the immutable plan once per invocation, after final tool category/input are known and before permission routing. It intentionally does not attempt Windows ACL grants or an sandbox wrapper for the Plan-B branch.
+// Build the immutable plan once per invocation, after final tool category/input are known and before permission routing. It intentionally does not attempt Windows ACL grants or a sandbox wrapper for the Plan-B branch.
 export function buildHostShellExecutionPlan(input: {
   platform: NodeJS.Platform;
   requestedSandbox: boolean;
