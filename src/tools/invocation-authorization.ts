@@ -160,6 +160,8 @@ export interface AuthorizationStageContext {
   startTime: number;
   fileWritePolicy?: PermissionCheckContext["fileWritePolicy"];
   floor?: PermissionDecisionRequest["floor"];
+  // Rule "Tainted project read": the manager may lift this read's other-principal floor.
+  taintedProjectRead?: true;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
   secretRead?: boolean;
@@ -443,6 +445,7 @@ export async function authorizeToolInvocation(
             decisionOverride: metaOverride,
             fileWritePolicy: context.fileWritePolicy,
             floor,
+            ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
             admissionDenial: context.admissionDenial,
             ...(hostTerminalScope ? { hostTerminalTurn: hostTerminalScope } : {}),
             userOwnedBrowser: userOwnedBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),

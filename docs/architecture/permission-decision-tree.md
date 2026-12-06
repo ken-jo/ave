@@ -203,6 +203,17 @@ Notes that are part of the contract:
   and Ave's own config/home dirs, not other agents' folders such as .claude or .codex — owner decision 2026-11-25), critical delete, project escape, other-principal turn, the no-confinement floor, and the shell analysis-limit floor.
   A template stage's own workspace is not a protected path for that stage session and its grandchildren. The host
   binds the stage session id to the workspace realpath; see Stage workspaces.
+- **Tainted project read (owner decision 2026-12-06, P2):** once a turn carries file-content taint (a read_file or grep_files
+  result, pasted text or a fenced resource), a built-in `read_file`, `grep_files` or `list_files` call is exempt from the
+  other-principal floor when every target lies inside an approved project root: the session's working directory or a
+  configured project directory, in both the typed and the resolved spelling, on a local drive (no share, device or
+  drive-relative spelling). It then takes the ordinary decision and an ordinary read runs without a card. The exemption
+  does not apply, and the one-time card stays, when the turn also has an approval-reason prefix, a staged source, a bound
+  remote controller or agent-message taint; when the read is headless or in the unattended lane; or when any target is
+  a secret, a protected name (the 질문† list above, or a `.ave` folder below the project root), a credential store, a
+  project escape or an Ave home path other than the default workspace. The exemption removes only that floor: admission, deny and ask rules and every other floor keep their order, and
+  no deny or ask becomes an allow for any other reason. The taint still propagates, so a later write, shell, network or
+  out-of-project read in the same turn still hits the one-time floor.
 - Native copy-class operand grammar (destination slot, protected-write floor) is matched by the executable spelling as typed,
   extension included (`copy.exe`), before the extension-stripped verb. Bare `copy` stays the cmd builtin / copy-item alias.
 - Exfil (owner decision 2026-10-30, aligned with Codex, Claude Code and Hermes): an upload/exfil signal found in
