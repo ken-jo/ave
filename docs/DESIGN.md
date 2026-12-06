@@ -105,9 +105,9 @@
 - Shape/radius/elevation:
   - Product cards stay at 8px radius or less unless an existing primitive requires otherwise.
   - Floating auxiliary surfaces may use 12px radius when they need clear separation.
-  - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating`, or the
-    `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`.
-    Material depth (plane, raise, sink) is a separate axis with its own roles: see [Depth](#depth).
+  - Elevation uses `--elevation-floating` or the `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never
+    Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`. A resting card, plate or pane is the depth plane and a flat edge
+    the depth hairline: material depth (plane, raise, sink) is a separate axis with its own roles, see [Depth](#depth).
   - Radii come from the scale (`rounded-sm`/`md`/`lg`, `rounded-xl` for floating surfaces) or a
     `--shape-radius-*` token; no literal `rounded-[10px]` and nothing above `rounded-xl`. An
     arbitrary radius is built from tokens alone: a token mixed with a length
@@ -154,7 +154,7 @@
     | Popover, menu, select, tooltip (`.ave-float`) | fades and grows from 0.96 at the Radix origin, 4px from its side | `base` / `fast` (tooltip `fast`) | `enter` / `exit` |
     | Dialog (`.ave-dialog-*`) | overlay fades; content grows from 0.96, leaves to 0.98 | `base` / `fast` | `enter` / `exit` |
     | List reorder (`<Reorder>`) | each moved item travels from its old rect; leavers exit as inert ghosts | `base` ≤ 120px, else `slow` | `spring` |
-    | Selection plate (`useSelectionPlate`) | one plate slides to the new row; text colour changes at once | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
+    | Selection plate (`useSelectionPlate`, `SelectionPlate`) | one convex plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row; text colour changes at once; a resized list moves it with its row, without a slide | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
     | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
     | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
@@ -312,9 +312,7 @@ Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)
 focusable element. Tailwind composes `ring-*` and `shadow-*` into one `box-shadow`, so
 `focus-visible:ring-2 ring-ring` stays a 2px foreground ring on top of any depth, and a raw element
 keeps the global 2px focus outline. A raw `box-shadow: var(--depth-*)` would silently replace the
-ring. `.ave-surface-raised` sets `box-shadow` directly from the components layer; on the two
-jump-to-latest buttons that carry it, the utilities-layer focus ring replaces it while focused.
-New code uses the depth utilities instead.
+ring.
 
 ### Depth roles
 
@@ -340,11 +338,11 @@ Adding a file to the gate needs its role row here in the same change.
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
 | `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
-| `selected` | convex | `raise` | the selected rail item, sidebar row, tree row or segmented thumb |
+| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`), and a segmented thumb |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
-| `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge (no file yet) |
-| `window-ground` | flat | `canvas` | the window ground behind the planes (no file yet) |
+| `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |
+| `window-ground` | flat | `canvas` | the window ground behind the planes: the body, the title band and the main column |
 | `card` | plane | `plane` | cards and panels |
 <!-- depth-roles:end -->
 

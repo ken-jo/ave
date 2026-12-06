@@ -211,6 +211,39 @@ test.describe("motion foundations", () => {
     await expect(anyByTestId(page, "hygiene-probe")).toHaveCount(3);
   });
 
+  test("the rail's selection plate slides to the new view, lands on its button, and moves at once under reduced motion", async () => {
+    const page = await launch();
+    const rail = page.getByTestId("sidebar-rail");
+    const plate = rail.locator(":scope > [data-selection-plate]");
+    const views = page.getByTestId("sidebar-rail-views").locator("[data-plate-id]");
+    expect(await views.count()).toBeGreaterThanOrEqual(2);
+    const onButton = async (button: Locator) => {
+      const [under, row] = await Promise.all([plate.boundingBox(), button.boundingBox()]);
+      return !!under && !!row && [under.x - row.x, under.y - row.y, under.width - row.width, under.height - row.height]
+        .every((delta) => Math.abs(delta) < 1);
+    };
+    const plateSlides = () => plate.evaluate((element) => element.getAnimations()
+      .some((animation) => String(((animation.effect as KeyframeEffect).getKeyframes()[0] as Keyframe).transform ?? "").startsWith("translateY(")));
+    await views.nth(0).click();
+    await expect(views.nth(0)).toHaveAttribute("aria-current", "page");
+    await expect.poll(() => onButton(views.nth(0))).toBe(true);
+    await expectSettles(page);
+    await views.nth(1).click();
+    expect(await plateSlides()).toBe(true);
+    // The row's own text changes at once; the plate is the only thing that travels, and it lands on the new view.
+    await expect(views.nth(1)).toHaveAttribute("aria-current", "page");
+    await expectSettles(page);
+    expect(await onButton(views.nth(1))).toBe(true);
+    // A resized window moves the plate with its button, without a slide.
+    if (!context) throw new Error("app not launched");
+    await setWindowSize(context.app, 1243, 640);
+    await expect.poll(() => onButton(views.nth(1))).toBe(true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await views.nth(0).click();
+    expect(await plateSlides()).toBe(false);
+    expect(await onButton(views.nth(0))).toBe(true);
+  });
+
   test("popover, dialog, dock and press animate, finish in budget, and reduced motion keeps the layout", async () => {
     const page = await launch();
     const moving = await exercise(page, true);

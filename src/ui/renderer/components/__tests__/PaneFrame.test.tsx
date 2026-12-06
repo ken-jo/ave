@@ -184,21 +184,20 @@ describe("PaneFrame", () => {
     expect(screen.queryByTestId("pane-maximize-pending-answer")).toBeNull();
   });
 
-  it("swaps the border on focus without changing the frame's size", () => {
+  it("is the flat main panel with the frost edge, and firms that inner 1px on focus without changing its size", () => {
     const view = render(pane());
     const frame = () => view.container.querySelector('[data-testid="pane"]')!;
-    // Resting: the hairline alone, no lift.
-    expect(frame().className).toContain("border-(--hairline)");
-    expect(frame().className).not.toContain("border-primary");
-    expect(frame().className).not.toContain("shadow-(--elevation-pane)");
+    const classes = () => frame().className.split(/\s+/);
+    // Resting: flat on surface-main, never recessed, edged by the frost alone, and no border box to resize.
+    expect(classes()).toEqual(expect.arrayContaining(["bg-surface-main", "shadow-(--depth-frost-edge)", "p-px"]));
+    expect(frame().className).not.toMatch(/depth-sink|(?:^|\s)border(?:\s|$)|bg-card/);
+    expect(frame().className).not.toContain("inset-ring");
     expect(frame().getAttribute("data-focused")).toBeNull();
 
-    // Focused: a soft lift and a faint accent on the same 1px border — never the heavy half-strength primary.
+    // Focused: a faint accent on an inner 1px drawn as a shadow — never the heavy half-strength primary.
     view.rerender(pane({ focused: true }));
-    expect(frame().className).toContain("shadow-(--elevation-pane)");
-    expect(frame().className).toContain("border-primary/(--opacity-soft)");
-    expect(frame().className).not.toContain("border-primary/(--opacity-half)");
-    expect(frame().className).not.toContain("border-(--hairline)");
+    expect(classes()).toEqual(expect.arrayContaining(["inset-ring", "inset-ring-primary/(--opacity-soft)", "shadow-(--depth-frost-edge)"]));
+    expect(frame().className).not.toContain("--opacity-half");
     expect(frame().getAttribute("data-focused")).toBe("true");
   });
 

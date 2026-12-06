@@ -143,41 +143,47 @@ test('glass tint spans bare material to opaque and preserves opaque safety surfa
       await page.getByTestId('sidebar-session-e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee').click();
       const selectedRow = page.getByTestId('sidebar-row-session-e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee');
       await expect(selectedRow).toHaveAttribute('aria-selected', 'true');
-      const expectedSelectedBackground = await card.evaluate((element, material) => {
+      // The selection is the tree's convex plate (docs/DESIGN.md, Depth): the row itself is clear, and the plate under it is the
+      // raise gradient, two solved opaque grounds, on glass as everywhere. The title clears 4.5:1 on both of its stops.
+      await expect.poll(() => selectedRow.evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+      const plate = page.getByTestId('sidebar-tree').locator(':scope > [data-selection-plate]');
+      await expect.poll(async () => {
+        const [row, under] = await Promise.all([selectedRow.boundingBox(), plate.boundingBox()]);
+        return row && under ? [row.x - under.x, row.y - under.y, row.width - under.width, row.height - under.height].every(delta => Math.abs(delta) < 1) : false;
+      }).toBe(true);
+      const selectedCss = await selectedRow.evaluate((element) => {
+        const title = element.querySelector('[data-testid^="sidebar-conversation-title-"]');
+        const under = element.closest('[data-testid="sidebar-tree"]')?.querySelector(':scope > [data-selection-plate]');
+        if (!title || !under) throw new Error('Selected conversation title or plate missing');
         const probe = document.createElement('span');
-        // Material needs an opaque selection; an opaque card supports the semantic wash.
-        probe.style.backgroundColor = material ? 'hsl(var(--muted))' : 'hsl(var(--primary) / var(--opacity-subtle))';
-        probe.style.transition = 'none';
-        element.appendChild(probe);
+        under.appendChild(probe);
         try {
-          return getComputedStyle(probe).backgroundColor;
+          const stop = (token: string) => {
+            probe.style.backgroundColor = `hsl(var(${token}))`;
+            return getComputedStyle(probe).backgroundColor;
+          };
+          return {
+            image: getComputedStyle(under).backgroundImage,
+            visibility: getComputedStyle(under).visibility,
+            stops: [stop('--raise-top'), stop('--raise-bottom')],
+            foreground: getComputedStyle(title).color,
+          };
         } finally {
           probe.remove();
         }
-      }, glass);
-      const expectedSelectedChannels = normalizeCssColor(expectedSelectedBackground);
-      await expect.poll(async () => normalizeCssColor(await selectedRow.evaluate(element =>
-        getComputedStyle(element).backgroundColor))).toEqual(expectedSelectedChannels);
-      const selectedPaint = () => selectedRow.evaluate(element => {
-        const title = element.querySelector('[data-testid^="sidebar-conversation-title-"]');
-        if (!title) throw new Error('Selected conversation title missing');
-        return {
-          background: getComputedStyle(element).backgroundColor,
-          foreground: getComputedStyle(title).color,
-        };
       });
-      const selectedCss = await selectedPaint();
-      const selected = {
-        background: normalizeCssColor(selectedCss.background),
-        foreground: normalizeCssColor(selectedCss.foreground),
-      };
-      expect(selected.background).toEqual(expectedSelectedChannels);
-      expect(selected.foreground[3]).toBe(1);
-      const selectedAlpha = selected.background[3] ?? 1;
-      const selectedBackground = relativeLuminance(selected.background.slice(0, 3).map((channel, index) =>
-        (channel * selectedAlpha + colors.background[index] * (1 - selectedAlpha)) / 255) as [number, number, number]);
-      const selectedForeground = relativeLuminance(selected.foreground.slice(0, 3).map(channel => channel / 255) as [number, number, number]);
-      const selectedRatio = (Math.max(selectedForeground, selectedBackground) + 0.05) / (Math.min(selectedForeground, selectedBackground) + 0.05);
+      expect(selectedCss.visibility).toBe('visible');
+      expect(selectedCss.image).toContain('linear-gradient');
+      const selectedColor = normalizeCssColor(selectedCss.foreground);
+      expect(selectedColor[3]).toBe(1);
+      const selectedForeground = relativeLuminance(selectedColor.slice(0, 3).map(channel => channel / 255) as [number, number, number]);
+      const selectedRatio = Math.min(...selectedCss.stops.map((stop) => {
+        const ground = normalizeCssColor(stop);
+        expect(ground[3] ?? 1, `${scheme.id}: the plate is opaque`).toBe(1);
+        const luminance = relativeLuminance(ground.slice(0, 3).map(channel => channel / 255) as [number, number, number]);
+        return (Math.max(selectedForeground, luminance) + 0.05) / (Math.min(selectedForeground, luminance) + 0.05);
+      }));
+      const selected = { foreground: selectedColor };
       expect(selectedRatio, `${scheme.id}: selected conversation`).toBeGreaterThanOrEqual(4.5);
       contrasts.push({ scheme: scheme.id, shell: scheme.shell, tint: 40, kind: 'body', ratio: selectedRatio });
       const settings = page.getByTestId('sidebar-settings');

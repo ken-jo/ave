@@ -899,7 +899,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
           type="button"
           size="sm"
           variant="secondary"
-          className="ave-surface-raised absolute bottom-4 right-5 z-20 h-8 rounded-full bg-card/(--opacity-solid) px-3 text-micro backdrop-blur"
+          className="absolute bottom-4 right-5 z-20 h-8 rounded-full bg-card/(--opacity-solid) px-3 text-micro shadow-(--depth-plane) backdrop-blur"
           onClick={() => scrollChatToBottom("smooth")}
           data-testid="jump-to-bottom"
         >

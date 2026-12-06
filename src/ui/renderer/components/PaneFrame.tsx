@@ -357,17 +357,19 @@ export function PaneFrame({
       className={[
         // `relative` so the drop indicator can cover the half the new tile would take, in the tile's own coordinates. A row: the
         // conversation column, then the work panel's slot beside it, as tall as the tile.
-        "relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) border bg-card",
-        // Focus lives on the frame, and it is quiet: a resting group is drawn by
-        // its `--hairline` alone; the focused group lifts on the soft
-        // `--elevation-pane` shadow and its edge firms to a faint ink accent
-        // (primary at 15%). Only the colour of the same 1px border changes, so
-        // a group never changes size when focus moves to it.
-        // Attention rings OUTSIDE the border (a box shadow), so the tile keeps
-        // its size; it outranks focus because it is what is not yet seen.
+        // The main session panel is flat, not recessed (docs/DESIGN.md, Depth): `surface-main` between the planes and the
+        // canvas, edged by the frost's light inner 1px. No border: every edge below is a box shadow, so nothing shifts. The
+        // edge keeps its 1px as padding, so the header and its title stay on the shell's lines (the sidebar card's header
+        // centre, the title band's lead) where the old border put them.
+        "relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) bg-surface-main p-px shadow-(--depth-frost-edge)",
+        // Focus lives on the frame, and it is quiet: the focused group's inner
+        // 1px firms to a faint ink accent (primary at 15%), drawn as an inset
+        // ring over the frost edge, so a group never changes size when focus
+        // moves to it. Attention keeps a full-strength inner 1px and rings
+        // OUTSIDE it; it outranks focus because it is what is not yet seen.
         attention !== null
-          ? "border-primary ring-2 ring-primary/(--opacity-half)"
-          : focused ? "border-primary/(--opacity-soft) shadow-(--elevation-pane)" : "border-(--hairline)",
+          ? "inset-ring inset-ring-primary ring-2 ring-primary/(--opacity-half)"
+          : focused ? "inset-ring inset-ring-primary/(--opacity-soft)" : "",
       ].join(" ")}
     >
       {/* One approval scope per pane: the column that holds this pane's

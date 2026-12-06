@@ -37,6 +37,7 @@ import {
 } from "../hooks/use-add-project-folder.js";
 import { RAIL_CONTROL_SIZE_CLASS, SHELL_GUTTER } from "../../../shared/shell-geometry.js";
 import { Rail, RailButton } from "./sidebar/Rail.js";
+import { PlateList, plateRow } from "./sidebar/SelectionPlate.js";
 import { ProjectMark, ProjectMenu, type ProjectMenuModel } from "./sidebar/ProjectMenu.js";
 import { ProjectPicker } from "./sidebar/ProjectPicker.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
@@ -225,37 +226,12 @@ export interface SidebarProps {
 }
 
 /**
- * Per-section hover tone. Primary nav reads as the main surface (`accent`);
- * the footer reads as secondary (`muted`), so its rows tint a step softer on
- * hover. Both are theme tokens — a bundle switch re-tints every surface and
- * the color-token gate stays clean (no raw literals).
+ * A nav row's two looks. Unselected rows are flat and tint on hover (Depth: navigation lists stay flat until hover or
+ * selection); the selected row sits on its list's convex plate (`SelectionPlate`), so the row itself only takes the
+ * foreground ink. Theme tokens only, so a bundle switch re-tints both.
  */
-type NavTone = "accent" | "muted" | "settings";
-
-/**
- * Per-tone styling: `hover` (inactive hover tint), `active` (selected bg+text),
- * `bar` (the left active-indicator bar color). The footer Settings row
- * carries its own color so its ACTIVE state matches its hover tint (green/
- * success on both, not the shared primary). All theme tokens — the
- * color-token gate stays clean.
- */
-const NAV_TONE: Record<NavTone, { hover: string; active: string; bar: string }> = {
-  accent: {
-    hover: "hover:bg-accent hover:text-accent-foreground",
-    active: "bg-primary/(--opacity-subtle) text-primary",
-    bar: "bg-primary",
-  },
-  muted: {
-    hover: "hover:bg-muted hover:text-foreground",
-    active: "bg-primary/(--opacity-subtle) text-primary",
-    bar: "bg-primary",
-  },
-  settings: {
-    hover: "hover:bg-success/(--opacity-faint) hover:text-foreground",
-    active: "bg-success/(--opacity-faint) text-success",
-    bar: "bg-success",
-  },
-};
+const NAV_HOVER = "hover:bg-accent hover:text-accent-foreground";
+const NAV_SELECTED = "text-foreground";
 
 interface NavItemProps {
   preview?: SidebarPreviewData;
@@ -270,8 +246,6 @@ interface NavItemProps {
   /** Right-click. The row's own menu, so the modifier chord above is not the only way to discover the second destination. */
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
   collapsed: boolean;
-  /** Hover tone for the inactive state. Defaults to the primary `accent` surface. */
-  tone?: NavTone;
   "data-testid"?: string;
   "data-viewkey"?: string;
   "data-tour-anchor"?: string;
@@ -288,14 +262,13 @@ interface NavItemProps {
 function NavItem({
   preview,
   loadPreview,
-  viewKey: _viewKey,
+  viewKey,
   label,
   icon,
   isActive,
   onClick,
   onContextMenu,
   collapsed,
-  tone = "accent",
   "data-testid": testId,
   "data-viewkey": dataViewKey,
   "data-tour-anchor": tourAnchor,
@@ -305,7 +278,6 @@ function NavItem({
   role,
   iconBadge,
 }: NavItemProps) {
-  const toneStyle = NAV_TONE[tone];
   const btn = collapsed ? (
     /* Collapsed — perfectly square icon button */
     <button
@@ -319,19 +291,15 @@ function NavItem({
       data-testid={testId}
       data-viewkey={dataViewKey}
       data-tour-anchor={tourAnchor}
+      {...plateRow(viewKey)}
       className={[
         `relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex items-center justify-center rounded-md transition-colors`,
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        isActive
-          ? toneStyle.active
-          : `text-muted-foreground ${toneStyle.hover}`,
+        isActive ? NAV_SELECTED : `text-muted-foreground ${NAV_HOVER}`,
       ]
         .filter(Boolean)
         .join(" ")}
     >
-      {isActive && (
-        <span className={`absolute left-0 top-2 bottom-2 w-0.5 rounded-full ${toneStyle.bar}`} />
-      )}
       <span className="relative h-4 w-4 flex items-center justify-center">{icon}{iconBadge}</span>
     </button>
   ) : (
@@ -347,19 +315,15 @@ function NavItem({
       data-testid={testId}
       data-viewkey={dataViewKey}
       data-tour-anchor={tourAnchor}
+      {...plateRow(viewKey)}
       className={[
         "relative w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        isActive
-          ? `${toneStyle.active} font-medium`
-          : `text-muted-foreground ${toneStyle.hover}`,
+        isActive ? `${NAV_SELECTED} font-medium` : `text-muted-foreground ${NAV_HOVER}`,
       ]
         .filter(Boolean)
         .join(" ")}
     >
-      {isActive && (
-        <span className={`absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full ${toneStyle.bar}`} />
-      )}
       <span className="relative shrink-0 h-4 w-4 flex items-center justify-center">{icon}{iconBadge}</span>
       <span className="min-w-0 truncate flex-1 text-left">{label}</span>
       {trailingSlot && (
@@ -398,6 +362,8 @@ interface NavGroupProps {
   containsActive: boolean;
   /** Something inside this group is waiting on the user — draws the pending-answer dot. */
   attention?: boolean;
+  /** The current view, for the flyout's selection plate. */
+  activeView: string;
   collapsed: boolean;
   /** The rows, rendered inside the flyout; `close` dismisses it after a pick. */
   children: (close: () => void) => React.ReactNode;
@@ -413,12 +379,11 @@ const MENU_ROW_KEYS = new Set(["ArrowDown", "ArrowUp", "Home", "End"]);
  * label + chevron, collapsed the icon alone. Enter/Space open, arrows and
  * Home/End walk the rows, Esc closes, a pick navigates and closes.
  */
-function NavGroup({ group, label, icon, containsActive, attention = false, collapsed, children }: NavGroupProps) {
+function NavGroup({ group, label, icon, containsActive, attention = false, activeView, collapsed, children }: NavGroupProps) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuId = `sidebar-group-${group}-menu`;
-  const toneStyle = NAV_TONE.accent;
   const triggerProps = {
     type: "button" as const,
     "aria-haspopup": "menu" as const,
@@ -426,6 +391,7 @@ function NavGroup({ group, label, icon, containsActive, attention = false, colla
     "aria-controls": open ? menuId : undefined,
     "data-testid": `sidebar-group-${group}`,
     "data-active": containsActive ? "true" : undefined,
+    ...plateRow(group),
   };
   const trigger = collapsed ? (
     <button
@@ -435,12 +401,9 @@ function NavGroup({ group, label, icon, containsActive, attention = false, colla
       className={[
         `relative ${RAIL_CONTROL_SIZE_CLASS} aspect-square flex items-center justify-center rounded-md transition-colors`,
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        containsActive ? toneStyle.active : `text-muted-foreground ${toneStyle.hover}`,
+        containsActive ? NAV_SELECTED : `text-muted-foreground ${NAV_HOVER}`,
       ].join(" ")}
     >
-      {containsActive && (
-        <span className={`absolute left-0 top-2 bottom-2 w-0.5 rounded-full ${toneStyle.bar}`} />
-      )}
       <AgentStatusGlyph
         size="md"
         mark={icon}
@@ -455,12 +418,9 @@ function NavGroup({ group, label, icon, containsActive, attention = false, colla
       className={[
         "relative w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        containsActive ? `${toneStyle.active} font-medium` : `text-muted-foreground ${toneStyle.hover}`,
+        containsActive ? `${NAV_SELECTED} font-medium` : `text-muted-foreground ${NAV_HOVER}`,
       ].join(" ")}
     >
-      {containsActive && (
-        <span className={`absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full ${toneStyle.bar}`} />
-      )}
       <AgentStatusGlyph
         size="md"
         mark={icon}
@@ -508,7 +468,7 @@ function NavGroup({ group, label, icon, containsActive, attention = false, colla
         side="right"
         align="start"
         sideOffset={SHELL_GUTTER}
-        className="w-56 p-1 space-y-0.5"
+        className="w-56 p-1"
         data-testid={menuId}
         onKeyDown={onMenuKeyDown}
         // Land on the first row rather than the panel, so arrows work at once.
@@ -517,7 +477,7 @@ function NavGroup({ group, label, icon, containsActive, attention = false, colla
           menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
         }}
       >
-        {children(close)}
+        <PlateList selectedId={activeView} className="space-y-0.5">{children(close)}</PlateList>
       </PopoverContent>
     </Popover>
   );
@@ -985,6 +945,7 @@ export function Sidebar({
         label={t("sidebar.railView", { label: t(BUILTIN_LABEL_KEYS[viewKey]), project: shownName })}
         icon={<Icon className="h-4 w-4" />}
         current={current}
+        plateId={viewKey}
         onClick={handlers.onClick}
         onContextMenu={handlers.onContextMenu}
         data-testid={testId}
@@ -1085,8 +1046,12 @@ export function Sidebar({
   // viewport by construction.
   const navScrollViewportRef = useRef<HTMLDivElement | null>(null);
 
+  // The rail's plate sits under the current view's button: "starred" is shown by the insights button, a plugin view by the
+  // plugins group. A view with no rail button (home, a chat) leaves the plate hidden.
+  const railSelected = activeView === "starred" ? "insights" : pluginsContainActive ? "plugins" : activeView;
   const rail = (
     <Rail
+      selectedId={railSelected}
       project={(
         <ProjectMenu model={menuModel} open={menuFrom === "rail"} onOpenChange={menuOpenChange("rail")} side="right">
           <RailButton
@@ -1120,6 +1085,7 @@ export function Sidebar({
               icon={<Blocks className="h-4 w-4" />}
               containsActive={pluginsContainActive}
               attention={pluginRequestPending}
+              activeView={activeView}
               collapsed
             >
               {(close) => {
@@ -1185,6 +1151,7 @@ export function Sidebar({
             label={settingsNote ? `${settingsLabel} · ${settingsNote}` : settingsLabel}
             icon={<SettingsIcon className={settingsNeedsApiKey || runtimeUnavailable ? "h-4 w-4 text-destructive" : "h-4 w-4"} />}
             current={activeView === "settings"}
+            plateId="settings"
             onClick={settingsHandlers.onClick}
             onContextMenu={settingsHandlers.onContextMenu}
             data-testid="sidebar-settings"
@@ -1241,7 +1208,7 @@ export function Sidebar({
         tabIndex={overlayOpen ? -1 : undefined}
         // The card takes its width in one step — a width that changes every frame re-lays-out the whole canvas beside it — and
         // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3).
-        className={`ave-glass-tint ave-surface-raised ${cardExiting ? "animate-exit-start" : "ave-anim-slide-in-start"} relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none`}
+        className={`ave-glass-tint ${cardExiting ? "animate-exit-start" : "ave-anim-slide-in-start"} relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) outline-none`}
         style={{
           width: `${renderedWidth}px`,
           maxWidth: overlayOpen ? maxWidth ?? `calc(100vw - ${SHELL_GUTTER * 2}px)` : undefined,
@@ -1301,9 +1268,10 @@ export function Sidebar({
           </Tooltip>
         </div>
         {/* ── The project home row: pinned first, current only while the home is what the window shows. */}
-        <div className="px-2 pt-1.5 pb-1">
+        <PlateList selectedId={activeView} className="mx-2 mt-1.5 mb-1">
           <button
             type="button"
+            {...plateRow("project-home")}
             onClick={() => onSelect("project-home")}
             aria-current={activeView === "project-home" ? "page" : undefined}
             aria-keyshortcuts={darwin ? "Meta+0" : "Control+0"}
@@ -1311,14 +1279,14 @@ export function Sidebar({
             className={[
               "relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              activeView === "project-home" ? "bg-primary/(--opacity-subtle) font-medium text-primary" : "hover:bg-accent hover:text-accent-foreground",
+              activeView === "project-home" ? `${NAV_SELECTED} font-medium` : NAV_HOVER,
             ].join(" ")}
           >
             <House className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate text-left">{t("sidebar.projectHomeRow", { name: shownName })}</span>
             <Kbd size="md" tone="plain">{homeChord}</Kbd>
           </button>
-        </div>
+        </PlateList>
         <div className="mx-2 h-px shrink-0 bg-border" aria-hidden="true" />
         {/* Radix ScrollArea wraps viewport content in a `display: table` div, which sizes to max-content — long unbreakable
             titles then blow the content wider than the card and get HARD-clipped by the viewport, so row-level `truncate` never
@@ -1379,7 +1347,7 @@ export function Sidebar({
         </ScrollArea>
         {/* The work board and memory stay under the list, outside its scroller (case 18). */}
         <div className="mx-2 h-px shrink-0 bg-border" aria-hidden="true" />
-        <div className="shrink-0 space-y-0.5 px-2 py-1.5" data-testid="sidebar-card-footer">
+        <PlateList selectedId={activeView} className="mx-2 my-1.5 shrink-0 space-y-0.5" data-testid="sidebar-card-footer">
           <NavItem
             viewKey="work-board"
             label={t(BUILTIN_LABEL_KEYS["work-board"])}
@@ -1398,7 +1366,7 @@ export function Sidebar({
             collapsed={false}
             data-testid="sidebar-card-memory"
           />
-        </div>
+        </PlateList>
       </div>
       ) : null}
     </aside>

@@ -38,7 +38,8 @@ import {
   type TreeBucket,
   type TreeEntry,
 } from "./project-tree-model.js";
-import { SurfaceRow, TREE_ROW_FOCUS_CLASS, type TreeRowProps } from "./SurfaceRow.js";
+import { SurfaceRow, TREE_ROW_FOCUS_CLASS, treeRowTone, type TreeRowProps } from "./SurfaceRow.js";
+import { SelectionPlate, plateRow, useListPlate } from "./SelectionPlate.js";
 import { continuationGuides, TreeIndentGuides, treeGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
 
 /** What assistive tech reads for each family's glyph. */
@@ -220,6 +221,7 @@ function SessionRow({
       aria-expanded={expanded}
       tabIndex={tree.tabIndex}
       data-tree-key={tree.treeKey}
+      {...plateRow(tree.treeKey)}
       data-testid={`sidebar-row-session-${session.id}`}
       aria-describedby={rowPreview["aria-describedby"]}
       onFocus={(event) => { if (event.target === event.currentTarget) tree.onFocusRow(tree.treeKey); rowPreview.onFocus?.(event); }}
@@ -229,9 +231,7 @@ function SessionRow({
       className={[
         "group relative flex w-full min-w-0 items-center rounded-md transition-colors",
         TREE_ROW_FOCUS_CLASS,
-        active
-          ? "bg-primary/(--opacity-subtle) text-primary"
-          : "text-muted-foreground hover:bg-muted hover:text-foreground",
+        treeRowTone(active, tree.plated),
       ].join(" ")}
       data-archived={archived ? "true" : undefined}
       data-session-context={session.context ? "true" : undefined}
@@ -698,6 +698,10 @@ export function ProjectTree({
   const currentKey = conversationSurfaceVisible && currentSessionId
     ? sessionEntryKey(currentSessionId)
     : activeSurface && isSurfaceVisible?.(activeSurface.tabId) ? `surface:${activeSurface.tabId}` : undefined;
+  // The one selection the plate follows: an open sub-agent, else the conversation or surface the window shows. A second row
+  // that is also selected (the conversation behind an open sub-agent) raises itself.
+  const plateKey = activeSubAgentSessionId ? sessionEntryKey(activeSubAgentSessionId) : currentKey ?? null;
+  const plateRef = useListPlate(treeRef, plateKey);
   const rovingKey = focusKey !== null && rowKeys.includes(focusKey)
     ? focusKey
     : currentKey !== undefined && rowKeys.includes(currentKey) ? currentKey : rowKeys[0];
@@ -731,6 +735,7 @@ export function ProjectTree({
     level,
     guides: lineGuides(key),
     onFocusRow: setFocusKey,
+    plated: key === plateKey,
   });
   /** Put focus back on a row once a rename it held has closed. */
   const refocusRow = (key: string) => {
@@ -1357,8 +1362,9 @@ export function ProjectTree({
         aria-label={t("sidebar.treeAriaLabel", { project: label })}
         data-testid="sidebar-tree"
         onKeyDown={onTreeKeyDown}
-        className="min-w-0 space-y-0.5"
+        className="relative min-w-0 space-y-0.5"
       >
+        <SelectionPlate ref={plateRef} />
         {renderLines(lines)}
       </div>
       {/* Offered only once something IS archived. A permanent toggle for an empty archive is a control that never does

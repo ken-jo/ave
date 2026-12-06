@@ -410,8 +410,6 @@
   }
   [dir="rtl"] .ave-track-fill { transform-origin: right center; }
 
-  .ave-surface-hairline { box-shadow: var(--surface-hairline); }
-  .ave-surface-raised   { box-shadow: var(--elevation-raised); }
   .ave-surface-floating { box-shadow: var(--elevation-floating); }
 
   /* Height expand/collapse: works by toggling `data-expanded`. The upper bound
@@ -728,15 +726,8 @@
      * on light, ~9% white on dark, so it reads the same weight over any scheme's
      * surface and over glass. The depth recipes keep their own hairline kind. */
     --hairline: rgb(9 9 11 / 0.07);
-    --surface-hairline: inset 0 0 0 1px var(--hairline);
     --surface-hairline-strong: inset 0 0 0 1px hsl(var(--ui-line) / 0.42);
-    /* A resting card: a tight contact shadow plus a soft one pulled in by its
-     * negative spread, so the lift shows under the card and not around it. */
-    --elevation-pane:
-      0 8px 18px -12px hsl(var(--overlay) / 0.14),
-      0 1px 2px hsl(var(--overlay) / 0.08);
-    /* The resting plate is the depth plane (docs/DESIGN.md, Depth). */
-    --elevation-raised: var(--depth-plane);
+    /* A resting card or plate is the depth plane, `--depth-plane` (docs/DESIGN.md, Depth); this is the overlay's. */
     --elevation-floating:
       0 1px 1px hsl(var(--overlay) / 0.12),
       0 12px 34px hsl(var(--overlay) / 0.20),
@@ -1075,7 +1066,8 @@
     --preview-block-max-height-compact: 24rem;
   }
   body {
-    @apply bg-background text-foreground;
+    /* The window ground: the canvas the planes sit on (docs/DESIGN.md, Depth). */
+    @apply bg-canvas text-foreground;
     /* SoT: src/shared/host-font-stack.ts (HOST_FONT_STACK) — mirrored verbatim
      * here, in main.ts splash, window-titlebar-shell.ts,
      * and tools/render-html.ts. The `assistant-card-contrast` test enforces
@@ -1450,11 +1442,9 @@ html[data-glass] .ave-glass-tint .ave-sidebar-label {
   color: hsl(var(--foreground));
   opacity: 1;
 }
-/* Selected rows already have a fill. Keep it opaque so its foreground is
- * measured against a theme surface, independently of the material below. */
-html[data-glass] .ave-glass-tint :is([role="treeitem"][aria-selected="true"], button[aria-current="page"], [data-active="true"]) {
-  background-color: hsl(var(--muted));
-}
+/* A selected row stands on its list's convex plate (`SelectionPlate`), whose
+ * raise gradient is two solved, opaque grounds: its text is measured against a
+ * theme colour, never the material below, so glass needs no rule of its own. */
 /* The existing warning panel has its own surface: translucent status washes
  * would otherwise change the ground beneath both its status and body text. */
 html[data-glass] .ave-glass-tint .ave-sidebar-warning {
@@ -1480,7 +1470,7 @@ html[data-glass] .ave-glass-tint ::-webkit-scrollbar-thumb {
 @media (prefers-reduced-transparency: reduce) {
   html[data-glass] body,
   html[data-glass] .ave-glass-clear {
-    background-color: hsl(var(--background));
+    background-color: hsl(var(--canvas));
   }
   html[data-glass] .ave-glass-tint {
     background-color: hsl(var(--surface));

@@ -19,7 +19,7 @@ const RIGHT = String.raw`(?:(?=/[0-9[(])|(?![A-Za-z0-9_\-[(/]))`;
 
 // Stock shadow steps. Use `shadow-e1`…`shadow-e4` or `shadow-(--elevation-*)`; `shadow-none` stays legal.
 const STOCK_SHADOW = new RegExp(`${LEFT}shadow-(?:2xs|xs|sm|md|lg|xl|2xl|inner)${RIGHT}`, "g");
-// Arbitrary shadows must name a token: `shadow-[var(--elevation-raised)]` passes, a literal does not.
+// Arbitrary shadows must name a token: `shadow-[var(--elevation-floating)]` passes, a literal does not.
 const ARBITRARY_SHADOW = new RegExp(`${LEFT}shadow-\\[(?!var\\(--)[^\\]\\s]*\\]`, "g");
 // Arbitrary radii must be built from tokens alone or inherit the parent's corner. A token mixed with a literal length
 // (`rounded-[calc(var(--radius)+6px)]`, `rounded-[min(var(--radius-md),10px)]`) still fixes a size outside the scale;
@@ -127,7 +127,7 @@ for (const dir of SCAN_DIRS) {
 if (violations.length > 0) {
   console.error(
     "[shape-token-check] FAIL — stock or literal shadows/radii found.\n" +
-      "Shadows: shadow-e1…shadow-e4 or shadow-(--elevation-pane|raised|floating); shadow-none is fine. " +
+      "Shadows: shadow-e1…shadow-e4, shadow-(--depth-*) or shadow-(--elevation-floating); shadow-none is fine. " +
       "Radii: rounded-sm|md|lg (cards stay at rounded-lg or less), rounded-xl for floating surfaces, " +
       "or a token such as rounded-(--shape-radius-xs). See Shape/radius/elevation in docs/DESIGN.md.\n",
   );

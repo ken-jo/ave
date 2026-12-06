@@ -7,6 +7,7 @@ import { BUILTIN_LABEL_KEYS } from "../../utils/view-location.js";
 import { tabIcon } from "../ChatSidePanelPreview.js";
 import { SidebarPreviewTarget, sidebarPreviewRowProps, useSidebarPreview } from "../SidebarPreview.js";
 import { TreeIndentGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
+import { SELECTED_ROW_RAISE, plateRow } from "./SelectionPlate.js";
 
 /** What a tree row needs to take part in the tree's keyboard model (case 20). */
 export interface TreeRowProps {
@@ -19,6 +20,14 @@ export interface TreeRowProps {
   /** The row's indent columns, one per level above it: the ancestors' lines and its own ├ or └ (see `treeGuides`). */
   guides: readonly TreeGuide[];
   onFocusRow: (treeKey: string) => void;
+  /** The tree's selection plate stands under this row; a selected row it does not stand under raises itself. */
+  plated: boolean;
+}
+
+/** A tree row's look: flat with a hover tint, or selected, convex (docs/DESIGN.md, Depth), on the plate or by itself. */
+export function treeRowTone(selected: boolean, plated: boolean): string {
+  if (!selected) return "text-muted-foreground hover:bg-muted hover:text-foreground";
+  return plated ? "text-foreground" : `${SELECTED_ROW_RAISE} text-foreground`;
 }
 
 /** The row-level classes every tree row shares: the focus ring sits inside the row (case 20). */
@@ -58,6 +67,7 @@ export function SurfaceRow({
   level,
   guides,
   onFocusRow,
+  plated,
 }: SurfaceRowProps) {
   const { t } = useTranslation();
   const [failedFavicon, setFailedFavicon] = useState<string | null>(null);
@@ -85,6 +95,7 @@ export function SurfaceRow({
       aria-selected={current}
       tabIndex={tabIndex}
       data-tree-key={treeKey}
+      {...plateRow(treeKey)}
       data-testid={`sidebar-surface-tree-${surface.tabId}`}
       aria-describedby={rowPreview["aria-describedby"]}
       onFocus={(event: FocusEvent<HTMLDivElement>) => { if (event.target === event.currentTarget) onFocusRow(treeKey); rowPreview.onFocus?.(event); }}
@@ -93,7 +104,7 @@ export function SurfaceRow({
       className={[
         "group relative flex w-full min-w-0 items-center rounded-md transition-colors",
         TREE_ROW_FOCUS_CLASS,
-        current ? "bg-primary/(--opacity-subtle) text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+        treeRowTone(current, plated),
       ].join(" ")}
       style={treeIndentStyle(level)}
     >
