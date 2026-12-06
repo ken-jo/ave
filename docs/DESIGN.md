@@ -153,7 +153,7 @@
     | Card arrives (message, tool group, board card, approval, a pane tile opened beside) | rises 8px and fades in; leaves 4px up; tiles restored at launch stay still | `base` / `fast` | `enter` / `exit` |
     | Popover, menu, select, tooltip (`.ave-float`) | fades and grows from 0.96 at the Radix origin, 4px from its side | `base` / `fast` (tooltip `fast`) | `enter` / `exit` |
     | Dialog (`.ave-dialog-*`) | overlay fades; content grows from 0.96, leaves to 0.98 | `base` / `fast` | `enter` / `exit` |
-    | List reorder (`<Reorder>`) | each moved item travels from its old rect; leavers exit as inert ghosts | `base` ≤ 120px, else `slow` | `spring` |
+    | List reorder (`<Reorder>`: the sidebar's conversations and surfaces) | each moved item travels from its old rect; leavers exit as inert ghosts; a selection plate on a moving row rides the same move; a project switch or the pane bindings arriving is a new, still population | `base` ≤ 120px, else `slow` | `spring` |
     | Selection plate (`useSelectionPlate`, `SelectionPlate`) | one convex plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row; text colour changes at once; a resized list moves it with its row, without a slide | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
     | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |

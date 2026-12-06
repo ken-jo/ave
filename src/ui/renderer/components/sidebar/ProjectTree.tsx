@@ -40,6 +40,7 @@ import {
 } from "./project-tree-model.js";
 import { SurfaceRow, TREE_ROW_FOCUS_CLASS, treeRowTone, type TreeRowProps } from "./SurfaceRow.js";
 import { SelectionPlate, plateRow, useListPlate } from "./SelectionPlate.js";
+import { Reorder, flipItem } from "../../../../components/ui/motion/reorder.js";
 import { continuationGuides, TreeIndentGuides, treeGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
 
 /** What assistive tech reads for each family's glyph. */
@@ -222,6 +223,7 @@ function SessionRow({
       tabIndex={tree.tabIndex}
       data-tree-key={tree.treeKey}
       {...plateRow(tree.treeKey)}
+      {...flipItem(tree.treeKey)}
       data-testid={`sidebar-row-session-${session.id}`}
       aria-describedby={rowPreview["aria-describedby"]}
       onFocus={(event) => { if (event.target === event.currentTarget) tree.onFocusRow(tree.treeKey); rowPreview.onFocus?.(event); }}
@@ -722,7 +724,7 @@ export function ProjectTree({
     // Only when focus was lost with the row; focus the user moved elsewhere stays there.
     const active = document.activeElement;
     if (active !== null && active !== document.body && active.isConnected) return;
-    const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])]
+    const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]:not([data-motion-exiting])') ?? [])]
       .find((each) => each.dataset.treeKey === neighbour);
     row?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the row set changes
@@ -740,7 +742,7 @@ export function ProjectTree({
   /** Put focus back on a row once a rename it held has closed. */
   const refocusRow = (key: string) => {
     setTimeout(() => {
-      const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])]
+      const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]:not([data-motion-exiting])') ?? [])]
         .find((each) => each.dataset.treeKey === key);
       row?.focus();
     }, 0);
@@ -1214,7 +1216,7 @@ export function ProjectTree({
     const row = event.target as HTMLElement;
     // Keys typed into a rename field, or pressed on a row's own button, are theirs.
     if (row.getAttribute("role") !== "treeitem") return;
-    const items = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])];
+    const items = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]:not([data-motion-exiting])') ?? [])];
     const index = items.indexOf(row);
     const rowActions = keyActions.current.get(row.dataset.treeKey ?? "");
     const focusAt = (next: number) => items[Math.max(0, Math.min(items.length - 1, next))]?.focus();
@@ -1365,7 +1367,12 @@ export function ProjectTree({
         className="relative min-w-0 space-y-0.5"
       >
         <SelectionPlate ref={plateRef} />
-        {renderLines(lines)}
+        {/* Conversations and surfaces move to their new place when the list reorders (a chat that just answered rises to
+            the top), arrivals rise in and leavers fade out (Motion row 7). The list the window opens on, a project switch
+            and the pane bindings arriving are each a new population: restored lists stay still. */}
+        <Reorder scopeKey={`${selectedProject?.projectRoot ?? "*"}|${bindingsLoaded ? "bound" : "unbound"}`} className="space-y-0.5">
+          {renderLines(lines)}
+        </Reorder>
       </div>
       {/* Offered only once something IS archived. A permanent toggle for an empty archive is a control that never does
           anything. */}

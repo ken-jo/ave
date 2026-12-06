@@ -227,4 +227,28 @@ describe("useSelectionPlate", () => {
     view.unmount();
     expect(observers.every((entry) => entry.disconnected)).toBe(true);
   });
+  it("keeps the plate on its row's place while the row rides a list move, and makes the same move in step", () => {
+    const view = render(<Plated selected="b" />);
+    const plate = screen.getByTestId("plate");
+    const row = view.container.querySelector<HTMLElement>('[data-plate-id="b"]');
+    if (!row) throw new Error("row b missing");
+    // The row's list moved it: it is drawn 40px below its place, 30ms into a base move from there.
+    const move = row.animate([{ transform: "translate(0px, 40px)" }, { transform: "none" }], { duration: 200 });
+    move.id = "ave-flip";
+    move.currentTime = 30;
+    vi.stubGlobal("DOMMatrixReadOnly", class { m41 = 0; m42 = 40; });
+    const realStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = realStyle(element);
+      return element === row ? ({ ...style, transform: "matrix(1, 0, 0, 1, 0, 40)" } as CSSStyleDeclaration) : style;
+    });
+    const read = row.getBoundingClientRect.bind(row);
+    row.getBoundingClientRect = () => { const box = read(); return { ...box, top: box.top + 40, bottom: box.bottom + 40, y: box.top + 40, toJSON() {} } as DOMRect; };
+    const before = waapi.calls.length;
+    view.rerender(<Plated selected="b" />);
+    expect(plate.style.top).toBe("20px");
+    const ride = waapi.calls.slice(before).find((call) => call.target === plate);
+    expect(ride?.keyframes).toEqual([{ transform: "translate(0px, 40px)" }, { transform: "none" }]);
+    expect(ride?.currentTime).toBe(30);
+  });
 });

@@ -29,6 +29,7 @@ import type {
   NativeContextMenuPayload,
 } from "../../../../shared/native-context-menu.js";
 import { setTerminalExited } from "../../preview/terminal-attention.js";
+import { installWaapi, stubColumnLayout, stubReducedMotion } from "../../../../components/ui/motion/__tests__/waapi-stub.js";
 
 it("names a covered conversation's approval exactly as its untitled sidebar row", () => {
   const title = "그래 두개 진행해보자";
@@ -2679,4 +2680,62 @@ it.each([false, true])("keeps a branching parent's status and pending badge outs
     expect(expander).not.toContainElement(status);
     expect(expander.parentElement).not.toBe(status.parentElement);
   } finally { cleanup(); view.restore(); }
+});
+
+describe("Sidebar session list motion (Motion row 7)", () => {
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const moved = (calls: ReturnType<typeof installWaapi>["calls"]) => calls
+    .filter((call) => String(call.keyframes[0]?.transform).startsWith("translate("))
+    .map((call) => call.target.getAttribute("data-testid"));
+  const withMotion = (reduce: boolean, run: (waapi: ReturnType<typeof installWaapi>) => void) => {
+    document.documentElement.dataset.motion = "ready";
+    stubReducedMotion(reduce);
+    const waapi = installWaapi();
+    const restoreLayout = stubColumnLayout();
+    try {
+      run(waapi);
+    } finally {
+      waapi.restore();
+      restoreLayout();
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.motion;
+    }
+  };
+
+  it("keeps the list it opens on still, then moves a conversation that rose to the top from where it was", () => {
+    withMotion(false, (waapi) => {
+      const first = sessionRow({ id: "flip-first", title: "First", modifiedAt: at(0) });
+      const second = sessionRow({ id: "flip-second", title: "Second", modifiedAt: at(-60_000) });
+      const { rerenderSidebar, restore } = renderSidebar({ sessions: [first, second] });
+      try {
+        expect(moved(waapi.calls)).toEqual([]);
+        rerenderSidebar({ sessions: [{ ...second, modifiedAt: at(1_000) }, first] });
+        expect(moved(waapi.calls)).toEqual(expect.arrayContaining(["sidebar-row-session-flip-second", "sidebar-row-session-flip-first"]));
+        // A conversation the opening list did not hold rises in; the ones it held are not re-entered.
+        const before = waapi.calls.length;
+        rerenderSidebar({ sessions: [sessionRow({ id: "flip-new", title: "New", modifiedAt: at(2_000) }), { ...second, modifiedAt: at(1_000) }, first] });
+        const entered = waapi.calls.slice(before).filter((call) => call.keyframes[0]?.transform === "translateY(8px)")
+          .map((call) => call.target.getAttribute("data-testid"));
+        expect(entered).toEqual(["sidebar-row-session-flip-new"]);
+      } finally {
+        cleanup();
+        restore();
+      }
+    });
+  });
+
+  it("does not move anything under reduced motion", () => {
+    withMotion(true, (waapi) => {
+      const first = sessionRow({ id: "flip-first", title: "First", modifiedAt: at(0) });
+      const second = sessionRow({ id: "flip-second", title: "Second", modifiedAt: at(-60_000) });
+      const { rerenderSidebar, restore } = renderSidebar({ sessions: [first, second] });
+      try {
+        rerenderSidebar({ sessions: [{ ...second, modifiedAt: at(1_000) }, first] });
+        expect(waapi.calls).toEqual([]);
+      } finally {
+        cleanup();
+        restore();
+      }
+    });
+  });
 });

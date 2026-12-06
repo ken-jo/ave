@@ -7,6 +7,9 @@ export interface RecordedAnimation {
   options: KeyframeAnimationOptions;
   id: string;
   cancelled: boolean;
+  playState: AnimationPlayState;
+  currentTime: number | null;
+  effect: { getKeyframes(): Keyframe[]; getTiming(): KeyframeAnimationOptions };
   cancel(): void;
   finish(): void;
   finished: Promise<RecordedAnimation>;
@@ -21,9 +24,10 @@ export function installWaapi(): { calls: RecordedAnimation[]; restore(): void } 
     let resolve!: (value: RecordedAnimation) => void;
     const finished = new Promise<RecordedAnimation>((r) => { resolve = r; });
     const record: RecordedAnimation = {
-      target: this, keyframes, options, id: "", cancelled: false, finished,
-      cancel() { record.cancelled = true; },
-      finish() { resolve(record); },
+      target: this, keyframes, options, id: "", cancelled: false, finished, playState: "running", currentTime: 0,
+      effect: { getKeyframes: () => keyframes, getTiming: () => options },
+      cancel() { record.cancelled = true; record.playState = "idle"; },
+      finish() { record.playState = "finished"; resolve(record); },
     };
     calls.push(record);
     running.set(this, [...(running.get(this) ?? []), record]);

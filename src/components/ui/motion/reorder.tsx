@@ -183,10 +183,31 @@ function rowIn(list: HTMLElement, id: string | null): HTMLElement | null {
   return id === null ? null : list.querySelector<HTMLElement>(`[data-plate-id="${CSS.escape(id)}"]`);
 }
 
-/** Put the plate over the row, in the list's coordinates, and return the row's rect. */
+/**
+ * The list move a row is riding (its own `<Reorder>` move or an ancestor's), and the offset that move has it at now. The
+ * move is a translate, read from the computed transform it is applying.
+ */
+function riddenMove(row: HTMLElement, list: HTMLElement): { animation: Animation; dx: number; dy: number } | null {
+  const win = list.ownerDocument.defaultView;
+  for (let node: HTMLElement | null = row; node && node !== list; node = node.parentElement) {
+    const animation = typeof node.getAnimations === "function"
+      ? node.getAnimations().find((running) => running.id === FLIP_ANIMATION && running.playState === "running")
+      : undefined;
+    if (!animation || !win || typeof win.DOMMatrixReadOnly !== "function") continue;
+    const transform = win.getComputedStyle(node).transform;
+    const matrix = transform && transform !== "none" ? new win.DOMMatrixReadOnly(transform) : null;
+    return { animation, dx: matrix?.m41 ?? 0, dy: matrix?.m42 ?? 0 };
+  }
+  return null;
+}
+
+/** Put the plate over the row's place in the layout, in the list's coordinates, and return that rect. */
 function placeOn(plate: HTMLElement, list: HTMLElement, row: HTMLElement): DOMRect {
   const listRect = list.getBoundingClientRect();
-  const rect = row.getBoundingClientRect();
+  const seen = row.getBoundingClientRect();
+  // A row mid-move is drawn away from its place; the plate goes to the place, and rides the move with it (see below).
+  const offset = riddenMove(row, list);
+  const rect = offset ? new DOMRect(seen.left - offset.dx, seen.top - offset.dy, seen.width, seen.height) : seen;
   Object.assign(plate.style, {
     visibility: "visible",
     top: `${rect.top - listRect.top + list.scrollTop}px`,
@@ -195,6 +216,19 @@ function placeOn(plate: HTMLElement, list: HTMLElement, row: HTMLElement): DOMRe
     height: `${rect.height}px`,
   });
   return rect;
+}
+
+/** When the selected row itself is moving with its list, the plate makes the same move, in step with it. */
+function rideWith(plate: HTMLElement, list: HTMLElement, row: HTMLElement): void {
+  const move = riddenMove(row, list);
+  const effect = move?.animation.effect as KeyframeEffect | null | undefined;
+  if (!move || typeof effect?.getKeyframes !== "function") return;
+  const start = effect.getKeyframes()[0]?.transform;
+  if (typeof start !== "string") return;
+  const step: MotionStep = effect.getTiming().duration === timing("slow", "spring", false).duration ? "slow" : "base";
+  const ride = plate.animate([{ transform: start }, { transform: "none" }], timing(step, "spring", false));
+  ride.id = FLIP_ANIMATION;
+  ride.currentTime = move.animation.currentTime;
 }
 
 /**
@@ -245,7 +279,9 @@ export function useSelectionPlate(
     const win = list.ownerDocument.defaultView;
     // Only a change of selection after the first placement moves, and only with motion on: every other placement is at once.
     if (!moved || firstMount || !win || prefersReducedMotion(win) || !isMotionReady(list.ownerDocument)) {
+      for (const running of plate.getAnimations?.() ?? []) if (running.id === FLIP_ANIMATION) running.cancel();
       placeOn(plate, list, row);
+      if (!moved) rideWith(plate, list, row);
       return;
     }
     // The plate's visible rect, through any slide still running, is where a retargeted move starts from.

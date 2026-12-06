@@ -8,6 +8,7 @@ import { tabIcon } from "../ChatSidePanelPreview.js";
 import { SidebarPreviewTarget, sidebarPreviewRowProps, useSidebarPreview } from "../SidebarPreview.js";
 import { TreeIndentGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
 import { SELECTED_ROW_RAISE, plateRow } from "./SelectionPlate.js";
+import { flipItem } from "../../../../components/ui/motion/reorder.js";
 
 /** What a tree row needs to take part in the tree's keyboard model (case 20). */
 export interface TreeRowProps {
@@ -96,6 +97,7 @@ export function SurfaceRow({
       tabIndex={tabIndex}
       data-tree-key={treeKey}
       {...plateRow(treeKey)}
+      {...flipItem(treeKey)}
       data-testid={`sidebar-surface-tree-${surface.tabId}`}
       aria-describedby={rowPreview["aria-describedby"]}
       onFocus={(event: FocusEvent<HTMLDivElement>) => { if (event.target === event.currentTarget) onFocusRow(treeKey); rowPreview.onFocus?.(event); }}
