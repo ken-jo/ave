@@ -157,28 +157,29 @@ export function AboutTab({ api }: AboutTabProps) {
             <Cpu className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden={true} />
             <div className="min-w-0 flex-1">
               <dt className="text-dense uppercase tracking-wide text-muted-foreground">{t("generalTab.techStackLabel")}</dt>
+              {/* Version strings carry build suffixes and cannot break on their own; each pair may wrap inside its column. */}
               <dd className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-dense sm:grid-cols-4">
-                <div className="flex items-baseline gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                   <span className="text-muted-foreground">Electron</span>
-                  <span data-testid="general-tab-stack-electron">
+                  <span className="min-w-0 [overflow-wrap:anywhere]" data-testid="general-tab-stack-electron">
                     {appInfo?.electronVersion ? `v${appInfo.electronVersion}` : "—"}
                   </span>
                 </div>
-                <div className="flex items-baseline gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                   <span className="text-muted-foreground">Node</span>
-                  <span data-testid="general-tab-stack-node">
+                  <span className="min-w-0 [overflow-wrap:anywhere]" data-testid="general-tab-stack-node">
                     {appInfo?.nodeVersion ? `v${appInfo.nodeVersion}` : "—"}
                   </span>
                 </div>
-                <div className="flex items-baseline gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                   <span className="text-muted-foreground">Chromium</span>
-                  <span data-testid="general-tab-stack-chrome">
+                  <span className="min-w-0 [overflow-wrap:anywhere]" data-testid="general-tab-stack-chrome">
                     {appInfo?.chromeVersion ? `v${appInfo.chromeVersion}` : "—"}
                   </span>
                 </div>
-                <div className="flex items-baseline gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                   <span className="text-muted-foreground">V8</span>
-                  <span data-testid="general-tab-stack-v8">
+                  <span className="min-w-0 [overflow-wrap:anywhere]" data-testid="general-tab-stack-v8">
                     {appInfo?.v8Version ? `v${appInfo.v8Version}` : "—"}
                   </span>
                 </div>
