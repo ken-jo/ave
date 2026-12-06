@@ -41,6 +41,7 @@ import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
 import { parseGrokBuildPlanUsage } from "./subscription-plan-usage-parsers.js";
+import { platformFor } from "../shared/platform.js";
 
 const MAX_RPC_LINE_BYTES = 1_000_000;
 // Native image cap that always fits the ACP JSONL transport with room for text.
@@ -538,7 +539,7 @@ export class AcpSubscriptionSessionClient {
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
-        detached: this.platform !== "win32",
+        detached: platformFor(this.platform).spawn.detached,
       });
     } catch {
       throw new AcpSubscriptionSessionError("acp-session-start-failed");

@@ -160,6 +160,7 @@ import type {
 } from "../workload/runtime.js";
 import { isWorkloadBrokerActive } from "../workload/runtime.js";
 import type { ApprovalMemoryScope } from "../shared/permissions-events.js";
+import { hostPlatform } from "../shared/platform.js";
 import {
   WORKLOAD_BROKER_LIMITS,
   type WorkloadBrokerSuccessResults,
@@ -2797,7 +2798,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
         child,
         held,
         startedAt: new Date().toISOString(),
-        killProcessGroup: process.platform !== "win32",
+        killProcessGroup: hostPlatform.spawn.killGroup,
         observation,
         control,
         outputCaptureFactory,
@@ -3554,7 +3555,7 @@ async function spawnWithTimeout(
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       child = spawn(target.executable, target.args, {
         windowsHide: true,
-        detached: process.platform !== "win32",
+        detached: hostPlatform.spawn.detached,
         cwd,
         stdio: launchHold?.stdio ?? (prelude === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", "pipe"]),
         // Only generic shell and locale variables pass through.
@@ -3574,7 +3575,7 @@ async function spawnWithTimeout(
     };
     if (held === undefined) child.once("close", () => { void releaseAfterClose(); });
     else void held.verdict.then(releaseAfterClose);
-    const stopTracking = held === undefined ? trackManagedChildProcess(child, { killProcessGroup: process.platform !== "win32", label: "tool:bash" }) : undefined;
+    const stopTracking = held === undefined ? trackManagedChildProcess(child, { killProcessGroup: hostPlatform.spawn.killGroup, label: "tool:bash" }) : undefined;
 
     const outputCollector = createOutputCollector(child, { captureFactory: outputCaptureFactory, cwdProbe: probe, progress,
       retainForHandoff: backgroundable, observation });
@@ -5315,7 +5316,7 @@ async function spawnPowerShell(
       executable, (prelude ?? "") + (verified?.command ?? command),
       {
         windowsHide: true,
-        detached: process.platform !== "win32",
+        detached: hostPlatform.spawn.detached,
         cwd,
         stdio: launchHold?.stdio ?? (prelude === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", "pipe"]),
         env: powerShellExecutionEnvironment(verified, buildHostShellChildEnv(), workbookIdentity),
@@ -5326,7 +5327,7 @@ async function spawnPowerShell(
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
     const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal, validateInputs);
-    if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: process.platform !== "win32", label: "tool:powershell" });
+    if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: hostPlatform.spawn.killGroup, label: "tool:powershell" });
 
     const outputCollector = createOutputCollector(child, { captureFactory: outputCaptureFactory, progress, observation });
     child.stdout.on("data", outputCollector.collect);

@@ -24,6 +24,7 @@ import {
 import { isRecord } from "../shared/is-record.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
+import { platformFor } from "../shared/platform.js";
 
 const PROBE_TIMEOUT_MS = 10_000;
 const ACP_REQUEST_TIMEOUT_MS = 15_000;
@@ -735,7 +736,7 @@ export class AcpSubscriptionRuntimeClient {
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
       windowsHide: true,
-      detached: this.platform !== "win32",
+      detached: platformFor(this.platform).spawn.detached,
     });
   }
 

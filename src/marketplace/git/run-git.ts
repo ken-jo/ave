@@ -20,6 +20,7 @@ import type { NormalizedSourceUrl } from "../net/source-url.js";
 import { readSshConfig, sshPreflight, type SshConfigReader } from "./ssh-preflight.js";
 import type { AskpassBroker } from "./askpass.js";
 import type { GitExecutable } from "./detect.js";
+import { hostPlatform } from "../../shared/platform.js";
 
 export const GIT_TIMEOUTS_MS = {
   lsRemote: 20_000,
@@ -379,7 +380,7 @@ export class GitRunner {
           env,
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
-          detached: process.platform !== "win32",
+          detached: hostPlatform.spawn.detached,
         },
         { label: "marketplace-git" },
       ) as ChildProcessByStdio<null, Readable, Readable>;
