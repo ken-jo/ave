@@ -131,7 +131,7 @@ export type { AppSettings };
 import type { ApprovalChoice, ApprovalDecision, ApprovalRequest } from "../../permissions/approval-gate.js";
 import type { PermissionRule } from "../../permissions/permission-manager.js";
 import type { ApprovalRuleSaveResult } from "../../permissions/approval-rule-save.js";
-import type { PermissionSettingsFault, ReviewerSettingsBlock, ReviewerMode, ReviewerFallbackOnError } from "../../permissions/permission-settings-store.js";
+import type { PermissionSettingsFault, ReviewerSettingsBlock, ReviewerMode } from "../../permissions/permission-settings-store.js";
 import type { PreviewReadDocumentResult } from "../../shared/preview-document.js";
 export type { ApprovalChoice, ApprovalDecision, ApprovalRequest, PermissionRule };
 
@@ -251,17 +251,6 @@ export type PluginAuthSummary = {
 export type PluginAuthStatusResult = {
   authenticated: boolean;
   account?: string;
-};
-
-export type LLMVendorSettingsRenderer = {
-  model: string;
-  baseUrl?: string;
-  vertexProject?: string;
-  vertexLocation?: string;
-  /** Mirrors `LLMVendorSettings.presetModels` — read via `llmRouteModel`. */
-  presetModels?: Record<string, string>;
-  enableThinking: boolean;
-  thinkingBudgetTokens: number;
 };
 
 export type IpcErrorResult = { ok: false; error: string; message?: string };
@@ -1404,7 +1393,6 @@ export type RemoveRuleResult =
 export type { RecentlyDeniedEntry } from "../../shared/recently-denied.js";
 
 export type PermissionReviewerMode = ReviewerMode;
-export type PermissionReviewerFallbackOnError = ReviewerFallbackOnError;
 export type PermissionReviewerSettings = ReviewerSettingsBlock;
 
 export type PermissionReviewerDispatchResult =
