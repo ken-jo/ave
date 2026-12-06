@@ -22,6 +22,8 @@ const MAX_MOVING = 40;
 const SHORT_MOVE_PX = 120;
 const FLIP_ANIMATION = "ave-flip";
 const ENTER_ANIMATION = "ave-flip-enter";
+/** The rest of an enter's fade, resumed when a new update interrupts the enter. */
+const FADE_ANIMATION = "ave-flip-fade";
 /** A plate slide longer than this takes the slow step. */
 const LONG_SLIDE_PX = 240;
 
@@ -84,10 +86,19 @@ export class Reorder extends Component<{
     const win = root.ownerDocument.defaultView;
     if (!win || prefersReducedMotion(win) || !isMotionReady(root.ownerDocument)) return;
 
-    // One batched write (cancel), one batched read (measure), then the writes that start each animation. A move or an enter
-    // still running offsets the item by its transform, so both stop before its new place is read.
+    // One batched read of the fades in flight, one batched write (cancel), one batched read (measure), then the writes that
+    // start each animation. A move or an enter still running offsets the item by its transform, so both stop before its new
+    // place is read; an enter's fade is not cut but resumed from the opacity it had reached, beside the move.
+    const fading = new Map<HTMLElement, number>();
     for (const node of current) {
-      for (const running of node.getAnimations()) if (running.id === FLIP_ANIMATION || running.id === ENTER_ANIMATION) running.cancel();
+      if (!node.getAnimations().some((running) => running.id === ENTER_ANIMATION || running.id === FADE_ANIMATION)) continue;
+      const opacity = Number.parseFloat(win.getComputedStyle(node).opacity);
+      if (Number.isFinite(opacity) && opacity < 1) fading.set(node, opacity);
+    }
+    for (const node of current) {
+      for (const running of node.getAnimations()) {
+        if (running.id === FLIP_ANIMATION || running.id === ENTER_ANIMATION || running.id === FADE_ANIMATION) running.cancel();
+      }
     }
     const moves: { node: HTMLElement; dx: number; dy: number }[] = [];
     const entering: HTMLElement[] = [];
@@ -119,6 +130,11 @@ export class Reorder extends Component<{
         timing(step, "spring", false),
       );
       animation.id = FLIP_ANIMATION;
+    }
+    for (const [node, opacity] of fading) {
+      if (!node.isConnected || entering.includes(node)) continue;
+      const animation = node.animate([{ opacity }, { opacity: 1 }], timing("base", "enter", false));
+      animation.id = FADE_ANIMATION;
     }
     entering.forEach((node, index) => {
       const animation = node.animate(

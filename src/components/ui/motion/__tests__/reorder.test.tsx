@@ -96,6 +96,33 @@ describe("Reorder", () => {
     expect(moved(waapi.calls).map((c) => c.target.textContent)).toContain("x");
   });
 
+  it("keeps an interrupted enter's fade going from the opacity it had reached", () => {
+    const view = render(<List ids={["a", "b"]} />);
+    view.rerender(<List ids={["a", "b", "x"]} />);
+    const node = view.container.querySelector<HTMLElement>('[data-flip-id="x"]');
+    if (!node) throw new Error("x did not enter");
+    // jsdom has no animated values: the inline opacity stands for the one the running enter had reached.
+    node.style.opacity = "0.4";
+    const before = waapi.calls.length;
+    view.rerender(<List ids={["x", "a", "b"]} />);
+    node.style.opacity = "";
+    const fade = waapi.calls.slice(before).find((c) => c.target === node && c.keyframes[0]?.opacity !== undefined);
+    expect(fade?.keyframes.map((k) => k.opacity)).toEqual([0.4, 1]);
+    // An effect never takes the spring; only the move does.
+    expect(fade?.options.easing).not.toMatch(/^linear\(/);
+    expect(moved(waapi.calls.slice(before)).map((c) => c.target)).toContain(node);
+  });
+
+  it("does not fade an item whose enter had already finished", () => {
+    const view = render(<List ids={["a", "b"]} />);
+    view.rerender(<List ids={["a", "b", "x"]} />);
+    const enter = waapi.calls.find((c) => c.target.textContent === "x");
+    enter?.cancel();
+    const before = waapi.calls.length;
+    view.rerender(<List ids={["x", "a", "b"]} />);
+    expect(waapi.calls.slice(before).filter((c) => c.keyframes[0]?.opacity !== undefined)).toEqual([]);
+  });
+
   it("treats a new scope as a new population", () => {
     const view = render(<List ids={["a", "b"]} scopeKey="one" />);
     view.rerender(<List ids={["b", "a"]} scopeKey="two" />);
