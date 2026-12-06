@@ -208,7 +208,7 @@ function MemoryBuildScope(props: ViewProps & { scope?: MemoryMapScope }) {
         <p role="status" className="text-micro font-medium">{t('memoryMap.totals', { memories: visiblePoints.length, links: linkCount })}</p>
         <fieldset className="space-y-1"><legend className="mb-2 text-micro font-semibold">{t('memoryMap.sources')}</legend>
           {facets.sources.map(source => <button type="button" key={source.sourceKind} aria-label={`${t(`memoryMap.source.${source.sourceKind}`)} ${source.count}`} aria-pressed={filters.sources?.includes(source.sourceKind) ?? false} className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-micro hover:bg-muted aria-pressed:bg-accent" onClick={() => toggleSource(source.sourceKind)}>
-            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: `var(--${MEMORY_SOURCE_TOKENS[source.sourceKind]})` }} />
+            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: `hsl(var(--${MEMORY_SOURCE_TOKENS[source.sourceKind]}))` }} />
             <span className="flex-1">{t(`memoryMap.source.${source.sourceKind}`)}</span><span>{source.count}</span>
           </button>)}
         </fieldset>

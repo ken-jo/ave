@@ -27,6 +27,24 @@ const RETIRED = new Map<string, string>([
   ["--diff-add", "--diff-add-bg"], ["--diff-remove", "--diff-remove-bg"],
 ]);
 
+/**
+ * Optional knobs: read only with a fallback (`var(--x, value)`) and set by a consumer when it wants another value, so
+ * no writer is required. Each needs a reason, and every read of it must carry the fallback.
+ */
+const OPTIONAL = new Map<string, string>([
+  ["--expand-max-h", "upper bound of .ave-anim-expand; an ancestor or the element may override the 1200px default"],
+]);
+
+/**
+ * Reads whose name is built at runtime (`var(--${name})`) cannot be checked by name. Each is listed by file and the
+ * exact template, with the closed set it draws from.
+ */
+const TEMPLATE_READS = new Map<string, string>([
+  ["src/ui/renderer/components/MemoryView.tsx var(--${", "MEMORY_SOURCE_TOKENS values: chart-1..chart-5"],
+  ["src/ui/renderer/components/MemoryViewWin32.tsx var(--${", "MEMORY_SOURCE_TOKENS values: chart-1..chart-5"],
+  ["src/ui/renderer/components/memory-graph-renderer.ts var(--${", "MEMORY_SOURCE_TOKENS values: chart-1..chart-5"],
+]);
+
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
@@ -36,45 +54,90 @@ function sourceFiles(dir: string): string[] {
 }
 
 const NAME = "--[A-Za-z0-9_-]+";
-const RENDERER_WRITERS = ["src/ui/", "src/components/", "src/lib/"];
-const DECLARED = new RegExp(String.raw`(?<![\w-])(${NAME})["']?\s*:`, "g");
-const QUOTED = new RegExp(String.raw`["'\`](${NAME})["'\`]`, "g");
-// `var(--x` in CSS and TS, and Tailwind's `-(--x)` / `:(--x)` shorthand in class strings.
-const READ = new RegExp(String.raw`var\(\s*(${NAME})(?![\w-])|[-:]\((${NAME})\)`, "g");
+// Writers: a CSS declaration or a style-object key (`--x: …`, `"--x": …`, `["--x" as string]: …`), or
+// `setProperty("--x", …)`.
+const DECLARED = new RegExp(String.raw`(?<![\w-])(${NAME})(?:["'\`](?:\s+as\s+\w+)?\]?)?\s*:(?!:)`, "g");
+const SET_PROPERTY = new RegExp(String.raw`setProperty\(\s*["'\`](${NAME})["'\`]`, "g");
+// Reads: `var(--x` (with or without a fallback), Tailwind's `-(--x)`, `:(--x)` and `/(--x)` shorthands, and
+// `getPropertyValue("--x")`.
+const READ = new RegExp(String.raw`var\(\s*(${NAME})(?![\w-])(\s*,)?|[-:/]\((${NAME})\)|getPropertyValue\(\s*["'\`](${NAME})["'\`]`, "g");
+const TEMPLATE_READ = /var\(\s*--[A-Za-z0-9_-]*\$\{/g;
 
-function scan() {
+interface Source { rel: string; text: string }
+interface Read { name: string; at: string; fallback: boolean }
+
+function stripComments(text: string): string {
+  // Comments that show an example (`hsl(var(--token))`) are not reads; blank them keeping line numbers.
+  return text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " ")).replace(/(?<![:"'`\\])\/\/[^\n]*/g, "");
+}
+
+function scan(sources: readonly Source[]) {
   const defined = new Set<string>([
     ...[...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES].map((name) => `--${name}`),
     ...Object.keys(STATIC_DESIGN_TOKENS),
     ...SCHEMES.flatMap((scheme) => Object.keys(resolveTheme(scheme).glassStatus)).map((name) => `--glass-${name}`),
   ]);
-  const reads: { name: string; at: string }[] = [];
-  for (const path of sourceFiles(join(ROOT, "src"))) {
-    const rel = relative(ROOT, path);
-    // Comments that show an example (`hsl(var(--token))`) are not reads; blank them keeping line numbers.
-    const text = readFileSync(path, "utf8")
-      .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "))
-      .replace(/(?<![:"'`\\])\/\/[^\n]*/g, "");
-    text.split("\n").forEach((line, i) => {
+  const reads: Read[] = [];
+  const templates: string[] = [];
+  for (const { rel, text } of sources) {
+    stripComments(text).split("\n").forEach((line, i) => {
       for (const [, name = ""] of line.matchAll(DECLARED)) defined.add(name);
-      // A quoted name only counts as a writer in renderer code (setProperty, style objects); elsewhere under src a
-      // quoted `--name` is a command-line flag.
-      if (RENDERER_WRITERS.some((dir) => rel.startsWith(dir))) for (const [, name = ""] of line.matchAll(QUOTED)) defined.add(name);
-      for (const [, call, shorthand] of line.matchAll(READ)) reads.push({ name: call ?? shorthand ?? "", at: `${rel}:${i + 1}` });
+      for (const [, name = ""] of line.matchAll(SET_PROPERTY)) defined.add(name);
+      for (const [, call, fallback, shorthand, computed] of line.matchAll(READ)) {
+        reads.push({ name: call ?? shorthand ?? computed ?? "", at: `${rel}:${i + 1}`, fallback: fallback !== undefined });
+      }
+      for (const m of line.matchAll(TEMPLATE_READ)) templates.push(`${rel} ${m[0].replace(/^var\(\s*/, "var(")}`);
     });
   }
-  return { defined, reads };
+  const undefinedReads = reads
+    .filter(({ name }) => !defined.has(name) && !OPTIONAL.has(name) && !EXTERNAL_PREFIXES.some((prefix) => name.startsWith(prefix)))
+    .map(({ name, at }) => `${at} ${name}`);
+  return { defined, reads, templates, undefinedReads };
+}
+
+function repoSources(): Source[] {
+  return sourceFiles(join(ROOT, "src")).map((path) => ({ rel: relative(ROOT, path), text: readFileSync(path, "utf8") }));
 }
 
 describe("CSS custom properties", () => {
-  const { defined, reads } = scan();
+  const sources = repoSources();
+  const { defined, reads, templates, undefinedReads } = scan(sources);
 
   it("are written somewhere for every one the renderer reads", () => {
-    expect(reads.length).toBeGreaterThan(100);
-    const undefinedReads = reads
-      .filter(({ name }) => !defined.has(name) && !EXTERNAL_PREFIXES.some((prefix) => name.startsWith(prefix)))
-      .map(({ name, at }) => `${at} ${name}`);
+    expect(reads.length).toBeGreaterThan(500);
     expect(undefinedReads).toEqual([]);
+  });
+
+  it("catch an undefined name in every read form, including the opacity shorthand", () => {
+    const probe = { rel: "src/ui/Probe.tsx", text: [
+      `const a = "bg-muted/(--opacity-halff)";`,
+      `const b = "w-(--panel-widthh) data-[x]:h-(--panel-heightt)";`,
+      `const c = { color: "var(--foregroundd)" };`,
+      `const d = getComputedStyle(el).getPropertyValue("--shell-card-gapp");`,
+      `const e = { "--probe-written": "1px" }; const f = "w-(--probe-written)";`,
+      `el.style.setProperty("--probe-set", "2px"); const g = "h-(--probe-set)";`,
+      `const h = isFlag("--probe-flag"); const i = "h-(--probe-flag)";`,
+    ].join("\n") };
+    expect(scan([...sources, probe]).undefinedReads).toEqual([
+      "src/ui/Probe.tsx:1 --opacity-halff",
+      "src/ui/Probe.tsx:2 --panel-widthh",
+      "src/ui/Probe.tsx:2 --panel-heightt",
+      "src/ui/Probe.tsx:3 --foregroundd",
+      "src/ui/Probe.tsx:4 --shell-card-gapp",
+      "src/ui/Probe.tsx:7 --probe-flag",
+    ]);
+  });
+
+  it("list every runtime-built name they read, with the set it draws from", () => {
+    expect([...new Set(templates)].sort()).toEqual([...TEMPLATE_READS.keys()].sort());
+  });
+
+  it("read an optional knob only with its fallback", () => {
+    for (const [name, reason] of OPTIONAL) {
+      const uses = reads.filter((read) => read.name === name);
+      expect(uses.length, `${name} (${reason}) is no longer read; drop it from OPTIONAL`).toBeGreaterThan(0);
+      expect(uses.filter(({ fallback }) => !fallback).map(({ at }) => at), `${name} without a fallback`).toEqual([]);
+    }
   });
 
   it("do not use a retired name", () => {

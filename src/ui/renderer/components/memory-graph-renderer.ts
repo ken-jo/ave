@@ -18,7 +18,8 @@ export interface MemoryGraphRenderer {
 
 function tokenColor(container: HTMLElement, token: string): number[] {
   const probe = document.createElement('span');
-  probe.style.color = `var(--${token})`;
+  // Theme tokens are bare `H S% L%` triples; only hsl() around them makes a colour.
+  probe.style.color = `hsl(var(--${token}))`;
   container.append(probe);
   const color = getComputedStyle(probe).color;
   probe.remove();
