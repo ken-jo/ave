@@ -5,10 +5,10 @@
 - Last refreshed: 2026-08-27 (Asia/Seoul)
 - Primary product surfaces: Ave desktop renderer, responsive chat workspace, plugin pages, settings, marketplace, right-side action/activity surfaces.
 - Evidence reviewed:
-  - External index: `https://github.com/voltagent/awesome-design-md`
+  - A public index of design-system write-ups
   - VS Code workbench benchmark (2026-08-27): `code.visualstudio.com/api/references/theme-color`,
     `/docs/getstarted/userinterface`, `/api/ux-guidelines/{overview,sidebars,editor-actions,context-menus}`
-  - Downloaded reference docs via `getdesign`: Linear, Raycast, Vercel, VoltAgent
+  - Design-system write-ups from reference agent hosts and terminal tools
   - Local token system: `src/styles.css`, `src/shared/theme-bundles.ts`, `src/ui/renderer/theme/`
   - Local component surfaces: `src/ui/renderer/components/ChatSidePanel.tsx` (the work panel, which holds tool activity), `Sidebar.tsx`, `InputActionBar.tsx`, plugin host pages
   - Local docs: `docs/development/theme-system.md`
