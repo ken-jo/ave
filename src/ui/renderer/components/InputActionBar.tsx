@@ -665,7 +665,7 @@ function SandboxCheckboxRow({ onRestartRequired }: { onRestartRequired: () => vo
     setBusy(true);
     setSaveFailed(false);
     try {
-      const res = await getApi().updateSettings({ features: { osToolSandbox: !status.setting } });
+      const res = await window.ave.permission.updateSecuritySettings({ features: { osToolSandbox: !status.setting } });
       if (isIpcErrorResult(res)) {
         console.warn("[ave] sandbox toggle was refused: %s", res.error);
         setSaveFailed(true);

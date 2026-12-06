@@ -50,6 +50,8 @@ const onSandboxCapabilityChanged = vi.fn((cb: () => void) => {
   return offSandboxCapabilityChanged;
 });
 const relaunchApp = vi.fn();
+// The shell sandbox checkbox writes through the guarded security-settings route, never ordinary settings.
+const updateSecuritySettings = vi.fn();
 type ShellStatusFixture = {
   state: string;
   setting: boolean;
@@ -75,7 +77,7 @@ vi.mock("../../api-client.js", () => ({
 
 beforeEach(() => {
   Object.defineProperty(window, "ave", { configurable: true, writable: true, value: {
-    permission: { setMode, reviewerDispatch, sandboxCapability, onSandboxCapabilityChanged },
+    permission: { setMode, reviewerDispatch, sandboxCapability, onSandboxCapabilityChanged, updateSecuritySettings },
   } });
 });
 
@@ -1141,6 +1143,7 @@ describe("permission card sandbox checkbox", () => {
     relaunchApp.mockResolvedValue({ ok: true });
     sandboxCapability.mockReset();
     updateSettings.mockReset();
+    updateSecuritySettings.mockReset();
     sandboxCapability.mockResolvedValue(shellStatus());
   });
 
@@ -1156,7 +1159,7 @@ describe("permission card sandbox checkbox", () => {
 
   async function togglePending() {
     sandboxCapability.mockResolvedValueOnce(shellStatus()).mockResolvedValue(shellStatus({ state: "pending-on", setting: true }));
-    updateSettings.mockResolvedValue({ ok: true });
+    updateSecuritySettings.mockResolvedValue({ ok: true });
     const view = await openCard();
     await act(async () => { fireEvent.click(view.getByTestId("permission-quick-picker-sandbox-checkbox")); });
     await view.findByRole("dialog", { name: t("permissionsTab.sandboxRestartTitle") });
@@ -1182,12 +1185,12 @@ describe("permission card sandbox checkbox", () => {
 
   it("does not prompt when the toggle returns to its boot value", async () => {
     sandboxCapability.mockResolvedValueOnce(shellStatus({ state: "pending-on", setting: true })).mockResolvedValue(shellStatus());
-    updateSettings.mockResolvedValue({ ok: true });
+    updateSecuritySettings.mockResolvedValue({ ok: true });
     const view = await openCard();
     await act(async () => { fireEvent.click(view.getByTestId("permission-quick-picker-sandbox-checkbox")); });
     expect(view.queryByRole("dialog", { name: t("permissionsTab.sandboxRestartTitle") })).toBeNull();
     expect(relaunchApp).not.toHaveBeenCalled();
-    expect(updateSettings).toHaveBeenCalledWith({ features: { osToolSandbox: false } });
+    expect(updateSecuritySettings).toHaveBeenCalledWith({ features: { osToolSandbox: false } });
   });
 
   it("shows a refused restart reason inside the confirmation dialog", async () => {
@@ -1243,15 +1246,16 @@ describe("permission card sandbox checkbox", () => {
     sandboxCapability
       .mockResolvedValueOnce(shellStatus())
       .mockResolvedValue(shellStatus({ state: "pending-on", setting: true }));
-    updateSettings.mockResolvedValue({ ok: true });
+    updateSecuritySettings.mockResolvedValue({ ok: true });
     const { getByRole, getByTestId } = await openCard();
 
     fireEvent.click(getByRole("checkbox", { name: "샌드박스" }));
 
     await waitFor(() => expect(getByTestId("permission-quick-picker-sandbox").getAttribute("data-state")).toBe("pending-on"));
-    expect(updateSettings).toHaveBeenCalledTimes(1);
-    expect(updateSettings).toHaveBeenCalledWith({ features: { osToolSandbox: true } });
-    expect(Object.keys(updateSettings.mock.calls[0]![0].features)).toEqual(["osToolSandbox"]);
+    expect(updateSecuritySettings).toHaveBeenCalledTimes(1);
+    expect(updateSecuritySettings).toHaveBeenCalledWith({ features: { osToolSandbox: true } });
+    expect(Object.keys(updateSecuritySettings.mock.calls[0]![0].features)).toEqual(["osToolSandbox"]);
+    expect(updateSettings).not.toHaveBeenCalled();
     expect(getByTestId("permission-quick-picker-sandbox-status").textContent)
       .toBe("재시작 후 켜짐 — Ave를 다시 시작하기 전까지 셸은 샌드박스 없이 실행됩니다.");
     // The card stays open: the pending line is the point of the click.
@@ -1262,18 +1266,18 @@ describe("permission card sandbox checkbox", () => {
     sandboxCapability
       .mockResolvedValueOnce(shellStatus({ state: "on", setting: true }))
       .mockResolvedValue(shellStatus({ state: "pending-off", setting: false }));
-    updateSettings.mockResolvedValue({ ok: true });
+    updateSecuritySettings.mockResolvedValue({ ok: true });
     const { getByRole, getByTestId } = await openCard();
 
     fireEvent.click(getByRole("checkbox", { name: "샌드박스" }));
 
     await waitFor(() => expect(getByTestId("permission-quick-picker-sandbox").getAttribute("data-state")).toBe("pending-off"));
-    expect(updateSettings).toHaveBeenCalledWith({ features: { osToolSandbox: false } });
+    expect(updateSecuritySettings).toHaveBeenCalledWith({ features: { osToolSandbox: false } });
     expect(getByTestId("permission-quick-picker-sandbox-checkbox").getAttribute("aria-checked")).toBe("false");
   });
 
   it("keeps the stored state and says the save failed when the host refuses the write", async () => {
-    updateSettings.mockResolvedValue({ ok: false, error: "settings-write-failed" });
+    updateSecuritySettings.mockResolvedValue({ ok: false, error: "settings-write-failed" });
     const { getByRole, findByTestId } = await openCard();
 
     fireEvent.click(getByRole("checkbox", { name: "샌드박스" }));
@@ -1335,7 +1339,7 @@ describe("permission card sandbox checkbox", () => {
     sandboxCapability
       .mockResolvedValueOnce(shellStatus({ state: "error", setting: true }))
       .mockResolvedValue(shellStatus({ state: "off", setting: false }));
-    updateSettings.mockResolvedValue({ ok: true });
+    updateSecuritySettings.mockResolvedValue({ ok: true });
     const { getByRole, getByTestId } = await openCard();
     const checkbox = getByRole("checkbox", { name: "샌드박스" });
     expect(checkbox.hasAttribute("disabled")).toBe(false);
@@ -1346,7 +1350,7 @@ describe("permission card sandbox checkbox", () => {
     fireEvent.click(checkbox);
 
     await waitFor(() => expect(getByTestId("permission-quick-picker-sandbox").getAttribute("data-state")).toBe("off"));
-    expect(updateSettings).toHaveBeenCalledWith({ features: { osToolSandbox: false } });
+    expect(updateSecuritySettings).toHaveBeenCalledWith({ features: { osToolSandbox: false } });
   });
 
   it("opens Permissions settings when Windows shell isolation is unavailable", async () => {
