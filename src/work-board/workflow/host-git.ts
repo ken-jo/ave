@@ -15,6 +15,7 @@ import type { RequestedOutputDecl } from "../../shared/workflow-template-types.j
 import { runBranch } from "./workspace-layout.js";
 import { absolutePosixSearchPath, executableIdentitySync, type GitDiscovery, installerGitRoot, withHostGitRecovery } from "../../shared/host-git-executable.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { hostPlatform } from "../../shared/platform.js";
 
 const log = createLogger("work-board-host-git");
 
@@ -113,14 +114,14 @@ export interface HostGit {
 
 function gitEnv(base: NodeJS.ProcessEnv, kept: (name: string) => boolean): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) if (kept(process.platform === "win32" ? key.toUpperCase() : key)) env[key] = value;
+  for (const [key, value] of Object.entries(base)) if (kept(hostPlatform.envKey(key))) env[key] = value;
   if (process.platform !== "win32" && env.PATH !== undefined) env.PATH = absolutePosixSearchPath(env.PATH);
   return { ...env, ...OWN_ENV };
 }
 
 /** Neither the system's nor the user's configuration file. */
 function isolatedEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { ...gitEnv(base, name => INHERITED_ENV.has(name) && !name.startsWith("GIT_")), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null" };
+  return { ...gitEnv(base, name => INHERITED_ENV.has(name) && !name.startsWith("GIT_")), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: hostPlatform.nullDevice };
 }
 
 /** The environment in the C locale: `LC_ALL` decides over every other locale variable. */

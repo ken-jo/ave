@@ -4,6 +4,7 @@ import { BundledPathRefusalError, isBundledPathLikeToken } from "../plugins/plug
 import { isSandboxWrapperEnvKey } from "../tools/safe-env.js";
 import { portableLauncherLiteralIndexes } from "./portable-launcher.js";
 import { isSafeMcpEnvironmentName } from "./safe-names.js";
+import { platformFor } from "../shared/platform.js";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: native launch inputs cannot contain these characters.
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -84,7 +85,7 @@ export function validatePortableStdioEnvironment(
   env: Readonly<Record<string, string>>, apiKeyEnv?: string, platform = process.platform,
 ): void {
   const names = new Set<string>();
-  const fold = (key: string) => platform === "win32" ? key.toUpperCase() : key;
+  const fold = platformFor(platform).envKey;
   for (const [key, value] of Object.entries(env)) {
     if (!isPortableStdioEnvironmentName(key) || value.includes("\0") || names.has(fold(key))
       || (apiKeyEnv !== undefined && fold(key) === fold(apiKeyEnv))) {

@@ -67,6 +67,7 @@ import {
   type MxcBundledHolder,
 } from "../sandbox/wrap-bundled-command.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
+import { hostPlatform } from "../shared/platform.js";
 
 const log = createLogger("hook-runner");
 
@@ -542,7 +543,7 @@ export async function runOneHookScript(
       }
       return spawnManaged(
         executable, spawnArgs,
-        { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
+        { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: hostPlatform.spawn.detached },
         { label: "hook:script" }, onSpawn,
       );
     };

@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
+import { hostPlatform } from "../shared/platform.js";
 import { BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
 import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
@@ -7,7 +8,7 @@ import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js"
 import { expandPluginStdioValue, portableStdioCwd } from "./portable-stdio.js";
 
 function isWithin(root: string, path: string): boolean {
-  const paths = process.platform === "win32" ? win32 : posix;
+  const paths = hostPlatform.paths;
   const rel = paths.relative(root, path);
   return rel !== ".." && !rel.startsWith(`..${paths.sep}`) && !paths.isAbsolute(rel);
 }

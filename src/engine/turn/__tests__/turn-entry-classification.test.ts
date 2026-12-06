@@ -254,6 +254,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { runStreamedTurn: 2, userKeyboardLiteral: 1 },
     classification: "headless `ave exec`: the owner's command-line prompt, proven by a single-use host-minted unattended authority; it never gets the host-terminal capability",
   },
+  "main/platform-host.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: the platformHost proxy's Reflect.get over the current OS's host-operation table; no turn entry",
+  },
   "main/session-goal-revival.ts": {
     sites: { runTurn: 2 },
     classification: "session goal revival: delegates to the chat domain's agent-message turn",
@@ -321,6 +325,10 @@ const CLASSIFIED: Record<string, Classified> = {
   "shared/development-env-policy.ts": {
     sites: { computedCall: 1 },
     classification: "computed: Reflect.get of a development environment variable; no turn entry",
+  },
+  "shared/platform.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: the hostPlatform proxy's Reflect.get over the current OS's platform facts; no turn entry",
   },
   "tools/browser-tools.ts": {
     sites: { computedCall: 1 },

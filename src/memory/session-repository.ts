@@ -12,7 +12,6 @@ import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normaliz
 import { isValidSessionId } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
-import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
@@ -61,6 +60,7 @@ import {
 
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import { platformHost } from "../main/platform-host.js";
 
 const log = createLogger("memory");
 function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
@@ -2196,8 +2196,7 @@ export class SessionRepository {
       await deleteCodeCheckpoints(sessionId);
       for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
         const remove = () => rm(dir, { recursive: true, force: true });
-        if (process.platform === "win32") await retryOnTransientFsLock(remove, { attempts: 3 });
-        else await remove();
+        await platformHost.retryTransientLock(remove, 3);
       }
       this.deleteSessionSearchSource(sessionId, () => {
         unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));

@@ -14,6 +14,7 @@ import {
 import { isNativeExecutableFile } from "./native-executable-format.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { hostPlatform } from "../shared/platform.js";
 
 const COPY_BUFFER_BYTES = 64 * 1024;
 
@@ -216,7 +217,7 @@ export async function verifyCodexExecutableArtifact(
     const input = await openExecutableFile(file.executable);
     try {
       const stat = await input.stat({ bigint: true });
-      if (stat.nlink !== 1n || (process.platform !== "win32" && (stat.mode & 0o777n) !== 0o500n)
+      if (stat.nlink !== 1n || !hostPlatform.mode.is(stat.mode, 0o777, 0o500n)
         || await hashExecutableFile(input) !== file.contentHash) {
         throw new CodexExecutableArtifactError("Executable artifact changed");
       }

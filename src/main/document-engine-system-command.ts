@@ -4,6 +4,7 @@ import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { basename } from "node:path";
+import { hostPlatform } from "../shared/platform.js";
 
 /** Execute only a host-selected system utility, with bounded output and managed cancellation. */
 export async function runDocumentEngineSystemCommand(command: string, args: readonly string[], signal: AbortSignal, beforeSpawn?: () => void): Promise<string> {
@@ -12,7 +13,7 @@ export async function runDocumentEngineSystemCommand(command: string, args: read
   signal.throwIfAborted();
   beforeSpawn?.();
   const child = spawnManaged(command, args, { env: windowsPowerShellEnv(buildSafeChildEnv()),
-    stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" }, { label: "document-engine-system-command" });
+    stdio: ["ignore", "pipe", "pipe"], detached: hostPlatform.spawn.detached }, { label: "document-engine-system-command" });
   let output = "";
   let failure: Error | undefined;
   const stop = (error: Error): void => {

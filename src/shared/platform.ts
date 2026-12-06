@@ -1,0 +1,71 @@
+import { posix, win32 } from "node:path";
+
+// Pure (renderer-safe) per-OS facts. Choose by value with platformFor(); hostPlatform resolves process.platform on every access.
+export interface PlatformFacts {
+  readonly os: NodeJS.Platform;
+  readonly paths: typeof win32 | typeof posix;
+  /** win32: upper-case (environment names are case-insensitive); POSIX: identity. */
+  envKey(name: string): string;
+  executableName(base: string): string;
+  readonly nullDevice: "NUL" | "/dev/null";
+  readonly searchPathSeparator: ";" | ":";
+  /** Open flags that exist only on POSIX (O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY): 0 on win32, else `flags` unchanged. */
+  posixOpenFlags(flags: number): number;
+  readonly spawn: { readonly detached: boolean; readonly killGroup: boolean };
+  /** POSIX permission-bit predicates over integer or bigint modes (a non-integer number throws: fail-closed); win32 has no mode bits (its DACL checks live elsewhere). */
+  readonly mode: {
+    /** win32: true; POSIX: no bit of `forbidden` is set. */
+    lacks(mode: number | bigint, forbidden: number): boolean;
+    /** win32: true; POSIX: `mode & mask` equals `expected` exactly. */
+    is(mode: number | bigint, mask: number, expected: number | bigint): boolean;
+    /** win32: false; POSIX: any execute bit is set. */
+    executable(mode: number | bigint): boolean;
+  };
+}
+
+const masked = (mode: number | bigint, mask: number): bigint => BigInt(mode) & BigInt(mask);
+
+const WIN32_FACTS: PlatformFacts = {
+  os: "win32",
+  paths: win32,
+  envKey: (name) => name.toUpperCase(),
+  executableName: (base) => `${base}.exe`,
+  nullDevice: "NUL",
+  searchPathSeparator: ";",
+  posixOpenFlags: () => 0,
+  spawn: { detached: false, killGroup: false },
+  mode: { lacks: () => true, is: () => true, executable: () => false },
+};
+
+function posixFacts(os: NodeJS.Platform): PlatformFacts {
+  return {
+    os,
+    paths: posix,
+    envKey: (name) => name,
+    executableName: (base) => base,
+    nullDevice: "/dev/null",
+    searchPathSeparator: ":",
+    posixOpenFlags: (flags) => flags,
+    spawn: { detached: true, killGroup: true },
+    mode: {
+      lacks: (mode, forbidden) => masked(mode, forbidden) === 0n,
+      is: (mode, mask, expected) => masked(mode, mask) === BigInt(expected),
+      executable: (mode) => masked(mode, 0o111) !== 0n,
+    },
+  };
+}
+
+const byOs = new Map<NodeJS.Platform, PlatformFacts>([["win32", WIN32_FACTS]]);
+
+export function platformFor(os: NodeJS.Platform): PlatformFacts {
+  const cached = byOs.get(os);
+  if (cached) return cached;
+  const facts = posixFacts(os);
+  byOs.set(os, facts);
+  return facts;
+}
+
+/** Resolves process.platform on every access. Traps `get` only: spread, Object.keys and vi.spyOn do not see its members. */
+export const hostPlatform: PlatformFacts = new Proxy({} as PlatformFacts, {
+  get: (_target, key) => Reflect.get(platformFor(process.platform), key),
+});

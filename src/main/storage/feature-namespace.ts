@@ -17,6 +17,7 @@ import { sleep } from "../../shared/abortable-deadline.js";
 import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFile, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { renameWindowsFileThrough } from "../../lib/windows-write-through-rename.js";
+import { platformFor } from "../../shared/platform.js";
 
 const log = createLogger("feature-namespace");
 const authorityNamespaces = new WeakSet<FeatureNamespaceHandle>();
@@ -372,14 +373,14 @@ async function createNamespaceFile(root: string, name: string, assertStillValid?
     const info = await fs.lstat(component);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("Namespace file parent is not a plain directory");
   }
-  const flags = constants.O_RDONLY | (platform === "win32" ? 0 : constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const flags = constants.O_RDONLY | platformFor(platform).posixOpenFlags(constants.O_DIRECTORY | constants.O_NOFOLLOW);
   const directory = platform === "win32" ? undefined : await fs.open(parent, flags);
   try {
     const before = directory ? await directory.stat({ bigint: true }) : await fs.lstat(parent, { bigint: true });
     const target = platform === "linux" ? `/proc/self/fd/${directory!.fd}/${name.split("/").at(-1)!}` : path;
     assertStillValid?.();
     const handle = await guardAtomicWritePhase(path, () => fs.open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
-      | (platform === "win32" ? 0 : constants.O_NOFOLLOW), PRIVATE_FILE_MODE));
+      | platformFor(platform).posixOpenFlags(constants.O_NOFOLLOW), PRIVATE_FILE_MODE));
     try {
       const current = await fs.lstat(parent, { bigint: true });
       if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== before.dev || current.ino !== before.ino) {

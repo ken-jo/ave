@@ -4,6 +4,7 @@ import { openReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { treeDigest } from "../resolve/tree-digest.js";
 import type { ContentFile } from "./kinds.js";
+import { hostPlatform } from "../../shared/platform.js";
 
 const WINDOWS_JUNCTION_TAG = 0xa0000003;
 const WINDOWS_SYMLINK_TAG = 0xa000000c;
@@ -30,7 +31,7 @@ function assertInstalledDirectoryLayout(files: readonly ContentFile[], directori
 }
 
 export function installedExecutable(mode: number): boolean {
-  return process.platform !== "win32" && (mode & 0o111) !== 0;
+  return hostPlatform.mode.executable(mode);
 }
 
 export function installFileMode(file: ContentFile): number {

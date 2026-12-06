@@ -3,6 +3,7 @@ import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, readlink, type FileHandle } from "node:fs/promises";
 import { readWindowsFolderFile, listWindowsFolder, statWindowsFolderEntry } from "../../main/windows-path-kind-launcher.js";
 import { MarketplaceError } from "../errors.js";
+import { platformFor } from "../../shared/platform.js";
 
 type FolderEntryKind = "file" | "directory" | "link" | "special";
 
@@ -69,7 +70,7 @@ const READ_CHUNK = 64 * 1024;
 
 export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWindowsKind?: boolean; studioWindows?: boolean; queryDosDevice: (drive: string) => Promise<string | null>; windowsBindings?: () => readonly string[] }): FolderFs {
   const guardedWindows = options.platform === "win32" && options.proveWindowsKind === true;
-  const executable = (mode: bigint) => options.platform !== "win32" && (mode & 0o111n) !== 0n;
+  const executable = (mode: bigint) => platformFor(options.platform).mode.executable(mode);
   const stat = (info: BigIntStats): FolderStat => ({
     kind: kindOf(info),
     dev: info.dev,

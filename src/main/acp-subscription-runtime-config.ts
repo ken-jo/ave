@@ -10,6 +10,7 @@ import {
 } from "./storage/feature-namespace.js";
 
 import { isPlainRecord } from "../shared/is-record.js";
+import { hostPlatform } from "../shared/platform.js";
 
 const CONFIG_FILE = "config.json";
 const CONFIG_VERSION = 1;
@@ -474,7 +475,7 @@ async function readExistingPolicyFile(filePath: string): Promise<string | null> 
   try {
     // Bind metadata and contents to one descriptor to prevent path swaps.
     // POSIX uses no-follow; Windows checks post-open links and relies on the host-owned runtime home against untrusted writes.
-    const noFollow = process.platform === "win32" ? 0 : fsConstants.O_NOFOLLOW;
+    const noFollow = hostPlatform.posixOpenFlags(fsConstants.O_NOFOLLOW);
     if (typeof noFollow !== "number") {
       throw new AcpSubscriptionRuntimePolicyError("acp-runtime-policy-unverified");
     }

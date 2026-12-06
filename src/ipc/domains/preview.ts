@@ -43,6 +43,7 @@ import { acquireParseSlot } from "../../tools/preview-document-process.js";
 import { DOCUMENT_PARSE_MESSAGES } from "../../tools/preview-document-protocol.js";
 import { previewPageFormatOf } from "../../shared/preview-page-document.js";
 import { sniffComposerImageFormat } from "../../shared/composer-image-input.js";
+import { platformHost } from "../../main/platform-host.js";
 import {
   PREVIEW_DOCUMENT_LIMITS,
   previewDocumentFormatOf,
@@ -276,7 +277,7 @@ export function registerPreviewHandlers(deps: IpcDeps): void {
           }
           return finishPreview(e, sessionId, resolved, input, textDocument, !hasLineWindow);
         };
-        const judged = process.platform === "win32" ? withLocalityDecision(() => judge()) : judge();
+        const judged = platformHost.withLocality(() => judge());
         if (typeof judged !== "function") return judged;
         const binding = judged();
         return {
@@ -374,7 +375,7 @@ export function registerPreviewHandlers(deps: IpcDeps): void {
               }
               return finishPreview(e, sessionId, resolved, bytes, document, true);
             };
-            const judged = process.platform === "win32" ? withLocalityDecision(() => judge()) : judge();
+            const judged = platformHost.withLocality(() => judge());
             if (typeof judged !== "function") return judged;
             const binding = judged();
             return { ok: true, path: resolved, bytes: bytes.length, document, ...(binding ? { observation: binding } : {}) };

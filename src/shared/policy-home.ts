@@ -1,12 +1,13 @@
 import { withLocalityDecision } from "./local-path-io.js";
 import { homedir, userInfo } from "node:os";
-import path, { posix, win32 } from "node:path";
+import path, { win32 } from "node:path";
+import { platformFor } from "./platform.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 
 /** An absolute, non-root home. Host paths also count, since tests simulate other platforms. */
 export function isHomeAnchor(home: string | undefined, platform: NodeJS.Platform): home is string {
   if (!home) return false;
-  return [platform === "win32" ? win32 : posix, path].some((paths) => {
+  return [platformFor(platform).paths, path].some((paths) => {
     const root = paths.parse(home).root;
     // A win32 root without a drive (`\x`) resolves against the current drive.
     return paths.isAbsolute(home) && paths.resolve(home) !== paths.resolve(root)
