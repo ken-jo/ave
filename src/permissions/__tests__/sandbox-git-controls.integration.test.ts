@@ -7,7 +7,7 @@ import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSand
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
-import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { SANDBOX_GIT_SCAN_DEPTH } from "../sandbox-write-policy.js";
 
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -98,7 +98,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterEach(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     if (root) rmSync(root, { recursive: true, force: true });
     setLocale(previousLocale);
   });

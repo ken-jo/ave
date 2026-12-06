@@ -16,7 +16,7 @@ withSourceHostResources();
 // The Windows Git Bash host card (owner G1): exact and token-prefix project rules for a command Ave can prove, bound to its executable's NTFS identity.
 const GIT_BASH_PLAN = buildIssuedHostShellExecutionPlan({
   platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
-  activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: true, process: true, network: true } },
+  activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: true, process: true, network: true } },
   bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
 });
 

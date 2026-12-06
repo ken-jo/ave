@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { entryPaths } from "../../__tests__/support/filesystem-policy-paths.js";
-import { admitMxcExtensionFilesystem, buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
+import { admitMxcExtensionFilesystem, buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
 import { rankMxcRowsBySpelling } from "../mxc-windows.js";
 import { rankMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
 import { resetWatchedRows, watchedProtectedRows } from "../windows-watched-rows.js";

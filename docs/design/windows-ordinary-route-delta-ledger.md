@@ -184,7 +184,7 @@ Approval or turn integration.
 | 2138 | 2142 | Host-only | Trusted start schema, ask or approval rendering |
 | 2553 | 2559 | Host-only | Trusted start schema, ask or approval rendering |
 
-## `src/permissions/asrt-sandbox.ts`
+## `src/permissions/os-sandbox.ts`
 
 Ordinary route or adjacent launch integration.
 

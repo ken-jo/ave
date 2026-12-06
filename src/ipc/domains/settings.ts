@@ -831,7 +831,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     const prevActiveLlmIdentity = activeLlmIdentity(prevLlm, settingsService.get("marketplace").installedProviderPresets);
     // Legacy guard: still detect Foundry baseUrl changes even when the active provider is not Foundry, preserving the prior explicit rewire.
     const prevBaseUrl = prevLlm.vendors?.["azure-foundry"]?.baseUrl ?? null;
-    // ASRT dynamic-endpoint union: capture EVERY vendor baseUrl so a change to any user-configured endpoint (e.g.
+    // The sandbox runtime dynamic-endpoint union: capture EVERY vendor baseUrl so a change to any user-configured endpoint (e.g.
     // the indexer's Azure OpenAI resource) triggers a sandbox network live-refresh, not just an active/Foundry change.
     const prevVendorBaseUrlSig = llmRouteBaseUrlSignature(
       prevLlm,
@@ -940,7 +940,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     await refreshChatRuntimeProviders(deps);
     // #893; vendor/baseUrl may have changed; re-sync the plugin wildcard so `hostApi.config.get("hostApiKey")` stays consistent with the active vendor.
     deps.refreshActiveLlmWildcard?.();
-    // ASRT dynamic-endpoint union: when any vendor baseUrl changed, recompute the shared strict-union and live-swap the ASRT network config so
+    // The sandbox runtime dynamic-endpoint union: when any vendor baseUrl changed, recompute the shared strict-union and live-swap the sandbox network config so
     // the new endpoint host is enforced/allowed (and the old one dropped) without a restart. No-op inside the closure when the sandbox gate is OFF.
     if (
       llmRouteBaseUrlSignature(

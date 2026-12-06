@@ -77,7 +77,7 @@ it.each(["--pin", "--dacl"])("revalidates through an edited configuration helper
   const row = {
     exists: true, canonical: path, volumeSerial, fileId, volumeSerialNumber: volumeSerial, fileIndex: volumeSerial,
     changeTime: volumeSerial, attributes: 0, reparseTag: 0, directory: false, reparseTarget: null, ancestors: [],
-    fileSystemName: "NTFS", currentUserSid: owner, elevated: false, principals: {}, identity: { volumeSerial, fileId },
+    fileSystemName: "NTFS", currentUserSid: owner, elevated: false, identity: { volumeSerial, fileId },
     owner, protected: true, nullDacl: false, aces: [{ type: 0, flags: 0, mask: 1, sid: owner, account: "alice" }],
   };
   const native = vi.spyOn(windowsNative, "runWindowsNative").mockImplementation(operation => operation());
@@ -434,9 +434,9 @@ describe.runIf(process.platform === "win32")("configuration handle reads", () =>
     expect(() => readAveHomeConfigurationFile(path)).toThrowError(expect.objectContaining({ name: "AveHomeConfigurationUntrustedError" }));
   });
 
-  it("verifies configuration reads and owner writes under srt-win's sandbox deny entries", async () => {
-    // srt-win stamps (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the home root and (D;OICI;<write>) on config/ at init,
-    // after the boot has certified configuration reads. Guests stands in for the srt-sandbox account.
+  it("verifies configuration reads and owner writes under a sandbox account's deny entries", async () => {
+    // A sandbox stamps (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the home root and (D;OICI;<write>) on config/ at init,
+    // after the boot has certified configuration reads. Guests stands in for a confined principal.
     const { home, path } = fixture();
     writeFileSync(join(home, "config", "policy.json"), "{}");
     const policy = join(home, "policy.json");

@@ -511,7 +511,7 @@ describe("configured judge dispatch lanes", () => {
     const subject = makeSubject();
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform: "linux", reason: "filesystem confined",
+      kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "filesystem confined",
       confines: { filesystem: true, process: true, network: true },
     });
     external(subject, async () => {

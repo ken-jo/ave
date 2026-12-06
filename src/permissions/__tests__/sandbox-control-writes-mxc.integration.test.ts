@@ -13,7 +13,7 @@ import { win32SystemBinary, windowsSystemRoot } from "../../shared/windows-syste
 import { ensureAveHomePrivate } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { powerShellMxcCommandLine } from "../mxc-windows.js";
 import { buildMandatorySandboxWritePolicy } from "../sandbox-write-policy.js";
@@ -47,7 +47,7 @@ describe.runIf(process.platform === "win32")("container control-file write bound
       execFileSync(git, ["-C", project, "config", "user.email", "fixture.invalid"], { env: gitEnv });
       mkdirSync(configuration, { recursive: true, mode: 0o700 });
       mkdirSync(join(configuration, ".ave"));
-      await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const namedTargets = [join(project, ".agents", "skills", "example.md"),
         join(project, ".ave", "commands", "example.md"), join(project, ".ave", "hooks", "example.js")];
       for (const target of namedTargets) mkdirSync(dirname(target), { recursive: true });
@@ -103,7 +103,7 @@ describe.runIf(process.platform === "win32")("container control-file write bound
       expect(execFileSync(git, ["-C", project, "log", "-1", "--format=%s"], { encoding: "utf8", env: gitEnv }).trim()).toBe("checkpoint");
       expect(existsSync(join(project, ".git", "index"))).toBe(true);
     } finally {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
       resetFixtureAcls(root);

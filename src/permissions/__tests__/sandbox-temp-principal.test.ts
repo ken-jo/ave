@@ -22,13 +22,13 @@ import {
   appOwnedSandboxTempRoot,
   ensureSandboxTempPrincipalDir,
   getBuiltinShellSessionReadPolicy,
-  isAsrtSandboxActive,
-  resetAsrtSandbox,
+  isOsSandboxActive,
+  resetOsSandbox,
   sandboxTempPrincipalDirsInUse,
   sandboxTempEnvLaunch,
   sandboxTempPrincipalDirName,
   type SandboxTempPrincipal,
-} from "../asrt-sandbox.js";
+} from "../os-sandbox.js";
 import { sweepSandboxPrivateRoot } from "../../boot/steps/sandbox-init.js";
 import { makeTestTreeWritable } from "../../plugins/__tests__/test-helpers.js";
 import { createSandboxProcessHome } from "../sandbox-process-home.js";
@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
   if (previousAveHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = previousAveHome;
   await makeTestTreeWritable(home);

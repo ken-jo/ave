@@ -19,7 +19,7 @@ withSourceHostResources();
 
 const resources = new PermissionTestResources();
 const plan = buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true,
-  activeCapability: { kind: "asrt", confidence: "verified", platform: "darwin", reason: "confined",
+  activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "darwin", reason: "confined",
     confines: { filesystem: true, process: true, network: true } } });
 let cwd: string;
 let fixtureRoot: string;
@@ -149,7 +149,7 @@ describe("confined shell mode and review policy", () => {
       toolName: "bash", source: "builtin" as const, category: "shell" as const,
       pathFields: [], trustOrigin: "user-keyboard" as const, finalInput: { command },
       executionCwd: cwd, allowedDirectories: [cwd], sensitivePathsAdjacent: [],
-      sandboxCapability: { kind: "asrt" as const, confidence: "verified" as const, platform: "darwin" as const, reason: "confined" },
+      sandboxCapability: { kind: "os-sandbox" as const, confidence: "verified" as const, platform: "darwin" as const, reason: "confined" },
     };
     const verdict = new RuleBasedRiskClassifier().classify(context);
     expect(verdict.reason).toMatch(command.includes("reset --hard") || command.startsWith("rm") ? /destructive/ : /runtime evaluation/);
@@ -164,7 +164,7 @@ describe("shell judgment boundaries", () => {
     ["find ./generated -delete", "ask"],
   ] as const)("keeps read-only searches distinct from destructive container traversal: %s", (command, decision) => {
     const mxc = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, shellSubstrate: "mxc",
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "confined",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "confined",
         confines: { filesystem: true, process: true, network: true } } });
     const result = manager.checkDetailed("bash", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, shellExecution: { runsSandboxed: true }, hostShellExecutionPlan: mxc,

@@ -118,7 +118,7 @@ describe("shell unavailable metadata", () => {
     for (const prefix of ["", "...artifactMetadata, ", "...cleanupMetadata, "]) {
       expect(isUnavailableMetadata(prefix + verdict)).toBe(true);
     }
-    for (const suffix of ["...artifactMetadata", "...cleanupMetadata", "sandboxed: true", "sandboxAttempted: false", 'isolation: "asrt"', "[unknownKey]: true"]) {
+    for (const suffix of ["...artifactMetadata", "...cleanupMetadata", "sandboxed: true", "sandboxAttempted: false", 'isolation: "os-sandbox"', "[unknownKey]: true"]) {
       expect(isUnavailableMetadata(`${verdict}, ${suffix}`)).toBe(false);
     }
   });

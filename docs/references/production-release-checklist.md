@@ -141,13 +141,12 @@ Windows tag is published:
 - HKCU registration and `%LOCALAPPDATA%\\Programs\\ave` install residue
   are absent;
 - GUI and silent genuine uninstall, with and without the compatibility flag
-  `/KEEP_APP_DATA`, first prove the ASRT sandbox user/group/credential, WFP
-  filters, packaged-backend group RX, and a real holder ACL, then prove uninstall
-  removed all machine/ASRT state while preserving every user-data sentinel;
+  `/KEEP_APP_DATA`, prove uninstall removed all machine state while preserving
+  every user-data sentinel;
 - the legacy `--delete-app-data` flag also preserves user data in every GUI,
   silent and compatibility-flag combination, without a data-deletion question.
 
-Do not treat a missing/non-readable ASRT precondition as a successful skip.
+Do not treat a missing/non-readable precondition as a successful skip.
 Move that candidate to a documented manual release gate instead. Hosted CI
 cannot prove interactive UAC and cross-account desktop boundaries.
 
@@ -159,8 +158,8 @@ and requires a SID/profile handoff fix before the full gate is rerun.
 
 - [ ] On a clean VM, record the signed candidate SHA, Windows build, evidence
       URL, and `whoami /user` SID for both the initiating standard user and the
-      distinct administrator. Attach a recording and installer/ASRT logs proving
-      exactly one installer UAC consent and zero nested `srt-win` UAC prompts.
+      distinct administrator. Attach a recording and installer logs proving
+      exactly one installer UAC consent.
 - [ ] Install-to-launch ownership: after the distinct administrator approves
       elevation and install, prove the launched Ave process owner and every
       resolved app/userData path belong to the initiating standard user. Prove

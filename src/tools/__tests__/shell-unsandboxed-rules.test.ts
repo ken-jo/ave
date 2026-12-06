@@ -81,7 +81,7 @@ function arrangeSubstrate(substrate: Substrate): void {
   if (substrate === "sandbox-active") {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: process.platform,
       reason: "fixture full sandbox",

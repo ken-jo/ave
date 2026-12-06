@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
-import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { sandboxQuarantineRoot } from "../sandbox-quarantine.js";
 
 describe.skipIf(process.platform !== "linux" || shouldSkipNativeSandboxTests())("native Linux bare-layout cleanup", () => {
@@ -16,7 +16,7 @@ describe.skipIf(process.platform !== "linux" || shouldSkipNativeSandboxTests())(
     setLocale("en");
   });
   afterEach(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     vi.unstubAllEnvs();
     setLocale(previousLocale);
     if (root) rmSync(root, { recursive: true, force: true });

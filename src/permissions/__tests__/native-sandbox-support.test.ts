@@ -8,9 +8,9 @@ const runtime = vi.hoisted(() => ({ initialize: vi.fn(), active: false }));
 const detector = vi.hoisted(() => ({ support: { state: "available" }, entry: "" }));
 const detectWindowsPrerequisites = vi.hoisted(() => vi.fn());
 vi.mock("../mxc-windows.js", () => ({ detectHostMxcPrerequisites: detectWindowsPrerequisites }));
-vi.mock("../asrt-sandbox.js", () => ({
-  initializeAsrtSandbox: runtime.initialize,
-  isAsrtSandboxActive: () => runtime.active,
+vi.mock("../os-sandbox.js", () => ({
+  initializeOsSandbox: runtime.initialize,
+  isOsSandboxActive: () => runtime.active,
 }));
 vi.mock("../mxc-macos.js", () => ({
   detectHostMxcMacShellSupport: (resources: Parameters<typeof mxcShellSupervisorLocation>[0]) => {

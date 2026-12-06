@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 
-import { annotateWithSandboxViolations } from "../asrt-sandbox.js";
+import { annotateWithSandboxViolations } from "../os-sandbox.js";
 
 describe("protected Git metadata diagnostics", () => {
   it("preserves quarantine and narrowed-grant notices through the existing annotator", async () => {

@@ -118,7 +118,7 @@ describe("host program launch source guard", () => {
     const terminal = files.filter(({ path }) => path.startsWith("main/terminal/") || path === "shared/terminal-session.ts");
     expect(terminal.some(({ path }) => path.endsWith("/pty-manager.ts"))).toBe(true);
     for (const { path, text } of terminal) {
-      expect(text, path).not.toMatch(/lane:\s*"agent"|substrate:\s*"asrt"|\b(?:wrapTerminalCommand|wrapWorkerCommand|isShellSandboxActive|cleanupAsrtSandboxAfterCommand)\b/u);
+      expect(text, path).not.toMatch(/lane:\s*"agent"|substrate:\s*"os-sandbox"|\b(?:wrapTerminalCommand|wrapWorkerCommand|isShellSandboxActive|cleanupSandboxAfterCommand)\b/u);
     }
   });
 

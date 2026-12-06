@@ -197,19 +197,11 @@ fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
 
 fn token_json() -> Option<String> {
     let token = security::context()?;
-    let mut output = format!(
-        r#","currentUserSid":{},"elevated":{},"principals":{{"#,
+    Some(format!(
+        r#","currentUserSid":{},"elevated":{}"#,
         json(&token.user),
         token.elevated
-    );
-    for (index, (sid, name)) in token.principals.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        write!(output, r#"{}:"{name}""#, json(sid)).unwrap();
-    }
-    output.push('}');
-    Some(output)
+    ))
 }
 
 fn content_json(file: Raw) -> Result<String, u8> {

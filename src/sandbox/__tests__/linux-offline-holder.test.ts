@@ -9,8 +9,8 @@ import { __resetOfflineHolderQuarantineForTest, spawnLinuxOfflineHolder } from "
 const hooks = vi.hoisted(() => ({
   create: vi.fn(), remove: vi.fn(), capture: vi.fn(), start: vi.fn(), ready: true,
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async importOriginal => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../permissions/os-sandbox.js")>(),
   isOfflineHolderConfinementActive: () => hooks.ready,
 }));
 vi.mock("../../permissions/mxc-runtime-root.js", async importOriginal => ({

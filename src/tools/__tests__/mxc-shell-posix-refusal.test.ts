@@ -11,7 +11,7 @@ import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
 
 const harness = vi.hoisted(() => ({
-  route: { kind: "asrt", platform: "darwin", confidence: "verified", reason: "Contained shell" },
+  route: { kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Contained shell" },
   readRoute: vi.fn(),
   requireRoot: vi.fn(),
   startSupervisor: vi.fn(),

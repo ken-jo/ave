@@ -8,7 +8,7 @@ afterEach(() => { for (const handle of prepared.splice(0)) disposePreparedShellI
 // Preparation precedes the native helper's wrapping and spawn boundary.
 export function prepareSandboxFixture(command: string, cwd: string, options: { toolUseId?: string } = {}): PreparedShellInvocation {
   const plan = buildHostShellExecutionPlan({ platform: process.platform, requestedSandbox: true,
-    activeCapability: { kind: "asrt", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture",
+    activeCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture",
       confines: { filesystem: true, process: true, network: true } } });
   const handle = prepareShellInvocation({ command, executionCwd: cwd, resolvedCwd: cwd, plan,
     ...(options.toolUseId !== undefined ? { toolUseId: options.toolUseId } : {}) });

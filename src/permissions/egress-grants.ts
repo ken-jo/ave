@@ -37,7 +37,7 @@ import {
   type RevocableEgressGrant,
 } from "../shared/egress-grant-scopes.js";
 
-// The scopes an ask from this kind of process may offer on a host whose attribution is this strong, narrowest first. A shared identity (Windows srt-win: one account, one port range) can be presented by another invocation, so a grant there must not outlive the session that made it: the cap keeps the in-memory rungs only.
+// The scopes an ask from this kind of process may offer on a host whose attribution is this strong, narrowest first. A shared identity (one account, one port range) can be presented by another invocation, so a grant there must not outlive the session that made it: the cap keeps the in-memory rungs only.
 export function egressGrantScopesFor(
   strength: EgressIdentityStrength,
 ): readonly EgressGrantScope[] {
@@ -72,7 +72,7 @@ const RESERVED_RANGES = [
   "169.254.0.0/16", "fe80::/10", // link-local, incl. most instance metadata
   "0.0.0.0/8", "::/128", // unspecified: connects to this host on common stacks
   "224.0.0.0/4", "ff00::/8", "255.255.255.255/32",
-  // Cloud metadata endpoints outside link-local (as ASRT's resolved-address guard lists them).
+  // Cloud metadata endpoints outside link-local (as the sandbox runtime's resolved-address guard lists them).
   "100.100.100.200/32", "168.63.129.16/32", "192.0.0.192/32", "fd00:ec2::/32", "fd20:ce::254/128",
   "fd00:c1::a9fe:a9fe/128", "fd00:42::42/128", "fd00:a9fe:a9fe::1/128", "fd00:100::100:200/128",
 ];

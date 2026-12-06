@@ -149,8 +149,8 @@ export function createAppBeforeQuitHandler(options: {
 
 // Release sandbox state after confined children exit.
 async function releaseOsSandboxForExit(): Promise<void> {
-  const { releaseAsrtSandboxForExit } = await import("../permissions/asrt-sandbox.js");
-  await releaseAsrtSandboxForExit();
+  const { releaseSandboxForExit } = await import("../permissions/os-sandbox.js");
+  await releaseSandboxForExit();
 }
 
 // Report release failures so startup can recover leftover state.
@@ -359,7 +359,7 @@ export async function runAppShutdownCleanup(options: {
       // An unsettled turn may still publish a running result. Its verified marker stays available to boot recovery.
       if (interrupted.settled) await svc.finalizeBackgroundShellsForExit?.();
       if (signal.aborted) return;
-      // Runtime stop hooks can return after scheduling TERM→KILL. Keep the app alive for a bounded definitive-exit drain so ASRT/HOME finalizers run before
+      // Runtime stop hooks can return after scheduling TERM→KILL. Keep the app alive for a bounded definitive-exit drain so the sandbox runtime/HOME finalizers run before
       // Electron completes an otherwise clean shutdown.
       await forceKillAndDrainManagedChildProcesses(`${options.reason} graceful shutdown`);
       if (signal.aborted) return;

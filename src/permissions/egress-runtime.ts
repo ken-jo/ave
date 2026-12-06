@@ -1,12 +1,11 @@
 // Keep boot-owned stores and runtime wiring separate from injected egress decision logic.
-// The sandbox runtime package type stays here on purpose: this callback is still handed to the package's proxy. It goes when the package dependency goes.
 import type { SandboxAskCallback } from "./sandbox-config-types.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { emitSandboxAudit } from "./egress-logging.js";
 import type { PermissionManager } from "./permission-manager.js";
 import type { ApprovalGate } from "./approval-gate.js";
-import { closeEgressConnections, normalizeUnionForAsrt } from "./asrt-sandbox.js";
+import { closeEgressConnections, normalizeEgressUnion } from "./os-sandbox.js";
 import type { ListedEgressGrant, RevocableEgressGrant } from "../shared/egress-grant-scopes.js";
 import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator } from "./egress-approval.js";
 import { createEgressAskCallback } from "./egress-ask.js";
@@ -84,7 +83,7 @@ export function setWorkerEgressAllowlists(next: WorkerEgressAllowlists): void {
 // The hosts one worker may reach: its own extension's domains (none for a worker no extension owns) plus the model endpoints, never another extension's domains and never a shell grant.
 export function workerEgressAllowedDomains(pluginId: string | undefined): readonly string[] {
   const own = pluginId === undefined ? [] : workerAllowlists.byExtension.get(pluginId) ?? [];
-  return normalizeUnionForAsrt([...own, ...workerAllowlists.modelEndpointHosts]);
+  return normalizeEgressUnion([...own, ...workerAllowlists.modelEndpointHosts]);
 }
 
 export interface EgressAskRuntimeDeps {
@@ -94,7 +93,7 @@ export interface EgressAskRuntimeDeps {
   readonly permissionManager?: PermissionManager;
 }
 
-// The callback ASRT is initialised with.
+// The callback the sandbox runtime is initialised with.
 export function createEgressAskRuntimeCallback(deps: EgressAskRuntimeDeps): SandboxAskCallback {
   const requester = createApprovalGateEgressRequester(deps.approvalGate, deps.permissionManager);
   return createEgressAskCallback({

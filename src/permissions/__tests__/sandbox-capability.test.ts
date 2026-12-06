@@ -83,7 +83,7 @@ describe("sandbox-capability", () => {
   it("isWeakSandbox treats assumed confidence as weak even for non-none kinds", () => {
     expect(
       isWeakSandbox({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "assumed",
         platform: "linux",
         reason: "",
@@ -94,36 +94,36 @@ describe("sandbox-capability", () => {
   it("isWeakSandbox returns false for a verified non-none capability", () => {
     expect(
       isWeakSandbox({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
-        reason: "ASRT (bwrap) active",
+        reason: "the sandbox runtime (bwrap) active",
       }),
     ).toBe(false);
     expect(
       isWeakSandbox({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
-        reason: "ASRT (Seatbelt) active",
+        reason: "the sandbox runtime (Seatbelt) active",
       }),
     ).toBe(false);
   });
 
-  it("formatSandboxCapabilityForPrompt emits the 'asrt' kind label", () => {
+  it("formatSandboxCapabilityForPrompt emits the 'os-sandbox' kind label", () => {
     const cap: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active — fs+process+network contained",
+      reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
     };
     expect(formatSandboxCapabilityForPrompt(cap)).toBe(
-      "executionSandbox=asrt (verified, darwin) — ASRT (Seatbelt) active — fs+process+network contained",
+      "executionSandbox=os-sandbox (verified, darwin) — the sandbox runtime (Seatbelt) active — fs+process+network contained",
     );
   });
 });
 
-// Active capability publish (boot ASRT-init path)
+// Active capability publish (boot sandbox-init path)
 
 describe("sandbox-capability — setActiveSandboxCapability publish", () => {
   afterEach(() => {
@@ -131,19 +131,19 @@ describe("sandbox-capability — setActiveSandboxCapability publish", () => {
     __resetSandboxRequestedAtBootForTest();
   });
 
-  it("publishes kind='asrt' (verified) so detectSandboxCapability + the reviewer strong-relaxation become reachable when the gate is ON", () => {
-    // Mirrors boot.ts: when the gate is ON and initializeAsrtSandbox succeeds, boot publishes the active capability to the SOT.
+  it("publishes kind='os-sandbox' (verified) so detectSandboxCapability + the reviewer strong-relaxation become reachable when the gate is ON", () => {
+    // Mirrors boot.ts: when the gate is ON and initializeOsSandbox succeeds, boot publishes the active capability to the SOT.
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active — fs+process+network contained",
+      reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
       confines: { filesystem: true, process: true, network: true },
     });
     const cap = detectSandboxCapability();
-    expect(cap.kind).toBe("asrt");
+    expect(cap.kind).toBe("os-sandbox");
     expect(cap.confidence).toBe("verified");
-    // The 'asrt'-strong branch in isWeakSandbox is now reachable: a verified ASRT capability is NOT weak, so the reviewer's strong relaxation applies.
+    // The 'os-sandbox'-strong branch in isWeakSandbox is now reachable: a verified sandbox capability is NOT weak, so the reviewer's strong relaxation applies.
     expect(isWeakSandbox(cap)).toBe(false);
   });
 
@@ -158,10 +158,10 @@ describe("sandbox-capability — setActiveSandboxCapability publish", () => {
   it("keeps generic Windows filesystem containment separate from plugin-effect containment", () => {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
-      reason: "ASRT (srt-win) active — filesystem + network contained, process isolation unavailable",
+      reason: "sandbox active — filesystem + network contained, process isolation unavailable",
       confines: { filesystem: true, process: false, network: true },
     });
 
@@ -172,10 +172,10 @@ describe("sandbox-capability — setActiveSandboxCapability publish", () => {
 
   it("reports plugin effect containment only for a matching wrapped worker", () => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
-      reason: "ASRT (srt-win) active — filesystem + network contained, process isolation unavailable",
+      reason: "sandbox active — filesystem + network contained, process isolation unavailable",
       confines: { filesystem: true, process: false, network: true },
     });
 
@@ -273,13 +273,13 @@ describe("sandbox-capability — disposable substrate", () => {
 });
 
 describe("sandbox-capability — SandboxKind union members", () => {
-  it("SandboxKind type includes 'asrt', 'partial' and 'fs-only' (compile-time check via assignment)", () => {
+  it("SandboxKind type includes 'os-sandbox', 'partial' and 'fs-only' (compile-time check via assignment)", () => {
     // If SandboxKind did not include these values, this block would fail to compile (caught by typecheck). Runtime assertion confirms the value round-trips through the type.
-    const asrt: SandboxCapability = {
-      kind: "asrt",
+    const osSandbox: SandboxCapability = {
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT active",
+      reason: "the sandbox runtime active",
     };
     const partial: SandboxCapability = {
       kind: "partial",
@@ -293,7 +293,7 @@ describe("sandbox-capability — SandboxKind union members", () => {
       platform: "linux",
       reason: "landlock filesystem isolation only",
     };
-    expect(asrt.kind).toBe("asrt");
+    expect(osSandbox.kind).toBe("os-sandbox");
     expect(partial.kind).toBe("partial");
     expect(fsOnly.kind).toBe("fs-only");
   });
@@ -322,21 +322,21 @@ describe("sandbox-capability — SandboxKind union members", () => {
     ).toBe(false);
   });
 
-  it("isWeakSandbox returns false for verified asrt (strong)", () => {
+  it("isWeakSandbox returns false for verified os-sandbox (strong)", () => {
     expect(
       isWeakSandbox({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
-        reason: "ASRT (bwrap) active",
+        reason: "the sandbox runtime (bwrap) active",
       }),
     ).toBe(false);
     expect(
       isWeakSandbox({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
-        reason: "ASRT (Seatbelt) active",
+        reason: "the sandbox runtime (Seatbelt) active",
       }),
     ).toBe(false);
   });
@@ -389,12 +389,12 @@ describe("sandboxRelaxesCategory — per-category, confines-gated relaxation", (
   const ALL_CATEGORIES: ToolCategory[] = ["read", "write", "shell", "network", "meta"];
   const FS_CATEGORIES: ToolCategory[] = ["read", "write", "meta"];
 
-  it("full-confine asrt relaxes ALL 5 categories (mac/linux dormancy — identical to isWeakSandbox=false)", () => {
+  it("full-confine os-sandbox relaxes ALL 5 categories (mac/linux dormancy — identical to isWeakSandbox=false)", () => {
     const fullConfine: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active — fs+process+network contained",
+      reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
       confines: { filesystem: true, process: true, network: true },
     };
     // Behaviour invariant: isWeakSandbox is false AND every category relaxes — exactly today's all-or-nothing relax-all behaviour, so no mac/linux change.
@@ -404,12 +404,12 @@ describe("sandboxRelaxesCategory — per-category, confines-gated relaxation", (
     }
   });
 
-  it("synthetic network-only asrt relaxes network but not filesystem/process categories", () => {
+  it("synthetic network-only os-sandbox relaxes network but not filesystem/process categories", () => {
     const networkOnly: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
-      reason: "ASRT (srt-win) active — network egress contained, no fs jail",
+      reason: "sandbox active — network egress contained, no fs jail",
       confines: { filesystem: false, process: false, network: true },
     };
     expect(sandboxRelaxesCategory(networkOnly, "network")).toBe(true);
@@ -419,12 +419,12 @@ describe("sandboxRelaxesCategory — per-category, confines-gated relaxation", (
     expect(sandboxRelaxesCategory(networkOnly, "shell")).toBe(false);
   });
 
-  it("Windows ASRT fs+network partial relaxes fs/network categories but not shell", () => {
+  it("Windows the sandbox runtime fs+network partial relaxes fs/network categories but not shell", () => {
     const windowsPartial: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
-      reason: "ASRT (srt-win) active — filesystem + network contained, process isolation unavailable",
+      reason: "sandbox active — filesystem + network contained, process isolation unavailable",
       confines: { filesystem: true, process: false, network: true },
     };
     expect(sandboxRelaxesCategory(windowsPartial, "network")).toBe(true);
@@ -460,12 +460,12 @@ describe("sandboxRelaxesCategory — per-category, confines-gated relaxation", (
     }
   });
 
-  it("assumed-confidence asrt relaxes NOTHING (weak)", () => {
+  it("assumed-confidence os-sandbox relaxes NOTHING (weak)", () => {
     const assumed: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "assumed",
       platform: "linux",
-      reason: "ASRT presumed active",
+      reason: "the sandbox runtime presumed active",
       confines: { filesystem: true, process: true, network: true },
     };
     for (const category of ALL_CATEGORIES) {
@@ -473,13 +473,13 @@ describe("sandboxRelaxesCategory — per-category, confines-gated relaxation", (
     }
   });
 
-  it("no-confines (legacy) verified asrt relaxes ALL categories (back-compat)", () => {
-    // A verified non-none capability WITHOUT a declared confines field keeps the old all-or-nothing behaviour, so mac/linux-verified asrt published without confines (and existing fixtures) are unaffected.
+  it("no-confines (legacy) verified os-sandbox relaxes ALL categories (back-compat)", () => {
+    // A verified non-none capability WITHOUT a declared confines field keeps the old all-or-nothing behaviour, so mac/linux-verified os-sandbox published without confines (and existing fixtures) are unaffected.
     const legacy: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "linux",
-      reason: "ASRT (bwrap) active",
+      reason: "the sandbox runtime (bwrap) active",
     };
     expect(legacy.confines).toBeUndefined();
     for (const category of ALL_CATEGORIES) {
@@ -491,16 +491,16 @@ describe("sandboxRelaxesCategory — per-category, confines-gated relaxation", (
 // formatSandboxCapabilityForPrompt — confines surfacing
 
 describe("formatSandboxCapabilityForPrompt — per-dimension confines", () => {
-  it("surfaces confines[net/fs/proc] for Windows partial ASRT so the LLM sees honest confinement", () => {
+  it("surfaces confines[net/fs/proc] for Windows partial the sandbox runtime so the LLM sees honest confinement", () => {
     const windowsPartial: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
-      reason: "ASRT (srt-win) active — filesystem + network contained, process isolation unavailable",
+      reason: "sandbox active — filesystem + network contained, process isolation unavailable",
       confines: { filesystem: true, process: false, network: true },
     };
     const result = formatSandboxCapabilityForPrompt(windowsPartial);
-    expect(result).toContain("executionSandbox=asrt (verified, win32)");
+    expect(result).toContain("executionSandbox=os-sandbox (verified, win32)");
     expect(result).toContain("confines[net:✓ fs:✓ proc:✗]");
   });
 
@@ -517,10 +517,10 @@ describe("sandbox-capability — boot-sealed host shell plan", () => {
     setProcessPlatform("win32");
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
-      reason: "srt-win active",
+      reason: "sandbox active",
       confines: { filesystem: true, process: false, network: true },
     });
 
@@ -553,11 +553,11 @@ describe("sandbox-capability — boot-sealed host shell plan", () => {
 
 describe("sandbox-capability — shell sandbox and plugin-worker confinement are separate scopes", () => {
   const originalPlatform = process.platform;
-  const fullAsrt = (platform: NodeJS.Platform): SandboxCapability => ({
-    kind: "asrt",
+  const fullSandbox = (platform: NodeJS.Platform): SandboxCapability => ({
+    kind: "os-sandbox",
     confidence: "verified",
     platform,
-    reason: "ASRT active",
+    reason: "the sandbox runtime active",
     confines: { filesystem: true, process: true, network: true },
   });
 
@@ -567,10 +567,10 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
     setProcessPlatform(originalPlatform);
   });
 
-  it("worker confinement alone (ASRT active for workers) leaves host shells unsandboxed", () => {
+  it("worker confinement alone (the sandbox runtime active for workers) leaves host shells unsandboxed", () => {
     setProcessPlatform("linux");
     setPluginWorkerConfinementRequestedAtBoot(true);
-    setActiveSandboxCapability(fullAsrt("linux"));
+    setActiveSandboxCapability(fullSandbox("linux"));
 
     expect(isShellSandboxRequestedAtBoot()).toBe(false);
     expect(detectShellSandboxCapability().kind).toBe("none");
@@ -580,22 +580,22 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
     expect(plan).toMatchObject({ mode: "plain", requestedSandbox: false, fallbackReason: "disabled-by-setting" });
     expect(plan.requiresExplicitUserApproval).toBe(false);
     expect(resolveReviewerSandboxCapability("builtin", "bash").kind).toBe("none");
-    // ASRT itself is live: a wrapped worker still reports the real capability.
-    expect(detectSandboxCapability().kind).toBe("asrt");
+    // The sandbox runtime itself is live: a wrapped worker still reports the real capability.
+    expect(detectSandboxCapability().kind).toBe("os-sandbox");
   });
 
   it("the shell sandbox alone sandboxes host shells and does not request worker confinement", () => {
     setProcessPlatform("linux");
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability(fullAsrt("linux"));
+    setActiveSandboxCapability(fullSandbox("linux"));
     // A Linux host shell's sandbox is its container: boot published a live one.
     setContainerShellSubstrate("linux", { state: "available" });
     try {
       expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(false);
-      expect(detectShellSandboxCapability().kind).toBe("asrt");
+      expect(detectShellSandboxCapability().kind).toBe("os-sandbox");
       expect(isActiveSandboxShellContained()).toBe(true);
-      expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", requestedSandbox: true, sandboxed: true, substrate: "mxc" });
-      expect(resolveReviewerSandboxCapability("builtin", "bash").kind).toBe("asrt");
+      expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", requestedSandbox: true, sandboxed: true, substrate: "mxc" });
+      expect(resolveReviewerSandboxCapability("builtin", "bash").kind).toBe("os-sandbox");
     } finally {
       __resetContainerShellSubstrateForTest();
     }
@@ -604,7 +604,7 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
   it("takes the requested-sandbox floor for a Linux host shell when no container is live", () => {
     setProcessPlatform("linux");
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability(fullAsrt("linux"));
+    setActiveSandboxCapability(fullSandbox("linux"));
     // The shell scope is still the one requested: never the disabled-by-setting plan.
     expect(getHostShellExecutionPlan()).toMatchObject({
       mode: "plain", requestedSandbox: true, substrate: "none", fallbackReason: "active-sandbox-not-shell-contained",
@@ -624,12 +624,12 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
   });
 });
 
-  it("surfaces all-✓ confines for a full-confine asrt", () => {
+  it("surfaces all-✓ confines for a full-confine os-sandbox", () => {
     const full: SandboxCapability = {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active",
+      reason: "the sandbox runtime (Seatbelt) active",
       confines: { filesystem: true, process: true, network: true },
     };
     expect(formatSandboxCapabilityForPrompt(full)).toContain("confines[net:✓ fs:✓ proc:✓]");
@@ -653,7 +653,7 @@ describe("sandbox-capability — shell sandbox and plugin-worker confinement are
 // Fixture snapshot: sandbox-eval-verdicts.json
 
 describe("sandbox-eval-verdicts fixture", () => {
-  it("fixture file has all 6 expected cases (per-OS runner kinds replaced by 'asrt')", async () => {
+  it("fixture file has all 6 expected cases (per-OS runner kinds replaced by 'os-sandbox')", async () => {
     const fixture = (await import("./__fixtures__/sandbox-eval-verdicts.json", {
       with: { type: "json" },
     })).default as Record<string, { rule: string; llm: string; final: string }>;
@@ -661,7 +661,7 @@ describe("sandbox-eval-verdicts fixture", () => {
     expect(Object.keys(fixture)).toHaveLength(6);
     expect(fixture["kind=none + benign tool"]).toEqual({ rule: "low", llm: "low", final: "low" });
     expect(fixture["kind=none + risky tool"]).toEqual({ rule: "medium", llm: "low", final: "medium" });
-    expect(fixture["kind=asrt + risky tool"]).toEqual({ rule: "medium", llm: "low", final: "medium" });
+    expect(fixture["kind=os-sandbox + risky tool"]).toEqual({ rule: "medium", llm: "low", final: "medium" });
     expect(fixture["kind=partial + risky tool"]).toEqual({ rule: "medium", llm: "low", final: "medium" });
     expect(fixture["kind=fs-only + high-risk write"]).toEqual({ rule: "high", llm: "medium", final: "high" });
     expect(fixture["weak context + benign tool"]).toEqual({ rule: "medium", llm: "low", final: "medium" });
@@ -694,7 +694,7 @@ describe("sandbox-capability — Windows MXC substrate", () => {
   it("issues MXC shell plans while the process-wide capability confines nothing", () => {
     bootProxyOnly();
     const plan = getHostShellExecutionPlan();
-    expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc", requiresExplicitUserApproval: false });
+    expect(plan).toMatchObject({ mode: "os-sandbox", substrate: "mxc", requiresExplicitUserApproval: false });
     // The workspace terminal reads the process-wide capability, which must not inherit the containers' confinement.
     expect(detectShellSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
     expect(isActiveSandboxShellContained()).toBe(false);
@@ -723,13 +723,13 @@ describe("sandbox-capability — Windows MXC substrate", () => {
     expect(getHostShellExecutionPlan().egressProtocolCoverage.rawIp).toBe("unknown");
   });
 
-  it("reports extensions unconfined when ASRT runs only as the containers' proxy", () => {
+  it("reports extensions unconfined when the sandbox runtime runs only as the containers' proxy", () => {
     bootProxyOnly();
     expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" });
   });
 
-  it("drops the MXC route once the ASRT runtime (the containers' proxy) is gone", () => {
+  it("drops the MXC route once the sandbox runtime (the containers' proxy) is gone", () => {
     bootProxyOnly();
     expect(detectMxcShellCapability()).toBeDefined();
     __resetActiveSandboxCapabilityForTest();
@@ -748,14 +748,14 @@ describe("sandbox-capability — Windows MXC substrate", () => {
     expect(() => setWindowsSandboxSubstrate({ ...substrate, shells: "mxc" })).toThrow(/no MXC shell capability/);
   });
 
-  it("keeps the srt-win plan when MXC is unavailable: approved host route, no MXC substrate", () => {
+  it("keeps the proxy-only plan when MXC is unavailable: approved host route, no MXC substrate", () => {
     setProcessPlatform("win32");
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
-      reason: "srt-win",
+      reason: "proxy only",
       confines: { filesystem: true, process: false, network: true },
     });
     const { substrate } = planWindowsSandbox({
@@ -783,7 +783,7 @@ describe("extension selection is not per-process confinement evidence", () => {
   it("does not borrow the account backend's dimensions for selected container extensions", () => {
     setProcessPlatform("win32");
     setPluginWorkerConfinementRequestedAtBoot(true);
-    setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: "win32",
+    setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: "win32",
       reason: "account backend active", confines: { filesystem: true, process: false, network: true } });
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
       mxc: { state: "available" }, extensionMxc: { state: "available" },

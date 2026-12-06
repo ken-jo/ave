@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { SANDBOX_GIT_SCAN_DEPTH } from "../sandbox-write-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
@@ -58,7 +58,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterEach(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     rmSync(root, { recursive: true, force: true });
     setLocale(previousLocale);
   });

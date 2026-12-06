@@ -161,7 +161,7 @@ export interface AppServices {
    * runtime selection clears it. Invoked from settings IPC after runtime or API-vendor changes so plugins observe the correct execution identity on their next call without an app restart. */
   refreshActiveLlmWildcard?: () => void;
   /** Live-refresh sandbox proxy policy after a settings change. Recomputes plugin manifest domains and configured model endpoint hostnames for worker egress, preserving the empty shell allowlist
-   * and invocation grants. No-op when the sandbox gate is OFF (ASRT never initialized); there is no live config to update. Invoked from the settings IPC handler when a vendor/endpoint changes. */
+   * and invocation grants. No-op when the sandbox gate is OFF (the sandbox runtime never initialized); there is no live config to update. Invoked from the settings IPC handler when a vendor/endpoint changes. */
   refreshSandboxNetworkConfig?: () => Promise<void>;
   /** Starred messages persistence (~/.ave/sessions/starred.json) */
   starredStore?: StarredStore;

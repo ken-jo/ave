@@ -9,7 +9,7 @@ export const WIN32_POWERSHELL_STARTUP_ARGS = Object.freeze([...POWERSHELL_STARTU
 // plan the host provider issued under the live capability generation. Other Windows paths remain unproven; supported POSIX hosts also isolate configuration at startup.
 export function isPowerShellStartupPinned(platform: NodeJS.Platform = process.platform, plan?: HostShellExecutionPlan): boolean {
   if (platform === "win32") return plan !== undefined && isCurrentIssuedHostShellExecutionPlan(plan) && plan.platform === "win32" && plan.requestedSandbox
-    && plan.executionRequest === "default" && plan.mode === "asrt" && plan.sandboxed && plan.substrate === "mxc";
+    && plan.executionRequest === "default" && plan.mode === "os-sandbox" && plan.sandboxed && plan.substrate === "mxc";
   if (platform !== "darwin" && platform !== "linux") return false;
   const installation = resolveTrustedPowerShellExecutable(platform);
   return installation?.kind === "pwsh";

@@ -77,7 +77,7 @@ The outcome is logged at boot and shown in the Permissions tab.
 
 `src/permissions/sandbox-capability.ts` owns the capability. `detectSandboxCapability()` returns the published capability, or `{ kind: "none", confidence: "verified" }` when nothing was published.
 
-- `SandboxKind`: `none`, `asrt`, `disposable-container`, `partial`, `fs-only`. The macOS and Linux container capabilities retain the `asrt` identifier.
+- `SandboxKind`: `none`, `os-sandbox` (named `asrt` before 12-07), `disposable-container`, `partial`, `fs-only`. The macOS and Linux container capabilities use the `os-sandbox` kind.
 - Confidence: `verified`, `assumed`, `policy-best-effort` (reserved; no current backend reports it).
 - `isWeakSandbox()` is true for `none`, `partial` or `assumed`. The reviewer framework (`src/shared/permission-reviewer-framework.ts`) then forbids an LLM downgrade of a rule MEDIUM or HIGH to LOW; `risk-classifier.ts` composes `max(rule, llm)`.
 - `sandboxRelaxesCategory()` decides relaxation per tool category from `confines`: network needs network, read/write/meta need filesystem, shell needs filesystem and process.

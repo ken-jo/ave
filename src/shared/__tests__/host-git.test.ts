@@ -225,7 +225,6 @@ describe("host git starts only where the hold is asked", () => {
     ["plugins/isolation/mxc-plugin-child.ts", "spawnMxcPluginChild"],
     ["plugins/isolation/out-of-process-plugin.ts", "spawnConfinedPluginChild"],
     ["sandbox/wrap-bundled-command.ts", "spawnMxcBundledHolder"],
-    ["sandbox/wrap-bundled-command.ts", "spawnWindowsBundledProcess"],
     ["shared/host-git-probe.ts", "runGitProbeAsync"],
     ["shared/host-git-probe.ts", "runGitProbeSync"],
     ["shared/host-git-probe.ts", "runWorkspaceGitProbe"],

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
 
 const state = vi.hoisted(() => ({ holder: false }));
-vi.mock('../../../permissions/asrt-sandbox.js', () => ({ isOfflineHolderConfinementActive: () => state.holder }));
+vi.mock('../../../permissions/os-sandbox.js', () => ({ isOfflineHolderConfinementActive: () => state.holder }));
 import { assertLocalEmbeddingRuntime } from '../local-runtime.js';
 
 const hostPlatform = process.platform;

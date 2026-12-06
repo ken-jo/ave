@@ -8,7 +8,6 @@ import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import * as containerPlatform from "../../../shared/container-platform.js";
-import * as asrtSandbox from "../../../permissions/asrt-sandbox.js";
 import {
   hostFrameEvent,
   makeRegisteredHandlerInvoker,
@@ -59,18 +58,6 @@ describe("sandboxCapability platform reconciliation", () => {
     expect(handlers.has("ave:permissions:sandbox-windows-install")).toBe(false);
   });
 
-  it("includes readable and unverified profile rows in the capability snapshot", async () => {
-    setProcessPlatform("win32");
-    const warnings = [{ path: String.raw`D:\Users\tester\.ssh`, principals: ["Users", "INTERACTIVE"] as const },
-      { path: String.raw`D:\Users\tester\.aws` }];
-    const readWarnings = vi.spyOn(asrtSandbox, "getWindowsProfileReadDenyWarnings").mockReturnValue(warnings);
-    try {
-      await setup();
-      expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({ profileReadDenyWarnings: warnings });
-    } finally {
-      readWarnings.mockRestore();
-    }
-  });
 
   it("reports full Windows platform potential while the shell runtime is off", async () => {
     setProcessPlatform("win32");
@@ -160,7 +147,7 @@ describe("sandboxCapability platform reconciliation", () => {
     const capability = await import("../../../permissions/sandbox-capability.js");
     capability.setPluginWorkerConfinementRequestedAtBoot(true);
     capability.setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
       reason: "Sandbox runtime registered at boot",
@@ -318,15 +305,15 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
     expect((await readShell({ osToolSandbox: true })).state).toBe("pending-on");
   });
 
-  async function bootAsrt(platform: "darwin" | "linux") {
+  async function bootSandbox(platform: "darwin" | "linux") {
     setProcessPlatform(platform);
     const capability = await import("../../../permissions/sandbox-capability.js");
     capability.setShellSandboxRequestedAtBoot(true);
     capability.setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform,
-      reason: "ASRT active",
+      reason: "the sandbox runtime active",
       confines: { filesystem: true, process: true, network: true },
     });
     capability.setSandboxBootOutcome({
@@ -336,7 +323,7 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
   }
 
   it("is on when the verified Linux container carries shells", async () => {
-    const capability = await bootAsrt("linux");
+    const capability = await bootSandbox("linux");
     capability.setContainerShellSubstrate("linux", { state: "available" });
     expect(await readShell({ osToolSandbox: true })).toEqual({
       state: "on", setting: true, envForced: false, causes: [],
@@ -344,7 +331,7 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
   });
 
   it("sends missing Linux prerequisite details while the hook wrap is active", async () => {
-    const capability = await bootAsrt("linux");
+    const capability = await bootSandbox("linux");
     capability.setContainerShellSubstrate("linux", { state: "unavailable", reason: "tools-missing", detail: ["slirp4netns", "iptables"] });
     await setup({ osToolSandbox: true });
     expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({
@@ -355,10 +342,10 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
     });
   });
 
-  // macOS Bash and PowerShell run only in the verified shell container; the ASRT wrap is left to hooks, extensions
+  // macOS Bash and PowerShell run only in the verified shell container; the sandbox wrap is left to hooks, extensions
   // and the terminal (architecture.md "macOS agent shells in containers"; getHostShellExecutionPlan selects "none" without it).
   it("is on when the verified macOS container carries shells", async () => {
-    const capability = await bootAsrt("darwin");
+    const capability = await bootSandbox("darwin");
     capability.setContainerShellSubstrate("darwin", { state: "available" });
     expect(await readShell({ osToolSandbox: true })).toEqual({
       state: "on", setting: true, envForced: false, causes: [],
@@ -368,8 +355,8 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
   it.each([
     ["never verified", undefined],
     ["failed its boundary check", { state: "unavailable", reason: "shell-start-failed" }],
-  ] as const)("does not count the ASRT wrap as shell containment on macOS when the container %s", async (_label, support) => {
-    const capability = await bootAsrt("darwin");
+  ] as const)("does not count the sandbox wrap as shell containment on macOS when the container %s", async (_label, support) => {
+    const capability = await bootSandbox("darwin");
     if (support !== undefined) capability.setContainerShellSubstrate("darwin", support);
     expect(await readShell({ osToolSandbox: true })).toEqual({
       state: "unavailable", setting: true, envForced: false, causes: ["shell-not-contained"],

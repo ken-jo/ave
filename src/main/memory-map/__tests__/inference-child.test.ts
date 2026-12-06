@@ -16,7 +16,7 @@ import { MODEL_FILES } from '../model-manifest.js';
 const { offline, linuxOffline, holderRoute } = vi.hoisted(() => ({
   offline: vi.fn(), linuxOffline: vi.fn(), holderRoute: { on: true },
 }));
-vi.mock('../../../permissions/asrt-sandbox.js', () => ({ isOfflineHolderConfinementActive: () => holderRoute.on }));
+vi.mock('../../../permissions/os-sandbox.js', () => ({ isOfflineHolderConfinementActive: () => holderRoute.on }));
 vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({ spawnSeatbeltOfflineHolder: offline, spawnLinuxOfflineHolder: linuxOffline }));
 vi.mock('../local-runtime.js', () => ({ assertLocalEmbeddingRuntime: vi.fn() }));
 vi.mock('../model-manifest.js', async importOriginal => {

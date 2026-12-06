@@ -10,7 +10,7 @@ import { isWindowsPathKindHelperUnavailable } from "../../main/windows-path-kind
 import { ALIASES, UNPROVEN } from "../../__tests__/support/windows-device-spellings.js";
 import { localDriveAlias, isWindowsNetworkOrDevicePath } from "../windows-path-spelling.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
-import { admitWindowsReparse, decodeWindowsPathFacts, evaluateWindowsReadDacl, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
+import { admitWindowsReparse, decodeWindowsPathFacts, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -97,7 +97,7 @@ describe("Windows path facts admission and evaluation", () => {
   });
 
   it("keeps every migrated consumer on the common reparse admission rule", () => {
-    for (const path of ["src/shared/ave-home.ts", "src/shared/windows-admin-policy.ts", "src/shared/windows-read-deny-evidence.ts", "src/permissions/asrt-sandbox.ts"]) {
+    for (const path of ["src/shared/ave-home.ts", "src/shared/windows-admin-policy.ts", "src/permissions/os-sandbox.ts"]) {
       const source = readFileSync(resolve(path), "utf8");
       expect(source).toContain("admitWindowsReparse(");
       expect(source).not.toMatch(/reparseTag|FILE_ATTRIBUTE_REPARSE_POINT|isSymbolicLink|FileAttributes\]::ReparsePoint/);
@@ -229,7 +229,6 @@ describe.runIf(process.platform === "win32")("Windows path facts native boundary
     expect(row!.dacl!.identity).toEqual({ volumeSerial: row!.volumeSerial, fileId: row!.fileId });
     expect(Buffer.from(row!.contentHex!, "hex").toString()).toBe("pinned policy bytes");
     expect(row!.parent).toBeTruthy();
-    expect(evaluateWindowsReadDacl(row!).status).toMatch(/private|readable/);
     expect(execFileSync(icacls, [fixture, "/T"], { encoding: "utf8", windowsHide: true })).toBe(before);
   });
 

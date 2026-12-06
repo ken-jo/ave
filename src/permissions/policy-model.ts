@@ -13,7 +13,7 @@ type PolicyAccess = "rw" | "ro" | "denied";
  * - `secrets`: the protected read floor (secret and credential stores, the app's user data directory). Nothing may be granted at
  *   or beneath it unless a `floor-pierce` row covers the grant. The model does not enforce
  *   that by itself: the container adapter drops such a grant when it ranks the rows, and the sandbox runtime package's composers
- *   withhold it before they state their rows (see `toSrtConfig`).
+ *   withhold it before they state their rows (see `toSandboxFilesystemLists`).
  * - `ave-home`: the Ave home boundary. Only a more specific grant (a re-allowed child) is readable beneath it.
  * - `read-boundary`: a read deny a composer restates for this launch (sandbox private directories, other extensions' storage, a
  *   caller's own list). A more specific grant is readable beneath it.

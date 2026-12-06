@@ -204,7 +204,7 @@
     src/main/__tests__/managed-child-tree-kill-starved.test.ts
     src/main/__tests__/managed-child-tree-termination.test.ts
     src/memory/__tests__/code-checkpoints-storage-errors.test.ts
-    src/permissions/__tests__/asrt-sandbox-mxc-proxy.test.ts
+    src/permissions/__tests__/os-sandbox-mxc-proxy.test.ts
     src/permissions/__tests__/egress-grant-class-routing.test.ts
     src/permissions/__tests__/egress-mxc-review-regressions.test.ts
     src/permissions/__tests__/sandbox-process-home.test.ts

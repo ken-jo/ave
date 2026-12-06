@@ -17,7 +17,6 @@ import { assertIsolatedWindowsJobProfile } from "../../.github/scripts/isolate-j
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
 import {
-  LEGACY_SANDBOX_STATE_SCRIPT,
   assertDisposableSmokeGate,
   assertLimitedUninstallResult,
   assertUninstallDialogReport,
@@ -780,7 +779,6 @@ describe("Windows NSIS installer smoke contracts", () => {
     for (const script of [
       blockScript,
       REGISTRY_QUERY_SCRIPT,
-      LEGACY_SANDBOX_STATE_SCRIPT,
       FOREIGN_PROTOCOL_FIXTURE_SCRIPT,
     ]) {
       expect(script).toContain("\n");
@@ -799,7 +797,6 @@ describe("Windows NSIS installer smoke contracts", () => {
     () => {
       for (const [label, script] of Object.entries({
         registry: REGISTRY_QUERY_SCRIPT,
-        legacySandboxState: LEGACY_SANDBOX_STATE_SCRIPT,
         foreignProtocolFixture: FOREIGN_PROTOCOL_FIXTURE_SCRIPT,
         replaceToastServerDefault: REPLACE_TOAST_SERVER_DEFAULT_SCRIPT,
         ownedProtocolFixture: OWNED_PROTOCOL_FIXTURE_SCRIPT,
@@ -1519,11 +1516,13 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(smoke).toContain(
       "isExactProtocolCommand(registration.command, installedExe)",
     );
-    const appStop = smoke.indexOf("await state.runningApp.stop()");
+    const appLaunch = smoke.indexOf("state.runningApp = await startInstalledApp(");
+    const appStop = smoke.indexOf("await state.runningApp.stop()", appLaunch);
     const hkcuAfterStop = smoke.indexOf(
       'await assertNoCurrentUserProtocolHandlers("installed app launch")',
     );
-    const postLaunchProbe = smoke.indexOf('await assertLegacySandboxStateAbsent("after first launch"');
+    expect(appLaunch).toBeGreaterThan(-1);
+    const postLaunchProbe = smoke.indexOf("await assertRuntimeNotificationArtifacts(state.machineInstall)");
     expect(hkcuAfterStop).toBeGreaterThan(appStop);
     expect(hkcuAfterStop).toBeLessThan(postLaunchProbe);
 
@@ -1963,41 +1962,6 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(earlyBoot).toContain("app.setToastActivatorCLSID(");
   });
 
-  it("checks for legacy sandbox state at every fresh-install checkpoint", () => {
-    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
-
-    for (const phase of [
-      "before install",
-      "after install",
-      "after first launch",
-      "after genuine uninstall",
-      "after failed-pass cleanup",
-    ]) {
-      expect(smoke).toContain(`assertLegacySandboxStateAbsent("${phase}"`);
-    }
-    expect(smoke).toContain('queryRegistryDefault("HKLM", sandboxKey, view)');
-    expect(smoke).toContain('queryRegistryValue("HKLM", userListKey, view, "srt-sandbox")');
-  });
-
-  it("queries machine state and install ACLs without the legacy helper", () => {
-    for (const check of [
-      "Get-LocalUser",
-      "Get-LocalGroup",
-      "$env:ProgramData",
-      "$env:LOCALAPPDATA",
-      "netsh.exe wfp show state",
-      "2c5d0ad6-5f3b-4d4e-9b8f-1a3e7c9d0b21",
-      "filterKey",
-      "resources/app.asar.unpacked/node_modules/@anthropic-ai/sandbox-runtime",
-      "Test-Path -LiteralPath $legacyPackage",
-      "icacls.exe $env:AVE_NSIS_INSTALL_DIR",
-    ]) {
-      expect(LEGACY_SANDBOX_STATE_SCRIPT).toContain(check);
-    }
-    expect(LEGACY_SANDBOX_STATE_SCRIPT).toContain("WFP export is missing sublayer or filter state");
-    expect(readRepoFile("scripts/smoke-windows-nsis-installer.mjs")).not.toContain("srt-win.exe");
-  });
-
   it("exercises the legacy deletion flag with every GUI and compatibility-flag combination", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const removal = smoke.slice(smoke.indexOf("async function uninstallAndVerify("), smoke.indexOf("export function assertLimitedUninstallResult("));
@@ -2040,16 +2004,13 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(installer.slice(updatedGuard, updatedArg)).toContain("Goto ave_skip_genuine_uninstall");
     expect(installer.slice(updatedArg, cleanup)).toContain("Goto ave_skip_genuine_uninstall");
     expect(installer).not.toMatch(/\$\{GetOptions\} \$R0 "\/KEEP_APP_DATA"/);
-    expect(installer).not.toMatch(/srt-win|srt-sandbox|sandbox-runtime|acl recover|--proxy-port-range/i);
     expect(installer).toContain(
       'WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "InstallLocation" "$INSTDIR"',
     );
 
     const packageJson = JSON.parse(readRepoFile("package.json")) as {
-      dependencies?: Record<string, string>;
       build?: { nsis?: { deleteAppDataOnUninstall?: boolean } };
     };
-    expect(packageJson.dependencies?.["@anthropic-ai/sandbox-runtime"]).toBeUndefined();
     expect(packageJson.build?.nsis?.deleteAppDataOnUninstall).toBe(false);
   });
 

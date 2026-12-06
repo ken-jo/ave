@@ -1501,10 +1501,10 @@ describe("LlmRiskClassifier — R-1 weak context no-downgrade", () => {
         category: "shell",
         finalInput: { command: "make build" },
         sandboxCapability: {
-          kind: "asrt",
+          kind: "os-sandbox",
           confidence: "verified",
           platform: "linux",
-          reason: "ASRT (bwrap) active",
+          reason: "the sandbox runtime (bwrap) active",
         },
         // No conversationContext → isContextMissingIntent = true
       }),
@@ -1525,10 +1525,10 @@ describe("LlmRiskClassifier — R-1 weak context no-downgrade", () => {
         category: "shell",
         finalInput: { command: "make build" },
         sandboxCapability: {
-          kind: "asrt",
+          kind: "os-sandbox",
           confidence: "verified",
           platform: "linux",
-          reason: "ASRT (bwrap) active",
+          reason: "the sandbox runtime (bwrap) active",
         },
         conversationContext: { recentUserMessage: "ok" },  // 2 chars < 5
       }),
@@ -1549,10 +1549,10 @@ describe("LlmRiskClassifier — R-1 weak context no-downgrade", () => {
         category: "write",
         finalInput: { path: "/Users/example/work/note.md" },
         sandboxCapability: {
-          kind: "asrt",
+          kind: "os-sandbox",
           confidence: "verified",
           platform: "linux",
-          reason: "ASRT (bwrap) active",
+          reason: "the sandbox runtime (bwrap) active",
         },
         conversationContext: { recentUserMessage: "이 파일 저장해줘" },  // 9 chars ≥ 5
       }),

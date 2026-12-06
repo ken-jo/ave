@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
-import { getBuiltinShellReadPolicy } from "../asrt-sandbox.js";
+import { getBuiltinShellReadPolicy } from "../os-sandbox.js";
 import { bindStageWorkspace, unbindStageWorkspace } from "../stage-workspace-binding.js";
 
 installVerifiedAveHomePrivacy();

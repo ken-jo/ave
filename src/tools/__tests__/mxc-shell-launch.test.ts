@@ -7,7 +7,7 @@ import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/
 import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import * as asrtSandbox from "../../permissions/asrt-sandbox.js";
+import * as osSandbox from "../../permissions/os-sandbox.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { t } from "../../i18n/index.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
@@ -168,7 +168,7 @@ vi.mock("../../permissions/egress-host-listener.js", () => ({
   openHostEgressListener: h.openRelay,
 }));
 
-vi.mock("../../permissions/asrt-sandbox.js", () => ({
+vi.mock("../../permissions/os-sandbox.js", () => ({
   aveHomeReadBoundaryCovering: h.boundary,
   appOwnedSandboxPrivateRoots: h.privateRoots,
   // Stand-ins with the real functions' meaning: a path at or under a root, and a path at or inside a HOME the host still holds.
@@ -208,7 +208,6 @@ import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { MXC_REQUEST_CHARACTER_LIMIT, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
-import { legacySandboxStatePaths } from "../../permissions/legacy-sandbox-state.js";
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
@@ -765,7 +764,6 @@ describe("prepareMxcShellLaunch", () => {
       ["the runtime root", () => runtimeRoot(), "container-runtime"],
       ["a child of the runtime root", () => winPath.join(runtimeRoot(), "runs", "other"), "container-runtime"],
       ["an ancestor of the runtime root", () => winPath.dirname(winPath.dirname(runtimeRoot())), undefined],
-      ["the legacy sandbox state", () => String(legacySandboxStatePaths()?.[0]), "helper-ledger"],
     ])("refuses a write root at %s before ranking or any listener", async (_name, path, reason) => {
       relay();
       const lifecycle = createContainedShellLifecycle();
@@ -781,7 +779,7 @@ describe("prepareMxcShellLaunch", () => {
 
     it("checks the write roots again after the listener opens, so a folder swapped into a backend's state then is refused", async () => {
       const fixture = mkdtempSync(winPath.join(tmpdir(), "shell-state-swap-"));
-      const state = String(legacySandboxStatePaths()?.[0]);
+      const state = winPath.join(runtimeRoot(), "runs", "swap-target");
       const swapped = winPath.join(fixture, "out");
       mkdirSync(swapped);
       mkdirSync(state, { recursive: true });
@@ -795,23 +793,11 @@ describe("prepareMxcShellLaunch", () => {
       const lifecycle = createContainedShellLifecycle();
       try {
         await expect(prepareMxcShellLaunch({ ...INPUT, filesystem: { ...INPUT.filesystem, allowWrite: [WS, swapped] } }, lifecycle))
-          .rejects.toMatchObject({ code: "confinement-state-write-grant", path: swapped, reason: "helper-ledger" });
+          .rejects.toMatchObject({ code: "confinement-state-write-grant", path: swapped, reason: "container-runtime" });
       } finally {
         expect(await lifecycle.dispose()).toEqual([]);
         rmdirSync(swapped);
         rmSync(fixture, { recursive: true, force: true });
-      }
-    });
-
-    it("refuses every write root when a backend's state cannot be located", async () => {
-      relay();
-      vi.stubEnv("LOCALAPPDATA", "");
-      const lifecycle = createContainedShellLifecycle();
-      try {
-        await expect(prepareMxcShellLaunch(INPUT, lifecycle)).rejects.toMatchObject({ code: "confinement-state-write-grant", path: undefined });
-        expect(h.openRelay).not.toHaveBeenCalled();
-      } finally {
-        expect(await lifecycle.dispose()).toEqual([]);
       }
     });
 
@@ -1024,7 +1010,7 @@ describe("prepareMxcShellLaunch", () => {
     }
   });
 
-  it("refuses without the ASRT proxy, since the container would have no network path", async () => {
+  it("refuses without the sandbox proxy, since the container would have no network path", async () => {
     h.openRelay.mockRejectedValueOnce(new Error("the sandbox proxy is not running"));
     const lifecycle = createContainedShellLifecycle();
     await expect(prepareMxcShellLaunch(INPUT, lifecycle)).rejects.toThrow(/sandbox proxy is not running/);
@@ -1072,7 +1058,7 @@ describe("prepareMxcShellLaunch", () => {
 
   it.each([["win32", 1], ["darwin", 2], ["linux", 2]] as const)("closes pending listeners when the invocation ends on %s", async (platform, bindCount) => {
     relay();
-    vi.spyOn(asrtSandbox, "getWindowsProxyPortRange").mockReturnValue([1, 1]);
+    vi.spyOn(osSandbox, "getWindowsProxyPortRange").mockReturnValue([1, 1]);
     const lifecycle = createContainedShellLifecycle();
     const hostPlatform = process.platform;
     // Only the listener's bind behavior varies in this test.

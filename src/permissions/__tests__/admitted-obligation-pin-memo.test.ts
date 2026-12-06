@@ -76,7 +76,7 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
   });
 
   it("pins grants afresh within a decision", () => {
-    const grant = () => admitObligations({ purpose: "worker-grant", principal: "srt-sandbox", rows: [{ spelling: a, polarity: { effect: "allow", access: "read" }, source: "worker-request" }] });
+    const grant = () => admitObligations({ purpose: "worker-grant", principal: "os-sandbox", rows: [{ spelling: a, polarity: { effect: "allow", access: "read" }, source: "worker-request" }] });
     withLocalityDecision(() => { grant(); grant(); });
     expect(pins()).toBe(2);
   });
@@ -92,7 +92,7 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
     setWindowsDriveQueryForTest(query);
     try {
       expect(() => admitObligations({
-        purpose: "worker-grant", principal: "srt-sandbox",
+        purpose: "worker-grant", principal: "os-sandbox",
         rows: [a, `${laterDrive}/later-target`].map(path => ({ spelling: path, polarity: { effect: "allow", access: "read" }, source: "worker-request" })),
       })).toThrow(expect.objectContaining({
         code: "ENETWORKSHAREPATH",

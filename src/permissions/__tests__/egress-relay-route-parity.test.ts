@@ -11,11 +11,11 @@ import { configureHostResources } from "../../main/host-resources.js";
 import * as policyHome from "../../shared/policy-home.js";
 import {
   closeEgressConnections,
-  initializeAsrtSandbox,
-  resetAsrtSandbox,
-  subscribeAsrtViolations,
-  type AsrtViolationRecord,
-} from "../asrt-sandbox.js";
+  initializeOsSandbox,
+  resetOsSandbox,
+  subscribeSandboxViolations,
+  type SandboxViolationRecord,
+} from "../os-sandbox.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
 import { __resetIpv6HoldNoticeForTest } from "../egress-invocation-listener.js";
 import { openEgressInvocation } from "../egress-invocations.js";
@@ -51,7 +51,7 @@ describe.skipIf(process.platform !== "win32").each(["shell", "extension"] as con
   let asked: Asked[];
   let answer: (destination: { host: string; port: number }) => AskAnswer | Promise<AskAnswer>;
   let upstream: { port: number; connects: string[]; sockets: Set<net.Socket> };
-  let violations: AsrtViolationRecord[];
+  let violations: SandboxViolationRecord[];
 
   beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
@@ -90,7 +90,7 @@ describe.skipIf(process.platform !== "win32").each(["shell", "extension"] as con
       mxc: { state: "available" }, windowsBuild: "10.0.26300",
     });
     setWindowsSandboxSubstrate(substrate, mxcShellCapability());
-    await initializeAsrtSandbox({
+    await initializeOsSandbox({
       allowedDomains: [],
       strictAllowlist: false,
       windows: { externalConfinement: true },
@@ -99,8 +99,8 @@ describe.skipIf(process.platform !== "win32").each(["shell", "extension"] as con
       asked.push({ host: destination.host, port: destination.port ?? 0, phase: context?.phase, identity: context?.identity, attributionKey: context?.attributionKey });
       return answer({ host: destination.host, port: destination.port ?? 0 });
     });
-    const seen = new WeakSet<AsrtViolationRecord>();
-    cleanups.push(await subscribeAsrtViolations((all) => {
+    const seen = new WeakSet<SandboxViolationRecord>();
+    cleanups.push(await subscribeSandboxViolations((all) => {
       for (const violation of all) {
         if (seen.has(violation)) continue;
         seen.add(violation);
@@ -114,7 +114,7 @@ describe.skipIf(process.platform !== "win32").each(["shell", "extension"] as con
     for (const cleanup of cleanups.splice(0).reverse()) {
       try { await cleanup(); } catch (error) { failures.push(error); }
     }
-    await resetAsrtSandbox();
+    await resetOsSandbox();
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
     __resetWindowsSandboxSubstrateForTest();

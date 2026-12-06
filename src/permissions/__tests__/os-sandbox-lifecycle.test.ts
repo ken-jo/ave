@@ -7,9 +7,9 @@ import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-sh
 import { spawnWithSandbox } from "../../tools/shell-tools.js";
 import {
   annotateWithSandboxViolations,
-  getUserReadDenies, getUserWriteDenies, initializeAsrtSandbox, isAsrtSandboxActive,
-  releaseAsrtSandboxForExit, resetAsrtSandbox, subscribeAsrtViolations,
-} from "../asrt-sandbox.js";
+  getUserReadDenies, getUserWriteDenies, initializeOsSandbox, isOsSandboxActive,
+  releaseSandboxForExit, resetOsSandbox, subscribeSandboxViolations,
+} from "../os-sandbox.js";
 import { openEgressRelay, startEgressRelayService } from "../egress-relay/relay.js";
 import { posixContainerOnlyCapability, setActiveSandboxCapability } from "../sandbox-capability.js";
 
@@ -19,7 +19,7 @@ const hostPlatform = process.platform;
 const commandId = "abcdefghijklmnopqrstuvwxyz";
 
 afterEach(async () => {
-  await resetAsrtSandbox();
+  await resetOsSandbox();
   setProcessPlatform(hostPlatform);
 });
 
@@ -27,8 +27,8 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
   it("subscribes before initialization and reports only attributed relay denials and notices", async () => {
     setProcessPlatform(platform);
     const observation = vi.fn();
-    await subscribeAsrtViolations(observation);
-    await initializeAsrtSandbox({}, async () => false);
+    await subscribeSandboxViolations(observation);
+    await initializeOsSandbox({}, async () => false);
     const relay = await openEgressRelay(commandId);
     try {
       relay.recordRefusal("example.invalid:443", undefined, "refused for this invocation");
@@ -51,29 +51,29 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
 
   it("cleans up before and after an aborted startup and invalidates the session at release", async () => {
     setProcessPlatform(platform);
-    await resetAsrtSandbox();
+    await resetOsSandbox();
     const reason = new Error("stop during boot");
-    await expect(initializeAsrtSandbox({}, async () => false, false, AbortSignal.abort(reason))).rejects.toBe(reason);
-    expect(isAsrtSandboxActive()).toBe(false);
-    const session = await initializeAsrtSandbox({}, async () => false);
+    await expect(initializeOsSandbox({}, async () => false, false, AbortSignal.abort(reason))).rejects.toBe(reason);
+    expect(isOsSandboxActive()).toBe(false);
+    const session = await initializeOsSandbox({}, async () => false);
     expect(session.isCurrent()).toBe(true);
-    await releaseAsrtSandboxForExit();
+    await releaseSandboxForExit();
     expect(session.isCurrent()).toBe(false);
-    await resetAsrtSandbox();
-    expect(isAsrtSandboxActive()).toBe(false);
+    await resetOsSandbox();
+    expect(isOsSandboxActive()).toBe(false);
   });
 
   it("does not publish a session when the relay is already owned", async () => {
     setProcessPlatform(platform);
     startEgressRelayService({ ask: async () => false });
-    await expect(initializeAsrtSandbox({}, async () => false)).rejects.toThrow("already started");
-    expect(isAsrtSandboxActive()).toBe(false);
+    await expect(initializeOsSandbox({}, async () => false)).rejects.toThrow("already started");
+    expect(isOsSandboxActive()).toBe(false);
   });
 
 
   it("does not open a relay without an ask callback", async () => {
     setProcessPlatform(platform);
-    const session = await initializeAsrtSandbox({});
+    const session = await initializeOsSandbox({});
     expect(session.isCurrent()).toBe(true);
     await expect(openEgressRelay(commandId)).rejects.toThrow("the service is not started");
   });
@@ -82,7 +82,7 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
     setProcessPlatform(platform);
     const denyRead = ["~/sensitive/*"];
     const denyWrite = ["~/settings"];
-    await initializeAsrtSandbox({ denyRead, denyWrite }, async () => false);
+    await initializeOsSandbox({ denyRead, denyWrite }, async () => false);
     expect(getUserReadDenies()).toEqual(denyRead);
     expect(getUserWriteDenies()).toEqual(denyWrite);
   });
@@ -90,10 +90,10 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
   it("rejects a literal policy path whose expansion would become a pattern", async () => {
     setProcessPlatform(platform);
     using cwd = vi.spyOn(process, "cwd").mockReturnValue("/workspace/[literal]");
-    await expect(initializeAsrtSandbox({ denyRead: ["relative-secret"] }, async () => false))
+    await expect(initializeOsSandbox({ denyRead: ["relative-secret"] }, async () => false))
       .rejects.toThrow("filesystem-expansion-glob");
     expect(cwd).toHaveBeenCalled();
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
   });
 });
 

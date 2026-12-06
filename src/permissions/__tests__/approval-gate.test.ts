@@ -316,7 +316,7 @@ describe("ApprovalGate", () => {
       platform: "win32",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "win32",
         reason: "test-only reason that must not enter the audit log",
@@ -399,7 +399,7 @@ describe("ApprovalGate", () => {
       platform: "win32",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "win32",
         reason: "test-only",
@@ -474,7 +474,7 @@ describe("ApprovalGate", () => {
       platform: "win32",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "win32",
         reason: "test-only",
@@ -507,7 +507,7 @@ describe("ApprovalGate", () => {
       platform: "win32",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "win32",
         reason: "test-only",
@@ -1194,11 +1194,11 @@ describe("ApprovalGate", () => {
     );
   });
 
-  // NO-LEAK INVARIANT (sandbox-capability.ts): "never report `asrt` for a worker this process did not wrap". A plugin operation-grant ask runs in an unwrapped long-lived worker, so the isolation row must never claim the host-shell ASRT confinement the process itself happens to have.
+  // NO-LEAK INVARIANT (sandbox-capability.ts): "never report `os-sandbox` for a worker this process did not wrap". A plugin operation-grant ask runs in an unwrapped long-lived worker, so the isolation row must never claim the host-shell the sandbox runtime confinement the process itself happens to have.
   it("never reports the process-global capability for a plugin execution ask", () => {
     const wc = makeMockWebContents();
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: process.platform,
       reason: "host-shell substrate confined for this test",
@@ -1259,7 +1259,7 @@ describe("ApprovalGate", () => {
     gate.requestAndWait(makeRequest({ id: "req-real-default", source: "builtin" }));
     const sent = (wc.send.mock.calls[0] as [string, ApprovalRequest])[1];
     expect(sent.sandboxCapability).toBeDefined();
-    expect(sent.sandboxCapability?.kind).toMatch(/^(none|asrt)$/);
+    expect(sent.sandboxCapability?.kind).toMatch(/^(none|os-sandbox)$/);
     expect(sent.sandboxCapability?.platform).toBe(process.platform);
   });
 

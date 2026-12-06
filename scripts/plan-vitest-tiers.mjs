@@ -36,8 +36,8 @@ export const NATIVE_TRIGGERS = [
   "src/sandbox/",
   "tools/mxc-probes/",
 ];
-// Paths naming the MXC, srt-win, sandbox or Windows native helper runtimes anywhere in the tree.
-const NATIVE_TRIGGER_NAME = /mxc|srt-win|asrt|sandbox|windows-job|path-kind/iu;
+// Paths naming the MXC, sandbox or Windows native helper runtimes anywhere in the tree.
+const NATIVE_TRIGGER_NAME = /mxc|sandbox|windows-job|path-kind/iu;
 
 const startsWithAny = (path, prefixes) => prefixes.some(prefix => path === prefix || path.startsWith(prefix));
 

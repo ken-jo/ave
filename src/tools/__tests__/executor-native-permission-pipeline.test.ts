@@ -259,7 +259,7 @@ describe("native invocation permission evidence", () => {
     vi.stubEnv("PWD", join(root, "state"));
     if (sandboxed) {
       setShellSandboxRequestedAtBoot(true);
-      setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform,
+      setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform,
         reason: "Fixture confinement", confines: { filesystem: true, process: true, network: true } });
       // Shell containment requires the boot canary’s container proof.
       if (process.platform === "darwin" || process.platform === "linux") setContainerShellSubstrate(process.platform, { state: "available" });
@@ -524,7 +524,7 @@ describe("native invocation permission evidence", () => {
     const input = { command: "mkdir output" };
     await recordShellGrant(tool, input);
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform,
+    setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform,
       reason: "Changed fixture confinement", confines: { filesystem: true, process: true, network: true } });
     if (process.platform === "darwin" || process.platform === "linux") setContainerShellSubstrate(process.platform, { state: "available" });
     const [result] = await run(executor(), tool.name, input, { headless: true });

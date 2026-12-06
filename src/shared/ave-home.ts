@@ -1193,7 +1193,7 @@ export function ensureAveHomePrivate(
       if (descriptor.ownerSid !== sid && !(descriptor.elevated === true && descriptor.ownerSid === "S-1-5-32-544")) {
         return { enforcement: "none", home, failedPath: path, category: "invalid-owner-grant", reason: "Directory is owned by another account" };
       }
-      // Deny entries never grant access: neither an extra principal nor a `/remove` target (srt-win's sandbox deny on the root).
+      // Deny entries never grant access: neither an extra principal nor a `/remove` target (a sandbox deny on the root).
       const rules = windowsGrantingRules(descriptor.rules);
       const extraPrincipals = collectForeignHomePrincipals(rules, sid).filter((principal) =>
         path !== home || rules.some((rule) => rule.sid === principal.sid && !isWindowsHomeRootForeignTraversal(rule)));

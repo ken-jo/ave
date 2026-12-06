@@ -164,7 +164,7 @@ describe("managed child process tracking", () => {
     let spawnAttempted = false;
     const deferredProducer = (async () => {
       await setup;
-      assertManagedChildProcessAdmissionOpen("tool:bash:asrt");
+      assertManagedChildProcessAdmissionOpen("tool:bash:os-sandbox");
       spawnAttempted = true;
     })();
 

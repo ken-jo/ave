@@ -57,9 +57,9 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
     },
   };
 });
-vi.mock("../../permissions/asrt-sandbox.js", async (original) => {
-  const real = await original<typeof import("../../permissions/asrt-sandbox.js")>();
-  return { ...real, isAsrtSandboxActive: () => sandboxActive };
+vi.mock("../../permissions/os-sandbox.js", async (original) => {
+  const real = await original<typeof import("../../permissions/os-sandbox.js")>();
+  return { ...real, isOsSandboxActive: () => sandboxActive };
 });
 
 const spawnHolder = vi.fn<typeof spawnMxcBundledHolder>();
@@ -131,7 +131,7 @@ function admitLinuxHolder() {
     helperSha256: "fixture-filter", captureFolder: "/test/capture", bwrap: { path: "/test/bwrap", identity: "fixture-bwrap" },
   });
   const plan = getHostShellExecutionPlan("default", "hook");
-  expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc" });
+  expect(plan).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
   return { cwd: dataDir, authorizeCommand: async () => ({ decision: "allow" as const, reason: "fixture admission", plan }) };
 }
 

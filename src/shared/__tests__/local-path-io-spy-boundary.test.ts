@@ -12,7 +12,7 @@ import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
 import { capturePluginSandboxGrant } from "../../plugins/isolation/out-of-process-plugin.js";
 import { isHostScriptReadPath } from "../../main/host-script-runtime.js";
 import { sanitizeRuntimeAllowedDirectories } from "../../permissions/allowed-directories.js";
-import { buildSandboxConfig } from "../../permissions/asrt-sandbox.js";
+import { buildSandboxConfig } from "../../permissions/os-sandbox.js";
 import { buildMandatorySandboxWritePolicy } from "../../permissions/sandbox-write-policy.js";
 import { rankAdmittedMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
 import { pinWindowsGrantTargets } from "../../permissions/windows-grant-targets.js";
@@ -21,7 +21,6 @@ import { validateSandboxPath } from "../../sandbox/path-validator.js";
 import { assertReadableFilePath } from "../../tools/file-read-core.js";
 import { collectShellExecutableReadPaths } from "../../tools/shell-executable-read-paths.js";
 import { setWindowsDriveQueryForTest } from "../windows-drive-locality.js";
-import { readWindowsReadDenyEvidence, recheckWindowsReadDenyEvidence } from "../windows-read-deny-evidence.js";
 import { readWindowsDacls } from "../windows-path-facts.js";
 import { windowsSharePath, withLocalityDecision } from "../local-path-io.js";
 
@@ -203,7 +202,7 @@ describe.runIf(process.platform === "win32")("no decision path looks up a spelli
     expect(rows.every(entry => isAdmittedWindowsEntry(entry))).toBe(true);
   });
 
-  const admitDeny = (row: string) => admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox",
+  const admitDeny = (row: string) => admitObligations({ purpose: "sandbox-config", principal: "os-sandbox",
     rows: [{ spelling: row, polarity: { effect: "deny", access: "read" }, source: "settings" }] });
 
   // Each case runs the entry point on an unproven spelling and expects no lookup of it; its control proves the harness
@@ -231,8 +230,6 @@ describe.runIf(process.platform === "win32")("no decision path looks up a spelli
         return buildMandatorySandboxWritePolicy([root]);
       },
     },
-    { name: "read-deny evidence", target: () => `${MAPPED}profile\\.npmrc`, run: target => readWindowsReadDenyEvidence([target]), native: true },
-    { name: "read-deny evidence recheck", target: () => `${MAPPED}profile\\.npmrc`, run: target => recheckWindowsReadDenyEvidence([target]) },
     {
       name: "grant target pins",
       target: () => `${MAPPED}grant`,
@@ -484,7 +481,7 @@ function withStubbedWindowsLookups(run: (calls: {
       const parent = ancestors.at(-1);
       return {
         ...base, ...descriptor(row), requestPath: path, currentUserSid: FIXTURE_SID, elevated: false,
-        principals: {}, parent: parent === undefined ? null : descriptor(parent),
+        parent: parent === undefined ? null : descriptor(parent),
       };
     })));
   };

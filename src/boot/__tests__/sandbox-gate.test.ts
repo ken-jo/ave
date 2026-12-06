@@ -43,7 +43,7 @@ describe.each(["darwin", "linux"] as const)("POSIX container gate on %s", (platf
     const status = describeShellSandboxStatus({
       platformSupported: true, setting: shellRequested, envForced: shellExplicit, requestedAtBoot: shellRequested,
       boot: { ...decision, onSignal: shellExplicit ? "explicit-env" : "default-settings" },
-      shellPlanMode: shellReady ? "asrt" : "plain",
+      shellPlanMode: shellReady ? "os-sandbox" : "plain",
       shellPlanFallback: shellReady ? "none" : fallback,
     });
     expect(status.state).toBe(shellRequested ? shellReady ? "on" : "unavailable" : "off");

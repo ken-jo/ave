@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { egressInvocationOwner, openEgressInvocation, type EgressInvocationOwner } from "../egress-invocations.js";
 import { openEgressRelay, startEgressRelayService, stopEgressRelayService, type EgressRelay, type EgressRelayAsk } from "../egress-relay/relay.js";
 
@@ -29,7 +29,7 @@ function request(relay: EgressRelay, credential: string): Promise<string> {
 }
 
 afterEach(async () => {
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
   stopEgressRelayService();
 });
 

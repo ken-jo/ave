@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmdirSync } from "node:fs";
+import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, win32 } from "node:path";
 import { aveHome } from "../../shared/ave-home.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/test-helpers.js";
 import { stubSimulatedWindowsStateEnvironment } from "../../__tests__/support/simulated-win32-drive.js";
-import { admitMxcExtensionFilesystem, assertExtensionStartAllowed } from "../asrt-sandbox.js";
+import { admitMxcExtensionFilesystem, assertExtensionStartAllowed } from "../os-sandbox.js";
 import { MxcExtensionReadinessRefusedError, MxcProcessContractError } from "../mxc-extension-errors.js";
 import {
   __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
@@ -111,10 +111,10 @@ describe("holder filesystem admission", () => {
     expect(rankMxcRowsBySpelling(admitted.model, () => true)).toMatchObject({ readwrite: [], readonly: [] });
   });
 
-  it("refuses a holder write when the host state environment is missing", () => {
-    setProcessPlatform("win32");
-    vi.stubEnv("LOCALAPPDATA", undefined);
-    vi.stubEnv("ProgramData", undefined);
+  it.runIf(process.platform === "win32")("refuses every holder write when the container runtime root cannot be resolved", () => {
+    const drive = [..."ZYXWVUTSRQPONMLKJIHGFE"].find(letter => !existsSync(`${letter}:\\`));
+    if (drive === undefined) throw new Error("every drive letter is mapped");
+    vi.stubEnv("AVE_TEST_SANDBOX_BASE", `${drive}:\\cache`);
     expect(() => admitMxcExtensionFilesystem({ allowRead: [], allowWrite: HOLDER_OWNERSHIP.writeRoots }, HOLDER_OWNERSHIP))
       .toThrow(expect.objectContaining({ code: "confinement-state-write-grant", path: undefined }));
   });

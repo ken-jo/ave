@@ -21,7 +21,7 @@ import {
   EgressGrantStore,
   isValidEgressPort,
 } from "../egress-grants.js";
-import { egressIdentityStrength, noteAsrtUnixSocketPolicy } from "../egress-identity.js";
+import { egressIdentityStrength, noteSandboxUnixSocketPolicy } from "../egress-identity.js";
 import { maxEgressGrantScope } from "../../shared/sandbox-capability-info.js";
 import { setWorkerEgressAllowlists, workerEgressAllowedDomains } from "../egress-runtime.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -36,7 +36,7 @@ import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as featureNamespace from "../../main/storage/feature-namespace.js";
-import * as asrtSandbox from "../asrt-sandbox.js";
+import * as osSandbox from "../os-sandbox.js";
 
 const ALL = ["once", "session", "project", "always"] as const;
 const matchingScopes = EGRESS_GRANT_SCOPES;
@@ -632,7 +632,7 @@ describe("shell domain grants in the running process", () => {
     const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
     const closed = once(socket, "close");
     const [serverSocket] = await peer;
-    const close = vi.spyOn(asrtSandbox, "closeEgressConnections").mockImplementation((tokens, host, port) => {
+    const close = vi.spyOn(osSandbox, "closeEgressConnections").mockImplementation((tokens, host, port) => {
       if (!tokens.includes(invocation.token) || host !== destination.host || port !== destination.port) return 0;
       socket.destroy();
       return 1;
@@ -709,7 +709,7 @@ describe("destination networks", () => {
 });
 
 describe("destination canonicalisation", () => {
-  it("canonicalises hosts the way ASRT compares them", () => {
+  it("canonicalises hosts the way the sandbox runtime compares them", () => {
     expect(canonicalEgressHost("GitHub.COM.")).toBe("github.com");
     expect(canonicalEgressHost("[::1]")).toBe("::1");
     expect(canonicalEgressHost("::ffff:127.0.0.1")).toBe("127.0.0.1");
@@ -750,14 +750,14 @@ describe("identity strength and the scopes it allows", () => {
     const original = process.platform;
     try {
       setProcessPlatform("darwin");
-      noteAsrtUnixSocketPolicy(true);
+      noteSandboxUnixSocketPolicy(true);
       expect(egressIdentityStrength("shell")).toBe("shared");
       setProcessPlatform("linux");
-      noteAsrtUnixSocketPolicy(true);
+      noteSandboxUnixSocketPolicy(true);
       // Linux wraps hide the proxy's socket directory whatever the flag says.
       expect(egressIdentityStrength("shell")).toBe("kernel-channel");
     } finally {
-      noteAsrtUnixSocketPolicy(false);
+      noteSandboxUnixSocketPolicy(false);
       setProcessPlatform(original);
     }
   });
@@ -765,7 +765,7 @@ describe("identity strength and the scopes it allows", () => {
 
 describe("worker egress lists", () => {
   it("gives a worker its own extension's domains and the model endpoints, never another extension's", () => {
-    // Bare names cover their subdomains too, as the shared allowlist did (normalizeUnionForAsrt).
+    // Bare names cover their subdomains too, as the shared allowlist did (normalizeEgressUnion).
     setWorkerEgressAllowlists({
       byExtension: new Map([
         ["ext_a", ["api.a.example", "*.cdn.a.example"]],

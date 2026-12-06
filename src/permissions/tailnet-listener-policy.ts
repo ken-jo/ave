@@ -1,5 +1,5 @@
 import { TAILNET_PORT_CONFINED_WORKER_RANGE } from "../shared/tailnet-observer-config.js";
-import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
+import { getWindowsProxyPortRange } from "./os-sandbox.js";
 
 /** Read once per selection or admission so every candidate is tested against the same permit. */
 export async function readTailnetListenerPortPolicy(): Promise<(port: number) => boolean> {

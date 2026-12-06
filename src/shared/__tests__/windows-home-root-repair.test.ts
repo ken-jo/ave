@@ -9,7 +9,7 @@ function root(aces: ReturnType<typeof ace>[], over: { owner?: string; protected?
   const identity = { volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001" };
   return { exists: true, canonical: "C:\\Users\\example\\ave", ...identity, volumeSerialNumber: "0x0000000000000001",
     fileIndex: "0x0000000000000001", changeTime: "0x0000000000000001", attributes: over.attributes ?? 16, reparseTag: over.reparseTag ?? 0,
-    reparseTarget: null, directory: true, ancestors: [], currentUserSid: USER, elevated: over.elevated ?? false, principals: {},
+    reparseTarget: null, directory: true, ancestors: [], currentUserSid: USER, elevated: over.elevated ?? false,
     dacl: { identity, owner: over.owner ?? USER, group: USER, protected: over.protected ?? false, nullDacl: false, aces } } as WindowsDaclFacts;
 }
 // Native run 3: an inheritable foreign read entry on the root flows into every unprotected child, so the root accepts a foreign
@@ -49,15 +49,15 @@ describe("isWindowsWorkspaceForeignWriter", () => {
   });
 });
 
-// srt-win's per-session file deny stamps `(D;OICI;FILE_DELETE_CHILD;;;<srt-sandbox>)` on the home root (the parent of every denied
-// home path) and `(D;OICI;<mask>;;;<srt-sandbox>)` on the denied paths themselves, config/ among them. A deny never grants, so it
+// A sandbox's per-session file deny stamps `(D;OICI;FILE_DELETE_CHILD;;;<confined principal>)` on the home root (the parent of every denied
+// home path) and `(D;OICI;<mask>;;;<confined principal>)` on the denied paths themselves, config/ among them. A deny never grants, so it
 // cannot make a location writable or readable by anyone else: the shape checks evaluate the allow entries alone.
 describe("deny entries in the root and owner-only shapes", () => {
   const SANDBOX = "S-1-5-21-1004336348-11-77-1005";
   const OWNER_ONLY = ace(USER, 0x3);
   const SRT_PARENT_DENY = ace(SANDBOX, 0x3, 1, 0x40);
   const ownerRules = (aces: ReturnType<typeof ace>[]) => windowsOwnerRules(root(aces, { protected: true }).dacl!);
-  it("keeps a root with srt-win's object and container inherit DELETE_CHILD deny safe", () => {
+  it("keeps a root with a sandbox's object and container inherit DELETE_CHILD deny safe", () => {
     expect(isWindowsHomeRootSafe(root([SRT_PARENT_DENY, OWNER_ONLY], { protected: true }))).toBe(true);
   });
   it("keeps a root with any foreign deny, inheritable or not, safe", () => {

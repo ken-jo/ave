@@ -65,7 +65,7 @@ describe("native host capture", () => {
     vi.spyOn(facts, "readWindowsDacls").mockReturnValue([{
       exists: false, canonical: null, volumeSerial: null, fileId: null, volumeSerialNumber: null, fileIndex: null,
       changeTime: null, attributes: 0, reparseTag: 0, reparseTarget: null, directory: false, ancestors: [],
-      currentUserSid: "S-1-5-21-100-200-300-1001", elevated: false, principals: {}, dacl: null,
+      currentUserSid: "S-1-5-21-100-200-300-1001", elevated: false, dacl: null,
     }]);
     for (const entry of [
       () => facts.pinWindowsPaths([home]),

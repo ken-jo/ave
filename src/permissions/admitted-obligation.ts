@@ -22,7 +22,7 @@ const log = createLogger("admitted-obligation");
 type ObjectIdentity = Readonly<{ volumeSerial: string; fileId: string }>;
 type ObligationKind = "file" | "dir" | "missing";
 export type Polarity = Readonly<{ effect: "allow" | "deny"; access: "read" | "write" | "lookup" }>;
-type Principal = "srt-sandbox" | "mxc" | "host-lookup";
+type Principal = "os-sandbox" | "mxc" | "host-lookup";
 export type ObligationPurpose =
   | "sandbox-config" | "per-exec" | "worker-grant" | "mxc-launch"
   | "shell-cwd" | "pm-cwd-identity" | "git-pin" | "preview";
@@ -141,13 +141,13 @@ export const POSIX_CRON_DENIES = [
   "/var/spool/cron", // Linux (RHEL/Fedora) user crontab spool
   "/etc/cron.d", // system cron drop-in dir
 ] as const;
-const POSIX_ASRT_TEMP_DENIES = ["/tmp/claude", "/private/tmp/claude"] as const;
+const POSIX_SANDBOX_TEMP_DENIES = ["/tmp/claude", "/private/tmp/claude"] as const;
 
 /** Rows that name POSIX locations only; on Windows they are inapplicable and never looked up. */
 export function posixOnlyDenyPaths(): ReadonlySet<string> {
   return new Set([
     ...SENSITIVE_PATH_ENTRIES.filter(entry => entry.anchor === "root").map(entry => `/${entry.segments.join("/")}`),
-    ...POSIX_CRON_DENIES, ...POSIX_ASRT_TEMP_DENIES,
+    ...POSIX_CRON_DENIES, ...POSIX_SANDBOX_TEMP_DENIES,
   ]);
 }
 

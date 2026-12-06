@@ -40,7 +40,7 @@ describe("permission manager pipeline integration", () => {
   it("skips project rule lookup during an inherited unattended turn", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
         confines: { filesystem: true, process: true, network: true } },
       bashInterpreter: { cmd: "C:\\Shell\\bin\\bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
     });
@@ -71,7 +71,7 @@ describe("permission manager pipeline integration", () => {
       ok(proof, "Expected an eligible external executable");
       const plan = buildHostShellExecutionPlan({
         platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
-        activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+        activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
           confines: { filesystem: true, process: true, network: true } },
         bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
       });
@@ -142,7 +142,7 @@ describe("permission manager pipeline integration", () => {
       for (const folder of [trusted, other, local]) writeFileSync(join(folder, "sort.exe"), "fixture");
       const plan = buildHostShellExecutionPlan({
         platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
-        activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+        activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
           confines: { filesystem: true, process: true, network: true } },
         bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
       });

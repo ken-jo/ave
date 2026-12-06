@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { t } from "../../i18n/index.js";
-import { appOwnedSandboxHomeRoot, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { appOwnedSandboxHomeRoot, isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { mxcRuntimeRootFloorPath } from "../mxc-runtime-root.js";
 import { BashTool } from "../../tools/shell-tools.js";
 
@@ -15,7 +15,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
@@ -67,7 +67,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
@@ -285,7 +285,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     for (const [name, value] of [["AVE_HOME", inherited.home], ["AVE_TEST_SANDBOX_BASE", inherited.base]] as const) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -399,7 +399,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     for (const [name, value] of [["AVE_HOME", inherited.home], ["AVE_TEST_SANDBOX_BASE", inherited.base]] as const) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;

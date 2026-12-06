@@ -728,7 +728,7 @@ Before clauses quote `ba0c3a457`; after clauses quote the reviewed publication s
 
 | Case / fixture | Before | Publication result / removal disposition | Basis |
 | --- | --- | --- | --- |
-| 299. uses the executor-sealed full-ASRT capability rather than a late live lookup | L89: <code>expect(result).toMatchObject({ decision: "allow", layer: 5, })</code> | Remove only the retired numeric layer matcher/property. The surviving case keeps its decision, reason, forced-floor and authority checks; a test solely about the removed field has no replacement. | 8b |
+| 299. uses the executor-sealed full-sandbox capability rather than a late live lookup | L89: <code>expect(result).toMatchObject({ decision: "allow", layer: 5, })</code> | Remove only the retired numeric layer matcher/property. The surviving case keeps its decision, reason, forced-floor and authority checks; a test solely about the removed field has no replacement. | 8b |
 
 ### src/tools/pipeline/__tests__/rationale-control.test.ts
 

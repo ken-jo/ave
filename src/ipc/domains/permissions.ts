@@ -30,7 +30,6 @@ import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
 import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
-import { getWindowsProfileReadDenyWarnings } from "../../permissions/asrt-sandbox.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
   HOME_FOLDER_REFUSED,
@@ -359,11 +358,11 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const potentialReason = available
       ? "Shell commands and extensions use individual containers when their routes are proven"
       : "OS sandbox is unavailable on this platform";
-    // Per scope: ASRT is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
+    // Per scope: the sandbox runtime is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
     const workerRuntime = runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
     const boot = getSandboxBootOutcome();
     // The route a default host shell takes right now; the same plan the bash and powershell tools run under,
-    // so "on" means shells are contained, not merely that ASRT is running (Windows Plan B runs shells plain).
+    // so "on" means shells are contained, not merely that the sandbox runtime is running (Windows Plan B runs shells plain).
     const shellPlan = getHostShellExecutionPlan();
     const containerShell = getContainerShellInfo();
     const containerHolder = getContainerHolderInfo();
@@ -400,7 +399,6 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       potentialReason,
       runtime,
       workerRuntime,
-      ...(platform === "win32" ? { profileReadDenyWarnings: getWindowsProfileReadDenyWarnings() } : {}),
       workerRestartPending: boot !== null && resolveEnvBackedBoolean(
         "features.pluginWorkerConfinement",
         deps.settingsService.get("features")?.pluginWorkerConfinement ?? false,

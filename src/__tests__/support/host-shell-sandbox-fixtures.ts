@@ -7,14 +7,14 @@ import { setProcessPlatform } from "./process-platform.js";
 
 export type HostShellSandboxFixturePlatform = "darwin" | "linux" | "win32";
 
-export function partialWindowsAsrt(): void {
+export function partialWindowsSandbox(): void {
   setProcessPlatform("win32");
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt",
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "win32",
-    reason: "srt-win partial",
+    reason: "partial sandbox",
     confines: { filesystem: true, process: false, network: true },
   });
 }

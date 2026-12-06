@@ -166,7 +166,6 @@ unsafe extern "system" {
         left: *mut u32,
     ) -> i32;
     pub fn GetCurrentProcess() -> Raw;
-    pub fn GetComputerNameW(out: *mut u16, len: *mut u32) -> i32;
     pub fn GetFileSizeEx(handle: Raw, size: *mut i64) -> i32;
     pub fn SetFilePointerEx(handle: Raw, pos: i64, new_pos: *mut i64, origin: u32) -> i32;
     pub fn FlushFileBuffers(handle: Raw) -> i32;

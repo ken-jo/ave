@@ -37,7 +37,7 @@ vi.mock("node:fs", async original => {
 });
 
 // The sandbox read deny covers the Ave home as one directory: no per-file rows, every child denied unless re-allowed.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,12 +72,11 @@ import {
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyPaths,
   getProtectedReadDenyFloor,
-  isAsrtSandboxActive,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  isOsSandboxActive,
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { SENSITIVE_PATH_ENTRIES } from "../sensitive-paths.js";
-import { windowsReadDenyEvidence, windowsReadDenyKey } from "../../shared/windows-read-deny-evidence.js";
 import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 
 installVerifiedAveHomePrivacy();
@@ -490,13 +489,10 @@ describe("a profile-child Ave home on Windows", () => {
     expect(aveHomeReadBoundaryCovering(join(original, "plugins", "registry.json"))).toBe(original);
   });
 
-  it("keeps a denied child in directory form when a grant lies beneath it, and a readable root file row", () => {
+  it("keeps a denied child in directory form when a grant lies beneath it, and the root file row", () => {
     const own = join(original, "plugins", "alice-plugin");
     const settings = join(original, "settings.json");
-    const stat = lstatSync(settings, { bigint: true });
-    const config = buildSandboxConfig({ allowedDomains: [], strictAllowlist: true, allowRead: [own] },
-      new Map([[windowsReadDenyKey(settings), { status: "readable", principals: ["Everyone"],
-        identity: { volumeSerialNumber: stat.dev.toString(), fileId: stat.ino.toString() } } as const]]));
+    const config = buildSandboxConfig({ allowedDomains: [], strictAllowlist: true, allowRead: [own] });
     const denies = config.filesystem.denyRead.map((entry) => typeof entry === "string" ? entry : entry.path);
     expect(denies).toContain(join(original, "plugins") + sep);
     expect(spelled(denies)).toContain(settings);
@@ -505,7 +501,7 @@ describe("a profile-child Ave home on Windows", () => {
 });
 
 describe.runIf(HOST_PLATFORM === "darwin")("the Ave home read boundary in a macOS container", () => {
-  afterEach(async () => { if (isAsrtSandboxActive()) await resetAsrtSandbox(); });
+  afterEach(async () => { if (isOsSandboxActive()) await resetOsSandbox(); });
 
   it("reads a granted child and nothing else under the root", async (context) => {
     await requireSandboxCases(context);
@@ -528,7 +524,7 @@ describe.runIf(HOST_PLATFORM === "darwin")("the Ave home read boundary in a macO
 });
 
 describe.runIf(HOST_PLATFORM === "darwin" || HOST_PLATFORM === "linux")("the browser download staging folder in a real sandboxed shell", () => {
-  afterEach(async () => { if (isAsrtSandboxActive()) await resetAsrtSandbox(); });
+  afterEach(async () => { if (isOsSandboxActive()) await resetOsSandbox(); });
 
   it("cannot read, list or add to the folder even when the shell asks to read it", async (context) => {
     await requireSandboxCases(context);
@@ -565,9 +561,7 @@ describe.runIf(HOST_PLATFORM === "win32")("the Ave home read boundary on a Windo
     expect(spelled(config.filesystem.denyRead)).not.toContain(join(aveHome(), "settings.json"));
   });
 
-  it("leaves a private or missing home to its own DACL when no grant lies beneath it", () => {
-    const status = windowsReadDenyEvidence(`${trim(aveHome())}\\`).status;
-    const kept = rootDeny(buildSandboxConfig({ allowedDomains: [], strictAllowlist: true })) !== undefined;
-    expect(kept).toBe(status !== "private" && status !== "missing");
+  it("keeps the root read deny when no grant lies beneath it, whatever its own DACL says", () => {
+    expect(rootDeny(buildSandboxConfig({ allowedDomains: [], strictAllowlist: true }))).toBeDefined();
   });
 });

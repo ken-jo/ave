@@ -1229,7 +1229,7 @@ describe("hostApi.hasRoutineBySource — prefix-scoped idempotency probe", () =>
 });
 
 describe("initPluginRuntime sandbox union ordering", () => {
-  it("refreshes the ASRT union after load() and before startAll()", async () => {
+  it("refreshes the sandbox runtime union after load() and before startAll()", async () => {
     runtimeTestState.capturedRuntimeOptions = null;
     runtimeTestState.runtime.listPluginIds.mockReturnValue([]);
     runtimeTestState.runtime.listPluginManifests.mockReturnValue([]);

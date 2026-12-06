@@ -54,7 +54,7 @@ import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
-import { probeExtensionStart } from "../asrt-sandbox.js";
+import { probeExtensionStart } from "../os-sandbox.js";
 import { MxcExtensionReadinessRefusedError, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import * as mxcExtensionProcess from "../mxc-extension-process.js";
 import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
@@ -172,9 +172,9 @@ vi.mock("../sandbox-capability.js", async (original) => ({
     ...(runtime.typedPlatformAbsence ? { containerBackendAbsent: true } : {}),
   } }),
 }));
-vi.mock("../asrt-sandbox.js", async (original) => ({
-  ...await original<typeof import("../asrt-sandbox.js")>(),
-  checkAsrtDependencies: () => runtime.probeAccount(),
+vi.mock("../os-sandbox.js", async (original) => ({
+  ...await original<typeof import("../os-sandbox.js")>(),
+  checkSandboxDependencies: () => runtime.probeAccount(),
   getUserReadDenies: () => runtime.deniedPaths,
   getUserWriteDenies: () => runtime.deniedWritePaths,
 }));

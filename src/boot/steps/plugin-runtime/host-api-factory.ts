@@ -96,7 +96,7 @@ import {
 } from "../../../main/host-api/resolve-api-key.js";
 import { spawnWorker } from "../../../permissions/worker-spawn.js";
 import { pluginStartLabel, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
-import { probeExtensionStart } from "../../../permissions/asrt-sandbox.js";
+import { probeExtensionStart } from "../../../permissions/os-sandbox.js";
 import { declaredHostDirectoryFloorPierces } from "../../../plugins/sandbox-authority.js";
 import { routeExternalUrl } from "./external-url.js";
 import {

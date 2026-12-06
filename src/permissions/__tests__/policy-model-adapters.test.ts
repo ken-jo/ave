@@ -9,7 +9,7 @@ import {
   buildPolicyModel, policyFloorRow, policyGrantRow,
   type PolicyFloorRow, type PolicyGrantRow, type PolicyModel, type PolicyModelInput,
 } from "../policy-model.js";
-import { toSrtConfig, type SrtFilesystemLists } from "../srt-policy-adapter.js";
+import { toSandboxFilesystemLists, type SandboxFilesystemLists } from "../sandbox-policy-lists.js";
 
 const HOME = "C:\\Users\\alice";
 const WORK = `${HOME}\\work`;
@@ -30,7 +30,7 @@ interface AdapterRow {
   /** Which paths exist when the container adapter ranks the rows. */
   readonly exists: (path: string) => boolean;
   /** `undefined` when the package lists cannot carry the rows. */
-  readonly srt: SrtFilesystemLists | undefined;
+  readonly lists: SandboxFilesystemLists | undefined;
   readonly mxc: MxcFilesystemGrants;
 }
 
@@ -50,7 +50,7 @@ const TABLE: readonly AdapterRow[] = [
       ],
     }),
     exists: everything,
-    srt: {
+    lists: {
       allowRead: [`${HOME}\\.ssh\\config`, "C:\\tools"], allowWrite: [WORK],
       denyRead: [`${HOME}\\.ssh`, `${WORK}\\.env`], denyWrite: [],
     },
@@ -70,7 +70,7 @@ const TABLE: readonly AdapterRow[] = [
       userGrants: [grant(WORK, "rw", "user-grant")],
     }),
     exists: (path) => path !== `${WORK}\\.vscode`,
-    srt: {
+    lists: {
       allowRead: [], allowWrite: [WORK], denyRead: [],
       denyWrite: [`${WORK}\\.git\\hooks`, `${WORK}\\.vscode`, `${HOME}\\.bashrc`, { path: `${WORK}\\.envrc`, literal: true }],
     },
@@ -92,7 +92,7 @@ const TABLE: readonly AdapterRow[] = [
       ],
     }),
     exists: everything,
-    srt: {
+    lists: {
       allowRead: ["C:\\plugins\\gen\\p1"], allowWrite: [`${DATA}\\p1`],
       denyRead: [DATA, `${DATA}\\p1\\private`], denyWrite: [`${DATA}\\p1\\.envrc`],
     },
@@ -110,7 +110,7 @@ const TABLE: readonly AdapterRow[] = [
       ],
     }),
     exists: everything,
-    srt: {
+    lists: {
       allowRead: [HOME, `${HOME}\\.ave\\skills`], allowWrite: [WORK],
       denyRead: [`${HOME}\\.ave`, `${HOME}\\.ave\\secrets`], denyWrite: [],
     },
@@ -129,7 +129,7 @@ const TABLE: readonly AdapterRow[] = [
       ],
     }),
     exists: (path) => path !== `${HOME}\\missing`,
-    srt: {
+    lists: {
       allowRead: ["C:\\ref"], allowWrite: [WORK, `${HOME}\\missing`, `${HOME}\\notes`],
       denyRead: [], denyWrite: [`${HOME}\\notes`],
     },
@@ -143,7 +143,7 @@ const TABLE: readonly AdapterRow[] = [
       userGrants: [grant("C:\\", "rw", "user-grant")],
     }),
     exists: everything,
-    srt: { allowRead: [], allowWrite: ["C:\\"], denyRead: [`${HOME}\\.ave`], denyWrite: [] },
+    lists: { allowRead: [], allowWrite: ["C:\\"], denyRead: [`${HOME}\\.ave`], denyWrite: [] },
     mxc: { readwrite: ["C:\\"], readonly: [], denied: [`${HOME}\\.ave`] },
   },
   {
@@ -160,7 +160,7 @@ const TABLE: readonly AdapterRow[] = [
       ],
     }),
     exists: everything,
-    srt: undefined,
+    lists: undefined,
     mxc: { readwrite: [], readonly: [HOME, `${HOME}\\.ave\\sessions`], denied: [`${HOME}\\.ave\\keys`] },
   },
   {
@@ -176,7 +176,7 @@ const TABLE: readonly AdapterRow[] = [
       ],
     }),
     exists: everything,
-    srt: undefined,
+    lists: undefined,
     mxc: { readwrite: [], readonly: [HOME, `${HOME}\\.ave\\sessions`], denied: [`${HOME}\\private`] },
   },
 ];
@@ -184,8 +184,8 @@ const TABLE: readonly AdapterRow[] = [
 describe("policy model adapters", () => {
   beforeEach(() => setLocale("en"));
   it.each(TABLE)("projects $name onto the sandbox runtime package lists", (row) => {
-    if (row.srt === undefined) expect(() => toSrtConfig(row.model)).toThrow(/cannot carry a floor pierce/);
-    else expect(toSrtConfig(row.model)).toEqual(row.srt);
+    if (row.lists === undefined) expect(() => toSandboxFilesystemLists(row.model)).toThrow(/cannot carry a floor pierce/);
+    else expect(toSandboxFilesystemLists(row.model)).toEqual(row.lists);
   });
 
   it.each(TABLE)("ranks $name into container grants", (row) => {
@@ -206,7 +206,7 @@ describe("policy model adapters", () => {
       launchGrants: [grant("C:\\l", "rw", "launch-grant")],
     });
     expect(built.rows.map((row) => row.path)).toEqual(["C:\\b", "C:\\a", "C:\\u", "C:\\e", "C:\\l"]);
-    expect(toSrtConfig(built)).toMatchObject({ denyRead: ["C:\\b", "C:\\a"], allowWrite: ["C:\\u", "C:\\e", "C:\\l"] });
+    expect(toSandboxFilesystemLists(built)).toMatchObject({ denyRead: ["C:\\b", "C:\\a"], allowWrite: ["C:\\u", "C:\\e", "C:\\l"] });
     expect(Object.isFrozen(built.rows) && built.rows.every((row) => Object.isFrozen(row))).toBe(true);
   });
 
@@ -228,11 +228,11 @@ describe("policy model adapters", () => {
 
   it("takes only a model that buildPolicyModel checked", () => {
     // @ts-expect-error a hand-built object carries no proof of the checks
-    expect(toSrtConfig({ rows: [] })).toEqual({ allowRead: [], allowWrite: [], denyRead: [], denyWrite: [] });
+    expect(toSandboxFilesystemLists({ rows: [] })).toEqual({ allowRead: [], allowWrite: [], denyRead: [], denyWrite: [] });
   });
 
   it("refuses the package projection of a literal row outside the write floor", () => {
-    expect(() => toSrtConfig(model({ userGrants: [grant(WORK, "rw", "user-grant", true)] }))).toThrow(/literal rows only on the write floor/);
+    expect(() => toSandboxFilesystemLists(model({ userGrants: [grant(WORK, "rw", "user-grant", true)] }))).toThrow(/literal rows only on the write floor/);
   });
 
   it.each<[string, Partial<PolicyModelInput>]>([

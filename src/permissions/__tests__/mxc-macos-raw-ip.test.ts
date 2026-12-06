@@ -146,7 +146,7 @@ describe.runIf(process.platform === "darwin")("macOS raw-IP verdict lifetime", (
         const capability = await import("../sandbox-capability.js");
         capability.setShellSandboxRequestedAtBoot(true);
         capability.setActiveSandboxCapability({
-          platform: "darwin", kind: "asrt", confidence: "verified", reason: "Active sandbox",
+          platform: "darwin", kind: "os-sandbox", confidence: "verified", reason: "Active sandbox",
           confines: { filesystem: true, process: true, network: true },
         });
         return capability;

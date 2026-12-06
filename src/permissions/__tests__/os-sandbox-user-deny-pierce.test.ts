@@ -12,7 +12,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { setLocale } from "../../i18n/index.js";
 import { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { rankMxcFilesystem } from "../mxc-windows.js";
-import { admitMxcExtensionFilesystem, initializeAsrtSandbox, resetAsrtSandbox, userDenyInsidePierceNotices } from "../asrt-sandbox.js";
+import { admitMxcExtensionFilesystem, initializeOsSandbox, resetOsSandbox, userDenyInsidePierceNotices } from "../os-sandbox.js";
 
 // Seed session policy through a stub manager before ranking the container launch.
 vi.mock("node:child_process", async original => ({
@@ -50,7 +50,7 @@ describe("a user's read deny in the container launch", () => {
 
   async function initializeWith(denyRead: string[]): Promise<void> {
     setProcessPlatform("linux");
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, denyRead });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, denyRead });
   }
 
   beforeEach(() => {
@@ -62,7 +62,7 @@ describe("a user's read deny in the container launch", () => {
   afterEach(async () => {
     setProcessPlatform("linux");
     try {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
     } finally {
       setProcessPlatform(hostPlatform);
       _resetAveHomePrivacyForTest();

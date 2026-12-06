@@ -7,7 +7,7 @@ import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as hostEgress from "../egress-host-listener.js";
-import { getProtectedReadDenyFloor, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
+import { getProtectedReadDenyFloor, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
 import { requireMxcPolicyPipeHelper, requireMxcPrerequisites } from "../../__tests__/support/mxc-capability.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import * as policyPipe from "../mxc-policy-pipe.js";

@@ -15,13 +15,13 @@ import {
   egressInvocationOwner,
   type EgressInvocationOwner,
 } from "./egress-invocations.js";
-import type { AsrtViolationRecord } from "./asrt-sandbox.js";
+import type { SandboxViolationRecord } from "./os-sandbox.js";
 import { observeAgentTerminalEgressDecision } from "../tools/agent-terminal-observation.js";
 import { isValidEgressPort } from "./egress-grants.js";
 
 const log = createLogger("egress-deny-monitor");
 
-// A proxy refusal parsed from one ASRT violation line.
+// A proxy refusal parsed from one the sandbox runtime violation line.
 export type ParsedEgressDeny = SandboxEgressDenyAuditEntry["deny"];
 
 const TRANSPORT_FAILURE = /^fail network-outbound (\S+):(\d+) \((dns|connect|timeout|routing): (.*)\)$/;
@@ -29,10 +29,10 @@ const TRANSPORT_FAILURE = /^fail network-outbound (\S+):(\d+) \((dns|connect|tim
 const NETWORK_OUTBOUND = /^deny network-outbound (\S+):(\d+) \((.*)\)$/;
 const SOCKS_TUNNEL = /^deny socks-tunnel (\S+):(\d+) \((.*)\)$/;
 const HTTP_REQUEST = /^deny http-request (\S+) (\S+) \((.*)\)$/;
-// The three proxy refusals ASRT records; anything else is not a network deny.
+// The three proxy refusals the sandbox runtime records; anything else is not a network deny.
 const PROXY_DENY_PREFIX = /^deny (network-outbound|socks-tunnel|http-request) /;
 
-// The reason a row carries when ASRT's line did not have the expected shape.
+// The reason a row carries when the sandbox runtime's line did not have the expected shape.
 export const UNPARSED_DENY_REASON = "unparsed deny line";
 
 function mask(text: string): string {
@@ -45,7 +45,7 @@ function splitAuthority(authority: string): { host: string; port: number | null 
   return { host: match[1]!, port: Number(match[2]) };
 }
 
-// Parse one violation line, or undefined for a line that is not a proxy deny (a Seatbelt or seccomp filesystem violation, for instance). ASRT has already reduced the line to one display-safe physical line. A proxy deny whose line does not have the expected shape is still a deny: ASRT records `malformed host` refusals with the host as the process sent it (empty, spaces, control characters it has replaced with spaces), so such a line becomes a row with the masked remainder as its host, no port, and UNPARSED_DENY_REASON, never nothing.
+// Parse one violation line, or undefined for a line that is not a proxy deny (a Seatbelt or seccomp filesystem violation, for instance). The sandbox runtime has already reduced the line to one display-safe physical line. A proxy deny whose line does not have the expected shape is still a deny: the sandbox runtime records `malformed host` refusals with the host as the process sent it (empty, spaces, control characters it has replaced with spaces), so such a line becomes a row with the masked remainder as its host, no port, and UNPARSED_DENY_REASON, never nothing.
 export function parseEgressDenyLine(line: string): ParsedEgressDeny | undefined {
   const prefix = PROXY_DENY_PREFIX.exec(line);
   if (prefix === null) return undefined;
@@ -89,7 +89,7 @@ function parseShapedDeny(line: string): ParsedEgressDeny | undefined {
   } catch {
     // Not an absolute URL: there is no host to separate, so the target stands in for it.
   }
-  // ASRT already cut the query string to `?…`; the path can still carry a token (`/hooks/<secret>`), so the URL is DLP-masked as a whole.
+  // The sandbox runtime already cut the query string to `?…`; the path can still carry a token (`/hooks/<secret>`), so the URL is DLP-masked as a whole.
   return { action: "http-request", host: mask(host), port, method: mask(method), url: mask(target), reason: mask(request[3]!) };
 }
 
@@ -139,7 +139,7 @@ function consumeCallbackDecision(attributionKey: string | undefined, host: strin
 
 export interface EgressDenyMonitorDeps {
   // Relay subscription that replays and reports the retained tail.
-  readonly subscribe: (listener: (violations: readonly AsrtViolationRecord[]) => void) => Promise<() => void>;
+  readonly subscribe: (listener: (violations: readonly SandboxViolationRecord[]) => void) => Promise<() => void>;
   // Structured application logging.
   readonly emit: (entry: SandboxEgressDenyAuditEntry | SandboxEgressDecisionAuditEntry | SandboxEgressFailureAuditEntry) => Promise<void>;
   // The active sandbox capability, recorded on every row.
@@ -149,7 +149,7 @@ export interface EgressDenyMonitorDeps {
 // Handle each retained proxy denial or transport failure once by identity, including records present at subscription.
 // Resolve attribution in the listener while the refused invocation's token is still live.
 export async function startEgressDenyMonitor(deps: EgressDenyMonitorDeps): Promise<() => void> {
-  const seen = new WeakSet<AsrtViolationRecord>();
+  const seen = new WeakSet<SandboxViolationRecord>();
   return deps.subscribe((violations) => {
     for (const violation of violations) {
       if (seen.has(violation)) continue;

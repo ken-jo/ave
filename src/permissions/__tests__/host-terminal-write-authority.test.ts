@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { beforeAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { partialWindowsAsrt } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
+import { partialWindowsSandbox } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { standingAnswer } from "../../__tests__/support/standing-answer.js";
@@ -33,7 +33,7 @@ beforeEach(() => {
   directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-terminal-write-")));
   permissionsFile = join(directory, "permissions.json");
   manager = new PermissionManager(permissionsFile);
-  partialWindowsAsrt();
+  partialWindowsSandbox();
   setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: directory, sid: "S-1-5-21-1" });
 });
 

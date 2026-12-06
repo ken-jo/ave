@@ -12,7 +12,7 @@ export type EgressDenialSource =
   | { kind: "unattributed" };
 
 export interface EgressDenial {
-  /** Which proxy refusal this was, from ASRT's violation line. */
+  /** Which proxy refusal this was, from the sandbox runtime's violation line. */
   action: "network-outbound" | "http-request" | "socks-tunnel";
   host: string;
   port: number | null;
@@ -20,6 +20,6 @@ export interface EgressDenial {
   method: string | null;
   /** The refused URL with its path DLP-masked, for an `http-request` deny. */
   url: string | null;
-  /** ASRT's reason, DLP-masked. */
+  /** The sandbox runtime's reason, DLP-masked. */
   reason: string;
 }

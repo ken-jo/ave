@@ -15,7 +15,7 @@ import { nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../isolation/plugin-child-main.js";
 import { createOutOfProcessPluginFactory, type ChosenSandboxGrant } from "../../isolation/out-of-process-plugin.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../../permissions/os-sandbox.js";
 import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcStagingParent } from "../../../permissions/mxc-runtime-root.js";
 import type { MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
 import type { PluginRuntime } from "../../runtime.js";
@@ -31,7 +31,7 @@ const rankedDenies = vi.hoisted(() => [] as string[][]);
 vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../permissions/confined-child.js")>(),
   spawnMxcConfinedChild: async (spec: MxcConfinedChildSpec) => {
-    const sandbox = await import("../../../permissions/asrt-sandbox.js");
+    const sandbox = await import("../../../permissions/os-sandbox.js");
     const { rankMxcFilesystem } = await import("../../../permissions/mxc-windows.js");
     const { admittedMxcChild } = await import("../../../__tests__/support/mxc-plugin-launch.js");
     const ranked = rankMxcFilesystem(sandbox.admitMxcExtensionFilesystem({
@@ -52,7 +52,7 @@ vi.mock("../../../lib/logger.js", async (importOriginal) => {
     ...actual,
     createLogger: (name: string) => {
       const logger = actual.createLogger(name);
-      if (name === "out-of-process-plugin" || name === "asrt-sandbox") {
+      if (name === "out-of-process-plugin" || name === "os-sandbox") {
         return Object.assign(Object.create(logger) as typeof logger, { warn: (...args: unknown[]) => void warnings.push(args.map(String).join(" ")) });
       }
       if (name !== "plugin-runtime" && name !== "plugin-lifecycle") return logger;
@@ -141,7 +141,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    await resetAsrtSandbox();
+    await resetOsSandbox();
     _forgetMxcRuntimeRootForTest(runtimeCache);
     await rm(testDir, { recursive: true, force: true });
   });
@@ -169,7 +169,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
     ];
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: rows }), "utf-8");
     // The container session: Windows children are confined by containers, and the wrap runtime stays unloaded.
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [certs()], windows: { externalConfinement: true } });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [certs()], windows: { externalConfinement: true } });
     spawnNativeChild.mockReset().mockImplementation(async () => ownedChild());
     const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir });
     routeNative(runtime);
@@ -201,7 +201,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
     const certsRead: PluginManifest["sandbox"] = { read: [{ kind: "hostDirectory", segments: ["certs"], why: "Read trust anchors" }] };
     const rows = [await installPlugin(CERTS_PLUGIN, "certs_reader_ping", certsRead), await installPlugin(SECOND_CERTS_PLUGIN, "certs_second_ping", certsRead)];
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: rows }), "utf-8");
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [corp], windows: { externalConfinement: true } });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [corp], windows: { externalConfinement: true } });
     spawnNativeChild.mockReset().mockImplementation(async () => ownedChild());
     const notice = `Your read deny ${corp} applies inside ${certs()}, which this launch reads; the launch keeps the rest of it and cannot read what the deny matches.`;
     for (let launch = 0; launch < 2; launch++) {
@@ -228,7 +228,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
     mkdirSync(corp, { recursive: true });
     const certsRead: PluginManifest["sandbox"] = { read: [{ kind: "hostDirectory", segments: ["certs"], why: "Read trust anchors" }] };
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [await installPlugin(CERTS_PLUGIN, "certs_reader_ping", certsRead)] }), "utf-8");
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [corp], windows: { externalConfinement: true } });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [corp], windows: { externalConfinement: true } });
     spawnNativeChild.mockReset().mockImplementation(async () => ownedChild());
     const tagged = `[${CERTS_PLUGIN}] Your read deny ${corp} applies inside ${certs()}, which this launch reads; the launch keeps the rest of it and cannot read what the deny matches.`;
     // Refused at preparation, then at the native spawn after the holder admission, then admitted.

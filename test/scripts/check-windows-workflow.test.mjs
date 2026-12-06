@@ -930,14 +930,6 @@ for (const [name, job, change, expected, workflowExpected] of [
   });
 }
 
-it("rejects Windows workflow commands that run the retired helper", () => {
-  const changed = changedWorkflow((_steps, get) => {
-    const fetch = get("Fetch the container runtime for native permission tests");
-    fetch.run += "\n& './srt-win.exe' install";
-  }, "windows-permission-tests");
-  assert.throws(() => checkWindowsWorkflow(changed, parsedLines), /runs the retired sandbox helper/);
-});
-
 const PUBLICATION_GATE = /requires successful preparation steps through containment cleanup and the final digest check/;
 
 it("publishes only after the preparation steps through cleanup and digest verification succeed", () => {

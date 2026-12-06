@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { setLocale } from "../../../i18n/index.js";
 import { aveHome } from "../../../shared/ave-home.js";
 import { requireSandboxCases } from "../../isolation/__tests__/sandbox-cases.js";
-import { initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, isOsSandboxActive, resetOsSandbox } from "../../../permissions/os-sandbox.js";
 import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../../../permissions/sandbox-capability.js";
 import { makeTestPluginRuntime, servedAgentPluginsDocument } from "../../__tests__/test-helpers.js";
 import type { PluginRuntime } from "../../runtime.js";
@@ -40,7 +40,7 @@ describe.runIf(MAC_HOLDER_ROUTE)("a user's read deny over a plugin's certs host 
     runtime = undefined;
     await route?.release();
     route = undefined;
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     vi.unstubAllEnvs();
     __resetSandboxRequestedAtBootForTest();
     await rm(testDir, { recursive: true, force: true });
@@ -70,7 +70,7 @@ describe.runIf(MAC_HOLDER_ROUTE)("a user's read deny over a plugin's certs host 
       await installPlugin(OTHER_PLUGIN, "plain_reader_ping"),
     ];
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: rows }), "utf-8");
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [certs()] });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [certs()] });
     route = provenMacHolderRoute();
     const started = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: join(testDir, "plugins") });
     runtime = started;
@@ -95,7 +95,7 @@ describe.runIf(MAC_HOLDER_ROUTE)("a user's read deny over a plugin's certs host 
     const registryPath = join(testDir, "plugins", "registry.json");
     const rows = [await installPlugin(CERTS_PLUGIN, "certs_reader_ping", { read: [{ kind: "hostDirectory", segments: ["certs"], why: "Read trust anchors" }] })];
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: rows }), "utf-8");
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [corp] });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, denyRead: [corp] });
     route = provenMacHolderRoute();
     const started = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: join(testDir, "plugins") });
     runtime = started;

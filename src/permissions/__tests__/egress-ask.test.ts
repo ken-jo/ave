@@ -20,7 +20,7 @@ import { fixtureSecret } from "../../audit/__tests__/secret-fixtures.js";
 import { EgressGrantStore } from "../egress-grants.js";
 import type { EgressIdentityStrength } from "../../shared/sandbox-capability-info.js";
 import type { EgressInvocationOwner, ShellEgressOwner } from "../egress-invocations.js";
-import { egressIdentityStrength, noteAsrtUnixSocketPolicy } from "../egress-identity.js";
+import { egressIdentityStrength, noteSandboxUnixSocketPolicy } from "../egress-identity.js";
 import * as denyMonitor from "../egress-deny-monitor.js";
 import * as terminalObservation from "../../tools/agent-terminal-observation.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -76,7 +76,7 @@ const interactiveShell: ShellEgressOwner = {
   context: { sessionId: "session-1", workspaceRoot: PROJECT, approvalSurface: "interactive" },
 };
 
-// A connection as ASRT decides it: who, and what the destination resolved to.
+// A connection as the sandbox runtime decides it: who, and what the destination resolved to.
 interface Connection {
   attributionKey: string | undefined;
   identity: "listener" | "username";
@@ -90,7 +90,7 @@ const listener = (
   resolution: Connection["resolution"] = "pinned",
 ): Connection => ({ attributionKey: token, identity: "listener", addresses, resolution });
 
-// Both phases of one connection, the way the patched ASRT calls them: the name phase first, and the resolved phase only after its `true`.
+// Both phases of one connection, the way the patched the sandbox runtime calls them: the name phase first, and the resolved phase only after its `true`.
 function bothPhases(raw: SandboxAskCallback) {
   return async (params: { host: string; port: number | undefined }, connection: Connection | undefined) => {
     if (connection === undefined) return raw(params, undefined);
@@ -267,7 +267,7 @@ describe("egress ask callback — attribution", () => {
       .toBe(true);
   });
 
-  it("judges the identity by the kind of process (Windows: MXC shells, srt-win extensions)", async () => {
+  it("judges the identity by the kind of process (Windows: MXC shells and extensions)", async () => {
     const ask = bothPhases(createEgressAskCallback({
       identityStrength: (kind) => (kind === "shell" ? "kernel-channel" : "shared"),
       ownerOf: (token) => owners.get(token),
@@ -303,11 +303,11 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
   beforeEach(() => {
     originalPlatform = process.platform;
     setProcessPlatform(platform);
-    noteAsrtUnixSocketPolicy(false);
+    noteSandboxUnixSocketPolicy(false);
   });
 
   afterEach(() => {
-    noteAsrtUnixSocketPolicy(false);
+    noteSandboxUnixSocketPolicy(false);
     setProcessPlatform(originalPlatform);
   });
 
@@ -323,7 +323,7 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
     grants = new EgressGrantStore(join(dir, "shell-egress-hosts.json"));
     owners.set(OTHER_SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, sessionId: "session-2" } });
     const handleProxyAsk = bothPhases(rawCallback(egressIdentityStrength));
-    noteAsrtUnixSocketPolicy(platform === "darwin");
+    noteSandboxUnixSocketPolicy(platform === "darwin");
     const weak = { ...listener(OTHER_SHELL_TOKEN), identity: platform === "win32" ? "username" as const : "listener" as const };
     askEnabled = false;
     const beforeDisabled = asked.length;
@@ -336,7 +336,7 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
     expect(audit.at(-1)).toMatchObject({ decision: "deny", basis: "prompt", scope: null });
 
     // The stored grant remains usable when the channel is strong again.
-    noteAsrtUnixSocketPolicy(false);
+    noteSandboxUnixSocketPolicy(false);
     const beforeStrong = asked.length;
     expect(await handleProxyAsk(destination, listener(OTHER_SHELL_TOKEN))).toBe(true);
     expect(asked).toHaveLength(beforeStrong);
@@ -344,7 +344,7 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
     expect(await grants.listPersistent()).toEqual(persisted);
 
     // A narrower grant still covers this conversation on the shared channel.
-    noteAsrtUnixSocketPolicy(platform === "darwin");
+    noteSandboxUnixSocketPolicy(platform === "darwin");
     answer = async () => ({ allow: true, scope: "session" });
     expect(await handleProxyAsk(destination, weak)).toBe(true);
     expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "prompt", scope: "session" });
@@ -1243,7 +1243,7 @@ describe("egress ask callback — shell calls", () => {
   });
 });
 
-describe("egressAllowlistMatches (ASRT's allowedDomains matcher)", () => {
+describe("egressAllowlistMatches (the sandbox runtime's allowedDomains matcher)", () => {
   it.each([
     [["example.com"], "example.com", 443, true],
     [["example.com"], "api.example.com", 443, false],

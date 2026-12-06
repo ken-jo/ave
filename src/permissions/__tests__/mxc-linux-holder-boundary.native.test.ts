@@ -36,7 +36,7 @@ import {
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../sandbox-home-registry.js";
 import { spawnMxcBundledHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { redactHomePathsInText } from "../../audit/dlp-filter.js";
 
 const NATIVE = process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
@@ -1177,16 +1177,16 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     // as a row and every holder start is refused, never asked. Control: the same deny as a literal path starts.
     it("refuses a holder start while a user write-deny glob is set, and starts with the same deny as a literal path", async () => {
       try {
-        await initializeAsrtSandbox({ allowedDomains: [], denyWrite: [join(data, "*.env")] });
+        await initializeOsSandbox({ allowedDomains: [], denyWrite: [join(data, "*.env")] });
         await expect(bundledHolder("true")).rejects.toMatchObject({ code: "pattern-row" });
         // The reset stops the relay the holders' bridge reaches; this suite's own one comes back with it.
-        await resetAsrtSandbox();
+        await resetOsSandbox();
         startEgressRelayService({ ask: async () => false });
-        await initializeAsrtSandbox({ allowedDomains: [], denyWrite: [join(data, "local.env")] });
+        await initializeOsSandbox({ allowedDomains: [], denyWrite: [join(data, "local.env")] });
         const holder = await bundledHolder("echo started");
         expect(await line(holder.process.stdout)).toBe("started");
       } finally {
-        await resetAsrtSandbox();
+        await resetOsSandbox();
         startEgressRelayService({ ask: async () => false });
       }
     });
@@ -1374,7 +1374,7 @@ except OSError as error:
       const denied = join(data, "denied.env");
       writeFileSync(denied, "first");
       try {
-        await initializeAsrtSandbox({ allowedDomains: [], denyRead: [denied] });
+        await initializeOsSandbox({ allowedDomains: [], denyRead: [denied] });
         const holder = await bundledHolder("", { args: ["-c",
           "probe() { if c=$(cat \"$1\" 2>/dev/null) && [ -n \"$c\" ]; then echo \"read:$c\"; else echo denied; fi; }; probe \"$1\"; read go; probe \"$1\"", "sh", denied] });
         expect(await line(holder.process.stdout)).toBe("denied");
@@ -1384,7 +1384,7 @@ except OSError as error:
         holder.process.stdin.write("go\n");
         expect(await after).toBe("read:second");
       } finally {
-        await resetAsrtSandbox();
+        await resetOsSandbox();
         startEgressRelayService({ ask: async () => false });
       }
     });
@@ -1395,7 +1395,7 @@ except OSError as error:
       const guarded = join(data, "guarded.env");
       writeFileSync(guarded, "first");
       try {
-        await initializeAsrtSandbox({ allowedDomains: [], denyWrite: [guarded] });
+        await initializeOsSandbox({ allowedDomains: [], denyWrite: [guarded] });
         const holder = await bundledHolder("", { args: ["-c",
           "probe() { if printf '%s' \"$2\" >> \"$1\" 2>/dev/null; then echo wrote; else echo refused; fi; }; probe \"$1\" one; read go; probe \"$1\" two", "sh", guarded] });
         expect(await line(holder.process.stdout)).toBe("refused");
@@ -1407,7 +1407,7 @@ except OSError as error:
         expect(await after).toBe("wrote");
         expect(readFileSync(guarded, "utf8")).toBe("secondtwo");
       } finally {
-        await resetAsrtSandbox();
+        await resetOsSandbox();
         startEgressRelayService({ ask: async () => false });
       }
     });

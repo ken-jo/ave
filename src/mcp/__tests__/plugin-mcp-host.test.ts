@@ -203,10 +203,10 @@ describe("PluginMcpHost — first-party loopback registration + round-trip", () 
 
   it("keeps manifest workerId inert on the loopback path even when a worker marker exists", async () => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT active",
+      reason: "the sandbox runtime active",
       confines: { filesystem: true, process: true, network: true },
     });
     markPluginWorkerWrapped("com.example.notes", "notes-worker");

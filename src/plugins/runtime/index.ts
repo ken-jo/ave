@@ -57,7 +57,7 @@ import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-comman
 import {
   deferExtensionStart, dropPluginExtensionStarts, isExtensionStartConsentRequired, pluginChildStartKey, pluginStartLabel, takeExtensionStartGrant,
 } from "../../permissions/extension-start-consent.js";
-import { probeExtensionStart } from "../../permissions/asrt-sandbox.js";
+import { probeExtensionStart } from "../../permissions/os-sandbox.js";
 import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
 import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";

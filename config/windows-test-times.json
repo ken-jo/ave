@@ -1697,7 +1697,6 @@
     "src/shared/__tests__/windows-path-facts-transport.test.ts": 336,
     "src/shared/__tests__/windows-path-facts.test.ts": 381,
     "src/shared/__tests__/windows-powershell-env.test.ts": 1065,
-    "src/shared/__tests__/windows-read-deny-evidence.test.ts": 905,
     "src/shared/__tests__/windows-system-path.test.ts": 20,
     "src/shared/__tests__/work-board-lifecycle.test.ts": 9,
     "src/shared/__tests__/workflow-template-output.test.ts": 7,
@@ -2568,8 +2567,8 @@
     "test/smoke/live-model.smoke.test.ts": 8
   },
   "native": {
-    "src/permissions/__tests__/asrt-mxc-egress.test.ts": 8125,
-    "src/permissions/__tests__/asrt-sandbox-mxc-proxy.test.ts": 6493,
+    "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts": 8125,
+    "src/permissions/__tests__/os-sandbox-mxc-proxy.test.ts": 6493,
     "src/permissions/__tests__/mxc-extension-native.integration.test.ts": 93,
     "src/permissions/__tests__/mxc-runtime-root-floor.test.ts": 932,
     "src/plugins/isolation/__tests__/confined-plugin-child.test.ts": 39971,

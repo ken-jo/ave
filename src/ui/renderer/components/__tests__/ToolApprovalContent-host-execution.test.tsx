@@ -22,7 +22,7 @@ function request(host: boolean): ApprovalRequest {
     executionCwd: "/workspace/project",
     executionPlan: getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
       executionMode: host ? "host" : "default", platform: "darwin", requestedSandbox: true,
-      activeCapability: { reason: "Fixture sandbox available", kind: "asrt", confidence: "verified", platform: "darwin",
+      activeCapability: { reason: "Fixture sandbox available", kind: "os-sandbox", confidence: "verified", platform: "darwin",
         confines: { filesystem: true, process: true, network: true } },
     })),
   };
@@ -32,7 +32,7 @@ describe("explicit host execution approval", () => {
   it("shows the explicit request on both surfaces and the detailed reason on the approval card", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
         confines: { filesystem: true, process: true, network: true } },
       bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", windowsFlavor: "msys", shellArgs: (script) => ["-c", script] },
     });
@@ -58,7 +58,7 @@ describe("explicit host execution approval", () => {
   it("names runtime evaluation, not the executable identity, on a Git Bash card for git", () => {
     const projection = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
         confines: { filesystem: true, process: true, network: true } },
       bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", windowsFlavor: "msys", shellArgs: (script) => ["-c", script] },
     }));

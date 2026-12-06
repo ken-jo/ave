@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  isAsrtSandboxActive,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  isOsSandboxActive,
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import { spawnWorker, WORKER_STATE_DIR_ENV, type StdioControlWorker } from "../worker-spawn.js";
 import { workerOutputFlowOf } from "../worker-flow.js";
 import {
@@ -27,7 +27,7 @@ const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ..
 const asked = new Map();
 let nextAsk = 0;
 function curlCode(url, cb) {
-  // curl picks up the proxy ASRT bakes into the wrapped command on mac/linux.
+  // curl picks up the proxy the sandbox runtime bakes into the wrapped command on mac/linux.
   execFile("curl", ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", url],
     { timeout: 12000 }, (err, stdout) => cb(err ? null : (stdout || "").trim()));
 }
@@ -143,7 +143,7 @@ afterEach(async () => {
   try {
     __resetSandboxRequestedAtBootForTest();
     for (const worker of workers.splice(0)) worker.stop();
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
     __resetWrappedPluginWorkersForTest();
   } finally {
     vi.unstubAllEnvs();
