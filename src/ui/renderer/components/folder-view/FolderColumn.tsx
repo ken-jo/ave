@@ -1,7 +1,7 @@
 /** One column of the folder view: a folder's listing as tree items, or its empty, loading, locked or gone state. */
 import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
-import { Loader } from "../../../../components/ui/loader.js";
+import { Loader, useLoadingReveal } from "../../../../components/ui/loader.js";
 import { forwardRef, type KeyboardEvent } from "react";
 import {
   ChevronRight, Database, File, FileCode, FileImage, FileSpreadsheet, FileText, Folder, Layers, Link2, Lock,
@@ -62,9 +62,11 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
 }, ref) {
   const { t, locale } = useTranslation();
   const name = column.dir.split(/[\\/]/).filter(Boolean).pop() ?? column.dir;
+  const loadingPhase = useLoadingReveal(column.status === "loading");
   const body = (() => {
-    if (column.status === "loading") {
-      return <EmptyState align="center" className="ave-loading-reveal flex-1 py-6" icon={<Loader size={16} />} title={t("folderView.loading")} data-testid="folder-column-loading" />;
+    if (loadingPhase === "waiting") return <div aria-busy="true" className="flex-1" />;
+    if (loadingPhase === "shown") {
+      return <EmptyState role="status" aria-busy="true" align="center" className="flex-1 py-6" icon={<Loader size={16} />} title={t("folderView.loading")} data-testid="folder-column-loading" />;
     }
     if (column.status === "error") {
       const lockedOut = column.error === "permission-denied";

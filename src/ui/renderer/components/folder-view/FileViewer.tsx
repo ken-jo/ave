@@ -3,6 +3,7 @@
 import { forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Code, Copy, ExternalLink, FileText, FolderOpen, Link2, MessageSquarePlus, Minus, Pencil, Plus, Save, Scan, SquarePen, Undo2 } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
+import { useLoadingReveal } from "../../../../components/ui/loader.js";
 import { cn } from "../../../../lib/utils.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { formatBytes } from "../../../../lib/turn-summary-format.js";
@@ -117,6 +118,7 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
   // Formats with no viewer skip the read; table and page documents read through their own components.
   const reads = entry.type === "file" && route.kind === "text" && kind !== "database" && kind !== "design";
   const [state, setState] = useState<ViewerState>(() => (reads ? { phase: "loading" } : { phase: "info", reason: "unsupported" }));
+  const loadingPhase = useLoadingReveal(state.phase === "loading");
   const shownPath = useRef<string | null>(null);
   useEffect(() => {
     const anotherFile = shownPath.current !== entry.path;
@@ -268,9 +270,11 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
       ))}
     </div>
   ) : null;
-  const body = state.phase === "loading" ? (
-    <div className="ave-loading-reveal p-4 text-micro text-muted-foreground" data-testid="folder-viewer-loading">{t("folderView.loading")}</div>
-  ) : state.phase === "error" ? (
+  const body = loadingPhase === "waiting" ? (
+    <div aria-busy="true" className="min-h-0 flex-1" />
+  ) : loadingPhase === "shown" ? (
+    <div role="status" aria-busy="true" className="p-4 text-micro text-muted-foreground" data-testid="folder-viewer-loading">{t("folderView.loading")}</div>
+  ) : state.phase === "loading" ? null : state.phase === "error" ? (
     <div role="alert" className="p-4 text-micro text-destructive" data-testid="folder-viewer-error">{t(readFailureKey(state.code))}</div>
   ) : state.phase === "image" ? (
     <ImageViewer src={state.dataUrl} alt={entry.name} />
