@@ -75,10 +75,24 @@ function HoldWhileClosing({ children }: { children: React.ReactNode }) {
   return <HoldContext.Provider value={hold}><React.Fragment key={held.key}>{held.element}</React.Fragment></HoldContext.Provider>;
 }
 
+/** Whether the enclosing dialog is open, for the overlay to stop taking the pointer while it exits. */
+const DialogOpenContext = React.createContext(true);
+
 /** The dialog root; inside a `HoldWhileClosing` that is closing, it is closed whatever its own `open` says. */
-function Dialog({ open, ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
+function Dialog({ open, defaultOpen, onOpenChange, ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
   const hold = React.useContext(HoldContext);
-  return <DialogPrimitive.Root open={hold?.closing ? false : open} {...props} />;
+  // An uncontrolled dialog is tracked here, so the overlay knows when it is closing.
+  const [uncontrolled, setUncontrolled] = React.useState(defaultOpen ?? false);
+  const shown = hold?.closing ? false : (open ?? uncontrolled);
+  const change = React.useCallback((next: boolean) => {
+    if (open === undefined) setUncontrolled(next);
+    onOpenChange?.(next);
+  }, [open, onOpenChange]);
+  return (
+    <DialogOpenContext.Provider value={shown}>
+      <DialogPrimitive.Root open={shown} onOpenChange={change} {...props} />
+    </DialogOpenContext.Provider>
+  );
 }
 const DialogPortal = DialogPrimitive.Portal;
 const DialogClose = DialogPrimitive.Close;
@@ -86,16 +100,22 @@ const DialogClose = DialogPrimitive.Close;
 const DialogOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
->(({ className, ...props }, ref) => (
-  <DialogPrimitive.Overlay
-    ref={ref}
-    className={cn(
-      "ave-dialog-overlay fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)] backdrop-blur-sm",
-      className,
-    )}
-    {...props}
-  />
-));
+>(({ className, style, ...props }, ref) => {
+  // Radix gives the overlay an inline `pointer-events: auto`; an exiting overlay must not take the pointer (Motion: never
+  // block input), and the inline style outranks the stylesheet, so the closed state is set here.
+  const open = React.useContext(DialogOpenContext);
+  return (
+    <DialogPrimitive.Overlay
+      ref={ref}
+      className={cn(
+        "ave-dialog-overlay fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)] backdrop-blur-sm",
+        className,
+      )}
+      style={open ? style : { ...style, pointerEvents: "none" }}
+      {...props}
+    />
+  );
+});
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 const dialogContentVariants = cva(

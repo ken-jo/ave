@@ -38,6 +38,7 @@ describe("Radix motion hooks", () => {
     expect(content).toHaveClass("ave-dialog-content");
     expect(content).toHaveAttribute("data-state", "open");
     expect(content.className).not.toMatch(DEAD_VOCABULARY);
+    expect(document.querySelector<HTMLElement>(".ave-dialog-overlay")?.style.pointerEvents).toBe("auto");
     const overlay = document.querySelector(".ave-dialog-overlay");
     expect(overlay).not.toBeNull();
     expect(overlay?.getAttribute("class")).not.toMatch(DEAD_VOCABULARY);
@@ -85,7 +86,7 @@ function stubExitAnimation() {
   const realStyle = window.getComputedStyle.bind(window);
   const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
     const style = realStyle(element);
-    if (!(element instanceof HTMLElement) || !element.classList.contains("ave-dialog-content")) return style;
+    if (!(element instanceof HTMLElement) || !element.matches(".ave-dialog-content, .ave-dialog-overlay")) return style;
     // Radix keeps this declaration from mount and reads it again on close, so answer from the state at read time.
     return new Proxy(style, {
       get: (target, prop) => prop === "animationName"
@@ -123,8 +124,13 @@ describe("HoldWhileClosing", () => {
     const content = screen.getByRole("dialog", { hidden: true });
     expect(content).toHaveAttribute("data-state", "closed");
     expect(content).toHaveTextContent("Export plan");
+    // Radix sets the overlay's pointer-events inline; while it exits it must let the pointer through.
+    expect(document.querySelector<HTMLElement>(".ave-dialog-overlay")?.style.pointerEvents).toBe("none");
     // jsdom has no AnimationEvent, so carry the name Radix matches on by hand.
-    act(() => { content.dispatchEvent(Object.assign(new Event("animationend", { bubbles: true }), { animationName: "ave-exit-float" })); });
+    const overlay = document.querySelector(".ave-dialog-overlay");
+    act(() => {
+      for (const node of [content, overlay]) node?.dispatchEvent(Object.assign(new Event("animationend", { bubbles: true }), { animationName: "ave-exit-float" }));
+    });
     expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
     expect(document.querySelector(".ave-dialog-overlay")).toBeNull();
   });
