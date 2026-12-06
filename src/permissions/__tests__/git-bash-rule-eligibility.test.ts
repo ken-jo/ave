@@ -82,7 +82,9 @@ describe.skipIf(process.platform !== "win32")("Git Bash host rule eligibility on
     });
   });
 
-  it.for(["exec sort -r", "command sort -r", "builtin echo x", "eval sort", "source ./run.sh", ". ./run.sh"])(
+  it.for(["exec sort -r", "command sort -r", "builtin echo x", "eval sort", "source ./run.sh", ". ./run.sh",
+    "jobs -x sort -r", "mapfile -C ./cb.sh -c 1 lines", "readarray -C ./cb.sh -c 1 lines", "compgen -C ./gen.sh x",
+    "complete -C ./gen.sh git", "bind -x '\"\\C-t\": ./run.sh'"])(
     "does not call %s a builtin that starts no program, while pwd and echo are", async (command) => {
       expect(isGitBashBuiltinCommand(command)).toBe(false);
       expect(resolveGitBashExecutable({ command, cwd: project, projectRoot: project, environment: { PATH: bin }, allowedDirectories: [project] })).toBeUndefined();
