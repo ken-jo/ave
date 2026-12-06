@@ -1520,7 +1520,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     const hkcuAfterStop = smoke.indexOf(
       'await assertNoCurrentUserProtocolHandlers("installed app launch")',
     );
-    const postLaunchProbe = smoke.indexOf('await assertLegacySandboxStateAbsent("after first launch"');
+    const postLaunchProbe = smoke.indexOf("await assertRuntimeNotificationArtifacts(state.machineInstall)");
     expect(hkcuAfterStop).toBeGreaterThan(appStop);
     expect(hkcuAfterStop).toBeLessThan(postLaunchProbe);
 
