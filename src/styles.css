@@ -140,6 +140,23 @@
   --color-surface-raised: hsl(var(--surface-raised));
   --color-surface-overlay: hsl(var(--surface-overlay));
 
+  /* ─── Depth: grounds (docs/DESIGN.md, Depth) ──────────────────────────
+   * The frosted window ground, the flat main panel, the two recesses, the
+   * convex gradient stops and the command button's gradient top. */
+  --color-canvas: hsl(var(--canvas));
+  --color-surface-main: hsl(var(--surface-main));
+  --color-sink: hsl(var(--sink));
+  --color-sink-soft: hsl(var(--sink-soft));
+  --color-raise-top: hsl(var(--raise-top));
+  --color-raise-bottom: hsl(var(--raise-bottom));
+  --color-primary-top: hsl(var(--primary-top));
+
+  /* ─── Signal: "needs you" only, always with a non-colour cue ─────────── */
+  --color-signal: hsl(var(--signal));
+  --color-signal-fill: hsl(var(--signal-fill));
+  --color-signal-foreground: hsl(var(--signal-foreground));
+  --color-signal-wash: hsl(var(--signal-wash));
+
   /* Border split — hairline vs. assertive edge. `border-border-subtle` /
    * `border-border-strong` sit either side of the existing `--border`. */
   --color-border-subtle: hsl(var(--border-subtle));
@@ -153,6 +170,15 @@
   --shadow-e2: var(--shadow-e2);
   --shadow-e3: var(--shadow-e3);
   --shadow-e4: var(--shadow-e4);
+
+  /* ─── Depth: the material axis (docs/DESIGN.md, Depth) ─────────────────
+   * `shadow-depth-*` and `shadow-(--depth-*)` both compose with the focus
+   * ring; scripts/check-depth-roles.mjs keeps each to its roles. */
+  --shadow-depth-plane: var(--depth-plane);
+  --shadow-depth-raise: var(--depth-raise);
+  --shadow-depth-sink: var(--depth-sink);
+  --shadow-depth-sink-soft: var(--depth-sink-soft);
+  --shadow-depth-primary: var(--depth-primary);
 
   /* Spotlight ring halo — the primary-tinted glow the SpotlightTour draws
    * around the anchored element. Composed from the active bundle's
@@ -632,30 +658,128 @@
     --chip-stack-4: linear-gradient(135deg, hsl(var(--chart-4) / 0.55), hsl(var(--chart-4)));
     --chip-stack-5: linear-gradient(135deg, hsl(var(--chart-5) / 0.55), hsl(var(--chart-5)));
 
-    /* Surface/elevation — inspired by Linear/Raycast/Vercel references:
-     * hierarchy should read through hairlines and tiny stacked shadows, not
-     * heavy floating cards. These tokens are intentionally theme-relative. */
-    /* A card's edge is a hairline of ink, not a mid-grey line: ~7% near-black
-     * on a light ground, ~9% white on a dark one (redefined per shell below),
-     * so it reads the same weight over any scheme's surface and over glass. */
-    --hairline: rgb(9 9 11 / 0.07);
-    --surface-hairline: inset 0 0 0 1px var(--hairline);
+    /* Surface/elevation: hierarchy reads through hairlines and tiny stacked
+     * shadows, not heavy floating cards. These tokens are theme-relative. */
+    /* A card's edge is a hairline of the one depth ink: near-black on a light
+     * ground, the lip colour on a dark one (see the depth recipes below), so it
+     * reads the same weight over any scheme's surface and over glass. */
+    --hairline: hsl(var(--depth-edge-ink) / var(--depth-a-hairline));
+    --surface-hairline: var(--depth-hairline);
     --surface-hairline-strong: inset 0 0 0 1px hsl(var(--ui-line) / 0.42);
     /* A resting card: a tight contact shadow plus a soft one pulled in by its
      * negative spread, so the lift shows under the card and not around it. */
     --elevation-pane:
       0 8px 18px -12px hsl(var(--overlay) / 0.14),
       0 1px 2px hsl(var(--overlay) / 0.08);
-    --elevation-raised:
-      var(--elevation-pane),
-      var(--surface-hairline);
+    /* The resting plate is the depth plane (docs/DESIGN.md, Depth). */
+    --elevation-raised: var(--depth-plane);
     --elevation-floating:
       0 1px 1px hsl(var(--overlay) / 0.12),
       0 12px 34px hsl(var(--overlay) / 0.20),
       var(--surface-hairline-strong);
+
+    /* depth-recipes */
+    /* Depth (docs/DESIGN.md, Depth): the material axis, separate from the
+     * e1–e4 overlay ladder. Every recipe draws with one ink (`--shadow-ink`),
+     * the bevel highlight (`--depth-lip`) and, for "needs you", the signal.
+     * Shells differ only in the `--depth-a-*` alphas and in which colour the
+     * 1px edges take (`--depth-edge-ink`).
+     *
+     * The five depth tokens share one layer layout — three outer layers, then
+     * two inset layers, unused slots transparent — because box-shadow
+     * interpolates layer by layer only when each pair matches in inset-ness, so
+     * a press (raise → sink) or a selection can animate instead of cutting. */
+    --depth-edge-ink: var(--shadow-ink);
+    --depth-a-contact: 0.04;
+    --depth-a-ambient: 0.07;
+    --depth-a-edge: 0;
+    --depth-a-ring: 0.07;
+    --depth-a-raise: 0.07;
+    --depth-a-raise-soft: 0.12;
+    --depth-a-lip: 1;
+    --depth-a-sink: 0.10;
+    --depth-a-sink-edge: 0.07;
+    --depth-a-sink-lip: 0;
+    --depth-a-sink-soft: 0.06;
+    --depth-a-sink-soft-edge: 0.04;
+    --depth-a-primary: 0.25;
+    --depth-a-primary-soft: 0.40;
+    --depth-a-primary-lip: 0.16;
+    --depth-a-frost: 0.6;
+    --depth-a-hairline: 0.07;
+    /* Plane: a card or panel sheet. Lift only, no bevel. */
+    --depth-plane:
+      0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-edge)),
+      0 1px 2px hsl(var(--shadow-ink) / var(--depth-a-contact)),
+      0 10px 28px hsl(var(--shadow-ink) / var(--depth-a-ambient)),
+      inset 0 0 0 0 transparent,
+      inset 0 0 0 0 transparent;
+    /* Raise: the pressable, the selected and the one decision. Bevel plus a tight drop. */
+    --depth-raise:
+      0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-ring)),
+      0 1px 2px hsl(var(--shadow-ink) / var(--depth-a-raise)),
+      0 3px 8px -3px hsl(var(--shadow-ink) / var(--depth-a-raise-soft)),
+      inset 0 1px 0 hsl(var(--depth-lip) / var(--depth-a-lip)),
+      inset 0 0 0 0 transparent;
+    /* Sink: inputs, the composer, value tracks and the pressed moment. An inner
+     * top blur plus an inner hairline, so the edge holds on a frosted ground. */
+    --depth-sink:
+      0 1px 0 hsl(var(--depth-lip) / var(--depth-a-sink-lip)),
+      0 0 0 0 transparent,
+      0 0 0 0 transparent,
+      inset 0 1.5px 3px hsl(var(--shadow-ink) / var(--depth-a-sink)),
+      inset 0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-sink-edge));
+    /* Sink-soft: board columns and pending slots, a shallower well. */
+    --depth-sink-soft:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent,
+      0 0 0 0 transparent,
+      inset 0 1px 2px hsl(var(--shadow-ink) / var(--depth-a-sink-soft)),
+      inset 0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-sink-soft-edge));
+    /* Primary: the one command button, over its `primary-top` → `primary` gradient. */
+    --depth-primary:
+      0 0 0 0 transparent,
+      0 1px 2px hsl(var(--shadow-ink) / var(--depth-a-primary)),
+      0 6px 14px -5px hsl(var(--shadow-ink) / var(--depth-a-primary-soft)),
+      inset 0 1px 0 hsl(var(--depth-lip) / var(--depth-a-primary-lip)),
+      inset 0 0 0 0 transparent;
+    /* Flat edges: a record, a chip or a done card. */
+    --depth-hairline: inset 0 0 0 1px var(--hairline);
+    /* The main session panel's light inner edge; the panel itself is flat. */
+    --depth-frost-edge: inset 0 0 0 1px hsl(var(--depth-lip) / var(--depth-a-frost));
+    /* Needs you: a soft glow (never a ring edge, so it cannot read as focus)
+     * plus the drop it shares with the plane. */
+    --signal-halo:
+      0 0 18px 2px hsl(var(--signal) / 0.26),
+      0 10px 24px -10px hsl(var(--shadow-ink) / 0.22);
+    --signal-dot-ring: 0 0 0 3px hsl(var(--signal) / 0.16);
+    /* Run marks: queued and scheduled slots are outlines, not fills. */
+    --mark-queued: inset 0 0 0 1px hsl(var(--ui-line));
+    --mark-scheduled: inset 0 0 0 1.2px hsl(var(--ui-line));
+    /* /depth-recipes */
   }
+  /* Dark shell: black lifts vanish on a dark ground, so planes and controls
+   * take a light 1px edge and stronger, darker drops; recesses get a faint
+   * outer lip. Unmeasured against a dark mockup: signed off on renders. */
   :root[data-shell="dark"] {
-    --hairline: rgb(255 255 255 / 0.09);
+    --depth-edge-ink: var(--depth-lip);
+    --depth-a-contact: 0;
+    --depth-a-ambient: 0.45;
+    --depth-a-edge: 0.06;
+    --depth-a-ring: 0.06;
+    --depth-a-raise: 0.5;
+    --depth-a-raise-soft: 0;
+    --depth-a-lip: 0.07;
+    --depth-a-sink: 0.6;
+    --depth-a-sink-edge: 0.04;
+    --depth-a-sink-lip: 0.05;
+    --depth-a-sink-soft: 0.35;
+    --depth-a-sink-soft-edge: 0.03;
+    --depth-a-primary: 0.5;
+    --depth-a-primary-soft: 0.4;
+    --depth-a-primary-lip: 0.16;
+    --depth-a-frost: 0.04;
+    --depth-a-hairline: 0.09;
   }
 
 
@@ -663,7 +787,7 @@
   :root {
     --background: 0.0000 0.0000% 100.0000%;
     --foreground: 210.0000 28.5714% 5.4902%;
-    --card: 0.0000 0.0000% 97.6471%;
+    --card: 0.0000 0.0000% 100.0000%;
     --card-foreground: 210.0000 28.5714% 5.4902%;
     --popover: 240.0000 3.7037% 94.7059%;
     --popover-foreground: 210.0000 28.5714% 5.4902%;
@@ -705,33 +829,46 @@
     --code-border: 210.0000 2.2727% 82.7451%;
     --chart-1: 212.4402 92.0705% 44.5098%;
     --chart-2: 137.5610 70.6897% 22.7451%;
-    --chart-3: 260.9790 69.0821% 59.4118%;
+    --chart-3: 183.5821 100.0000% 26.2745%;
     --chart-4: 35.0649 100.0000% 15.0980%;
     --chart-5: 355.8382 71.7842% 47.2549%;
-    --action-view: 261.8182 63.5556% 55.8824%;
+    --action-view: 183.9344 100.0000% 23.9216%;
     --action-branch: 35.0649 100.0000% 15.0980%;
     --action-compact: 211.8483 100.0000% 41.3725%;
-    --surface-sunken: 0.0000 0.0000% 98.4314%;
-    --surface: 0.0000 0.0000% 97.6471%;
-    --surface-raised: 0.0000 0.0000% 95.6863%;
-    --surface-overlay: 240.0000 3.7037% 94.7059%;
-    --border-subtle: 240.0000 2.0408% 90.3922%;
-    --border-strong: 210.0000 2.5974% 69.8039%;
-    --shadow-e1: var(--shadow-sm-offsets) hsl(var(--overlay) / 0.16);
-    --shadow-e2: var(--shadow-md-offsets) hsl(var(--overlay) / 0.16);
-    --shadow-e3: var(--shadow-lg-offsets) hsl(var(--overlay) / 0.16);
-    --shadow-e4: var(--shadow-xl-offsets) hsl(var(--overlay) / 0.16);
     --file-add-fg: 137.5610 70.6897% 22.7451%;
     --file-add-bg: 138.4615 18.8406% 86.4706%;
     --file-delete-fg: 353.2961 83.2558% 42.1569%;
     --file-delete-bg: 355.3846 52.0000% 90.1961%;
     --file-modify-fg: 35.0649 100.0000% 15.0980%;
     --file-modify-bg: 32.7273 14.6667% 85.2941%;
-    --file-session-fg: 261.8182 61.3734% 54.3137%;
-    --file-session-bg: 260.0000 51.2195% 91.9608%;
+    --file-session-fg: 183.5593 100.0000% 23.1373%;
+    --file-session-bg: 183.0000 30.3030% 87.0588%;
     --file-reference-fg: 211.6256 100.0000% 39.8039%;
     --file-reference-bg: 212.9032 58.4906% 89.6078%;
     --file-selection-bg: 212.7273 60.0000% 89.2157%;
+    --signal: 302.1127 77.1739% 36.0784%;
+    --signal-fill: 302.1127 77.1739% 36.0784%;
+    --signal-foreground: 0.0000 0.0000% 100.0000%;
+    --signal-wash: 300.0000 31.8182% 91.3725%;
+    --surface-sunken: 0.0000 0.0000% 98.4314%;
+    --surface: 0.0000 0.0000% 97.6471%;
+    --surface-raised: 0.0000 0.0000% 95.6863%;
+    --surface-overlay: 240.0000 3.7037% 94.7059%;
+    --border-subtle: 240.0000 2.0408% 90.3922%;
+    --border-strong: 210.0000 2.5974% 69.8039%;
+    --canvas: 0.0000 0.0000% 96.8627%;
+    --surface-main: 0.0000 0.0000% 98.4314%;
+    --sink: 0.0000 0.0000% 94.9020%;
+    --sink-soft: 0.0000 0.0000% 95.2941%;
+    --raise-top: 0.0000 0.0000% 100.0000%;
+    --raise-bottom: 0.0000 0.0000% 98.0392%;
+    --primary-top: 213.3333 13.8462% 12.7451%;
+    --shadow-ink: 217.5000 17.3913% 9.0196%;
+    --depth-lip: 0.0000 0.0000% 100.0000%;
+    --shadow-e1: var(--shadow-sm-offsets) hsl(var(--overlay) / 0.16);
+    --shadow-e2: var(--shadow-md-offsets) hsl(var(--overlay) / 0.16);
+    --shadow-e3: var(--shadow-lg-offsets) hsl(var(--overlay) / 0.16);
+    --shadow-e4: var(--shadow-xl-offsets) hsl(var(--overlay) / 0.16);
     color-scheme: light;
   }
 
@@ -1219,6 +1356,9 @@ html[data-glass] .ave-glass-tint {
   --info: var(--glass-info);
   --info-foreground: var(--glass-info-foreground);
   --emphasis: var(--glass-emphasis);
+  --signal: var(--glass-signal);
+  --signal-fill: var(--glass-signal);
+  --signal-foreground: var(--glass-signal-foreground);
   color: hsl(var(--foreground));
   background-color: hsl(var(--surface) / var(--glass-tint-alpha));
 }

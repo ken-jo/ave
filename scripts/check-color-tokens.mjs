@@ -69,9 +69,6 @@ const CSS_ALLOWED_LINES = new Map([
   // Mask stops: a mask reads only alpha, so opaque black means "fully shown", not a colour on screen.
   ["#000 0.875rem,", "mask stop"],
   ["#000 calc(100% - 0.875rem),", "mask stop"],
-  // The card hairline is deliberately a fixed ink alpha per shell so it weighs the same over any scheme and over glass.
-  ["--hairline: rgb(9 9 11 / 0.07);", "shell hairline ink"],
-  ["--hairline: rgb(255 255 255 / 0.09);", "shell hairline ink"],
 ]);
 
 // Keep this migration allow-list shrink-only.
