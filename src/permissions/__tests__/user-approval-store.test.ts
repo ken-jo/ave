@@ -649,9 +649,10 @@ describe("shared builtin file-write path memory", () => {
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, second, SESSION)).toBeNull();
   });
 
-  it.runIf(process.platform === "win32")("prefers the original project approval and its risk evidence", async () => {
-    const path = join(TEST_HOME, "Note.txt").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
-    const identity = pathMemory(path);
+  it.runIf(process.platform === "win32")("prefers the project approval and its risk evidence across drive spellings", async () => {
+    const path = join(TEST_HOME, "Note.txt").replace(/^[a-z]:/u, drive => drive.toUpperCase());
+    const lowerPath = path.replace(/^[A-Z]:/u, drive => drive.toLowerCase());
+    const identity = pathMemory(lowerPath);
     if (identity.memoryKey === undefined) throw new Error("Fixture write identity is unavailable");
     const originalArgs = '{"content":"project approval"}';
     await recordApproval("write_file", originalArgs, "builtin", {
@@ -665,9 +666,11 @@ describe("shared builtin file-write path memory", () => {
       verdictAtApproval: "medium",
     });
     __resetSessionStoreForTest();
-    const hit = await lookupUserDecision("write_file", originalArgs, "builtin", "user-keyboard", identity, TEST_HOME, SESSION);
-    expect(hit).toMatchObject({ scope: "persistent", verdictAtApproval: "medium", riskCeilingAtApproval: "low" });
-    expect(hit && isExactArgsDecision(hit, originalArgs, "write_file")).toBe(true);
+    for (const spelling of [lowerPath, path]) {
+      const hit = await lookupUserDecision("write_file", originalArgs, "builtin", "user-keyboard", pathMemory(spelling), TEST_HOME, SESSION);
+      expect(hit).toMatchObject({ scope: "persistent", verdictAtApproval: "medium", riskCeilingAtApproval: "low" });
+      expect(hit && isExactArgsDecision(hit, originalArgs, "write_file")).toBe(true);
+    }
   });
 
   it.runIf(process.platform === "win32").each([

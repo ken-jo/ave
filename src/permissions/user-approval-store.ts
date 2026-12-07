@@ -507,15 +507,18 @@ export async function lookupUserDecision(
   }
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);
   const globalKey = globalEntryKey(unscopedKey);
-  // Probe the original spelling first, then the canonical and legacy spellings.
-  const savedKeys = [key, globalKey];
+  // Preserve project precedence across drive spellings, preferring the original spelling within each scope.
+  const savedProjectKeys = [key];
+  const savedGlobalKeys = [globalKey];
   for (const memoryKey of memoryKeyVariants) {
     const variantUnscopedKey = entryKey(toolName, args, source, trustOrigin, { ...approvalCacheKey, memoryKey });
     const variantKey = scopeToWorkingDirectory(variantUnscopedKey, workingDirectoryIdentity);
     if (variantUnscopedKey !== variantKey) denyOnlyKeys.add(variantUnscopedKey);
     if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(variantKey, sessionId));
-    savedKeys.push(variantKey, globalEntryKey(variantUnscopedKey));
+    savedProjectKeys.push(variantKey);
+    savedGlobalKeys.push(globalEntryKey(variantUnscopedKey));
   }
+  const savedKeys = [...savedProjectKeys, ...savedGlobalKeys];
   const keys = [...denyOnlyKeys, ...savedKeys];
   const file = keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
