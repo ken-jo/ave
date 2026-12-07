@@ -43,7 +43,7 @@ import { buildShellRuleApproval, type HostTerminalApprovalBinding } from "./rule
 import { isGitBashBuiltinCommand, resolveGitBashExecutable, type GitBashExecutableProof } from "./rules/git-bash-executable.js";
 import { captureProjectRuleRootBinding, type ProjectRuleRootBinding } from "./rules/project-rule-files.js";
 import type { ShellRuleApproval } from "../shared/permissions-events.js";
-import { captureApprovalWorkingDirectory, captureFileWriteApprovalDirectory, isWindowsFileWriteMemory } from "./user-approval-store.js";
+import { captureApprovalWorkingDirectory } from "./user-approval-store.js";
 import { matchesPluginReadjudicationBasis, type PluginReadjudicationBasis } from "./plugin-readjudication-evidence.js";
 import type { PluginReadjudicationEvidence } from "../shared/permissions-events.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
@@ -1815,13 +1815,12 @@ export class ApprovalGate {
     const boundShellCwd = shellDirectory?.binding.cwdIdentity?.realpath;
     const { workingDirectory, persistentAllowAllowed, readjudication, shellRule, shellRuleProjectRoot, gitBashExecutable } = withLocalityDecision(() => {
       const shellRuleCwd = boundShellCwd ?? req.evaluationContext?.executionCwd;
-      let workingDirectory: ReturnType<typeof captureFileWriteApprovalDirectory>;
-      if (canRememberRequest) {
-        const memoryKey = req.approvalMemory?.kind === "key" ? req.approvalMemory.key : undefined;
-        workingDirectory = isWindowsFileWriteMemory(memoryKey)
-          ? (shellRuleCwd ? captureFileWriteApprovalDirectory(shellRuleCwd) : undefined)
-          : verifiedApprovalBasis?.workingDirectory ?? (shellRuleCwd ? captureApprovalWorkingDirectory(shellRuleCwd) : undefined);
-      }
+      const workingDirectory = canRememberRequest
+        ? verifiedApprovalBasis?.workingDirectory ?? (shellRuleCwd
+            ? captureApprovalWorkingDirectory(
+              shellRuleCwd, req.approvalMemory?.kind === "key" ? req.approvalMemory.key : undefined,
+            ) : undefined)
+        : undefined;
       const persistentAllowAllowed = canRememberRequest && workingDirectory !== undefined;
       const readjudication = persistentAllowAllowed && verdictAtApproval === "high" &&
         req.source === "plugin" && req.evaluationContext?.headless === false &&

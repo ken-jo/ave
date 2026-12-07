@@ -7,8 +7,6 @@ import type { PermissionReviewEvent } from "../../shared/permission-review-statu
 import type { ApprovalMemory, ApprovalMemoryScope } from "../../shared/permissions-events.js";
 import { matchesMcpToolApprovalMemory } from "../../shared/mcp-tool-approval.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
-import { projectRootKey } from "../../shared/project-identity.js";
-import { resolvePhysicalFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { parsePatchEnvelope } from "../../shared/patch-envelope.js";
 import type { Tool } from "../base.js";
 import { preserveUserOwnedBrowserScope } from "../../permissions/user-owned-browser-scope.js";
@@ -77,21 +75,7 @@ function approvalMemoryForScope(
     : getHostShellExecutionPlanCacheIdentity(hostShellExecutionPlan);
   // Cached origin policy must use the live tab/document, never select a stale target.
   // Terminal decisions bind command, terminal, and directory to identify the sealed host target.
-  const isFileWritePath = tool.source === "builtin" && scope.kind === "path" && executionPlan === null
-    && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(tool.name);
-  let fileWriteScope: { kind: "path"; path: string; nativePath: string } | undefined;
-  if (isFileWritePath && scope.kind === "path" && process.platform === "win32") {
-    // Keep case-distinct files apart in Windows directories that opt into case sensitivity.
-    // Canonicalize the existing ancestor while preserving the case of any new components.
-    let nativePath = scope.path;
-    try {
-      nativePath = resolvePhysicalFilesystemPath(scope.path, "", Number.POSITIVE_INFINITY);
-    } catch {
-      // An unverified spelling only shares the key with the same spelling.
-    }
-    fileWriteScope = { ...scope, path: projectRootKey(scope.path) ?? scope.path, nativePath };
-  }
-  const memoryScope = fileWriteScope ?? (scope.kind === "browser-origin"
+  const memoryScope = scope.kind === "browser-origin"
     ? { kind: scope.kind, origin: scope.origin, tabOpener: scope.tabOpener }
     : scope.kind === "browser-agent-tabs" ? { kind: scope.kind }
       : scope.kind === "terminal-command" ? {
@@ -109,7 +93,7 @@ function approvalMemoryForScope(
         cwdInode: scope.cwdInode,
         controlGeneration: scope.controlGeneration,
       }
-        : scope);
+        : scope;
   const patch = tool.source === "builtin" && tool.name === "apply_patch" && typeof input.patch === "string"
     ? parsePatchEnvelope(input.patch) : undefined;
   const deletesFile = patch?.ok === true && patch.operations.some((operation) => operation.kind === "delete");
@@ -118,7 +102,9 @@ function approvalMemoryForScope(
   if (frozenScope.kind === "browser-origin") preserveUserOwnedBrowserScope(scope, frozenScope);
   return Object.freeze({
     kind: "key",
-    key: `${isFileWritePath ? "file-write-path" : memoryTool}:${canonicalStringify({ scope: memoryScope, executionPlan })}`,
+    key: `${tool.source === "builtin" && scope.kind === "path" && executionPlan === null
+      && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(tool.name)
+      ? "file-write-path" : memoryTool}:${canonicalStringify({ scope: memoryScope, executionPlan })}`,
     scope: frozenScope,
   });
 }

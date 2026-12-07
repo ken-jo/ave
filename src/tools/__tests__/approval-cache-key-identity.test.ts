@@ -5,9 +5,7 @@ import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite
 import { configureHostResources } from "../../main/host-resources.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import * as filesystemPath from "../../shared/shell-filesystem-path.js";
-import * as shellDirectory from "../../permissions/shell-working-directory-identity.js";
+import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -19,8 +17,6 @@ import {
   approvalCacheKeyIdentity,
   canonicalStringify,
   captureApprovalWorkingDirectory,
-  captureFileWriteApprovalDirectory,
-  type ApprovalCacheKeyIdentity,
   getUserApprovalGeneration,
   lookupUserDecision,
   recordApproval,
@@ -30,7 +26,6 @@ import type { Tool } from "../base.js";
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { ApplyPatchTool, DeleteFileTool, EditFileTool, MoveFileTool, MultiEditTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
-import { tryUserApprovalMemorySkip } from "../pipeline/approval-memory-skip.js";
 import { approvalIdentityFor } from "../pipeline/display-mask.js";
 import { ToolRegistry } from "../registry.js";
 import { createRoutineScheduleTool } from "../routine-schedule.js";
@@ -38,7 +33,7 @@ import { createWebFetchTool } from "../web-fetch.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { t } from "../../i18n/index.js";
 
-type CardAnswer = "allow-once" | "allow-session" | "allow-always" | "deny-exact" | "deny-once";
+type CardAnswer = "allow-once" | "allow-session" | "allow-always" | "deny-once" | "deny-exact";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -74,7 +69,7 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
   function harness(
     tools: Tool[],
     answer: () => CardAnswer = () => "allow-session",
-    options: { reviewer?: boolean } = {},
+    options: { reviewer?: boolean; savedScope?: "persistent" | "global" } = {},
   ) {
     const registry = new ToolRegistry();
     for (const tool of tools) registry.register(tool);
@@ -109,10 +104,10 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
           const remember = choice === "deny-exact" || (choice === "allow-session" && snapshot.persistentAllowAllowed);
           const record = (guard?: Parameters<typeof recordApproval>[4]) => recordApproval(snapshot.toolName, canonicalStringify(snapshot.args), snapshot.source, {
             decision: choice === "deny-exact" ? "deny" : "allow",
-            scope: choice === "allow-session" ? "session" : "persistent",
+            scope: choice === "allow-session" ? "session" : options.savedScope ?? "persistent",
             // As the record handler does: a session allow is the root conversation's.
             ...(choice === "allow-session" ? { sessionId: snapshot.sessionId } : {}),
-            ...(choice === "allow-always" ? { projectCwd: snapshot.projectCwd } : {}),
+            ...(choice === "allow-always" && options.savedScope !== "global" ? { projectCwd: snapshot.projectCwd } : {}),
             verdictAtApproval: snapshot.verdictAtApproval,
             nlJustification: null,
             trustOrigin: snapshot.trustOrigin,
@@ -128,7 +123,7 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
             expect(gate.stageAllowSave(request.id, async (guard) => {
               const from = getUserApprovalGeneration();
               await record(guard);
-              return { ok: true, store: "exact", from, to: getUserApprovalGeneration(), scope: "persistent" };
+              return { ok: true, store: "exact", from, to: getUserApprovalGeneration(), scope: options.savedScope ?? "persistent" };
             })).toBe(true);
           }
           gate.resolveFromDesktopRenderer(request.id, {
@@ -166,179 +161,59 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     return { cards, run, reviewedUrls, reviewedTools, approvalInputs, manager };
   }
 
-  it.skipIf(process.platform !== "win32")("reuses a project write approval across Windows project spellings", async () => {
-    const slashCwd = dir.toLowerCase().replaceAll("\\", "/");
-    const nativeCwd = dir.replace(/^[a-z]:/i, (drive) => drive.toUpperCase());
-    let first = true;
-    const tool = new WriteFileTool();
-    const { cards, run } = harness([tool, new ReadFileTool()], () => {
-      if (!first) return "deny-once";
-      first = false;
-      return "allow-always";
-    }, { reviewer: false });
-    const input = { path: "chat-w.txt", content: "approved content" };
+  const lowerDrive = (path: string) => path.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase());
+  const upperDrive = (path: string) => path.replace(/^[a-z]:/u, (drive) => drive.toUpperCase());
 
-    expect((await run("write_file", input, "llm-tool-arg", slashCwd)).is_error).toBeUndefined();
-    expect(cards).toHaveLength(1);
-    const lookup = async (cwd: string) => {
-      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
-      return lookupUserDecision(tool.name, canonicalStringify(input), tool.source, "llm-tool-arg",
-        approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), cwd);
-    };
-    expect(await lookup(slashCwd)).toMatchObject({
-      decision: "allow", scope: "persistent", approvalCacheKey: `write_file:path:${slashCwd}/${input.path}`,
-    });
-    expect.soft(await lookup(nativeCwd)).toMatchObject({ decision: "allow", scope: "persistent" });
-    const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, nativeCwd);
-    expect.soft(await tryUserApprovalMemorySkip(tool.name, tool.source, tool.category, tool.pathFields, input,
-      nativeCwd, [nativeCwd], [], userPermissionContext({ trustOrigin: "llm-tool-arg", approvalMemory }),
-      approvalCacheKey, {}, "raw-project-root")).toMatchObject({ decision: "allow" });
-    expect((await run("read_file", { path: input.path }, "llm-tool-arg", nativeCwd)).is_error).toBeUndefined();
-    expect((await run("write_file", input, "llm-tool-arg", nativeCwd)).is_error).toBeUndefined();
-    expect(cards).toHaveLength(1);
-  });
-
-  it.runIf(process.platform === "win32")("requires the same physical project identity for saved file-write approval", async () => {
-    const cwd = dir.toLowerCase().replaceAll("\\", "/");
-    const otherProject = join(dirname(dir), basename(dir).toUpperCase());
-    const nativeCapture = shellDirectory.captureShellWorkingDirectoryIdentity;
-    const physical = nativeCapture(cwd);
-    if (physical === undefined) throw new Error("Fixture directory identity is unavailable");
-    // Model the two file IDs returned by a case-sensitive directory. This host's temp parent is case-insensitive.
-    const directoryEvidence = vi.spyOn(shellDirectory, "captureShellWorkingDirectoryIdentity")
-      .mockImplementation((path, batch) => path === otherProject
-        ? { realpath: otherProject, dev: physical.dev, ino: physical.ino + 1n }
-        : nativeCapture(path, batch));
-    try {
-      const tool = new WriteFileTool();
-      const { run } = harness([tool], () => "allow-always", { reviewer: false });
-      const input = { path: join(dir, "shared.txt"), content: "saved" };
-      expect((await run("write_file", input, "llm-tool-arg", cwd)).is_error).toBeUndefined();
-      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
-      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
-      const lookup = (project: string) => lookupUserDecision(tool.name, canonicalStringify(input), tool.source,
-        "llm-tool-arg", identity, project);
-      expect(await lookup(dir)).toMatchObject({ decision: "allow" });
-      expect(await lookup(otherProject)).toBeNull();
-    } finally {
-      directoryEvidence.mockRestore();
-    }
-  });
-
-  it.runIf(process.platform === "win32").each(["uppercase drive", "equivalent casing", "unproven casing"])(
-    "checks an older deny with %s before using a remembered write",
-    async (spelling) => {
-      const cwd = dir.toLowerCase().replaceAll("\\", "/");
-      const tool = new WriteFileTool();
-      const { run } = harness([tool], () => "allow-always", { reviewer: false });
-      const input = { path: "shared.txt", content: "saved" };
-      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
-      const args = canonicalStringify(input);
-      const trustOrigin = "llm-tool-arg";
-      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
-      const lookup = () => lookupUserDecision(tool.name, args, tool.source, trustOrigin, identity, cwd);
-      expect((await run("write_file", input, trustOrigin, cwd)).is_error).toBeUndefined();
-      expect(await lookup()).toMatchObject({ decision: "allow" });
-
-      const path = `${cwd}/${input.path}`;
-      const legacyPath = spelling === "uppercase drive" ? `${path.charAt(0).toUpperCase()}${path.slice(1)}` : path.toUpperCase();
-      const scope = { kind: "path", path: legacyPath };
-      await recordApproval(tool.name, args, tool.source, {
-        scope: "persistent", decision: "deny", nlJustification: null, verdictAtApproval: "low", trustOrigin,
-        approvalCacheKey: {
-          ...(spelling === "unproven casing" ? {} : { key: `write_file:path:${legacyPath}` }),
-          memoryKey: `file-write-path:${canonicalStringify({ scope, executionPlan: null })}`,
-        },
-      });
+  it.runIf(process.platform === "win32").each(["persistent", "global"] as const)(
+    "reuses a %s write approval when only the drive letter changes",
+    async (savedScope) => {
+      let first = true;
+      const { cards, run } = harness([new WriteFileTool()], () => {
+        if (!first) return "deny-once";
+        first = false;
+        return "allow-always";
+      }, { reviewer: false, savedScope });
+      const input = { path: "Note.txt", content: "approved content" };
+      expect((await run("write_file", input, "llm-tool-arg", lowerDrive(dir))).is_error).toBeUndefined();
+      expect(cards).toHaveLength(1);
       __resetSessionStoreForTest();
-      const remembered = await lookup();
-      if (spelling !== "unproven casing") expect(remembered).toMatchObject({ decision: "deny" });
-      else expect(remembered).toBeNull();
+
+      expect((await run("write_file", input, "llm-tool-arg", upperDrive(dir))).is_error).toBeUndefined();
+      expect(cards).toHaveLength(1);
+      expect((await run("write_file", { ...input, path: "note.txt" }, "llm-tool-arg", upperDrive(dir))).is_error).toBe(true);
+      expect(cards).toHaveLength(2);
     },
   );
 
   it.runIf(process.platform === "win32").each(["persistent", "global"] as const)(
-    "reuses an existing %s write approval for its original request",
+    "reuses a saved %s write on its original key, with either saved deny taking precedence",
     async (scope) => {
-      const cwd = dir.toLowerCase().replaceAll("\\", "/");
-      const input = { path: "existing.txt", content: "approved content" };
+      const cwd = lowerDrive(dir);
+      const input = { path: "Note.txt", content: "approved content" };
       const tool = new WriteFileTool();
-      const trustOrigin = "llm-tool-arg";
       const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
       if (approvalMemory.kind !== "key") throw new Error("Expected file-write memory");
-      const project = captureApprovalWorkingDirectory(cwd);
-      await recordApproval(tool.name, canonicalStringify(input), tool.source, {
-        scope, decision: "allow", nlJustification: null, verdictAtApproval: "high",
-        riskCeilingAtApproval: "medium", trustOrigin,
-        ...(scope === "persistent" ? { projectCwd: project.path, workingDirectoryIdentity: project.identity } : {}),
-        approvalCacheKey: {
-          key: approvalCacheKey,
-          memoryKey: `file-write-path:${canonicalStringify({ scope: approvalMemory.scope, executionPlan: null })}`,
-        },
-      });
-      __resetSessionStoreForTest();
-
-      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
-      expect(await lookupUserDecision(tool.name, canonicalStringify(input), tool.source, "user-keyboard", identity, cwd)).toBeNull();
-      const { cards, run } = harness([tool], () => "deny-once", { reviewer: false });
-      expect((await run(tool.name, input, trustOrigin, cwd)).is_error).toBeUndefined();
-      expect(cards).toHaveLength(0);
-    },
-  );
-
-  it.runIf(process.platform === "win32").each(["current", "original"] as const)(
-    "keeps the %s deny on its own file in a case-sensitive directory",
-    async (format) => {
-      const cwd = dir.toLowerCase().replaceAll("\\", "/");
-      const deniedInput = { path: "Note.txt", content: "denied" };
-      const allowedInput = { path: "note.txt", content: "allowed" };
+      const args = canonicalStringify(input);
       const trustOrigin = "llm-tool-arg";
-      const tool = new WriteFileTool();
-      // Use two real file IDs without changing the host directory’s case-sensitivity setting.
-      const physicalDeny = join(dir, "denied-target.txt");
-      const physicalAllow = join(dir, "allowed-target.txt");
-      writeFileSync(physicalDeny, "denied");
-      writeFileSync(physicalAllow, "allowed");
-      const nativeResolve = filesystemPath.resolvePhysicalFilesystemPath;
-      const fixtureSpelling = (path: string) => path.replaceAll("\\", "/");
-      const native = vi.spyOn(filesystemPath, "resolvePhysicalFilesystemPath")
-        .mockImplementation((path, base, limit) => fixtureSpelling(path) === `${cwd}/Note.txt` ? physicalDeny
-          : fixtureSpelling(path) === `${cwd}/note.txt` ? physicalAllow : nativeResolve(path, base, limit));
-      try {
-        const getIdentity = (input: Record<string, unknown>) => approvalIdentityFor(tool, input, cwd);
-        const project = captureApprovalWorkingDirectory(cwd);
-        const directory = captureFileWriteApprovalDirectory(cwd);
-        if (directory === undefined) throw new Error("Expected physical project identity");
-        const denied = await getIdentity(deniedInput);
-        const allowed = await getIdentity(allowedInput);
-        if (denied.approvalMemory.kind !== "key") throw new Error("Expected file-write memory");
-        const write = (input: Record<string, unknown>, identity: ApprovalCacheKeyIdentity | undefined,
-          decision: "allow" | "deny", workingDirectory: typeof project) => recordApproval(tool.name, canonicalStringify(input), tool.source, {
-          scope: "persistent", decision, nlJustification: null, verdictAtApproval: "medium", trustOrigin,
-          approvalCacheKey: identity, projectCwd: workingDirectory.path, workingDirectoryIdentity: workingDirectory.identity,
-        });
-        const deniedIdentity = approvalCacheKeyIdentity(denied.approvalCacheKey, denied.approvalMemory);
-        const allowedIdentity = approvalCacheKeyIdentity(allowed.approvalCacheKey, allowed.approvalMemory);
-        await write(deniedInput, format === "current" ? deniedIdentity : {
-          key: denied.approvalCacheKey,
-          memoryKey: `file-write-path:${canonicalStringify({ scope: denied.approvalMemory.scope, executionPlan: null })}`,
-        }, "deny", format === "current" ? directory : project);
-        await write(allowedInput, allowedIdentity, "allow", directory);
-        __resetSessionStoreForTest();
+      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
+      const original = { key: approvalCacheKey, memoryKey: approvalMemory.key };
+      const record = (decision: "allow" | "deny", key: typeof identity) => recordApproval(tool.name, args, tool.source, {
+        scope, decision, nlJustification: null, verdictAtApproval: "medium", trustOrigin, approvalCacheKey: key,
+        ...(scope === "persistent" ? { workingDirectoryIdentity: captureApprovalWorkingDirectory(cwd).identity } : {}),
+      });
+      const lookup = (project = cwd) => lookupUserDecision(tool.name, args, tool.source, trustOrigin, identity, project);
 
-        const lookup = (input: Record<string, unknown>, identity: ApprovalCacheKeyIdentity | undefined) =>
-          lookupUserDecision(tool.name, canonicalStringify(input), tool.source, trustOrigin, identity, cwd);
-        expect(await lookup(deniedInput, deniedIdentity)).toMatchObject({ decision: "deny" });
-        expect(await lookup(allowedInput, allowedIdentity)).toMatchObject({ decision: "allow" });
-        // Two spellings with one native binding still respect the denial.
-        native.mockImplementation((path, base, limit) => fixtureSpelling(path) === `${cwd}/Note.txt` || fixtureSpelling(path) === `${cwd}/note.txt`
-          ? physicalDeny : nativeResolve(path, base, limit));
-        const alias = await getIdentity(allowedInput);
-        expect(await lookup(allowedInput, approvalCacheKeyIdentity(alias.approvalCacheKey, alias.approvalMemory)))
-          .toMatchObject({ decision: "deny" });
-      } finally {
-        native.mockRestore();
-      }
+      await record("allow", original);
+      __resetSessionStoreForTest();
+      expect(await lookup()).toMatchObject({ decision: "allow" });
+      await record("deny", identity);
+      __resetSessionStoreForTest();
+      expect(await lookup()).toMatchObject({ decision: "deny" });
+      await record("deny", original);
+      await record("allow", identity);
+      __resetSessionStoreForTest();
+      expect(await lookup()).toMatchObject({ decision: "deny" });
+      if (scope === "persistent") expect(await lookup(join(dir, "other-project"))).toBeNull();
     },
   );
 

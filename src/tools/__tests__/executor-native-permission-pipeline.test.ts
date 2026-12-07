@@ -30,8 +30,7 @@ import { caseFoldForMatch, foldCanonicalPathSeparators, isAdmissionDeniedPath, a
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { buildApprovalScopeOptions } from "../../permissions/approval-scope-options.js";
 import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, captureFileWriteApprovalDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { modelShellPath } from "../../shared/shell-native-path.js";
 import { HostExitAbortError } from "../../shared/host-exit-abort.js";
@@ -62,8 +61,6 @@ let readTool: ReadFileTool;
 let writeTool: WriteFileTool;
 
 let restoreKeyInspection: () => void = () => undefined;
-withSourceHostResources();
-
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "ave-native-permission-")));
   project = join(root, "project");
@@ -424,11 +421,9 @@ describe("native invocation permission evidence", () => {
     const path = join(root, "remembered-outside.txt");
     const input = { path, content: "remembered outside effect" };
     const identity = await approvalIdentityFor(writeTool, input, project, undefined, sessionId);
-    const directory = process.platform === "win32" ? captureFileWriteApprovalDirectory(project) : captureApprovalWorkingDirectory(project);
-    if (directory === undefined) throw new Error("Fixture directory identity is unavailable");
     await recordApproval(writeTool.name, canonicalStringify(input), "builtin", {
       scope: "session", sessionId, verdictAtApproval: "high", nlJustification: null, trustOrigin: "user-keyboard",
-      workingDirectoryIdentity: directory.identity,
+      workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
       approvalCacheKey: approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory),
     });
     const [result] = await run(executor(), writeTool.name, input, { headless: true });
@@ -679,11 +674,9 @@ describe("native invocation permission evidence", () => {
     await writeFile(path, "[core]\nrepositoryformatversion = 0\n");
     const input = { path, content: "unapproved control change" };
     const identity = await approvalIdentityFor(writeTool, input, project, undefined, sessionId);
-    const directory = process.platform === "win32" ? captureFileWriteApprovalDirectory(project) : captureApprovalWorkingDirectory(project);
-    if (directory === undefined) throw new Error("Fixture directory identity is unavailable");
     await recordApproval("write_file", canonicalStringify(input), "builtin", {
       scope: "session", sessionId, verdictAtApproval: "low", nlJustification: null, trustOrigin: "user-keyboard",
-      workingDirectoryIdentity: directory.identity,
+      workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
       approvalCacheKey: approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory),
     });
     const execute = vi.spyOn(writeTool, "execute");

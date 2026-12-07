@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rm, mkdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
+
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 withSourceHostResources();
@@ -16,7 +17,6 @@ process.env.AVE_HOME = TEST_HOME;
 import {
   approvalCacheKeyIdentity,
   captureApprovalWorkingDirectory,
-  captureFileWriteApprovalDirectory,
   isExactArgsDecision,
   recordApproval,
   lookupApproval,
@@ -642,10 +642,8 @@ describe("shared builtin file-write path memory", () => {
     await mkdir(first);
     await mkdir(second);
     const memory = pathMemory(join(TEST_HOME, "target.txt"));
-    const directory = process.platform === "win32" ? captureFileWriteApprovalDirectory(first) : captureApprovalWorkingDirectory(first);
-    if (directory === undefined) throw new Error("Fixture directory identity is unavailable");
     await recordApproval("write_file", '{}', "builtin", {
-      ...allow, approvalCacheKey: memory, workingDirectoryIdentity: directory.identity,
+      ...allow, approvalCacheKey: memory, workingDirectoryIdentity: captureApprovalWorkingDirectory(first).identity,
     });
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, first, SESSION)).not.toBeNull();
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, second, SESSION)).toBeNull();
@@ -670,8 +668,7 @@ describe("shared builtin file-write path memory", () => {
       ...persistent, decision: "deny", approvalCacheKey: patchMemory,
       workingDirectoryIdentity: captureApprovalWorkingDirectory(first).identity,
     });
-    const directory = captureFileWriteApprovalDirectory(second);
-    if (directory === undefined) throw new Error("Fixture directory identity is unavailable");
+    const directory = captureApprovalWorkingDirectory(second);
     for (const path of [overlap, disjoint]) {
       await recordApproval("write_file", '{}', "builtin", {
         ...persistent, approvalCacheKey: pathMemory(path), workingDirectoryIdentity: directory.identity,
