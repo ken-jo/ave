@@ -49,7 +49,7 @@ export function approvalAge(arrivedAt: string | null, now: number): string | nul
 
 /** The footer's fact: how long the listed items have waited on average, or null when none of them carries an arrival time
  * (a navigation item has none) — then the fact is left out rather than guessed. */
-export function averageWait(items: readonly WorkApprovalView[], now: number): string | null {
+function averageWait(items: readonly WorkApprovalView[], now: number): string | null {
   const waits: number[] = [];
   for (const item of items) {
     if (!("arrivedAt" in item) || item.arrivedAt === null) continue;
