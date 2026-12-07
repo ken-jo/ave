@@ -547,11 +547,13 @@ test('a short split pane keeps the covering dock and a lane approval apart, ever
   mainWindow,
 }) => {
   const sessionId = await currentSessionId(mainWindow);
-  // Two rows in a 620px window leave each pane too short to stack the card above its composer.
-  await setWindowSize(app, 1200, 620, mainWindow);
+  // Split into two rows while the window has room, then shrink it so each row sits at the pane height floor:
+  // too short to stack the card above its composer.
+  await setWindowSize(app, 1200, 760, mainWindow);
   await mainWindow.getByTestId('pane-split').first().click();
-  await mainWindow.getByTestId('pane-split-row').click();
+  await mainWindow.getByTestId('pane-split-column').click();
   await expect(mainWindow.getByTestId('pane')).toHaveCount(2);
+  await setWindowSize(app, 1200, 620, mainWindow);
 
   await withPageWindow(app, mainWindow, (win, sid) => {
     win.webContents.send('ave:approval:request', {
@@ -579,7 +581,8 @@ test('a short split pane keeps the covering dock and a lane approval apart, ever
   });
   const laneCard = pane.getByTestId('approval-lane-card');
   await expect(laneCard).toBeVisible();
-  await expectDockOverComposerContract(dock, composerDock, 'over-composer');
+  await expect(dock).toHaveAttribute('data-approval-dock-placement', 'over-composer');
+  await expect(composerDock).toHaveAttribute('inert', '');
   // The two never overlap, and each card's decisions come into reach by scrolling that card alone.
   await expect.poll(() => mainWindow.evaluate((ids) => {
     const dockRoot = document.querySelector<HTMLElement>('[data-testid="approval-dock"]');
