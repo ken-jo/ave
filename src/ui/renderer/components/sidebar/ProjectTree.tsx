@@ -33,12 +33,16 @@ import {
   sessionBranchExpanded,
   GROUP_PAGE_SIZE,
   sessionEntryKey,
+  surfaceTabIdOfKey,
   TREE_PAGE_SIZE,
   treeEntries,
   type TreeBucket,
   type TreeEntry,
 } from "./project-tree-model.js";
-import { SurfaceRow, TREE_ROW_FOCUS_CLASS, type TreeRowProps } from "./SurfaceRow.js";
+import { SurfaceRow, TREE_ROW_FOCUS_CLASS, treeRowTone, type TreeRowProps } from "./SurfaceRow.js";
+import { SelectionPlate, plateRow, useListPlate } from "./SelectionPlate.js";
+import { Reorder, flipItem } from "../../../../components/ui/motion/reorder.js";
+import { claimRestoredArrival } from "../../preview/main-layout-restore.js";
 import { continuationGuides, TreeIndentGuides, treeGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
 
 /** What assistive tech reads for each family's glyph. */
@@ -220,6 +224,8 @@ function SessionRow({
       aria-expanded={expanded}
       tabIndex={tree.tabIndex}
       data-tree-key={tree.treeKey}
+      {...plateRow(tree.treeKey)}
+      {...flipItem(tree.treeKey)}
       data-testid={`sidebar-row-session-${session.id}`}
       aria-describedby={rowPreview["aria-describedby"]}
       onFocus={(event) => { if (event.target === event.currentTarget) tree.onFocusRow(tree.treeKey); rowPreview.onFocus?.(event); }}
@@ -229,9 +235,7 @@ function SessionRow({
       className={[
         "group relative flex w-full min-w-0 items-center rounded-md transition-colors",
         TREE_ROW_FOCUS_CLASS,
-        active
-          ? "bg-primary/(--opacity-subtle) text-primary"
-          : "text-muted-foreground hover:bg-muted hover:text-foreground",
+        treeRowTone(active, tree.plated),
       ].join(" ")}
       data-archived={archived ? "true" : undefined}
       data-session-context={session.context ? "true" : undefined}
@@ -467,6 +471,8 @@ export interface ProjectTreeProps {
   onSetProjectExpanded: (root: string, expanded: boolean) => void;
   addFlow: SidebarAddFlow;
   sessions: SessionSummary[];
+  /** Main answered the first session query: the rows before it are a loading list, the first ones after it restored. */
+  sessionsLoaded: boolean;
   hiddenRoots?: Record<string, number>;
   hasArchived?: boolean;
   visibleSurfaceIds?: string[];
@@ -519,6 +525,12 @@ export interface ProjectTreeProps {
  * under time headers, or every project as a folding group. It is one `role="tree"` with a roving tabindex: Tab enters at
  * one row and leaves in one step, and the arrow keys, Home and End, Enter, ⌥Enter, F2 and the menu key work the rows.
  */
+/** A surface row arriving because the saved layout put it back, not because something opened it (claimed once). */
+function restoredSurfaceArrival(key: string): boolean {
+  const tabId = surfaceTabIdOfKey(key);
+  return tabId !== null && claimRestoredArrival(tabId);
+}
+
 export function ProjectTree({
   selectedProject,
   projects,
@@ -527,6 +539,7 @@ export function ProjectTree({
   onSetProjectExpanded,
   addFlow,
   sessions,
+  sessionsLoaded,
   hiddenRoots = {},
   hasArchived = false,
   visibleSurfaceIds,
@@ -698,6 +711,10 @@ export function ProjectTree({
   const currentKey = conversationSurfaceVisible && currentSessionId
     ? sessionEntryKey(currentSessionId)
     : activeSurface && isSurfaceVisible?.(activeSurface.tabId) ? `surface:${activeSurface.tabId}` : undefined;
+  // The one selection the plate follows: an open sub-agent, else the conversation or surface the window shows. A second row
+  // that is also selected (the conversation behind an open sub-agent) raises itself.
+  const plateKey = activeSubAgentSessionId ? sessionEntryKey(activeSubAgentSessionId) : currentKey ?? null;
+  const plateRef = useListPlate(treeRef, plateKey);
   const rovingKey = focusKey !== null && rowKeys.includes(focusKey)
     ? focusKey
     : currentKey !== undefined && rowKeys.includes(currentKey) ? currentKey : rowKeys[0];
@@ -718,7 +735,7 @@ export function ProjectTree({
     // Only when focus was lost with the row; focus the user moved elsewhere stays there.
     const active = document.activeElement;
     if (active !== null && active !== document.body && active.isConnected) return;
-    const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])]
+    const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]:not([data-motion-exiting])') ?? [])]
       .find((each) => each.dataset.treeKey === neighbour);
     row?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the row set changes
@@ -731,11 +748,12 @@ export function ProjectTree({
     level,
     guides: lineGuides(key),
     onFocusRow: setFocusKey,
+    plated: key === plateKey,
   });
   /** Put focus back on a row once a rename it held has closed. */
   const refocusRow = (key: string) => {
     setTimeout(() => {
-      const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])]
+      const row = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]:not([data-motion-exiting])') ?? [])]
         .find((each) => each.dataset.treeKey === key);
       row?.focus();
     }, 0);
@@ -1209,7 +1227,7 @@ export function ProjectTree({
     const row = event.target as HTMLElement;
     // Keys typed into a rename field, or pressed on a row's own button, are theirs.
     if (row.getAttribute("role") !== "treeitem") return;
-    const items = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])];
+    const items = [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]:not([data-motion-exiting])') ?? [])];
     const index = items.indexOf(row);
     const rowActions = keyActions.current.get(row.dataset.treeKey ?? "");
     const focusAt = (next: number) => items[Math.max(0, Math.min(items.length - 1, next))]?.focus();
@@ -1357,9 +1375,17 @@ export function ProjectTree({
         aria-label={t("sidebar.treeAriaLabel", { project: label })}
         data-testid="sidebar-tree"
         onKeyDown={onTreeKeyDown}
-        className="min-w-0 space-y-0.5"
+        className="relative min-w-0 space-y-0.5"
       >
-        {renderLines(lines)}
+        <SelectionPlate ref={plateRef} />
+        {/* Conversations and surfaces move to their new place when the list reorders (a chat that just answered rises to
+            the top), arrivals rise in and leavers fade out (Motion row 7). The list the window opens on, a project switch
+            the pane bindings arriving and the first session list arriving are each a new population, and so is an update
+            that brings in a surface the saved layout put back (its pane's store takes it after first paint): restored lists
+            stay still. */}
+        <Reorder scopeKey={`${selectedProject?.projectRoot ?? "*"}|${bindingsLoaded ? "bound" : "unbound"}|${sessionsLoaded ? "loaded" : "loading"}`} restoredArrival={restoredSurfaceArrival} className="space-y-0.5">
+          {renderLines(lines)}
+        </Reorder>
       </div>
       {/* Offered only once something IS archived. A permanent toggle for an empty archive is a control that never does
           anything. */}

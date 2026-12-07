@@ -11,6 +11,7 @@ import { getSideTabsSink } from "../preview/surface-moves.js";
 import { subscribeWebSurfaceLocations, webSurfaceLocation } from "../preview/web-surfaces.js";
 import {
   emitMainLayoutChange,
+  noteRestoredArrivals,
   restorableLayout,
   restoredMainSurface,
   stageRestoredLayout,
@@ -59,6 +60,7 @@ function applyLayout(layout: RestorableLayout, chatGroups: ChatGroupsForLayout, 
   reserveTabIds([...main, ...sideTabs].map((surface) => surface.tabId));
   const terminals = [...main.filter(isSavedTerminalOrPage), ...sideTabs].filter((surface) => surface.kind === "terminal");
   stageRestoredLayout({ sideTabs: layout.sideTabs, terminals });
+  noteRestoredArrivals([...main, ...sideTabs].map((surface) => surface.tabId));
   restoreSurfaceUsedAt(main);
   for (const surface of main) mainSurfaces.adopt(restoredMainSurface(surface));
   const content: Record<string, ViewLocation> = {};

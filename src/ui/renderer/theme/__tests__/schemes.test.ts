@@ -80,7 +80,11 @@ const DECORATIVE_PAIRS = [
  * minimum for a visible step, not a WCAG figure.
  */
 const DEPTH_SEPARATION = 1.06;
-const DEPTH_PAIRS = [["sink", "surface-main"], ["card", "canvas"], ["sink-soft", "surface-main"]] as const satisfies readonly (readonly [RoleName, RoleName])[];
+const DEPTH_PAIRS = [
+  ["sink", "surface-main"], ["card", "canvas"], ["sink-soft", "surface-main"],
+  // The main panel sits on the canvas, and cards sit beside and on it: both are neighbouring grounds too.
+  ["surface-main", "canvas"], ["card", "surface-main"],
+] as const satisfies readonly (readonly [RoleName, RoleName])[];
 /**
  * Danger and approval are never restyled by a design direction: their resolved values, and the glass variants, before
  * the depth grounds and the signal arrived. [destructive, its ink, warning, its ink, then the same four on glass].

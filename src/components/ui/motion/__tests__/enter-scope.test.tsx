@@ -70,7 +70,8 @@ describe("EnterScope", () => {
     const view = render(<Surface scope="saved:live" ids={["0", "1", "2", "3"]} mounted={["0", "3"]} />);
     view.rerender(<Surface scope="saved:live" ids={["0", "1", "2", "3"]} />);
     expect(entering(view.container)).toEqual([]);
-    // A live arrival inside a still-collapsed group is new when it finally mounts.
+    // A live arrival inside a still-collapsed group is known from the commit that brought it, so it does not enter when the
+    // group later expands and it finally mounts.
     view.rerender(<Surface scope="saved:live" ids={["0", "1", "2", "3", "4"]} mounted={["0", "3"]} />);
     view.rerender(<Surface scope="saved:live" ids={["0", "1", "2", "3", "4"]} />);
     expect(entering(view.container)).toEqual([]);

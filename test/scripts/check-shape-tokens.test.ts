@@ -26,7 +26,7 @@ describe("check-shape-tokens", () => {
     const root = createRoot({
       "src/ui/renderer/Card.tsx": [
         `const a = "rounded-lg border bg-card shadow-e1 hover:shadow-e2";`,
-        `const b = "shadow-none shadow-(--elevation-pane) shadow-[var(--elevation-raised)] shadow-spotlight";`,
+        `const b = "shadow-none shadow-(--depth-plane) shadow-[var(--elevation-floating)] shadow-spotlight";`,
         `const c = "rounded-(--shape-radius-xs) rounded-[inherit] rounded-[calc(var(--radius)*0.6)] rounded-control-sm rounded-xl";`,
         `const d = { "--shadow-sm-offsets": "0 1px 2px" };`,
         `if (mode === "shadow") { /* the shadow mode */ }`,

@@ -126,6 +126,7 @@ describe("Tutorial-C PR #983 follow-up: tour anchors", () => {
     // The "chat-history" (search) + "settings-entry" (export) tour anchors moved from MainToolbar into the floating sidebar's
     // cluster strip (#1319), so the Sidebar is the host component that must carry them now.
     const sidebarProps: Parameters<typeof Sidebar>[0] = {
+    sessionsLoaded: true,
     viewNav: {
       segments: [],
       canGoBack: false,

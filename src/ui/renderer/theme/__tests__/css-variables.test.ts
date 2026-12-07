@@ -25,6 +25,8 @@ const RETIRED = new Map<string, string>([
   ["--file-change-session-fg", "--file-session-fg"], ["--file-change-session-bg", "--file-session-bg"],
   ["--file-change-selection-bg", "--file-selection-bg"],
   ["--diff-add", "--diff-add-bg"], ["--diff-remove", "--diff-remove-bg"],
+  // A resting card, plate or pane is the depth plane; a flat edge is the depth hairline (docs/DESIGN.md, Depth).
+  ["--elevation-pane", "--depth-plane"], ["--elevation-raised", "--depth-plane"], ["--surface-hairline", "--depth-hairline"],
 ]);
 
 /**

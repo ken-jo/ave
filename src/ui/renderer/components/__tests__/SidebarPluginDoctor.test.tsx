@@ -17,6 +17,7 @@ function renderSidebar(overrides: Partial<Parameters<typeof Sidebar>[0]> = {}) {
       onSelectSegment: () => {},
     },
     activeView: "home",
+    sessionsLoaded: true,
     onSelect: vi.fn(),
     pluginViews: [],
     failedPluginCards: [],

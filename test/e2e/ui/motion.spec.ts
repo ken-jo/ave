@@ -3,15 +3,18 @@
  * Radix surface and the docked panel really animate in and out, every motion finishes inside its budget, and reduced
  * motion leaves the same layout with nothing running but the 1ms exits.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   buildE2eBaseSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron,
   type SeededElectronContext,
 } from "./seeded-electron.js";
+import { anyByTestId } from "./live-locator.js";
 
 const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
+/** A second, older conversation, so the session list has something to reorder. */
+const OLDER_ID = "e2000001-bb11-4cc2-8dd3-eeeeeeeeeeee";
 /** `--motion-slow` plus four stagger steps: every non-loop animation ends within this of its trigger (Motion R8). */
 const MOTION_BUDGET_MS = 416;
 
@@ -36,6 +39,11 @@ async function launch(): Promise<Page> {
       writeFileSync(join(home, "work-board", "board.json"), JSON.stringify({ version: 1, nextId: 2, items: [
         { id: 1, title: "Outline export checklist", status: "planned", priority: "medium", created_at: at, updated_at: at },
       ] }));
+      const older = join(home, "sessions", `${OLDER_ID}.jsonl`);
+      writeFileSync(older, `${JSON.stringify({ role: "user", content: "An older conversation" })}\n`);
+      writeFileSync(join(home, "sessions", `${OLDER_ID}.meta.json`), JSON.stringify({ title: "Older motion chat" }));
+      const yesterday = new Date(now - 26 * 60 * 60 * 1000);
+      utimesSync(older, yesterday, yesterday);
     },
   });
   await setWindowSize(context.app, 1243, 768);
@@ -190,6 +198,108 @@ test.describe("motion foundations", () => {
     const started = await page.evaluate(() => (window as unknown as { __started: string[] }).__started);
     expect(started.filter((name) => name === "ave-enter-rise")).toEqual([]);
     expect(await page.locator(".ave-anim-message-in").count()).toBe(0);
+    await expectSettles(page);
+  });
+
+  test("a leaving node never matches a test-id locator, from the page, a locator or a frame", async () => {
+    const page = await launch();
+    await page.evaluate(() => {
+      const root = document.createElement("div");
+      root.dataset.testid = "hygiene-root";
+      root.innerHTML = '<div data-testid="hygiene-probe">live</div>'
+        + '<div data-motion-exiting=""><div data-testid="hygiene-probe">leaving inside</div></div>'
+        + '<div data-testid="hygiene-probe" data-motion-exiting="">leaving</div>';
+      document.body.append(root);
+    });
+    await expect(page.getByTestId("hygiene-probe")).toHaveText("live");
+    await expect(page.getByTestId("hygiene-root").getByTestId("hygiene-probe")).toHaveText("live");
+    await expect(page.mainFrame().getByTestId("hygiene-probe")).toHaveCount(1);
+    // A spec that means to look at the leaving node says so.
+    await expect(anyByTestId(page, "hygiene-probe")).toHaveCount(3);
+  });
+
+  test("the rail's selection plate slides to the new view, lands on its button, and moves at once under reduced motion", async () => {
+    const page = await launch();
+    const rail = page.getByTestId("sidebar-rail");
+    const plate = rail.locator(":scope > [data-selection-plate]");
+    const views = page.getByTestId("sidebar-rail-views").locator("[data-plate-id]");
+    expect(await views.count()).toBeGreaterThanOrEqual(2);
+    const onButton = async (button: Locator) => {
+      const [under, row] = await Promise.all([plate.boundingBox(), button.boundingBox()]);
+      return !!under && !!row && [under.x - row.x, under.y - row.y, under.width - row.width, under.height - row.height]
+        .every((delta) => Math.abs(delta) < 1);
+    };
+    const plateSlides = () => plate.evaluate((element) => element.getAnimations()
+      .some((animation) => String(((animation.effect as KeyframeEffect).getKeyframes()[0] as Keyframe).transform ?? "").startsWith("translateY(")));
+    await views.nth(0).click();
+    await expect(views.nth(0)).toHaveAttribute("aria-current", "page");
+    await expect.poll(() => onButton(views.nth(0))).toBe(true);
+    await expectSettles(page);
+    await views.nth(1).click();
+    expect(await plateSlides()).toBe(true);
+    // The row's own text changes at once; the plate is the only thing that travels, and it lands on the new view.
+    await expect(views.nth(1)).toHaveAttribute("aria-current", "page");
+    await expectSettles(page);
+    expect(await onButton(views.nth(1))).toBe(true);
+    // A resized window moves the plate with its button, without a slide.
+    if (!context) throw new Error("app not launched");
+    await setWindowSize(context.app, 1243, 640);
+    await expect.poll(() => onButton(views.nth(1))).toBe(true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await views.nth(0).click();
+    expect(await plateSlides()).toBe(false);
+    expect(await onButton(views.nth(0))).toBe(true);
+  });
+
+  test("the session list moves a conversation to its new place and stays still under reduced motion", async () => {
+    const page = await launch();
+    const row = (id: string) => page.getByTestId(`sidebar-row-session-${id}`);
+    await expect(row(OLDER_ID)).toBeVisible();
+    await expectSettles(page);
+    // Watch for the list's moves on the two rows from here on.
+    await page.evaluate(() => {
+      const w = window as unknown as { __moves: string[] };
+      w.__moves = [];
+      const watch = () => {
+        for (const animation of document.getAnimations()) {
+          const target = (animation.effect as KeyframeEffect | null)?.target as HTMLElement | null;
+          const id = target?.dataset.flipId;
+          if (id && animation.id === "ave-flip" && !w.__moves.includes(id)) w.__moves.push(id);
+        }
+        requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(watch);
+    });
+    const order = () => page.locator('[data-testid="sidebar-tree"] [data-flip-id]:not([data-motion-exiting])')
+      .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-testid")));
+    const before = await order();
+    // Pinning the conversation lower in the list lifts it to the top.
+    const lower = before.indexOf(`sidebar-row-session-${OLDER_ID}`) > before.indexOf(`sidebar-row-session-${SESSION_ID}`) ? OLDER_ID : SESSION_ID;
+    await row(lower).hover();
+    await page.getByTestId(`sidebar-session-pin-${lower}`).click();
+    await expect.poll(async () => (await order())[0]).toBe(`sidebar-row-session-${lower}`);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __moves: string[] }).__moves.length)).toBeGreaterThan(0);
+    await expectSettles(page);
+    // Reduced motion: unpinning puts it back at once.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(() => { (window as unknown as { __moves: string[] }).__moves = []; });
+    await row(lower).hover();
+    await page.getByTestId(`sidebar-session-pin-${lower}`).click();
+    await expect.poll(async () => (await order())[0]).not.toBe(`sidebar-row-session-${lower}`);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => (window as unknown as { __moves: string[] }).__moves)).toEqual([]);
+  });
+
+  test("a tile opened beside rises in once while the tile restored at launch stays still", async () => {
+    const page = await launch();
+    const tiles = page.locator('[data-testid="pane"]');
+    await expect(tiles).toHaveCount(1);
+    await expect(tiles.first()).not.toHaveClass(/ave-anim-slide-up/);
+    await page.getByTestId("pane-split").first().click();
+    await page.getByTestId("pane-split-row").click();
+    await expect(tiles).toHaveCount(2);
+    await expect(page.locator('[data-testid="pane"].ave-anim-slide-up')).toHaveCount(1);
+    expect(await tiles.first().evaluate((element) => element.classList.contains("ave-anim-slide-up"))).toBe(false);
     await expectSettles(page);
   });
 

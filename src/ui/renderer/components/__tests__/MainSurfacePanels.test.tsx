@@ -412,9 +412,9 @@ describe("SurfacePane", () => {
       const panel = await screen.findByTestId("pane-work-panel");
       // The same docked column and card as a conversation's work panel, the tile's guest beside the terminal's body.
       expect(screen.getByTestId("pane-work-panel-motion")).toHaveAttribute("data-panel-mode", "docked");
-      expect(panel).toHaveClass("ave-surface-raised");
-      // Docked, the panel shares the pane's edge: the column adds no air and the card drops its own raised edge for one
-      // hairline, so the pane's border is the only outer edge.
+      expect(panel).toHaveClass("shadow-(--depth-plane)");
+      // Docked, the panel shares the pane's edge: the column adds no air and the card drops its own plane for one
+      // hairline, so the pane's own edge is the only outer edge.
       expect(screen.getByTestId("pane-work-panel-motion")).not.toHaveClass("p-(--shell-card-gap)");
       expect(panel).toHaveClass("group-data-[panel-mode=docked]/dock:shadow-none", "group-data-[panel-mode=docked]/dock:border-s");
       expect(screen.getByTestId("surface-pane")).not.toContainElement(panel);

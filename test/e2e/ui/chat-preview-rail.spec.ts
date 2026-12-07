@@ -295,14 +295,12 @@ test.describe("chat preview rail", () => {
       // A browser tab uses the latest transcript URL; visited sites belong to the empty landing panel.
       await expect(ctx.page.getByTestId("chat-side-panel-browser-visited")).toHaveCount(0);
       await expect(ctx.page.getByTestId("chat-side-panel-browser-address")).toHaveValue("https://search.example.test/ave-side-panel");
-      await expect(ctx.page.getByTestId("chat-side-panel-browser-webview")).toBeVisible();
-      const browserProbe = await readCdpProbe(ctx.page);
-      await test.info().attach("chat-side-panel-browser-cdp.png", {
-        contentType: "image/png",
-        body: Buffer.from(browserProbe.screenshot.data, "base64"),
-      });
-      expect(browserProbe.screenshot.data.length).toBeGreaterThan(20_000);
-
+      // The transcript's latest address is on a reserved `.test` host that never resolves, so the tab draws the host's
+      // error page in place of the blank guest (1bd180a3e, B07), naming the address it tried.
+      const loadError = ctx.page.getByTestId("browser-load-error");
+      await expect(loadError).toBeVisible({ timeout: 20_000 });
+      await expect(loadError.getByTestId("browser-load-error-url")).toHaveText("https://search.example.test/ave-side-panel");
+      await expect(ctx.page.getByTestId("chat-side-panel-browser-webview")).toBeHidden();
       await ctx.page.getByTestId("chat-side-panel-browser-address").fill(sideBrowser.url);
       await ctx.page.getByTestId("chat-side-panel-browser-go").click();
       const directBrowserWebview = ctx.page.getByTestId("chat-side-panel-browser-webview");

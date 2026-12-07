@@ -229,6 +229,53 @@ describe("check-motion-tokens", () => {
     );
   });
 
+  it("reports every timed key of one inline style object, not only its first entry", () => {
+    failsWith(
+      {
+        "src/ui/renderer/Ring.tsx": [
+          `const a = <div style={{ opacity: 1, transition: "opacity 200ms ease-out", animationDuration: "300ms" }} />;`,
+          `const b = <div style={{`,
+          `  color: "red",`,
+          `  transitionDuration: duration,`,
+          `}} />;`,
+          "",
+        ].join("\n"),
+      },
+      `src/ui/renderer/Ring.tsx:1  style transition: literal time in "opacity 200ms ease-out"`,
+      `src/ui/renderer/Ring.tsx:1  style animation-duration: literal time in "300ms"`,
+      "src/ui/renderer/Ring.tsx:4  style transitionDuration not from the motion tokens: duration",
+    );
+  });
+
+  it("reads .animate() keyframes: no layout property, and the spring only on a transform", () => {
+    const ok = createRoot({
+      "src/components/ui/motion/slide.tsx": [
+        `import { timing } from "./motion-tokens.js";`,
+        `node.animate([{ transform: "translate(" + dx + "px, " + dy + "px)" }, { transform: "none" }], timing("base", "spring", false));`,
+        `node.animate([{ opacity }, { opacity: 1, offset: 1 }], timing("base", "enter", false));`,
+        `node.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], timing("base", "enter", false));`,
+        "",
+      ].join("\n"),
+    });
+    expect(runGateScript(SCRIPT, ok).stderr).toBe("");
+    failsWith(
+      {
+        "src/components/ui/motion/slide.tsx": [
+          `import { timing } from "./motion-tokens.js";`,
+          `node.animate([{ height: "0px" }, { height: "40px" }], timing("base", "standard", false));`,
+          `node.animate([{ opacity: 0 }, { opacity: 1 }], timing("base", "spring", false));`,
+          `node.animate([{ transform: "none", marginTop: 4 }], timing("fast", "exit", false));`,
+          `node.animate(FRAMES, timing("fast", "exit", false));`,
+          "",
+        ].join("\n"),
+      },
+      "src/components/ui/motion/slide.tsx:2  .animate() keyframes move height",
+      "src/components/ui/motion/slide.tsx:3  .animate() spring on opacity",
+      "src/components/ui/motion/slide.tsx:4  .animate() keyframes move marginTop",
+      "src/components/ui/motion/slide.tsx:5  .animate() keyframes not written inline: FRAMES",
+    );
+  });
+
   it("rejects layout properties named through transition-property", () => {
     failsWith(
       { "src/styles.css": `.panel { transition-property: opacity, height; transition-duration: var(--motion-base); }\n` },

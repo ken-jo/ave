@@ -4,7 +4,7 @@ import { act, render, screen } from "@testing-library/react";
 import { endAnimation } from "../../../../../test/renderer/helpers.js";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EnterExit } from "../enter-exit.js";
+import { EnterExit, useEnterExit } from "../enter-exit.js";
 import { stubReducedMotion } from "./waapi-stub.js";
 
 function Panel({ open }: { open: boolean }) {
@@ -17,6 +17,13 @@ function Panel({ open }: { open: boolean }) {
       <button ref={after} type="button">after</button>
     </>
   );
+}
+
+/** A hook user that can mark a change as restored state rather than an action. */
+function Folding({ open, still }: { open: boolean; still: boolean }) {
+  const motion = useEnterExit(open, { still });
+  if (!motion.mounted) return null;
+  return <div ref={motion.ref} data-testid="fold" data-phase={motion.phase} onAnimationEnd={motion.onAnimationEnd} />;
 }
 
 let computed: ReturnType<typeof vi.spyOn>;
@@ -102,6 +109,16 @@ describe("EnterExit", () => {
     expect(screen.getByTestId("panel")).toHaveAttribute("data-motion", "present");
     view.rerender(<Panel open={false} />);
     expect(screen.queryByTestId("panel")).toBeNull();
+  });
+
+  it("applies a still change at once, both ways, and animates the next change that is not", () => {
+    const view = render(<Folding open still />);
+    view.rerender(<Folding open={false} still />);
+    expect(screen.queryByTestId("fold")).toBeNull();
+    view.rerender(<Folding open still />);
+    expect(screen.getByTestId("fold")).toHaveAttribute("data-phase", "present");
+    view.rerender(<Folding open={false} still={false} />);
+    expect(screen.getByTestId("fold")).toHaveAttribute("data-phase", "exit");
   });
 
   it("leaves at once when no exit animation resolves", () => {

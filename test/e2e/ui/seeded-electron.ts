@@ -19,6 +19,7 @@ import { launchBaseEnv, windowsProfileEnv } from "./windows-e2e-profile.js";
 export { withNativeFocusDiagnostics } from "./native-focus.js";
 import { resolveE2eExecutable } from "./background-electron.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
+import { excludeExitingTestIds } from "./live-locator.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const electronProcesses = new WeakMap<ElectronApplication, ReturnType<ElectronApplication["process"]>>();
@@ -67,8 +68,17 @@ export const E2E_CHROMIUM_SWITCHES: readonly string[] = process.platform === "da
  * `ave://` handler (src/main/ave-protocol-registration.ts), so a spec never depends on the launch being unpackaged to leave the installed app's deep links alone. */
 export const E2E_RUNTIME_ENV = Object.freeze({ AVE_E2E: "1", NODE_ENV: "test", AVE_HOME_ISOLATION_GUARD_ACTIVE: "1" });
 
+/** Locator hygiene by default (docs/DESIGN.md, Motion): every window the application has, and every one it opens later, gets
+ * {@link excludeExitingTestIds}, so a leaving node never matches `getByTestId`. Part of the launch contract: the application
+ * must offer `windows()` and the `window` event, and a launch without them fails here rather than running unhygienic specs. */
+export function installLiveTestIds(app: Pick<ElectronApplication, "on" | "windows">): void {
+  app.on("window", excludeExitingTestIds);
+  for (const window of app.windows()) excludeExitingTestIds(window);
+}
+
 /** The only way an e2e spec launches Electron (test/scripts/e2e-electron-launch.test.ts keeps it that way): Playwright's launch with {@link
- * E2E_CHROMIUM_SWITCHES} in front and {@link E2E_RUNTIME_ENV} over the spec's env, through {@link launchBaseEnv}. */
+ * E2E_CHROMIUM_SWITCHES} in front and {@link E2E_RUNTIME_ENV} over the spec's env, through {@link launchBaseEnv}, with
+ * {@link installLiveTestIds} on the application. */
 export async function launchElectron(options: Parameters<typeof electron.launch>[0]): ReturnType<typeof electron.launch> {
   const baseEnv = launchBaseEnv(options?.env ?? process.env);
   if (process.platform === "darwin") {
@@ -94,6 +104,7 @@ export async function launchElectron(options: Parameters<typeof electron.launch>
     args: [...E2E_CHROMIUM_SWITCHES, ...runtimeArgs, ...(options?.args ?? [])],
     env: { ...baseEnv, ...E2E_RUNTIME_ENV },
   });
+  installLiveTestIds(app);
   // The automation object releases its native implementation on close; retain the process before a spec closes or restarts it.
   const child = app.process();
   electronProcesses.set(app, child);

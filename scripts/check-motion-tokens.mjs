@@ -348,6 +348,24 @@ function inlineTimingViolations(property, rawValue, rel) {
   return cssViolations(`.inline { ${property}: ${value}; }`, rel, () => 0).map((v) => v.replace(/^\S+\s+/, ""));
 }
 
+/** A layout property in a keyframe, camel or kebab: motion is transform and opacity (docs/DESIGN.md, Motion). */
+const LAYOUT_KEYFRAME = /^(?:width|height|(?:min|max)-?(?:width|height)|top|left|right|bottom|inset[-\w]*|margin[-\w]*|padding[-\w]*|flex[-\w]*|gap|grid[-\w]*|border-?width|font-?size|line-?height)$/i;
+/** Keyframe keys that are timing, not properties. */
+const KEYFRAME_META = new Set(["offset", "easing", "composite"]);
+
+/** The property names of an inline keyframe array (`[{ opacity: 0 }, { opacity, transform: \`…\` }]`). */
+function keyframeKeys(array) {
+  const bare = array.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""');
+  const keys = new Set();
+  for (const object of bare.matchAll(/\{([^{}]*)\}/g)) {
+    for (const entry of object[1].split(",")) {
+      const key = /^\s*["']?([A-Za-z-]+)["']?\s*(?::|$)/.exec(entry)?.[1];
+      if (key && !KEYFRAME_META.has(key)) keys.add(key);
+    }
+  }
+  return [...keys];
+}
+
 /** The names a file imports from the motion token module. */
 function motionTokenImports(text) {
   const names = new Set();
@@ -400,18 +418,34 @@ function scriptViolations(text, rel) {
       if (/\beasing\s*:\s*["'`]/.test(line)) found.push({ line: i + 1, hit: "literal easing beside .animate()" });
     }
   });
-  // `.animate(keyframes, options)`: the options come from the motion token module, never from anywhere else.
+  // `.animate(keyframes, options)`: the options come from the motion token module, never from anywhere else; the keyframes
+  // are written inline so their properties can be read: no layout property, and the spring on a transform only.
   const tokens = motionTokenImports(text);
   for (const m of text.matchAll(/\.animate\(/g)) {
-    const options = callArguments(text, m.index + m[0].length - 1)[1];
+    const [keyframes, options] = callArguments(text, m.index + m[0].length - 1);
     if (options === undefined) continue;
+    const line = lineAt(m.index);
     const head = /^([A-Za-z_$][\w$]*)/.exec(options)?.[1];
-    if (head && tokens.has(head)) continue;
-    found.push({ line: lineAt(m.index), hit: `.animate() options not from the motion token module: ${options.split("\n")[0].slice(0, 60)}` });
+    if (!head || !tokens.has(head)) {
+      found.push({ line, hit: `.animate() options not from the motion token module: ${options.split("\n")[0].slice(0, 60)}` });
+    }
+    if (!keyframes?.startsWith("[")) {
+      found.push({ line, hit: `.animate() keyframes not written inline: ${(keyframes ?? "").split("\n")[0].slice(0, 60)}` });
+      continue;
+    }
+    const properties = keyframeKeys(keyframes);
+    for (const property of properties) {
+      if (LAYOUT_KEYFRAME.test(property)) found.push({ line, hit: `.animate() keyframes move ${property}` });
+    }
+    if (/^[A-Za-z_$][\w$]*\(\s*[^,]*,\s*["'`]spring["'`]/.test(options)) {
+      const off = properties.filter((property) => !TRANSFORM_PROPERTY.test(property));
+      if (off.length > 0) found.push({ line, hit: `.animate() spring on ${off.join(", ")}` });
+    }
   }
-  // Inline style objects in a style prop (`style={{ transition: … }}`, `style: { … }`), multi-line included.
+  // Inline style objects in a style prop (`style={{ transition: … }}`, `style: { … }`), multi-line included. The object's
+  // own commas split it into "arguments", so the whole body is every one of them.
   for (const m of text.matchAll(/\bstyle\s*[=:]\s*\{\{?/g)) {
-    const body = callArguments(text, m.index + m[0].lastIndexOf("{"))[0] ?? "";
+    const body = callArguments(text, m.index + m[0].lastIndexOf("{")).join(",\n");
     for (const entry of body.matchAll(new RegExp(`\\b${MOTION_STYLE_KEY}\\s*:\\s*(${LITERAL_VALUE}|[^,}]+)`, "g"))) {
       const value = entry[2].trim();
       const at = lineAt(text.indexOf(entry[0], m.index));

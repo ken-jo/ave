@@ -160,14 +160,14 @@ const DialogContent = React.forwardRef<
   React.useLayoutEffect(() => {
     openRef.current = open;
   }, [open]);
+  // The listener stands only while the content node does (open, or held through its exit): a closed dialog's wrapper
+  // listens to nothing.
   const pressesWhileClosed = React.useRef(new WeakSet<Event>());
-  React.useEffect(() => {
-    const note = (event: PointerEvent) => {
-      if (!openRef.current) pressesWhileClosed.current.add(event);
-    };
-    document.addEventListener("pointerdown", note, true);
-    return () => document.removeEventListener("pointerdown", note, true);
+  const notePress = React.useCallback((event: PointerEvent) => {
+    if (!openRef.current) pressesWhileClosed.current.add(event);
   }, []);
+  // A refused press is not an outside press of an open dialog, so the caller's onPointerDownOutside never hears of it; a
+  // press begun while open reaches it as before.
   const pointerDownOutside = React.useCallback<NonNullable<DialogContentProps["onPointerDownOutside"]>>((event) => {
     if (pressesWhileClosed.current.has(event.detail.originalEvent)) {
       event.preventDefault();
@@ -181,14 +181,17 @@ const DialogContent = React.forwardRef<
     if (node) {
       const releaseModal = registerOpenModal();
       const releaseHold = attach?.();
+      const doc = node.ownerDocument;
+      doc.addEventListener("pointerdown", notePress, true);
       releaseRef.current = () => {
+        doc.removeEventListener("pointerdown", notePress, true);
         releaseModal();
         releaseHold?.();
       };
     } else releaseRef.current = null;
     if (typeof ref === "function") ref(node);
     else if (ref) ref.current = node;
-  }, [ref, attach]);
+  }, [ref, attach, notePress]);
   return (
     <DialogPortal>
       <DialogOverlay />
