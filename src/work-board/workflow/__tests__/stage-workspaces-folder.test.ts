@@ -155,7 +155,7 @@ describe("folder stage workspaces", () => {
     // Both ends as they really are on disk: the home may be reached through a link.
     const under = (path: string): string[] => relative(realpathSync.native(aveHome()), realpathSync.native(path)).split(sep);
     const withProject = await start(project);
-    expect(under(withProject.runRoot)).toEqual(["worktrees", expect.stringMatching(/^project-[0-9a-f]{8}$/u), expect.stringMatching(/^[0-9a-f]{12}$/u)]);
+    expect(under(withProject.runRoot)).toEqual(["worktrees", expect.stringMatching(/^workspace-[0-9a-f]{16}$/u), expect.stringMatching(/^[0-9a-f]{12}$/u)]);
     expect(withProject.runRoot).not.toContain(withProject.run.runId);
     expect(under(await stageRoot(withProject, "s1"))).toHaveLength(4);
     const without = await start(undefined);

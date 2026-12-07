@@ -639,3 +639,22 @@ it("shows the review waiting chip when a template run parks at a human gate", as
   expect(card).toHaveClass(DECISION_PLATE);
   expect(card).toHaveAttribute("data-signal", "approval");
 });
+
+it("shows retry attention on the Board card, in the workflow, and in its open run log", async () => {
+  mount([{
+    ...item, runPin: pin, templateRunState: "awaiting_retry",
+    runHistory: [{ runId: "run-a", startedAt: at, status: "executing" }],
+  }]);
+  const notice = t("workflowTemplates.retryNeeded");
+  const chip = await screen.findByTestId("work-board-live-chip");
+  expect(chip).toHaveAttribute("data-state", "awaiting-retry");
+  expect(chip).toHaveTextContent(notice);
+  fireEvent.click(screen.getByRole("button", { name: t("workflowTemplates.openRun") }));
+  const workflow = within(await screen.findByRole("dialog", { name: item.title }));
+  expect(workflow.getByRole("status")).toHaveTextContent(notice);
+  expect(workflow.getByRole("button", { name: t("workBoard.liveStop") })).toBeEnabled();
+  expect(workflow.queryByText(t("workflowTemplates.noPendingDecision"))).toBeNull();
+  fireEvent.click(workflow.getByRole("button", { name: t("workBoard.runHistoryHeading") }));
+  const history = within(await screen.findByTestId("work-board-run-history"));
+  expect(history.getByRole("button", { name: new RegExp(notice) })).toBeVisible();
+});

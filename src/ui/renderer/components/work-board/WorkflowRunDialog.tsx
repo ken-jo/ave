@@ -257,6 +257,9 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
           </label>
         )}
         {readError && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.runReadFailed")}</p>}
+        {!showingHistory && readItem.templateRunState === "awaiting_retry" && !run?.stopping && (
+          <p role="status" className="rounded-lg border border-warning p-3 text-body-sm">{t("workflowTemplates.retryNeeded")}</p>
+        )}
         {!showingHistory && (pending.length > 0 || (parked && !showParkedApprovals)) && (
           <section className="space-y-1 rounded-lg border border-warning bg-background p-3 text-body-sm" onFocusCapture={event => {
             focusedDecision.current = event.target.closest<HTMLElement>("[data-workflow-decision-key]")?.dataset.workflowDecisionKey;

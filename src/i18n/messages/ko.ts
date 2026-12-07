@@ -7326,6 +7326,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowTemplates.attempt": "시도 {attempt}회",
   "workflowTemplates.stageUpdates": "단계 업데이트",
   "workflowTemplates.retryStage": "단계 다시 시도",
+  "workflowTemplates.retryNeeded": "단계 재시도 필요",
   "workflowTemplates.retryFailed": "단계를 다시 시도하지 못했습니다. 현재 실행을 검토한 후 다시 시도하세요.",
   "workflowTemplates.stopFailed": "워크플로를 중지하지 못했습니다.",
   "workflowTemplates.profilesUnavailable": "에이전트 프로필을 불러오지 못했습니다. 정확한 프로필 이름을 직접 입력할 수 있습니다.",

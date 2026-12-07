@@ -88,7 +88,8 @@ interface LaneHooks {
 export interface StageRunEngineDeps {
   /** The board: the row of a run carries its id, its shown status and its final output. Nothing a run is decided from is read here. */
   store: Pick<WorkBoardStore, "get" | "create" | "remove" | "setRunStatus" | "setRunResult" | "boardChanged" | "rowDeleted" | "revokedRowKept" | "clearMissingRun" | "runAuthority" | "revokeRun" | "admitsRunEffect"
-    | "settledOutputAuthority" | "runBoardSnapshot" | "runRowStillNamed" | "hasActiveProvisionalStart" | "acceptProvisionalTemplateStart" | "rollbackProvisionalTemplateStart" | "finishProvisionalWorkspaceRecovery">;
+    | "settledOutputAuthority" | "runBoardSnapshot" | "runRowStillNamed" | "hasActiveProvisionalStart" | "acceptProvisionalTemplateStart" | "rollbackProvisionalTemplateStart" | "finishProvisionalWorkspaceRecovery"
+    | "recordWorkflowRetry">;
   /** Every run-authority field: the pin, the source, the stage runs, the joins, the gates and how the run ended. */
   runs: WorkflowRunState;
   /** The authorised registry root of a project path, or null when the registry does not hold it. */
@@ -666,7 +667,10 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       const joining = (record.stageJoins ?? []).filter(join => join.status === "integrating" && !state.integrating.has(join.joinId)
         && join.stageIds.every(stageId => record.stageRuns.some(run => run.stageId === stageId && run.status === "passed")));
       const seals = pendingSeals(state, record);
-      if (missing.length === 0 && joining.length === 0 && seals.length === 0) return;
+      if (missing.length === 0 && joining.length === 0 && seals.length === 0) {
+        await reportRetryableRun(state, record);
+        return;
+      }
       const classOf = await records.classes();
       if (typeof classOf !== "function" || classOf(state) !== "live") return;
       if ((seals.length > 0 || joining.length > 0) && !isWinding(state, record)) {
@@ -1103,6 +1107,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     const work = dispatchEffects(state, record, graph, effects, replay);
     if (decision) decision.effects = work;
     for (const seal of pendingSeals(state, record)) sealStage(state, record, seal.stageId);
+    await reportRetryableRun(state, record);
     return null;
   }
 
@@ -1799,6 +1804,31 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     return outcome ?? null;
   }
 
+  function retryableStages(state: RunState, record: RunRecord): WorkItemStageRun[] {
+    if (record.settled !== undefined || isAwaitingStageReview(record)
+      || (record.stageJoins ?? []).some(join => join.status === "integrating")
+      || committedScheduleOutcome(record, state) !== "failed") return [];
+    return record.stageRuns.filter(stage => stage.status === "failed");
+  }
+
+  async function reportRetryableRun(state: RunState, record: RunRecord): Promise<void> {
+    const authority = runAuthority(state.ref);
+    if (authority.aborted) return;
+    let recorded = false;
+    for (const stage of retryableStages(state, record)) {
+      const added = await store.recordWorkflowRetry(record.itemId, record.runId, stage.stageId, stage.attempt)
+        .catch((error: unknown) => {
+          log.warn("workflow retry activity not recorded (id=%d): %s", record.itemId, errorMessage(error));
+          return false;
+        });
+      recorded ||= added;
+    }
+    if (recorded && !authority.aborted) {
+      emit({ itemId: record.itemId, phase: "executing", reasonCode: "stage-retry-needed" });
+      notifyItemChanged(record.itemId);
+    }
+  }
+
   async function readScheduledOutcome(record: RunRecord): Promise<ScheduledRunOutcome | null> {
     if (record.settled) return committedScheduleOutcome(record) ?? null;
     const active = () => {
@@ -2390,7 +2420,10 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       }
       await records.dropHeld(record).catch((error: unknown) => log.warn("held stage run events stay in the run file (id=%d): %s", item.id, errorMessage(error)));
       if (runAuthority(state.ref).aborted || heldBefore.some(held => held.kind === "stop_requested")) stop(item.id);
-      else drain(state);
+      else {
+        await reportRetryableRun(state, record);
+        drain(state);
+      }
     }
     const at = new Date().toISOString();
     // A run taken over since (its row was deleted) ends as that takeover ends it.
@@ -2636,7 +2669,13 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         clean.pendingWorkflowDecisions = pendingWorkflowDecisions(run, surface, decisionVersion);
       }
       if (!owned) return { ...clean, runStatus: "executing", templateRunState: "resuming" };
-      return { ...clean, runStatus: "executing", templateRunState: isAwaitingStageReview(run) ? "awaiting_review" : "running" };
+      if (clean.runHistory) {
+        clean.runHistory = clean.runHistory.map(entry => entry.runId === run.runId && entry.endedAt === undefined
+          ? { ...entry, status: "executing" } : entry);
+      }
+      const templateRunState = isAwaitingStageReview(run) ? "awaiting_review"
+        : retryableStages(state, run).length > 0 ? "awaiting_retry" : "running";
+      return { ...clean, runStatus: "executing", templateRunState };
     }));
   }
 

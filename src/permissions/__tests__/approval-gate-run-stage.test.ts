@@ -55,7 +55,7 @@ describe("per-stage approval lanes (one lane per stage session, nothing batched)
       const cwd = realpathSync.native(stage);
       const plan = buildHostShellExecutionPlan({
         platform: "win32", requestedSandbox: true,
-        activeCapability: { kind: "none", confidence: "none", platform: "win32" },
+        activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "No containment" },
         bashInterpreter: { cmd: "bash.exe", shellArgs: script => ["-c", script], windowsFlavor: "msys" },
       });
       const args = { command: "git status" };

@@ -11,6 +11,88 @@ import { workBoardOriginSessionId } from "../../../shared/work-board-types.js";
 import type { StageWorkspaceProvider } from "../stage-workspace.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 
+it("reports an all-refused workflow attempt once, preserves it over restart, and waits for an explicit retry", async () => {
+  const h = await stageRunHarness({ observeRunWork: true });
+  try {
+    const version = await h.confirm([stageOf("a")]);
+    const id = await h.addItem(version);
+    const started = h.start(id, h.local(version));
+    (await h.untilLive(1, id))[0].finish({ ok: true, summary: "", stopReason: "end_turn", allToolCallsRefused: true });
+    await started;
+    await h.drainRunWork();
+    const item = await h.item(id);
+    const { runId = "" } = item;
+    expect(item.record?.settled).toBeUndefined();
+    expect(item.stageRuns[0]).toMatchObject({ status: "failed", attempt: 1, failureReason: "be_workBoard.stageToolCallsRefused" });
+
+    const notices = () => h.events.filter(event => event.reasonCode === "stage-retry-needed");
+    const activity = () => readFileSync(join(dirname(h.boardPath), "activity.jsonl"), "utf8")
+      .split("\n").filter(line => line.includes('"kind":"run-needs-attention"'));
+    const expectBlocked = async () => {
+      const [shown] = await h.engine.projectTemplateRuns([await h.item(id)]);
+      expect(shown).toMatchObject({
+        templateRunState: "awaiting_retry", pendingWorkflowDecisions: [],
+        runHistory: [{ runId, status: "executing" }],
+      });
+      expect(shown.runHistory?.[0].endedAt).toBeUndefined();
+      expect(notices()).toEqual([expect.objectContaining({ itemId: id, reasonCode: "stage-retry-needed" })]);
+      expect(activity().map(line => JSON.parse(line))).toEqual([
+        expect.objectContaining({ itemId: id, runId, stageId: "a", attempt: 1 }),
+      ]);
+    };
+    await expectBlocked();
+    await h.makeEngine().adoptParkedTemplateRuns();
+    await expectBlocked();
+    expect(await h.engine.retryStage(id, { runId, stageId: "a", attempt: 2 })).toMatchObject({ ok: false });
+    expect(h.children).toHaveLength(1);
+    expect(await h.engine.retryStage(id, { runId, stageId: "a", attempt: 1 })).toEqual({ ok: true });
+    const [retry] = await h.untilLive(1, id);
+    const [running] = await h.engine.projectTemplateRuns([await h.item(id)]);
+    expect(running.templateRunState).toBe("running");
+    expect(await h.stageRun(id, "a")).toMatchObject({ status: "running", attempt: 2 });
+    h.engine.cancelRun(id);
+    retry.finish();
+    await h.drainRunWork();
+    expect((await h.item(id)).runStatus).toBe("cancelled");
+    expect(notices()).toHaveLength(1);
+    expect(activity()).toHaveLength(1);
+  } finally {
+    for (const child of h.live()) child.finish();
+    await h.drainRunWork();
+    await h.cleanup();
+  }
+});
+
+it("reports retry attention after the running sibling finishes", async () => {
+  const h = await stageRunHarness({ observeRunWork: true });
+  try {
+    const version = await h.confirm([stageOf("a"), autoStageOf("b")]);
+    const id = await h.addItem(version);
+    const started = h.start(id, h.local(version));
+    const children = await h.untilLive(2, id);
+    const linked = await h.until(id, current => current.stageRuns.some(stage => stage.stageId === "a" && stage.childSessionId !== undefined));
+    const failedSession = linked.stageRuns.find(stage => stage.stageId === "a")?.childSessionId;
+    const denied = children.find(child => child.sessionId === failedSession);
+    if (!denied) throw new Error("Expected the first stage to be linked");
+    denied.finish({ ok: true, summary: "", stopReason: "end_turn", allToolCallsRefused: true });
+    await h.untilStage(id, "a", "failed");
+    const [running] = await h.engine.projectTemplateRuns([await h.item(id)]);
+    expect(running.templateRunState).toBe("running");
+    expect(h.events.some(event => event.reasonCode === "stage-retry-needed")).toBe(false);
+
+    for (const child of h.live()) child.finish();
+    await started;
+    await h.drainRunWork();
+    const [blocked] = await h.engine.projectTemplateRuns([await h.item(id)]);
+    expect(blocked.templateRunState).toBe("awaiting_retry");
+    expect(h.events.filter(event => event.reasonCode === "stage-retry-needed")).toHaveLength(1);
+  } finally {
+    for (const child of h.live()) child.finish();
+    await h.drainRunWork();
+    await h.cleanup();
+  }
+});
+
 it("checks board and run changes without advancing timers", async () => {
   const h = await stageRunHarness();
   const release = deferred<void>();

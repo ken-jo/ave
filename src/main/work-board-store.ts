@@ -1786,6 +1786,21 @@ export class WorkBoardStore {
     });
   }
 
+  /** Record one notice per failed attempt while the Board still owns the live run. The activity record survives adoption. */
+  async recordWorkflowRetry(itemId: number, runId: string, stageId: string, attempt: number): Promise<boolean> {
+    await this.ensureLoaded();
+    return withInProcessFileQueue(this.filePath, async () => {
+      const authority = this.runAuthority(itemId, runId);
+      const board = await this.readBoard();
+      const item = board.items.find(row => row.id === itemId && row.runId === runId);
+      if (!item || authority.aborted) return false;
+      return appendActivity(this.activity, {
+        kind: "run-needs-attention", itemId, runId, stageId, attempt, title: item.title,
+        to: "awaiting_retry", ts: new Date(this.now()).toISOString(),
+      }, () => !authority.aborted);
+    });
+  }
+
   // The plan child finished: store the plan and its pending decision in one write, so no reader (or a restart) ever sees a run awaiting
   // approval without the decision object. `itemDigest` is the digest of the item snapshot the plan prompt was built from, never the
   // item as it is now: an edit made while the child was planning must leave the plan stale. Refused (null) when the run moved on.
