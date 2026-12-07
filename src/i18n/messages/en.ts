@@ -4162,6 +4162,7 @@ export const en = {
   "pane.maximize": "Show only this pane",
   "pane.restore": "Show all panes",
   "pane.resize": "Resize panes",
+  "pane.attention": "Asks for you",
 
   // pendingAnswerDot
   "pendingAnswerDot.label": "Awaiting your answer",

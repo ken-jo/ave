@@ -4164,6 +4164,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pane.maximize": "이 패널만 보기",
   "pane.restore": "모든 패널 보기",
   "pane.resize": "패널 크기 조절",
+  "pane.attention": "확인 요청",
 
   // pendingAnswerDot
   "pendingAnswerDot.label": "답변 대기 중",
