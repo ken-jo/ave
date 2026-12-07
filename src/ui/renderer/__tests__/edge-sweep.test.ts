@@ -56,6 +56,14 @@ export function foregroundEdges(source: string): string[] {
 const UNDERLINE_TABS = ["src/ui/renderer/tabs/git-marketplace/GitMarketplaceTab.tsx", "src/ui/renderer/tabs/git-marketplace/DirectInstallView.tsx"];
 
 describe("no full-foreground edge outside focus", () => {
+  it("terminal: status rows and command rows carry their meaning in a label, not a 4px side bar", () => {
+    for (const file of ["src/ui/renderer/components/TerminalObservationContent.tsx", "src/ui/renderer/components/PtyTerminalView.tsx"]) {
+      expect(readRepoFile(file), file).not.toMatch(/border-l-4/);
+    }
+    // The sticky "jump" bar over the output floats on its shadow; it draws no bottom line as well.
+    expect(readRepoFile("src/ui/renderer/components/PtyTerminalView.tsx")).not.toMatch(/border-b border-border bg-popover[^"]*shadow-e1/);
+  });
+
   it("chat: chips and status marks draw no near-foreground line at rest; a danger mark keeps its colour", () => {
     // The unknown permission mode and the queue's unchecked box drew `muted-foreground`, a near-foreground line.
     const badge = readRepoFile("src/ui/renderer/components/permissions/PermissionModeBadge.tsx");

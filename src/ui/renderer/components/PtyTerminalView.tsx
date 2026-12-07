@@ -260,7 +260,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
   // Who controls the terminal, with the way to take it back. Drawn over the output, and again (under `prefix`) at the top of a work panel
   // that floats over this terminal: the controls a running agent command promises stay on screen whatever covers the output.
   const controlStrip = (prefix: "terminal" | "pane-chat-terminal"): ReactNode => control?.mode === "agent" ? (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-l-4 border-l-warning border-border bg-warning/(--opacity-subtle) px-2 py-1 text-micro" data-testid={`${prefix}-agent-control`} role="status">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-warning/(--opacity-subtle) px-2 py-1 text-micro" data-testid={`${prefix}-agent-control`} role="status">
       <span className="min-w-0 flex-1 truncate font-medium" title={control.command}>
         {t(control.typed ? "ptyTerminal.agentRunning" : "ptyTerminal.agentTyping", { command: control.command ?? "" })}
       </span>
@@ -269,7 +269,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
       <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-muted" data-testid={`${prefix}-stop-agent`} onClick={() => changeControl("stop")}>{t("ptyTerminal.stop")}</button>
     </div>
   ) : control?.mode === "taken-over" && purpose === "workspace" ? (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-l-4 border-l-primary border-border px-2 py-1 text-micro" data-testid={`${prefix}-user-control`} role="status">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1 text-micro" data-testid={`${prefix}-user-control`} role="status">
       <span className="min-w-0 flex-1">{t("ptyTerminal.takenOver")}</span>
       <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-muted" data-testid={`${prefix}-hand-back`} onClick={() => changeControl("hand-back")}>{t("ptyTerminal.handBack")}</button>
     </div>
@@ -289,7 +289,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
       {controlStrip("terminal")}
       {controlMirrorSlot ? createPortal(controlStrip("pane-chat-terminal"), controlMirrorSlot) : null}
       {ended ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-l-4 border-l-muted-foreground border-border px-2 py-1 text-micro" data-testid="terminal-ended" role="status">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1 text-micro" data-testid="terminal-ended" role="status">
           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium" data-testid="terminal-ended-chip">{t("ptyTerminal.endedChip")}</span>
           <span className="min-w-0 flex-1 text-muted-foreground">{ended.kind === "exited" ? t("ptyTerminal.endedExit", { code: ended.code }) : t("ptyTerminal.endedNotStarted")}</span>
           <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-muted" data-testid="terminal-restart"
@@ -313,7 +313,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
         {/* Over the first row, never above it: a row of its own would change the terminal's size and make the shell redraw. */}
         {sticky && live ? (
           <button type="button" data-testid="terminal-sticky-command" data-block-id={sticky.blockId} title={t("ptyTerminal.stickyCommandTitle")}
-            className="absolute inset-x-0 top-0 z-10 truncate border-b border-border bg-popover px-2 py-0.5 text-left text-popover-foreground shadow-e1 hover:bg-muted"
+            className="absolute inset-x-0 top-0 z-10 truncate bg-popover px-2 py-0.5 text-left text-popover-foreground shadow-e1 hover:bg-muted"
             style={{ fontFamily: terminalFont.family, fontSize: terminalFont.size }}
             onClick={() => { live.revealStickyCommand(); live.focus(); }}>
             {sticky.text}
