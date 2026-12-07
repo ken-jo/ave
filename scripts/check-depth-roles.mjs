@@ -50,6 +50,8 @@ const ROLE_MAP = {
     [`${UI}/segmented.tsx`]: "selected",
     // A board card under the pointer: its plane lifted one step, the raise recipe stacked on it.
     [`${RENDERER}/WorkBoardPanel.tsx`]: "hover-lift",
+    // The decision plate's lifted form, kept beside the plate it extends.
+    [`${RENDERER}/chat-surface.ts`]: "hover-lift",
     "src/styles.css": "pressable",
   },
   primary: {

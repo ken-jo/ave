@@ -6,6 +6,12 @@ import { cva } from "class-variance-authority";
  * the conversation's signal card, the approval stack's head, the board's waiting card and its plan decision.
  */
 export const DECISION_PLATE = "shadow-[var(--depth-plane),var(--signal-halo)]";
+/**
+ * The decision plate lifted one step under the pointer (owner decision on #876): its own layers, then the raise recipe.
+ * Tailwind reads class names as written, so the hover variant is spelled out here, beside the plate it extends; the
+ * chat-surface test holds its layers to DECISION_PLATE's.
+ */
+export const DECISION_PLATE_LIFTED = "hover:shadow-[var(--depth-plane),var(--signal-halo),var(--depth-raise)]";
 
 /**
  * Shared frame for the composer, its notices, and conversation decisions. A raised surface is a plane (docs/DESIGN.md,

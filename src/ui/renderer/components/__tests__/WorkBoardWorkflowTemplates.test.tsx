@@ -387,7 +387,7 @@ it("shows and answers the requested-output approval while the gate call is pendi
   expect(screen.getByRole("dialog", { name: item.title })).toBeVisible();
 });
 
-it("shows the tool approval chip for a pending output of the current run with the run dialog closed", async () => {
+it("puts the card on the decision plate and shows the tool approval chip while the current run's output waits (the pendingOutputItemIds arm)", async () => {
   const { setQueue } = mount([{ ...item, runPin: pin, templateRunState: "running" }]);
   const chip = await screen.findByTestId("work-board-live-chip");
   const output = approvalRequest({ toolName: "send", sessionId: `workflow-output:${item.id}:${item.runId}:invocation` }) as unknown as ApprovalRequest;
@@ -398,7 +398,8 @@ it("shows the tool approval chip for a pending output of the current run with th
   setQueue([output]);
   expect(chip).toHaveAttribute("data-state", "tool-approval");
   expect(chip).toHaveTextContent(t("workBoard.liveChipToolApproval"));
-  // The pending output arm of the needs-you predicate: the card is the decision plate while the output waits.
+  // The pendingOutputItemIds arm of the needs-you predicate, with no tool approval mapped to the item: the card itself is the
+  // decision plate while the output waits, and an older run's output does not count.
   expect(card).toHaveClass(DECISION_PLATE);
   expect(card).toHaveAttribute("data-signal", "approval");
   setQueue([]);

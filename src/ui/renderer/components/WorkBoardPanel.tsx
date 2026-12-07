@@ -24,7 +24,7 @@ import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Segmented } from "../../../components/ui/segmented.js";
-import { DECISION_PLATE } from "./chat-surface.js";
+import { DECISION_PLATE, DECISION_PLATE_LIFTED } from "./chat-surface.js";
 import { Textarea } from "../../../components/ui/textarea.js";
 import {
   Dialog,
@@ -372,8 +372,6 @@ function liveChipLabel(phase: RunPhase | undefined): string | null {
   }
 }
 
-/** The run waits on the user: its plan, one of its tool calls, or its review. A run being stopped asks nothing any more. The
- * card's halo and its chip's signal pill both read this, so they cannot disagree. */
 /**
  * A card's depth (docs/DESIGN.md, Depth). A card is a plate on its column's well: shadow only, no border. A done card is
  * settled, so it is flat, the well showing through inside its hairline. The card whose run waits on the user is the one
@@ -387,7 +385,7 @@ function liveChipLabel(phase: RunPhase | undefined): string | null {
 const CARD_DEPTH = {
   done: "bg-transparent shadow-(--depth-hairline)",
   plate: "bg-card shadow-(--depth-plane) hover:shadow-[var(--depth-plane),var(--depth-raise)]",
-  decision: `bg-card ${DECISION_PLATE} hover:shadow-[var(--depth-plane),var(--signal-halo),var(--depth-raise)]`,
+  decision: `bg-card ${DECISION_PLATE} ${DECISION_PLATE_LIFTED}`,
 } as const;
 const CARD_LIFT = "transition-shadow duration-(--motion-fast) ease-standard motion-reduce:transition-none";
 
@@ -397,6 +395,8 @@ function cardDepth(needsYou: boolean, isCompleted: boolean): string {
   return `${CARD_DEPTH.plate} ${CARD_LIFT}`;
 }
 
+/** The run waits on the user: its plan, one of its tool calls, or its review. A run being stopped asks nothing any more. The
+ * card's halo and its chip's signal pill both read this, so they cannot disagree. */
 function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, reviewPending: boolean): boolean {
   return !run.stopping && (toolApprovalPending || reviewPending || run.phase === "awaiting_approval");
 }
