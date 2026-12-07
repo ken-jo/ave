@@ -138,6 +138,7 @@ import {
   sanitizePluginPendingPrompt,
 } from "../plugin-runtime.js";
 import { emitEvent, onEvent } from "../../types.js";
+import { _resetForTest, _setTamperedSnapshotForTest } from "../../dev-flags.js";
 import { setAppShutdownStarted } from "../../../main/app-state.js";
 import { createHash } from "node:crypto";
 import { _resetConfinedProcessPhaseForTests, confinedProcessesMayBeRunning } from "../../../lib/confined-process-phase.js";
@@ -184,8 +185,8 @@ function invokeHostApiFactory<TArgs extends unknown[], TResult>(
   )(pluginId, manifest, pluginDataDir, incarnation, pluginId);
 }
 
-function createRuntimeHost() {
-  return createBootHostFixture({ desktop: createDesktopHostFixture({
+function createRuntimeHost(isPackaged = false) {
+  return createBootHostFixture({ isPackaged, desktop: createDesktopHostFixture({
     getAppWindows: () => runtimeTestState.browserWindows as never[],
     onBootShutdown: runtimeTestState.onBootShutdown,
   }) });
@@ -378,6 +379,7 @@ describe("initPluginRuntime HostApi factory", () => {
       pluginId?: string;
       manifest?: HostFetchManifest;
       networkFetch?: typeof fetch;
+      isPackaged?: boolean;
     } = {},
   ): Promise<{
     api: HostFetchApi;
@@ -397,7 +399,7 @@ describe("initPluginRuntime HostApi factory", () => {
 
 
     await initPluginRuntime({
-    host: createRuntimeHost(),
+    host: createRuntimeHost(options.isPackaged),
       projectRoot: fixture.path("project"),
       settingsService: createRuntimeSettings() as never,
       memoryManager: {} as never,
@@ -425,6 +427,20 @@ describe("initPluginRuntime HostApi factory", () => {
     );
     return { api, networkFetch };
   }
+
+  it("audits an inherited background window flag during packaged boot", async () => {
+    _setTamperedSnapshotForTest(["AVE_BACKGROUND_WINDOWS"]);
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", undefined);
+    const audit = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await buildHostFetchApi({ isPackaged: true });
+      expect(audit).toHaveBeenCalledWith("[ave] Forbidden development/test env ignored in packaged build: AVE_BACKGROUND_WINDOWS");
+    } finally {
+      audit.mockRestore();
+      vi.unstubAllEnvs();
+      _resetForTest();
+    }
+  });
 
   it("publishes a bounded failure category without the private diagnostic message", async () => {
     await buildHostFetchApi();

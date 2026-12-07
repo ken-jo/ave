@@ -1,5 +1,5 @@
 import { presentRequiredApproval } from "../permissions/approval-presentation.js";
-import { isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { BrowserWindow, WebContentsView, nativeTheme, type Session, type WebContents } from "electron";
@@ -284,11 +284,11 @@ export function attachAuthWindowContent(input: {
             throw new Error("Invalid auth popup session");
           }
           const child = presentRequiredApproval(() => new BrowserWindow({
-            show: !isBackgroundE2eRuntime(),
+            show: !isBackgroundWindowRuntime(),
             parent: window, x, y, width, height, autoHideMenuBar: true, ...authWindowChromeOptions(),
             webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
           }));
-          if (isBackgroundE2eRuntime()) child.showInactive();
+          if (isBackgroundWindowRuntime()) child.showInactive();
           wireAuthWindowTheme(child);
           guardShell(child);
           const guest = new WebContentsView({ webContents });

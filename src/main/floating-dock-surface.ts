@@ -1,4 +1,4 @@
-import { isBackgroundE2eRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
 // The host fixes dock window geometry and privileges; app panels run in per-server sandboxes.
 import type { SettingsService } from "../data/settings-store.js";
 import { BrowserWindow, ipcMain, screen } from "electron";
@@ -138,7 +138,7 @@ export class ElectronFloatingDockSurface implements FloatingDockSurface {
     }
     // Visible on whichever space the user switches to, which is what "the app is doing something" has to mean for a status surface.
     try {
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, ...(isBackgroundE2eRuntime() ? { skipTransformProcessType: true } : {}) });
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, ...(isBackgroundWindowRuntime() ? { skipTransformProcessType: true } : {}) });
     } catch {
       // not supported everywhere
     }

@@ -4,7 +4,7 @@ import type { SafeThemePayload } from "../shared/host-theme-replay.js";
 import { app, ipcMain, nativeTheme, screen, shell, type IpcMainEvent, type WebContents } from "electron";
 import { createMainWindowHost, closeMainWindowUi, type MainWindow } from "./main-window-host.js";
 import { zoomLevelToZoomFactor } from "../shared/app-zoom.js";
-import { isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { bindAppWindowZoom } from "./app-zoom.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -19,6 +19,7 @@ import { getCommonChromeOptions, getMainWindowGlassOptions, mainWindowGlassEnabl
 import { registerWindowEventListeners } from "./window-event-listeners.js";
 import type { InitialAppearanceResult, InitialGlassState } from "../shared/initial-appearance.js";
 import { CHANNELS } from "../contract/app-contract.js";
+import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { resolveAppIconPath } from "./app-icon.js";
@@ -139,8 +140,8 @@ export function createWindow(
     ...initialMainWindowBounds(),
     minWidth: MAIN_WINDOW_MIN_WIDTH,
     minHeight: MAIN_WINDOW_MIN_HEIGHT,
-    show: !isBackgroundE2eRuntime(),
-    focusable: !isBackgroundE2eRuntime(),
+    show: !isBackgroundWindowRuntime(),
+    focusable: !isBackgroundWindowRuntime(),
     icon: resolveAppIconPath(),
     title: app.name,
     autoHideMenuBar: false,
@@ -180,7 +181,18 @@ export function createWindow(
   // Read now: a closed window's id is what its terminals are recorded under.
   const windowId = win.id;
   // Point-to-point sends (menu actions, dialogs) follow the window in use.
-  win.on("focus", () => markMainWindowFocused(win));
+  const presentMarketplaceOnFocus = (): void => {
+    if (getServices() && isRendererIndexUrl(win.webContents.getURL()) && !win.webContents.isLoading()) {
+      presentDeferredMarketplaceLink(win);
+    }
+  };
+  win.on("focus", () => {
+    markMainWindowFocused(win);
+    presentMarketplaceOnFocus();
+  });
+  win.webContents.on("did-stop-loading", () => {
+    if (win.isFocused()) presentMarketplaceOnFocus();
+  });
 
   // Register native state listeners on every new window instance; IPC’s live window lookup does not restore lost instance bindings.
   registerWindowEventListeners(win);
@@ -323,7 +335,7 @@ export async function loadMainInterface(win: MainWindow, reason: string) {
 export function showMainWindow(win: MainWindow): void {
   if (win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
-  if (isBackgroundE2eRuntime()) {
+  if (isBackgroundWindowRuntime()) {
     win.showInactive();
     return;
   }

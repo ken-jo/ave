@@ -9,6 +9,7 @@ import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.j
 import { checkWindowsWorkbookAccess, hostScriptInvocationReadPaths, hostScriptRuntimePaths, isVerifiedHostScript } from "../../main/host-script-runtime.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { isSensitivePath } from "../../permissions/sensitive-paths.js";
+import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
 import { getDefaultSensitiveWriteDenyPaths } from "../../permissions/os-sandbox.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { findPowerShellAstPathViolation, powerShellHostScriptReadPaths } from "../shell-tools.js";
@@ -78,7 +79,11 @@ describe("host-owned script roles", () => {
       scripts: { "command.cjs": digest, "edit-xlsx.cjs": digest } }));
     const runtime = realpathSync.native(process.execPath);
     const requests = [process.execPath, workbookScript, join(workspace, "book.xlsx"), join(workspace, "edits.json")];
-    const expected = [...new Set([process.execPath, runtime, dirname(runtime), workbookScript])];
+    // macOS reads the runtime's app bundle Contents (its frameworks sit beside Contents/MacOS); elsewhere its folder.
+    const runtimeRoot = process.platform === "darwin" ? posixExecutableReadRoot(runtime, "darwin") : dirname(runtime);
+    const expected = [...new Set([process.execPath, runtime, runtimeRoot, workbookScript])];
+    if (process.platform === "darwin") expect(runtimeRoot).toBe(dirname(dirname(runtime)));
+    const linuxExpected = [...new Set([process.execPath, runtime, dirname(runtime), workbookScript])];
     const summary: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], commands: [{
       name: process.execPath, text: "literal runtime command",
       arguments: requests.map(value => ({ kind: "literal", text: value, value })),
@@ -98,7 +103,7 @@ describe("host-owned script roles", () => {
     }
     try {
       vi.stubGlobal("process", Object.create(process, { platform: { value: "linux" } }));
-      expect(hostScriptInvocationReadPaths(requests, { ELECTRON_RUN_AS_NODE: "1" })).toEqual(expected);
+      expect(hostScriptInvocationReadPaths(requests, { ELECTRON_RUN_AS_NODE: "1" })).toEqual(linuxExpected);
     } finally {
       vi.unstubAllGlobals();
     }

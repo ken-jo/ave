@@ -1,6 +1,6 @@
 import { assertNativeBrowserState, clearNativeBrowserStorage, listenOnLoopback, navigateUnderBootstrapLease } from "../native-browser-state.js";
 import { configureE2eWindowPolicy } from "../../../../src/main/e2e-window-policy.js";
-import { isBackgroundE2eRuntime, whenFocusEmulated } from "../../../../src/main/e2e-window-presentation.js";
+import { isBackgroundWindowRuntime, whenFocusEmulated } from "../../../../src/main/e2e-window-presentation.js";
 import { app, BrowserWindow, WebContentsView, nativeImage, type WebContents } from "electron";
 import { createServer } from "node:http";
 import { EventEmitter, once } from "node:events";
@@ -212,7 +212,7 @@ async function reset(): Promise<void> {
   const windows = BrowserWindow.getAllWindows();
   // A newly loaded extra window may still own its startup protocol command.
   // Drain that acknowledgement before destroying the window during reset.
-  if (isBackgroundE2eRuntime()) {
+  if (isBackgroundWindowRuntime()) {
     await Promise.all(windows.map(async window => {
       pendingWindowStartup++;
       try {

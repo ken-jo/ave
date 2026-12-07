@@ -45,12 +45,16 @@ test('terminal font preview changes immediately and settings search jumps to its
   }
   await expect(page.getByTestId('terminal-font-preview')).toHaveCSS('font-size', '18px');
   await expect.poll(() => page.evaluate(async () => (await window.aveApi.getSettings()).appearance.terminalFont.size)).toBe(18);
-  const search = page.locator('input[type="search"]');
+  // Filtering mounts every tab, and other tabs carry search fields of their own.
+  const search = page.getByRole('searchbox', { name: t('settingsContent.search'), exact: true });
   await search.fill(t('appearanceTab.terminalTitle'));
-  await expect(search.locator('..').getByRole('status')).toHaveText(t('settingsContent.searchCount', { count: 1 }));
-  const results = page.getByRole('list', { name: t('settingsContent.search'), exact: true });
-  await expect(results.getByRole('listitem')).toHaveCount(1);
-  await results.getByRole('button').click();
+  // Search filters the sections in place and counts the ones it keeps; Enter moves into the first of them.
+  await expect(search.locator('..').getByRole('status')).toHaveText(t('settingsEditor.filteredCount', { count: 1 }));
+  const shown = page.locator('[data-settings-section]:not([hidden])');
+  await expect(shown).toHaveCount(1);
+  await expect(shown).toHaveAttribute('data-settings-section', 'appearance-terminal');
+  await search.press('Enter');
+  await expect.poll(() => section.evaluate((element) => element.contains(document.activeElement))).toBe(true);
   await expect(section).toBeInViewport();
 });
 

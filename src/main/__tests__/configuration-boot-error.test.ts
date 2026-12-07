@@ -7,14 +7,28 @@ import * as ts from "typescript/unstable/ast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { getLocale, setLocale } from "../../i18n/index.js";
+import { getLocale, setLocale, tryLoadLocaleMessages } from "../../i18n/index.js";
+import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
+import { LlmProviderSettingsError } from "../../shared/custom-provider.js";
 import { showConfigurationBootError } from "../configuration-boot-error.js";
+import { showProviderSettingsStartupError } from "../provider-settings-startup-error.js";
 import { EXEC_FAILURE_EXIT_CODE, GUI_BOOT_FAILURE_EXIT_CODE } from "../exec-mode.js";
 
 vi.mock("electron", () => ({ dialog: { showErrorBox: vi.fn() } }));
+const stderr = vi.hoisted(() => {
+  vi.resetModules();
+  return vi.fn();
+});
+vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>(), writeSync: stderr }));
 const locale = getLocale();
-afterEach(() => { vi.mocked(dialog.showErrorBox).mockClear(); setLocale(locale); });
+afterEach(() => {
+  vi.mocked(dialog.showErrorBox).mockClear();
+  stderr.mockClear();
+  vi.unstubAllEnvs();
+  _resetForTest();
+  setLocale(locale);
+});
 
 function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boolean; cancelled?: boolean } = {}) {
   const source = readFileSync(join(import.meta.dirname, "..", "..", "main.ts"), "utf8");
@@ -39,7 +53,7 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
   const controller = new AbortController();
   if (options.cancelled) controller.abort();
   const quit = vi.fn();
-  const showProviderError = vi.fn(async () => false);
+  const showProviderError = vi.fn<typeof showProviderSettingsStartupError>(async () => false);
   const context = {
     isAppQuitRequested: () => options.quitting ?? false,
     resourceStartupController: controller,
@@ -89,6 +103,7 @@ describe("configuration boot refusal", () => {
   });
 
   it("shows the path cause and recovery instructions in Korean", async () => {
+    await tryLoadLocaleMessages("ko");
     setLocale("ko");
     const path = join(import.meta.dirname, "fixture-home", "config");
     await showConfigurationBootError(new AveHomeConfigurationUntrustedError(path, "Configuration marker content is invalid"));
@@ -135,6 +150,20 @@ describe("configuration boot refusal", () => {
     expect(boot.showProviderError).not.toHaveBeenCalled();
     expect(boot.quit).toHaveBeenCalledOnce();
     expect(boot.context.process.exitCode).toBe(EXEC_FAILURE_EXIT_CODE);
+  });
+
+  it("writes the provider failure to stderr before quitting a background source run", async () => {
+    setIsPackaged(false);
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
+    const boot = bootstrapFailureHandler();
+    boot.showProviderError.mockImplementation(showProviderSettingsStartupError);
+    await boot.handle(new LlmProviderSettingsError("marketplace.installedProviderIds", "Invalid provider settings"));
+    expect(dialog.showErrorBox).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledExactlyOnceWith(2, expect.stringMatching(/Unable to load provider settings[\s\S]*marketplace\.installedProviderIds/));
+    expect(stderr).toHaveBeenCalledBefore(boot.quit);
+    expect(boot.quit).toHaveBeenCalledOnce();
+    expect(boot.context.process.exitCode).toBe(GUI_BOOT_FAILURE_EXIT_CODE);
+    expect(boot.context.process.exitCode).not.toBe(0);
   });
 
   it("does not open a late failure dialog after quit was requested", async () => {

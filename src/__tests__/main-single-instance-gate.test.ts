@@ -69,7 +69,7 @@ describe("main.ts — single-instance gate on app.whenReady", () => {
     const protocolSetter = source.indexOf(
       'app.setAsDefaultProtocolClient("ave")',
     );
-    const lock = source.indexOf("app.requestSingleInstanceLock()");
+    const lock = source.indexOf("app.requestSingleInstanceLock({ backgroundWindows: isBackgroundWindowRuntime() })");
 
     expect(decision).toBeGreaterThanOrEqual(0);
     expect(markerProbe).toBeGreaterThan(decision);

@@ -25,6 +25,7 @@ import { createLogger } from "./lib/logger.js";
 import { bootstrapErrorForLog } from "./main/bootstrap-error-log.js";
 import { projectRoot } from "./main/main-paths.js";
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "./main/early-boot-env.js";
+import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
 import { defaultAveHome } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
@@ -617,7 +618,7 @@ app.on("open-url", (event, url) => {
 });
 
 // Windows/Linux: URI delivered as argv of second instance
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
+const gotSingleInstanceLock = app.requestSingleInstanceLock({ backgroundWindows: isBackgroundWindowRuntime() });
 if (!gotSingleInstanceLock) {
   // A headless run must never look like an empty successful turn: say why
   // nothing happened and exit with a code a runner can retry on.
@@ -648,18 +649,16 @@ if (!gotSingleInstanceLock) {
   if (coldStartUri) {
     setPendingAveUri(coldStartUri);
   }
-  app.on("second-instance", (_event, argv) => {
+  app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
     if (bootLaunch === "headless") return;
-    // Redact `--user-data-dir=<absolute path>` before logging — the path
-    // contains the OS username and on shared/VDI/corp boxes that's PII that
-    // would otherwise land in screenshots, support bundles, and stdout
-    // capture tools.
-    const safeArgv = argv.map((a) =>
-      a.startsWith("--user-data-dir=") ? "--user-data-dir=<redacted>" : a,
-    );
-    aveDevLog("[ave] second-instance event fired", { argv: safeArgv });
+    const backgroundWindows = !app.isPackaged && typeof additionalData === "object" && additionalData !== null
+      && "backgroundWindows" in additionalData && additionalData.backgroundWindows === true;
     const url = findAveProtocolUri(argv);
-    aveDevLog("[ave] second-instance URL extracted", { url });
+    aveDevLog("[ave] second-instance event received", { hasUri: url !== null, backgroundWindows });
+    if (backgroundWindows) {
+      if (url) void handleAveUri(url, { deferMarketplacePresentation: true });
+      return;
+    }
     if (url) {
       // A deep link is addressed to the running app: handle it and surface
       // the window in use, as before.
