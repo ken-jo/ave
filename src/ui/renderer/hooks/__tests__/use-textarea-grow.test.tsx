@@ -110,3 +110,28 @@ describe("useTextareaGrow — the placeholder never sizes the field", () => {
     expect(field.style.height).toBe("32px");
   });
 });
+
+describe("useTextareaGrow — a grow mid-flight restarts from where it is", () => {
+  it("starts the next transition from the field's current computed height, not the last target", () => {
+    let content = 32;
+    scrollHeight.mockImplementation(() => content);
+    const { getByTestId, rerender } = render(<Field text="a" />);
+    const field = getByTestId("field") as HTMLTextAreaElement;
+    // A first grow is running: the target is 84px, the field is painted at 50px on its way there.
+    field.style.height = "84px";
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => ({ height: element === field ? "50px" : "" }) as CSSStyleDeclaration);
+    const heights: string[] = [];
+    vi.spyOn(field.style, "height", "set").mockImplementation(function (this: CSSStyleDeclaration, value: string) {
+      heights.push(value);
+      this.setProperty("height", value);
+    });
+    try {
+      content = 100;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      rerender(<Field text={"a\nb\nc\nd"} />);
+      expect(heights).toEqual(["auto", "50px", "100px"]);
+    } finally {
+      computed.mockRestore();
+    }
+  });
+});

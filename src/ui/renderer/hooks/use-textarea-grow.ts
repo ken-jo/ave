@@ -41,7 +41,9 @@ export function useTextareaGrow(ref: RefObject<HTMLTextAreaElement | null>, text
 }
 
 function sizeToContent(field: HTMLTextAreaElement, animate: boolean): void {
-  const from = field.style.height;
+  // A grow still running is part way to its target: the next one starts from the height painted now, not the target.
+  const painted = animate ? getComputedStyle(field).height : "";
+  const from = painted.endsWith("px") ? painted : field.style.height;
   field.style.transition = "none";
   field.style.height = "auto";
   // The browser counts a wrapping placeholder in `scrollHeight`; the field sizes to what was typed, so a longer hint
