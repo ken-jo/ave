@@ -127,6 +127,9 @@ export interface WorkItemResolved extends WorkItem {
   /** Renderer projections from the host-owned run record, never persisted on the row. */
   runPin?: TemplateVersionPin;
   workflowRunPins?: WorkflowRunPinView[];
+  /** The runs of this row a schedule started (their run records say so), even one whose attachment is gone. A count over both the
+   * schedule's runs and the row's history reads this to count such a fire once. */
+  scheduledRunIds?: string[];
   pendingWorkflowDecisions?: PendingWorkflowDecision[];
   workflowRun?: WorkflowRunView;
   delegatedSessions?: { parentSessionId: string; childSessionId: string; title: string }[];
@@ -136,7 +139,7 @@ export interface WorkItemResolved extends WorkItem {
   templateRunError?: "invalid-template-run" | "template-runs-pending-review" | "template-run-not-found";
   /** Where the row's template run stands, told by the host from the run file and its own state. resuming: a restart left the run and
    * the host has not taken it over yet. Never persisted; a value a board row carries is dropped. */
-  templateRunState?: "running" | "awaiting_review" | "resuming";
+  templateRunState?: "running" | "awaiting_review" | "awaiting_retry" | "attempts_exhausted" | "resuming";
   /** Host-issued snapshot revision for conditional lifecycle mutations; never persisted. */
   mutationRevision?: string;
   status_resolved: WorkItemStatusResolved;
@@ -382,6 +385,9 @@ export interface RunTranscriptEvent {
   /** `kind: "tool"`: a finished tool step, written once when it leaves `running`. */
   tool?: WorkBoardRunToolStep;
 }
+
+/** Max run-history entries kept per item (oldest evicted from the index; the on-disk transcripts themselves are never deleted). */
+export const RUN_HISTORY_CAP = 20;
 
 /** Keep prior run transcript pointers on rerun instead of discarding history. */
 interface WorkItemRunHistoryEntry {

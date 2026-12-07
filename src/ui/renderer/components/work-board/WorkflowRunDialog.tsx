@@ -6,7 +6,7 @@ import { Button } from "../../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
-import type { StageOutputRetryInput, WorkBoardCancelIpcResult, WorkItemResolved } from "../../../../shared/work-board-types.js";
+import { MAX_STAGE_ATTEMPTS, type StageOutputRetryInput, type WorkBoardCancelIpcResult, type WorkItemResolved } from "../../../../shared/work-board-types.js";
 import { workflowDecisionHistoryKey } from "../../../../shared/workflow-run-view.js";
 import type { TemplateVersion } from "../../../../shared/workflow-template-types.js";
 import type { WorkItemRunState, WorkflowStageUpdate } from "../../hooks/use-work-board-run.js";
@@ -257,6 +257,11 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
           </label>
         )}
         {readError && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.runReadFailed")}</p>}
+        {!showingHistory && (readItem.templateRunState === "awaiting_retry" || readItem.templateRunState === "attempts_exhausted") && !run?.stopping && (
+          <p role="status" className="rounded-lg border border-warning p-3 text-body-sm">
+            {t(readItem.templateRunState === "awaiting_retry" ? "workflowTemplates.retryNeeded" : "workflowTemplates.attemptsExhausted")}
+          </p>
+        )}
         {!showingHistory && (pending.length > 0 || (parked && !showParkedApprovals)) && (
           <section className="space-y-1 rounded-lg border border-warning bg-background p-3 text-body-sm" onFocusCapture={event => {
             focusedDecision.current = event.target.closest<HTMLElement>("[data-workflow-decision-key]")?.dataset.workflowDecisionKey;
@@ -296,7 +301,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
                       {t("workflowTemplates.retryOutput")}
                     </Button>;
                   }} />
-                  {selectedSnapshot.status === "failed" && canStop && item.runId && (
+                  {selectedSnapshot.status === "failed" && selectedSnapshot.attempt < MAX_STAGE_ATTEMPTS && canStop && item.runId && (
                     <Button type="button" size="sm" variant="outline" disabled={busy || run?.stopping || retried === `${item.runId}:${selectedSnapshot.stageId}:${selectedSnapshot.attempt}`}
                       {...workBoardDecisionProps(WORK_BOARD.retryStage, item.id, { runId: item.runId, stageId: selectedSnapshot.stageId, attempt: selectedSnapshot.attempt })}
                       onClick={() => void handleRetry({ stageId: selectedSnapshot.stageId, attempt: selectedSnapshot.attempt, phase: "stage_failed", at: selectedSnapshot.endedAt ?? "" })}>
@@ -318,7 +323,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
                 <li key={update.stageId} className="min-w-0 space-y-1 rounded-md border p-2 text-micro">
                   <h3 className="break-words text-body-sm font-medium">{stageName(update.stageId)}</h3>
                   {updateDetails(update)}
-                  {update.phase === "stage_failed" && canStop && item.runId && startedAt && update.at >= startedAt && (
+                  {update.phase === "stage_failed" && update.attempt < MAX_STAGE_ATTEMPTS && canStop && item.runId && startedAt && update.at >= startedAt && (
                     <Button type="button" size="sm" variant="outline"
                       disabled={busy || run?.stopping || retried === `${item.runId}:${update.stageId}:${update.attempt}`}
                       {...workBoardDecisionProps(WORK_BOARD.retryStage, item.id, { runId: item.runId, stageId: update.stageId, attempt: update.attempt })}

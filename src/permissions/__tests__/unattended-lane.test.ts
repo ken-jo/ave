@@ -43,7 +43,7 @@ const read: PermissionDecisionRequest = {
 const write: PermissionDecisionRequest = {
   ...read, tool: { name: "write_file", kind: "file-write", source: "builtin" },
   paths: [{ canonical: output, lexical: output, runtimePath: output, effect: "write" }],
-  fileWrite: { checkpointAvailable: true, insideProject: true },
+  fileWrite: { checkpointAvailable: true, insideProject: true, headlessEdit: { targetEligible: true, projectGrant: "Project Edit rule" } },
 };
 
 it.runIf(process.platform === "win32")("accepts lexical case aliases only with a native target inside the declared root", () => {
@@ -76,6 +76,24 @@ const network: PermissionDecisionRequest = {
 };
 
 describe("unattended permission decisions", () => {
+  it("applies the chat mode to a contained command in the envelope", () => {
+    const strict = { ...shell, mode: "strict" as const };
+    expect(decidePermission({ ...strict, unattended: undefined }).outcome).toBe("ask");
+    expect(decidePermission(strict)).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+    expect(decidePermission({ ...strict, shell: { ...requiredValue(shell.shell), readOnlyProven: true } })).toMatchObject({ outcome: "sandbox-auto" });
+    for (const mode of ["default", "auto", "allow"] as const) {
+      expect(decidePermission({ ...shell, mode, unattended: undefined }).outcome).toBe("sandbox-auto");
+      expect(decidePermission({ ...shell, mode }).outcome).toBe("sandbox-auto");
+    }
+  });
+
+  it("does not use review to allow a contained command outside chat's automatic criteria", () => {
+    expect(decidePermission({
+      ...shell, mode: "auto", shell: { ...requiredValue(shell.shell), unproven: true },
+      reviewer: { status: "success", level: "low" },
+    })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+  });
+
   it("denies a conversation host plan even when the scheduled envelope names the command", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "darwin", requestedSandbox: true, conversationRoute: "host",
@@ -147,8 +165,6 @@ describe("unattended permission decisions", () => {
   });
 
   it.each([
-    { ...shell, shell: { ...requiredValue(shell.shell), unproven: true } },
-    { ...shell, shell: { ...requiredValue(shell.shell), destructive: true } },
     mcp,
     { ...mcp, tool: { ...mcp.tool, name: "sources_read" } },
     { ...mcp, tool: { ...mcp.tool, name: "assets_fetch", source: "plugin" } },
@@ -162,14 +178,23 @@ describe("unattended permission decisions", () => {
     }
   });
 
-  it("gives every mode the same outcome and does not consult allow authority", () => {
-    const getGrant = vi.fn(() => "*");
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
-      expect(decidePermission({
-        ...write, mode, rules: { get allow() { return getGrant(); }, get remembered() { return getGrant(); }, get floorSession() { return getGrant(); } },
-      }).outcome).toBe("allow");
-    }
-    expect(getGrant).not.toHaveBeenCalled();
+  it.each(["strict", "default", "auto", "allow"] as const)("requires standing project authority for a scheduled checkpointed write in %s", mode => {
+    const getAmbientGrant = vi.fn(() => "*");
+    const request: PermissionDecisionRequest = {
+      ...write, mode,
+      rules: {
+        get allow() { return getAmbientGrant(); },
+        get remembered() { return getAmbientGrant(); },
+        get floorSession() { return getAmbientGrant(); },
+      },
+    };
+    expect(decidePermission({
+      ...request, fileWrite: { ...requiredValue(write.fileWrite), headlessEdit: { targetEligible: true } },
+    })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+    expect(decidePermission(request)).toMatchObject({
+      outcome: "allow", reasonCode: "standing-project-write-grant", requiresCodeCheckpoint: true,
+    });
+    expect(getAmbientGrant).not.toHaveBeenCalled();
   });
 
   it("never asks across generated combinations of permission signals", () => {

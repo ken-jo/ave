@@ -184,6 +184,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
         const previousCards = cards.length;
         check.mockClear();
         const remote = await run("git status", { context: {
+          approvalSurface: "unavailable",
           remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), SESSION_ID),
         } });
         expect(remote?.is_error).toBe(true);

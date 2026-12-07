@@ -132,6 +132,11 @@ export function useMessageQueue({
   const turnEpochRef = useRef(0);
   const completedTurnEpochRef = useRef<number | null>(null);
   const previousStreamingRef = useRef(streaming);
+  // A turn-parking approval (the turn's own or an owned child's) holds automatic delivery too. A turn that ends meanwhile
+  // leaves its drain owed; the hold's release pays it.
+  const chatSubmitBlockedRef = useRef(chatSubmitBlocked);
+  chatSubmitBlockedRef.current = chatSubmitBlocked;
+  const heldDrainRef = useRef(false);
 
   const startQueueTurn = useCallback(() => {
     turnEpochRef.current += 1;
@@ -171,6 +176,7 @@ export function useMessageQueue({
   );
   const resetQueue = useCallback(() => {
     messageQueueStore.clear();
+    heldDrainRef.current = false;
     queueDeliveryEpochRef.current += 1;
     queueAutoInflightRef.current = false;
     queueDeliveryInflightRef.current.clear();
@@ -190,7 +196,16 @@ export function useMessageQueue({
     intent?: UserKeyboardIntentSnapshot;
     composerItemId?: string;
   } = {}) {
-    if (!intent && (queueAutoInflightRef.current || guideFlushInflightRef.current)) return;
+    // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
+    if (!intent && chatSubmitBlockedRef.current) {
+      heldDrainRef.current = true;
+      return;
+    }
+    if (!intent && (queueAutoInflightRef.current || guideFlushInflightRef.current)) {
+      // Rows outside an in-flight guide batch stay owed the drain; the guide's completion runs it.
+      if (guideFlushInflightRef.current && messageQueueStore.getPending().length > 0) heldDrainRef.current = true;
+      return;
+    }
     const reserveGroup = () => {
       const pending = messageQueueStore.getPending().filter((item) => itemIds === undefined || itemIds.has(item.id));
       const group = groupQueueItems(pending)[0];
@@ -253,6 +268,10 @@ export function useMessageQueue({
           lastDeliveryAccepted = true;
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
+          if (chatSubmitBlockedRef.current) {
+            heldDrainRef.current = true;
+            return;
+          }
           reservation = reserveGroup();
         }
       } finally {
@@ -270,7 +289,7 @@ export function useMessageQueue({
   /** Keep rows until guide acceptance; serialize flushes and stop retrying refusals until turn end, when queued text can
    * drain as a fresh turn. */
   const flushQueueViaGuide = useCallback(function flushQueueViaGuide(itemIds?: ReadonlySet<string>) {
-    if (!guide || queueAutoInflightRef.current) return;
+    if (!guide || queueAutoInflightRef.current || chatSubmitBlockedRef.current) return;
     if (guideFlushInflightRef.current || guideFlushBlockedRef.current) return;
     const batchIds = itemIds ?? new Set(messageQueueStore.getPending().map((item) => item.id));
     const reservation = messageQueueStore.reservePending(batchIds);
@@ -312,10 +331,13 @@ export function useMessageQueue({
         if (guideFlushInflightRef.current === handoff) {
           guideFlushInflightRef.current = null;
           if (completedTurnEpochRef.current === turnEpoch) {
-            // A done frame may have arrived while these rows were reserved. Retry its drain only if no newer turn owns the surface.
+            // A done frame may have arrived while these rows were reserved. Retry its drain only if no newer turn owns the surface;
+            // a drain owed to rows outside this batch covers every pending row.
             queueMicrotask(() => {
               if (turnEpochRef.current === turnEpoch && completedTurnEpochRef.current === turnEpoch) {
-                drainPendingQueue({ deferSend: false, ...(accepted ? { itemIds: batchIds } : {}) });
+                const owed = heldDrainRef.current;
+                heldDrainRef.current = false;
+                drainPendingQueue({ deferSend: false, ...(accepted && !owed ? { itemIds: batchIds } : {}) });
               }
             });
           } else if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
@@ -337,6 +359,7 @@ export function useMessageQueue({
         return;
       }
       if (ev.type === "user_message") {
+        heldDrainRef.current = false;
         startQueueTurn();
         return;
       }
@@ -388,6 +411,12 @@ export function useMessageQueue({
     return unsub;
   }, [subscribeStream, flushQueueViaGuide, messageQueueStore, drainPendingQueue, startQueueTurn, isCurrentTurnEvent, resetQueue]);
 
+  useEffect(() => {
+    if (chatSubmitBlocked || !heldDrainRef.current) return;
+    heldDrainRef.current = false;
+    drainPendingQueue();
+  }, [chatSubmitBlocked, drainPendingQueue]);
+
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves
   // Escape as abort only.
   const flushQueueAsUserMessage = useCallback(() => {
@@ -395,8 +424,9 @@ export function useMessageQueue({
       void onAbort();
       return;
     }
+    if (chatSubmitBlocked) return;
     drainPendingQueue({ deferSend: false, intent: captureComposerKeyboardIntent() });
-  }, [messageQueueStore, onAbort, drainPendingQueue]);
+  }, [messageQueueStore, onAbort, drainPendingQueue, chatSubmitBlocked]);
 
   // composer Enter morph — busy = queue.add, idle = onAsk 직행. ⌘⏎ = 즉시 주입 (LLM abort + 큐 selected + 현재 입력).
   const handleComposerSend = useCallback(
@@ -441,6 +471,7 @@ export function useMessageQueue({
       setQuestion("");
       return;
     }
+    if (chatSubmitBlocked) return;
     const selected = messageQueueStore.getPending().filter((item) => item.selected);
     if (selected.length === 0 && text.length === 0) return;
     const candidates = [...selected, ...(text.length > 0 ? [{ appSource }] : [])];
@@ -468,11 +499,13 @@ export function useMessageQueue({
     const itemIds = new Set([...selected.map((item) => item.id), ...(composerItem ? [composerItem.id] : [])]);
     setQuestion("");
     drainPendingQueue({ deferSend: false, itemIds, intent: captureComposerKeyboardIntent(), composerItemId: composerItem?.id });
-  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, drainPendingQueue, startQueueTurn, onAsk]);
+  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, drainPendingQueue, startQueueTurn, onAsk, chatSubmitBlocked]);
 
+  // Queue delivery waits like draft submit while a turn-parking approval is pending.
   const handleMessageQueueSendNow = useCallback((item: MessageQueueItem) => {
+    if (chatSubmitBlocked) return;
     drainPendingQueue({ deferSend: false, itemIds: new Set([item.id]), intent: captureComposerKeyboardIntent() });
-  }, [drainPendingQueue]);
+  }, [drainPendingQueue, chatSubmitBlocked]);
 
   // ESC 우선순위
   //   1. 모달 (Radix Dialog [data-state="open"]) → 모달이 가로챔 (defensive)

@@ -8,8 +8,10 @@ export interface TurnExtensionPolicy {
   readonly allowExternalHooks: boolean;
   /** Host-owned unattended turn state, preserved across lifecycle callbacks. */
   readonly headless?: boolean;
-  /** A host-scheduled turn cannot use a visible conversation as a shell approver. */
+  /** Host-scheduled hooks on the ordinary host shell route require saved authority. */
   readonly autonomousHostCommands?: true;
+  /** Session whose scheduled routine can look up standing project approvals across origins. */
+  readonly routineProjectApprovalSessionId?: string;
   /** Host-minted interim policy for a stage started by a schedule. */
   readonly unattendedStage?: true;
   readonly ownerUnattended?: boolean;
@@ -52,6 +54,8 @@ export function resolveTurnExtensionPolicy(
     remoteControllerAuthority: authority,
     allowExternalHooks: inherited?.unattendedStage !== true,
     ...(inherited?.autonomousHostCommands ? { autonomousHostCommands: true as const } : {}),
+    ...(inherited?.routineProjectApprovalSessionId !== undefined
+      ? { routineProjectApprovalSessionId: inherited.routineProjectApprovalSessionId } : {}),
     ...(inherited?.unattendedStage ? { unattendedStage: true as const } : {}),
     // A turn started inside a scheduled wake (the woken turn itself, or a child it runs) keeps the host-set withhold.
     ...(inherited?.withholdSessionAuthority === true ? { withholdSessionAuthority: true } : {}),

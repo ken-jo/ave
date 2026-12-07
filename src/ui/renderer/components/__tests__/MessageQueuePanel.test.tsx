@@ -122,6 +122,17 @@ describe("MessageQueuePanel colour contract", () => {
     fireEvent.click(injectButtons[0]!);
     expect(onSendNow).toHaveBeenCalledTimes(1);
   });
+
+  it("disables send-now while a pending approval holds the queue", () => {
+    const store = new MessageQueueStore();
+    store.add("held message");
+    const onSendNow = vi.fn();
+    render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval />);
+    const sendNow = screen.getByTestId("message-queue-row-send-now-button") as HTMLButtonElement;
+    expect(sendNow.disabled).toBe(true);
+    fireEvent.click(sendNow);
+    expect(onSendNow).not.toHaveBeenCalled();
+  });
 });
 
 describe("MessageQueuePanel guide reservation", () => {

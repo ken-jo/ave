@@ -12,6 +12,7 @@ import {
   tileDrawsSession,
   tileHoldingSession,
   overlayCardTile,
+  parksConversationTurn,
   pendingAnswers,
   pruneGroupRequests,
   workingSessionIds,
@@ -65,6 +66,7 @@ const handleFor = (streaming: boolean, entries: readonly ChatEntry[] = NO_ENTRIE
   currentSessionProject: NO_PROJECT,
   loadSession: async () => false,
   prefillComposer: () => {},
+  offerComposerText: () => false,
   stageAppMessage: () => {},
   appendSystemEntry: () => {},
   startNewChat: async () => false,
@@ -509,6 +511,16 @@ describe("pendingAnswers", () => {
     const result = pendingAnswers({ ...empty, tiles: [tile("main", "s-main")], approvals: [paneChat], isClaimed: (id) => id === "s-pane-chat" });
     expect(result.unattributed).toEqual([]);
     expect(pendingAnswers({ ...empty, tiles: [tile("main", "s-main")], approvals: [paneChat] }).unattributed).toEqual([paneChat]);
+  });
+
+  it("puts an extension-start consent on the lane though its turn's tile holds and claims the session; its row stays marked", () => {
+    const consent = approval("a1", { sessionId: "s-main", kind: "extension-start", toolName: "extension_start" });
+    const result = pendingAnswers({ ...empty, tiles: [tile("main", "s-main")], approvals: [consent], isClaimed: () => true });
+    expect(result.unattributed).toEqual([consent]);
+    expect([...result.sessionIds]).toEqual(["s-main"]);
+    expect(result.hiddenPaneIds.size).toBe(0);
+    expect(parksConversationTurn(consent)).toBe(false);
+    expect(parksConversationTurn(approval("a2", { sessionId: "s-main" }))).toBe(true);
   });
 
   it("marks the asking session's row for a question a hidden tile adopted", () => {

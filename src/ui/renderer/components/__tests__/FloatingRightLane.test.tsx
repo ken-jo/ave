@@ -72,7 +72,7 @@ describe("FloatingRightLane", () => {
     const lane = screen.getByTestId("floating-right-lane");
     const card = screen.getByTestId("overlay-card-region");
 
-    expect(lane.classList.contains("bottom-4")).toBe(true);
+    expect(lane.classList.contains("bottom-[max(1rem,var(--approval-dock-lane-reserve,0px))]")).toBe(true);
     expect(lane.classList.contains("overflow-y-auto")).toBe(true);
     expect(lane.classList.contains("touch-pan-y")).toBe(true);
     expect(lane.classList.contains("[&>*]:shrink-0")).toBe(true);

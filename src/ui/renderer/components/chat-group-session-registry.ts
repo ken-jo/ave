@@ -95,6 +95,9 @@ export interface ChatGroupSessionHandle {
   loadSession: (sessionId: string) => Promise<boolean>;
   /** Put text in this tile's composer without sending it. */
   prefillComposer: (text: string) => void;
+  /** Offer text to this tile's composer, unsent: it lands only when the composer is empty, and the caret goes there either way.
+   * Resolves whether the text landed (false: the user's own draft was kept). */
+  offerComposerText: (text: string) => boolean;
   /** Stage untrusted app text for the user to send from this composer. */
   stageAppMessage: (text: string, source: string) => void;
   /** Write a system row into this tile's transcript. */
@@ -142,6 +145,7 @@ const EMPTY_CHAT_GROUP_SESSION: ChatGroupSessionHandle = Object.freeze({
   currentSessionProject: {},
   loadSession: async () => false,
   prefillComposer: () => {},
+  offerComposerText: () => false,
   stageAppMessage: () => {},
   appendSystemEntry: () => {},
   startNewChat: async () => false,
@@ -204,6 +208,12 @@ export function sessionOwnedBy(
   sessionId: string,
 ): boolean {
   return sessionId === currentSessionId || childSessionIds.has(sessionId);
+}
+
+/** Does this request park its conversation's turn? An extension-start consent names the turn's session, but nothing in that
+ * turn waits on it, so the focused pane's lane draws it, never the conversation's dock. */
+export function parksConversationTurn(request: Pick<ApprovalRequest, "kind">): boolean {
+  return request.kind !== "extension-start";
 }
 
 /** Where an overlay card renders, and whether it can still be acted on. */
@@ -368,8 +378,15 @@ export function pendingAnswers(input: PendingAnswerInput): PendingAnswers {
   };
 
   for (const request of input.approvals) {
-    if (request.sessionId === undefined) {
+    if (request.sessionId === undefined || !parksConversationTurn(request)) {
       unattributed.push(request);
+      // A consent that parks no turn still keeps its conversation's row marked until it is answered; with no extension
+      // entries in the sidebar, the row is the only lasting mark. Its pane is not, since no turn there waits.
+      if (request.sessionId !== undefined) {
+        const row = tileOwningSession(input.tiles, request.sessionId)?.sessionId
+          ?? (listed.has(request.sessionId) ? request.sessionId : undefined);
+        if (row !== undefined) sessionIds.add(row);
+      }
       continue;
     }
     const claimed = input.isClaimed(request.sessionId);
@@ -558,6 +575,7 @@ export class ChatGroupSessionRegistry {
       currentSessionProject: handle.currentSessionProject,
       loadSession: async (sessionId: string) => await live()?.loadSession(sessionId) ?? false,
       prefillComposer: (text: string) => live()?.prefillComposer(text),
+      offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),
       appendSystemEntry: (message: string) => live()?.appendSystemEntry(message),
       startNewChat: async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) =>

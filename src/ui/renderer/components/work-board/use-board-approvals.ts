@@ -3,6 +3,7 @@ import type { AveApi, ApprovalRequest } from "../../types.js";
 import type { WorkBoardToolApprovalSurface, WorkItemResolved } from "../../../../shared/work-board-types.js";
 import { isWorkBoardToolApprovalSurface } from "../../../../shared/work-board-types.js";
 import { useApprovalSurface } from "../../hooks/use-approval.js";
+import { parksConversationTurn } from "../chat-group-session-registry.js";
 import { workflowOutputSessionPrefix } from "../../../../shared/workflow-run-view.js";
 import { projectRootEquals } from "../../../../shared/project-identity.js";
 import type { RunStateMap } from "../../hooks/use-work-board-run.js";
@@ -85,6 +86,26 @@ export function workBoardApprovalMatchesProject(
 }
 
 /**
+ * The tool approvals parked for board items (a run's approval held until the user opens its project), by item, in the window
+ * queue's order: one project's, or every project's for an all-projects view. Every host of the 확인 필요 stack (the board, the project home) counts and draws the same set, so the
+ * two never disagree on how many decisions wait.
+ */
+export function parkedApprovalsByItem(
+  queue: readonly ApprovalRequest[], scope: { allProjects: true } | { allProjects: false; scopeRoot: string | undefined; isDefault: boolean },
+): Map<number, ApprovalRequest[]> {
+  const byItem = new Map<number, ApprovalRequest[]>();
+  for (const request of queue) {
+    const route = request.workBoardProjectApproval;
+    if (!route?.parked) continue;
+    if (!scope.allProjects && !workBoardApprovalMatchesProject(route, scope.scopeRoot, scope.isDefault)) continue;
+    const requests = byItem.get(route.itemId) ?? [];
+    requests.push(request);
+    byItem.set(route.itemId, requests);
+  }
+  return byItem;
+}
+
+/**
  * Claim the tool approvals of this board's runs. A run's children are listed sessions that no tile can open (their transcripts live in
  * the subagent store), so without a claim their cards park behind a row dot with no surface to draw them. The board claims every phase
  * child it knows of, in both approval modes; the window's routing then holds those requests off the focused pane's lane, and the board
@@ -103,7 +124,7 @@ export function useBoardApprovals(
     for (const item of items) {
       if (!item.runId) continue;
       const prefix = workflowOutputSessionPrefix(item.id, item.runId);
-      if (queue.some(request => request.sessionId?.startsWith(prefix))) pending.add(item.id);
+      if (queue.some(request => parksConversationTurn(request) && request.sessionId?.startsWith(prefix))) pending.add(item.id);
     }
     return pending;
   }, [items, queue]);
@@ -144,7 +165,7 @@ export function useBoardApprovals(
     void claimsVersion;
     const map = new Map<number, ApprovalRequest[]>();
     for (const request of queue) {
-      if (request.workBoardProjectApproval?.parked || request.sessionId === undefined) continue;
+      if (request.workBoardProjectApproval?.parked || request.sessionId === undefined || !parksConversationTurn(request)) continue;
       const itemId = sessionToItem.get(request.sessionId);
       // Another board (a second pane) may hold the claim; only the owner draws.
       if (itemId === undefined || claims.ownerOf(request.sessionId) !== surfaceId) continue;

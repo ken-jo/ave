@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hooks = vi.hoisted(() => ({
-  onAuthorized: undefined as (() => void) | undefined,
+  onAuthorized: undefined as (() => void | Promise<void>) | undefined,
   onExecutionRefresh: undefined as (() => void) | undefined,
   beforeRename: undefined as ((source: string, target: string) => void) | undefined,
   duringOpen: undefined as ((path: string) => (() => void) | undefined) | undefined,
@@ -60,7 +60,7 @@ vi.mock("../invocation-authorization.js", async (original) => {
   const actual = await original<typeof import("../invocation-authorization.js")>();
   return { ...actual, authorizeToolInvocation: async (...args: Parameters<typeof actual.authorizeToolInvocation>) => {
     const result = await actual.authorizeToolInvocation(...args);
-    hooks.onAuthorized?.();
+    if (hooks.onAuthorized) await hooks.onAuthorized();
     return result;
   } };
 });
@@ -80,6 +80,8 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";
 import { createToolEffectResolver } from "../../permissions/tool-effect-evidence.js";
+import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, revokeApproval } from "../../permissions/user-approval-store.js";
 import { allowKeyMaterialInspectionUnder } from "../../permissions/sensitive-paths.js";
 import { sealTargets } from "../../permissions/target-seal.js";
 import { localFs } from "../../shared/local-path-io.js";
@@ -89,6 +91,8 @@ import { answeringRequestAndWait } from "../../__tests__/support/answering-appro
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { GrepFilesTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
+import { approvalIdentityFor } from "../pipeline/display-mask.js";
+import { canonicalStringify } from "../../shared/canonical-json.js";
 
 const LOCAL_DRIVE = String.raw`\Device\HarddiskVolume1`;
 
@@ -124,6 +128,76 @@ describe.runIf(process.platform === "win32")("sealed file targets at handler adm
     vi.unstubAllEnvs();
     setWindowsDriveQueryForTest();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([false, true])("requires a saved Edit rule for a scheduled checkpointed write (grant %s)", async granted => {
+    const sessionId = "scheduled-write";
+    const tool = new WriteFileTool();
+    const execute = vi.spyOn(tool, "execute");
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    manager.setMode("default");
+    manager.setUnattendedToolEffectResolver(createToolEffectResolver(registry));
+    const executor = new ToolExecutor(registry, undefined, manager);
+    const path = join(project, "notes.txt");
+    if (granted) await manager.addRulePersist({ action: "allow", pattern: "Edit(notes.txt)" }, { kind: "project", projectCwd: project });
+    registerUnattendedStage(sessionId, {
+      runKey: "run", stageId: "stage", workspaceRoot: project, isolation: { proven: true },
+      envelope: { ...emptyStageEnvelope(), tools: [tool.name], writePaths: ["notes.txt"] },
+    });
+    try {
+      const [result] = await withCodeCheckpoint({ sessionId, messageId: "write" }, () => executor.executeAll([
+        { id: "write", name: tool.name, input: { path, content: "scheduled" } },
+      ], { executionCwd: project, sessionId, permissionContext: { headless: true, trustOrigin: "user-keyboard" } }));
+      if (granted) {
+        expect(result?.is_error, result?.content).toBeFalsy();
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(readFileSync(path, "utf8")).toBe("scheduled");
+      } else {
+        expect(result).toMatchObject({ is_error: true, hostRefused: true });
+        expect(execute).not.toHaveBeenCalled();
+        expect(existsSync(path)).toBe(false);
+      }
+    } finally {
+      endUnattendedStage(sessionId);
+    }
+  });
+
+  it.each([false, true])("rechecks a revoked project approval at handler admission (scheduled: %s)", async (scheduled) => {
+    const sessionId = scheduled ? "scheduled-approval" : "ordinary-approval";
+    const tool = new WriteFileTool();
+    const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "written", isError: false });
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    manager.setMode(scheduled ? "default" : "strict");
+    manager.setUnattendedToolEffectResolver(createToolEffectResolver(registry));
+    const executor = new ToolExecutor(registry, undefined, manager);
+    const input = { path: join(project, "notes.txt"), content: "fixture" };
+    const args = canonicalStringify(input);
+    const trustOrigin = "user-keyboard" as const;
+    const identity = await approvalIdentityFor(tool, input, project, undefined, sessionId);
+    const approvalCacheKey = approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory);
+    await recordApproval(tool.name, args, "builtin", {
+      scope: "persistent", projectCwd: project, trustOrigin, approvalCacheKey,
+      workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
+      verdictAtApproval: "high", nlJustification: null,
+    });
+    if (scheduled) registerUnattendedStage(sessionId, {
+      runKey: "run", stageId: "stage", workspaceRoot: project, isolation: { proven: true },
+      envelope: { ...emptyStageEnvelope(), tools: [tool.name], writePaths: ["notes.txt"] },
+    });
+    const recheck = vi.spyOn(manager, "recheckPermission");
+    hooks.onAuthorized = () => revokeApproval(tool.name, args, "builtin", trustOrigin, approvalCacheKey, project);
+    try {
+      const [result] = await withCodeCheckpoint({ sessionId, messageId: "write" }, () => executor.executeAll([
+        { id: "write", name: tool.name, input },
+      ], { executionCwd: project, sessionId, permissionContext: { headless: true, trustOrigin } }));
+      expect(recheck).toHaveBeenCalledWith(expect.objectContaining({ decision: "allow", reasonCode: "standing-project-write-grant" }));
+      expect(result).toMatchObject({ is_error: true });
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      if (scheduled) endUnattendedStage(sessionId);
+    }
   });
 
   it("returns scheduled grep matches for directory and file case aliases", async () => {

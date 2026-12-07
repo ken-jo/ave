@@ -1,11 +1,13 @@
 /** ApprovalDock unit tests. The route-independent dock floats at the route canvas bottom and
  * never portals or applies modal semantics. Security and durable-decision assertions stay colocated. */
 import "../../../../test/renderer/setup.js";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { ApprovalDock, ApprovalLaneCard, blockingSurfaceCovers, unattributedRequestLabel } from "../components/permissions/ApprovalDock.js";
 import { FloatingRightLane } from "../components/FloatingRightLane.js";
+import { QuestionOverlay } from "../components/QuestionOverlay.js";
+import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import type { ApprovalRequest, PermissionEvaluationContext } from "../types.js";
 import { t, getLocale, setLocale } from "../../../i18n/runtime.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../../../shared/permission-reviewer-framework.js";
@@ -76,7 +78,9 @@ describe("ApprovalDock", () => {
     expect(lane.classList.contains("[&>*]:shrink-0")).toBe(true);
     expect(approval.classList.contains("max-h-[min(100%,60dvh,28rem)]")).toBe(true);
     expect(approval.classList.contains("@max-[14rem]:max-h-[min(60dvh,28rem)]")).toBe(true);
-    expect(approval.classList.contains("@max-[14rem]:overflow-y-auto")).toBe(true);
+    // At any width a lane height shorter than the header and footer lets the footer overflow into the lane card's scroll instead of clipping it.
+    expect(approval.classList.contains("overflow-y-auto")).toBe(true);
+    expect(panel.classList.contains("overflow-hidden")).toBe(false);
     expect(panel.classList.contains("@max-[14rem]:flex-none")).toBe(true);
     expect(body.classList.contains("@max-[14rem]:overscroll-auto")).toBe(true);
     expect(actions.classList.contains("@max-[14rem]:grid-cols-1")).toBe(true);
@@ -591,6 +595,387 @@ describe("ApprovalDock", () => {
       expect(composer).not.toHaveAttribute("aria-hidden");
       expect(document.activeElement).toBe(textarea);
     });
+  });
+
+  describe("with a laid-out pane", () => {
+    // jsdom lays nothing out: the pane and its composer report the rects a real pane would.
+    let paneHeight = 800;
+    const composerHeight = 150;
+    let rects: { mockRestore: () => void } | undefined;
+    beforeEach(() => {
+      rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "pane") return new DOMRect(0, 0, 900, paneHeight);
+        if (this.hasAttribute("data-composer-placement")) return new DOMRect(0, paneHeight - composerHeight, 900, composerHeight);
+        return new DOMRect(0, 0, 0, 0);
+      });
+    });
+    afterEach(() => {
+      paneHeight = 800;
+      rects?.mockRestore();
+    });
+    const pane = (queue: ApprovalRequest[], onDecide = vi.fn()) => (
+      <main data-testid="pane" data-approval-scope>
+        <div data-composer-placement="bottom">
+          <textarea aria-label="Draft" placeholder="Messages wait until you answer the approval card" />
+        </div>
+        <ApprovalDock conversationLabel="conversation" queue={queue} onDecide={onDecide} />
+      </main>
+    );
+
+    it("stacks the card above its composer, which stays visible and usable while the card waits", async () => {
+      const onDecide = vi.fn();
+      const user = userEvent.setup();
+      const { getByTestId, getByRole, container } = render(pane([makeRequest()], onDecide));
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      const composer = container.querySelector("[data-composer-placement]") as HTMLElement;
+      await waitFor(() => expect(dock).toHaveAttribute("data-approval-dock-placement", "above-composer"));
+      expect(dock.style.bottom).toBe(`${composerHeight}px`);
+      expect(dock.style.maxHeight).toContain(`100% - ${composerHeight}px - 0.75rem`);
+      // The card took focus, and the composer it no longer covers is still there to use.
+      await waitFor(() => expect(dock.contains(document.activeElement)).toBe(true));
+      expect(composer).not.toHaveAttribute("inert");
+      expect(composer).not.toHaveAttribute("aria-hidden");
+      const draft = getByRole("textbox", { name: "Draft" });
+      expect(draft).toHaveAttribute("placeholder", "Messages wait until you answer the approval card");
+      await waitForApprovalArming();
+      await user.click(draft);
+      await user.keyboard("a d{Enter}");
+      expect(draft).toHaveFocus();
+      expect((draft as HTMLTextAreaElement).value.trimEnd()).toBe("a d");
+      expect(onDecide).not.toHaveBeenCalled();
+      expect(dock).toBeVisible();
+      expect(composer).not.toHaveAttribute("inert");
+    });
+
+    it("keeps keyboard focus on a stacked card when a question arrives, then hands it to the question", async () => {
+      const { api } = makeMockAveApi();
+      const question = { id: "q-1", sessionId: "s-1", questions: [{ question: "Which day?", choices: ["Today", "Tomorrow"] }], createdAt: 1 };
+      const tree = (queue: ApprovalRequest[], questions: typeof question[]) => (
+        <main data-testid="pane" data-approval-scope>
+          <div data-composer-placement="bottom">
+            <textarea aria-label="Draft" />
+            <QuestionOverlay api={api as never} requests={questions} onResolved={vi.fn()} />
+          </div>
+          <ApprovalDock conversationLabel="conversation" queue={queue} onDecide={vi.fn()} />
+        </main>
+      );
+      const { getByTestId, rerender, getByRole } = render(tree([makeRequest()], []));
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      await waitFor(() => expect(dock).toHaveAttribute("data-approval-dock-placement", "above-composer"));
+      await waitFor(() => expect(dock.contains(document.activeElement)).toBe(true));
+      rerender(tree([makeRequest()], [question]));
+      // Let the question card's own focus frame run.
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      expect(dock.contains(document.activeElement)).toBe(true);
+      rerender(tree([], [question]));
+      await waitFor(() => expect(document.activeElement).toBe(getByRole("option", { name: /Today/ })));
+    });
+
+    it("hands focus to a second dock still pending in the scope, not to the question behind it", async () => {
+      const { api } = makeMockAveApi();
+      const question = { id: "q-1", sessionId: "s-1", questions: [{ question: "Which day?", choices: ["Today", "Tomorrow"] }], createdAt: 1 };
+      const tree = (chat: ApprovalRequest[]) => (
+        <main data-testid="pane" data-approval-scope>
+          <div data-composer-placement="bottom">
+            <textarea aria-label="Draft" />
+            <QuestionOverlay api={api as never} requests={[question]} onResolved={vi.fn()} />
+          </div>
+          <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} />
+          <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+        </main>
+      );
+      const { getAllByTestId, rerender } = render(tree([makeRequest({ id: "req-chat" })]));
+      const chatDock = getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat") as HTMLElement;
+      await waitFor(() => expect(chatDock.contains(document.activeElement)).toBe(true));
+      rerender(tree([]));
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      const boardDock = getAllByTestId(TEST_IDS.approvalDock)[0] as HTMLElement;
+      expect(boardDock.dataset.approvalRequestId).toBe("req-board");
+      expect(boardDock.contains(document.activeElement)).toBe(true);
+    });
+
+    it("makes a dock that a later dock paints over inert until it is revealed, so only the visible card takes decisions", async () => {
+      const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === TEST_IDS.approvalDock ? new DOMRect(12, 300, 600, 200) : new DOMRect(0, 0, 0, 0);
+      });
+      try {
+        const decideBoard = vi.fn();
+        // One element across renders: the board card does not re-render when the conversation card closes, so only its own
+        // remeasure reveals it, as in the app.
+        const boardDock = <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={decideBoard} />;
+        const tree = (chat: ApprovalRequest[]) => (
+          <main data-testid="pane" data-approval-scope>
+            {boardDock}
+            <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+          </main>
+        );
+        const { getAllByTestId, rerender } = render(tree([makeRequest({ id: "req-chat" })]));
+        const dockFor = (id: string) => getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === id) as HTMLElement;
+        const board = dockFor("req-board");
+        const chat = dockFor("req-chat");
+        await waitFor(() => expect(board).toHaveAttribute("inert"));
+        expect(board).toHaveAttribute("aria-hidden", "true");
+        expect(chat).not.toHaveAttribute("inert");
+        // Focus sits in the visible card; the covered card's buttons are out of the tab order and do not decide.
+        await waitFor(() => expect(chat.contains(document.activeElement)).toBe(true));
+        // jsdom's Tab ignores `inert`; a browser skips every control under it, so each of the covered card's buttons must sit there.
+        const boardButtons = [...board.querySelectorAll("button")];
+        expect(boardButtons.length).toBeGreaterThan(0);
+        for (const button of boardButtons) expect(button.closest("[inert]")).toBe(board);
+        // Even a button reached past the inert boundary (focus forced by script) takes no decision by Enter or click.
+        const user = userEvent.setup();
+        const boardApprove = board.querySelector(testIdSelector(TEST_IDS.approveButton)) as HTMLElement;
+        boardApprove.focus();
+        await user.keyboard("{Enter}");
+        fireEvent.click(boardApprove);
+        expect(decideBoard).not.toHaveBeenCalled();
+
+        // Deciding the visible card's last request reveals the board card, which takes the keyboard once it is interactive.
+        (chat.querySelector(testIdSelector(TEST_IDS.approveButton)) as HTMLElement).focus();
+        // From here focus behaves as in a browser: nothing under `inert` can take it.
+        const focus = HTMLElement.prototype.focus;
+        const inertFocus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+          if (this.closest("[inert]") === null) focus.call(this, options);
+        });
+        onTestFinished(() => inertFocus.mockRestore());
+        rerender(tree([]));
+        await waitFor(() => expect(dockFor("req-board")).not.toHaveAttribute("inert"));
+        expect(dockFor("req-board")).not.toHaveAttribute("aria-hidden");
+        await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+        expect(dockFor("req-board").contains(document.activeElement)).toBe(true);
+      } finally {
+        rects.mockRestore();
+      }
+    });
+
+    it("leaves a draft's caret alone when the user moved into the composer before the handoff frame", async () => {
+      const tree = (chat: ApprovalRequest[]) => (
+        <main data-testid="pane" data-approval-scope>
+          <div data-composer-placement="bottom">
+            <textarea aria-label="Draft" />
+          </div>
+          <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} />
+          <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+        </main>
+      );
+      const { getAllByTestId, getByLabelText, rerender } = render(tree([makeRequest({ id: "req-chat" })]));
+      const chatDock = getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat") as HTMLElement;
+      await waitFor(() => expect(chatDock.contains(document.activeElement)).toBe(true));
+      rerender(tree([]));
+      const draft = getByLabelText("Draft");
+      draft.focus();
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      expect(document.activeElement).toBe(draft);
+    });
+
+    describe("leaves focus the user moved before the handoff frame", () => {
+      // The board card is one element across renders, so it stays covered until its own remeasure reveals it, as in the app.
+      const setup = ({ board }: { board: boolean }) => {
+        const { api } = makeMockAveApi();
+        const question = { id: "q-1", sessionId: "s-1", questions: [{ question: "Which day?", choices: ["Today", "Tomorrow"] }], createdAt: 1 };
+        const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+          return this.dataset.testid === TEST_IDS.approvalDock ? new DOMRect(12, 300, 600, 200) : new DOMRect(0, 0, 0, 0);
+        });
+        onTestFinished(() => rects.mockRestore());
+        const boardDock = <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} />;
+        const tree = (chat: ApprovalRequest[]) => (
+          <div>
+            <main data-testid="pane" data-approval-scope>
+              <button type="button">Board toolbar</button>
+              <QuestionOverlay api={api as never} requests={[question]} onResolved={vi.fn()} />
+              {board ? boardDock : null}
+              <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+            </main>
+            <section data-approval-scope>
+              <textarea aria-label="Other tile draft" />
+            </section>
+          </div>
+        );
+        const view = render(tree([makeRequest({ id: "req-chat" })]));
+        const chatDock = () => view.getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat") as HTMLElement;
+        const frames = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))); });
+        return { ...view, tree, chatDock, frames };
+      };
+
+      it("a toolbar button in the pane", async () => {
+        const { getByRole, rerender, tree, chatDock, frames } = setup({ board: true });
+        await waitFor(() => expect(chatDock().contains(document.activeElement)).toBe(true));
+        const toolbar = getByRole("button", { name: "Board toolbar" });
+        rerender(tree([]));
+        toolbar.focus();
+        await frames();
+        expect(document.activeElement).toBe(toolbar);
+      });
+
+      it("another tile's draft, while a question waits in the pane", async () => {
+        const { getByLabelText, rerender, tree, chatDock, frames } = setup({ board: false });
+        await waitFor(() => expect(chatDock().contains(document.activeElement)).toBe(true));
+        const otherDraft = getByLabelText("Other tile draft");
+        rerender(tree([]));
+        otherDraft.focus();
+        await frames();
+        expect(document.activeElement).toBe(otherDraft);
+      });
+    });
+
+    it("covers the composer only in a pane too short to hold both", async () => {
+      paneHeight = 250;
+      const { getByTestId, container } = render(pane([makeRequest()]));
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      const composer = container.querySelector("[data-composer-placement]") as HTMLElement;
+      expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+      await waitFor(() => expect(composer).toHaveAttribute("inert"));
+    });
+
+    it("covers the composer when the room above it cannot hold the card header and decision buttons", async () => {
+      paneHeight = 400;
+      // Header plus decision footer taller than the 250px left above the composer.
+      const scroll = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === TEST_IDS.approvalDock ? 240 : 0;
+      });
+      try {
+        const { getByTestId, container } = render(pane([makeRequest()]));
+        const dock = getByTestId(TEST_IDS.approvalDock);
+        const composer = container.querySelector("[data-composer-placement]") as HTMLElement;
+        expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+        await waitFor(() => expect(composer).toHaveAttribute("inert"));
+      } finally {
+        scroll.mockRestore();
+      }
+    });
+  });
+
+  it("keeps the card clear of the floating lane card: beside it in a wide pane, below it in a narrow one", () => {
+    let paneWidth = 1400;
+    const laneCardWidth = 368;
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, paneWidth, 800);
+      if (this.dataset.testid === "lane-card") return new DOMRect(Math.max(16, paneWidth - 16 - laneCardWidth), 8, Math.min(laneCardWidth, paneWidth - 32), 300);
+      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(0, 500, paneWidth, 280);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    const pane = () => (
+      <main data-testid="pane" data-approval-scope>
+        <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+        <ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} />
+      </main>
+    );
+    try {
+      const wide = render(pane());
+      const laneLeft = paneWidth - 16 - laneCardWidth;
+      // The card's right edge ends a gap short of the lane card's left edge; the lane keeps its full height.
+      expect(wide.getByTestId(TEST_IDS.approvalDock).style.right).toBe(`${paneWidth - laneLeft + 8}px`);
+      expect(wide.getByTestId(TEST_IDS.approvalDock).style.left).toBe("12px");
+      expect(wide.getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve")).toBe("");
+      wide.unmount();
+
+      paneWidth = 420;
+      const narrow = render(pane());
+      // No room beside the lane: the lane ends a gap above the card's top edge instead.
+      expect(narrow.getByTestId(TEST_IDS.approvalDock).style.right).toBe("max(0.75rem, env(safe-area-inset-right, 0px))");
+      expect(narrow.getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve")).toBe(`${800 - 500 + 8}px`);
+      narrow.unmount();
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
+  it("keeps a lane stacked above the card at its minimum height: the card covers the composer and shortens instead", () => {
+    // A 400px narrow pane with a 240px composer: stacking the card above the composer would leave the lane no height.
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, 420, 400);
+      if (this.dataset.testid === "floating-right-lane") return new DOMRect(16, 8, 388, 376);
+      if (this.dataset.testid === "lane-card") return new DOMRect(16, 8, 388, 300);
+      if (this.hasAttribute("data-composer-placement")) return new DOMRect(0, 160, 420, 240);
+      // Covering, capped at 400 - 12 - 176 = 212px.
+      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(12, 176, 396, 212);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    try {
+      const { getByTestId } = render(
+        <main data-testid="pane" data-approval-scope>
+          <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+          <div data-composer-placement="bottom"><textarea aria-label="Draft" /></div>
+          <ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} />
+        </main>,
+      );
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      // Lane room = lane top 8 + 10rem + gap 8 = 176px, so 400 - 240 - 176 cannot hold the card above the composer.
+      expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+      expect(dock.style.maxHeight).toContain("- 176px");
+      // The lane ends above the card but keeps 10rem: its bottom inset is at most 400 - (8 + 160).
+      expect(getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve")).toBe("232px");
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
+  it("never lets the lane paint over a floor-height card in a short split pane, and both surfaces scroll their decisions into reach", () => {
+    // A 242px pane body (280px split pane minus its header): 242 - 12 - 176 leaves the card under its 8rem floor.
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, 420, 242);
+      if (this.dataset.testid === "floating-right-lane") return new DOMRect(16, 8, 388, 218);
+      if (this.dataset.testid === "lane-card") return new DOMRect(16, 8, 388, 200);
+      if (this.hasAttribute("data-composer-placement")) return new DOMRect(0, 142, 420, 100);
+      // Covering at its 8rem floor: 242 - 12 - 128 = 102.
+      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(12, 102, 396, 128);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    try {
+      const { getByTestId } = render(
+        <main data-testid="pane" data-approval-scope>
+          <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+          <div data-composer-placement="bottom"><textarea aria-label="Draft" /></div>
+          <ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} />
+        </main>,
+      );
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+      // The lane's bottom edge (242 - reserve) ends a gap above the card's top edge (102).
+      const reserve = Number.parseFloat(getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve"));
+      expect(242 - reserve).toBeLessThanOrEqual(102 - 8);
+      // The body shrinks first, down to a 5rem evidence viewport; past that the card (evidence and footer together) overflows
+      // into the dock's scroll instead of being clipped or squeezing the command out of view.
+      expect(dock.className).toContain("overflow-y-auto");
+      expect(getByTestId("tool-approval-panel").className).not.toContain("overflow-hidden");
+      const evidence = dock.querySelector('[data-testid="tool-approval-card"] > section') as HTMLElement;
+      expect(evidence.classList.contains("min-h-20")).toBe(true);
+      expect(evidence.classList.contains("min-h-0")).toBe(false);
+      // A wheel past the evidence's end reaches the dock's scroll, which stops it short of the transcript.
+      expect(evidence.classList.contains("overscroll-auto")).toBe(true);
+      expect(evidence.classList.contains("overscroll-contain")).toBe(false);
+      expect(dock.classList.contains("overscroll-contain")).toBe(true);
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
+  it("keeps the lane above the taller of two docks sharing a pane, and each dock withdraws only its own reserve", () => {
+    const tops: Record<string, number> = { "req-board": 300, "req-chat": 500 };
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, 420, 800);
+      if (this.dataset.testid === "lane-card") return new DOMRect(16, 8, 388, 200);
+      const id = this.dataset.approvalRequestId;
+      if (id !== undefined && tops[id] !== undefined) return new DOMRect(0, tops[id], 420, 800 - tops[id]);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    const tree = (board: boolean) => (
+      <main data-testid="pane" data-approval-scope>
+        <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+        {board ? <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} /> : null}
+        <ApprovalDock conversationLabel="conversation" queue={[makeRequest({ id: "req-chat" })]} onDecide={vi.fn()} />
+      </main>
+    );
+    try {
+      const { getByTestId, rerender } = render(tree(true));
+      const reserve = () => getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve");
+      // The board dock starts higher, so its reserve wins although the conversation dock measured last.
+      expect(reserve()).toBe(`${800 - 300 + 8}px`);
+      rerender(tree(false));
+      expect(reserve()).toBe(`${800 - 500 + 8}px`);
+    } finally {
+      rects.mockRestore();
+    }
   });
 
   it("blockingSurfaceCovers: a card in the composer's own surface covers it, one in another surface does not, a modal always does", () => {
@@ -1386,5 +1771,9 @@ describe("unattributed panel approval labels", () => {
   it("retains host and unopened conversation attribution", () => {
     expect(unattributedRequestLabel({}, t)).toBe("호스트 요청");
     expect(unattributedRequestLabel({ sessionId: "closed-chat" }, t)).toBe("어느 타일에도 열려 있지 않은 대화");
+  });
+  it("names an extension-start consent as a start no turn waits on, though it carries the turn's session", () => {
+    expect(unattributedRequestLabel({ kind: "extension-start", sessionId: "open-chat" }, t))
+      .toBe("확장 기능 시작 · 대화 턴은 이 답을 기다리지 않습니다");
   });
 });

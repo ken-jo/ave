@@ -221,6 +221,7 @@ export async function runStreamedTurn(
           durationMs,
           ownerDetail: {
             result: toolResult,
+            ...(meta.hostDenialReason === undefined ? {} : { hostDenialReason: meta.hostDenialReason }),
             ...(meta.executionPlan === undefined
               ? {}
               : { executionPlan: meta.executionPlan }),

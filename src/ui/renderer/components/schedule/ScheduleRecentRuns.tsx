@@ -1,15 +1,18 @@
-import { AlertCircle, Check, LoaderCircle, SkipForward } from "lucide-react";
+import { AlertCircle, Check, CircleDot, LoaderCircle, SkipForward } from "lucide-react";
 import { Loader } from "../../../../components/ui/loader.js";
 import { t } from "../../../../i18n/runtime.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
-import type { RoutineRun } from "../../../../shared/routines-types.js";
+import { routineRunDisplay, type RoutineRun, type RoutineRunDisplay } from "../../../../shared/routines-types.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 import { RunMetrics } from "./RunMetrics.js";
 
+/** A settled run in words, as `routineRunDisplay` reads it: a fire stopped for an approval or an allow rule needs you. */
 export function scheduleRunLabel(run: RoutineRun): string {
   switch (run.status) {
     case "done": return t("schedulePanel.runDone");
-    case "failed": return run.reason
+    case "failed":
+      if (routineRunDisplay(run) === "needs-you" && run.reason) return t("schedulePanel.runNeedsYou", { reason: reasonText(run.reason) ?? run.reason });
+      return run.reason
       ? t("schedulePanel.runFailedWithReason", { reason: reasonText(run.reason) ?? run.reason })
       : t("schedulePanel.runFailed");
     case "skipped":
@@ -19,10 +22,11 @@ export function scheduleRunLabel(run: RoutineRun): string {
   }
 }
 
-export function ScheduleRunIcon({ status }: { status: RoutineRun["status"] | "running" }) {
+/** A run's state as an icon: pass `routineRunDisplay(run)` for a settled run, so a fire that needs you is the signal, not red. */
+export function ScheduleRunIcon({ status }: { status: RoutineRunDisplay | "running" }) {
   if (status === "running") return <Loader icon={LoaderCircle} className="text-info" />;
-  const Icon = { done: Check, failed: AlertCircle, skipped: SkipForward }[status];
-  const tone = { done: "text-success", failed: "text-destructive", skipped: "text-warning" }[status];
+  const Icon = { done: Check, "needs-you": CircleDot, failed: AlertCircle, skipped: SkipForward }[status];
+  const tone = { done: "text-success", "needs-you": "text-signal", failed: "text-destructive", skipped: "text-warning" }[status];
   return <Icon className={`h-3.5 w-3.5 shrink-0 ${tone}`} aria-hidden />;
 }
 
@@ -47,7 +51,7 @@ export function ScheduleRecentRuns({ runs, runningAt, limit, renderAction }: {
           const label = scheduleRunLabel(run);
           return (
             <li key={run.firedAt} className="flex items-center gap-2">
-              <ScheduleRunIcon status={run.status} />
+              <ScheduleRunIcon status={routineRunDisplay(run)} />
               <span className="min-w-0 flex-1 truncate" title={label}>
                 {formatMediumDateTime(run.firedAt)} · {label}<RunMetrics metrics={run.metrics} />
               </span>

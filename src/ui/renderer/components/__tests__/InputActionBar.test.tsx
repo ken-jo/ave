@@ -302,6 +302,21 @@ describe("InputActionBar (unified bar)", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("disables stop while a pending approval holds the turn", () => {
+    const onCancel = vi.fn();
+    const { getByTestId } = renderBar({
+      isBusy: true,
+      hasDraft: false,
+      isSendDisabled: true,
+      isStopDisabled: true,
+      onCancel,
+    });
+    const stop = getByTestId("composer-cancel-button") as HTMLButtonElement;
+    expect(stop.disabled).toBe(true);
+    fireEvent.click(stop);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
   it("typing during a run flips the stop button back to send", () => {
     const onCancel = vi.fn();
     const onSend = vi.fn();

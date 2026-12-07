@@ -5,6 +5,15 @@ import type { EnvelopeToolRef } from "./workflow-template-types.js";
 
 export const MAX_PERSISTED_ROUTINES = 50;
 
+/** A routine's record keeps its settled runs for this long, and at most `MAX_ROUTINE_RUNS` of them (the store trims on append);
+ * a reader counting runs since a time knows its count is a floor once that time is past what the record can still hold. */
+export const ROUTINE_RUN_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
+export const MAX_ROUTINE_RUNS = 500;
+
+/** The most occurrences a projection lists per routine over its range (a one-minute interval over a month would otherwise produce
+ * tens of thousands): a routine listed this many times has more past its last listed one. */
+export const MAX_OCCURRENCES_PER_ROUTINE = 200;
+
 /** Session routines have a tighter cap because each fire starts a model loop and can incur cost. */
 export const MAX_LLM_SESSION_ROUTINES = 10;
 
@@ -17,6 +26,18 @@ type TemplateRoutineSkip =
   | { code: "run-unsettled" }
   | { code: "attachment-replaced" }
   | { code: "outward-effect-tool" | "tool-effect-unknown"; tool: EnvelopeToolRef };
+
+/** A fire whose every tool call the host refused did none of its work, whatever the model then said. */
+export const ROUTINE_TOOL_CALLS_BLOCKED = "routine-tool-calls-blocked";
+/** A fire the host stopped because one of its calls needed an approval and no one was there to give it. */
+export const ROUTINE_APPROVAL_NEEDED = "routine-approval-needed";
+/** The recorded failures that wait on the user (an approval or an allow rule), not on a retry: the routine needs you. */
+const ROUTINE_NEEDS_YOU_FAILURES: readonly string[] = [ROUTINE_TOOL_CALLS_BLOCKED, ROUTINE_APPROVAL_NEEDED];
+
+/** A failure the user settles (an approval or an allow rule) rather than a run that broke: shown as needing you, not as red. */
+export function routineFailureNeedsYou(failure: RoutineFailure): boolean {
+  return failure.kind === "error" && ROUTINE_NEEDS_YOU_FAILURES.includes(failure.reason);
+}
 
 /** Bound a persisted failure reason so a long provider error cannot bloat routines.json. */
 export const MAX_ROUTINE_FAILURE_REASON_LENGTH = 500;
@@ -177,6 +198,17 @@ export type RoutineRun = {
   owningChatId?: string | null;
 }
   & ({ status: "done" } | { status: "failed"; reason?: string } | { status: "skipped"; reason: RoutineSkipReason });
+
+/**
+ * How a settled run reads on every surface: a fire stopped for an approval or an allow rule (`routineFailureNeedsYou`) needs the
+ * user rather than having broken. Display only: the record keeps `failed`, and the classification is the one the 확인 필요 stack,
+ * the project home, the board's schedule cards and the chat chip all read.
+ */
+export type RoutineRunDisplay = "done" | "failed" | "needs-you" | "skipped";
+
+export function routineRunDisplay(run: RoutineRun): RoutineRunDisplay {
+  return run.status === "failed" && run.reason !== undefined && ROUTINE_NEEDS_YOU_FAILURES.includes(run.reason) ? "needs-you" : run.status;
+}
 
 export function scheduleRunKey(routineId: string, firedAt: string): string {
   return `schedule-run:${routineId}:${firedAt}`;

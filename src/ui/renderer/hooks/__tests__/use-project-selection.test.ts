@@ -115,4 +115,57 @@ describe("useProjectSelection", () => {
     await waitFor(() => expect(result.current.selectedProject).toEqual(DEFAULT));
     expect(() => result.current.selectRoot("/nowhere")).toThrow("project-not-open");
   });
+
+  it("tells when each home was last left: unknown until the settings load, null on the first visit, then the saved moment", async () => {
+    const { api, update } = makeApi({ homeSeenAtByProject: { "/work/alpha": "2026-12-07T01:00:00.000Z" }, homeSeenAtAll: "2026-12-06T01:00:00.000Z" });
+    const { result } = renderHook(() => useProjectSelection(api, PROJECTS));
+    expect(result.current.homeSeenAt(ALPHA.projectRoot)).toBeUndefined();
+    await waitFor(() => expect(result.current.homeSeenAt(ALPHA.projectRoot)).toBe("2026-12-07T01:00:00.000Z"));
+    expect(result.current.homeSeenAt("/work/alpha/")).toBe("2026-12-07T01:00:00.000Z");
+    expect(result.current.homeSeenAt(BETA.projectRoot)).toBeNull();
+    expect(result.current.homeSeenAt(undefined)).toBe("2026-12-06T01:00:00.000Z");
+
+    act(() => result.current.recordHomeSeen(BETA.projectRoot, "2026-12-07T02:00:00.000Z"));
+    expect(update).toHaveBeenLastCalledWith({ system: { homeSeenAtByProject: {
+      "/work/alpha": "2026-12-07T01:00:00.000Z", "c:/work/beta": "2026-12-07T02:00:00.000Z",
+    } } });
+    act(() => result.current.recordHomeSeen(undefined, "2026-12-07T03:00:00.000Z"));
+    expect(update).toHaveBeenLastCalledWith({ system: { homeSeenAtAll: "2026-12-07T03:00:00.000Z" } });
+    expect(result.current.homeSeenAt(undefined)).toBe("2026-12-07T03:00:00.000Z");
+
+    // A removed project leaves no last visit behind.
+    act(() => result.current.forgetProject(ALPHA.projectRoot));
+    expect(update).toHaveBeenLastCalledWith({ system: expect.objectContaining({ homeSeenAtByProject: { "c:/work/beta": "2026-12-07T02:00:00.000Z" } }) });
+    expect(result.current.homeSeenAt(ALPHA.projectRoot)).toBeNull();
+  });
+
+  it("says the record is unreadable when the settings read fails, and writes no visit over it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const update = vi.fn(async () => ({ ok: true }) as never);
+    const api = { getSettings: vi.fn(async () => { throw new Error("settings-read-failed"); }), updateSettings: update } as unknown as AveApi;
+    const { result } = renderHook(() => useProjectSelection(api, PROJECTS));
+    expect(result.current.homeSeenUnreadable).toBe(false);
+    await waitFor(() => expect(result.current.homeSeenUnreadable).toBe(true));
+    expect(result.current.homeSeenAt(ALPHA.projectRoot)).toBeUndefined();
+    act(() => result.current.recordHomeSeen(ALPHA.projectRoot, "2026-12-07T02:00:00.000Z"));
+    act(() => result.current.recordHomeSeen(undefined, "2026-12-07T02:00:00.000Z"));
+    expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ system: expect.objectContaining({ homeSeenAtByProject: expect.anything() }) }));
+    expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ system: expect.objectContaining({ homeSeenAtAll: expect.anything() }) }));
+  });
+
+  it("merges a visit recorded before the settings arrive into the saved map rather than writing over it", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const update = vi.fn(async () => ({ ok: true }) as never);
+    const api = {
+      getSettings: vi.fn(() => new Promise((resolve) => { release = resolve; })),
+      updateSettings: update,
+    } as unknown as AveApi;
+    const { result } = renderHook(() => useProjectSelection(api, PROJECTS));
+    act(() => result.current.recordHomeSeen(BETA.projectRoot, "2026-12-07T02:00:00.000Z"));
+    expect(update).not.toHaveBeenCalled();
+    await act(async () => { release({ system: { homeSeenAtByProject: { "/work/alpha": "2026-12-07T01:00:00.000Z" } } }); });
+    expect(update).toHaveBeenCalledWith({ system: { homeSeenAtByProject: {
+      "/work/alpha": "2026-12-07T01:00:00.000Z", "c:/work/beta": "2026-12-07T02:00:00.000Z",
+    } } });
+  });
 });

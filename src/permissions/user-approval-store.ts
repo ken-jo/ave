@@ -21,6 +21,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld } from "../shared/turn-extension-policy.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
+import { isProjectFileEdit } from "./decision-pipeline.js";
 import { requireRunGrantKey, runGrantKeyOfSession } from "./run-grants.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
@@ -463,6 +464,7 @@ export async function lookupUserDecision(
   approvalCacheKey?: ApprovalCacheKeyIdentity,
   executionCwd?: string,
   sessionId?: string,
+  projectAllowOnly: boolean | "routine-project" = false,
 ): Promise<UserApprovalEntry | null> {
   const workingDirectoryIdentity = executionCwd === undefined
     ? undefined
@@ -470,6 +472,8 @@ export async function lookupUserDecision(
   const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey, workingDirectoryIdentity);
   // Rows that may only ever restrict this lookup, never allow it: - the unscoped key: existing unscoped denials retain their original scope and precedence; no legacy allow is migrated or widened. - for a target-wide identity, the rows the same invocation has under the args(+policy key) formula. An exact deny saved before the tool opted in keeps blocking; an old allow (identical-input only) is ignored.
   const denyOnlyKeys = new Set<string>();
+  const legacyFileWriteMemoryKey = (memoryKey: string): string =>
+    `${toolName}:${memoryKey.slice(FILE_WRITE_MEMORY_PREFIX.length)}`;
   const memoryKeyVariants = [approvalCacheKey?.canonicalMemoryKey, approvalCacheKey?.lowercaseDriveMemoryKey]
     .filter((memoryKey): memoryKey is string => memoryKey !== undefined);
   const unscopedKey = entryKey(toolName, args, source, trustOrigin, approvalCacheKey);
@@ -479,7 +483,7 @@ export async function lookupUserDecision(
     if (source === "builtin" && approvalCacheKey.memoryKey.startsWith(FILE_WRITE_MEMORY_PREFIX)
       && FILE_WRITE_TOOLS.includes(toolName)) {
       for (const memoryKey of [approvalCacheKey.memoryKey, ...memoryKeyVariants]) {
-        const legacyMemoryKey = `${toolName}:${memoryKey.slice(FILE_WRITE_MEMORY_PREFIX.length)}`;
+        const legacyMemoryKey = legacyFileWriteMemoryKey(memoryKey);
         const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
         const legacyProjectKey = scopeToWorkingDirectory(legacyUnscopedKey, workingDirectoryIdentity);
         denyOnlyKeys.add(legacyUnscopedKey);
@@ -519,8 +523,12 @@ export async function lookupUserDecision(
     savedGlobalKeys.push(globalEntryKey(variantUnscopedKey));
   }
   const savedKeys = [...savedProjectKeys, ...savedGlobalKeys];
+  const projectWriteMemoryKey = projectAllowOnly && source === "builtin" &&
+    workingDirectoryIdentity !== undefined && isProjectFileEdit({ name: toolName, source })
+    ? approvalCacheKey?.memoryKey : undefined;
   const keys = [...denyOnlyKeys, ...savedKeys];
-  const file = keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
+  const scanRoutineProject = projectAllowOnly === "routine-project" && projectWriteMemoryKey !== undefined;
+  const file = scanRoutineProject || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
     const entry = sessionStore.get(candidate) ?? file?.approvals[candidate];
     if (!entry || entry.revokedAt) return null;
@@ -535,7 +543,8 @@ export async function lookupUserDecision(
     if (restrictive?.decision === "deny") return restrictive;
   }
   // Check saved denies across spellings before selecting the row that supplies the allow's risk evidence.
-  const saved = savedKeys.map(readActive);
+  const savedProjects = savedProjectKeys.map(readActive);
+  const saved = [...savedProjects, ...savedGlobalKeys.map(readActive)];
   for (const entry of saved) {
     if (entry?.decision === "deny") return entry;
   }
@@ -543,7 +552,27 @@ export async function lookupUserDecision(
   const withheld = sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
-    && (withheld ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
+    && (withheld || projectAllowOnly ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
+  if (projectAllowOnly) {
+    const projectApproval = savedProjects.find((entry) => entry?.scope === "persistent") ?? null;
+    if (projectWriteMemoryKey === undefined || !scanRoutineProject || file === undefined) return projectApproval;
+    // Check the project-scoped target key using the origin recorded when the owner approved it.
+    const routineMemoryKeys = [projectWriteMemoryKey, ...memoryKeyVariants];
+    let routineApproval: UserApprovalEntry | null = null;
+    for (const [candidate, entry] of Object.entries(file.approvals)) {
+      if (entry.scope !== "persistent" ||
+          !routineMemoryKeys.some((memoryKey) =>
+            candidate === memoryEntryKey(toolName, source, entry.trustOrigin, memoryKey, workingDirectoryIdentity))) continue;
+      const active = readActive(candidate);
+      if (active?.scope !== "persistent") continue;
+      if (active.decision === "deny") return null;
+      if (memoryKeyVariants.length > 0 && routineMemoryKeys.some((memoryKey) =>
+        readActive(memoryEntryKey(toolName, source, entry.trustOrigin, legacyFileWriteMemoryKey(memoryKey), workingDirectoryIdentity))
+          ?.decision === "deny")) return null;
+      routineApproval ??= active;
+    }
+    return projectApproval ?? routineApproval;
+  }
   // "Allow for this run" (tree node R): read only by a live member of that attended run, after the conversation row and before the saved
   // ones. Every deny was returned above. A turn that inherits no session allows reads none of the run's either.
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);

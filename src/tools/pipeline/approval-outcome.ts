@@ -82,14 +82,14 @@ export function approvalFailureOutcome(
 ): { content: string; permission: PermissionCheckResult } | null {
   const reason = hostApprovalDenialReason(decision);
   if (reason === undefined) return null;
-  if (decision.reasonCode === "unattended-approval-denied") {
-    const unattendedReason = t("reasonCodes.unattended-approval-denied");
+  if (decision.reasonCode === "unattended-approval-denied" || decision.reasonCode === "approval-recipient-unresponsive") {
+    const notice = t(`reasonCodes.${decision.reasonCode}`);
     return {
-      content: unattendedReason,
+      content: notice,
       permission: {
-        ...refusal(unattendedReason, HOST_PROVENANCE),
+        ...refusal(notice, HOST_PROVENANCE),
         reasonCode: decision.reasonCode,
-        denyReasons: [{ source: "approval-gate", reason: unattendedReason }],
+        denyReasons: [{ source: "approval-gate", reason: notice }],
       },
     };
   }

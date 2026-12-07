@@ -166,6 +166,67 @@ describe("useMessageQueue location references", () => {
     expect(result.current.messageQueueStore.getPending().map((row) => row.text)).toEqual(["explicit"]);
   });
 
+  it("holds send-now and stop-inject while a turn-parking approval blocks submit", () => {
+    const onAsk = vi.fn<UseMessageQueueParams["onAsk"]>(async () => {});
+    const onAbort = vi.fn();
+    const { result } = renderHook(() => useMessageQueue({
+      surface: "main",
+      subscribeStream: () => () => {},
+      composerRef: { current: null },
+      currentSessionId: "session-1",
+      question: "draft",
+      attachments: [],
+      streaming: true,
+      setQuestion: vi.fn(),
+      setAttachments: vi.fn(),
+      onAsk,
+      onAbort,
+      chatSubmitBlocked: true,
+    }));
+    act(() => {
+      const item = result.current.messageQueueStore.add("queued");
+      result.current.handleMessageQueueSendNow(item);
+      result.current.flushQueueAsUserMessage();
+    });
+    expect(onAsk).not.toHaveBeenCalled();
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(result.current.messageQueueStore.getPending().map((queued) => queued.text)).toEqual(["queued"]);
+  });
+
+  it("keeps rows through a turn's end while an approval holds the queue and delivers them once the hold clears", async () => {
+    let emit: (event: ChatStreamEvent) => void = () => {};
+    const onAsk = vi.fn<UseMessageQueueParams["onAsk"]>(async () => {});
+    const { result, rerender } = renderHook(({ blocked }: { blocked: boolean }) => useMessageQueue({
+      surface: "main",
+      subscribeStream: (handler) => { emit = handler; return () => {}; },
+      composerRef: { current: null },
+      currentSessionId: "session-1",
+      question: "",
+      attachments: [],
+      streaming: true,
+      setQuestion: vi.fn(),
+      setAttachments: vi.fn(),
+      onAsk,
+      onAbort: vi.fn(),
+      chatSubmitBlocked: blocked,
+    }), { initialProps: { blocked: true } });
+    act(() => {
+      result.current.messageQueueStore.add("queued");
+      // A child's approval holds the parent's queue; the parent's own brake point and completion must not release it.
+      emit({ type: "tool_end" } as ChatStreamEvent);
+      emit({ type: "done" });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(onAsk).not.toHaveBeenCalled();
+    expect(result.current.messageQueueStore.getPending().map((row) => row.text)).toEqual(["queued"]);
+
+    rerender({ blocked: false });
+    await act(async () => { await Promise.resolve(); });
+    expect(onAsk).toHaveBeenCalledOnce();
+    expect(onAsk.mock.calls[0]?.[0]).toContain("queued");
+    expect(onAsk.mock.calls[0]?.[2]).toMatchObject({ inputOrigin: "queue-auto" });
+  });
+
   it("does not turn a refused send-now into queue-auto when done arrives during the request", async () => {
     let emit: (event: ChatStreamEvent) => void = () => {};
     const delivery = deferred<void>();
@@ -536,11 +597,13 @@ function makeDeferredQueueGuide(surface: ComposerSurface = "main", isCurrentTurn
     emit = handler;
     return () => {};
   };
-  const { result, rerender } = renderHook(({ sessionId, streaming = true }: { sessionId: string; streaming?: boolean }) => useMessageQueue({
+  type Props = { sessionId: string; streaming?: boolean; blocked?: boolean };
+  const { result, rerender } = renderHook(({ sessionId, streaming = true, blocked = false }: Props) => useMessageQueue({
     surface, subscribeStream, composerRef: { current: null },
     currentSessionId: sessionId, question: "", attachments: [], streaming,
     setQuestion: () => {}, setAttachments: () => {}, onAsk, guide, onAbort: vi.fn(), isCurrentTurnEvent,
-  }), { initialProps: { sessionId: "queue-session" } as { sessionId: string; streaming?: boolean } });
+    chatSubmitBlocked: blocked,
+  }), { initialProps: { sessionId: "queue-session" } as Props });
   act(() => {
     result.current.messageQueueStore.add("first");
     result.current.messageQueueStore.add("second");
@@ -752,6 +815,30 @@ describe("queue guide reply after turn completion", () => {
     expect(f.onAsk).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["denied", "error"])("keeps the owed drain while an approval holds the queue when a %s guide reply arrives", async (outcome) => {
+    const f = makeDeferredQueueGuide();
+    const store = f.result.current.messageQueueStore;
+    f.emit({ type: "tool_end" });
+    expect(f.inject).toHaveBeenCalledOnce();
+    // An owned child parks on an approval while the hand-off is outstanding, then the parent's turn ends.
+    f.rerender({ sessionId: "queue-session", blocked: true });
+    await act(async () => { f.emit({ type: "done" }); });
+    await act(async () => {
+      if (outcome === "denied") f.pending.resolve({ ok: false, error: "no-active-turn" });
+      else f.pending.reject(new Error("unavailable"));
+      await f.pending.promise.catch(() => {});
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(f.onAsk).not.toHaveBeenCalled();
+    expect(store.getPending().map((row) => row.text)).toEqual(["first", "second"]);
+
+    f.rerender({ sessionId: "queue-session", blocked: false });
+    await act(async () => { await Promise.resolve(); });
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk.mock.calls[0][0]).toContain("- first\n- second");
+    expect(f.onAsk.mock.calls[0][2]).toEqual(expect.objectContaining({ inputOrigin: "queue-auto" }));
+  });
+
   it("does not auto-drain an accepted handoff after done", async () => {
     const f = makeDeferredQueueGuide();
     f.emit({ type: "tool_end" });
@@ -759,6 +846,30 @@ describe("queue guide reply after turn completion", () => {
     await f.accept();
     expect(f.onAsk).not.toHaveBeenCalled();
     expect(f.result.current.messageQueueStore.getItems().every((item) => item.handedOffAs !== undefined)).toBe(true);
+  });
+
+  it.each(["release before reply", "reply before release"] as const)("delivers a row queued behind an accepted guide hand-off once an approval hold clears (%s)", async (order) => {
+    const f = makeDeferredQueueGuide();
+    f.emit({ type: "tool_end" });
+    expect(f.inject).toHaveBeenCalledOnce();
+    act(() => { f.result.current.messageQueueStore.add("third"); });
+    f.rerender({ sessionId: "queue-session", blocked: true });
+    await act(async () => { f.emit({ type: "done" }); });
+    const release = async () => {
+      f.rerender({ sessionId: "queue-session", blocked: false });
+      await act(async () => { await Promise.resolve(); });
+    };
+    if (order === "release before reply") await release();
+    await f.accept();
+    await act(async () => { await Promise.resolve(); });
+    if (order === "reply before release") {
+      expect(f.onAsk).not.toHaveBeenCalled();
+      await release();
+    }
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk.mock.calls[0][0]).toContain("third");
+    expect(f.onAsk.mock.calls[0][0]).not.toContain("first");
+    expect(f.inject).toHaveBeenCalledOnce();
   });
 
   it("does not drain over a new turn when the previous guide reply arrives late", async () => {

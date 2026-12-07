@@ -23,6 +23,7 @@ export function withoutWorkflowProjection<T extends WorkItemResolved>(item: T): 
   delete clean.templateRunState;
   delete clean.runPin;
   delete clean.workflowRunPins;
+  delete clean.scheduledRunIds;
   delete clean.workflowRun;
   delete clean.pendingWorkflowDecisions;
   delete clean.delegatedSessions;

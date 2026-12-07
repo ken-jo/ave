@@ -416,7 +416,7 @@ describe("native invocation permission evidence", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("honors a remembered outside write before its headless directory fallback", async () => {
+  it("denies an outside write with a conversation approval before its headless directory fallback", async () => {
     manager.setMode("default");
     const path = join(root, "remembered-outside.txt");
     const input = { path, content: "remembered outside effect" };
@@ -427,9 +427,9 @@ describe("native invocation permission evidence", () => {
       approvalCacheKey: approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory),
     });
     const [result] = await run(executor(), writeTool.name, input, { headless: true });
-    expect(result.is_error, result.content).not.toBe(true);
+    expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
     expect(requests).toHaveLength(0);
-    expect(await readFile(path, "utf8")).toBe(input.content);
+    await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("keeps headless ask rules above a matching stored grant", async () => {
@@ -907,7 +907,7 @@ describe("native invocation permission evidence", () => {
     expect(requests).toHaveLength(0);
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
-  it.each([false, true])("offers model choice for an outside write without granting its folder (headless=%s)", async (headless) => {
+  it("offers model choice for an attended outside write without granting its folder", async () => {
     manager.setMode("auto");
     const classify = vi.fn(() => ({ level: "high" as const, reason: "The outside change needs explicit grounds" }));
     setReviewerForTest(manager, { classifier: { classify }, cache: resources.makeVerdictCache(join(root, "outside-choice-cache.jsonl")), recentlyDenied: makeRecentlyDeniedStore(join(root, "outside-choice-denied.jsonl")) });
@@ -918,7 +918,7 @@ describe("native invocation permission evidence", () => {
     const outcome = await executor().executeConversationBatch([
       { id: "outside-choice", name: "write_file", input: { path, content: "must wait for authority" } },
     ], { executionCwd: project, sessionId, rationaleRuntime: runtime,
-      permissionContext: { trustOrigin: "llm-tool-arg", headless, additionalDirectories: [], onTurnDirectoryGrant: grant } });
+      permissionContext: { trustOrigin: "llm-tool-arg", additionalDirectories: [], onTurnDirectoryGrant: grant } });
     expect(outcome.outcome).toBe("rationale-required");
     if (outcome.outcome !== "rationale-required") throw new Error("Expected model choice for the outside write");
     expect(outcome.control.control.action.canonicalTargets).toContain(canonicalForMatch(path));
@@ -1045,6 +1045,14 @@ describe("native invocation permission evidence", () => {
       { id: "rationale-history", name: "write_file", input: { path: join(root, "outside.txt"), content: "await authority" } },
     ], { executionCwd: project, sessionId, rationaleRuntime: coordinator, abortSignal: turn.signal,
       permissionContext: { trustOrigin: "llm-tool-arg", additionalDirectories: [], headless: source === "headless" } });
+    if (source === "headless") {
+      expect(outcome.outcome).not.toBe("rationale-required");
+      await vi.waitFor(() => expect(logs.events.filter(row =>
+        row.correlationId === invocationCorrelationId("rationale-history") && row.decision !== "ask",
+      )).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "denied" })]));
+      expect(cards).toHaveLength(0);
+      return;
+    }
     if (outcome.outcome !== "rationale-required") throw new Error("Expected an outside-write rationale card");
     const { ticketId, anchor, action } = outcome.control.control;
     let settledDenialReason: string | undefined;
@@ -1055,32 +1063,28 @@ describe("native invocation permission evidence", () => {
         id: "rationale-choice", name: "permission_rationale",
         input: { contractVersion: 1, anchorId: anchor.anchorId, ticketId, actionDigest: action.actionDigest, round: 1, choice: "ask_user" },
       }] } });
-      if (source === "headless") {
-        await expect(coordinator.promptForApproval(ticketId)).resolves.toMatchObject({ outcome: "denied" });
+      const scopeFirst = source === "scope-then-turn-stop";
+      const stop = source === "deny-then-turn-stop" || scopeFirst ? turn : coordinatorStop;
+      const pending = coordinator.promptForApproval(ticketId, { abortSignal: stop.signal });
+      await vi.waitFor(() => expect(cards).toHaveLength(1));
+      const [card] = cards;
+      if (card === undefined) throw new Error("Expected the rationale approval card");
+      if (kind === "denied") {
+        expect(gate.resolveFromDesktopRenderer(card.id, {
+          requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac,
+        }, contents as never)).toMatchObject({ choice: "deny-once" });
+        settledDenialReason = card.reason;
+      }
+      if (scopeFirst) expect(gate.cancelPendingRequest(card.id, sessionId, "project-scope-changed")).toBe(true);
+      stop.abort();
+      expect(turn.signal.aborted).toBe(source === "deny-then-turn-stop" || scopeFirst);
+      if (scopeFirst) {
+        await expect.soft(pending).resolves.toMatchObject({ outcome: "cancelled", approvalOutcome: "cancelled", reason: expect.stringContaining("project-scope-changed") });
+        expect(gate.pendingCount).toBe(0);
+      } else if (kind === "denied") {
+        await expect(pending).resolves.toMatchObject({ outcome: "denied", approvalOutcome: "denied" });
       } else {
-        const scopeFirst = source === "scope-then-turn-stop";
-        const stop = source === "deny-then-turn-stop" || scopeFirst ? turn : coordinatorStop;
-        const pending = coordinator.promptForApproval(ticketId, { abortSignal: stop.signal });
-        await vi.waitFor(() => expect(cards).toHaveLength(1));
-        const [card] = cards;
-        if (card === undefined) throw new Error("Expected the rationale approval card");
-        if (kind === "denied") {
-          expect(gate.resolveFromDesktopRenderer(card.id, {
-            requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac,
-          }, contents as never)).toMatchObject({ choice: "deny-once" });
-          settledDenialReason = card.reason;
-        }
-        if (scopeFirst) expect(gate.cancelPendingRequest(card.id, sessionId, "project-scope-changed")).toBe(true);
-        stop.abort();
-        expect(turn.signal.aborted).toBe(source === "deny-then-turn-stop" || scopeFirst);
-        if (scopeFirst) {
-          await expect.soft(pending).resolves.toMatchObject({ outcome: "cancelled", approvalOutcome: "cancelled", reason: expect.stringContaining("project-scope-changed") });
-          expect(gate.pendingCount).toBe(0);
-        } else if (kind === "denied") {
-          await expect(pending).resolves.toMatchObject({ outcome: "denied", approvalOutcome: "denied" });
-        } else {
-          await expect(pending).resolves.toBeNull();
-        }
+        await expect(pending).resolves.toBeNull();
       }
     }
     const readRows = async () => logs.events
@@ -1093,7 +1097,7 @@ describe("native invocation permission evidence", () => {
       terminalKind: kind,
       ...(settledDenialReason !== undefined ? { trustOrigin: "user-keyboard" } : {}),
     })]);
-    if (source !== "headless" && source !== "retired") {
+    if (source !== "retired") {
       expect(lifecycle.mock.calls.filter(([event]) => event === "PermissionDenied")).toHaveLength(settledDenialReason === undefined ? 0 : 1);
     }
   });
@@ -1101,7 +1105,7 @@ describe("native invocation permission evidence", () => {
   it.each([
     { scope: "session", change: "none" }, { scope: "always", change: "none" },
     { scope: "session", change: "unrelated-folder" }, { scope: "session", change: "deny-rule" },
-    { scope: "session", change: "protected-target" }, { scope: "session", change: "late-owner" },
+    { scope: "session", change: "protected-target" }, { scope: "session", change: "owner-away-no-approver" },
   ] as const)("checks the exact outside write after native $scope folder approval with $change", async ({ scope, change }) => {
     manager.setMode("auto");
     const classify = vi.fn(() => ({ level: "high" as const, reason: "The outside write needs consent" }));
@@ -1134,9 +1138,19 @@ describe("native invocation permission evidence", () => {
     }, denyDirectory: async () => { throw new Error("No directory removal was requested"); } };
     const realExecutor = new ToolExecutor(registry, hookRunner, manager, undefined, gate, hooks, undefined, () => lifecycle);
     const execute = vi.spyOn(writeTool, "execute");
-    const options = { sessionId, executionCwd: project, permissionContext: { trustOrigin: "llm-tool-arg" as const, ownerUnattended: change === "late-owner", additionalDirectories: [], getAdditionalDirectories: () => directories,
+    const options = { sessionId, executionCwd: project, permissionContext: { trustOrigin: "llm-tool-arg" as const,
+      ...(change === "owner-away-no-approver" ? { ownerUnattended: true, approvalSurface: "unavailable" as const } : {}),
+      additionalDirectories: [], getAdditionalDirectories: () => directories,
       onSessionDirectoryGrant: (directory: string) => { directories = [...new Set([...directories, directory])]; } } };
     const initial = await realExecutor.executeConversationBatch([{ id: "outside-folder-resume", name: "write_file", input: { path, content: "approved exact effect" } }], { ...options, rationaleRuntime: coordinator });
+    if (change === "owner-away-no-approver") {
+      expect(initial.outcome).not.toBe("rationale-required");
+      expect(classify).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(cards).toHaveLength(0);
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      return;
+    }
     expect(initial.outcome).toBe("rationale-required");
     if (initial.outcome !== "rationale-required") throw new Error("Expected outside-write model choice");
     const control = initial.control.control;
@@ -1147,7 +1161,6 @@ describe("native invocation permission evidence", () => {
     await vi.waitFor(() => expect(cards).toHaveLength(1));
     const card = cards[0]!;
     expect(card).toMatchObject({ kind: "out-of-allowed-dir", outOfAllowedDir: { candidatePath: path, suggestedParent: outside } });
-    if (change === "late-owner") vi.spyOn(Date, "now").mockReturnValue(control.anchor.expiresAt + 60_001);
     gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: scope === "session" ? "allow-session" : "allow-always", rememberPattern: outside, nonce: card.nonce, hmac: card.hmac }, contents as never);
     const approval = await pending;
     expect(approval, JSON.stringify({ outcome: approval?.outcome, reason: approval !== null && "reason" in approval ? approval.reason : undefined, directorySaveFailure })).toMatchObject({ outcome: "allowed-once" });
@@ -1161,7 +1174,7 @@ describe("native invocation permission evidence", () => {
       await symlink(protectedTarget, path);
     }
     const sealed = await coordinator.createSealedResume({ ticketId: control.ticketId, currentEligibilityContext: control.eligibilityContext });
-    if (change !== "none" && change !== "late-owner") {
+    if (change !== "none") {
       if (sealed) {
         const refused = await realExecutor.executeSealedRationaleResume(sealed.resumeRequest, { ...options, rationaleResumeRuntime: coordinator });
         expect(refused.is_error, refused.content).toBe(true);

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { autoStageOf, stageOf } from "./stage-fixtures.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 import { savedWorkflowStageActivity } from "../run-read-projection.js";
@@ -72,6 +72,37 @@ it("keeps retained runs on their exact versions and reads history only for the o
     expect(other.workflowRun).toBeUndefined();
     expect(other.workflowRunPins).toBeUndefined();
   } finally { await h.cleanup(); }
+});
+
+it("names the schedule and fire behind a scheduled run, and nothing behind a run the user started", async () => {
+  const h = await stageRunHarness();
+  await h.runThenEnd(async () => {
+    const version = await h.confirm([stageOf("report")]);
+    const { source } = await h.attach(version, { kind: "all" }, "nightly");
+    if (source.kind !== "schedule-attachment") throw new Error("Expected a schedule source");
+    const started = await h.engine.startScheduledTemplate(source, "Report");
+    if (!started.ok) throw new Error(started.code);
+    (await h.untilLive(1))[0].finish();
+    await expect(started.result).resolves.toEqual({ status: "awaiting_approval" });
+    const row = await h.item(started.itemId);
+    const [listed] = await h.engine.projectTemplateRuns([row]);
+    expect(listed.workflowRunPins).toEqual([expect.objectContaining({ runId: row.runId, schedule: { routineId: "nightly", firedAt: source.firedAt } })]);
+    expect(listed.scheduledRunIds).toEqual([row.runId]);
+    // The attachment gone: the run is no longer projected, but the row still says a schedule started it.
+    const getAttachment = vi.spyOn(h.templates, "getAttachment").mockResolvedValue(null);
+    const [orphan] = await h.engine.projectTemplateRuns([row]);
+    expect(orphan.workflowRunPins).toBeUndefined();
+    expect(orphan.scheduledRunIds).toEqual([row.runId]);
+    getAttachment.mockRestore();
+    const local = await h.addItem(version);
+    const ownRun = h.start(local, h.local(version));
+    (await h.untilLive(1, local))[0].finish();
+    await ownRun;
+    const [own] = await h.engine.projectTemplateRuns([await h.item(local)]);
+    expect(own.workflowRunPins).toHaveLength(1);
+    expect(own.workflowRunPins?.[0]).not.toHaveProperty("schedule");
+    expect(own.scheduledRunIds).toBeUndefined();
+  });
 });
 
 it("replays persisted child activity without tool result bodies or credential values", () => {

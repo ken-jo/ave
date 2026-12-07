@@ -206,7 +206,7 @@ describe("connected schedule results", () => {
     ["blocked", {
       runs: [{ ...run, status: "failed", reason: "routine-tool-calls-blocked" }],
       lastFailure: { kind: "error", firedAt, at: firedAt, reason: "routine-tool-calls-blocked" },
-    }, false, /최근 실행 실패: 이번 실행이 시도한 작업이 모두 차단되어/],
+    }, false, /최근 실행 확인 필요: 이번 실행이 시도한 작업이 모두 차단되어/],
     ["skip", { runs: [{ ...run, status: "skipped", reason: { code: "chat-busy" } }] }, false, /건너뛰었습니다/],
     ["running", {}, true, /이 대화에서 실행 중/],
     ["never run", {}, false, /아직 실행하지 않았습니다/],
@@ -221,6 +221,26 @@ describe("connected schedule results", () => {
     if (patch.runs?.[0]?.status === "done" || patch.runs?.[0]?.status === "skipped") {
       expect(chip.querySelector('[title="최근 결과"]')).not.toBeNull();
     }
+  });
+
+  it("calls a fire stopped on an approval or an allow rule needs-you, in the signal, and a broken run failed", async () => {
+    const blocked = makeApi([routine({
+      runs: [{ ...run, status: "failed", reason: "routine-approval-needed" }],
+      lastFailure: { kind: "error", firedAt, at: firedAt, reason: "routine-approval-needed" },
+    })]);
+    const view = render(<ScheduleChatChip api={blocked.api} sessionId={CHAT} onOpenRoutine={() => {}} />);
+    const chip = await view.findByTestId("schedule-chat-chip");
+    expect(chip.textContent).toContain("스케줄 확인 필요");
+    expect(chip.getAttribute("data-signal")).toBe("routine");
+    expect(chip.className).toContain("bg-signal-wash");
+    expect(chip.className).not.toContain("text-destructive");
+    view.unmount();
+    const broken = makeApi([routine({ runs: [{ ...run, status: "failed", reason: "429" }], lastFailure: { kind: "error", firedAt, at: firedAt, reason: "429" } })]);
+    const other = render(<ScheduleChatChip api={broken.api} sessionId={CHAT} onOpenRoutine={() => {}} />);
+    const failedChip = await other.findByTestId("schedule-chat-chip");
+    expect(failedChip.textContent).toContain("스케줄 실패");
+    expect(failedChip.getAttribute("data-signal")).toBeNull();
+    expect(failedChip.className).toContain("text-destructive");
   });
 
   it("dismisses the current failure through the schedule acknowledgement and retains the latest four history rows", async () => {

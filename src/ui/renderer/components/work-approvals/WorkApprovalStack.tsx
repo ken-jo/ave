@@ -28,6 +28,7 @@ import { PlanDecisionControls, PlanText } from "./PlanDecisionControls.js";
 import { formatIpcError } from "../../format-ipc-error.js";
 import { errorMessage } from "../../../../shared/error-message.js";
 import { BRIEFING_PROPOSAL_SOURCE_ID } from "../../../../shared/work-board-types.js";
+import { routineFailureNeedsYou } from "../../../../shared/routines-types.js";
 import { useWorkApprovals, type WorkApprovalsRequest } from "../../hooks/use-work-approvals.js";
 import { DECISION_PLATE } from "../chat-surface.js";
 
@@ -99,7 +100,16 @@ export function kindLabel(item: WorkApprovalView): string {
   if (kind === "proposal") return t("workApprovals.kindProposal");
   if (kind === "stage-gate") return t("workflowTemplates.stageGate");
   if (kind === "join-conflict") return t("workflowTemplates.joinConflict");
-  return item.kind === "routine-attention" && item.failure ? t("workApprovals.kindRoutineFailed") : t("workApprovals.kindRoutineAttention");
+  return routineRunFailed(item) ? t("workApprovals.kindRoutineFailed") : t("workApprovals.kindRoutineAttention");
+}
+
+/**
+ * A routine whose run broke, as opposed to one the user can settle: missing plugins, an invalid plugin id, or a fire stopped
+ * for an approval or an allow rule. Only a broken run is drawn as danger; the rest needs you (the project home's pill draws the
+ * same split, so one routine never reads red in one place and needs-you in the other).
+ */
+function routineRunFailed(item: WorkApprovalView): boolean {
+  return item.kind === "routine-attention" && item.failure !== undefined && !routineFailureNeedsYou(item.failure);
 }
 
 export function approvalProjectRoot(item: WorkApprovalView, projects: readonly WorkApprovalProject[]): string | undefined {
@@ -110,17 +120,22 @@ export function approvalProjectRoot(item: WorkApprovalView, projects: readonly W
 }
 
 function KindChip({ item }: { item: WorkApprovalView }) {
+  const failed = routineRunFailed(item);
+  const needsYou = item.kind === "routine-attention" && !failed;
   return (
     <Badge
       variant="outline"
       className={cn(
-        // The words carry the kind, with no foreground edge (exaggerated-edge sweep). A failed routine stays danger: a solid
-        // danger fill with its own ink, so its words keep 4.5:1 whatever row or card the chip sits on.
+        // The words carry the kind, with no foreground edge (exaggerated-edge sweep). A failed run stays danger: a solid danger
+        // fill with its own ink, so its words keep 4.5:1 whatever row or card the chip sits on. A routine the user can settle is
+        // the signal (docs/DESIGN.md, Signal): the wash with foreground words and the signal dot in its ring.
         "shrink-0 border-transparent text-dense",
-        item.kind === "routine-attention" ? "bg-destructive text-destructive-foreground" : "text-foreground",
+        failed ? "bg-destructive text-destructive-foreground" : needsYou ? "gap-1.5 bg-signal-wash text-foreground" : "text-foreground",
       )}
       data-testid="work-approval-kind"
+      data-signal={needsYou ? "routine" : undefined}
     >
+      {needsYou ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" /> : null}
       {kindLabel(item)}
     </Badge>
   );
@@ -223,7 +238,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
       }
     };
     return (
-      <div className="flex shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
+      <div className="ml-auto flex max-w-full shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {failure && (
             <Button
@@ -273,7 +288,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
   };
   const busy = pending !== null;
   return (
-    <div className="flex shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
+    <div className="ml-auto flex max-w-full shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         {projectChoices && (
           <label className="flex items-center gap-1 text-dense text-muted-foreground">
@@ -465,12 +480,12 @@ function HeadCard({
       data-approval-key={item.key}
       data-testid="work-approval-head"
       // The one decision in front of the user (docs/DESIGN.md, Signal): the plane with the signal halo, no border and no
-      // ring edge, so the focus ring that composes over it stays the only ring. A failed routine keeps its danger bar.
+      // ring edge, so the focus ring that composes over it stays the only ring. A failed run keeps its danger bar.
       data-signal="approval"
       aria-label={item.title}
       className={cn(
         `rounded-lg bg-card p-3 ${DECISION_PLATE} outline-none focus-visible:ring-2 focus-visible:ring-ring`,
-        item.kind === "routine-attention" && "border-l-4 border-l-destructive",
+        routineRunFailed(item) && "border-l-4 border-l-destructive",
       )}
     >
       <header className="flex items-start gap-2">
@@ -546,9 +561,10 @@ function QueuedRow({
       aria-label={item.title}
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex items-center gap-2 rounded-md px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        // The actions wrap under the title when the row is too narrow to hold them (the project home's narrowest plate).
+        "flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected ? "bg-card shadow-(--depth-plane)" : "bg-sink-soft shadow-(--depth-sink-soft)",
-        item.kind === "routine-attention" && "border-l-4 border-l-destructive",
+        routineRunFailed(item) && "border-l-4 border-l-destructive",
       )}
     >
       <KindChip item={item} />
@@ -607,12 +623,19 @@ function useRovingFocus(keys: readonly string[]) {
   return { focusRef, focusKey, onKeyDown, setFocusedKey, tabIndexFor };
 }
 
+export interface ParkedToolApprovals {
+  count: number;
+  cards: ReactNode;
+}
+
 export interface WorkApprovalStackProps {
   api: Pick<AveApi, "listWorkApprovals" | "onWorkApprovalsChanged" | "decideWorkPlan" | "decideWorkStage" | "decideWorkJoin" | "openWorkBoardJoin">;
   /** The project whose home shows this stack; accepted proposals join it. Undefined means the default project. */
   project?: ProjectIdentity;
   actions: WorkApprovalActions;
-  parkedToolApprovals?: { count: number; cards: ReactNode };
+  /** The parked tool approvals the host draws in the stack, for the mode the stack is in (its own segmented control switches it):
+   * every project's in all-projects mode, the shown project's otherwise. */
+  parkedToolApprovals?: (allProjects: boolean) => ParkedToolApprovals | undefined;
   onOpenApproval?: (key: string, root: string | undefined) => void;
   /** Navigation target from the title-bar popover: the item to bring to the top and focus, once. */
   focusKey?: string | null;
@@ -622,8 +645,9 @@ export interface WorkApprovalStackProps {
   /** The popover's 전체 보기: switch to all-projects mode, once. */
   showAllRequest?: boolean;
   onShowAllConsumed?: () => void;
-  /** Reports the counted (decidable) items so a narrow layout can label its tab. */
-  onCountChange?: (count: number | null) => void;
+  /** Reports the counted (decidable) items, parked tool approvals included, so a narrow layout can label its tab; null until the
+   * list has loaded. With it, when the oldest counted item that carries an arrival time arrived (null when none does). */
+  onCountChange?: (count: number | null, oldestArrivedAt: string | null) => void;
   /** Injectable clock for ages (tests). */
   now?: () => number;
 }
@@ -691,6 +715,7 @@ export function WorkApprovalStack({
 }: WorkApprovalStackProps) {
   const projectRoot = project?.projectRoot;
   const [allProjects, setAllProjects] = useState(showAllProjects);
+  const parked = parkedToolApprovals?.(allProjects);
   const request = useMemo<WorkApprovalsRequest>(
     () => (allProjects ? { allProjects: true } : projectRoot === undefined ? {} : { projectRoot }),
     [allProjects, projectRoot],
@@ -732,11 +757,14 @@ export function WorkApprovalStack({
   const waited = averageWait(listed, clock);
   const fresh = state.status === "ready" && state.requestKey === requestKey;
 
-  const parkedToolCount = parkedToolApprovals?.count ?? 0;
+  const parkedToolCount = parked?.count ?? 0;
   const totalCount = decidable.length + parkedToolCount;
+  // Arrival order puts the oldest dated item first.
+  const oldest = decidable.find((item) => "arrivedAt" in item && item.arrivedAt !== null);
+  const oldestArrivedAt = oldest && "arrivedAt" in oldest ? oldest.arrivedAt : null;
   useEffect(() => {
-    onCountChange?.(state.status === "ready" || parkedToolCount > 0 ? totalCount : null);
-  }, [totalCount, parkedToolCount, onCountChange, state.status]);
+    onCountChange?.(state.status === "ready" || parkedToolCount > 0 ? totalCount : null, oldestArrivedAt);
+  }, [totalCount, parkedToolCount, onCountChange, state.status, oldestArrivedAt]);
 
   useEffect(() => {
     if (!showAllRequest) return;
@@ -791,10 +819,10 @@ export function WorkApprovalStack({
     onFocusConsumed?.();
   }, [allProjects, sorted, focusKey, focusNode, fresh, onFocusConsumed]);
 
-  const parkedTools = parkedToolApprovals && (
+  const parkedTools = parked && (
     <section className="space-y-1.5" aria-label={t("workApprovals.stageToolApprovals")}>
       <h3 className="text-micro font-semibold text-muted-foreground">{t("workApprovals.stageToolApprovals")}</h3>
-      {parkedToolApprovals.cards}
+      {parked.cards}
     </section>
   );
   if (state.status === "loading") {
@@ -909,7 +937,8 @@ export function WorkApprovalStack({
         >
           {totalCount}
         </Badge>
-        <span className="min-w-0 flex-1 truncate text-micro text-muted-foreground" data-testid="work-approvals-scope">
+        {/* Never clipped: past the room beside the title it takes a line of its own (the home's narrow plates), and it wraps there. */}
+        <span className="min-w-0 flex-[1_1_14rem] text-micro text-muted-foreground" data-testid="work-approvals-scope">
           {allProjects
             ? t("workApprovals.headerAllProjects", { count: totalCount })
             : t("workApprovals.headerScope", { project: projectCount + parkedToolCount, shared: sharedCount })}

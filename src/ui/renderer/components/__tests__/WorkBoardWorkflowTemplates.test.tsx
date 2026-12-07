@@ -448,6 +448,17 @@ it("puts the card on the decision plate and shows the tool approval chip while t
   expect(card).not.toHaveClass(DECISION_PLATE);
 });
 
+it("an extension-start consent raised by the current run's output leaves the card running: no turn waits on it", async () => {
+  const { setQueue } = mount([{ ...item, runPin: pin, templateRunState: "running" }]);
+  const chip = await screen.findByTestId("work-board-live-chip");
+  const output = approvalRequest({ toolName: "send", sessionId: `workflow-output:${item.id}:${item.runId}:invocation` }) as unknown as ApprovalRequest;
+  setQueue([{ ...output, kind: "extension-start" } as ApprovalRequest]);
+  expect(chip).toHaveAttribute("data-state", "executing");
+  expect(screen.getByTestId("work-board-card")).not.toHaveClass(DECISION_PLATE);
+  setQueue([output]);
+  expect(chip).toHaveAttribute("data-state", "tool-approval");
+});
+
 it("the gate card of a push to an https remote shows the help text, and the card of a push to an ssh remote does not", () => {
   const binding = { runId: "run-a", stageId: "summarize", attempt: 1, resultHash: graphHash, outputHash: "b".repeat(64) };
   const card = (url: string) => <WorkflowDecisionCard itemId={item.id} onChanged={vi.fn()}
@@ -638,4 +649,26 @@ it("shows the review waiting chip when a template run parks at a human gate", as
   const card = screen.getByTestId("work-board-card");
   expect(card).toHaveClass(DECISION_PLATE);
   expect(card).toHaveAttribute("data-signal", "approval");
+});
+
+it.each([
+  { templateRunState: "awaiting_retry", chipState: "awaiting-retry", noticeKey: "workflowTemplates.retryNeeded" },
+  { templateRunState: "attempts_exhausted", chipState: "attempts-exhausted", noticeKey: "workflowTemplates.attemptsExhausted" },
+] as const)("shows $templateRunState on the Board card, in the workflow, and in its open run log", async ({ templateRunState, chipState, noticeKey }) => {
+  mount([{
+    ...item, runPin: pin, templateRunState,
+    runHistory: [{ runId: "run-a", startedAt: at, status: "executing" }],
+  }]);
+  const notice = t(noticeKey);
+  const chip = await screen.findByTestId("work-board-live-chip");
+  expect(chip).toHaveAttribute("data-state", chipState);
+  expect(chip).toHaveTextContent(notice);
+  fireEvent.click(screen.getByRole("button", { name: t("workflowTemplates.openRun") }));
+  const workflow = within(await screen.findByRole("dialog", { name: item.title }));
+  expect(workflow.getByRole("status")).toHaveTextContent(notice);
+  expect(workflow.getByRole("button", { name: t("workBoard.liveStop") })).toBeEnabled();
+  expect(workflow.queryByText(t("workflowTemplates.noPendingDecision"))).toBeNull();
+  fireEvent.click(workflow.getByRole("button", { name: t("workBoard.runHistoryHeading") }));
+  const history = within(await screen.findByTestId("work-board-run-history"));
+  expect(history.getByRole("button", { name: new RegExp(notice) })).toBeVisible();
 });

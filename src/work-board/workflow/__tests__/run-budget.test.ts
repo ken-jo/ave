@@ -17,6 +17,7 @@ import { createDynamicTool } from "../../../tools/base.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { checkStageBudget, MAX_LANE_DENIALS_PER_STAGE, type StageUsage } from "../run-budget.js";
 import type { StageEnvelope, TemplateScope, TemplateStage } from "../../../shared/workflow-template-types.js";
+import { MAX_STAGE_ATTEMPTS } from "../../../shared/work-board-types.js";
 import { boardParentToolRegistry } from "../../__tests__/board-test-fixtures.js";
 import * as templateGraph from "../../template-graph.js";
 import type { StageRunEngineDeps } from "../stage-run-engine.js";
@@ -86,6 +87,49 @@ const beforeUnblock = (expire: () => void) => {
   const timer = setTimeout(expire, 2_000);
   return () => clearTimeout(timer);
 };
+
+it("refreshes exhausted attention when the final deadline's child finishes unwinding", async () => {
+  const itemChanged = vi.fn();
+  const h = await stageRunHarness({ observeRunWork: true, interruptChild: () => {}, workflow: { itemChanged } });
+  await h.runThenEnd(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { itemId, result } = await startScheduled(h);
+      const { runId } = await h.item(itemId);
+      if (!runId) throw new Error("Expected a run id");
+      for (let attempt = 1; attempt < MAX_STAGE_ATTEMPTS; attempt += 1) {
+        const [child] = await h.untilLive(1, itemId);
+        child.finish({ ok: false });
+        await h.drainRunWork();
+        expect(await h.engine.retryStage(itemId, { runId, stageId: "report", attempt })).toEqual({ ok: true });
+      }
+
+      const [child] = await h.untilLive(1, itemId);
+      itemChanged.mockClear();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await h.untilStage(itemId, "report", "failed");
+      await h.drainRunWork({ includeLaunches: false });
+      expect(h.interrupts).toEqual([child.sessionId]);
+      expect(itemChanged).toHaveBeenCalledWith(itemId);
+      expect(await h.stageRun(itemId, "report")).toMatchObject({ attempt: MAX_STAGE_ATTEMPTS, failure: "budget" });
+      expect(await h.engine.projectTemplateRuns([await h.item(itemId)])).toMatchObject([{ templateRunState: "running" }]);
+
+      itemChanged.mockClear();
+      child.finish({ ok: false, stopReason: "interrupted" });
+      await h.drainRunWork();
+      await expect(result).resolves.toMatchObject({ status: "awaiting_approval", reasonCode: "stage-failed" });
+      expect(await h.engine.projectTemplateRuns([await h.item(itemId)])).toMatchObject([{ templateRunState: "attempts_exhausted" }]);
+      expect(await h.engine.retryStage(itemId, { runId, stageId: "report", attempt: MAX_STAGE_ATTEMPTS }))
+        .toEqual({ ok: false, reason: "attempts_exhausted" });
+      expect(itemChanged.mock.calls).toEqual([[itemId]]);
+      expect(h.engine.cancelRun(itemId)).toEqual({ ok: true });
+      await h.drainRunWork();
+      expect((await h.item(itemId)).runStatus).toBe("cancelled");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 it.each(["seals before expiry", "seals after expiry", "also expires"])("expires parallel preparation on the real workspace queue when a sibling %s", async sibling => {
   const siblingSeals = sibling !== "also expires";

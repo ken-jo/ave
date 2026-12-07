@@ -112,6 +112,18 @@ describe("confined native shell startup decisions", () => {
     expect(check(WRITES[0], stale)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
   });
 
+  it.each(["unissued route", "unapproved directory"] as const)("refuses a headless literal read with an %s", scenario => {
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("strict");
+    const plan = scenario === "unissued route" ? { ...MXC_PLAN } : MXC_PLAN;
+    expect(manager.checkDetailed("powershell", "builtin", "shell", null, {
+      headless: true, nativeToolLaunch: true, invocationCwd: project,
+      ruleSubject: { kind: "shell", dialect: "powershell", command: "Get-Location", cwd: project },
+      approvedRoots: scenario === "unapproved directory" ? [] : [project],
+      hostShellExecutionPlan: plan, shellExecution: { runsSandboxed: true },
+    })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+  });
+
   it("retains approval for application control writes", () => {
     const target = join(project, "profile", "permissions.json").replaceAll("'", "''");
     const result = check(`Set-Content -Path '${target}' -Value y`, MXC_PLAN);

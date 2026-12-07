@@ -33,6 +33,10 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "composer",
     // The run's steer field in the live step panel.
     [`${RENDERER}/work-board/LiveRunPanel.tsx`]: "input",
+    // The project home's run track: a routine's recent runs held in a well.
+    [`${RENDERER}/project-home/run-track.tsx`]: "run-track",
+    // The project home's next-24-hours strip: the fires and due dates ahead held in the same well.
+    [`${RENDERER}/project-home/HomeNextDayCard.tsx`]: "run-track",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",
   },
@@ -88,6 +92,18 @@ const ROLE_MAP = {
     [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "needs-you",
     // The review step's question still unanswered.
     [`${RENDERER}/AskUserQuestionCard.tsx`]: "needs-you",
+    // The project home's routine whose run was stopped for an approval or an allow rule.
+    [`${RENDERER}/project-home/HomeRoutineCard.tsx`]: "needs-you",
+    // The same split on the run track, the board's schedule cards and the schedule's run icons and chat chip: a fire stopped
+    // for an approval or an allow rule is drawn as needing the user (routineRunDisplay).
+    [`${RENDERER}/project-home/run-track.tsx`]: "needs-you",
+    // The project home's 자리 비운 사이 count of fires stopped for the user, and the next 24 hours' items that need the user.
+    [`${RENDERER}/project-home/HomeAwayCard.tsx`]: "needs-you",
+    [`${RENDERER}/project-home/HomeNextDayCard.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/BoardScheduleCards.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/ScheduleChatChip.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/ScheduleRecentRuns.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/SchedulePanel.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",

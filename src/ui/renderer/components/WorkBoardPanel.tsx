@@ -59,12 +59,13 @@ import { formatLocalClock } from "../../../shared/format-time.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { shortSessionId } from "../../../shared/session-lookup.js";
 import { usePaneActions } from "./PaneFrame.js";
-import { ApprovalDock, ApprovalLaneCard } from "./permissions/ApprovalDock.js";
+import { ApprovalDock } from "./permissions/ApprovalDock.js";
+import { ApprovalLanes, useParkedToolApprovals } from "./work-approvals/ApprovalLanes.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
 import { LiveRunPanel, LIVE_STEP_PANEL_ID, type LiveRunEntry } from "./work-board/LiveRunPanel.js";
-import { stageApprovalLanes, useBoardApprovals, useToolApprovalSurface, workBoardApprovalMatchesProject } from "./work-board/use-board-approvals.js";
+import { parkedApprovalsByItem, useBoardApprovals, useToolApprovalSurface } from "./work-board/use-board-approvals.js";
 import type { ApprovalRequest } from "../types.js";
-import { useScheduleData } from "./schedule/use-schedule-data.js";
+import { scheduleReadErrorText, useScheduleData } from "./schedule/use-schedule-data.js";
 import { boardScheduleCards, weekStart } from "./schedule/board-schedule.js";
 import { PlannedScheduleCardView, RunningScheduleCardView, ScheduleWeekBundle } from "./schedule/BoardScheduleCards.js";
 import {
@@ -83,6 +84,7 @@ import {
   type WorkItemRunState,
 } from "../hooks/use-work-board-run.js";
 import { WorkApprovalStack, type WorkApprovalActions } from "./work-approvals/WorkApprovalStack.js";
+import { workApprovalActions } from "./work-approvals/approval-actions.js";
 import { PlanDecisionControls } from "./work-approvals/PlanDecisionControls.js";
 
 export interface WorkBoardPanelProps {
@@ -96,6 +98,10 @@ export interface WorkBoardPanelProps {
    * its latest run transcript expanded, then reports the request consumed. */
   focusItemId?: number | null;
   onFocusConsumed?: () => void;
+  /** A request another surface hands the board (the project home's 작업 추가); the board acts on it once, then reports it
+   * consumed. */
+  request?: WorkBoardRequest | null;
+  onRequestConsumed?: () => void;
   /** A 확인 필요 item the title-bar popover asked the stack to show and focus; reported consumed once handled. */
   approvalFocusKey?: string | null;
   onApprovalFocusConsumed?: () => void;
@@ -109,6 +115,11 @@ export interface WorkBoardPanelProps {
   /** Opens the chat a running schedule item writes to. */
   onOpenSession?: (sessionId: string) => void;
 }
+
+/** What another surface may ask the board to do once it is shown: `create` opens its add dialog; `run` starts an item's plan →
+ * approve → execute run on the board's own run state, so its progress and any refusal show on the item's card (the project
+ * home's 확인 필요 "추가하고 계획"). */
+export type WorkBoardRequest = { kind: "create" } | { kind: "run"; itemId: number };
 
 /** Below this panel width the stack and the lanes become tabs instead of stacking (case board 17). */
 const NARROW_PANEL_WIDTH = 900;
@@ -397,8 +408,8 @@ function cardDepth(needsYou: boolean, isCompleted: boolean): string {
 
 /** The run waits on the user: its plan, one of its tool calls, or its review. A run being stopped asks nothing any more. The
  * card's halo and its chip's signal pill both read this, so they cannot disagree. */
-function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, reviewPending: boolean): boolean {
-  return !run.stopping && (toolApprovalPending || reviewPending || run.phase === "awaiting_approval");
+function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, workflowNeedsAttention: boolean): boolean {
+  return !run.stopping && (toolApprovalPending || workflowNeedsAttention || run.phase === "awaiting_approval");
 }
 
 /** "실행 중 · N턴째 · m:ss" — phase, the current phase's turn (once it took one), and the time since the run began (once the
@@ -408,26 +419,27 @@ function LiveRunChip({
   run,
   startedAt,
   toolApprovalPending,
-  reviewPending,
+  attention,
 }: {
   run: WorkItemRunState;
   startedAt: string | undefined;
   /** One of the run's tool approvals waits for the user: the run is paused on it. */
   toolApprovalPending: boolean;
-  reviewPending: boolean;
+  attention: "review" | "retry" | "exhausted" | undefined;
 }) {
-  const now = useNowTick(!reviewPending);
-  const label = reviewPending ? t("workBoard.liveChipAwaitingReview") : liveChipLabel(run.phase);
+  const now = useNowTick(attention === undefined);
+  const label = attention === "review" ? t("workBoard.liveChipAwaitingReview")
+    : attention === "retry" ? t("workflowTemplates.retryNeeded")
+    : attention === "exhausted" ? t("workflowTemplates.attemptsExhausted") : liveChipLabel(run.phase);
   if (label === null) return null;
   const turn = currentPhaseTurn(run);
   const startMs = startedAt ? Date.parse(startedAt) : Number.NaN;
   // Stopping and a waiting tool approval outrank the phase word: they are what the run is doing now.
-  const state = run.stopping ? "stopping" : toolApprovalPending ? "tool-approval" : reviewPending ? "awaiting-review" : (run.phase ?? "starting");
+  const state = run.stopping ? "stopping" : toolApprovalPending ? "tool-approval" : attention === "exhausted" ? "attempts-exhausted" : attention ? `awaiting-${attention}` : (run.phase ?? "starting");
   const parts = [run.stopping ? t("workBoard.liveChipStopping") : toolApprovalPending ? t("workBoard.liveChipToolApproval") : label];
-  if (!run.stopping && !reviewPending && turn !== undefined) parts.push(t("workBoard.liveChipTurn", { turn }));
-  if (!run.stopping && !toolApprovalPending && !reviewPending && Number.isFinite(startMs)) parts.push(formatElapsed(now - startMs));
-  // A plan or a tool call waiting on the user is "needs you": the signal pill, as in the agent status slot.
-  const needsYou = runNeedsYou(run, toolApprovalPending, reviewPending);
+  if (!run.stopping && !attention && turn !== undefined) parts.push(t("workBoard.liveChipTurn", { turn }));
+  if (!run.stopping && !toolApprovalPending && !attention && Number.isFinite(startMs)) parts.push(formatElapsed(now - startMs));
+  const needsYou = runNeedsYou(run, toolApprovalPending, attention !== undefined);
   const tone = run.stopping
     ? "border-border bg-muted text-muted-foreground"
     : needsYou
@@ -437,9 +449,10 @@ function LiveRunChip({
     <span
       className={`inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border ${tone}`}
       data-testid="work-board-live-chip"
-      data-phase={reviewPending ? "awaiting_approval" : run.phase ?? "starting"}
+      data-phase={attention === "review" ? "awaiting_approval" : run.phase ?? "starting"}
       data-state={state}
       data-signal={needsYou ? "approval" : undefined}
+      role={state === "awaiting-retry" || state === "attempts-exhausted" ? "status" : undefined}
     >
       {needsYou ? (
         <ShieldAlert className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
@@ -493,8 +506,10 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
   const toolApproval = live ? actions.toolApprovals.get(item.id)?.[0] : undefined;
   const stepsShowing = actions.stepsShowingId === item.id;
   const toolApprovalPending = toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id);
-  const reviewPending = item.templateRunState === "awaiting_review";
-  const needsYou = live !== undefined && runNeedsYou(live, toolApprovalPending, reviewPending);
+  const attention = item.templateRunState === "awaiting_review" ? "review"
+    : item.templateRunState === "awaiting_retry" ? "retry"
+    : item.templateRunState === "attempts_exhausted" ? "exhausted" : undefined;
+  const needsYou = live !== undefined && runNeedsYou(live, toolApprovalPending, attention !== undefined);
   const narrationLine = (className: string) => (
     live?.heldNotice ? (
       <p role="status" className={className} data-testid="work-board-run-held">{live.heldNotice}</p>
@@ -585,7 +600,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
                   run={live}
                   startedAt={runStartedAt(item)}
                   toolApprovalPending={toolApprovalPending}
-                  reviewPending={reviewPending}
+                  attention={attention}
                 />
                 {/* A strut in the due line's type, so this row is exactly as tall as the due line it replaces. */}
                 <span aria-hidden="true" className="invisible w-0 text-dense">{"\u200b"}</span>
@@ -1168,7 +1183,9 @@ function RunHistorySection({
               className="flex w-full items-center justify-between gap-2 rounded px-1 py-0.5 text-left hover:bg-muted"
             >
               <span className="min-w-0 line-clamp-1">
-                {t(`workBoard.run_${h.status}`)} · {isoToLocalDate(h.startedAt)}
+                {t(h.runId === item.runId && item.templateRunState === "awaiting_retry" ? "workflowTemplates.retryNeeded"
+                  : h.runId === item.runId && item.templateRunState === "attempts_exhausted" ? "workflowTemplates.attemptsExhausted"
+                  : `workBoard.run_${h.status}`)} · {isoToLocalDate(h.startedAt)}
               </span>
               <span className="text-muted-foreground">{openRun === h.runId ? "▲" : "▼"}</span>
             </button>
@@ -1763,7 +1780,7 @@ function UnreadableRunCards({ runs, onDiscard }: { runs: readonly WorkItemUnread
 }
 
 export function WorkBoardPanel({
-  api, project, projects, allProjects, onOpenProject, onOpenApproval, focusItemId, onFocusConsumed, approvalFocusKey, onApprovalFocusConsumed, approvalShowAll, onApprovalShowAllConsumed,
+  api, project, projects, allProjects, onOpenProject, onOpenApproval, focusItemId, onFocusConsumed, request, onRequestConsumed, approvalFocusKey, onApprovalFocusConsumed, approvalShowAll, onApprovalShowAllConsumed,
   onOpenRoutine, onOpenSchedule, onOpenSession,
 }: WorkBoardPanelProps) {
   const projectRoot = project?.projectRoot;
@@ -1997,6 +2014,13 @@ export function WorkBoardPanel({
     : undefined;
   const visibleRunItems = useMemo(() => workflowItem && !workflowItemInBoard ? [...items, workflowItem] : items, [items, workflowItem, workflowItemInBoard]);
   const { runState, runItem, steer, stop } = useWorkBoardRun(api, visibleRunItems, refresh);
+  // A request handed in by another surface, acted on once.
+  useEffect(() => {
+    if (!request) return;
+    if (request.kind === "create") setShowCreate(true);
+    else runItem(request.itemId);
+    onRequestConsumed?.();
+  }, [request, onRequestConsumed, runItem]);
   const launchWorkflow = (item: WorkItemResolved, version: TemplateVersion) => {
     const existing = workflowDialog?.kind === "library" && workflowDialog.item !== undefined;
     if (existing) runItem(item.id, {
@@ -2111,32 +2135,11 @@ export function WorkBoardPanel({
     return api.onWorkApprovalsChanged(() => { void refresh(); });
   }, [api, refresh]);
 
-  // 확인 필요 actions. Proposals go through their own accept/dismiss channels; an accepted proposal becomes an ordinary item, and
-  // "추가하고 계획" hands its id to the host's plan → approve → execute run (the plugin supplied nothing executable).
-  const approvalActions = useMemo<WorkApprovalActions>(() => ({
-    acceptProposal: async (proposalId, projectRoot) => {
-      if (typeof api.acceptWorkProposal !== "function") return { ok: false, error: "no-store" };
-      const result = await api.acceptWorkProposal(proposalId, projectRoot);
-      if (mountedRef.current) await refresh();
-      if ("status" in result && result.status === "accepted") return { ok: true, itemId: result.itemId };
-      // The store's invalid reason is its own sentence (an item limit, a project refusal) or a refusal code with text; a missing proposal has a code of its own.
-      if ("status" in result && result.status === "invalid") return { ok: false, error: "proposal-refused", message: reasonText(result.reason) ?? result.reason };
-      if ("status" in result) return { ok: false, error: "proposal-not-found" };
-      return { ok: false, error: result.error };
-    },
-    dismissProposal: async (proposalId) => {
-      if (typeof api.dismissWorkProposal !== "function") return { ok: false, error: "no-store" };
-      const result = await api.dismissWorkProposal(proposalId);
-      if ("status" in result && result.status === "dismissed") return { ok: true };
-      if ("status" in result) return { ok: false, error: "proposal-not-found" };
-      return { ok: false, error: result.error };
-    },
+  // 확인 필요 actions (work-approvals/approval-actions.ts): an accept re-lists the board, and "추가하고 계획" starts the run here.
+  const approvalActions = useMemo<WorkApprovalActions>(() => workApprovalActions(api, {
+    afterAccept: async () => { if (mountedRef.current) await refresh(); },
     runItem: (itemId) => runItem(itemId),
     openRoutine: (routineId) => onOpenRoutine?.(routineId),
-    acknowledgeRoutineFailure: async (routineId, failureFiredAt) => {
-      if (typeof api.acknowledgeRoutineFailure !== "function") return { ok: false, error: "no-store" };
-      return api.acknowledgeRoutineFailure(routineId, failureFiredAt);
-    },
   }), [api, onOpenRoutine, refresh, runItem]);
 
   const onStart = useCallback((id: number) => void handleTransition(id, "in_progress"), [handleTransition]);
@@ -2262,47 +2265,15 @@ export function WorkBoardPanel({
   const decideHead = (head: ApprovalRequest) => (choice: Parameters<typeof approvalSurfaceValue.decide>[1], pattern?: string, extras?: Parameters<typeof approvalSurfaceValue.decide>[3]) => {
     void approvalSurfaceValue.decide(head.id, choice, pattern, extras);
   };
-  // One lane per stage session of the run: each stage's head card is drawn and answered on its own.
-  const renderApproval = (title: string, requests: readonly ApprovalRequest[]) => {
-    const lanes = stageApprovalLanes(requests);
-    if (lanes.length === 0) return null;
-    return lanes.map((lane) => {
-      const head = lane.requests[0];
-      return (
-        <div key={lane.stage?.stageId ?? "run"} className="space-y-1" data-testid="work-board-approval-lane" data-stage-id={lane.stage?.stageId ?? ""}>
-          {lane.stage ? (
-            <p className="truncate text-dense text-muted-foreground" data-testid="work-board-approval-lane-stage">
-              {t("toolApprovalDialog.runStage", { stage: lane.stage.stageName })}
-            </p>
-          ) : null}
-          <ApprovalLaneCard
-            queue={lane.requests}
-            conversationLabel={title}
-            proposedChoice={approvalSurfaceValue.proposal?.requestId === head.id ? approvalSurfaceValue.proposal.choice : null}
-            onDecide={decideHead(head)}
-            onOpenPermanentDeny={approvalSurfaceValue.openPermanentDeny}
-            interactionLocked={approvalSurfaceValue.lockedRequestId === head.id}
-            reviewerSuggestion={approvalSurfaceValue.reviewerSuggestion}
-          />
-        </div>
-      );
-    });
-  };
-  const parkedByItem = new Map<number, ApprovalRequest[]>();
-  for (const request of approvalSurfaceValue.queue) {
-    const route = request.workBoardProjectApproval;
-    if (!route?.parked || !workBoardApprovalMatchesProject(route, scopeRoot, project?.isDefault === true)) continue;
-    const requests = parkedByItem.get(route.itemId) ?? [];
-    requests.push(request);
-    parkedByItem.set(route.itemId, requests);
-  }
+  // One lane per stage session of the run, through the same decision path (shared with the project home's stack).
+  const renderApproval = (title: string, requests: readonly ApprovalRequest[]) => <ApprovalLanes title={title} requests={requests} />;
+  const parkedByItem = parkedApprovalsByItem(approvalSurfaceValue.queue, { allProjects: false, scopeRoot, isDefault: project?.isDefault === true });
   const workflowParkedApprovals = workflowItem ? parkedByItem.get(workflowItem.id) : undefined;
-  const parkedTools = [...parkedByItem].filter(([id]) => id !== workflowItem?.id).map(([id, requests]) => (
-    <div key={id} className="space-y-1">
-      {renderApproval(items.find(item => item.id === id)?.title ?? t("workApprovals.stageToolApprovals"), requests)}
-    </div>
-  ));
-  const parkedToolCount = [...parkedByItem.values()].reduce((count, requests) => count + requests.length, 0);
+  // The stack's parked approvals for its own mode, the same set the project home's stack draws; the open run's are drawn in it.
+  const parkedTools = useParkedToolApprovals(api, project, {
+    titleOf: (id) => items.find((item) => item.id === id)?.title,
+    drawnElsewhere: workflowItem?.id,
+  });
 
   // Dialog mode: one card over the board for every run's approvals, in the window queue's order.
   const workflowApprovals = workflowItem ? toolApprovals.get(workflowItem.id) ?? [] : [];
@@ -2402,6 +2373,10 @@ export function WorkBoardPanel({
       {writesRefused && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
       {pendingReview && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
       {entryError && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
+      {/* The schedule cards come from a read of their own; when it fails the board says so rather than show no schedule. */}
+      {showSchedule && scheduleData.error && (
+        <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-schedule-error">{scheduleReadErrorText(scheduleData.error)}</p>
+      )}
       {unreadableRows.length > 0 && <UnreadableRowCards rows={unreadableRows} onDelete={(row) => { void removeEntry({ invalidRow: { position: row.position, hash: row.hash } }, "workBoard.unreadableRowChanged", row.id); }} />}
       {unreadableRuns.length > 0 && <UnreadableRunCards runs={unreadableRuns} onDiscard={(run) => { void removeEntry({ runRecord: { position: run.position, hash: run.hash } }, "workBoard.unreadableRunChanged", run.itemId); }} />}
       <div className="@container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
@@ -2444,7 +2419,7 @@ export function WorkBoardPanel({
             showAllRequest={stackHidden ? undefined : approvalShowAll}
             onShowAllConsumed={onApprovalShowAllConsumed}
             onCountChange={setApprovalCount}
-            parkedToolApprovals={parkedToolCount > 0 ? { count: parkedToolCount, cards: parkedTools } : undefined}
+            parkedToolApprovals={parkedTools}
           />
         </div>
         {(!narrow || narrowTab === "overview") && (

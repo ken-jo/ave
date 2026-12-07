@@ -47,7 +47,8 @@ function makeSettings(): AppSettings {
     webView: { preferredFlow: "in-app" },
     system: { closeBehavior: "hide-to-tray", signalTurnFinished: "off", signalApprovalNeeded: "on", signalTurnFailed: "unfocused", pinnedProjectRoots: ["/Users/secretuser/private"],
       projectSelection: { kind: "root", root: "/Users/example/selected-project" }, recentProjectRoots: ["/Users/example/recent-project"],
-      lastViewByProject: { "/Users/example/last-view-project": { view: "home" } } } as unknown as AppSettings["system"],
+      lastViewByProject: { "/Users/example/last-view-project": { view: "home" } },
+      homeSeenAtByProject: { "/srv/work/home-seen-project": "2026-12-07T09:00:00.000Z" } } as unknown as AppSettings["system"],
     shortcuts: { toggleWindow: null, enabled: false } as unknown as AppSettings["shortcuts"],
     plugins: {},
     pluginConfigs: {},
@@ -111,7 +112,7 @@ describe("pickRedactedSettings — deny-by-default whitelist", () => {
     expect(json).not.toContain("crash.example.com"); // crashReportEndpoint
     expect(json).not.toContain("secret-internal-host"); // legacy/unknown llm key
     expect(json).not.toContain("secretuser"); // pinnedProjectRoots path
-    for (const segment of ["selected-project", "recent-project", "last-view-project"]) expect(json).not.toContain(segment);
+    for (const segment of ["selected-project", "recent-project", "last-view-project", "home-seen-project"]) expect(json).not.toContain(segment);
   });
 
   it("keeps the accessibility signal modes for support triage", () => {

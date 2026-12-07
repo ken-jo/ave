@@ -2,7 +2,8 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk } from "../permissions/decision-pipeline.js";
+import { isDirectRuleAsk, isProjectFileEdit } from "../permissions/decision-pipeline.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -1581,17 +1582,24 @@ async function runToolInvocationAttempt(
         : brokeredFileRouteSelected && brokeredFileCapability !== undefined
           ? { authority: "workload-broker", id: brokeredFileCapability.workload.id }
           : undefined;
-    const hasRemoteShellApprover = () => hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "plain" &&
-      hostShellExecutionPlan.executionRequest === "default" && !disposableShellRouteSelected() && !permissionContext.unattributedApproval &&
+    const ownerAwayTurn = permissionContext.ownerUnattended === true ||
+      turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
+    const checkFileAttendance = ownerAwayTurn && isProjectFileEdit({ name: tool.name, source });
+    const checkShellAttendance = () => hostShellToolName !== undefined && !disposableShellRouteSelected() &&
+      (hostShellExecutionPlan?.mode === "plain" || ownerAwayTurn);
+    const approvalSessionId = permissionContext.unattributedApproval ? undefined : sessionId;
+    const hasRemoteApprover = () => !permissionContext.unattributedApproval &&
+      (checkFileAttendance || checkShellAttendance() && hostShellExecutionPlan?.executionRequest === "default" &&
+        (hostShellExecutionPlan.mode === "plain" || hostShellExecutionPlan.sandboxed)) &&
       services.approvalGate?.hasRemoteToolApprovalRecipient?.(sessionId, permissionContext.remoteControllerAuthority) === true;
     const invocationPermissionContext: ToolPermissionContext = {
       ...permissionContext,
-      get approvalSurface() { return hasRemoteShellApprover() ? "interactive" : permissionContext.approvalSurface; },
+      get approvalSurface() { return hasRemoteApprover() ? "interactive" : permissionContext.approvalSurface; },
       get headless() {
-        if (hasRemoteShellApprover()) return false;
+        if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
-        if (hostShellToolName === undefined || disposableShellRouteSelected() || hostShellExecutionPlan?.mode !== "plain") return false;
-        return services.approvalGate?.hasToolApprovalRecipient?.(permissionContext.unattributedApproval ? undefined : sessionId) === false;
+        if (!checkFileAttendance && !checkShellAttendance()) return false;
+        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
@@ -1602,6 +1610,20 @@ async function runToolInvocationAttempt(
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
+    if ((checkFileAttendance || checkShellAttendance()) &&
+        services.approvalGate?.hasUnresponsiveToolApprovalRecipient?.(approvalSessionId) === true) {
+      const reasonCode = "approval-recipient-unresponsive";
+      const message = t("reasonCodes.approval-recipient-unresponsive");
+      const permission: PermissionCheckResult = { ...refusal(message, HOST_PROVENANCE), reasonCode };
+      const durationMs = Date.now() - startTime;
+      emitToolStart(callbacks, toolUse.name, finalInput, meta);
+      callbacks?.onToolEnd?.(toolUse.name, message, true, meta, undefined, durationMs);
+      await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
+        permission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
+      return withHostShellExecutionPlan({
+        tool_use_id: toolUse.id, content: message, is_error: true, hostRefused: true, durationMs,
+      });
+    }
     const approvalPurpose = buildApprovalPurposeSuggestion(finalInput, invocationPermissionContext);
     const auditInput = auditSafeToolInput(
       finalInput,
@@ -1770,6 +1792,7 @@ async function runToolInvocationAttempt(
           ...(invocationCategory === "read" && blockReadsOutsideWorkingDirectories ? { admissionDenial: { code: "read-boundary", reason: "This read is outside the configured allowed directories." } } : {}),
           ...(invocationCategory === "shell" ? { ...(shellSubject ? { ruleSubject: shellSubject } : {}), hostShellExecutionPlan: hostShellExecutionPlan ?? hostTerminalFloorPlan,
             shellEscalated: true,
+            ...(hostShellExecutionPlan !== undefined && disposableSubstrate === undefined ? { nativeToolLaunch: true as const } : {}),
             shellExecution: { runsSandboxed: hostShellExecutionPlan !== undefined && isConfinedHostShellExecution(hostShellExecutionPlan, disposableSubstrate),
               ...(isCanonicalBashTool(tool) && preparedShellInvocation !== undefined && !isWindowsContainerShell(hostShellExecutionPlan)
                 && invocationPermissionContext.disposableSubstrate === undefined && !brokeredHostShellRouteSelected()
@@ -1794,7 +1817,8 @@ async function runToolInvocationAttempt(
       }
       const memoryRequest = directoryPermission.pipelineRequest;
       if (behavior === undefined && directoryPermission.decision !== "allow" && memoryRequest && !memoryRequest.unattended && !memoryRequest.admissionDenial && !memoryRequest.floor
-        && !memoryRequest.rules?.deny && !memoryRequest.rules?.ask && !memoryRequest.manualRerun && !rationaleResumeContext) {
+        && !memoryRequest.rules?.deny && !memoryRequest.rules?.ask && !memoryRequest.manualRerun && !rationaleResumeContext
+        && !memoryRequest.fileWrite?.headlessEdit && !memoryRequest.shell?.headlessExecution) {
         const remembered = await services.tryUserApprovalMemorySkip(toolUse.name, source, invocationCategory, reviewerPathFields,
           finalInput, executionCwd, directoryScope, [], invocationPermissionContext, approvalCacheKey, {},
           JSON.stringify([meta.groupId, meta.toolUseId]), tool.mcpServerId, tool.workerId, tool.pluginId, hostShellExecutionPlan, auditInput, sessionId);
@@ -2877,9 +2901,9 @@ async function runToolInvocationAttempt(
         savedEditAllowed = withLocalityDecision(() => {
           assertFileTargetsUnchanged();
           const editDecision = manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, {
-            ...invocationPermissionContext, ruleSubject: editSubject, projectRulesCwd: executionCwd,
+            ...invocationPermissionContext, ruleSubject: editSubject, projectRulesCwd: executionCwd, fileWritePolicy,
             ...(registeredUnattendedStageOf(sessionId) !== undefined ? {
-              sessionId, fileWritePolicy, unattendedInvokedEffect: tool.unattendedEffect ?? "unknown", reportUnattendedDenials: false,
+              sessionId, unattendedInvokedEffect: tool.unattendedEffect ?? "unknown", reportUnattendedDenials: false,
             } : {}),
           });
           return editDecision.decision === "allow" && manager.checkScopedRules(editSubject, executionCwd).decision === "allow";

@@ -93,6 +93,7 @@ import {
   BRIEFING_PROPOSAL_SOURCE_ID,
   BRIEFING_PROPOSAL_SOURCE_LABEL,
   MAX_PROPOSALS,
+  RUN_HISTORY_CAP,
 } from "../shared/work-board-types.js";
 
 // Max title length (defensive bound against runaway records).
@@ -112,8 +113,6 @@ const VALID_STATUSES: readonly WorkItemStatusStored[] = [
 ];
 const VALID_PRIORITIES: readonly WorkItemPriority[] = ["high", "medium", "low"];
 
-// Max run-history entries kept per item (oldest evicted from the index — the on-disk transcripts themselves are never deleted here).
-const RUN_HISTORY_CAP = 20;
 // Run statuses that CLOSE a run, stamping `endedAt` on its history entry.
 const TERMINAL_RUN_STATUSES: ReadonlySet<WorkItemRunStatus> = new Set([
   "completed",
@@ -1783,6 +1782,21 @@ export class WorkBoardStore {
         itemId: id,
         item: decorate(cloneItem(updated), nowMs),
       };
+    });
+  }
+
+  /** Record one notice per failed attempt while the Board still owns the live run. The activity record survives adoption. */
+  async recordWorkflowRetry(itemId: number, runId: string, stageId: string, attempt: number): Promise<boolean> {
+    await this.ensureLoaded();
+    return withInProcessFileQueue(this.filePath, async () => {
+      const authority = this.runAuthority(itemId, runId);
+      const board = await this.readBoard();
+      const item = board.items.find(row => row.id === itemId && row.runId === runId);
+      if (!item || authority.aborted) return false;
+      return appendActivity(this.activity, {
+        kind: "run-needs-attention", itemId, runId, stageId, attempt, title: item.title,
+        to: "awaiting_retry", ts: new Date(this.now()).toISOString(),
+      }, () => !authority.aborted);
     });
   }
 

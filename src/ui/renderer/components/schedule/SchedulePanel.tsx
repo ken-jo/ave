@@ -5,7 +5,7 @@ import { Loader } from "../../../../components/ui/loader.js";
 import { RunMetrics } from "./RunMetrics.js";
 import type { RoutineRunMetrics } from "../../../../shared/routines-types.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { AlarmClock, AlertCircle, Check, ChevronLeft, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
+import { AlarmClock, AlertCircle, Check, ChevronLeft, CircleDot, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
 import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
@@ -16,7 +16,7 @@ import type {
   RoutineEditPatch,
   RoutineRecord,
 } from "../../../../shared/routines-types.js";
-import { MAX_PERSISTED_ROUTINES } from "../../../../shared/routines-types.js";
+import { MAX_PERSISTED_ROUTINES, routineRunDisplay } from "../../../../shared/routines-types.js";
 import { packageRoutineSource, type AgentPluginRoutineTemplate } from "../../../../shared/agent-plugin-routine-template.js";
 import { useInstalledContent } from "../../installed-content.js";
 import { useContainerNarrow } from "../../hooks/use-container-narrow.js";
@@ -24,7 +24,7 @@ import { usePaneActions } from "../PaneFrame.js";
 import { AddRoutineModal, InvalidRoutineRow } from "../RoutinePanel.js";
 import { ScheduleItemPopover, routineTitle, type ScheduleItemDraft } from "./ScheduleItemPopover.js";
 import { AttachWorkflowScheduleDialog } from "./AttachWorkflowScheduleDialog.js";
-import { useScheduleData } from "./use-schedule-data.js";
+import { scheduleReadErrorText, useScheduleData } from "./use-schedule-data.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { formatIpcError } from "../../format-ipc-error.js";
 import { CONNECTED_BAR, chatTitle, useProjectChats } from "./chat-link.js";
@@ -47,7 +47,7 @@ const SCHEDULE_UNDO_MS = 6_000;
 const NARROW_ENTER = 760;
 const NARROW_EXIT = 820;
 
-type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "skipped" | "running";
+type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "needs-you" | "skipped" | "running";
 
 interface ScheduleEntry {
   key: string;
@@ -108,11 +108,13 @@ const SCHEDULED_EDGE = "border-dashed border-border-strong bg-background text-fo
  * edge is never the only cue; no chip draws a full-foreground line (docs/DESIGN.md, Depth
  * rule 7). Done is a settled tint, running is the loader in the neutral working tone, and the dashed and dotted edges of
  * scheduled, paused and lost items take the strong border step. Danger (failed) and the approval colour (skipped, missed) keep
- * their edges. */
+ * their edges. A fire stopped on an approval or an allow rule (routineRunDisplay) needs the user: the signal wash and its dot
+ * icon, as on its popover, the home, the board and the chat. */
 function statusClass(status: EntryStatus): string {
   switch (status) {
     case "done": return "border-transparent bg-muted text-foreground";
     case "failed": return "border-destructive bg-destructive/(--opacity-subtle) text-destructive";
+    case "needs-you": return "border-transparent bg-signal-wash text-foreground";
     case "skipped": return "border-warning bg-background text-warning";
     case "running": return "border-border bg-background text-foreground";
     case "paused": return "border-dashed border-border-strong bg-muted text-muted-foreground";
@@ -126,6 +128,7 @@ function StatusIcon({ status }: { status: EntryStatus }) {
   if (status === "running") return <Loader size={12} />;
   if (status === "done") return <Check className="h-3 w-3 shrink-0" aria-hidden="true" />;
   if (status === "paused") return <Pause className="h-3 w-3 shrink-0" aria-hidden="true" />;
+  if (status === "needs-you") return <CircleDot className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />;
   if (status === "failed" || status === "skipped" || status === "missed" || status === "orphaned") return <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />;
   return <Repeat2 className="h-3 w-3 shrink-0" aria-hidden="true" />;
 }
@@ -183,7 +186,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
-  const { records, invalid, occurrences, runs, loaded, running, refresh } = useScheduleData(api, projectRoot, range, true, true);
+  const { records, invalid, occurrences, runs, loaded, error: readError, running, refresh } = useScheduleData(api, projectRoot, range, true, true);
   const chats = useProjectChats(api, projectRoot, records);
 
   // The delete commits when its undo window closes, and when the panel goes away: the user already chose it.
@@ -219,7 +222,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       if (!visible(run.routineId)) continue;
       const isRunning = running.get(run.routineId) === run.firedAt;
       out.push({ key: `run:${run.routineId}:${run.firedAt}`, routine: byId.get(run.routineId)!, atMs: Date.parse(run.firedAt),
-        status: isRunning ? "running" : run.status, ...(!isRunning && run.metrics ? { metrics: run.metrics } : {}), ...(run.sessionId ? { sessionId: run.sessionId } : {}) });
+        status: isRunning ? "running" : routineRunDisplay(run), ...(!isRunning && run.metrics ? { metrics: run.metrics } : {}), ...(run.sessionId ? { sessionId: run.sessionId } : {}) });
     }
     for (const [routineId, firedAt] of running) {
       if (!visible(routineId) || runs.some((r) => r.routineId === routineId && r.firedAt === firedAt)) continue;
@@ -262,9 +265,10 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     setSelected(openKey);
   }, [selected, openKey, pendingDelete, byId, dropDraft]);
   // Show the requested item once loaded: open its popover from its chip in view, or focus its attention row when no chip is
-  // drawn. A request for an item that is gone or outside the range is still consumed.
+  // drawn. A request for an item that is gone or outside the range is still consumed; a read that failed does not consume it,
+  // since the panel cannot say whether the item is there.
   useEffect(() => {
-    if (!focusRoutineId || !loaded || !container) return;
+    if (!focusRoutineId || !loaded || readError || !container) return;
     const selector = `[data-testid="schedule-chip"][data-routine-id="${CSS.escape(focusRoutineId)}"]`;
     const chipEl = container.querySelector<HTMLElement>(selector);
     const target = chipEl ?? container.querySelector<HTMLElement>(`[data-routine-id="${CSS.escape(focusRoutineId)}"]`);
@@ -274,7 +278,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     const key = chipEl?.getAttribute("data-selection-key");
     if (key) setSelected(key);
     onFocusConsumed?.();
-  }, [focusRoutineId, loaded, container, onFocusConsumed, byId]);
+  }, [focusRoutineId, loaded, readError, container, onFocusConsumed, byId]);
 
   const shutdownRecords = records.filter((r) => r.trigger === "shutdown" && visible(r.id));
   const visibleCount = records.filter((r) => visible(r.id)).length;
@@ -706,6 +710,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         </div>
       )}
 
+      {readError && (
+        <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro text-destructive" data-testid="schedule-load-error">
+          <span className="min-w-0 flex-1">{scheduleReadErrorText(readError)}</span>
+          <Button size="sm" variant="outline" className="h-7 shrink-0 px-2" onClick={() => void refresh()}>{t("common.retry")}</Button>
+        </div>
+      )}
+
       {templateRoutines.length > 0 && <div className="max-h-40 overflow-y-auto border-b">{templateRoutines.map(templateScheduleRow)}</div>}
 
       <div className="flex min-h-0 flex-1 overflow-hidden" role="tabpanel" id={`${tabIds}-panel`} aria-labelledby={`${tabIds}-tab-${mode}`}>
@@ -713,7 +724,8 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         {mode === "day" && !narrow && dayList(range.days[0]!)}
       </div>
 
-      {loaded && visibleCount === 0 && invalid.length === 0 && (
+      {/* A failed read is not an empty schedule: the alert above says so, and nothing offers to start one. */}
+      {loaded && !readError && visibleCount === 0 && invalid.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center" data-testid="schedule-empty">
           <EmptyState align="center" className="pointer-events-auto max-w-sm rounded-lg bg-popover p-5 shadow-[var(--elevation-floating)]"
             title={t("schedulePanel.emptyTitle")} description={t("schedulePanel.emptyHint")}

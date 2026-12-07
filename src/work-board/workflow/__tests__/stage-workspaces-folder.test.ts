@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
+import { maskSensitiveData } from "../../../shared/dlp.js";
 import * as hostWorkspaceGate from "../../../shared/host-workspace-gate.js";
 import type { StageInputDecl } from "../../../shared/workflow-template-types.js";
 import { type NameReader, plainFolderIgnore, projectFoldsCase } from "../folder-ignore.js";
@@ -112,6 +114,31 @@ afterEach(async () => {
 });
 
 describe("folder stage workspaces", () => {
+  it("keeps a generated stage path intact in tool output while masking credential-shaped text", async () => {
+    const root = join(base, "proj");
+    mkdirSync(root);
+    const cwd = await stageRoot(await start(root), "s1");
+    const result = `Wrote ${join(cwd, "report.txt")}`;
+    expect(maskSensitiveData(result)).toEqual({ masked: result, detections: [] });
+
+    const token = "proj-1234abcd";
+    expect(maskSensitiveData(`${token}\n${join(base, token, "report.txt")}`).masked)
+      .toBe(`[REDACTED:TOKEN]\n${join(base, "[REDACTED:TOKEN]", "report.txt")}`);
+  });
+
+  it("keeps generated project paths intact in approval text", () => {
+    const home = join(sep, "ave-home");
+    const runId = "12345678-1234-4234-8234-123456789abc";
+    const roots = [String.raw`d:\projects\project3225`, "/fixtures/project1026"];
+    for (let index = 0; index < 10_000; index += 1) {
+      roots.push(join(sep, "projects", randomBytes(16).toString("hex")));
+    }
+    for (const root of roots) {
+      const cwd = join(runRootOf(home, root, 7, runId), "plan");
+      expect(maskSensitiveData(cwd)).toEqual({ masked: cwd, detections: [] });
+    }
+  });
+
   it("copies nothing from a project while its workspace gate refuses", async () => {
     const handle = await start(project);
     const gate = vi.spyOn(hostWorkspaceGate, "isHostWorkspaceConsumable").mockReturnValue(false);
@@ -142,7 +169,7 @@ describe("folder stage workspaces", () => {
     // Both ends as they really are on disk: the home may be reached through a link.
     const under = (path: string): string[] => relative(realpathSync.native(aveHome()), realpathSync.native(path)).split(sep);
     const withProject = await start(project);
-    expect(under(withProject.runRoot)).toEqual(["worktrees", expect.stringMatching(/^project-[0-9a-f]{8}$/u), expect.stringMatching(/^[0-9a-f]{12}$/u)]);
+    expect(under(withProject.runRoot)).toEqual(["worktrees", expect.stringMatching(/^workspace_[a-p]{16}$/u), expect.stringMatching(/^[0-9a-f]{12}$/u)]);
     expect(withProject.runRoot).not.toContain(withProject.run.runId);
     expect(under(await stageRoot(withProject, "s1"))).toHaveLength(4);
     const without = await start(undefined);

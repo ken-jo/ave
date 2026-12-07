@@ -1,11 +1,9 @@
 // Future occurrences of schedule items for the schedule panel's day, week and month grids. Expansion reuses the scheduler's own
 // next-fire arithmetic (advanceRepeatAt, the cron evaluator) so the grid never draws a time the scheduler would not fire.
-import type { RoutineOccurrence, RoutineRecord } from "../shared/routines-types.js";
+import { MAX_OCCURRENCES_PER_ROUTINE, type RoutineOccurrence, type RoutineRecord } from "../shared/routines-types.js";
 import { advanceRepeatAt, isMissedWhilePaused, isOneShotSlotConsumed } from "./schedule-advance.js";
 import { parseCronExpression, nextCronFire } from "./cron-evaluator.js";
 
-/** A one-minute interval over a month would otherwise produce tens of thousands of chips. */
-export const MAX_OCCURRENCES_PER_ROUTINE = 200;
 
 export interface OccurrenceRange {
   /** Inclusive start, epoch ms. */
