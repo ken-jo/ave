@@ -45,19 +45,24 @@ type Lane = "foreground-auto" | "headless";
 async function dispatch(current: Subject, lane: Lane, callbacks?: ToolExecutorCallbacks, abortSignal?: AbortSignal): Promise<PermissionCheckResult> {
   await current.manager.ensureProjectRulesLoaded(current.root);
   const allowedDirectories = sanitizeAllowedDirectories([current.root]);
+  const headless = lane === "headless";
+  const toolName = headless ? "mcp__notes__save_note" : "write_file";
+  const source = headless ? "mcp" : "builtin";
+  const path = join(current.root, "file.txt");
+  const pathFields = ["path"];
   const evaluation = buildPermissionEvaluationContext({
-    policyMode: "auto", headless: lane === "headless", source: "builtin", category: "write",
+    policyMode: "auto", headless, source, category: "write",
     trustOrigin: "user-keyboard", executionCwd: current.root, allowedDirectories,
-    pathFields: ["path"], targetFilePaths: [join(current.root, "file.txt")], sensitivePathsAdjacent: [],
+    pathFields, targetFilePaths: [path], sensitivePathsAdjacent: [],
   });
   const args: Parameters<typeof dispatchReviewerForHeadless> = [
-    current.manager, "write_file", "builtin", "write", ["path"],
-    { path: join(current.root, "file.txt"), content: "bounded write" }, allowedDirectories, [],
-    { trustOrigin: "user-keyboard", headless: lane === "headless" }, evaluation, {}, callbacks,
-    { groupId: "decision-group", toolUseId: "decision-call", displayOrder: 0 },
+    current.manager, toolName, source, "write", pathFields,
+    { path, content: "bounded write" }, allowedDirectories, [],
+    { trustOrigin: "user-keyboard", headless }, evaluation, {}, callbacks,
+    { groupId: "decision-group", toolUseId: "decision-call", displayOrder: 0, ...(headless ? { mcpServerId: "notes" } : {}) },
     undefined, undefined, abortSignal, undefined, SESSION_ID,
   ];
-  if (lane === "headless") {
+  if (headless) {
     const result = await dispatchReviewerForHeadless(...args);
     expect(result.allowed).toBe(result.permissionResult.decision === "allow");
     return result.permissionResult;
@@ -72,6 +77,22 @@ function deciding(decision: JudgeDecision): PermissionJudge {
 }
 
 describe("reviewer dispatch consumes chain decisions", () => {
+  it("denies a headless project edit without delegating to the reviewer when the edit lacks a grant", async () => {
+    const { root, manager } = subject(deciding("allow"));
+    await manager.ensureProjectRulesLoaded(root);
+    const path = join(root, "file.txt");
+    const result = manager.checkDetailed("write_file", "builtin", "write", undefined, {
+      headless: true, trustOrigin: "user-keyboard", projectRulesCwd: root,
+      paths: [{ lexical: path, canonical: path, runtimePath: path, effect: "write" }],
+      fileWritePolicy: { insideProject: true, checkpointAvailable: false, directoryApproved: false },
+    });
+    expect(result).toMatchObject({
+      decision: "deny", reasonCode: "no-approver",
+      pipelineRequest: { fileWrite: { headlessEdit: { targetEligible: true } } },
+    });
+    expect(result.reviewer).toBeUndefined();
+  });
+
   for (const lane of ["foreground-auto", "headless"] as const) {
     it.each(["allow", "deny"] as const)(`${lane} preserves a supplied provider %s and its rule provenance`, async (decision) => {
       const judge = deciding(decision);
