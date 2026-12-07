@@ -39,6 +39,7 @@ import { isStudioCaptureErrorCode, type StudioErrorCode, type StudioLocalPreview
 import { SourceBadges, SourcesView } from "./SourcesView.js";
 import { UpdatesCard, type AutoUpdateSwitchChange } from "./UpdatesCard.js";
 import { onUpdateReview, takeUpdateReview } from "./update-review-request.js";
+import { SELECTED_ROW_RAISE } from "../../components/sidebar/SelectionPlate.js";
 
 type View = "browse" | "sources" | "direct" | "studio" | "local";
 
@@ -598,7 +599,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               })}
             </div>
             {/* The kinds wrap among themselves; Installed stays at the strip's end instead of wrapping alone onto a row. */}
-            <div className="flex items-start gap-1 border-b" role="tablist" aria-label={t("gitMarketplace.kindTabsLabel")}>
+            <div className="flex items-start gap-1 border-b pb-1" role="tablist" aria-label={t("gitMarketplace.kindTabsLabel")}>
               <div className="flex min-w-0 flex-1 flex-wrap gap-1">
               {[null, ...KIND_ORDER].map((item) => (
                 <button
@@ -610,7 +611,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                     setKind(item);
                     setInstalledOnly(false);
                   }}
-                  className={cn("-mb-px border-b-2 px-2.5 py-1.5 text-micro", kind === item && !installedOnly ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
+                  className={cn("rounded-md px-2.5 py-1 text-micro", kind === item && !installedOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
                   data-testid={`git-marketplace:kind:${item ?? "all"}`}
                 >
                   {item === null ? t("gitMarketplace.kindAll") : kindLabel(t, item)} <span className="text-muted-foreground">{item === null ? total : catalog?.counts[item] ?? 0}</span>
@@ -625,7 +626,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                   setInstalledOnly(true);
                   setKind(null);
                 }}
-                className={cn("-mb-px shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1.5 text-micro", installedOnly ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
+                className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro", installedOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
                 data-testid="git-marketplace:installed"
               >
                 {t("gitMarketplace.installedTab")}

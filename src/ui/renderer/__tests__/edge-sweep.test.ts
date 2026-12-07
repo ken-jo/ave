@@ -19,6 +19,10 @@ const SWEPT: Record<string, string[]> = {
     "src/ui/renderer/tabs/SubscriptionProvidersSection.tsx",
     "src/ui/renderer/tabs/TelegramConnectionContent.tsx",
   ],
+  marketplace: [
+    "src/ui/renderer/tabs/git-marketplace/GitMarketplaceTab.tsx",
+    "src/ui/renderer/tabs/git-marketplace/DirectInstallView.tsx",
+  ],
 };
 
 const FOREGROUND_EDGE = /^(?:border(?:-[trblxy])?-(?:primary|foreground|ring)(?:\/\S*)?|ring(?:-\d)?|ring-(?:primary|foreground|ring)(?:\/\S*)?)$/;
@@ -40,7 +44,18 @@ export function foregroundEdges(source: string): string[] {
   return found;
 }
 
+/** The marketplace's tab rows mark the open tab with the selected plate, not a 2px foreground underline. */
+const UNDERLINE_TABS = ["src/ui/renderer/tabs/git-marketplace/GitMarketplaceTab.tsx", "src/ui/renderer/tabs/git-marketplace/DirectInstallView.tsx"];
+
 describe("no full-foreground edge outside focus", () => {
+  for (const file of UNDERLINE_TABS) {
+    it(`marketplace: ${file} marks the open tab with the plate, not an underline`, () => {
+      const source = readRepoFile(file);
+      expect(source).not.toMatch(/border-b-2/);
+      expect(source).toContain("SELECTED_ROW_RAISE");
+    });
+  }
+
   it("finds the patterns it is meant to find, and lets focus and filled chips through", () => {
     expect(foregroundEdges(`<div className="border border-primary ring-1 ring-primary" />`)).toEqual(["1: border-primary", "1: ring-1", "1: ring-primary"]);
     expect(foregroundEdges(`<b className="focus-visible:ring-2 focus-visible:ring-ring has-[:focus-visible]:ring-2" />`)).toEqual([]);
