@@ -10,7 +10,7 @@ import { matchesMcpToolApprovalMemory, mcpToolApprovalCacheKey, isMcpToolApprova
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { projectRootKey } from "../shared/project-identity.js";
 import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
-import { rethrowLocalityFailure } from "../shared/local-path-io.js";
+import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import { isRecord } from "../shared/is-record.js";
 import type {
@@ -65,6 +65,8 @@ export interface UserApprovalEntry {
   trustOrigin?: string;
   // approvalCacheKey component used to compute the entryKey, stored for migration. Optional — absent for entries that did not supply an approvalCacheKey.
   approvalCacheKey?: string;
+  // Preserve the spelling of a file-write deny even when its policy key folds case.
+  fileWriteDenyPath?: string;
   // Which identity the map key was computed under. Absent on rows written before the cache-key identity existed; those are args-identity rows.
   rememberBy?: "key" | "args";
   // sha256 of the canonical args the decision was made on, for target-wide (`rememberBy: "key"`) rows. A hash, never the input: the list API is renderer-readable and the card may have DLP-masked those values.
@@ -378,7 +380,10 @@ export async function recordApproval(
   if (entry.sessionId !== undefined) approvalConversationRoot(entry.sessionId);
   const approvalSessionId = entry.sessionId;
   const key = approvalSessionId === undefined ? baseKey : conversationEntryKey(baseKey, approvalSessionId);
+  const fileWriteDenyPath = entry.decision === "deny" && source === "builtin" && FILE_WRITE_TOOLS.includes(toolName)
+    ? entry.approvalCacheKey?.legacyFileWritePath : undefined;
   const full: UserApprovalEntry = {
+    ...(fileWriteDenyPath === undefined ? {} : { fileWriteDenyPath }),
     ...(approvalSessionId === undefined ? {} : { sessionId: approvalSessionId }),
     ...(entry.projectCwd === undefined ? {} : { projectCwd: entry.projectCwd }),
     decision: entry.decision ?? "allow",
@@ -475,37 +480,50 @@ function patchPolicyPaths(entry: UserApprovalEntry): string[] | undefined {
   }
 }
 
+function haveDistinctFileIdentities(left: string, right: string): boolean {
+  if (left === right) return false;
+  try {
+    return withLocalityDecision(() => {
+      const identify = (path: string) => {
+        const native = resolvePhysicalFilesystemPath(path, "", Number.POSITIVE_INFINITY);
+        return localFs.statBigint(admitLocalRoute(native).verdict);
+      };
+      const a = identify(left);
+      const b = identify(right);
+      return a.isFile() && b.isFile() && a.ino !== 0n && b.ino !== 0n && (a.dev !== b.dev || a.ino !== b.ino);
+    });
+  } catch (error) {
+    rethrowLocalityFailure(error);
+    return false;
+  }
+}
+
 function patchCouldTouchFile(paths: readonly string[], target: string, targetKey: string | undefined): boolean {
-  if (targetKey === undefined || paths.some(path => projectRootKey(path) === targetKey)) return true;
+  if (targetKey === undefined) return true;
+  const couldMatch = (path: string) => !haveDistinctFileIdentities(path, target);
+  if (paths.some(path => projectRootKey(path) === targetKey && couldMatch(path))) return true;
   try {
     const nativeKey = projectRootKey(resolvePhysicalFilesystemPath(target, "", Number.POSITIVE_INFINITY));
     return nativeKey === undefined || paths.some(path =>
-      projectRootKey(resolvePhysicalFilesystemPath(path, "", Number.POSITIVE_INFINITY)) === nativeKey);
+      projectRootKey(resolvePhysicalFilesystemPath(path, "", Number.POSITIVE_INFINITY)) === nativeKey && couldMatch(path));
   } catch {
     // An unproved path can only prevent reuse.
     return true;
   }
 }
 
-// Old rows store a digest as their map key. Path policy keys can show whether a deny targeted another file.
-function couldBeLegacyFileWriteDeny(
+function isPotentialFileWriteDeny(
   entry: UserApprovalEntry,
   toolName: string,
   trustOrigin: string | undefined,
   sessionId: string | undefined,
-  target: string,
-  targetKey: string | undefined,
 ): boolean {
-  if (entry?.decision !== "deny" || entry.revokedAt ||
-      (entry.source !== undefined && entry.source !== "builtin") ||
-      (entry.toolName !== undefined && !FILE_WRITE_TOOLS.includes(entry.toolName)) ||
-      (entry.rememberBy === "args" && entry.toolName !== undefined && entry.toolName !== toolName) ||
-      (entry.trustOrigin !== undefined && entry.trustOrigin !== trustOrigin) ||
-      (entry.sessionId !== undefined && entry.sessionId !== sessionId)) return false;
-  const patchPaths = patchPolicyPaths(entry);
-  if (patchPaths !== undefined) return patchCouldTouchFile(patchPaths, target, targetKey);
-  const deniedTarget = projectRootKey(fileWritePolicyPath(entry));
-  return deniedTarget === undefined || targetKey === undefined || targetKey === deniedTarget;
+  return entry?.decision === "deny" && !entry.revokedAt
+    && (entry.source === undefined || entry.source === "builtin")
+    && (entry.toolName === undefined || FILE_WRITE_TOOLS.includes(entry.toolName))
+    && (entry.rememberBy !== "args" || entry.toolName === undefined || entry.toolName === toolName)
+    && (entry.trustOrigin === undefined || entry.trustOrigin === trustOrigin)
+    && (entry.sessionId === undefined || entry.sessionId === sessionId);
 }
 
 // Look up an active (non-revoked) approval for the given triple. Fast path: checks the in-memory session store first. For persistent-scoped entries that survived a restart, falls through to the disk file. Returns null when no approval is found or the approval is revoked.
@@ -546,7 +564,15 @@ export async function lookupUserDecision(
   };
   const fileWriteSuffix = (path: string): string => `:${canonicalStringify({ scope: { kind: "path", path }, executionPlan: null })}`;
   const priorFileWriteKey = fileWritePath === undefined ? undefined
-    : memoryEntryKey(toolName, source, trustOrigin, "file-write-path" + fileWriteSuffix(fileWritePath));
+    : memoryEntryKey(toolName, source, trustOrigin, `file-write-path${fileWriteSuffix(fileWritePath)}`);
+  const priorFileWriteDenyKey = (entry: UserApprovalEntry, path: string): string => {
+    const unscoped = memoryEntryKey(toolName, source, entry.trustOrigin, `file-write-path${fileWriteSuffix(path)}`);
+    if (entry.scope === "global") return globalEntryKey(unscoped);
+    const project = typeof entry.projectCwd === "string" && isAbsolute(entry.projectCwd)
+      ? captureApprovalWorkingDirectory(entry.projectCwd).identity : priorDirectoryIdentity;
+    const scoped = scopeToWorkingDirectory(unscoped, project);
+    return entry.sessionId === undefined ? scoped : conversationEntryKey(scoped, entry.sessionId);
+  };
   const checkedSpellings = new Set<string>();
   const addFileWriteSpelling = (path: string): void => {
     if (checkedSpellings.has(path)) return;
@@ -585,15 +611,30 @@ export async function lookupUserDecision(
   let unresolvedDeny = false;
   if (fileWritePath !== undefined) {
     const targetKey = projectRootKey(fileWritePath);
-    const couldRestrict = (entry: UserApprovalEntry) => couldBeLegacyFileWriteDeny(entry, toolName, trustOrigin, sessionId, fileWritePath, targetKey);
     const candidates = [
-      ...[...sessionStore.values()].filter(couldRestrict),
-      ...Object.entries(file?.approvals ?? {}).filter(([candidate, entry]) => !sessionStore.has(candidate) && couldRestrict(entry)).map(([, entry]) => entry),
+      ...sessionStore,
+      ...Object.entries(file?.approvals ?? {}).filter(([candidate]) => !sessionStore.has(candidate)),
     ];
-    unresolvedDeny = candidates.length !== 0;
-    for (const candidate of candidates) {
-      const spelling = fileWritePolicyPath(candidate);
-      if (spelling === undefined || checkedSpellings.has(spelling) || projectRootKey(spelling) !== targetKey) continue;
+    for (const [candidateKey, candidate] of candidates) {
+      if (!isPotentialFileWriteDeny(candidate, toolName, trustOrigin, sessionId)) continue;
+      const patchPaths = patchPolicyPaths(candidate);
+      if (patchPaths !== undefined) {
+        unresolvedDeny ||= patchCouldTouchFile(patchPaths, fileWritePath, targetKey);
+        continue;
+      }
+      const savedPath = typeof candidate.fileWriteDenyPath === "string" && isAbsolute(candidate.fileWriteDenyPath)
+        ? candidate.fileWriteDenyPath : undefined;
+      const spelling = savedPath ?? fileWritePolicyPath(candidate);
+      const deniedTarget = projectRootKey(spelling);
+      if (deniedTarget !== undefined && targetKey !== undefined && deniedTarget !== targetKey) continue;
+      if (spelling !== undefined && haveDistinctFileIdentities(spelling, fileWritePath)) {
+        // A folded policy key alone cannot identify the originally denied spelling.
+        const foldedWrite = savedPath === undefined && candidate.rememberBy === "key"
+          && spelling === deniedTarget && candidate.approvalCacheKey === `write_file:path:${spelling}`;
+        if (!foldedWrite || candidateKey === priorFileWriteDenyKey(candidate, spelling)) continue;
+      }
+      unresolvedDeny = true;
+      if (spelling === undefined || checkedSpellings.has(spelling) || deniedTarget !== targetKey) continue;
       try {
         const native = resolvePhysicalFilesystemPath(fileWritePath, "", Number.POSITIVE_INFINITY);
         if (resolvePhysicalFilesystemPath(spelling, "", Number.POSITIVE_INFINITY) === native) addFileWriteSpelling(spelling);

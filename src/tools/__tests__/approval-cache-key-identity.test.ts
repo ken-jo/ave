@@ -6,6 +6,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import * as filesystemPath from "../../shared/shell-filesystem-path.js";
 import * as shellDirectory from "../../permissions/shell-working-directory-identity.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -18,6 +19,8 @@ import {
   approvalCacheKeyIdentity,
   canonicalStringify,
   captureApprovalWorkingDirectory,
+  captureFileWriteApprovalDirectory,
+  type ApprovalCacheKeyIdentity,
   getUserApprovalGeneration,
   lookupUserDecision,
   recordApproval,
@@ -280,6 +283,62 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       const { cards, run } = harness([tool], () => "deny-once", { reviewer: false });
       expect((await run(tool.name, input, trustOrigin, cwd)).is_error).toBeUndefined();
       expect(cards).toHaveLength(0);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["current", "original"] as const)(
+    "keeps the %s deny on its own file in a case-sensitive directory",
+    async (format) => {
+      const cwd = dir.toLowerCase().replaceAll("\\", "/");
+      const deniedInput = { path: "Note.txt", content: "denied" };
+      const allowedInput = { path: "note.txt", content: "allowed" };
+      const trustOrigin = "llm-tool-arg";
+      const tool = new WriteFileTool();
+      // Use two real file IDs without changing the host directory’s case-sensitivity setting.
+      const physicalDeny = join(dir, "denied-target.txt");
+      const physicalAllow = join(dir, "allowed-target.txt");
+      writeFileSync(physicalDeny, "denied");
+      writeFileSync(physicalAllow, "allowed");
+      const nativeResolve = filesystemPath.resolvePhysicalFilesystemPath;
+      const fixtureSpelling = (path: string) => path.replaceAll("\\", "/");
+      const native = vi.spyOn(filesystemPath, "resolvePhysicalFilesystemPath")
+        .mockImplementation((path, base, limit) => fixtureSpelling(path) === `${cwd}/Note.txt` ? physicalDeny
+          : fixtureSpelling(path) === `${cwd}/note.txt` ? physicalAllow : nativeResolve(path, base, limit));
+      try {
+        const getIdentity = (input: Record<string, unknown>) => approvalIdentityFor(tool, input, cwd);
+        const project = captureApprovalWorkingDirectory(cwd);
+        const directory = captureFileWriteApprovalDirectory(cwd);
+        if (directory === undefined) throw new Error("Expected physical project identity");
+        const denied = await getIdentity(deniedInput);
+        const allowed = await getIdentity(allowedInput);
+        if (denied.approvalMemory.kind !== "key") throw new Error("Expected file-write memory");
+        const write = (input: Record<string, unknown>, identity: ApprovalCacheKeyIdentity | undefined,
+          decision: "allow" | "deny", workingDirectory: typeof project) => recordApproval(tool.name, canonicalStringify(input), tool.source, {
+          scope: "persistent", decision, nlJustification: null, verdictAtApproval: "medium", trustOrigin,
+          approvalCacheKey: identity, projectCwd: workingDirectory.path, workingDirectoryIdentity: workingDirectory.identity,
+        });
+        const deniedIdentity = approvalCacheKeyIdentity(denied.approvalCacheKey, denied.approvalMemory);
+        const allowedIdentity = approvalCacheKeyIdentity(allowed.approvalCacheKey, allowed.approvalMemory);
+        await write(deniedInput, format === "current" ? deniedIdentity : {
+          key: denied.approvalCacheKey,
+          memoryKey: `file-write-path:${canonicalStringify({ scope: denied.approvalMemory.scope, executionPlan: null })}`,
+        }, "deny", format === "current" ? directory : project);
+        await write(allowedInput, allowedIdentity, "allow", directory);
+        __resetSessionStoreForTest();
+
+        const lookup = (input: Record<string, unknown>, identity: ApprovalCacheKeyIdentity | undefined) =>
+          lookupUserDecision(tool.name, canonicalStringify(input), tool.source, trustOrigin, identity, cwd);
+        expect(await lookup(deniedInput, deniedIdentity)).toMatchObject({ decision: "deny" });
+        expect(await lookup(allowedInput, allowedIdentity)).toMatchObject({ decision: "allow" });
+        // Two spellings with one native binding still respect the denial.
+        native.mockImplementation((path, base, limit) => fixtureSpelling(path) === `${cwd}/Note.txt` || fixtureSpelling(path) === `${cwd}/note.txt`
+          ? physicalDeny : nativeResolve(path, base, limit));
+        const alias = await getIdentity(allowedInput);
+        expect(await lookup(allowedInput, approvalCacheKeyIdentity(alias.approvalCacheKey, alias.approvalMemory)))
+          .toMatchObject({ decision: "deny" });
+      } finally {
+        native.mockRestore();
+      }
     },
   );
 
