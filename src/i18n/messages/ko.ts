@@ -3510,7 +3510,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "extensionStart.notStartedReadinessDeadline": "{name}은(는) 시작되지 않았습니다. 컨테이너 확인이 제한 시간 안에 끝나지 않아 OS 격리 없이 실행되는데 승인한 사람이 없습니다. Ave를 다시 시작해 확인을 다시 실행하세요. Windows 샌드박스가 설치되어 있지 않다면 설정 > 권한에서 설치하세요.",
   "extensionStart.declinedNoBackend": "{name}은(는) 시작되지 않았습니다. OS 격리 없이 실행하는 것을 거부하셨습니다. 격리된 상태로 실행하려면 설정 > 권한에서 Windows 샌드박스를 설치하세요.",
   "extensionStart.declinedHomePrivacy": "{name}은(는) 시작되지 않았습니다. OS 격리 없이 실행하는 것을 거부하셨습니다. 격리된 상태로 실행하려면 설정 > 권한에 표시된 Ave 폴더 권한을 고친 뒤 Ave를 다시 시작하세요.",
-  "extensionStart.declineStoreUnavailable": "Ave가 {path}에 저장된 거부 기록을 읽을 수 없어 {name}을(를) 시작하지 않았습니다. 신뢰할 수 있는 백업에서 파일을 복원하고 현재 계정에 읽기 권한이 있는지 확인한 뒤 확장 기능을 다시 시작하세요.",
   "extensionStart.notStartedTitle": "확장 기능이 시작되지 않았습니다",
   "extensionStart.notStartedNoBackend": "{name}은(는) 시작되지 않았습니다. OS 격리 없이 실행되는데 승인한 사람이 없습니다. 격리된 상태로 실행하려면 설정 > 권한에서 Windows 샌드박스를 설치하세요.",
   "extensionStart.notStartedHomePrivacy": "{name}은(는) 시작되지 않았습니다. OS 격리 없이 실행되는데 승인한 사람이 없습니다. 격리된 상태로 실행하려면 설정 > 권한에 표시된 Ave 폴더 권한을 고친 뒤 Ave를 다시 시작하세요.",

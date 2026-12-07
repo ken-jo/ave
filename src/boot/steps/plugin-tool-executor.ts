@@ -40,7 +40,6 @@ import type { PluginOperationIdentityProvider } from "../../tools/invocation-ser
 import { isPluginRuntimeDetachedOperationError } from "../../plugins/runtime/detached-operation.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import type { HostPluginAuthLifecycle } from "../../tools/executor-contract.js";
-import { createExtensionStartDeclineStore } from "../../permissions/extension-start-declines.js";
 import { setExtensionStartAsker, type ExtensionStartAsker, type PendingExtensionStart } from "../../permissions/extension-start-consent.js";
 import { createExtensionStartAsker } from "../../permissions/extension-start-asker.js";
 import { t } from "../../i18n/index.js";
@@ -74,10 +73,8 @@ const EXTENSION_START_NOTICE_KEYS = {
 /** The card, the notice and the audit rows of an extension start that nothing confines. */
 export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | "notificationService">): ExtensionStartAsker {
   const { approvalGate } = ctx;
-  const declinedStarts = createExtensionStartDeclineStore();
   return createExtensionStartAsker({
     approvalGate,
-    declinedStarts,
     reason: (starts) => {
       const [only] = starts;
       // Several starts: each row of the card names its own cause, the expired container check among them.
@@ -86,10 +83,8 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
       return only.cause === "readiness-deadline" ? t("extensionStart.cardReadinessDeadline", { question }) : question;
     },
     notify: (start, why) => {
-      const body = why === "decline-store-unavailable"
-        ? t("extensionStart.declineStoreUnavailable", { name: start.label, path: declinedStarts.filePath })
-        : t(EXTENSION_START_NOTICE_KEYS[start.cause][why], { name: start.label });
-      ctx.notificationService.deliver({ kind: "system", title: t("extensionStart.notStartedTitle"), body, bypassFocusGate: true });
+      const body = EXTENSION_START_NOTICE_KEYS[start.cause][why];
+      ctx.notificationService.deliver({ kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
     },
     record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),
   });

@@ -1,10 +1,6 @@
 // The shared extension-start card on the approval dock: the request the gate accepts, the answers it honours (one yes or no for
 // exactly each start the card listed) and what reaches the starts.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 
 import { FIXTURE_START_IDENTITY as ID } from "../../__tests__/support/approved-extension-start.js";
@@ -13,7 +9,6 @@ import { maskSensitiveData } from "../../shared/dlp.js";
 import { extensionStartApprovalRows, type ExtensionStartChoice } from "../../shared/permissions-events.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { ApprovalGate, isHostApprovalRejectedDecision, type ApprovalRequest, type ApprovalRequestInput } from "../approval-gate.js";
-import { createExtensionStartDeclineStore } from "../extension-start-declines.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import {
   __resetExtensionStartsForTest, deferExtensionStart, listPendingExtensionStarts, presentExtensionStartConsent, setExtensionStartAsker,
@@ -40,16 +35,14 @@ async function cardSent(wc: ReturnType<typeof makeGate>["wc"], count = 1): Promi
 }
 
 /** Waiting starts whose retry is the spawn: it presents the consent parked for it and records whether the gate let it through. */
-function waitingStarts(keys: readonly string[] = KEYS, identity = ID, persistDeclines = false) {
+function waitingStarts(keys: readonly string[] = KEYS) {
   const notify = vi.fn();
   const spawned: string[] = [];
   const { wc, gate, audit } = makeGate();
-  setExtensionStartAsker(createExtensionStartAsker({ approvalGate: gate, reason: (starts) => starts.map((start) => start.label).join(", "), notify,
-    ...(persistDeclines ? { declinedStarts: createExtensionStartDeclineStore() } : {}),
-  }));
+  setExtensionStartAsker(createExtensionStartAsker({ approvalGate: gate, reason: (starts) => starts.map((start) => start.label).join(", "), notify }));
   for (const key of keys) {
-    const start: PendingExtensionStart = { key, identity, kind: "plugin-child", label: key, cause: "no-backend", retry: async () => {
-      if (presentExtensionStartConsent({ key, identity, authority: takeExtensionStartGrant(key), spend: true })) spawned.push(key);
+    const start: PendingExtensionStart = { key, identity: ID, kind: "plugin-child", label: key, cause: "no-backend", retry: async () => {
+      if (presentExtensionStartConsent({ key, identity: ID, authority: takeExtensionStartGrant(key), spend: true })) spawned.push(key);
     } };
     deferExtensionStart(start);
   }
@@ -86,70 +79,6 @@ describe("the shared extension-start card", () => {
     expect(await reply).toEqual(new Map([["mcp-stdio:local", "trust-definition"]]));
     expect(gate.resolveFromDesktopRenderer(card.id, response, wc as never)).toBeNull();
     expect(JSON.stringify(audit())).not.toContain("server.exe");
-  });
-
-  it("keeps a declined extension unstarted after reboot and asks for a changed identity", async () => {
-    const home = await mkdtemp(join(tmpdir(), "ave-extension-decline-"));
-    vi.stubEnv("AVE_HOME", home);
-    const key = "plugin-child:boot-decline";
-    const respondNo = (boot: ReturnType<typeof waitingStarts>, card: ApprovalRequest) => boot.gate.resolveFromDesktopRenderer(card.id, {
-      requestId: card.id, choice: "deny-once", extensionStartChoices: answers(card, ["no"]), nonce: card.nonce, hmac: card.hmac,
-    }, boot.wc as never);
-    try {
-      const first = waitingStarts([key], ID, true);
-      const settling = settlePendingExtensionStarts(SESSION);
-      expect(respondNo(first, await cardSent(first.wc))).not.toBeNull();
-      await settling;
-      expect(first.spawned).toEqual([]);
-      __resetExtensionStartsForTest();
-
-      const second = waitingStarts([key], ID, true);
-      const retry = settlePendingExtensionStarts(SESSION);
-      await Promise.resolve();
-      const repeatedCards = sentApprovalCards<ApprovalRequest>(second.wc);
-      for (const card of repeatedCards) respondNo(second, card);
-      await retry;
-      expect(sentApprovalCards(second.wc)).toHaveLength(0);
-      expect(second.spawned).toEqual([]);
-      expect(takeExtensionStartGrant(key)).toBeUndefined();
-
-      __resetExtensionStartsForTest();
-      const changed = waitingStarts([key], "changed-content-hash", true);
-      const settlingChanged = settlePendingExtensionStarts(SESSION);
-      expect(respondNo(changed, await cardSent(changed.wc))).not.toBeNull();
-      await settlingChanged;
-    } finally {
-      vi.unstubAllEnvs();
-      await cleanupTmpDir(home);
-    }
-  });
-
-  it("refuses an unreadable decline file and asks after repair in the same process", async () => {
-    const home = await mkdtemp(join(tmpdir(), "ave-extension-decline-repair-"));
-    vi.stubEnv("AVE_HOME", home);
-    try {
-      const permissions = join(home, "permissions");
-      await mkdir(permissions, { mode: 0o700 });
-      const filePath = join(permissions, "extension-start-declines.json");
-      await writeFile(filePath, "{", { mode: 0o600 });
-      const { wc, gate, notify, spawned } = waitingStarts(KEYS.slice(0, 1), ID, true);
-      await settlePendingExtensionStarts(SESSION);
-      expect(sentApprovalCards(wc)).toHaveLength(0);
-      expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: KEYS[0] }), "decline-store-unavailable");
-      expect(spawned).toEqual([]);
-
-      await writeFile(filePath, "[]");
-      const settling = settlePendingExtensionStarts(SESSION);
-      const card = await cardSent(wc);
-      gate.resolveFromDesktopRenderer(card.id, {
-        requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
-      }, wc as never);
-      await settling;
-      expect(spawned).toEqual([KEYS[0]]);
-    } finally {
-      vi.unstubAllEnvs();
-      await cleanupTmpDir(home);
-    }
   });
 
   it("shows three waiting starts as one card and starts exactly the two answered yes", async () => {

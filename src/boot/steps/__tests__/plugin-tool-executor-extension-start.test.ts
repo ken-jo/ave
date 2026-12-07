@@ -51,13 +51,6 @@ describe("the extension start card, notice and audit rows at boot", () => {
     expect(bodies.every((body) => body.startsWith("Notes (notes) was not started"))).toBe(true);
   });
 
-  it("names the decline file and recovery step in the refusal notice", () => {
-    const { asker, deliver } = subject();
-    asker.notify(START, "decline-store-unavailable");
-    expect(deliver.mock.calls[0]?.[0].body).toContain(asker.declinedStarts?.filePath);
-    expect(deliver.mock.calls[0]?.[0].body).toContain("Restore the file from a trusted backup");
-  });
-
   it("says on the card and the notice that the container check did not finish in time, and still that nothing isolates the start", async () => {
     const { asker, requestAndWait, deliver } = subject();
     const late: PendingExtensionStart = { ...START, cause: "readiness-deadline" };

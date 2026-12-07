@@ -3508,7 +3508,6 @@ export const en = {
   "extensionStart.notStartedReadinessDeadline": "{name} was not started: the container check did not finish in time, it would run without OS isolation and nobody approved it. Restart Ave to run the check again; if the Windows sandbox is not installed, install it in Settings > Permissions.",
   "extensionStart.declinedNoBackend": "{name} was not started: you declined to run it without OS isolation. Install the Windows sandbox in Settings > Permissions to run it isolated.",
   "extensionStart.declinedHomePrivacy": "{name} was not started: you declined to run it without OS isolation. Fix the Ave folder permissions shown in Settings > Permissions and restart Ave to run it isolated.",
-  "extensionStart.declineStoreUnavailable": "{name} did not start because Ave could not read its saved declines at {path}. Restore the file from a trusted backup, check that your account can read it, then try starting the extension again.",
   "extensionStart.notStartedTitle": "Extension not started",
   "extensionStart.notStartedNoBackend": "{name} was not started: it would run without OS isolation and nobody approved it. Install the Windows sandbox in Settings > Permissions to run it isolated.",
   "extensionStart.notStartedHomePrivacy": "{name} was not started: it would run without OS isolation and nobody approved it. Fix the Ave folder permissions shown in Settings > Permissions and restart Ave to run it isolated.",
