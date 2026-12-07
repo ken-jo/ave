@@ -8,6 +8,7 @@ import { partialWindowsSandbox } from "../../__tests__/support/host-shell-sandbo
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mxcShellCapability, windowsSubstrateFor } from "../../boot/steps/windows-sandbox-plan.js";
+import { permissionLogDigestId } from "../../lib/permission-log.js";
 import { __resetShellResolverCache, getCachedBashInterpreter, prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -30,6 +31,7 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shar
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
 import { setWindowsDriveTypeForTest } from "../../shared/windows-drive-type.js";
+import { readWindowsDacls } from "../../shared/windows-path-facts.js";
 import { ToolExecutor, type ToolPermissionContext } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { BashTool, PowerShellTool } from "../shell-tools.js";
@@ -48,7 +50,7 @@ const SESSION_ID = "verified-git-composition";
 it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined)(
   "asks cold, then executes verified Git reads from a lowercase-drive project after both proofs settle",
   { timeout: 390_000 },
-  async () => {
+  async ({ skip }) => {
     if (!git || !bash) throw new Error("Missing installed images");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "windows-verified-git-")));
     mkdirSync(childBundleDir(""), { recursive: true });
@@ -130,6 +132,11 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
         expect(cold?.is_error, String(cold?.content)).toBe(true);
         expect(cards, String(cold?.content)).toHaveLength(1);
         expect(check.mock.results.some(({ value }) => value?.decision === "ask" && value.reasonCode === "sandbox-unavailable")).toBe(true);
+        // The installation proof forbids an elevated caller even when the installation has a trusted owner.
+        const elevated = readWindowsDacls([git.executable])[0]?.elevated;
+        expect(elevated, "installation proof requires evidence of the native helper's token elevation").toBeTypeOf("boolean");
+        const expectedState = elevated ? "refused" : "ready";
+        const expectedVerdict = elevated ? { phase: "failure", reasonCode: "installation-refused" } : { phase: "settle" };
         const deadline = Date.now() + 310_000;
         for (const [image, label] of [[git, "Git"], [bash, "Bash"]] as const) {
           let state = windowsInstallationProofState(image);
@@ -137,29 +144,30 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
             await delay(250);
             state = windowsInstallationProofState(image);
           }
-          expect(state?.state, `${label} proof; transport: ${lastWindowsInstallationProofRefusal() ?? "none"}`).toBe("ready");
+          const candidateId = permissionLogDigestId(JSON.stringify([image.executable, image.roots]));
+          const walks = permissionLog.events.filter(event => event.event === "windows_installation_proof");
+          const starts = walks.filter(event => event.phase === "start" && event.candidateId === candidateId && event.validationOf === undefined);
+          const verdict = walks.find(event => event.phase !== "start" && event.proofRequestId === starts[0]?.proofRequestId);
+          const detail = `${label} proof; verdict: ${verdict?.reasonCode ?? verdict?.phase ?? "none"}; transport: ${lastWindowsInstallationProofRefusal() ?? "none"}; elevated: ${elevated}`;
+          expect(state?.state, detail).toBe(expectedState);
+          expect(starts, detail).toHaveLength(1);
+          expect(verdict, detail).toMatchObject(expectedVerdict);
         }
-        const walks = permissionLog.events.filter(event => event.event === "windows_installation_proof");
-        const starts = walks.filter(event => event.phase === "start" && event.validationOf === undefined);
-        expect(starts).toHaveLength(2);
-        expect(new Set(starts.map(event => event.candidateId)).size).toBe(2);
-        for (const { proofRequestId } of starts) {
-          expect(walks).toContainEqual(expect.objectContaining({ phase: "settle", proofRequestId }));
+        if (!elevated) {
+          for (const [command, output] of [
+            ["git status", "On branch main"], ["git log -n 3", "first"],
+            ["git show --no-patch HEAD", "second"], [`git diff --name-status ${firstCommit} HEAD`, "M\ta.txt"],
+          ] as const) {
+            check.mockClear();
+            const result = await run(command);
+            expect(check.mock.results.map(({ value }) => [value?.decision, value?.reasonCode]), `${command}: ${String(result?.content)}`)
+              .toContainEqual(["allow", "verified-host-read"]);
+            expect(result?.is_error, `${command}: ${String(result?.content)}`).toBeUndefined();
+            expect(result?.content, command).toContain(output);
+          }
+          expect(permissionLog.events.filter(event => event.event === "permission_decision" && event.decision === "allow"))
+            .toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
         }
-
-        for (const [command, output] of [
-          ["git status", "On branch main"], ["git log -n 3", "first"],
-          ["git show --no-patch HEAD", "second"], [`git diff --name-status ${firstCommit} HEAD`, "M\ta.txt"],
-        ] as const) {
-          check.mockClear();
-          const result = await run(command);
-          expect(check.mock.results.map(({ value }) => [value?.decision, value?.reasonCode]), `${command}: ${String(result?.content)}`)
-            .toContainEqual(["allow", "verified-host-read"]);
-          expect(result?.is_error, `${command}: ${String(result?.content)}`).toBeUndefined();
-          expect(result?.content, command).toContain(output);
-        }
-        expect(permissionLog.events.filter(event => event.event === "permission_decision" && event.decision === "allow"))
-          .toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
         expect(cards).toHaveLength(1);
         expect(readFileSync(join(project, ".git", "index"))).toEqual(index);
         expect(fixtureGit("rev-parse", "HEAD")).toBe(head);
@@ -194,6 +202,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
         }
         disposeWindowsInstallationProofs();
         await keepsCard("git status");
+        if (elevated) skip("installation-refused: the native helper confirmed an elevated Windows token for both installation proofs");
       } finally {
         permissionLog.restore();
         gate.disposeAll();
