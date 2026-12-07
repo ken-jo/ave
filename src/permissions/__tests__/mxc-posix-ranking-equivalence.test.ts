@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ContainerBackend } from "../../shared/container-platform.js";
 import {
-  _enclosingFinderForTest, _keySetCoversForTest, _rankingPathKeysForTest, atOrUnder, pathCoverage, rankPosixContainerRows,
+  _assertNoPosixGrantUnderDenyForTest, _assertPosixDenyOutcomesForTest, _enclosingFinderForTest, _keySetCoversForTest, _rankingPathKeysForTest, atOrUnder, pathCoverage, rankPosixContainerRows,
   type PosixPolicyLookups,
 } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyFloorRow, type PolicyGrantRow, type PolicyModel } from "../policy-model.js";
-import { oracleAtOrUnder, oracleNearestEnclosing, oracleRankPosixContainerRows } from "./support/mxc-posix-ranking-oracle.js";
+import {
+  oracleAssertDenyOutcomes, oracleAssertNoGrantUnderDeny, oracleAtOrUnder, oracleNearestEnclosing, oracleRankPosixContainerRows,
+} from "./support/mxc-posix-ranking-oracle.js";
 
 // The ranking computes each path's key once and looks coverage up from a path's own prefixes. It must decide exactly as
 // the ranking that compared every pair did: the oracle is that ranking, kept verbatim. Both run over the same generated
@@ -198,5 +200,62 @@ describe("POSIX container ranking with path keys computed once", () => {
       expect(limited, JSON.stringify([...tally])).toBeGreaterThan(5);
       expect(tally.get("chain-unreadable"), JSON.stringify([...tally])).toBeGreaterThan(0);
     }
+  });
+
+  // Neither refusal is reachable from rankPosixContainerRows; the generated layouts above never produce one. The carve
+  // takes every read deny that strictly covers a grant out of the denies it keeps, a grant equal to a read deny is dropped
+  // before ranking, and the carve adds no entry under a deny it keeps; Bubblewrap does not run the deny-wins check. The
+  // two checks are the ranking's guards against its own defects, so they are pinned here directly against the oracle.
+  const refusal = (check: () => void): string => {
+    try {
+      check();
+      return "passed";
+    } catch (error) {
+      return JSON.stringify({ name: (error as Error).name, code: (error as { code?: unknown }).code, message: (error as Error).message });
+    }
+  };
+
+  it("refuses a grant nested under a kept deny as the old check did, naming the same first deny", () => {
+    const cases: readonly (readonly [readonly string[], readonly string[]])[] = [
+      [["/w/a/b"], ["/w/a"]], [["/w/a"], ["/w/a"]], [["/w/ab"], ["/w/a"]], [["/w/a"], ["/w/a/b"]], [["/x"], ["/"]],
+      [["/"], ["/"]], [["/W/A/b"], ["/w/a"]], [[`/w/${NFD}/x`], [`/w/${NFC}`]], [["/w/i\u0307x/y"], ["/w/\u0130x"]],
+      [["/w/a/b/c", "/w/z"], ["/w/z/q", "/w", "/w/a"]], [["/w/a/b"], ["/w/a/b/c", "/W/A", "/w/a"]], [[], ["/w"]], [["/w"], []],
+    ];
+    const outcomes = new Set<string>();
+    for (const foldsCase of [false, true]) {
+      const keys = _rankingPathKeysForTest(foldsCase);
+      for (const [grants, denied] of cases) {
+        const expected = refusal(() => oracleAssertNoGrantUnderDeny(grants, denied, foldsCase));
+        expect(refusal(() => _assertNoPosixGrantUnderDenyForTest(grants, denied, keys)), JSON.stringify([grants, denied, foldsCase])).toBe(expected);
+        outcomes.add(expected === "passed" ? expected : JSON.parse(expected).code);
+      }
+    }
+    expect([...outcomes].sort()).toEqual(["nested-grant-under-deny", "passed"]);
+    expect(() => _assertNoPosixGrantUnderDenyForTest(["/w/a/b"], ["/w/z", "/w", "/w/a"], _rankingPathKeysForTest(false)))
+      .toThrow(expect.objectContaining({ code: "nested-grant-under-deny", message: "Container grant /w/a/b is nested under deny /w" }));
+  });
+
+  it("refuses a deny left without an outcome as the old check did", () => {
+    const cases = [
+      { rows: ["/work/private"], floor: [], result: { readwrite: [], readonly: ["/work"], denied: [] } },
+      { rows: ["/work/private"], floor: [], result: { readwrite: [], readonly: ["/work"], denied: ["/work/private"] } },
+      { rows: ["/work/private/reopened/secret"], floor: [], result: { readwrite: [], readonly: ["/work", "/work/private/reopened"], denied: ["/work/private"] } },
+      { rows: [], floor: ["/work/.git"], result: { readwrite: ["/work"], readonly: [], denied: [] } },
+      { rows: [], floor: ["/work/.git"], result: { readwrite: ["/work"], readonly: ["/work/.git"], denied: [] } },
+      { rows: ["/Work/Private"], floor: [], result: { readwrite: [], readonly: ["/work"], denied: ["/work/private"] } },
+      { rows: ["/elsewhere"], floor: [], result: { readwrite: [], readonly: ["/work"], denied: [] } },
+    ] as const;
+    const outcomes = new Set<string>();
+    for (const foldsCase of [false, true]) {
+      for (const rule of ["deny-wins", "most-specific"] as const) {
+        for (const { rows, floor, result } of cases) {
+          const expected = refusal(() => oracleAssertDenyOutcomes(rows, floor, result, foldsCase, rule));
+          expect(refusal(() => _assertPosixDenyOutcomesForTest(rows, floor, result, foldsCase, rule)), JSON.stringify([rows, floor, foldsCase, rule]))
+            .toBe(expected);
+          outcomes.add(expected === "passed" ? expected : JSON.parse(expected).code);
+        }
+      }
+    }
+    expect([...outcomes].sort()).toEqual(["deny-without-outcome", "passed"]);
   });
 });

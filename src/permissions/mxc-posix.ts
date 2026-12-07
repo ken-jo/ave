@@ -275,6 +275,21 @@ function assertDenyOutcomes(
   }
 }
 
+/**
+ * Deny wins: a grant strictly inside a deny the ranking keeps cannot be rendered, so it is refused, naming the first
+ * such deny in list order. Only a grant whose key has a kept deny among its prefixes is scanned for that deny.
+ */
+function assertNoGrantUnderDeny(grants: readonly string[], denied: readonly string[], key: PathKeys): void {
+  const deniedKeys = new Set(denied.map(key));
+  for (const grant of grants) {
+    if (!keySetCovers(key(grant), deniedKeys, true)) continue;
+    const deny = denied.find((path) => key(path) !== key(grant) && keyAtOrUnder(key(grant), key(path)));
+    if (deny !== undefined) {
+      throw new PosixContainerPolicyError("nested-grant-under-deny", `Container grant ${grant} is nested under deny ${deny}`);
+    }
+  }
+}
+
 const MAX_CARVE_ENTRIES = 2_000;
 const MAX_CARVE_GRANTS = 400;
 const BUBBLEWRAP_PRIVATE_MOUNTS = ["/proc", "/dev", "/run"] as const;
@@ -454,16 +469,7 @@ function rankRows(
     const retained = new Set(retainedDenies);
     const denied = reachedDenies.filter((deny) => retained.has(deny));
 
-    if (nestedRule === "deny-wins") {
-      const deniedKeys = new Set(denied.map(key));
-      for (const grant of requestedGrants) {
-        if (!keySetCovers(key(grant), deniedKeys, true)) continue;
-        const deny = denied.find((path) => strictlyCovers(path, grant));
-        if (deny !== undefined) {
-          throw new PosixContainerPolicyError("nested-grant-under-deny", `Container grant ${grant} is nested under deny ${deny}`);
-        }
-      }
-    }
+    if (nestedRule === "deny-wins") assertNoGrantUnderDeny(requestedGrants, denied, key);
 
     const writableKeys = new Set(readwrite.map(key));
     const writeFloor = writeFloorRows.filter((path) => keySetCovers(key(path), writableKeys, true));
@@ -599,7 +605,7 @@ export function rankPosixContainerRows(
 }
 
 export {
-  assertDenyOutcomes as _assertPosixDenyOutcomesForTest, enclosingFinder as _enclosingFinderForTest, keySetCovers as _keySetCoversForTest,
+  assertDenyOutcomes as _assertPosixDenyOutcomesForTest, assertNoGrantUnderDeny as _assertNoPosixGrantUnderDenyForTest, enclosingFinder as _enclosingFinderForTest, keySetCovers as _keySetCoversForTest,
   rankingPathKeys as _rankingPathKeysForTest, rankRows as _rankPosixContainerRowsForTest,
 };
 

@@ -47,7 +47,7 @@ export function oracleNearestEnclosing(path: string, candidates: readonly string
   return nearest;
 }
 
-function assertDenyOutcomes(
+export function oracleAssertDenyOutcomes(
   readDenies: readonly string[], writeFloor: readonly string[], result: MxcFilesystemGrants, foldsCase: boolean,
   nestedRule: NestedGrantRule = "deny-wins",
 ): void {
@@ -275,7 +275,7 @@ function rankRows(
   const result = nestedRule === "deny-wins"
     ? carveGrants(writableGrants, readonlyGrants, readDenies, writeFloorRows, lookups, finalize)
     : { ...finalize({ readwrite: writableGrants, readonly: readonlyGrants, denied: readDenies }), chainFolders: [] };
-  assertDenyOutcomes(readDenies, writeFloorRows, result, lookups.foldsCase, nestedRule);
+  oracleAssertDenyOutcomes(readDenies, writeFloorRows, result, lookups.foldsCase, nestedRule);
   const deniedKeys = new Set(result.denied.map(key));
   return { ...result, ungrantedDenies: readDenies.filter(deny => !deniedKeys.has(key(deny))) };
 }
@@ -381,4 +381,20 @@ export function oracleRankPosixContainerRows(
   if (rule === undefined) throw new PosixContainerPolicyError("backend-unmeasured", `Container precedence is unmeasured for ${backend}`);
   const result = rankRows(model, rule, lookups, inspectWriteRoots);
   return backend === "bubblewrap" ? applyBubblewrapRows(result, lookups) : result;
+}
+
+/**
+ * The deny-wins check from the old ranking's `finalize`, verbatim apart from its closure's helpers, which are spelled out
+ * here with the old ranking's `strictlyCovers`: a grant strictly inside a kept deny is refused, naming the first such deny.
+ */
+export function oracleAssertNoGrantUnderDeny(requestedGrants: readonly string[], denied: readonly string[], foldsCase: boolean): void {
+  const key = (path: string) => pathKey(path, foldsCase);
+  const covers = (root: string, path: string) => oracleAtOrUnder(path, root, foldsCase);
+  const strictlyCovers = (root: string, path: string) => key(root) !== key(path) && covers(root, path);
+  for (const grant of requestedGrants) {
+    const deny = denied.find((path) => strictlyCovers(path, grant));
+    if (deny !== undefined) {
+      throw new PosixContainerPolicyError("nested-grant-under-deny", `Container grant ${grant} is nested under deny ${deny}`);
+    }
+  }
 }
