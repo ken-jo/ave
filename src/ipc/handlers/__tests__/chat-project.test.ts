@@ -755,6 +755,24 @@ describe("authoritative sidebar projection", () => {
     expect(pinned.sidebar?.hiddenRoots).toEqual({ "/default": 21 });
   });
 
+  it("keeps the conversations and surfaces the window names outside the page", async () => {
+    const { deps, stop } = fixture();
+    stop();
+    const sidebar = { rootLimit: 2, expandedParentIds: [], defaultProjectRoot: "/default", surfaces: [
+      { id: "new-surface", projectRoot: "/default", modifiedAt: "2026-11-10T00:00:00.000Z" },
+      { id: "old-surface", projectRoot: "/default", modifiedAt: "2020-01-01T00:00:00.000Z" },
+    ] };
+    const paged = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar });
+    expect(paged.sidebar?.rows.map((row) => row.id)).not.toContain(root.id);
+    expect(paged.sidebar?.visibleSurfaceIds).toEqual(["new-surface"]);
+    // A conversation open in a pane and a terminal on screen, asking for attention or exited stay past the page, as the
+    // selected conversation does.
+    const kept = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, keptSessionIds: [root.id], keptSurfaceIds: ["old-surface"] } });
+    expect(kept.sidebar?.rows.map((row) => row.id)).toContain(root.id);
+    expect(kept.sidebar?.visibleSurfaceIds).toEqual(["new-surface", "old-surface"]);
+    expect(kept.sidebar?.hiddenRoots).toEqual({ "/default": (paged.sidebar?.hiddenRoots["/default"] ?? 0) - 2 });
+  });
+
   it("samples live activity after an awaited ancestor lookup", async () => {
     const item = deferred<{ status: "found"; item: { title: string } }>();
     let running = false;

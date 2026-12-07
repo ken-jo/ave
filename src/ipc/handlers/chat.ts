@@ -638,6 +638,12 @@ export async function handleChatSessions(
       if (row?.family === "subagent" && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) running.push(row);
     }
   }
+  // A conversation the window keeps (open in a pane, waiting) may be older than the page: read it by id, as an expanded parent is.
+  for (const id of sidebar?.keptSessionIds ?? []) {
+    if (federated.some((row) => row.id === id) || expanded.some((row) => row.id === id)) continue;
+    const row = await sessionRowById(deps, id);
+    if (row && families.has(row.family) && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) expanded.push(row);
+  }
   const related = [...running, ...expanded, ...await sessionPageParents(deps, [...federated, ...running, ...expanded])];
   const rows = [...new Map([...federated, ...related].map((row) => [row.id, row])).values()];
   const projection = sidebar ? sidebarSessionRows(deps, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
@@ -656,6 +662,10 @@ function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
     rootLimits: query.rootLimits,
     expandedParentIds: [...new Set(query.expandedParentIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId))],
     selectedSessionId: isValidSessionId(query.selectedSessionId) ? query.selectedSessionId : undefined,
+    keptSessionIds: Array.isArray(query.keptSessionIds) ? query.keptSessionIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId) : [],
+    keptSurfaceIds: Array.isArray(query.keptSurfaceIds)
+      ? query.keptSurfaceIds.slice(0, SESSION_LIST_MAX_LIMIT).filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 256)
+      : [],
     pinnedSessionIds: Array.isArray(query.pinnedSessionIds) ? query.pinnedSessionIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId) : [],
     showArchived: query.showArchived === true,
     surfaces: Array.isArray(query.surfaces) ? query.surfaces.slice(0, SESSION_LIST_MAX_LIMIT).flatMap((surface) => {
@@ -725,6 +735,7 @@ function sidebarSessionRows(
   const active = new Map(activity.map((state) => [state.sessionId, state]));
   const retained = new Set(activity.filter((state) => state.running || state.attention).map((state) => state.sessionId));
   if (query.selectedSessionId) retained.add(query.selectedSessionId);
+  for (const id of query.keptSessionIds ?? []) retained.add(id);
   for (const id of retained) {
     const parent = parentOf.get(id);
     if (parent) retained.add(parent);
@@ -737,7 +748,7 @@ function sidebarSessionRows(
     }
     return true;
   };
-  const retainedSurfaces = new Set([...retainedRoots].map((id) => paneSurfaces.get(id)));
+  const retainedSurfaces = new Set([...[...retainedRoots].map((id) => paneSurfaces.get(id)), ...query.keptSurfaceIds ?? []]);
   const pinned = new Set(query.pinnedSessionIds);
   const roots = [
     ...rows.filter((row) => !parentOf.has(row.id) && !paneSurfaces.has(row.id) && isArchiveVisible(row.id))

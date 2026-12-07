@@ -653,6 +653,10 @@ export function ProjectTree({
     rootLimits,
     expandedParentIds: [...new Set([...Object.keys(expandedSessions).filter((id) => expandedSessions[id]), ...(selectedId ? [selectedId] : [])])],
     selectedSessionId: selectedId,
+    // The rows the recent cap keeps (keepsRow below) must also survive main's page.
+    keptSessionIds: [...new Set([...openSessionIds ?? [], ...pendingAnswerSessionIds ?? []])].sort(),
+    keptSurfaceIds: surfaces.map((surface) => surface.tabId)
+      .filter((tabId) => Boolean(isSurfaceVisible?.(tabId)) || attention.has(tabId) || exitedTerminals.has(tabId)).sort(),
     pinnedSessionIds,
     showArchived,
     defaultProjectRoot: projects.find((project) => project.isDefault)?.projectRoot,
@@ -663,8 +667,8 @@ export function ProjectTree({
     onSessionListOptionsChange?.(JSON.parse(sessionListOptions));
   }, [onSessionListOptionsChange, sessionListOptions]);
   const isActive = (id: string) => Boolean(conversationActions?.isResponding(id) || pendingAnswerSessionIds?.has(id));
-  // A row the recent cap keeps: a conversation that is selected, open in a pane, running or waiting on the user; a terminal or
-  // page on screen in a pane, asking for attention or exited. A row also stays for what it holds below it: a conversation for
+  // A row the recent cap keeps: a conversation that is selected, open in any pane, running or waiting on the user; a terminal or
+  // page the focused pane shows (isSurfaceVisible), asking for attention or exited. A row also stays for what it holds below it: a conversation for
   // its sub-agents, a surface for the side chats bound to it.
   const keepsRow = (entry: TreeEntry) => entry.kind === "session"
     ? entry.session.id === selectedId || Boolean(openSessionIds?.has(entry.session.id)) || isActive(entry.session.id)

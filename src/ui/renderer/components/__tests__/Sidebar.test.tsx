@@ -1646,10 +1646,13 @@ describe("Sidebar project tree paging", () => {
 
     it("keeps the terminal on screen in a pane", () => {
       olderThanAll();
+      const onSessionListOptionsChange = vi.fn();
       const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), mainSurfaces: [surface],
-        isSurfaceVisible: (id: string) => id === tabId });
+        isSurfaceVisible: (id: string) => id === tabId, onSessionListOptionsChange });
       try {
         expect(recentKeys(container)).toContain(`surface:${tabId}`);
+        // Main keeps it past its own page too.
+        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSurfaceIds: [tabId] }));
         expect(recentKeys(container).filter((key) => key?.startsWith("session:"))).toHaveLength(5);
       } finally {
         restore();
@@ -1702,9 +1705,11 @@ describe("Sidebar project tree paging", () => {
     });
 
     it("keeps a conversation open in a pane that is not focused", () => {
+      const onSessionListOptionsChange = vi.fn();
       const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), currentSessionId: "일반-0",
-        openSessionIds: new Set(["일반-0", "일반-7"]) });
+        openSessionIds: new Set(["일반-0", "일반-7"]), onSessionListOptionsChange });
       try {
+        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSessionIds: ["일반-0", "일반-7"] }));
         expect(recentKeys(container)).toEqual([...[0, 1, 2, 3, 4, 7].map((index) => `session:일반-${index}`), "more:project"]);
       } finally {
         restore();
