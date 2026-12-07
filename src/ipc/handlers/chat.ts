@@ -650,6 +650,20 @@ export async function handleChatSessions(
   return { current: conversationLoop.getSessionId(), sessions: federated, related, ...(projection ? { sidebar: projection } : {}) };
 }
 
+const isSurfaceId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 256;
+
+/**
+ * The window's kept ids, bounded and deduplicated. The window builds them from ids it already holds, so a list that is not
+ * one, or holds an entry that is not an id, is a broken caller and fails. Absence (a caller that keeps nothing) is allowed.
+ */
+function keptIds(value: unknown, isId: (id: unknown) => id is string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Invalid sidebar query");
+  const ids = value.slice(0, SESSION_LIST_MAX_LIMIT);
+  if (!ids.every(isId)) throw new Error("Invalid sidebar query");
+  return [...new Set(ids)];
+}
+
 function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object") throw new Error("Invalid sidebar query");
@@ -662,10 +676,8 @@ function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
     rootLimits: query.rootLimits,
     expandedParentIds: [...new Set(query.expandedParentIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId))],
     selectedSessionId: isValidSessionId(query.selectedSessionId) ? query.selectedSessionId : undefined,
-    keptSessionIds: Array.isArray(query.keptSessionIds) ? query.keptSessionIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId) : [],
-    keptSurfaceIds: Array.isArray(query.keptSurfaceIds)
-      ? query.keptSurfaceIds.slice(0, SESSION_LIST_MAX_LIMIT).filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 256)
-      : [],
+    keptSessionIds: keptIds(query.keptSessionIds, isValidSessionId),
+    keptSurfaceIds: keptIds(query.keptSurfaceIds, isSurfaceId),
     pinnedSessionIds: Array.isArray(query.pinnedSessionIds) ? query.pinnedSessionIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId) : [],
     showArchived: query.showArchived === true,
     surfaces: Array.isArray(query.surfaces) ? query.surfaces.slice(0, SESSION_LIST_MAX_LIMIT).flatMap((surface) => {
