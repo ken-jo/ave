@@ -677,6 +677,13 @@ function hostControllerRevokedDecision(requestId: string): ApprovalDecision {
   return decision;
 }
 
+function unresponsiveRecipientDecision(requestId: string): ApprovalDecision {
+  return markHostApprovalRejectedDecision({
+    requestId, choice: "deny-once", reasonCode: "approval-recipient-unresponsive",
+    rememberPattern: t("reasonCodes.approval-recipient-unresponsive"),
+  });
+}
+
 type ApprovalCancellationReason = "caller-abort" | "session-close" | "project-scope-changed";
 
 function hostCancellationDecision(requestId: string, reason?: ApprovalCancellationReason): ApprovalDecision {
@@ -1487,9 +1494,20 @@ export class ApprovalGate {
     return delivery.recipient === recipient && this.resolveSurface?.projectAllows?.(recipient, delivery.project.projectRoot) === true;
   }
 
+  private refuseUnresponsiveDelivery(requestId: string, entry: PendingEntry, recipient: WebContents): boolean {
+    if (!isApprovalRendererUnresponsive(recipient)) return false;
+    if (this.pending.get(requestId) === entry) {
+      this.pending.delete(requestId);
+      clearTimeout(entry.timer);
+      entry.resolve(unresponsiveRecipientDecision(requestId));
+    }
+    return true;
+  }
+
   private sendProjectRequest(entry: PendingEntry, recipient: WebContents, parked: boolean): void {
     const delivery = entry.projectDelivery;
     if (!delivery || !entry.rendererRequest) return;
+    if (this.refuseUnresponsiveDelivery(entry.rendererRequest.id, entry, recipient)) return;
     const card = { ...entry.rendererRequest, workBoardProjectApproval: { ...delivery.project, parked } };
     delivery.recipient = recipient;
     entry.rendererRequest = card;
@@ -1777,10 +1795,7 @@ export class ApprovalGate {
     }
     const executionPlanAudit = boundExecutionPlan ?? suppliedExecutionPlan;
     if (this.hasUnresponsiveToolApprovalRecipient(req.sessionId)) {
-      return isAborted() ? denyForAbortedTurn(request, executionPlanAudit) : markHostApprovalRejectedDecision({
-        requestId: req.id, choice: "deny-once", reasonCode: "approval-recipient-unresponsive",
-        rememberPattern: t("reasonCodes.approval-recipient-unresponsive"),
-      });
+      return isAborted() ? denyForAbortedTurn(request, executionPlanAudit) : unresponsiveRecipientDecision(req.id);
     }
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
     if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
@@ -2094,7 +2109,8 @@ export class ApprovalGate {
         if (projectDelivery) return;
         try {
           const currentOwner = this.liveSurfaceFor(fullReq.sessionId);
-          if (currentOwner && !recipients.includes(currentOwner)) {
+          if (currentOwner && !recipients.includes(currentOwner) &&
+              (decision.reasonCode !== "approval-recipient-unresponsive" || !isApprovalRendererUnresponsive(currentOwner))) {
             this.announceSettledToRenderer(fullReq.id, [currentOwner]);
           }
         } catch {
@@ -2337,12 +2353,14 @@ export class ApprovalGate {
           throw new Error("no approval surface");
         }
         if (this.lifetime.signal.aborted || !this.pending.has(fullReq.id)) return;
+        if (this.refuseUnresponsiveDelivery(fullReq.id, parked, surface)) return;
         if (fullReq.sessionId === undefined) {
           const handoff = (previous: WebContents): void => {
             if (this.pending.get(fullReq.id) !== parked || parked.unattributedOwner !== previous) return;
             try {
               const next = this.liveSurfaceFor(undefined);
               if (!next || next === previous) throw new Error("no successor approval surface");
+              if (this.refuseUnresponsiveDelivery(fullReq.id, parked, next)) return;
               bindOwner(next);
               this.announceSettledToRenderer(fullReq.id, [previous]);
               sentTo = next;
