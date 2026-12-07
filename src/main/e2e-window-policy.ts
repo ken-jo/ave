@@ -17,8 +17,13 @@ export function configureE2eWindowPolicy(): void {
   } catch (error) {
     // A thrown boot error opens a modal dialog that activates the app; the caller asked for the background, so refuse it there instead.
     if (process.platform === "darwin") app.setActivationPolicy("prohibited");
-    writeSync(2, `${error instanceof Error ? error.message : error}\n`);
-    app.exit(1);
+    try {
+      writeSync(2, `${error instanceof Error ? error.message : error}\n`);
+    } catch {
+      // Stderr may be closed or unwritable during startup.
+    } finally {
+      app.exit(1);
+    }
     return;
   }
   if (!isBackgroundWindowRuntime()) return;

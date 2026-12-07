@@ -326,6 +326,19 @@ describe("background windows for source-run probes", () => {
     expect(runtime.on).not.toHaveBeenCalled();
   });
 
+  it("exits even when the startup diagnostic cannot be written", () => {
+    setProcessPlatform("darwin");
+    setIsPackaged(false);
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "0");
+    vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", undefined);
+    stderr.mockImplementationOnce(() => { throw new Error("Bad file descriptor"); });
+    expect(() => configureE2eWindowPolicy()).not.toThrow();
+    expect(stderr).toHaveBeenCalledExactlyOnceWith(2, expect.stringContaining("AVE_BACKGROUND_WINDOWS"));
+    expect(stderr).toHaveBeenCalledBefore(runtime.exit);
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.on).not.toHaveBeenCalled();
+  });
+
   it("leaves a packaged build alone whatever the flag says", () => {
     setProcessPlatform("darwin");
     runtime.isPackaged = true;
