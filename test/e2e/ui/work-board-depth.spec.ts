@@ -6,8 +6,12 @@
  * d. the card whose run waits on the user carries the signal halo, a blurred glow with no ring edge, and the column does not
  *    clip the glow at the card's edge;
  * e. while a card is held over another column, that column keeps its ground and only gains the drop ring, and the card in
- *    flight floats on e1 with no border.
- * The measured values go to the test's output as `board-depth.json`.
+ *    flight floats on e1 with no border;
+ * f. under the pointer a plate lifts one step: its rest shadow stays and the raise recipe stacks on it (a waiting card keeps
+ *    its halo), while a done card stays flat;
+ * g. on a narrow board the stage tabs are the segmented track in tab semantics (a well, the open tab on the raised plate),
+ *    and the first row's overdue edge and halo stand clear of the column's clip.
+ * The measured values go to the test's output as `board-depth.json` and `board-depth-narrow.json`.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -168,12 +172,12 @@ function probe(page: Page) {
   });
 }
 
-test("board columns are wells, cards plates on them, a done card flat and a waiting card haloed", async () => {
-  const testInfo = test.info();
+/** Opens the seeded board: two planned items (one overdue), one in progress, one done. */
+async function launchBoard(): Promise<SeededElectronContext> {
   const now = Date.now();
   const at = new Date(now).toISOString();
   const past = new Date(now - 3 * 86_400_000).toISOString();
-  context = await launchSeededElectron({
+  return launchSeededElectron({
     settings: buildLlmSettings(),
     sessionId: SESSION_ID,
     historyRows: [
@@ -190,15 +194,36 @@ test("board columns are wells, cards plates on them, a done card flat and a wait
       ] }));
     },
   });
+}
+
+/** The in-progress item's run asks the user for its plan; resolves once its card carries the signal. */
+async function askForPlan(ctx: SeededElectronContext) {
+  await sendRendererEvent(ctx.app, ctx.page, "ave:work-board:run-progress", { itemId: 3, phase: "awaiting_approval", at: new Date().toISOString() });
+  await expect(ctx.page.getByTestId("work-board-card").filter({ hasText: "Check the import mapping" })).toHaveAttribute("data-signal", "approval");
+}
+
+/** A card's computed box-shadow once its transition has settled. */
+async function settledShadow(page: Page, title: string): Promise<string> {
+  const card = page.getByTestId("work-board-card").filter({ hasText: title });
+  let last = "";
+  await expect.poll(async () => {
+    const now = await card.evaluate((el) => getComputedStyle(el).boxShadow);
+    const same = now === last;
+    last = now;
+    return same;
+  }, { intervals: [120, 120, 120, 200] }).toBe(true);
+  return last;
+}
+
+test("board columns are wells, cards plates on them, a done card flat and a waiting card haloed", async () => {
+  const testInfo = test.info();
+  context = await launchBoard();
   const { app, page } = context;
   await setWindowSize(app, 1280, 800);
   await page.getByTestId("composer-textarea").first().waitFor({ timeout: 60_000 });
   await page.getByTestId("toolbar-work-board").click();
   await expect(page.getByTestId("work-board-card")).toHaveCount(4);
-  // The in-progress item's run asks the user for its plan.
-  await sendRendererEvent(app, page, "ave:work-board:run-progress", { itemId: 3, phase: "awaiting_approval", at: new Date().toISOString() });
-  const waiting = page.getByTestId("work-board-card").filter({ hasText: "Check the import mapping" });
-  await expect(waiting).toHaveAttribute("data-signal", "approval");
+  await askForPlan(context);
 
   const measured: unknown[] = [];
   for (const [mode, scheme] of [["light", "github-light"], ["dark", "github-dark"]] as const) {
@@ -248,6 +273,25 @@ test("board columns are wells, cards plates on them, a done card flat and a wait
     }
   }
 
+  // f. Under the pointer: one step more lift, the rest shadow kept and the raise recipe stacked on it; a done card stays flat.
+  const hover: Record<string, { rest: string; lifted: string }> = {};
+  for (const title of ["Outline export checklist", "Check the import mapping", "Archive last release"]) {
+    await page.mouse.move(0, 0);
+    const rest = await settledShadow(page, title);
+    await page.getByTestId("work-board-card").filter({ hasText: title }).hover({ position: { x: 6, y: 6 } });
+    hover[title] = { rest, lifted: await settledShadow(page, title) };
+  }
+  await page.mouse.move(0, 0);
+  measured.push({ hover });
+  writeFileSync(testInfo.outputPath("board-depth.json"), JSON.stringify(measured, null, 2));
+  for (const title of ["Outline export checklist", "Check the import mapping"]) {
+    const { rest, lifted } = hover[title] ?? { rest: "", lifted: "" };
+    expect(lifted.startsWith(`${rest}, `), `${title} keeps its rest shadow under the lift`).toBe(true);
+    expect(lifted.slice(rest.length), `${title} lift adds the raise lip`).toMatch(/inset/);
+  }
+  expect(hover["Check the import mapping"]?.lifted, "lifted waiting card keeps its halo").toMatch(/0px 0px 18px 2px/);
+  expect(hover["Archive last release"]?.lifted, "done card does not lift").toBe(hover["Archive last release"]?.rest);
+
   // e. Held over another column: the column keeps its ground; the drop ring and the e1 card in flight are all that change.
   const source = page.getByTestId("work-board-card").filter({ hasText: "Outline export checklist" }).getByTestId("work-board-drag-handle");
   const target = page.getByTestId("work-board-column-in-progress");
@@ -274,4 +318,99 @@ test("board columns are wells, cards plates on them, a done card flat and a wait
   expect(overlay.border, "card in flight border").toBe("0px");
   expect(overlay.shadow, "card in flight shadow").not.toBe("none");
   await testInfo.attach("board-depth", { path: testInfo.outputPath("board-depth.json"), contentType: "application/json" });
+});
+
+test("a narrow board's stage tabs are a segmented tab track, and its first row stands clear of the column's clip", async () => {
+  const testInfo = test.info();
+  context = await launchBoard();
+  const { app, page } = context;
+  await setWindowSize(app, 860, 760);
+  await page.getByTestId("composer-textarea").first().waitFor({ timeout: 60_000 });
+  await page.getByTestId("toolbar-work-board").click();
+  const tabs = page.getByTestId("work-board-status-tabs");
+  await expect(tabs).toBeVisible();
+  await expect(page.getByTestId("work-board-columns")).toHaveAttribute("data-layout", "tabs");
+  await askForPlan(context);
+
+  const measured: unknown[] = [];
+  for (const [mode, scheme] of [["light", "github-light"], ["dark", "github-dark"]] as const) {
+    await applyScheme(page, mode, scheme);
+    // g. The tab track: a well on the panel, the open tab on the one raised plate. The plate slides to a newly opened tab
+    // (Motion row 16), so it is read once it has come to rest under the open tab.
+    await expect.poll(() => tabs.evaluate((list) => {
+      const plate = list.querySelector("[data-selection-plate]")?.getBoundingClientRect();
+      const open = list.querySelector("[role='tab'][aria-selected='true']")?.getBoundingClientRect();
+      return !!plate && !!open && Math.abs(plate.left - open.left) < 1.5 && Math.abs(plate.width - open.width) < 1.5;
+    }), { message: `${scheme} plate comes to rest under the open tab` }).toBe(true);
+    const track = await tabs.evaluate((list) => {
+      const parse = (value: string) => (/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(value) ?? []).slice(1, 4).map(Number);
+      const luminance = (c: number[]) => {
+        const lin = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * lin(c[0] ?? 0) + 0.7152 * lin(c[1] ?? 0) + 0.0722 * lin(c[2] ?? 0);
+      };
+      const contrast = (a: number[], b: number[]) => {
+        const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+        return Math.round(((hi + 0.05) / (lo + 0.05)) * 1000) / 1000;
+      };
+      const opaque = (el: Element | null): number[] => {
+        for (let at = el; at; at = at.parentElement) {
+          const bg = getComputedStyle(at).backgroundColor;
+          if (!/rgba\([^)]*,\s*0\)$/.test(bg) && bg !== "transparent") return parse(bg);
+        }
+        return [255, 255, 255];
+      };
+      const plate = list.querySelector<HTMLElement>("[data-selection-plate]");
+      const open = list.querySelector<HTMLElement>("[role='tab'][aria-selected='true']");
+      const plateBox = plate?.getBoundingClientRect();
+      const openBox = open?.getBoundingClientRect();
+      const trackGround = opaque(list);
+      const panelGround = opaque(list.parentElement);
+      const plateGround = plate ? parse(getComputedStyle(plate).backgroundImage.match(/rgba?\([^)]*\)/)?.[0] ?? getComputedStyle(plate).backgroundColor) : [];
+      return {
+        role: list.getAttribute("role"),
+        depth: list.getAttribute("data-depth"),
+        tabRoles: Array.from(list.querySelectorAll("button")).map((tab) => tab.getAttribute("role")),
+        trackFromPanel: contrast(trackGround, panelGround),
+        trackDarker: luminance(trackGround) < luminance(panelGround),
+        plateFromTrack: contrast(plateGround, trackGround),
+        plateUnderOpenTab: !!plateBox && !!openBox && Math.abs(plateBox.left - openBox.left) < 1.5 && Math.abs(plateBox.width - openBox.width) < 1.5,
+        plateShadow: plate ? getComputedStyle(plate).boxShadow : "none",
+        tabBorders: Array.from(list.querySelectorAll("button")).map((tab) => getComputedStyle(tab).borderTopWidth),
+      };
+    });
+    // The first row of the planned column (the overdue card is in it) and the waiting card's column.
+    await page.getByTestId("work-board-tab-planned").click();
+    await expect(page.getByTestId("work-board-column-planned")).toBeVisible();
+    const planned = await probe(page);
+    await page.getByTestId("work-board-tab-in-progress").click();
+    await expect(page.getByTestId("work-board-column-in-progress")).toBeVisible();
+    const running = await probe(page);
+    measured.push({ scheme, track, planned, running });
+    writeFileSync(testInfo.outputPath("board-depth-narrow.json"), JSON.stringify(measured, null, 2));
+
+    expect([track.role, track.depth], scheme).toEqual(["tablist", "sink"]);
+    expect(track.tabRoles.every((role) => role === "tab"), scheme).toBe(true);
+    expect(track.trackDarker, `${scheme} track darker than the panel`).toBe(true);
+    expect(track.trackFromPanel, `${scheme} track apart from the panel`).toBeGreaterThanOrEqual(1.04);
+    expect(track.plateFromTrack, `${scheme} open tab plate apart from the track`).toBeGreaterThanOrEqual(1.06);
+    expect(track.plateUnderOpenTab, `${scheme} plate under the open tab`).toBe(true);
+    expect(track.plateShadow, `${scheme} plate is raised`).not.toBe("none");
+    expect(new Set(track.tabBorders), `${scheme} tabs have no border`).toEqual(new Set(["0px"]));
+
+    const overdue = planned.cards.find((card) => card.title === "Renew the signing key");
+    if (!overdue?.gutter) throw new Error(`${scheme}: no overdue card measure`);
+    expect(overdue.outline, `${scheme} overdue edge`).toMatch(/^solid 1px/);
+    // The 1px outline sits outside the card: the clip leaves room for it on every side.
+    for (const side of ["left", "right", "top"] as const) expect(overdue.gutter[side], `${scheme} overdue ${side} gutter`).toBeGreaterThanOrEqual(2);
+    const needs = running.cards.find((card) => card.title === "Check the import mapping");
+    if (!needs?.gutter || !needs.haloAtClip) throw new Error(`${scheme}: no waiting card measure`);
+    expect(needs.halo, `${scheme} halo`).not.toBeNull();
+    expect(needs.gutter.top, `${scheme} waiting card top gutter`).toBeGreaterThanOrEqual(needs.gutter.left);
+    expect(needs.haloAtClip.atEdge, `${scheme} halo at the card's edge`).toBeGreaterThanOrEqual(1.06);
+    for (const side of ["left", "right", "top"] as const) {
+      const cut = needs.haloAtClip[side];
+      if (cut.insideWell > 1) expect(cut.step, `${scheme} halo cut ${cut.insideWell}px inside the well on the ${side}`).toBeLessThan(1.03);
+    }
+  }
+  await testInfo.attach("board-depth-narrow", { path: testInfo.outputPath("board-depth-narrow.json"), contentType: "application/json" });
 });
