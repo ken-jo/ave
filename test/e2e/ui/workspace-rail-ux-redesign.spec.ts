@@ -84,8 +84,9 @@ test.describe("workspace rail UX redesign", () => {
     await expect(page.getByTestId(TEST_IDS.chatSidePanel)).toBeVisible();
     await page.getByTestId(chatSidePanelLauncherTestId("file-browser")).click();
 
-    const filters = page.getByTestId("chat-side-panel-file-tree").getByRole("group");
-    await expect(filters.getByRole("button")).toHaveCount(3);
+    // The filter is a value track (`Segmented`): a radio group of three options.
+    const filters = page.getByTestId("chat-side-panel-file-tree").getByRole("radiogroup");
+    await expect(filters.getByRole("radio")).toHaveCount(3);
     await expect(page.getByTestId("chat-side-panel-file-filter-all")).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-checked", "false");
     await expect(page.getByTestId("chat-side-panel-file-filter-session")).toHaveText(/0$/u);

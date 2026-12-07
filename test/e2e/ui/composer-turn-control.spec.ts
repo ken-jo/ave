@@ -37,6 +37,8 @@ test('idle composer: the turn control is a quiet, icon-only send button', async 
     return {
       background: cs.backgroundColor,
       borderWidth: cs.borderTopWidth,
+      depth: el.getAttribute('data-depth'),
+      shadow: cs.boxShadow,
       label: (el.textContent ?? '').trim(),
       keycaps: el.querySelectorAll('kbd').length,
       glyphs: el.querySelectorAll('svg').length,
@@ -49,8 +51,10 @@ test('idle composer: the turn control is a quiet, icon-only send button', async 
   expect(idle.glyphs).toBe(1);
   expect(idle.ariaLabel).toBeTruthy();
 
-  // Idle controls should remain quiet rather than painting a disabled solid disc.
-  expect(idle.borderWidth).not.toBe('0px');
+  // Idle controls should remain quiet rather than painting a disabled solid disc: the raised plate of the other row
+  // controls (docs/DESIGN.md, Depth), not the primary command.
+  expect(idle.depth).toBe('raise');
+  expect(idle.shadow).not.toBe('none');
 });
 
 test('typing turns the quiet control solid', async ({ mainWindow }) => {
@@ -137,14 +141,18 @@ test('edit bubble is a single frame with a readable save button', async () => {
       const saveCs = getComputedStyle(save);
       return {
         bubbleBorderWidth: getComputedStyle(el).borderTopWidth,
+        bubbleShadow: getComputedStyle(el).boxShadow,
         innerBorderWidth: getComputedStyle(inner).borderTopWidth,
         saveLabel: (save.textContent ?? '').trim(),
         saveColor: saveCs.color,
-        saveBackground: saveCs.backgroundColor,
+        // The command button paints its ground as a plate gradient; its bottom stop is the fill under the label.
+        saveBackground: saveCs.getPropertyValue('--plate-bottom').trim() || saveCs.backgroundColor,
       };
     });
 
-    expect(measured.bubbleBorderWidth).not.toBe('0px');
+    // One frame: the bubble is a shadow-only plate (no drawn border), and the field inside draws none either.
+    expect(measured.bubbleBorderWidth).toBe('0px');
+    expect(measured.bubbleShadow).not.toBe('none');
     expect(measured.innerBorderWidth).toBe('0px');
 
     // Caption typography must not cause class merging to drop the button foreground color.
