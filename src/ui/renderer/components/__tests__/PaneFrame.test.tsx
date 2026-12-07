@@ -217,7 +217,7 @@ describe("PaneFrame", () => {
       const frame = view.container.querySelector('[data-testid="pane"]');
       if (!frame) throw new Error("Expected pane frame");
       const cls = frame.className.split(/\s+/);
-      expect(cls).toContain("shadow-[var(--depth-frost-edge),var(--signal-halo)]");
+      expect(cls).toContain("shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]");
       expect(cls).not.toContain("shadow-(--depth-frost-edge)");
       expect(cls.filter((token) => /^(?:inset-)?ring/.test(token))).toEqual([]);
       view.unmount();
@@ -250,7 +250,7 @@ describe("PaneFrame", () => {
     const view = render(pane({ focused: true, amongSeveral: true, attention: "build done", meta: { text: "app", title: "/repo/app" } }));
     const frame = view.container.querySelector('[data-testid="pane"]')!;
     expect(frame.getAttribute("data-attention")).toBe("true");
-    expect(frame.className).toContain("var(--signal-halo)");
+    expect(frame.className).toContain("var(--signal-halo-gap)");
     expect(frame.className).not.toContain("ring-2");
     // Focus still has its own quiet inner cue; the halo is a glow in the shadow slot, not on it.
     expect(frame.className).toContain("inset-ring-primary/(--opacity-soft)");

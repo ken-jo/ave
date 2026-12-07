@@ -60,6 +60,8 @@ describe("shell surfaces are shadow-only planes", () => {
     const halo = /--signal-halo:\s*([^;]+);/.exec(css)?.[1] ?? "";
     expect(halo).toMatch(/^0 0 18px 2px hsl\(var\(--signal-fill\)/);
     expect(halo).not.toMatch(/(?:^|,)\s*0 0 0 \d+px/);
+    // Glow only: the plane drawn with it carries the one drop shadow.
+    expect(halo.split(",")).toHaveLength(1);
   });
 
   it("gives the card primitive no border, only the plane", () => {

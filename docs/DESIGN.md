@@ -330,7 +330,8 @@ the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The 
 | `--depth-primary` | the command button: lip plus a deeper drop |
 | `--depth-hairline` | the flat edge of a record, a chip or a done card, in the depth ink at `--depth-a-hairline` |
 | `--depth-frost-edge` | the main session panel's light inner edge |
-| `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`) plus the plane's drop; no ring edge |
+| `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`), glow only: drawn with the plane, which keeps the one drop; no ring edge |
+| `--signal-halo-gap` | the same glow for the main panel, sized to its 4px half gutter so the clipping column keeps it |
 | `--signal-dot-ring` | a 3px wash of `signal-fill` around a signal dot |
 | `--mark-queued` | a 1px outline for a queued run mark |
 | `--mark-scheduled` | a 1.2px outline for a scheduled run mark |
@@ -705,7 +706,7 @@ square (a sub-agent's "Waiting", a run's phase chip) stay, in the same tone as t
 Not drawn as the slot: action buttons that lead to a hidden card (maximize, work-panel
 toggle) carry the bare pending-answer dot; a terminal that asked for the user carries the
 signal dot on its tab (`TerminalAttentionDot`), the signal notice on its sidebar row and the
-halo with a worded pill on its pane; the app's own status is a
+gutter glow (`--signal-halo-gap`) with a worded pill on its pane; the app's own status is a
 toolbar pill; an agent controlling a browser tab (the tab's `Bot` mark and the control
 badge) is activity, drawn in the neutral working tone, never warning; spinners inside the transcript (tool groups, reasoning) are content, not
 session status. No conversation-level producer exists yet for blocked or a

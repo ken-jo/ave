@@ -372,9 +372,10 @@ export function PaneFrame({
         // edge keeps its 1px as padding, so the header and its title stay on the shell's lines (the sidebar card's header
         // centre, the title band's lead) where the old border put them.
         "relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) bg-surface-main p-px",
-        // Attention is "needs you" (docs/DESIGN.md, Signal): the signal halo glows around the frost edge. It is a glow with
-        // no ring edge, so it never reads as focus, and it sits in the shadow slot, so the focus cue below still composes.
-        attention !== null ? "shadow-[var(--depth-frost-edge),var(--signal-halo)]" : "shadow-(--depth-frost-edge)",
+        // Attention is "needs you" (docs/DESIGN.md, Signal): the signal glow around the frost edge. It is a glow with no ring
+        // edge, so it never reads as focus, and it sits in the shadow slot, so the focus cue below still composes. The pane
+        // sits in its half gutter inside a clipping column, so it takes the glow sized to that gutter, not the card halo.
+        attention !== null ? "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]" : "shadow-(--depth-frost-edge)",
         enters ? "ave-anim-slide-up" : "",
         // Focus lives on the frame, and it is quiet: the focused group's inner
         // 1px firms to a faint ink accent (primary at 15%), drawn as an inset

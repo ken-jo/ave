@@ -114,13 +114,29 @@ const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
   "tokyo-night-day": ["#b90045", "#ffffff", "#755728", "#ffffff", "#9d003a", "#ffffff", "#654818", "#ffffff"],
 };
 const SIGNAL_HUE = hexToOklch(SIGNAL_SOURCE).h;
-/** The alphas the halo's glow and the dot ring wash `signal-fill` at, read from the one depth-recipes block that defines them. */
+/** Standard normal CDF, by the Abramowitz-Stegun 7.1.26 erf (error under 1.5e-7). */
+function normalCdf(x: number): number {
+  const z = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * z);
+  const erf = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z);
+  return 0.5 * (1 + (x < 0 ? -erf : erf));
+}
+/** The alpha each signal glow shows where it meets the element's edge, and the dot ring's wash, read from the one
+ * depth-recipes block that defines them. A glow `0 0 <blur> <spread>` is the element grown by its spread, blurred with a
+ * standard deviation of half the blur (CSS Backgrounds 3): at the element's edge, `spread` inside the grown shape, the
+ * glow covers Φ(spread / (blur / 2)) of its alpha. That edge value, not the declared alpha, is what the eye compares
+ * with the ground. */
 const SIGNAL_GRAPHIC_ALPHA = (() => {
   const css = readRepoFile("src/styles.css");
-  const halo = /--signal-halo:\s*0 0 18px 2px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\)/.exec(css);
+  const glow = (name: string) => {
+    const match = new RegExp(`--${name}:\\s*0 0 ([0-9.]+)px ([0-9.]+)px hsl\\(var\\(--signal-fill\\) \\/ ([0-9.]+)\\);`).exec(css);
+    if (!match) throw new Error(`styles.css must draw --${name} as one glow of --signal-fill`);
+    const [, blur, spread, alpha] = match.map(Number);
+    return Number(alpha) * normalCdf(Number(spread) / (Number(blur) / 2));
+  };
   const ring = /--signal-dot-ring: 0 0 0 3px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\)/.exec(css);
-  if (!halo || !ring) throw new Error("styles.css must draw --signal-halo and --signal-dot-ring from --signal-fill at an alpha");
-  return { halo: Number(halo[1]), ring: Number(ring[1]) };
+  if (!ring) throw new Error("styles.css must draw --signal-dot-ring from --signal-fill at an alpha");
+  return { halo: glow("signal-halo"), haloGap: glow("signal-halo-gap"), ring: Number(ring[1]) };
 })();
 /** The grounds a "needs you" mark sits on: the window, the plane, the main panel and the canvas. */
 const SIGNAL_GROUNDS = ["background", "card", "surface-main", "canvas"] as const;
@@ -457,7 +473,9 @@ describe("curated color schemes", () => {
         expect(contrastRatio(fill, ring), `dot on its ring over ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
         // The ring and the halo are washes: never a hard edge, but a visible step off the ground.
         expect(contrastRatio(ring, under), `dot ring on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
-        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.halo), under), `halo on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
+        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.halo), under), `halo edge on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
+        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.haloGap), under), `pane glow edge on ${ground}`)
+          .toBeGreaterThanOrEqual(HALO_FLOOR);
       }
       // A filled badge's words on its fill, opaque and on glass; a pill's foreground words on its wash.
       expect(contrastRatio(rgbHex(tokens["signal-foreground"]), fill), "badge text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
@@ -562,7 +580,7 @@ describe("curated color schemes", () => {
   });
   it("lets glass swap only the signal graphic for a 3:1 colour, never a text colour", () => {
     // Inside the glass tint, every token a text utility reads must point at a glass colour solved for body text; the
-    // signal graphics (halo, dot ring) are declared again there so they draw with the glass fill, not the opaque one.
+    // signal graphics (halo, pane glow, dot ring) are declared again there so they draw with the glass fill, not the opaque one.
     const css = readRepoFile("src/styles.css");
     const start = css.indexOf("html[data-glass] .ave-glass-tint {");
     expect(start).toBeGreaterThan(-1);
@@ -589,7 +607,7 @@ describe("curated color schemes", () => {
       const at = source.indexOf(graphic);
       return at === -1 ? undefined : source.slice(at + graphic.length, source.indexOf(";", at)).replace(/\s+/g, " ").trim();
     };
-    for (const graphic of ["--signal-halo:", "--signal-dot-ring:"]) {
+    for (const graphic of ["--signal-halo:", "--signal-halo-gap:", "--signal-dot-ring:"]) {
       const value = declared(block, graphic);
       expect(value, graphic).toBeDefined();
       expect(value).toContain("var(--signal-fill)");
