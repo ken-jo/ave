@@ -86,8 +86,8 @@ test.describe("workspace rail UX redesign", () => {
 
     const filters = page.getByTestId("chat-side-panel-file-tree").getByRole("group");
     await expect(filters.getByRole("button")).toHaveCount(3);
-    await expect(page.getByTestId("chat-side-panel-file-filter-all")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("chat-side-panel-file-filter-all")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-checked", "false");
     await expect(page.getByTestId("chat-side-panel-file-filter-session")).toHaveText(/0$/u);
     const file = page.getByTestId("chat-side-panel-fs-file").filter({ hasText: "architecture.md" });
     await expect(file).toBeVisible();

@@ -18,6 +18,10 @@ interface SegmentedProps<V extends string> extends Omit<HTMLAttributes<HTMLDivEl
   options: readonly SegmentedOption<V>[];
   "aria-label": string;
   size?: "sm" | "default";
+  /** Stretch the track to its container and share the width evenly between the options. */
+  fill?: boolean;
+  /** Extra classes for every option, such as a taller option for a two-line label. */
+  optionClassName?: string;
 }
 
 const SIZE = {
@@ -32,7 +36,7 @@ const SIZE = {
  * a tab list (`tabs.tsx`), not this.
  */
 export function Segmented<V extends string>({
-  value, onValueChange, options, size = "default", className, onKeyDown, ...rest
+  value, onValueChange, options, size = "default", fill = false, optionClassName, className, onKeyDown, ...rest
 }: SegmentedProps<V>) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const plateRef = useSelectionPlate(listRef, value, "x");
@@ -46,7 +50,10 @@ export function Segmented<V extends string>({
     if (event.defaultPrevented) return;
     const enabled = options.filter((option) => !option.disabled);
     if (enabled.length === 0) return;
-    const at = Math.max(0, enabled.findIndex((option) => option.value === value));
+    // Move from the focused option (focus can rest on an unchosen one), else from the chosen one.
+    const focused = (event.target as HTMLElement).closest?.("[data-plate-id]")?.getAttribute("data-plate-id");
+    const from = enabled.findIndex((option) => option.value === focused);
+    const at = from >= 0 ? from : Math.max(0, enabled.findIndex((option) => option.value === value));
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
     let target: SegmentedOption<V> | undefined;
     if (step !== undefined) target = enabled[(at + step + enabled.length) % enabled.length];
@@ -62,7 +69,7 @@ export function Segmented<V extends string>({
       role="radiogroup"
       data-depth="sink"
       data-depth-role="track"
-      className={cn("relative inline-flex w-fit items-center gap-0.5 rounded-md bg-sink p-0.5 shadow-(--depth-sink)", className)}
+      className={cn("relative inline-flex items-center gap-0.5 rounded-md bg-sink p-0.5 shadow-(--depth-sink)", fill ? "flex w-full" : "w-fit", className)}
       onKeyDown={handleKeyDown}
       {...rest}
     >
@@ -87,12 +94,15 @@ export function Segmented<V extends string>({
             tabIndex={checked ? 0 : -1}
             disabled={option.disabled}
             data-plate-id={option.value}
+            data-value={option.value}
             data-state={checked ? "on" : "off"}
             data-testid={option.testId}
             onClick={() => choose(option)}
             className={cn(
               "relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
               SIZE[size],
+              fill && "min-w-0 flex-1",
+              optionClassName,
               checked ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >

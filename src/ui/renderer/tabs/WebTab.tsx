@@ -4,6 +4,7 @@ import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
+import { Segmented } from "../../../components/ui/segmented.js";
 import { WEB_PROVIDERS } from "../constants.js";
 import type { AppSettings, AveApi } from "../types.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
@@ -240,36 +241,17 @@ export function WebTab(props: WebTabProps) {
           </span>
         }
       >
-        <div
-          role="radiogroup"
+        <Segmented
           data-setting-id="webView.preferredFlow"
           aria-label={t("appearanceTab.webViewRadioGroupLabel")}
           data-testid="webview-preferred-flow"
-          className="flex flex-wrap gap-2"
-        >
-          {WEBVIEW_OPTIONS.map((opt) => {
-            const checked = webViewFlow === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                data-value={opt.value}
-                title={t(opt.hint)}
-                disabled={!webViewLoaded || webViewSaving}
-                onClick={() => setWebViewFlow(opt.value)}
-                className={`rounded-full border px-3 py-1 text-micro transition-colors ${
-                  checked
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
-                }`}
-              >
-                {t(opt.label)}
-              </button>
-            );
-          })}
-        </div>
+          size="sm"
+          value={webViewFlow}
+          onValueChange={(value) => setWebViewFlow(value)}
+          options={WEBVIEW_OPTIONS.map((opt) => ({
+            value: opt.value, label: t(opt.label), title: t(opt.hint), disabled: !webViewLoaded || webViewSaving,
+          }))}
+        />
         {webViewError && <p role="alert" className="mt-2 text-micro text-destructive">{webViewError}</p>}
       </SettingsSection>
 

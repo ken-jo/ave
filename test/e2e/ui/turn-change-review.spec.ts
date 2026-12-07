@@ -87,7 +87,7 @@ for (const width of [900, 1243]) {
     await summary.getByRole("button", { name: "Show more", exact: true }).click();
     const workspace = page.getByTestId("chat-side-panel-file-browser");
     await expect(workspace).toBeVisible();
-    await expect(workspace.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-pressed", "true");
+    await expect(workspace.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-checked", "true");
     const selectedRow = workspace.locator('[role="treeitem"][aria-selected="true"]');
     await expect(selectedRow).toContainText("Composer.tsx");
     if (await workspace.getAttribute("data-file-layout") === "single") await selectedRow.click();
