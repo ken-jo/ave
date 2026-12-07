@@ -112,8 +112,11 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
   };
   const assertRelease = () => {
     assertLive();
-    admission?.assertBeforeRelease?.();
-    admission?.signal.throwIfAborted();
+    if (admission?.assertBeforeRelease !== undefined) {
+      admission.assertBeforeRelease();
+      // Authority can expire during synchronous seal verification.
+      assertLive();
+    }
   };
   const assertSetup = () => {
     assertLive();

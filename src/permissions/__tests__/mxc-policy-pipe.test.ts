@@ -155,7 +155,12 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       finally { rmSync(root, { recursive: true, force: true }); }
     }
   });
-  it.for([1, 2])("refuses native policy read %i when its release proof is lost after authorization", async (refusedRead, context) => {
+  it.for([
+    [1, "release proof is lost after authorization"],
+    [2, "release proof is lost after authorization"],
+    [1, "controller authority expires during release verification"],
+    [2, "controller authority expires during release verification"],
+  ] as const)("refuses native policy read %i when %s", async ([refusedRead, reason], context) => {
     vi.restoreAllMocks();
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     requireMxcPolicyPipeHelper(context.skip);
@@ -163,8 +168,11 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
     const pipe = PIPE.slice(0, -32) + randomBytes(16).toString("hex");
     const controller = new AbortController();
     const payload = "policy-for-reader";
-    const refusal = new Error("Policy release proof withdrawn");
-    const assertStillValid = vi.fn();
+    const expiresDuringVerification = reason === "controller authority expires during release verification";
+    const refusal = new Error(expiresDuringVerification ? "Controller authority expired" : "Policy release proof withdrawn");
+    const expiresAt = 1;
+    let now = 0;
+    const assertStillValid = vi.fn(() => { if (now >= expiresAt) throw refusal; });
     const helperClosed = vi.fn();
     let authorizations = 0;
     let releaseProved = true;
@@ -189,7 +197,11 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
     try {
       const owned = await openMxcPolicyPipe(Buffer.from(payload), pipe, {
         root, signal: controller.signal, assertStillValid,
-        assertBeforeRelease: () => { if (!releaseProved) throw refusal; },
+        assertBeforeRelease: () => {
+          if (releaseProved) return;
+          if (!expiresDuringVerification) throw refusal;
+          now = expiresAt;
+        },
       });
       transport = owned;
       expect(readdirSync(root)).toHaveLength(1);
@@ -215,6 +227,7 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       });
       expect(await done).toBe(refusedRead === 1 ? "" : payload);
       expect(authorizations).toBe(refusedRead);
+      if (expiresDuringVerification) expect(now).toBe(expiresAt);
       expect(controller.signal.aborted).toBe(false);
       expect(assertStillValid).toHaveBeenCalled();
       await expect(owned.release()).rejects.toBe(refusal);
@@ -323,7 +336,8 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         expect(failed).not.toHaveBeenCalled();
         const reads = JSON.stringify([payload.length, payload.length]);
         expect(launcher.output()).toBe(otherReaders ? `other-readers 0 0\n${reads}` : reads);
-        if (gated) expect(assertStillValid.mock.calls.length - checksAtBinding).toBe(4);
+        // Each write checks admission at authorization and on both sides of release verification.
+        if (gated) expect(assertStillValid.mock.calls.length - checksAtBinding).toBe(6);
         // The release check runs once per policy write and nowhere else.
         if (gated) expect(assertBeforeRelease).toHaveBeenCalledTimes(2);
       } finally {
