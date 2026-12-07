@@ -379,7 +379,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
 | `pressable` | convex | `raise`, `primary` | buttons, toggle thumbs and slider thumbs; `primary` for the one command |
-| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb |
+| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb: value tracks such as the work item's priority picker, and the same track in tab semantics for a narrow board's stage tabs; the schedule's open view tab stands on `SelectionPlate` |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
 | `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |

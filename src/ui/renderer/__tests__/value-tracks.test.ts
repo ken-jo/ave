@@ -15,6 +15,7 @@ const VALUE_TRACKS: Record<string, string[]> = {
   "src/ui/renderer/components/schedule/ScheduleItemPopover.tsx": ["routinePanel.repeatLabel"],
   "src/ui/renderer/components/ChatSidePanelWorkspaces.tsx": ["chatPreviewRail.fileFilterLabel"],
   "src/ui/renderer/components/folder-view/FileViewer.tsx": ["folderView.markdownMode"],
+  "src/ui/renderer/components/WorkBoardPanel.tsx": ["workBoard.priorityLabel"],
 };
 
 /** The opening tag that carries `aria-label={t("<key>")}`. */

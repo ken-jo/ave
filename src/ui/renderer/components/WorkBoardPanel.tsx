@@ -2,7 +2,6 @@ import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { BoardDragSurface, useBoardMove, useBoardDropTarget } from "./work-board/BoardDragSurface.js";
 import { BoardStageTabs, type BoardStageKey } from "./work-board/BoardStageTab.js";
-import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
 import { BoardMoveDialog } from "./work-board/BoardMoveDialog.js";
 import type { WorkBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { ReviewInspector } from "./work-board/ReviewInspector.js";
@@ -24,6 +23,7 @@ import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
+import { Segmented } from "../../../components/ui/segmented.js";
 import { Textarea } from "../../../components/ui/textarea.js";
 import {
   Dialog,
@@ -181,7 +181,7 @@ const PRIORITY_FULL_LABEL: Record<WorkItemPriority, string> = {
   low: "priorityLowLabel",
 };
 
-const PRIORITY_OPTIONS: WorkItemPriority[] = ["high", "medium", "low"];
+const PRIORITY_OPTIONS: readonly WorkItemPriority[] = ["high", "medium", "low"];
 
 /** The priority badge is flat (docs/DESIGN.md, Depth): a tint or nothing, never an edge, except P1, whose danger lives in its
  * own 1px edge and label in the destructive colour (a tint under the label would take it below 4.5:1). */
@@ -808,31 +808,21 @@ function PriorityPicker({
   onChange: (p: WorkItemPriority) => void;
   disabled?: boolean;
 }) {
+  // A value picked in place, so it is the segmented value track (docs/DESIGN.md, Depth rule 9): the chosen priority on the
+  // track's one raised plate, the others flat, no hairlines.
   return (
-    <div className="flex gap-1" role="radiogroup" aria-label={t("workBoard.priorityLabel")}>
-      {PRIORITY_OPTIONS.map((opt) => {
-        const active = opt === value;
-        return (
-          <button
-            key={opt}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            disabled={disabled}
-            onClick={() => onChange(opt)}
-            // The chosen priority stands on the raised selection plate (docs/DESIGN.md, Depth: a selection is convex), not a
-            // full-foreground frame; the others keep the base hairline.
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-micro transition-colors disabled:opacity-50 ${
-              active ? `border-transparent ${SELECTED_ROW_RAISE} font-medium` : "text-muted-foreground hover:bg-muted/(--opacity-strong)"
-            }`}
-            data-testid={`work-board-priority-${opt}`}
-          >
-            <PriorityChip priority={opt} />
-            <span>{t(`workBoard.${PRIORITY_FULL_LABEL[opt]}`)}</span>
-          </button>
-        );
-      })}
-    </div>
+    <Segmented
+      size="sm"
+      aria-label={t("workBoard.priorityLabel")}
+      value={value}
+      onValueChange={onChange}
+      options={PRIORITY_OPTIONS.map((opt) => ({
+        value: opt,
+        label: <><PriorityChip priority={opt} /><span>{t(`workBoard.${PRIORITY_FULL_LABEL[opt]}`)}</span></>,
+        testId: `work-board-priority-${opt}`,
+        disabled,
+      }))}
+    />
   );
 }
 

@@ -59,12 +59,22 @@ it("shows any other refusal as the store sent it", async () => {
   expect((await submit("title exceeds 200 chars")).error).toBe("title exceeds 200 chars");
 });
 
-it("stands the chosen priority on the raised plate, not a foreground frame, and moves it with the choice", () => {
+it("picks the priority on the segmented value track: a recess, the chosen one on its raised plate, no hairlines", () => {
   render(<WorkItemCreateDialog api={{} as AveApi} onClose={vi.fn()} onCreated={vi.fn()} />);
-  const raised = () => ["high", "medium", "low"].filter((p) => screen.getByTestId(`work-board-priority-${p}`).className.split(/\s+/).includes("shadow-(--depth-raise)"));
-  for (const p of ["high", "medium", "low"]) expect(screen.getByTestId(`work-board-priority-${p}`).className, p).not.toMatch(/border-primary|bg-primary/);
-  const chosen = ["high", "medium", "low"].find((p) => screen.getByTestId(`work-board-priority-${p}`).getAttribute("aria-checked") === "true");
-  expect(raised()).toEqual([chosen]);
-  fireEvent.click(screen.getByTestId("work-board-priority-low"));
-  expect(raised()).toEqual(["low"]);
+  const option = (p: string) => screen.getByTestId(`work-board-priority-${p}`);
+  const group = option("high").closest("[role=radiogroup]");
+  if (!(group instanceof HTMLElement)) throw new Error("no priority track");
+  expect(group.getAttribute("data-depth")).toBe("sink");
+  expect(group.getAttribute("data-depth-role")).toBe("track");
+  expect(group.querySelector("[data-selection-plate]")?.getAttribute("data-depth")).toBe("raise");
+  for (const p of ["high", "medium", "low"]) {
+    expect(option(p).getAttribute("role"), p).toBe("radio");
+    expect(option(p).className.split(/\s+/).filter((token) => /^(?:border|ring-|shadow)/.test(token)), p).toEqual([]);
+  }
+  const checked = () => ["high", "medium", "low"].filter((p) => option(p).getAttribute("aria-checked") === "true");
+  expect(checked().length).toBe(1);
+  fireEvent.click(option("low"));
+  expect(checked()).toEqual(["low"]);
+  fireEvent.keyDown(option("low"), { key: "ArrowLeft" });
+  expect(checked()).toEqual(["medium"]);
 });
