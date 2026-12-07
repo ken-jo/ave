@@ -466,7 +466,8 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
       } else if (event.kind === "tool.completed" && event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
         deps.stderr.write(`${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}\n`);
       } else if (event.kind === "tool.completed" && event.hostDenial === "no-approver") {
-        deps.stderr.write(`${headlessNoApproverNotice(event.tool.name, event.tool.source)}\n`);
+        const { hostDenialReason, result } = event.ownerDetail;
+        deps.stderr.write(`${hostDenialReason ? result : headlessNoApproverNotice(event.tool.name, event.tool.source)}\n`);
       }
     };
     const run = () => runStreamedTurn(deps.conversationLoop, prompt, sink, {

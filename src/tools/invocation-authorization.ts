@@ -256,9 +256,13 @@ export async function authorizeToolInvocation(
     } = {},
   ): Promise<ToolResult> {
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    const notice = endMeta.hostDenial === "no-approver" && permission.reason === NO_APPROVER_MESSAGE &&
-      permission.reasonCode !== RULE_ASK_NO_APPROVER_CODE ? headlessNoApproverNotice(toolUse.name, source, message) : message;
-    callbacks?.onToolEnd?.(toolUse.name, notice, true, endMeta, undefined, durationMs);
+    const explicitAsk = endMeta.hostDenial === "no-approver" && permission.reasonCode === RULE_ASK_NO_APPROVER_CODE;
+    const notice = explicitAsk ? t("be_executor.headlessExplicitAsk")
+      : endMeta.hostDenial === "no-approver" && permission.reason === NO_APPROVER_MESSAGE
+        ? headlessNoApproverNotice(toolUse.name, source, message)
+        : message;
+    const completionMeta: typeof meta = explicitAsk ? { ...endMeta, hostDenialReason: RULE_ASK_NO_APPROVER_CODE } : endMeta;
+    callbacks?.onToolEnd?.(toolUse.name, notice, true, completionMeta, undefined, durationMs);
     await auditCurrentToolCall(
       sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
       permission, Infinity, invocationPermissionContext, invocationCategory, executionCwd,

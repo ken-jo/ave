@@ -1,5 +1,5 @@
 import type { ReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
-import type { PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
+import type { PermissionDecisionRequest, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { PermissionCheckContext } from "../permissions/permission-manager.js";
 import type { A2AAgentCausalContext } from "../engine/a2a-agent-message-envelope.js";
 import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
@@ -41,6 +41,7 @@ export interface ToolCallMeta {
   // Renderer-only cancellation marker; model-facing is_error stays true because tool results have no cancellation state.
   cancelled?: boolean;
   hostDenial?: "headless-host-rule-required" | "no-approver";
+  hostDenialReason?: typeof RULE_ASK_NO_APPROVER_CODE;
   /** Renderer-only page thumbnail from a builtin browser tool. */
   browserPreview?: BrowserPreviewImage;
 }

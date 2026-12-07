@@ -356,11 +356,12 @@ export class RoutineEngine {
       let needsApproval = false;
       try {
         const runRoutineTurn = () => loop.runTurn(input.prePrompt, {
-          onToolEnd: (name, _result, isError, meta) => {
+          onToolEnd: (name, result, isError, meta) => {
             if (!isError || !meta.hostDenial || skippedHostCalls.has(meta.toolUseId)) return;
             if (meta.hostDenial === "no-approver") needsApproval = true;
             const notice = meta.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE
-              ? t("be_executor.headlessHostRuleRequired") : headlessNoApproverNotice(name, meta.source);
+              ? t("be_executor.headlessHostRuleRequired")
+              : meta.hostDenialReason ? result : headlessNoApproverNotice(name, meta.source);
             skippedHostCalls.set(meta.toolUseId, notice);
           },
         }, input.signal, {

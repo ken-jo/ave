@@ -1018,6 +1018,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_executor.headlessHostRuleRequired": "승인할 사람이 없고 일치하는 저장된 허용 규칙도 없어 호스트 명령을 건너뛰었습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나 적용할 허용 규칙을 저장하세요.",
   "be_executor.headlessShellNoApprover": "이 셸 요청을 승인할 사람이 없습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나, 허용 가능한 명령이면 일치하는 프로젝트 허용 규칙을 저장하세요.",
   "be_executor.headlessEditNoApprover": "이 파일 편집을 승인할 사람이 없습니다. 다시 시도하지 마세요. 허용 가능한 프로젝트 경로라면 일치하는 편집 규칙을 저장하거나, 승인할 수 있는 세션에서 프로젝트에 영구 승인을 부여하세요.",
+  "be_executor.headlessExplicitAsk": "이 요청은 사람이 승인해야 합니다. 승인할 수 있는 세션에서 실행하세요.",
   "be_executor.headlessNoApprover": "이 작업에는 승인이 필요합니다. 승인할 수 있는 세션에서 실행하거나 설정 > 권한 > 권한 규칙에서 적용할 허용 규칙을 추가하세요.",
   "be_executor.permBlockDeny": "[권한 차단] 도구 '{name}' ({source}, trust:{trust}) — {reason}",
   "be_executor.permBlockHeadlessDeny": "[권한 차단 — headless] 도구 '{name}' ({source}) — {reason}",

@@ -10,6 +10,7 @@ import {
   type PermissionReviewStatus,
 } from "../shared/permission-review-status.js";
 import type { ChatInputOrigin } from "../shared/chat-origin.js";
+import type { ToolCallMeta } from "../tools/executor-contract.js";
 import type { ToolCategory, ToolSource } from "../tools/types.js";
 import type { FallbackStatus } from "./llm/vercel/fallback-chain.js";
 import type { TurnCallbacks, TurnDecisionEvent } from "./turn/types.js";
@@ -50,6 +51,7 @@ interface ConversationToolStartOwnerDetail {
 
 interface ConversationToolEndOwnerDetail {
   readonly result: string;
+  readonly hostDenialReason?: NonNullable<ToolCallMeta["hostDenialReason"]>;
   readonly executionPlan?: HostShellExecutionPlanAuditProjection;
   readonly uiPayload?: McpUiPayload;
   readonly browserPreview?: BrowserPreviewImage;

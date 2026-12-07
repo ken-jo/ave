@@ -469,9 +469,9 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
   });
 
   it.each([
-    { targetSessionId: TARGET, locale: "en", editRule: "Edit rule", approval: "persistent project approval", shellRule: "project allow rule", attended: "attended session" },
-    { targetSessionId: undefined, locale: "ko", editRule: "편집 규칙", approval: "영구 승인", shellRule: "프로젝트 허용 규칙", attended: "승인할 수 있는 세션" },
-  ] as const)("gives one localized remedy per refused call and leaves the fire needing attention ($locale)", async ({ targetSessionId, locale, editRule, approval, shellRule, attended }) => {
+    { targetSessionId: TARGET, locale: "en", explicitAskNotice: "A person must approve this request. Run it in an attended session.", editRule: "Edit rule", approval: "persistent project approval", shellRule: "project allow rule", attended: "attended session" },
+    { targetSessionId: undefined, locale: "ko", explicitAskNotice: "이 요청은 사람이 승인해야 합니다. 승인할 수 있는 세션에서 실행하세요.", editRule: "편집 규칙", approval: "영구 승인", shellRule: "프로젝트 허용 규칙", attended: "승인할 수 있는 세션" },
+  ] as const)("gives one localized remedy per refused call and leaves the fire needing attention ($locale)", async ({ targetSessionId, locale, explicitAskNotice, editRule, approval, shellRule, attended }) => {
     await loadLocaleMessages(locale);
     const previousLocale = getLocale();
     setLocale(locale);
@@ -483,6 +483,8 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
         callbacks.onToolEnd?.("write_file", "blocked", true, denied("write"), undefined, 0);
         callbacks.onToolEnd?.("write_file", "blocked", true, denied("write"), undefined, 0);
         callbacks.onToolEnd?.("powershell", "blocked", true, denied("shell"), undefined, 0);
+        const explicitAsk = { ...denied("explicit-ask"), hostDenialReason: "rule-ask-no-approver" as const };
+        callbacks.onToolEnd?.("write_file", t("be_executor.headlessExplicitAsk"), true, explicitAsk, undefined, 0);
         callbacks.onToolEnd?.("read_file", "ok", false, { groupId: "routine-turn", toolUseId: "read", displayOrder: 1 }, undefined, 0);
         return { text: "<summary>Finished</summary>", toolCalls: [], route: "llm", stopReason: "end_turn" };
       }),
@@ -491,7 +493,7 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     const result = await engine.runRoutine({ id: "linked", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
     const editNotice = t("be_executor.headlessEditNoApprover");
     const shellNotice = t("be_executor.headlessShellNoApprover");
-    expect(result.summary).toBe(`Finished\n${editNotice}\n${shellNotice}`);
+    expect(result.summary).toBe(`Finished\n${editNotice}\n${shellNotice}\n${explicitAskNotice}`);
     expect(editNotice).toContain(editRule);
     expect(editNotice).toContain(approval);
     expect(shellNotice).toContain(shellRule);

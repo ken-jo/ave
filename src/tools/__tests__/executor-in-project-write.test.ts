@@ -214,6 +214,26 @@ describe("checkpointed project file writes", () => {
       expect(review).not.toHaveBeenCalled();
     });
 
+    it("reports that an explicit ask needs a person even when a saved Edit rule matches", async () => {
+      await savedEdit();
+      await manager.addRulePersist({ action: "ask", pattern: "Edit(notes.txt)" }, { kind: "project", projectCwd: project });
+      const path = join(project, "notes.txt");
+      const onToolEnd = vi.fn();
+      const [result] = await run("write_file", { path, content: "blocked" }, {
+        permissionContext: context,
+        callbacks: { onToolEnd },
+      });
+
+      expect(result).toMatchObject({ is_error: true, hostRefused: true });
+      expect(onToolEnd).toHaveBeenCalledExactlyOnceWith(
+        "write_file", expect.stringMatching(/A person must approve|사람이 승인해야/), true,
+        expect.objectContaining({ hostDenial: "no-approver", hostDenialReason: "rule-ask-no-approver" }),
+        undefined, expect.any(Number),
+      );
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
     it("writes without a checkpoint with a saved project Edit rule", async () => {
       await savedEdit();
       const path = join(project, "notes.txt");
