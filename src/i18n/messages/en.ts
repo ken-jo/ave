@@ -7359,6 +7359,8 @@ export const en = {
   "workflowTemplates.attempt": "Attempt {attempt}",
   "workflowTemplates.stageUpdates": "Stage updates",
   "workflowTemplates.retryStage": "Retry stage",
+  "workflowTemplates.retryNeeded": "Stage retry needed",
+  "workflowTemplates.attemptsExhausted": "Stage attempts exhausted",
   "workflowTemplates.retryFailed": "Could not retry the stage. Review the current run and try again.",
   "workflowTemplates.stopFailed": "Could not stop the workflow.",
   "workflowTemplates.profilesUnavailable": "Could not load agent profiles. You can still enter the exact profile name.",

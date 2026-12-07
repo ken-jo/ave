@@ -1,10 +1,17 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput } from "../approval-gate.js";
 import { buildPermissionEvaluationContext } from "../evaluation-context.js";
+import { buildHostShellExecutionPermitBinding, consumeHostShellExecutionPermit, mintHostShellExecutionPermit } from "../host-shell-execution-permit.js";
+import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { endRun, registerRunSession, setRunSessionParentResolver, __resetRunGrantsForTest } from "../run-grants.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { requestBoundShellCard } from "../../__tests__/support/host-shell-approval.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { toolUseAnswer } from "../../__tests__/support/standing-answer.js";
+import { runRootOf } from "../../work-board/workflow/workspace-layout.js";
 
 withSourceHostResources();
 
@@ -35,6 +42,52 @@ function fixture() {
 }
 
 describe("per-stage approval lanes (one lane per stage session, nothing batched)", () => {
+  it.skipIf(process.platform !== "win32")("shows the exact host command and stage directory before issuing one launch permit", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ave-card-"));
+    const { wc, gate, sent } = fixture();
+    const sessionId = "plan-session";
+    registerRunSession(RUN, sessionId, { stageId: "plan", stageName: "Plan", lane: "attended" });
+    try {
+      const project = String.raw`d:\projects\project3225`;
+      const stage = join(runRootOf(home, project, 7, "12345678-1234-4234-8234-123456789abc"), "plan");
+      mkdirSync(stage, { recursive: true });
+      const cwd = realpathSync.native(stage);
+      const plan = buildHostShellExecutionPlan({
+        platform: "win32", requestedSandbox: true,
+        activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "No containment" },
+        bashInterpreter: { cmd: "bash.exe", shellArgs: script => ["-c", script], windowsFlavor: "msys" },
+      });
+      const args = { command: "git status" };
+      for (const choice of ["deny-once", "allow-once"] as const) {
+        const binding = buildHostShellExecutionPermitBinding({
+          plan, toolName: "bash", toolUseId: choice, rawInput: args, executionCwd: cwd, extraAllowedDirectories: [],
+        });
+        if (!binding) throw new Error("Expected a valid stage shell binding");
+        const mint = (answer: Parameters<typeof mintHostShellExecutionPermit>[0]["answer"]) =>
+          mintHostShellExecutionPermit({ plan, binding, answer });
+        const pending = requestBoundShellCard(gate, card(choice, sessionId, {
+          toolName: "bash", toolCategory: "shell", source: "builtin", args,
+          forceExplicit: true, allowedChoices: ["allow-once", "deny-once"], hostShellExecutionPermitBinding: binding,
+        }), cwd);
+        expect(sent()).toHaveLength(choice === "deny-once" ? 1 : 2);
+        const displayed = sent().at(-1);
+        if (!displayed) throw new Error("Expected the stage shell card");
+        expect(displayed).toMatchObject({ args, executionCwd: cwd, runStage: { stageId: "plan", stageName: "Plan" } });
+        expect(mint(undefined)).toBeUndefined();
+        gate.resolveFromDesktopRenderer(choice, { requestId: choice, choice, nonce: displayed.nonce ?? "", hmac: displayed.hmac ?? "" }, wc as never);
+        const decision = await pending;
+        expect(decision.choice).toBe(choice);
+        const permit = mint(choice === "allow-once" ? toolUseAnswer(choice, decision) : undefined);
+        const spawn = { ...binding, permit };
+        expect(consumeHostShellExecutionPermit(spawn)).toBe(choice === "allow-once");
+        expect(consumeHostShellExecutionPermit(spawn)).toBe(false);
+      }
+    } finally {
+      gate.disposeAll();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("two stage sessions' cards are open at once, each names its stage, and deciding one leaves the other pending", async () => {
     registerRunSession(RUN, "plan-session", { stageId: "plan", stageName: "Plan", lane: "attended" });
     registerRunSession(RUN, "build-session", { stageId: "build", stageName: "Build", lane: "attended" });

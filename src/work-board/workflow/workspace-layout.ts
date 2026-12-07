@@ -23,13 +23,9 @@ export const isIgnoreFolder = (name: string): boolean => name === "_ignore" || n
 
 const sha256 = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
 
-/** `<name≤24, [a-z0-9-]>-<8 hex of sha256(canonical root)>`, or `board-<itemId>` with no project. */
-function projectSlug(canonicalRoot: string | undefined, itemId: number): string {
-  if (canonicalRoot === undefined) return `board-${itemId}`;
-  const root = canonicalRoot.replace(/\\/g, "/").replace(/\/+$/u, "");
-  const name = basename(root).toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24).replace(/-+$/u, "") || "project";
-  return `${name}-${sha256(root).slice(0, 8)}`;
-}
+const PROJECT_HASH_ALPHABET = "abcdefghijklmnop";
+
+const projectPathKey = (root: string): string => root.replace(/\\/g, "/").replace(/\/+$/u, "");
 
 /** 12 characters of `[a-z0-9]`; the run id itself never enters a path or a branch name. */
 const branchSlug = (runId: string): string => sha256(runId).slice(0, 12);
@@ -50,5 +46,21 @@ export function runBranch(runId: string): string {
 }
 
 export function runRootOf(aveHome: string, canonicalProjectRoot: string | undefined, itemId: number, runId: string): string {
-  return join(aveHome, WORKTREES_DIR, projectSlug(canonicalProjectRoot, itemId), runSlug(itemId, runId));
+  // Encode each nibble as a letter so the project hash cannot form a digit run in approval text or tool output.
+  const project = canonicalProjectRoot === undefined ? `board-${itemId}`
+    : `workspace_${sha256(projectPathKey(canonicalProjectRoot)).slice(0, 16)
+      .replace(/[0-9a-f]/gu, digit => PROJECT_HASH_ALPHABET[Number.parseInt(digit, 16)])}`;
+  return join(aveHome, WORKTREES_DIR, project, runSlug(itemId, runId));
+}
+
+/** Exact former paths, used when recognizing owned workspaces already on disk. */
+export function legacyRunRootsOf(aveHome: string, canonicalProjectRoot: string, itemId: number, runId: string): string[] {
+  const root = projectPathKey(canonicalProjectRoot);
+  const name = basename(root).toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24).replace(/-+$/u, "") || "project";
+  const hash = sha256(root);
+  const slug = runSlug(itemId, runId);
+  return [
+    join(aveHome, WORKTREES_DIR, `${name}-${hash.slice(0, 8)}`, slug),
+    join(aveHome, WORKTREES_DIR, `workspace_${hash.slice(0, 16)}`, slug),
+  ];
 }

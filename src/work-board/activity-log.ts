@@ -17,8 +17,12 @@ export interface ActivityEvent {
     | "run-executed"
     | "run-denied"
     | "run-failed"
+    | "run-needs-attention"
     | "run-cancelled";
   itemId?: number;
+  runId?: string;
+  stageId?: string;
+  attempt?: number;
   title?: string;
   from?: string;
   to?: string;
@@ -34,7 +38,8 @@ export type ActivityStorage = Pick<
 export async function appendActivity(
   storage: ActivityStorage,
   event: Omit<ActivityEvent, "ts"> & { ts?: string },
-): Promise<void> {
+  isCurrent?: () => boolean,
+): Promise<boolean> {
   const full: ActivityEvent = {
     ...event,
     ts: event.ts ?? new Date().toISOString(),
@@ -44,7 +49,23 @@ export async function appendActivity(
   const prior = (await storage.exists(ACTIVITY_FILE))
     ? await storage.readText(ACTIVITY_FILE)
     : "";
+  if (event.kind === "run-needs-attention" && [...activityEvents(prior)].some(previous =>
+    previous.kind === event.kind && previous.itemId === event.itemId && previous.runId === event.runId &&
+    previous.stageId === event.stageId && previous.attempt === event.attempt)) return false;
+  if (isCurrent?.() === false) return false;
   await storage.write(ACTIVITY_FILE, prior + line);
+  return true;
+}
+
+function* activityEvents(text: string): Generator<ActivityEvent> {
+  for (const line of parseJsonlLines(text)) {
+    try {
+      const parsed = JSON.parse(line) as ActivityEvent | null;
+      if (parsed && typeof parsed === "object") yield parsed;
+    } catch {
+      // Readers ignore torn or malformed lines.
+    }
+  }
 }
 
 /** Keep file order and skip malformed or torn lines so partial writes cannot abort reports. */
@@ -54,17 +75,7 @@ export async function readActivity(
 ): Promise<ActivityEvent[]> {
   if (!(await storage.exists(ACTIVITY_FILE))) return [];
   const text = await storage.readText(ACTIVITY_FILE);
-  const sinceMs = sinceIso !== undefined ? Date.parse(sinceIso) : undefined;
-  const events: ActivityEvent[] = [];
-  for (const line of parseJsonlLines(text)) {
-    let parsed: ActivityEvent;
-    try {
-      parsed = JSON.parse(line) as ActivityEvent;
-    } catch {
-      continue;
-    }
-    if (sinceMs !== undefined && Date.parse(parsed.ts) < sinceMs) continue;
-    events.push(parsed);
-  }
-  return events;
+  if (sinceIso === undefined) return [...activityEvents(text)];
+  const sinceMs = Date.parse(sinceIso);
+  return [...activityEvents(text)].filter(event => !(Date.parse(event.ts) < sinceMs));
 }
