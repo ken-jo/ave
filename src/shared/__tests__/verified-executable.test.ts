@@ -447,7 +447,8 @@ describe("verified native installations", () => {
     const inspections = nativeFacts.read.mock.calls.length;
     expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).not.toBeNull();
     expect(nativeFacts.read.mock.calls.length).toBeGreaterThan(inspections);
-    const normal = nativeFacts.read.getMockImplementation()!;
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
     nativeFacts.read.mockImplementation((paths: readonly string[]) => normal(paths).map((row: { canonical: string; dacl: { aces: unknown[] } }) =>
       row.canonical === "C:\\Tools" ? { ...row, dacl: { ...row.dacl, aces: [...row.dacl.aces, { type: 0, flags: 0, mask: 0x40, sid: USER }] } } : row));
     expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
