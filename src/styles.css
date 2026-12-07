@@ -99,6 +99,9 @@
   --text-body: var(--type-size-16);
   --text-body--line-height: calc(24 / 16);
   --color-border: hsl(var(--border));
+  /* A line that carries structure (a header rule, a status row's edge): the base border, stepped per scheme where a
+     plane, the main panel or the window sits too close to it. */
+  --color-divider: hsl(var(--divider));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
   /*
@@ -413,6 +416,13 @@
 
   .ave-surface-floating { box-shadow: var(--elevation-floating); }
 
+  /* A window banner is a tint ground: its status colour at `--opacity-subtle` over the popover, opaque, with no border.
+     The colour, not an outline, tells a critical banner from the rest. Its text is the popover foreground: the status
+     colour itself falls under 4.5:1 on its own tint (schemes.test.ts). */
+  .ave-banner-info { background-color: color-mix(in srgb, hsl(var(--info)) var(--opacity-subtle), hsl(var(--popover))); }
+  .ave-banner-warning { background-color: color-mix(in srgb, hsl(var(--warning)) var(--opacity-subtle), hsl(var(--popover))); }
+  .ave-banner-critical { background-color: color-mix(in srgb, hsl(var(--destructive)) var(--opacity-subtle), hsl(var(--popover))); }
+
   /* Height expand/collapse: works by toggling `data-expanded`. The upper bound
      is the optional `--expand-max-h`, which the element or any ancestor may set;
      1200px when none does. Animation interpolates between 0 and that bound.
@@ -467,6 +477,28 @@
     transition-duration: var(--motion-fast);
     transition-timing-function: var(--motion-ease-out);
   }
+  /* Held on the canvas (the title band, marked `data-press-ground="canvas"`), the plate takes the canvas's own pressed
+     ground: the shared sink is solved against the main panel and can land on the canvas itself. */
+  [data-press-ground="canvas"] .ave-press:not(.ave-press-primary):active:not(:disabled, [aria-disabled="true"]) {
+    --plate-top: hsl(var(--canvas-sink));
+    --plate-bottom: hsl(var(--canvas-sink));
+  }
+  /* The one command: the primary gradient over `--depth-primary`. Held, it keeps its own ground (its text is solved
+     against primary, not the sink) and takes the sink's shadow. */
+  .ave-press-primary {
+    --plate-top: hsl(var(--primary-top));
+    --plate-bottom: hsl(var(--primary));
+    --tw-shadow: var(--depth-primary);
+  }
+  .ave-press-primary:active:not(:disabled, [aria-disabled="true"]) {
+    --plate-top: hsl(var(--primary));
+    --plate-bottom: hsl(var(--primary));
+  }
+  /* Composer grow (Motion row 13, a named exception): the field's height follows its text (useTextareaGrow), and the
+     well grows with it. Only the height moves; reduced motion collapses the duration. */
+  .ave-composer-grow {
+    transition: height var(--motion-fast) var(--motion-ease-standard);
+  }
   /* A ghost pressable is flat until hovered, then raised; pressing still sinks. */
   .ave-press-ghost {
     --plate-top: transparent;
@@ -478,6 +510,14 @@
     --plate-top: hsl(var(--raise-top));
     --plate-bottom: hsl(var(--raise-bottom));
     --tw-shadow: var(--depth-raise);
+  }
+  /* A ghost that names its own hover background (`hover:bg-*`: the window close button's red, a calendar day, a danger
+     tint) keeps it: the plate never paints over a caller's state colour, at hover or while held. The press still moves
+     the button down. The doubled class outranks the held and canvas press rules above. */
+  .ave-press-ghost.ave-press-ghost[class*="hover:bg-"]:is(:hover, :active) {
+    --plate-top: transparent;
+    --plate-bottom: transparent;
+    --tw-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent, 0 0 0 0 transparent, inset 0 0 0 0 transparent, inset 0 0 0 0 transparent;
   }
 
   /* Arrival ring for a settings deep link. Scrolling the section into view and
@@ -643,12 +683,15 @@
     --qr-module: 0 0% 0%;
 
     /* Static shape, typography and motion values are applied from theme/design-tokens.ts. */
-    --message-user-border: var(--message-user-fg);
-    --message-user-muted: var(--message-user-fg);
+    /* The user bubble is a shadow-only plate: its edge alias is the plane's edge (ink at the plane edge alpha, a triplet
+       plus alpha inside hsl()), and its muted alias the muted text colour. Neither is ever the full foreground. */
+    --message-user-border: var(--depth-edge-ink) / var(--depth-a-edge);
+    --message-user-muted: var(--muted-foreground);
     --message-user-action: var(--message-user-fg);
     --input-bar-fg: var(--foreground);
     --input-bar-placeholder: hsl(var(--input-bar-fg) / 82%);
-    --input-bar-border: var(--ui-line);
+    /* The input bar's drawn edges (notices, chips, the attach pills) are the base hairline, not the stronger ui line. */
+    --input-bar-border: var(--border);
     --input-bar-focus: var(--ring);
     --input-bar-subtle: var(--muted);
     --input-bar-action: var(--foreground);
@@ -727,6 +770,8 @@
      * on light, ~9% white on dark, so it reads the same weight over any scheme's
      * surface and over glass. The depth recipes keep their own hairline kind. */
     --hairline: rgb(9 9 11 / 0.07);
+    /* A keycap's only edge: a faint lip under it, in its own 18% step (kept apart from the keycap ground). */
+    --kbd-lip: 0 1px 0 0 hsl(var(--kbd-border));
     --surface-hairline-strong: inset 0 0 0 1px hsl(var(--ui-line) / 0.42);
     /* A resting card or plate is the depth plane, `--depth-plane` (docs/DESIGN.md, Depth); this is the overlay's. */
     --elevation-floating:
@@ -869,8 +914,8 @@
     --info: 211.8483 100.0000% 41.3725%;
     --info-foreground: 0.0000 0.0000% 100.0000%;
     --emphasis: 35.0649 100.0000% 15.0980%;
-    --border: 210.0000 2.2727% 82.7451%;
-    --input: 210.0000 2.2727% 82.7451%;
+    --border: 240.0000 2.0408% 90.3922%;
+    --input: 240.0000 2.0408% 90.3922%;
     --ring: 210.0000 28.5714% 5.4902%;
     --ui-line: 210.0000 2.4390% 51.7647%;
     --message-user-bg: 240.0000 2.0408% 90.3922%;
@@ -885,7 +930,8 @@
     --kbd-border: 210.0000 2.2727% 82.7451%;
     --code-bg: 0.0000 0.0000% 97.6471%;
     --code-fg: 210.0000 28.5714% 5.4902%;
-    --code-border: 210.0000 2.2727% 82.7451%;
+    --code-border: 240.0000 2.0408% 90.3922%;
+    --divider: 240.0000 2.0408% 90.3922%;
     --chart-1: 212.4402 92.0705% 44.5098%;
     --chart-2: 137.5610 70.6897% 22.7451%;
     --chart-3: 183.5821 100.0000% 26.2745%;
@@ -916,6 +962,7 @@
     --border-subtle: 240.0000 2.0408% 90.3922%;
     --border-strong: 210.0000 2.5974% 69.8039%;
     --canvas: 0.0000 0.0000% 92.9412%;
+    --canvas-sink: 0.0000 0.0000% 96.0784%;
     --surface-main: 0.0000 0.0000% 96.4706%;
     --sink: 0.0000 0.0000% 90.1961%;
     --sink-soft: 0.0000 0.0000% 93.3333%;
@@ -1125,13 +1172,12 @@
     display: inline-block;
     padding: 0.05rem 0.35rem;
     background-color: hsl(var(--kbd-bg));
-    border: 1px solid hsl(var(--kbd-border));
     border-radius: 0.25rem;
     font-family: var(--font-mono, ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace);
     font-size: 0.85em;
     line-height: 1.2;
     color: hsl(var(--foreground));
-    box-shadow: 0 1px 0 0 hsl(var(--kbd-border));
+    box-shadow: var(--kbd-lip);
   }
 
   /* ── Keyboard focus — themed default ring ─────────────────────────────

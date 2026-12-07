@@ -48,6 +48,7 @@ describe("check-motion-tokens", () => {
         `.b { animation: ave-rise var(--motion-base) var(--motion-ease-out) backwards; }`,
         `.c { transition: none; }`,
         `.ave-anim-expand { transition: max-height var(--motion-slow) var(--motion-ease-standard); }`,
+        `.ave-composer-grow { transition: height var(--motion-fast) var(--motion-ease-standard); }`,
         `.browser-loading-line { animation: ave-browser-loading 1.1s linear infinite; }`,
         `@keyframes ave-rise { from { opacity: 0; transform: translateY(4px); } }`,
         "",

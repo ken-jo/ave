@@ -72,6 +72,7 @@ import { errorMessage } from "../../../shared/error-message.js";
 import { DEFAULT_REQUIRE_EXPLICIT_APPROVAL } from "../../../shared/policy-editability.js";
 import { useAppSettingsControls, useSettingsControls, useSettingsEditor } from "../context/SettingsEditorContext.js";
 import { isRuleSpecifier } from "../../../permissions/rules/rule-specifier.js";
+import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
 
 const DEFAULT_REVIEWER_SETTINGS: PermissionReviewerSettings = {
   mode: "disabled",
@@ -1552,7 +1553,7 @@ export function PermissionsTab({
                 key={opt.value}
                 htmlFor={`exec-mode-${opt.value}-radio`}
                 data-testid={execModeTestId(opt.value)}
-                className={`flex h-auto min-w-0 w-full cursor-pointer items-start justify-start gap-2.5 rounded-md border px-3 py-2 text-left text-body-sm font-normal ${mode === opt.value ? "border-primary bg-primary/(--opacity-subtle) hover:bg-primary/(--opacity-subtle)" : "border-muted hover:border-muted-foreground/(--opacity-medium)"}`}
+                className={`flex h-auto min-w-0 w-full cursor-pointer items-start justify-start gap-2.5 rounded-md border px-3 py-2 text-left text-body-sm font-normal ${mode === opt.value ? `border-transparent ${SELECTED_ROW_RAISE}` : "border-border hover:bg-muted/(--opacity-half)"}`}
               >
                 <RadioGroupItem
                   id={`exec-mode-${opt.value}-radio`}

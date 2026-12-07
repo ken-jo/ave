@@ -220,9 +220,9 @@ export function ApprovalDecisionBar({
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant="danger"
               {...slot(0)}
-              className={`${mainClass} rounded-r-none border-destructive text-destructive hover:bg-destructive/(--opacity-soft)`}
+              className={`${mainClass} rounded-r-none`}
               disabled={disabled[0]}
               data-testid={TEST_IDS.denyButton}
               data-choice={denyChoice}

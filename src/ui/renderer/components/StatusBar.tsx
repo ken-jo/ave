@@ -117,7 +117,7 @@ export function StatusBar(props: StatusBarProps) {
                 type="button"
                 onClick={item.onClick}
                 title={item.tooltip}
-                className={`${chatSurface({ shape: "chip", elevation: "flat" })} flex items-center gap-1 truncate px-1.5 cursor-pointer hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
+                className={`${chatSurface({ shape: "chip", elevation: "flat" })} flex items-center gap-1 truncate px-1.5 cursor-pointer hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
               >
                 {inner}
               </button>

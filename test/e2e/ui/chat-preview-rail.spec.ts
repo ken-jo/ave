@@ -268,7 +268,7 @@ test.describe("chat preview rail", () => {
       // Files is one filtered project tree (315307c02): the written artifact is under Changed, the file only read under Session.
       const changedFilter = ctx.page.getByTestId("chat-side-panel-file-filter-changed");
       await changedFilter.click();
-      await expect(changedFilter).toHaveAttribute("aria-pressed", "true");
+      await expect(changedFilter).toHaveAttribute("aria-checked", "true");
       await expect(rail).toContainText("report.md");
       const fileTree = ctx.page.getByTestId("chat-side-panel-file-tree");
       await expect(fileTree).toBeVisible();

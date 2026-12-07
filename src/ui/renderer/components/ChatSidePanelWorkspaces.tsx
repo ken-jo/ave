@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { Segmented } from "../../../components/ui/segmented.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { navigateBrowserTabAsUser } from "../preview/agent-browser-bridge.js";
@@ -901,14 +902,21 @@ export function FileBrowserWorkspace({
       style={{ width: narrow ? "100%" : actualTreeWidth }} data-testid="chat-side-panel-file-tree">
       <div className="shrink-0 space-y-2 p-2">
         <SearchInput query={query} setQuery={setQuery} placeholder={t("chatPreviewRail.searchPlaceholder")} />
-        {matchedOnly ? null : <div role="group" aria-label={t("chatPreviewRail.fileFilterLabel")} className="flex gap-0.5 rounded-lg bg-muted p-0.5">
-          {(["all", "changed", "session"] as const).map((value) => <button key={value} type="button" aria-pressed={filter === value}
-            data-testid={`chat-side-panel-file-filter-${value}`} onClick={() => setFilter(value)}
-            className={cn("h-7 min-w-0 flex-1 rounded-md px-1 text-dense font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring", filter === value ? "bg-background text-foreground shadow-e1" : "text-muted-foreground hover:text-foreground")}>
-            {t(value === "all" ? "chatPreviewRail.fileFilterAll" : value === "changed" ? "chatPreviewRail.fileFilterChanged" : "chatPreviewRail.fileFilterSession")}
-            {value !== "all" ? <span className="ml-1 tabular-nums">{value === "changed" ? changes.changedFiles.length : changes.sessionFiles.length}</span> : null}
-          </button>)}
-        </div>}
+        {matchedOnly ? null : <Segmented
+          aria-label={t("chatPreviewRail.fileFilterLabel")}
+          fill
+          optionClassName="px-1 text-dense"
+          value={filter}
+          onValueChange={setFilter}
+          options={(["all", "changed", "session"] as const).map((value) => ({
+            value,
+            testId: `chat-side-panel-file-filter-${value}`,
+            label: <>
+              <span className="min-w-0 truncate">{t(value === "all" ? "chatPreviewRail.fileFilterAll" : value === "changed" ? "chatPreviewRail.fileFilterChanged" : "chatPreviewRail.fileFilterSession")}</span>
+              {value !== "all" ? <span className="tabular-nums">{value === "changed" ? changes.changedFiles.length : changes.sessionFiles.length}</span> : null}
+            </>,
+          }))}
+        />}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1.5 pb-2" data-file-tree-scroller="" onKeyDown={(event) => {
         if (event.key === "F6" && previewTarget && !narrow) { event.preventDefault(); detailRef.current?.focus(); }

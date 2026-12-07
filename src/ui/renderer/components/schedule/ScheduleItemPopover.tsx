@@ -6,6 +6,7 @@ import { AlertCircle, Pause, Play, Trash2, X } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Input } from "../../../../components/ui/input.js";
+import { Segmented } from "../../../../components/ui/segmented.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { RepeatKind, RoutineEditPatch, RoutineRecord, RoutineRepeat, RoutineRun } from "../../../../shared/routines-types.js";
@@ -259,20 +260,14 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
             </div>
             <div className="space-y-1">
               <span className="text-micro font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</span>
-              <div className="flex flex-wrap gap-1 rounded-md bg-muted p-1" role="radiogroup" aria-label={t("routinePanel.repeatLabel")}>
-                {REPEATS.map(({ kind, labelKey }) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    role="radio"
-                    aria-checked={form.repeat === kind}
-                    className={`flex-1 rounded px-2 py-1 text-micro ${form.repeat === kind ? "bg-background font-medium shadow-e1" : "text-muted-foreground"}`}
-                    onClick={() => set("repeat", kind)}
-                  >
-                    {t(labelKey)}
-                  </button>
-                ))}
-              </div>
+              <Segmented
+                aria-label={t("routinePanel.repeatLabel")}
+                size="sm"
+                fill
+                value={form.repeat}
+                onValueChange={(kind) => set("repeat", kind)}
+                options={REPEATS.map(({ kind, labelKey }) => ({ value: kind, label: t(labelKey) }))}
+              />
               {form.repeat === "interval" && (
                 <Input type="number" min="1" value={form.intervalMinutes} onChange={(e) => set("intervalMinutes", e.target.value)}
                   aria-label={t("routinePanel.intervalMinutesLabel")} />

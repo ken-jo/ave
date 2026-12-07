@@ -103,7 +103,7 @@ it("Show more reveals the first latest file in the existing Files tab with the C
   await settledSummary(api);
   fireEvent.click(screen.getByRole("button", { name: t("fileEditDiff.summaryShowMore") }));
   await screen.findByTestId("chat-side-panel-file-browser");
-  await waitFor(() => expect(screen.getByRole("button", { name: /^변경|^Changed/ })).toHaveAttribute("aria-pressed", "true"));
+  await waitFor(() => expect(screen.getByRole("radio", { name: /^변경|^Changed/ })).toHaveAttribute("aria-checked", "true"));
   await waitFor(() => expect(screen.getByRole("treeitem", { name: /source-0.ts/ })).toHaveAttribute("aria-selected", "true"));
   expect(screen.getByTestId("turn-change-detail")).toBeVisible();
   expect(screen.getByTestId("latest-turn-summary")).not.toContainElement(screen.getByTestId("turn-change-detail"));

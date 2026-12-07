@@ -38,7 +38,7 @@ function StatCard({ label, count, icon: Icon, onClick, loading, testId }: StatCa
       type="button"
       onClick={onClick}
       data-testid={testId}
-      className="flex flex-col items-start gap-2 rounded-lg border bg-card p-4 text-left transition-colors hover:border-primary/(--opacity-strong) hover:bg-accent/(--opacity-medium) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex flex-col items-start gap-2 rounded-lg border bg-card p-4 text-left transition-colors hover:bg-accent/(--opacity-medium) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="flex items-center gap-2 text-muted-foreground">
         <Icon className="size-4" aria-hidden={true} />
@@ -143,7 +143,7 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
       <button
         type="button"
         onClick={() => onNavigate("marketplace")}
-        className="flex w-full items-center justify-between rounded-md border bg-card px-4 py-3 text-left transition-colors hover:border-primary/(--opacity-strong) hover:bg-accent/(--opacity-medium) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center justify-between rounded-md border bg-card px-4 py-3 text-left transition-colors hover:bg-accent/(--opacity-medium) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="general-tab-marketplace-status"
       >
         <div className="flex items-center gap-3">

@@ -67,8 +67,8 @@ for (const surface of ["main", "side"] as const) {
       await expect(unit.getByTestId("summary-toast")).toHaveCount(1);
       await expect(unit).not.toContainText(/📦|📖|↩/u);
       if (surface === "main") {
-        await expect(unit.getByTestId("ck-btn-view")).toHaveClass(/bg-secondary/);
-        await expect(unit.getByTestId("ck-btn-fork")).toHaveClass(/bg-secondary/);
+        await expect(unit.getByTestId("ck-btn-view")).toHaveClass(/text-secondary-foreground/);
+        await expect(unit.getByTestId("ck-btn-fork")).toHaveClass(/text-secondary-foreground/);
       }
       await expect(root.getByTestId("system-entry")).toHaveCount(0);
       const geometry = await root.evaluate((root) => {

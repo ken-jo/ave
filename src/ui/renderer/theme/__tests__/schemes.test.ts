@@ -38,6 +38,8 @@ const ROLE_CLASS = {
   "surface-sunken": "ground", surface: "ground", "surface-raised": "ground", "surface-overlay": "ground",
   // Depth grounds (docs/DESIGN.md, Depth): every one is in the solver's surface set, so all text clears it.
   canvas: "ground", "surface-main": "ground", sink: "ground", "sink-soft": "ground", "raise-top": "ground", "raise-bottom": "ground",
+  // A button held on the window ground (the title band) is drawn on this.
+  "canvas-sink": "ground",
   "selection-plate": "ground",
   foreground: "text", "card-foreground": "text", "popover-foreground": "text", "muted-foreground": "text",
   "message-user-fg": "text", "code-fg": "text", "link-fg": "text", "secondary-foreground": "text", "accent-foreground": "text",
@@ -54,7 +56,7 @@ const ROLE_CLASS = {
   "file-reference-bg": "ink", "file-selection-bg": "ink",
   // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
   "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
-  border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative",
+  border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative", divider: "decorative",
   "border-subtle": "decorative", "border-strong": "decorative",
   overlay: "decorative",
   // The one shadow ink and the bevel highlight are drawn only at low alpha inside the depth recipes.
@@ -365,6 +367,34 @@ describe("curated color schemes", () => {
         expect(all["selection-plate"]).toBe(all.accent);
       }
     });
+    it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
+      const { surfaces } = resolveTheme(scheme);
+      expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")
+        .toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+    });
+    it(`${scheme.id} keeps a structural divider visible on the plane, the main panel and the window`, () => {
+      // `divider` is the base border stepped per scheme where a plane or the main panel sits too close to it (the 10%
+      // base step alone is 1.001:1 on solarized-dark's plane).
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const divider = (tokens as Record<string, string | undefined>).divider;
+      expect(divider, "divider is resolved").toBeDefined();
+      for (const [ground, triple] of [["card", tokens.card], ["surface-main", surfaces["surface-main"]], ["background", tokens.background]]) {
+        expect(contrastRatio(rgbHex(divider ?? ""), rgbHex(triple)), `divider on ${ground}`).toBeGreaterThanOrEqual(1.1);
+      }
+    });
+    it(`${scheme.id} keeps banner text readable on its tint ground and the critical tint apart from the canvas`, () => {
+      // `.ave-banner-*` (src/styles.css): the status colour at --opacity-subtle (10%) over the popover, mixed in sRGB.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const popover = rgbHex(tokens.popover), text = rgbHex(tokens["popover-foreground"]);
+      for (const status of ["info", "warning", "destructive"] as const) {
+        const tint = over(rgbHex(tokens[status]), popover, 0.1);
+        expect(contrastRatio(text, tint), `text on the ${status} banner`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      const critical = over(rgbHex(tokens.destructive), popover, 0.1);
+      for (const ground of ["canvas", "surface-main"] as const) {
+        expect(contrastRatio(critical, rgbHex(surfaces[ground])), `critical banner apart from ${ground}`).toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      }
+    });
     it(`${scheme.id} leaves danger and approval exactly as they were`, () => {
       const { tokens, glassStatus } = resolveTheme(scheme);
       const keys = ["destructive", "destructive-foreground", "warning", "warning-foreground"] as const;
@@ -446,6 +476,33 @@ describe("curated color schemes", () => {
       const before = contrastRatio(hairline, background);
       const edge = over(rgbHex(surfaces["shadow-ink"]), background, alpha);
       expect(contrastRatio(edge, rgbHex(tokens.card)), scheme.id).toBeGreaterThanOrEqual(before);
+    }
+  });
+  it("draws the base border and the input edge at the 10% step of foreground over background", () => {
+    // An 18% step read as a drawn line wherever a plain `border` sat on a plane; the base border is the quiet edge.
+    for (const scheme of SCHEMES) {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      for (const role of ["border", "input"] as const) {
+        expect(tokens[role], `${scheme.id}/${role}`).toBe(surfaces["border-subtle"]);
+      }
+    }
+  });
+  it("draws the user bubble's edge in the plane's edge ink, never the full foreground, in the stylesheet and for plugins", () => {
+    // Owner card 2026-12-07 (option A): the bubble is a shadow-only plate. The border alias and the plugin name stay, and
+    // take the plane's 1px edge (ink at the plane edge alpha); the muted alias is the muted text colour.
+    const css = readRepoFile("src/styles.css");
+    expect(css).toMatch(/--message-user-border:\s*var\(--depth-edge-ink\) \/ var\(--depth-a-edge\);/);
+    expect(css).toMatch(/--message-user-muted:\s*var\(--muted-foreground\);/);
+    // The light recipe block declares the edge alpha first, the dark shell override second.
+    const [lightAlpha, darkAlpha] = [...css.matchAll(/--depth-a-edge:\s*([\d.]+);/g)].map((match) => Number(match[1]));
+    expect(lightAlpha).toBeGreaterThan(0);
+    expect(darkAlpha).toBeGreaterThan(0);
+    for (const scheme of SCHEMES) {
+      const theme = resolveTheme(scheme);
+      const ink = theme.surfaces[scheme.shell === "dark" ? "depth-lip" : "shadow-ink"].split(" ").join(", ");
+      const plugin = schemeToHostTokens(theme);
+      expect(plugin["--ave-message-user-border"], scheme.id).toBe(`hsla(${ink}, ${scheme.shell === "dark" ? darkAlpha : lightAlpha})`);
+      expect(plugin["--ave-message-user-muted"], scheme.id).toBe(plugin["--ave-fg-muted"]);
     }
   });
   it("paints the glass tint and its opaque fallbacks with the same surface", () => {

@@ -82,6 +82,8 @@ describe("exact tool approval: the shared decision row", () => {
     const { onDecide, record } = renderCard(exactRequest());
     selectDecision("deny-always");
     expect(screen.getByTestId("approval-rule-row")).toHaveTextContent(t("toolApprovalDialog.exactDenyInSettings"));
+    // Deny keeps a visible destructive edge: a width as well as a colour.
+    expect(screen.getByTestId(TEST_IDS.denyButton).className.split(/\s+/)).toEqual(expect.arrayContaining(["border", "border-destructive", "text-destructive"]));
     fireEvent.click(screen.getByTestId(TEST_IDS.denyButton));
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ decision: "deny", scope: "persistent" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledWith("deny-once"));

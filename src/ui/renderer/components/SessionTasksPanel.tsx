@@ -161,7 +161,7 @@ export function SessionTasksPanel({
             over an empty toast reserve whenever there was nothing to notify. */}
         <button
           type="button"
-          className={`${chatSurface({ shape: "chip", elevation: "flat" })} inline-flex min-w-10 shrink items-center gap-1 px-1.5 tabular-nums text-warning hover:bg-muted focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus ${
+          className={`${chatSurface({ shape: "chip", elevation: "flat" })} inline-flex min-w-10 shrink items-center gap-1 px-1.5 tabular-nums text-warning hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
             open ? "bg-warning/(--opacity-subtle)" : ""
           }`}
           data-testid="session-tasks-panel"

@@ -88,6 +88,7 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
       <div
         data-testid="custom-titlebar-plain"
         className="flex h-(--chrome-band-height) min-w-0 shrink-0 items-center gap-(--chrome-gap) bg-canvas text-foreground select-none"
+        data-press-ground="canvas"
         style={{
           paddingLeft: `${Math.max(BAND_EDGE_PAD, leadClearance)}px`,
           paddingRight: `${BAND_EDGE_PAD}px`,
@@ -117,6 +118,7 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
       <div
         data-testid="custom-titlebar-darwin"
         className="ave-glass-clear relative flex h-(--chrome-band-height) min-w-0 shrink-0 items-center gap-(--chrome-gap) bg-canvas text-foreground select-none"
+        data-press-ground="canvas"
         style={{
           paddingLeft: `${Math.max(BAND_LEAD_PAD_DARWIN, leadClearance)}px`,
           paddingRight: `${BAND_EDGE_PAD}px`,
@@ -181,6 +183,7 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
       data-testid="custom-titlebar"
       data-window-controls={leading ? "leading" : "trailing"}
       className="ave-glass-clear relative flex h-(--chrome-band-height) min-w-0 shrink-0 items-center gap-(--chrome-gap) bg-canvas text-foreground select-none"
+      data-press-ground="canvas"
       style={{
         paddingLeft: `${Math.max(leading ? BAND_LEAD_PAD_LINUX : BAND_EDGE_PAD, leadClearance)}px`,
         paddingRight: leading ? `${BAND_EDGE_PAD}px` : undefined,
