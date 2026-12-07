@@ -42,6 +42,7 @@ describe("useTextareaGrow", () => {
       heights.push(value);
       this.setProperty("height", value);
     });
+    field.dispatchEvent(new Event("input", { bubbles: true }));
     rerender(<Field text={"one\ntwo\nthree"} />);
     // Collapse to measure, back to where it was (no transition), then to the new height with the transition on.
     expect(heights).toEqual(["auto", "32px", "84px"]);
@@ -56,5 +57,40 @@ describe("useTextareaGrow", () => {
     const field = getByTestId("field") as HTMLTextAreaElement;
     rerender(<Field text="ab" />);
     expect(field.style.height).toBe("32px");
+  });
+});
+
+describe("useTextareaGrow — only typing moves", () => {
+  it("sets a text that did not come from typing (a restored draft, a session switch) at once, with no start height", () => {
+    let content = 32;
+    scrollHeight.mockImplementation(() => content);
+    const { getByTestId, rerender } = render(<Field text="a" />);
+    const field = getByTestId("field") as HTMLTextAreaElement;
+    const heights: string[] = [];
+    vi.spyOn(field.style, "height", "set").mockImplementation(function (this: CSSStyleDeclaration, value: string) {
+      heights.push(value);
+      this.setProperty("height", value);
+    });
+    content = 84;
+    rerender(<Field text={"restored\ndraft\nhere"} />);
+    // No step back to the old height: nothing for the transition to run from.
+    expect(heights).toEqual(["auto", "84px"]);
+  });
+
+  it("re-measures at once when the field's width changes", () => {
+    let content = 32;
+    scrollHeight.mockImplementation(() => content);
+    let resize: ResizeObserverCallback | null = null;
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(cb: ResizeObserverCallback) { resize = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    try {
+      const { getByTestId } = render(<Field text="a long wrapped line" />);
+      const field = getByTestId("field") as HTMLTextAreaElement;
+      content = 52;
+      resize?.([{ contentRect: { width: 120 } } as ResizeObserverEntry], {} as ResizeObserver);
+      expect(field.style.height).toBe("52px");
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
   });
 });
