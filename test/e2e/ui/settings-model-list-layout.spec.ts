@@ -110,6 +110,9 @@ for (const mode of ['dark', 'light'] as const) {
       const content = settingsPage.locator('[data-slot="select-content"]');
       await expect(content).toBeVisible({ timeout: 10_000 });
       await expect(content.locator('[data-slot="select-item"]').first()).toBeVisible();
+      // The popup enters scaled (the shared float animation); its geometry is its resting box only once that settles.
+      await content.evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished))
+        .then(() => undefined));
 
       const measure = () => {
         const node = document.querySelector('[data-slot="select-content"]') as HTMLElement | null;
