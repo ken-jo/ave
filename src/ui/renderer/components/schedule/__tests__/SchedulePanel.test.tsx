@@ -67,6 +67,19 @@ describe("SchedulePanel", () => {
     });
   });
 
+  it("floats its empty card and its day add button on the floating elevation alone, with no border beside the shadow", async () => {
+    const api = makeApi({ routines: [] });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    const empty = await view.findByTestId("schedule-empty");
+    const floating = [empty.firstElementChild, view.getAllByTestId("schedule-day-add")[0]];
+    for (const el of floating) {
+      if (!(el instanceof HTMLElement)) throw new Error("no floating element");
+      const tokens = el.className.split(/\s+/);
+      expect(tokens).toEqual(expect.arrayContaining(["bg-popover", "shadow-[var(--elevation-floating)]"]));
+      expect(tokens.filter((token) => /^border(?:-|$)|^shadow-e\d/.test(token))).toEqual([]);
+    }
+  });
+
   it("draws occurrences and past runs as chips with their status", async () => {
     const api = makeApi({
       routines: [routine()],

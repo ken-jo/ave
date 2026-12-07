@@ -103,8 +103,9 @@ function rangeLabel(mode: ScheduleViewMode, days: readonly Date[], anchor: Date)
 /** A scheduled chip, and the legend's swatch for it: the same dashed edge. */
 const SCHEDULED_EDGE = "border-dashed border-border-strong bg-background text-foreground";
 
-/** A chip's look by status. Every chip names its status in its label, and scheduled, done, running and paused each have an
- * icon of their own (StatusIcon), so an edge is never the only cue; no chip draws a full-foreground line (docs/DESIGN.md, Depth
+/** A chip's look by status. Every chip names its status in its accessible name (the `aria-label`); a sighted user reads it
+ * from the chip's icon (StatusIcon: scheduled, done, running and paused each have their own) together with its edge, so an
+ * edge is never the only cue; no chip draws a full-foreground line (docs/DESIGN.md, Depth
  * rule 7). Done is a settled tint, running is the loader in the neutral working tone, and the dashed and dotted edges of
  * scheduled, paused and lost items take the strong border step. Danger (failed) and the approval colour (skipped, missed) keep
  * their edges. */
@@ -485,7 +486,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                 {/* The slot click is a pointer shortcut; keyboard users add through this button, shown when focused. */}
                 <button
                   type="button"
-                  className="pointer-events-none absolute left-1 top-1 z-20 rounded border bg-background px-2 py-1 text-micro opacity-0 shadow-e1 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                  className="pointer-events-none absolute left-1 top-1 z-20 rounded bg-popover px-2 py-1 text-micro opacity-0 shadow-[var(--elevation-floating)] focus-visible:pointer-events-auto focus-visible:opacity-100"
                   onClick={(e) => { e.stopPropagation(); setCreate({ at: new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9) }); }}
                   data-testid="schedule-day-add"
                 >
@@ -511,7 +512,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                     <PopoverTrigger asChild>
                       <button
                         type="button"
-                        className="absolute right-0.5 z-10 rounded border bg-background px-1 text-tiny font-semibold shadow-e1"
+                        className="absolute right-0.5 z-10 rounded bg-popover px-1 text-tiny font-semibold shadow-[var(--elevation-floating)]"
                         style={{ top: o.top + CHIP_PX + 2 }}
                         onClick={(e) => e.stopPropagation()}
                         data-testid="schedule-more"
@@ -714,7 +715,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
 
       {loaded && visibleCount === 0 && invalid.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center" data-testid="schedule-empty">
-          <EmptyState align="center" className="pointer-events-auto max-w-sm rounded-lg border bg-background p-5 shadow-e3"
+          <EmptyState align="center" className="pointer-events-auto max-w-sm rounded-lg bg-popover p-5 shadow-[var(--elevation-floating)]"
             title={t("schedulePanel.emptyTitle")} description={t("schedulePanel.emptyHint")}
             action={{ label: t("schedulePanel.add"), icon: <Plus className="h-3.5 w-3.5" aria-hidden="true" />, onClick: () => setCreate({}) }} />
         </div>
@@ -727,7 +728,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         </div>
       )}
       {notice && (
-        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md border bg-background px-3 py-2 text-micro shadow-e3">
+        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md bg-popover px-3 py-2 text-micro shadow-[var(--elevation-floating)]">
           <span className="min-w-0 flex-1">{notice}</span>
           <button type="button" aria-label={t("routinePanel.closeAriaLabel")} onClick={() => setNotice("")}>✕</button>
         </div>
