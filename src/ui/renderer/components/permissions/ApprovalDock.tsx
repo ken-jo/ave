@@ -176,6 +176,83 @@ function useComposerClearance(rootRef: { readonly current: HTMLElement | null },
   return { clearance: active ? clearance : null, stackedRef };
 }
 
+/** The narrowest card, in rem, that still sits beside the scope's floating lane; a narrower pane stacks the lane above it. */
+const MIN_CARD_BESIDE_LANE_REM = 24;
+/** Set on the scope while the lane must end above the card; FloatingRightLane reads it as its bottom inset. */
+const LANE_RESERVE_PROPERTY = "--approval-dock-lane-reserve";
+
+/** Keeps the card and its scope's floating lane (host and extension cards) apart by layout. In a wide pane the card ends left
+ * of the lane, keeping its left edge in line with the composer; in a narrow one the lane ends above the card. Returns the
+ * card's horizontal insets in px, or `null` when the default insets already clear the lane. */
+function useLaneAvoidance(rootRef: { readonly current: HTMLElement | null }, active: boolean) {
+  const [insets, setInsets] = useState<{ left: number; right: number } | null>(null);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const scope = approvalScopeOf(root);
+    if (!active || !root || !scope) return;
+    const box = (root.offsetParent as HTMLElement | null) ?? root.parentElement;
+    if (!box) return;
+    let reserved = false;
+    const release = () => {
+      if (reserved) scope.style.removeProperty(LANE_RESERVE_PROPERTY);
+      reserved = false;
+    };
+    const measure = () => {
+      const lane = scope.querySelector<HTMLElement>('[data-testid="floating-right-lane"]');
+      const occupants = lane
+        ? [...lane.children].map((child) => child.getBoundingClientRect()).filter((rect) => rect.width > 0 && rect.height > 0)
+        : [];
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const gap = 0.5 * rem;
+      const inset = 0.75 * rem;
+      const boxRect = box.getBoundingClientRect();
+      const laneLeft = Math.min(...occupants.map((rect) => rect.left));
+      const maxWidth = Number.parseFloat(getComputedStyle(root).maxWidth);
+      const naturalWidth = Math.min(Number.isFinite(maxWidth) ? maxWidth : Number.POSITIVE_INFINITY, boxRect.width - 2 * inset);
+      const naturalRight = boxRect.left + (boxRect.width + naturalWidth) / 2;
+      if (!lane || occupants.length === 0 || naturalRight + gap <= laneLeft) {
+        release();
+        setInsets(null);
+        return;
+      }
+      if (laneLeft - gap - (boxRect.left + inset) >= MIN_CARD_BESIDE_LANE_REM * rem) {
+        release();
+        const left = Math.round(Math.max(inset, (boxRect.width - naturalWidth) / 2));
+        const right = Math.round(boxRect.right - laneLeft + gap);
+        setInsets((current) => (current?.left === left && current.right === right ? current : { left, right }));
+        return;
+      }
+      setInsets(null);
+      const laneBox = (lane.offsetParent as HTMLElement | null) ?? lane.parentElement ?? lane;
+      const reserve = Math.max(0, Math.round(laneBox.getBoundingClientRect().bottom - root.getBoundingClientRect().top + gap));
+      scope.style.setProperty(LANE_RESERVE_PROPERTY, `${reserve}px`);
+      reserved = true;
+    };
+    measure();
+    let frame = 0;
+    const schedule = () => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
+    // Lane occupants come and go with host and extension requests anywhere in the scope.
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(scope, { childList: true, subtree: true });
+    const resizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    resizes?.observe(box);
+    resizes?.observe(root);
+    return () => {
+      if (frame !== 0) cancelAnimationFrame(frame);
+      mutations.disconnect();
+      resizes?.disconnect();
+      release();
+    };
+  }, [active, rootRef]);
+  return active ? insets : null;
+}
+
 function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
   return scope?.querySelector<HTMLElement>(testIdSelector(TEST_IDS.questionOverlay)) ?? null;
 }
@@ -223,6 +300,7 @@ export function ApprovalDock({
   const rootRef = useRef<HTMLElement>(null);
   const { clearance, stackedRef } = useComposerClearance(rootRef, requestId !== null);
   const stacked = clearance !== null;
+  const laneInsets = useLaneAvoidance(rootRef, requestId !== null);
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.
   const scopeRef = useRef<HTMLElement | null>(null);
@@ -376,8 +454,8 @@ export function ApprovalDock({
       data-pip-reservation
       className={`${chatSurface({ elevation: "signal" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-hidden text-input-bar-foreground`}
       style={{
-        left: "max(0.75rem, env(safe-area-inset-left, 0px))",
-        right: "max(0.75rem, env(safe-area-inset-right, 0px))",
+        left: laneInsets === null ? "max(0.75rem, env(safe-area-inset-left, 0px))" : `${laneInsets.left}px`,
+        right: laneInsets === null ? "max(0.75rem, env(safe-area-inset-right, 0px))" : `${laneInsets.right}px`,
         width: "auto",
         ...(stacked ? {
           bottom: `${clearance}px`,

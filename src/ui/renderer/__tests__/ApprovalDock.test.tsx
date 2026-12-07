@@ -670,6 +670,41 @@ describe("ApprovalDock", () => {
     });
   });
 
+  it("keeps the card clear of the floating lane card: beside it in a wide pane, below it in a narrow one", () => {
+    let paneWidth = 1400;
+    const laneCardWidth = 368;
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, paneWidth, 800);
+      if (this.dataset.testid === "lane-card") return new DOMRect(Math.max(16, paneWidth - 16 - laneCardWidth), 8, Math.min(laneCardWidth, paneWidth - 32), 300);
+      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(0, 500, paneWidth, 280);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    const pane = () => (
+      <main data-testid="pane" data-approval-scope>
+        <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+        <ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} />
+      </main>
+    );
+    try {
+      const wide = render(pane());
+      const laneLeft = paneWidth - 16 - laneCardWidth;
+      // The card's right edge ends a gap short of the lane card's left edge; the lane keeps its full height.
+      expect(wide.getByTestId(TEST_IDS.approvalDock).style.right).toBe(`${paneWidth - laneLeft + 8}px`);
+      expect(wide.getByTestId(TEST_IDS.approvalDock).style.left).toBe("12px");
+      expect(wide.getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve")).toBe("");
+      wide.unmount();
+
+      paneWidth = 420;
+      const narrow = render(pane());
+      // No room beside the lane: the lane ends a gap above the card's top edge instead.
+      expect(narrow.getByTestId(TEST_IDS.approvalDock).style.right).toBe("max(0.75rem, env(safe-area-inset-right, 0px))");
+      expect(narrow.getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve")).toBe(`${800 - 500 + 8}px`);
+      narrow.unmount();
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it("blockingSurfaceCovers: a card in the composer's own surface covers it, one in another surface does not, a modal always does", () => {
     render(
       <main data-testid={TEST_IDS.routeCanvas}>
