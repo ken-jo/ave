@@ -1,6 +1,7 @@
 // Prefer recent user intent over tool-input purpose text for high-risk approval suggestions.
 import { maskSensitiveData } from "../../audit/dlp-filter.js";
 import { t } from "../../i18n/index.js";
+import { ownWords } from "../../shared/conversation-title.js";
 import type { ApprovalPurposeSuggestion } from "../../shared/permission-review-status.js";
 import type { ToolPermissionContext } from "../executor.js";
 
@@ -52,7 +53,8 @@ export function buildApprovalPurposeSuggestion(
   finalInput: Record<string, unknown>,
   context: ToolPermissionContext,
 ): ApprovalPurposeSuggestion | undefined {
-  const userIntent = cleanApprovalPurposeText(context.userIntent, 220);
+  // Pasted text is material, not the request; the purpose quotes what the person typed.
+  const userIntent = cleanApprovalPurposeText(typeof context.userIntent === "string" ? ownWords(context.userIntent) : undefined, 220);
   if (userIntent) {
     return {
       text: purposeSentenceFromIntent(userIntent),

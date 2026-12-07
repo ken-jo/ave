@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
-import { initialToolTrustOrigin, summarizePermissionUserIntent,
+import { initialToolTrustOrigin, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -182,9 +182,7 @@ async function runTurnInSpan(
     if (options.originSource) memoryCaptureTaint.add("overlay-origin");
     // An admitted, session-bound remote controller is the user (owner decision 2026-11-02): its turn enters the permission tree with keyboard provenance.
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
-    const toolTrustOrigin = attachmentParts.length > 0
-      ? "file-content"
-      : initialToolTrustOrigin(permissionInputOrigin, turnInput);
+    const toolTrustOrigin = turnStartToolTrustOrigin(permissionInputOrigin, turnInput, attachmentParts);
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string } = {
       toolTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
     };

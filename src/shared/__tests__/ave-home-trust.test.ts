@@ -15,19 +15,22 @@ vi.mock("../windows-path-facts.js", async (original) => {
       : (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown)(paths, options) };
 });
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { homedir, tmpdir } from "node:os";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { _resetAveHomePrivacyForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
+import { _resetAveHomePrivacyForTest, _resumeWindowsHomeBoundaryRunsForTest, _setWindowsHomeRepairBudgetForTest, _setWindowsHomeScanTimeoutForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, parseStaleHomeInheritance, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
 import * as configurationAccess from "../ave-home-configuration-access.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../ave-home-configuration-access.js";
 import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
 import {
   _resetAveHomeTrustForTest,
+  AVE_HOME_INHERITANCE_KEY,
   AVE_HOME_INPUT_MAX_BYTES,
   approveAveHomeTrustItems,
   batchAveHomeInputWritesSync,
@@ -37,6 +40,7 @@ import {
   readAveHomeTreeDigestSync,
   removeNoFollow,
   evaluateAveHomeTrustAtBoot,
+  finishAveHomeInheritanceScan,
   getAveHomeTrustReview,
   isAveHomeTrustPendingAtBoot,
   readAveHomeEntrySync,
@@ -44,6 +48,7 @@ import {
   recordAveHomeInputWriteSync,
   removeAveHomeTrustItem,
   repairAveHomeTrustItemAccess,
+  setAveHomeTrustReviewChangeListener,
   summarizeAveHomeInput,
 } from "../ave-home-trust.js";
 import * as aveHome from "../ave-home.js";
@@ -57,7 +62,9 @@ import { guardAtomicWrite } from "../../lib/atomic-file.js";
 import { updatePermissionsFile } from "../../permissions/permissions-store.js";
 import { storedFileRulesLocation, updateProjectRulesFile } from "../../permissions/rules/project-rule-files.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
-import type { WindowsDaclFacts } from "../windows-path-facts.js";
+import { readWindowsDacls, type WindowsDaclFacts } from "../windows-path-facts.js";
+import { win32SystemBinary } from "../windows-system-path.js";
+import { windowsPowerShellEnv } from "../windows-powershell-env.js";
 import type { WorkflowRunRecord } from "../workflow-template-types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
@@ -94,7 +101,15 @@ function boot(dir: string): ReturnType<typeof evaluateAveHomeTrustAtBoot> {
   _resetAveHomePrivacyForTest();
   const privacy = ensureAveHomePrivate(dir);
   migrateAveHomeConfiguration(dir, privacy);
-  return evaluateAveHomeTrustAtBoot(dir);
+  return evaluateAveHomeTrustAtBoot(dir, privacy.enforcement === "win32-dacl" ? privacy.staleScan : undefined);
+}
+
+/** One boot whose stale-inheritance scan reported `scan` instead of what the real scan found. */
+function bootWithScan(dir: string, scan: Parameters<typeof evaluateAveHomeTrustAtBoot>[1]): ReturnType<typeof evaluateAveHomeTrustAtBoot> {
+  _resetAveHomeTrustForTest();
+  _resetAveHomePrivacyForTest();
+  migrateAveHomeConfiguration(dir, ensureAveHomePrivate(dir));
+  return evaluateAveHomeTrustAtBoot(dir, scan);
 }
 
 /** The manifest keys a name the way the platform compares names: case-folded on Windows, as written elsewhere. */
@@ -697,7 +712,7 @@ describe("Windows owner and ACL overlay", () => {
     expect(ownerThenRead.withdrawn.get("skills/notes")).toBe("foreign-owner");
   });
 
-  it("offers a permission repair, never removal or approval, for a read-only foreign entry, and keeps it withdrawn after", () => {
+  it("offers a permission repair, never removal or approval, for a read-only foreign entry, and keeps it withdrawn after", async () => {
     const dir = home();
     put(dir, "agents.custom.md", "# custom");
     boot(dir);
@@ -716,8 +731,8 @@ describe("Windows owner and ACL overlay", () => {
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-read", approvable: false });
       expect(() => approveAveHomeTrustItems(review.snapshotId, ["memories/MEMORY.md"]))
         .toThrowError(expect.objectContaining({ code: "not-approvable", message: expect.stringContaining("repair its permissions") }));
-      expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "agents.custom.md")).toThrowError(expect.objectContaining({ code: "not-repairable" }));
-      repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md");
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "agents.custom.md")).rejects.toThrowError(expect.objectContaining({ code: "not-repairable" }));
+      await repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md");
       expect(repair).toHaveBeenCalledWith(dir, ["memories", "MEMORY.md"]);
       expect(readFileSync(memory, "utf8")).toBe("user notes");
       // R1: the clean evidence read now does not restore trust this run; the row says so until the next boot.
@@ -730,7 +745,7 @@ describe("Windows owner and ACL overlay", () => {
     }
   });
 
-  it("reports a repair that left another account's access in place", () => {
+  it("reports a repair that left another account's access in place", async () => {
     const dir = home();
     put(dir, "agents.custom.md", "# custom");
     boot(dir);
@@ -744,7 +759,7 @@ describe("Windows owner and ACL overlay", () => {
       const review = getAveHomeTrustReview();
       if (!review) throw new Error("The review is unavailable");
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-access" });
-      expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).rejects.toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
       expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
     } finally {
       setProcessPlatform(platform);
@@ -1084,4 +1099,335 @@ describe("workflow run file", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).runs.map((entry: { runId: string }) => entry.runId)).toEqual(["standing"]);
     expect(await board.getRun(standing)).toMatchObject({ status: "found", run: { runId: "standing" } });
   }, 240_000);
+});
+
+describe("stale inherited access across the home", () => {
+  const users = "S-1-5-32-545";
+  /** A staging parent that owns its inheritance: only the user's full control and the Users group's read pass down, whatever the temp volume grants. */
+  function powershellAt(script: string, target: string): void {
+    execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${script}`],
+      { windowsHide: true, stdio: "pipe", env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: target }) });
+  }
+  function ownStaging(staging: string): void {
+    // The whole DACL in one write: `icacls /inheritance:r /grant:r` has left a runner's inherited entries in place.
+    powershellAt(`$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;'+$u+')(A;OICI;0x1200a9;;;${users})', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)`, staging);
+    const facts = readWindowsDacls([staging])[0];
+    expect(facts?.dacl?.protected).toBe(true);
+    expect(new Set(facts?.dacl?.aces.map((ace) => ace.sid))).toEqual(new Set([facts?.currentUserSid, users]));
+  }
+
+  it("reads the boundary's scan result", () => {
+    expect(parseStaleHomeInheritance("0 0 0")).toEqual({});
+    expect(parseStaleHomeInheritance("14 1 1|sessions|audit")).toEqual({
+      stale: { reason: "foreign-access", count: 14, paths: ["sessions", "audit"] }, stop: "budget" });
+    expect(parseStaleHomeInheritance("1 0 0|logs/day")).toEqual({ stale: { reason: "foreign-read", count: 1, paths: ["logs/day"] } });
+    expect(parseStaleHomeInheritance("0 2 0")).toEqual({ stop: "error" });
+    expect(() => parseStaleHomeInheritance("x")).toThrow();
+  });
+
+  /** A legacy home with clean evidence: the one-click approval is offered unless the inheritance scan says otherwise. */
+  function legacyHome(): string {
+    const dir = home();
+    put(dir, "mcp/servers.json", SERVERS);
+    put(dir, "AGENTS.md", "# instructions");
+    return dir;
+  }
+
+  it("keeps extensions confined and shows the whole-folder row when the scan could not read every entry", () => {
+    const dir = legacyHome();
+    expect(bootWithScan(dir, {}).pending).toBe(true);
+    expect(getAveHomeTrustReview()?.approveAllOffered).toBe(true);
+
+    expect(bootWithScan(dir, { stop: "error" }).pending).toBe(true);
+    const review = getAveHomeTrustReview();
+    expect(review?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ scope: "home", reason: "inheritance-unchecked", approvable: false });
+    expect(review?.approveAllOffered).toBe(false);
+
+    const fresh = home();
+    expect(bootWithScan(fresh, { stop: "error" })).toMatchObject({ pending: true });
+    expect(isAveHomeTrustPendingAtBoot()).toBe(true);
+  });
+
+  it("finishes a scan stopped at its boot time limit after boot and adds what it finds to the review", async () => {
+    const dir = legacyHome();
+    expect(bootWithScan(dir, { stop: "budget" }).pending).toBe(true);
+    expect(getAveHomeTrustReview()?.approveAllOffered).toBe(false);
+    const scanned: string[] = [];
+    await finishAveHomeInheritanceScan(async (target) => {
+      scanned.push(target);
+      return { stale: { reason: "foreign-read", count: 3, paths: ["sessions", "workspace/a"] } };
+    });
+    expect(scanned).toEqual([resolve(dir)]);
+    const review = getAveHomeTrustReview();
+    expect(review?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "foreign-read", summary: "sessions, workspace/a, +1" });
+    expect(review?.approveAllOffered).toBe(false);
+
+    bootWithScan(dir, { stop: "budget" });
+    await finishAveHomeInheritanceScan(async () => { throw new Error("scan failed"); });
+    expect(getAveHomeTrustReview()?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "inheritance-unchecked" });
+
+    bootWithScan(dir, { stop: "budget" });
+    await finishAveHomeInheritanceScan(async () => ({}));
+    const clean = getAveHomeTrustReview();
+    expect(clean?.rows.some((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    expect(clean?.approveAllOffered).toBe(true);
+  });
+
+  it("tells the host the review changed when a late scan finishes, and drops a finding about a review a later boot replaced", async () => {
+    const dir = legacyHome();
+    const changed = vi.fn();
+    setAveHomeTrustReviewChangeListener(changed);
+    try {
+      bootWithScan(dir, { stop: "budget" });
+      await finishAveHomeInheritanceScan(async () => ({ stale: { reason: "foreign-read", count: 1, paths: ["sessions"] } }));
+      expect(changed).toHaveBeenCalledTimes(1);
+
+      bootWithScan(dir, { stop: "budget" });
+      let release: (scan: { stale: { reason: "foreign-read"; count: number; paths: string[] } }) => void = () => undefined;
+      const late = finishAveHomeInheritanceScan(() => new Promise((resolveScan) => { release = resolveScan; }));
+      // Another evaluation of the same home replaces the review while the scan runs.
+      bootWithScan(dir, {});
+      release({ stale: { reason: "foreign-read", count: 1, paths: ["sessions"] } });
+      await late;
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(getAveHomeTrustReview()?.rows.some((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    } finally {
+      setAveHomeTrustReviewChangeListener();
+    }
+  });
+
+  it("does not repeat the whole-home scan when the boot scan finished", async () => {
+    const dir = legacyHome();
+    bootWithScan(dir, {});
+    const scan = vi.fn(async () => ({}));
+    await finishAveHomeInheritanceScan(scan);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === "win32")("detects a stale inherited allow on an unlisted subtree and clears it with one repair", async () => {
+    const dir = home();
+    const root = resolve(dir);
+    // Fixtures only: the home under test is a temp directory, never the real Ave folder.
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    expect(root.toLowerCase()).not.toBe(resolve(homedir(), ".ave").toLowerCase());
+    const icacls = (...args: string[]) => execFileSync(win32SystemBinary("icacls"), [...args, "/q"], { windowsHide: true, stdio: "pipe" });
+    const daclOf = (path: string) => readWindowsDacls([path])[0]?.dacl;
+    const sid = readWindowsDacls([root])[0]?.currentUserSid;
+    if (!sid) throw new Error("no current user SID");
+    // A staged tree inherits another account's read from its staging parent, then moves into the home keeping that inherited entry.
+    const staging = join(dirname(root), "staging");
+    put(staging, "archive/day/one.jsonl", "{}");
+    put(staging, "sealed/two.jsonl", "{}");
+    ownStaging(staging);
+    renameSync(join(staging, "archive"), join(root, "archive"));
+    const kept = put(dir, "kept/explicit.txt", "kept");
+    icacls(kept, "/grant", `*${users}:(R)`);
+    mkdirSync(join(root, "vault"));
+    icacls(join(root, "vault"), "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`);
+    renameSync(join(staging, "sealed"), join(root, "vault", "sealed"));
+    const inherited = daclOf(join(root, "archive", "day", "one.jsonl"))?.aces.find((ace) => ace.sid === users);
+    expect(inherited?.flags ?? 0).toBeGreaterThanOrEqual(0x10);
+    const untouched = [root, kept, join(root, "vault"), join(root, "vault", "sealed")].map((path) => [path, daclOf(path)] as const);
+
+    boot(dir);
+    expect(isAveHomeTrustPendingAtBoot()).toBe(true);
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    const row = review.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY);
+    // The protected staging parent passed down only the Users group's read, whatever the temp volume grants.
+    expect(row).toMatchObject({ scope: "home", reason: "foreign-read", approvable: false, summary: "archive" });
+    expect(() => removeAveHomeTrustItem(review.snapshotId, AVE_HOME_INHERITANCE_KEY)).toThrowError(expect.objectContaining({ code: "not-approvable" }));
+    expect(() => approveAveHomeTrustItems(review.snapshotId, [AVE_HOME_INHERITANCE_KEY])).toThrowError(expect.objectContaining({ code: "not-approvable" }));
+
+    await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+    expect(daclOf(join(root, "archive", "day", "one.jsonl"))?.aces.map((ace) => ace.sid)).toEqual([sid]);
+    for (const [path, before] of untouched) expect(daclOf(path)).toEqual(before);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    boot(dir);
+    expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("finds stale inherited access with the whole-home scan after a boot scan stopped at its time limit", async () => {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const staging = join(dirname(root), "staging");
+    put(staging, "notes/day/one.md", "x");
+    ownStaging(staging);
+    renameSync(join(staging, "notes"), join(root, "notes"));
+    expect(bootWithScan(dir, { stop: "budget" }).pending).toBe(false);
+    expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    await finishAveHomeInheritanceScan();
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ scope: "home", summary: "notes" });
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("scans past a file closed to reading its data without reading it", async () => {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const sid = readWindowsDacls([root])[0]?.currentUserSid;
+    if (!sid) throw new Error("no current user SID");
+    const closed = put(root, "notes/closed.txt", "x");
+    // Read control, read attributes and synchronize: the permissions are readable, the data is not.
+    execFileSync(win32SystemBinary("icacls"), [closed, "/inheritance:r", "/grant:r", `*${sid}:(RC,RA,S)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    try {
+      bootWithScan(dir, { stop: "budget" });
+      await finishAveHomeInheritanceScan();
+      expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    } finally {
+      rmSync(closed, { force: true });
+    }
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("reports an entry with no DACL as open to every account, and the repair gives it what its folder passes down", async () => {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const open = put(root, "notes/open.txt", "x");
+    powershellAt("$s=[System.Security.AccessControl.FileSecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.File]::SetAccessControl($env:AVE_TEST_TARGET, $s)", open);
+    expect(readWindowsDacls([open])[0]?.dacl?.nullDacl).toBe(true);
+    bootWithScan(dir, { stop: "budget" });
+    await finishAveHomeInheritanceScan();
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    expect(review.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "foreign-access" });
+    await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    const [file, folder] = readWindowsDacls([open, dirname(open)]);
+    expect(file?.dacl?.nullDacl).toBe(false);
+    expect(file?.dacl?.aces.length).toBeGreaterThan(0);
+    expect(file?.dacl?.aces.every((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
+    expect(new Set(file?.dacl?.aces.map((ace) => ace.sid))).toEqual(new Set(folder?.dacl?.aces.filter((ace) => (ace.flags & 0x01) !== 0).map((ace) => ace.sid)));
+  }, 120_000);
+
+  /** A temp home holding a moved-in tree that keeps the Users group's inherited read; the boot reports it as stale. */
+  function staleFixture(): { dir: string; root: string } {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const staging = join(dirname(root), "staging");
+    put(staging, "notes/day/one.md", "x");
+    ownStaging(staging);
+    renameSync(join(staging, "notes"), join(root, "notes"));
+    bootWithScan(dir, { stale: { reason: "foreign-read", count: 1, paths: ["notes"] } });
+    return { dir, root };
+  }
+
+  it.runIf(process.platform === "win32")("names where a repair stopped at its time limit, and a second repair finishes", async () => {
+    const { root } = staleFixture();
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    _setWindowsHomeRepairBudgetForTest(-1);
+    try {
+      const stopped = await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY).then(() => undefined, (error: unknown) => error);
+      expect(stopped).toMatchObject({ code: "repair-incomplete" });
+      const named = readdirSync(root).map((name) => join(root, name));
+      expect(named.some((path) => (stopped as Error).message.includes(path))).toBe(true);
+    } finally {
+      _setWindowsHomeRepairBudgetForTest();
+    }
+    const again = getAveHomeTrustReview();
+    expect(again?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).not.toHaveProperty("accessRepaired");
+    await repairAveHomeTrustItemAccess(again?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("runs one whole-home repair for concurrent requests, and shutdown stops it and starts no more", async () => {
+    staleFixture();
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    const settle = (run: Promise<void>) => run.then(() => undefined, (error: unknown) => error);
+    const first = settle(repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY));
+    const second = settle(repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY));
+    try {
+      expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(1);
+      expect(await first).toMatchObject({ code: "repair-incomplete" });
+      expect(await second).toMatchObject({ code: "repair-incomplete" });
+      const after = getAveHomeTrustReview();
+      expect(await settle(repairAveHomeTrustItemAccess(after?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY))).toMatchObject({ code: "repair-incomplete" });
+      expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(0);
+    } finally {
+      _resumeWindowsHomeBoundaryRunsForTest();
+    }
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("reads a whole-home scan that outlives its limit as an unchecked home", async () => {
+    const dir = legacyHome();
+    bootWithScan(dir, { stop: "budget" });
+    _setWindowsHomeScanTimeoutForTest(1);
+    try {
+      await finishAveHomeInheritanceScan();
+    } finally {
+      _setWindowsHomeScanTimeoutForTest();
+    }
+    expect(getAveHomeTrustReview()?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "inheritance-unchecked" });
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("repairs an entry closed to reading its data without opening it for its data", async () => {
+    const { root } = staleFixture();
+    const sid = readWindowsDacls([root])[0]?.currentUserSid;
+    if (!sid) throw new Error("no current user SID");
+    const closed = join(root, "notes", "day", "one.md");
+    execFileSync(win32SystemBinary("icacls"), [closed, "/deny", `*${sid}:(RD)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    expect(readWindowsDacls([closed])[0]?.dacl?.aces.some((ace) => ace.sid === users)).toBe(false);
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("skips an entry whose delete is pending, in the repair and its scan, instead of reporting it denied or unchecked", async () => {
+    const { root } = staleFixture();
+    const going = put(root, "notes/going.md", "x");
+    // A handle that marks the file delete-pending (not a POSIX delete, which unlinks the name at once) and holds it open.
+    const holder = spawn(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';
+      Add-Type 'using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles; public static class Pending {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern SafeFileHandle CreateFileW(string p, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetFileInformationByHandle(SafeFileHandle h, int c, ref byte d, int n); }';
+      $h=[Pending]::CreateFileW($env:AVE_TEST_TARGET, 0x00010000, 7, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero); if ($h.IsInvalid) { throw 'open' }
+      $b=[byte]1; if (-not [Pending]::SetFileInformationByHandle($h, 4, [ref]$b, 1)) { throw 'pending' }
+      [Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $h.Dispose()`],
+      { windowsHide: true, stdio: ["pipe", "pipe", "inherit"], env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: going }) });
+    try {
+      await new Promise<void>((ready, failed) => {
+        holder.stdout.on("data", (chunk: Buffer) => { if (chunk.toString().includes("ready")) ready(); });
+        holder.on("exit", (code) => failed(new Error(`the pending-delete holder exited (${code})`)));
+      });
+      expect(readdirSync(join(root, "notes"))).toContain("going.md");
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
+      await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    } finally {
+      if (holder.exitCode === null) {
+        const closed = new Promise((done) => holder.once("close", done));
+        holder.stdin.end("\n");
+        await closed;
+      }
+    }
+    expect(existsSync(going)).toBe(false);
+  }, 120_000);
+
+  // An elevated token (a CI runner's built-in Administrator) changes permissions past the entry's DACL, so the refusal is real
+  // only for a standard user; ave-home-boundaries.windows.test.ts covers how the repair files an access-denied entry.
+  const elevated = process.platform === "win32" && /S-1-16-(12288|16384)\b/.test(execFileSync(win32SystemBinary("whoami"),
+    ["/groups", "/fo", "csv"], { encoding: "utf-8", windowsHide: true }));
+  it.runIf(process.platform === "win32" && !elevated)("names an entry that withholds the right to change its permissions as its own repair failure", async () => {
+    const { root } = staleFixture();
+    // OWNER RIGHTS with read only: the owner (this user) loses the implicit right to change the entry's permissions.
+    const locked = put(root, "locked.txt", "x");
+    execFileSync(win32SystemBinary("icacls"), [locked, "/inheritance:r", "/grant:r", "*S-1-3-4:(R)", "/q"], { windowsHide: true, stdio: "pipe" });
+    try {
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
+      const denied = await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY).then(() => undefined, (error: unknown) => error);
+      expect(denied).toMatchObject({ code: "repair-denied" });
+      expect((denied as Error).message).toContain(locked);
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).not.toHaveProperty("accessRepaired");
+    } finally {
+      // The folder's own full control lets the user delete the entry it can no longer change.
+      rmSync(locked, { force: true });
+    }
+    expect(existsSync(locked)).toBe(false);
+  }, 120_000);
 });

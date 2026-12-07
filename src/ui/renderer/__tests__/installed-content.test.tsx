@@ -5,7 +5,7 @@ import { deferred } from "../../../__tests__/support/deferred.js";
 import { DEFAULT_APPEARANCE } from "../../../shared/appearance-settings.js";
 import { ThemeProvider } from "../theme/ThemeProvider.js";
 import { AppearanceTab } from "../tabs/AppearanceTab.js";
-import { ensureInstalledContent, fontFaceCss, resetInstalledContentForTests, useInstalledContent, useMarketplaceContentRecoveryRequired } from "../installed-content.js";
+import { ensureInstalledContent, fontFaceCss, resetInstalledContentForTests, useInstalledContent, useMarketplaceContentRecovery } from "../installed-content.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { isLocale, setLocale } from "../../../i18n/index.js";
 import type { InstalledContentApi, InstalledContentResult, InstalledContentView } from "../../../shared/installed-content.js";
@@ -37,17 +37,17 @@ afterEach(() => {
 });
 
 describe("marketplace changes", () => {
-  it("signals marketplace recovery when the notice has no package names", async () => {
-    const { result } = renderHook(useMarketplaceContentRecoveryRequired);
-    expect(result.current).toBe(false);
+  it("tells a held inventory apart from named withheld packages", async () => {
+    const { result } = renderHook(useMarketplaceContentRecovery);
+    expect(result.current).toBeUndefined();
     await act(async () => {
       await ensureInstalledContent({ installedContent: bridge(view({ marketplaceRecoveryPackages: [] })) });
     });
-    expect(result.current).toBe(true);
+    expect(result.current).toBe("inventory");
   });
 
   it("keeps the newer repair view when an older IPC response arrives last", async () => {
-    const { result } = renderHook(useMarketplaceContentRecoveryRequired);
+    const { result } = renderHook(useMarketplaceContentRecovery);
     const api = bridge(view());
     const old = deferred<InstalledContentResult>();
     let changed = () => {};
@@ -56,12 +56,12 @@ describe("marketplace changes", () => {
       .mockResolvedValueOnce({ ok: true, content: view({ marketplaceRecoveryPackages: ["provider:fixture-router"] }) });
     const opening = ensureInstalledContent({ installedContent: api });
     await act(async () => { changed(); });
-    expect(result.current).toBe(true);
+    expect(result.current).toBe("packages");
     await act(async () => {
       old.resolve({ ok: true, content: view() });
       await opening;
     });
-    expect(result.current).toBe(true);
+    expect(result.current).toBe("packages");
   });
 
   it("reads the installed content again when the marketplace catalog changes", async () => {

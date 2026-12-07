@@ -533,9 +533,40 @@ describe("workspace handlers", () => {
       ok: boolean;
       added?: string;
     };
-    expect(res).toMatchObject({ ok: true, added: canonicalizePathForMatch(picked) });
+    expect(res).toMatchObject({ ok: true, added: canonicalizePathForMatch(picked), alreadyListed: false });
     expect(addAllowedDirectoryPersistMock).toHaveBeenCalledWith(canonicalizePathForMatch(picked));
     await cleanupTmpDir(picked);
+  });
+
+  it("pickRoot judges an already-listed folder from the roots when it persists, not from what the renderer saw", async () => {
+    const picked = mkdtempSync(join(tmpdir(), "ave-ws-listed-"));
+    addAllowedDirectoryPersistMock.mockImplementation(async (...args: unknown[]) => {
+      additionalDirectories.value = [...additionalDirectories.value, String(args[0])];
+      return additionalDirectories.value;
+    });
+    const pick = async () => {
+      showOpenDialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [picked] });
+      return invoke(CHANNELS.workspace.pickRoot, OK_FRAME);
+    };
+    try {
+      // A drag-drop add of the same folder lands while the dialog is open.
+      const prepared = (await invoke(CHANNELS.workspace.dropPrepare, OK_FRAME, picked)) as { ok: boolean; ackToken?: string };
+      expect(prepared).toMatchObject({ ok: true, ackToken: expect.any(String) });
+      expect(await invoke(CHANNELS.workspace.pickRoot, OK_FRAME, { ackToken: prepared.ackToken })).toMatchObject({ ok: true, alreadyListed: false });
+      expect(await pick()).toMatchObject({ ok: true, added: canonicalizePathForMatch(picked), alreadyListed: true });
+      // Removed, then re-picked.
+      expect(await invoke(CHANNELS.workspace.removeRoot, OK_FRAME, picked)).toMatchObject({ ok: true });
+      expect(await pick()).toMatchObject({ ok: true, added: canonicalizePathForMatch(picked), alreadyListed: false });
+    } finally {
+      addAllowedDirectoryPersistMock.mockImplementation(async () => []);
+      await cleanupTmpDir(picked);
+    }
+  });
+
+  it("pickRoot reports the default root as already listed", async () => {
+    showOpenDialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [process.cwd()] });
+    expect(await invoke(CHANNELS.workspace.pickRoot, OK_FRAME))
+      .toMatchObject({ ok: true, added: canonicalizePathForMatch(process.cwd()), alreadyListed: true });
   });
 
   it("central allow lifecycle rejects files and missing folders for picker/slash/Settings parity", async () => {
@@ -578,7 +609,7 @@ describe("workspace handlers", () => {
         ok: boolean;
         added?: string;
       };
-      expect(res).toMatchObject({ ok: true, added: canonicalizePathForMatch(root) });
+      expect(res).toMatchObject({ ok: true, added: canonicalizePathForMatch(root), alreadyListed: true });
       expect(prunePathGrants).not.toHaveBeenCalled();
       expect(pruneRoutineScopes).not.toHaveBeenCalled();
       expect(addAllowedDirectoryPersistMock).not.toHaveBeenCalled();

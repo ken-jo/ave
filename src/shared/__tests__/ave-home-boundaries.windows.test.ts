@@ -910,7 +910,7 @@ public static class NativeShortPath {
   });
   it("keeps a home protected under a sandbox account's deny entries and never strips or names them", () => {
     // A sandbox's file deny stamp: (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the parent of each denied path (the home
-    // root) and (D;OICI;<write>) on the denied path (config/). Guests stands in for the srt-sandbox account.
+    // root) and (D;OICI;<write>) on the denied path (config/). Guests stands in for a confined principal.
     const dir = fixture();
     const workspace = join(dir, "workspace");
     if (!existsSync(workspace)) { mkdirSync(workspace); setFixtureOwner(workspace); }
@@ -1043,6 +1043,18 @@ public static class NativeShortPath {
       const OWNER_ONLY = "D:P(A;OICI;FA;;;USER)";
       expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;ID;0x1200a9;;;BG)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
       expect(decide("O:USERD:AI(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 2");
+      // A tree moved in reached the user only through a group entry: the user's grant the parent passes down is inherited again.
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 1");
+      expect(decide("O:USERD:AI(A;ID;0x1301bf;;;AU)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
+      // The entry inherited again carries the parent's rights and propagation, not a fixed FullControl to every descendant.
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICINP;0x1200a9;;;USER)", true)).toBe("D:(A;ID;0x1200a9;;;USER) 1");
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OI;FA;;;USER)", true)).toBe("D:(A;OIIOID;FA;;;USER) 1");
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 1");
+      // An allow the user keeps that takes effect here with the parent's rights already reaches it: nothing is inherited again.
+      expect(decide("O:USERD:AI(A;;FA;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FA;;;USER) 1");
+      // A narrower allow, or an inherit-only one that grants nothing here, does not: the parent's grant is inherited again.
+      expect(decide("O:USERD:AI(A;;FR;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FR;;;USER)(A;OICIID;FA;;;USER) 1");
+      expect(decide("O:USERD:AI(A;OICIIO;FA;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;OICIIO;FA;;;USER)(A;OICIID;FA;;;USER) 1");
       // A deny is never stale, inherited or not.
       expect(decide("O:USERD:AI(D;ID;0x40;;;BG)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(D;ID;DT;;;BG)(A;ID;FA;;;USER) 0");
       // Explicit entries stay unless the user asked to strip foreign ones; SYSTEM and Administrators are never foreign.
@@ -1057,6 +1069,14 @@ public static class NativeShortPath {
       expect(decide("O:USERD:AI(A;ID;0x1200a9;;;BG)", "D:P(A;CI;0x1200a9;;;BG)", false)).toBe("D: 1");
       // CREATOR OWNER passes down as the owner, and as itself to a directory.
       expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 0");
+    });
+
+    it("files only an access-denied entry as one the repair may not change, and any other failure as failed", () => {
+      // STATUS_ACCESS_DENIED, STATUS_SHARING_VIOLATION, and an error with no NT status.
+      expect(native("$t=[HomeDirectoryDacl].GetNestedType('RepairLog',[System.Reflection.BindingFlags]::NonPublic); $l=[Activator]::CreateInstance($t,$true);" +
+        " $left=$t.GetMethod('Left'); foreach ($s in @(@('denied',-1073741790),@('shared',-1073741757))) { [void]$left.Invoke($l,@($s[0],[HomeDirectoryDacl+NtStatusException]::new($s[1],'x'))) };" +
+        " [void]$left.Invoke($l,@('io',[System.IO.IOException]::new('x')));" +
+        " ($t.GetField('Denied').GetValue($l) -join ',') + '|' + ($t.GetField('Failed').GetValue($l) -join ',')", home())).toBe("denied|shared,io");
     });
   });
 

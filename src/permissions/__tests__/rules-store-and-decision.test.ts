@@ -460,6 +460,14 @@ describe("shell verdict for the dock (no blanket shell → HIGH)", () => {
     expect(resolveUserApprovalVerdict({ toolCategory: "shell" })).toBe("high");
     expect(resolveUserApprovalVerdict({ toolCategory: "shell", reviewerVerdict: { level: "high" }, ruleVerdict: { level: "low" } })).toBe("high");
   });
+
+  it("never rates a read of a secret-pattern path as low", () => {
+    const secret = { secretPattern: "**/.env" };
+    expect(resolveUserApprovalVerdict({ toolCategory: "read" })).toBe("low");
+    expect(resolveUserApprovalVerdict({ toolCategory: "read", reasonDetail: secret })).toBe("medium");
+    expect(resolveUserApprovalVerdict({ toolCategory: "read", ruleVerdict: { level: "low" }, reasonDetail: secret })).toBe("medium");
+    expect(resolveUserApprovalVerdict({ toolCategory: "read", reviewerVerdict: { level: "high" }, reasonDetail: secret })).toBe("high");
+  });
 });
 
 describe("scoped rule management", () => {

@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   truncateSync,
@@ -403,7 +404,7 @@ describe("file native tools", () => {
     expect(shown).toBeLessThan(390);
     expect(result.output).toContain(`(lines 11-${10 + shown} of 400)`);
     expect(result.output).toContain("    11\tline 11");
-    expect(result.output.split("\n").at(-1)).toBe(
+    expect(result.output.split("\n").slice(-1)[0]).toBe(
       `[Stopped at the result size limit after line ${10 + shown}; continue with offset=${10 + shown}.]`,
     );
     expect(result.metadata).toMatchObject({ truncated: true, totalLines: 400 });
@@ -550,6 +551,57 @@ describe("file native tools", () => {
       expect(grepped.isError, grepped.output).toBe(false);
       expect(grepped.output).toContain("README.md");
       for (const hidden of ["secret", "id_rsa", ".env", "token"]) expect(grepped.output).not.toContain(hidden);
+    }
+  });
+
+  it("list passes over secret names across a wide folder and keeps the limit", async () => {
+    // Secret names sort first and last, so they span the judged chunks of a 601-entry folder.
+    const wide = join(workDir, "wide");
+    mkdirSync(wide);
+    const kept = Array.from({ length: 300 }, (_, index) => `f${String(index).padStart(3, "0")}`);
+    for (const name of kept) writeFileSync(join(wide, name), "x", "utf8");
+    for (let index = 0; index < 300; index += 1) writeFileSync(join(wide, `.env.${String(index).padStart(3, "0")}`), "x", "utf8");
+    writeFileSync(join(wide, "id_rsa"), "x", "utf8");
+
+    const listed = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 1000 }, ctx());
+    expect(listed.isError, listed.output).toBe(false);
+    const entries = parse(listed.output).entries as Array<{ relativePath: string }>;
+    expect(entries.map((entry) => entry.relativePath)).toEqual(kept);
+
+    const limited = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 100 }, ctx());
+    expect(limited.isError, limited.output).toBe(false);
+    const page = parse(limited.output);
+    expect((page.entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath))
+      .toEqual(kept.slice(0, 100));
+    expect(page.truncated).toBe(true);
+  });
+
+  it("list judges an entry again when it turns into a link to a secret folder while an earlier entry is read", async () => {
+    const folder = join(workDir, "swap");
+    const secret = join(workDir, ".ssh");
+    mkdirSync(join(folder, "b"), { recursive: true });
+    mkdirSync(secret);
+    writeFileSync(join(folder, "a.txt"), "x", "utf8");
+    writeFileSync(join(secret, "id_rsa"), "x", "utf8");
+    const realStat = fsPromises.stat;
+    let swapped = false;
+    const statSpy = vi.spyOn(fsPromises, "stat").mockImplementation((async (path: Parameters<typeof realStat>[0], options?: Parameters<typeof realStat>[1]) => {
+      if (!swapped && String(path).endsWith("a.txt")) {
+        swapped = true;
+        rmSync(join(folder, "b"), { recursive: true });
+        symlinkSync(secret, join(folder, "b"), "junction");
+      }
+      return realStat(path, options);
+    }) as typeof realStat);
+    syncBuiltinESMExports();
+    try {
+      const listed = await new ListFilesTool().execute({ path: "swap", depth: 1, limit: 50 }, ctx());
+      expect(listed.isError, listed.output).toBe(false);
+      expect(swapped).toBe(true);
+      expect((parse(listed.output).entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath)).toEqual(["a.txt"]);
+    } finally {
+      statSpy.mockRestore();
+      syncBuiltinESMExports();
     }
   });
 

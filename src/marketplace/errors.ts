@@ -133,6 +133,8 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
     "state-missing": { sourceId: "string" },
     "state-invalid": { sourceId: "string" },
     "state-unreadable": { sourceId: "string" },
+    /** Ave home holds the file for review; approving it in Settings, not Repair, clears this. */
+    "pending-review": { sourceId: "string" },
     "snapshot-invalid": { sourceId: "string" },
     "snapshot-unreadable": { sourceId: "string" },
     "repository-damaged": { sourceId: "string" },

@@ -64,8 +64,6 @@ import {
   isShellSandboxRequestedAtBoot,
 } from "./sandbox-capability.js";
 import { defaultHooksDir } from "../hooks/hook-discovery.js";
-import { readWindowsReadDenyEvidence, recheckWindowsReadDenyEvidence, windowsReadDenyEvidence, windowsReadDenyKey, type WindowsReadDenyEvidence, type WindowsReadDenySnapshot } from "../shared/windows-read-deny-evidence.js";
-import type { SandboxWindowsDiagnostics } from "../shared/sandbox-capability-info.js";
 import { deferWatchedReceipt, WatchedQuarantineError, prepareAbsentProtectedWatch, resetWatchedRows, sweepWatchedRows } from "./windows-watched-rows.js";
 
 import type {
@@ -87,6 +85,7 @@ export const DEFAULT_WINDOWS_PROXY_PORT_RANGE: readonly [number, number] = [
   60080, 60089,
 ];
 
+// Not an Ave remnant: the external sandbox-runtime package still ships vendor/srt-win, so it stays write-denied.
 function legacyHelperWriteDenyPath(): string {
   const resources = getConfiguredHostResources();
   const appRoot = resources === undefined ? fileURLToPath(new URL("../..", import.meta.url))
@@ -477,7 +476,7 @@ function finishFilesystemPolicy(
     ...write.map(entry => ({ entry, path: entry.path, access: "write" as const })),
   ];
   const set = admitObligations({
-    purpose, principal: "srt-sandbox",
+    purpose, principal: "os-sandbox",
     rows: rows.map(({ path, access }) => ({
       spelling: { path, literal: true }, polarity: { effect: "allow", access },
       source: purpose === "per-exec" ? "per-command" : "settings",
@@ -1387,54 +1386,12 @@ function assertWindowsMachineRootWriteGrants(
   }
 }
 
-function gatherWindowsReadDenyEvidence(
-  settings: TrustedSandboxSettings,
-  paths: readonly string[] = [],
-): WindowsReadDenySnapshot | undefined {
-  if (process.platform !== "win32") return undefined;
-  return withLocalityDecision(() => {
-    const profile = windowsProfileHome();
-    if (profile === undefined) return undefined;
-    const targets = [...getDefaultSensitiveReadDenyPaths(settings.userDataDir), ...(settings.denyRead ?? []), ...paths];
-    const candidates = targets.filter(path => {
-      if (containsGlobCharsWin(path)) return false;
-      try { return isGrantPathWithin(profile, path); }
-      catch { return true; }
-    });
-    return readWindowsReadDenyEvidence(candidates);
-  });
+function windowsDenyTargetKey(path: string): string {
+  return resolve(path).replace(/[\\/]+$/, "").toLowerCase();
 }
 
-const windowsReadDenyWarnings = new Set<string>();
 const windowsAbsentDenyWarnings = new Set<string>();
 const windowsDenyStatWarnings = new Set<string>();
-const windowsProfileReadDenyWarnings = new Map<string, NonNullable<SandboxWindowsDiagnostics["profileReadDenyWarnings"]>[number]>();
-
-export function getWindowsProfileReadDenyWarnings(): SandboxWindowsDiagnostics["profileReadDenyWarnings"] {
-  return [...windowsProfileReadDenyWarnings.values()].map(row => ({ ...row, ...(row.principals ? { principals: [...row.principals] } : {}) }));
-}
-
-function keepWindowsProfileReadDeny(path: string, profile: string, evidence: WindowsReadDenyEvidence): boolean {
-  const key = windowsReadDenyKey(path);
-  if (evidence.status === "missing" || evidence.status === "private") {
-    windowsProfileReadDenyWarnings.delete(key);
-    return false;
-  }
-  const parent = dirname(path.replace(/[\\/]+$/, ""));
-  const profileParent = caseFoldForMatch(parent) === caseFoldForMatch(profile);
-  if (profileParent) {
-    windowsProfileReadDenyWarnings.set(key, { path: path.replace(/[\\/]+$/, ""),
-      ...(evidence.status === "readable" && evidence.principals?.length ? { principals: evidence.principals } : {}) });
-  }
-  const reason = evidence.reason ?? evidence.status;
-  const keep = evidence.status === "error" || evidence.status === "reparse" || !profileParent;
-  if (!windowsReadDenyWarnings.has(key)) {
-    windowsReadDenyWarnings.add(key);
-    log.warn(`[sandbox-profile-read-deny] ${keep ? "Keeping" : "Filtering"} ${path}: ${evidence.principals?.join(", ") ?? reason}${profileParent ? "; profile-root stamping cannot protect this target" : ""}`);
-  }
-  return keep;
-}
-
 function expandedWindowsDenyGrants(
   grants: readonly FilesystemPathEntry[],
   profile: string | undefined,
@@ -1465,7 +1422,6 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
   grants: readonly FilesystemPathEntry[],
   writeGrants: readonly FilesystemPathEntry[],
   kind: "read" | "write",
-  readDenyEvidence?: WindowsReadDenySnapshot,
   sources?: { user?: readonly FilesystemPathEntry[] | undefined; product?: readonly FilesystemPathEntry[] | undefined },
   requiredWriteDenies?: ReadonlySet<string>,
 ): (T | string)[] {
@@ -1504,7 +1460,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
       ? [...new Map((kind === "read" ? grants : writeGrants).map(entry => [(typeof entry === "string" ? entry : entry.path).toLowerCase(), entry])).values()]
       : [];
     const set = admitObligations({
-      purpose: "sandbox-config", principal: "srt-sandbox",
+      purpose: "sandbox-config", principal: "os-sandbox",
       unstampableRoots: home === undefined ? [] : [home],
       rows: [
         ...grantRows.map(entry => ({
@@ -1571,7 +1527,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
     const admission = admissions?.get(admissionKey(path));
     return keepWindowsDenyTarget(watches, entry, path, expandedWriteGrants, grantWithin,
       admission === undefined ? undefined : admission.kind !== "missing",
-      requiredWriteDenies?.has(windowsReadDenyKey(path)) ?? false);
+      requiredWriteDenies?.has(windowsDenyTargetKey(path)) ?? false);
   };
   const retainedMachineRows = new Set<T>();
   const expandedPaths = new Map<T, string>();
@@ -1615,11 +1571,6 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
       ...writePersistenceDirectories(homes),
     ].map(path => caseFoldForMatch(path.replaceAll("\\", "/"))),
   );
-  const checkedReadEvidence = kind === "read" && readDenyEvidence !== undefined
-    ? HOST_PLATFORM === "win32"
-      ? recheckWindowsReadDenyEvidence([...expandedPaths.values()], readDenyEvidence)
-      : readDenyEvidence
-    : undefined;
   return paths
     .filter((original) => {
       if (retain(original)) return true;
@@ -1630,8 +1581,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
           .test(candidate.replace(/^\\\\\?\\/, "")))) return true;
         return profile === undefined || !grantWithin(profile, path)
           || expandedGrants.some((grant) => grantWithin(grant, path) || grantWithin(path, grant))
-          || (kind === "read" && keepWindowsProfileReadDeny(path, profile,
-            checkedReadEvidence?.get(windowsReadDenyKey(path)) ?? windowsReadDenyEvidence(path, readDenyEvidence)));
+          || kind === "read";
       } catch {
         // An unproven identity must never remove a deny.
         return true;
@@ -1681,7 +1631,7 @@ function keepWindowsDenyTarget(
     // An incomplete walk reports the lookup that stopped it.
     const { code } = ((error as { cause?: NodeJS.ErrnoException }).cause ?? error) as NodeJS.ErrnoException;
     if (code !== "ENOENT" && code !== "ENOTDIR") {
-      const key = windowsReadDenyKey(target);
+      const key = windowsDenyTargetKey(target);
       if (!windowsDenyStatWarnings.has(key)) {
         windowsDenyStatWarnings.add(key);
         log.warn(`[sandbox-deny-target] Keeping ${path}: stat failed (${code ?? "unknown"})`);
@@ -1698,7 +1648,7 @@ function keepWindowsDenyTarget(
       if (publish !== undefined) watches.push({ path: target, roots: reachingGrants, publish });
       return false;
     }
-    const key = windowsReadDenyKey(target);
+    const key = windowsDenyTargetKey(target);
     if (!windowsAbsentDenyWarnings.has(key)) {
       windowsAbsentDenyWarnings.add(key);
       log.warn(`[sandbox-deny-target] Filtering ${path}: absent at stamp time`);
@@ -1889,11 +1839,9 @@ interface SandboxWatchPublication {
 // Build a fully-resolved SandboxRuntimeConfig from TRUSTED settings. Deny-by-default: when no `allowedDomains` are supplied the network section has an empty allow-list, which the sandbox runtime treats as "no egress". Weakening flags default to `false`/absent and are only set when explicitly present in the trusted `weakening` object. @internal Exported for unit tests only (the Windows-logic tests assert the win32 `windows.proxyPortRange` emission with `process.platform` forced). Not part of the module's runtime API — boot uses initializeOsSandbox.
 export function buildSandboxConfig(
   trustedSettings: TrustedSandboxSettings,
-  readDenyEvidence?: WindowsReadDenySnapshot | typeof gatherWindowsReadDenyEvidence,
 ): SandboxRuntimeConfig {
   const watches: SandboxWatchPublication[] = [];
   const config = withLocalityDecision(() => {
-    const evidence = typeof readDenyEvidence === "function" ? readDenyEvidence(trustedSettings) : readDenyEvidence;
     assertWindowsPolicyBudget(trustedSettings, true);
     trustedSettings = admitFilesystemPolicy(trustedSettings);
     const network = withTailnetPortDenies({
@@ -1949,7 +1897,7 @@ export function buildSandboxConfig(
       sensitiveWritePaths.filter(path => isAbsolute(path) && !/[*?[\]]/.test(path)),
     );
     const requiredWriteDenies = [...new Set(mandatory.windowsRequiredWriteDenies)];
-    const requiredWriteKeys = requiredWriteDenies.length > 0 ? new Set(requiredWriteDenies.map(windowsReadDenyKey)) : undefined;
+    const requiredWriteKeys = requiredWriteDenies.length > 0 ? new Set(requiredWriteDenies.map(windowsDenyTargetKey)) : undefined;
     const denyWriteUnion: FilesystemPathEntry[] = [];
     const denyWriteSeen = new Set<string>();
     for (const p of [...writeFloor.entries, ...mandatory.denyWrite, ...(trustedSettings.denyWrite ?? [])]) {
@@ -1987,13 +1935,12 @@ export function buildSandboxConfig(
         windowsGrants,
         windowsWriteGrants,
         "read",
-        evidence,
         { user: aclDenyRead },
         requiredWriteKeys,
       ),
       allowWrite: lists.allowWrite,
       denyWrite: windowsDenyTargets(watches, lists.denyWrite, trustedSettings.userDataDir, windowsGrants, windowsWriteGrants, "write",
-        undefined, { user: trustedSettings.denyWrite }, requiredWriteKeys),
+        { user: trustedSettings.denyWrite }, requiredWriteKeys),
       // An absent read list keeps the package's own default; an empty one grants nothing.
       ...(allowRead !== undefined ? { allowRead: lists.allowRead } : {}),
     };
@@ -2159,15 +2106,13 @@ async function initializeSandboxRuntime(
   _baseTrustedSettings = trustedSettings;
   sandboxSession = createSandboxSession(queryWindowsDocumentsPath);
   const session = sandboxSession;
-  windowsProfileReadDenyWarnings.clear();
-  windowsReadDenyWarnings.clear();
   windowsAbsentDenyWarnings.clear();
   windowsDenyStatWarnings.clear();
   try {
     // biome-ignore lint/correctness/useHookAtTopLevel: Establishes the host temp directory policy.
     useAppOwnedSandboxTempRoot();
     startupSignal?.throwIfAborted();
-    const config = buildSandboxConfig(trustedSettings, gatherWindowsReadDenyEvidence);
+    const config = buildSandboxConfig(trustedSettings);
     assertNoLocalBinding(config);
     noteSandboxUnixSocketPolicy(config.network.allowAllUnixSockets === true);
     // Every contained Windows route gets its egress from the relay. Its allow list stays empty: each destination goes to the ask callback,
@@ -2404,8 +2349,6 @@ async function resetSandboxRuntime(): Promise<void> {
   // Reset base settings and live socket holders so reinitialization cannot inherit stale allowances.
   _baseTrustedSettings = undefined;
   sandboxSession = undefined;
-  windowsProfileReadDenyWarnings.clear();
-  windowsReadDenyWarnings.clear();
   windowsAbsentDenyWarnings.clear();
   windowsDenyStatWarnings.clear();
   try {

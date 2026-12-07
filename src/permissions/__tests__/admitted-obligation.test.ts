@@ -60,7 +60,7 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
   });
 
   it("admits an existing local file and directory with identity and chain", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "secrets")), deny(join(root, "secrets", "a.env"))] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "secrets")), deny(join(root, "secrets", "a.env"))] });
     expect(set.unresolved).toEqual([]);
     const [dir, file] = set.admitted;
     expect(dir).toMatchObject({ target: join(root, "secrets"), kind: "dir", enforcement: "acl-exact", followCapable: true });
@@ -75,8 +75,8 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
   });
 
   it("projects a target missing two levels below its deepest existing ancestor", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "work", "a", "b")), deny(`${join(root, "work", "c")}\\`)] });
-    const work = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "work"))] }).admitted[0];
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "work", "a", "b")), deny(`${join(root, "work", "c")}\\`)] });
+    const work = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "work"))] }).admitted[0];
     expect(set.unresolved).toEqual([]);
     expect(set.admitted[0]).toMatchObject({ target: join(root, "work", "a", "b"), kind: "missing", identity: null, directory: false, enforcement: "acl-placeholder" });
     expect(set.admitted[0]?.anchor).toEqual(work?.identity);
@@ -84,8 +84,8 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
   });
 
   it("takes a path beneath a file, a short name and a marked literal as the objects they name", () => {
-    const file = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "secrets", "a.env"))] }).admitted[0];
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [
+    const file = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "secrets", "a.env"))] }).admitted[0];
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [
       deny(join(root, "secrets", "a.env", ".vscode")), deny(join(root, "OTHER~1", "locked")),
       { spelling: { path: join(root, "Work %HOMEPATH%", "profile.ps1"), literal: true }, polarity: DENY_READ, source: "floor" },
     ] });
@@ -98,7 +98,7 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
   });
 
   it("drops POSIX-only rows as inapplicable before any lookup", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny("/etc/cron.d"), deny("/tmp/claude")] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny("/etc/cron.d"), deny("/tmp/claude")] });
     expect(set.inapplicable.map(row => row.row)).toEqual(["/etc/cron.d", "/tmp/claude"]);
     expect(set.admitted).toEqual([]);
     expect(set.unresolved).toEqual([]);
@@ -114,12 +114,12 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
     [String.raw`C:\Users\alice\notes.txt:hidden`, "device"],
     [String.raw`C:\Users\alice\CON`, "device"],
   ] as const)("leaves %s unresolved as %s without a lookup", (spelling, reason) => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(spelling)] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(spelling)] });
     expect(set.unresolved.map(row => row.reason)).toEqual([reason]);
   });
 
   it("anchors a rooted row to its bound base", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", boundBase: root.slice(0, 2) as `${string}:`, rows: [deny(join(root, "secrets").slice(2))] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", boundBase: root.slice(0, 2) as `${string}:`, rows: [deny(join(root, "secrets").slice(2))] });
     expect(set.admitted[0]?.target).toBe(join(root, "secrets"));
   });
 
@@ -129,7 +129,7 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
     const pin = vi.spyOn(windowsPathFacts, "pinWindowsPaths");
     setWindowsDriveQueryForTest(query);
     try {
-      expect(() => admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(String.raw`Q:\alice`)] }))
+      expect(() => admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(String.raw`Q:\alice`)] }))
         .toThrow(expect.objectContaining({
           code: "ENETWORKSHAREPATH",
           path: String.raw`\\?\GLOBALROOT\??\Q:`,
@@ -141,23 +141,23 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
       pin.mockRestore();
     }
     setWindowsDriveQueryForTest(() => { throw new TypeError("drive query contract"); });
-    expect(() => admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(String.raw`Q:\alice`)] })).toThrow("drive query contract");
+    expect(() => admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(String.raw`Q:\alice`)] })).toThrow("drive query contract");
   });
 
   it("fails as itself when the drive query runs before host resources are configured", async () => {
     setWindowsDriveQueryForTest();
     vi.resetModules();
     const unconfigured = await import("../admitted-obligation.js");
-    expect(() => unconfigured.admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "secrets"))] }))
+    expect(() => unconfigured.admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "secrets"))] }))
       .toThrow("host-resources-unavailable");
   });
 
   it("reads a mapped or substituted drive's mapping before opening it", () => {
     setWindowsDriveQueryForTest(letter => letter === "Y:" ? String.raw`\??\UNC\example\share` : letter === "W:" ? String.raw`\??\C:\alice` : String.raw`\Device\HarddiskVolume3`);
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(String.raw`Y:\alice`), deny(String.raw`W:\alice`)] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(String.raw`Y:\alice`), deny(String.raw`W:\alice`)] });
     expect(set.unresolved.map(row => row.reason)).toEqual(["mapped-drive", "subst"]);
     local("Q:");
-    expect(admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(String.raw`Q:\alice`)] }).unresolved[0]?.reason).toBe("device");
+    expect(admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(String.raw`Q:\alice`)] }).unresolved[0]?.reason).toBe("device");
   });
 
   it("refuses an MXC pattern deny whose literal prefix is a substituted drive", () => {
@@ -168,7 +168,7 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
   });
 
   it("turns a deny glob into a subtree obligation on its static base", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "secrets", "**")), deny(join(root, "secrets", "*.env"))] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "secrets", "**")), deny(join(root, "secrets", "*.env"))] });
     expect(set.unresolved).toEqual([]);
     expect(set.admitted.map(row => [row.target, row.extent, row.enforcement])).toEqual([
       [join(root, "secrets"), "subtree", "acl-subtree"], [join(root, "secrets"), "subtree", "acl-subtree"],
@@ -176,7 +176,7 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
   });
 
   it("refuses a deny glob whose base holds a grant or is a volume root", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox",
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox",
       rows: [
         allow(join(root, "secrets", "nested")),
         deny(join(root, "secrets", "*.env")),
@@ -188,7 +188,7 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
 
   it("refuses a deny pattern whose static base is above the profile root", () => {
     const set = admitObligations({
-      purpose: "sandbox-config", principal: "srt-sandbox", unstampableRoots: [join(root, "secrets", "nested")],
+      purpose: "sandbox-config", principal: "os-sandbox", unstampableRoots: [join(root, "secrets", "nested")],
       rows: [deny(join(root, "secrets", "*.env"))],
     });
     expect(set.unresolved.map(row => row.reason)).toEqual(["glob-not-subtree"]);
@@ -199,20 +199,20 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
     const nested = join(base, "nested");
     const denyWrite = { ...deny(join(base, "*.env")), polarity: { effect: "deny", access: "write" } as const };
     const set = admitObligations({
-      purpose: "sandbox-config", principal: "srt-sandbox", rows: [allow(nested), denyWrite],
+      purpose: "sandbox-config", principal: "os-sandbox", rows: [allow(nested), denyWrite],
     });
     expect(set.unresolved).toEqual([]);
     expect(set.admitted).toContainEqual(expect.objectContaining({ target: base, extent: "subtree" }));
   });
 
   it("refuses a deny on a volume root or the profile root", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", unstampableRoots: [join(root, "work")],
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", unstampableRoots: [join(root, "work")],
       rows: [deny(root.slice(0, 3)), deny(join(root, "work"))] });
     expect(set.unresolved.map(row => row.reason)).toEqual(["root-level", "unstampable-no-evidence"]);
   });
 
   it("enumerates an allow glob with brackets as name characters, and grants B\\** as one subtree", () => {
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [allow(join(root, "notes[1].txt")), allow(join(root, "notes*.txt")), allow(join(root, "work", "**"))] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [allow(join(root, "notes[1].txt")), allow(join(root, "notes*.txt")), allow(join(root, "work", "**"))] });
     expect(set.unresolved).toEqual([]);
     expect(set.admitted.map(row => row.target).sort()).toEqual([join(root, "notes1.txt"), join(root, "notes[1].txt"), join(root, "notes[1].txt"), join(root, "work")].sort());
     expect(set.admitted.find(row => row.target === join(root, "work"))).toMatchObject({ extent: "subtree", enforcement: "acl-subtree" });
@@ -220,11 +220,11 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
 
   it("refuses confinement for an unresolved deny but only withholds an unresolved allow", () => {
     setWindowsDriveQueryForTest(letter => letter === "Y:" ? String.raw`\??\UNC\example\share` : String.raw`\Device\HarddiskVolume3`);
-    const allowOnly = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [allow(String.raw`Y:\alice`)] });
+    const allowOnly = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [allow(String.raw`Y:\alice`)] });
     expect(() => requireEnforceable(allowOnly)).not.toThrow();
-    const denied = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(String.raw`Y:\alice`)] });
+    const denied = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(String.raw`Y:\alice`)] });
     expect(() => requireEnforceable(denied)).toThrow(ObligationRefusedError);
-    const worker = admitObligations({ purpose: "worker-grant", principal: "srt-sandbox", rows: [{ spelling: String.raw`Y:\alice`, polarity: ALLOW_READ, source: "worker-request" }] });
+    const worker = admitObligations({ purpose: "worker-grant", principal: "os-sandbox", rows: [{ spelling: String.raw`Y:\alice`, polarity: ALLOW_READ, source: "worker-request" }] });
     expect(() => requireEnforceable(worker)).toThrow(expect.objectContaining({ code: "sandbox-obligation-unenforceable" }));
   });
 

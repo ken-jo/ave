@@ -672,6 +672,12 @@ export function buildInternalApiSurface() {
       clearCredentials?: boolean;
     }) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
     homeTrustReview: async () => ipcRenderer.invoke(PERMISSIONS.homeTrustReview),
+    /** Hint event: the home content review changed in main without a review action. Listeners re-read `homeTrustReview`. */
+    onHomeTrustReviewChanged: (cb: () => void) => {
+      const listener = () => cb();
+      ipcRenderer.on(PERMISSIONS.homeTrustReviewChanged, listener);
+      return () => ipcRenderer.removeListener(PERMISSIONS.homeTrustReviewChanged, listener);
+    },
     /** MUTATING: approve rows of the served review snapshot; without keys, approve all (offered only for a clean legacy home). */
     homeTrustApprove: async (snapshotId: string, keys?: readonly string[]) =>
       ipcRenderer.invoke(PERMISSIONS.homeTrustApprove, { snapshotId, ...(keys ? { keys: [...keys] } : {}), intent: ipcUserKeyboardIntent() }),

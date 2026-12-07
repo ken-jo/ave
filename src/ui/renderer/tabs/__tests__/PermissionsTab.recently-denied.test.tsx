@@ -40,6 +40,7 @@ function installAveApi() {
     })),
     recentlyDeniedRerun: vi.fn(async () => ({ ok: true })),
     onRecentlyDeniedChanged: vi.fn(() => () => {}),
+    onHomeTrustReviewChanged: vi.fn(() => () => undefined),
     reviewerDispatch: vi.fn(async () => ({
       ok: true,
       verb: "show",

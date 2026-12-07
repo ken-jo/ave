@@ -23,7 +23,7 @@ describe.runIf(process.platform === "win32")("admitObligations pin failures", ()
 
   it("throws a missing host-resources configuration instead of reporting an incomplete walk", () => {
     expect(getConfiguredHostResources()).toBeUndefined();
-    expect(() => admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "a"))] }))
+    expect(() => admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "a"))] }))
       .toThrow("host-resources-unavailable");
   });
 
@@ -39,7 +39,7 @@ describe.runIf(process.platform === "win32")("admitObligations pin failures", ()
 
   it("throws a malformed helper reply", () => {
     vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation(() => { throw new Error("Invalid Windows path pin"); });
-    expect(() => admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "a"))] }))
+    expect(() => admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "a"))] }))
       .toThrow("Invalid Windows path pin");
   });
 
@@ -47,7 +47,7 @@ describe.runIf(process.platform === "win32")("admitObligations pin failures", ()
     const pin = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation(() => {
       throw windowsPathKindHelperUnavailable("Windows path facts helper did not answer", "ETIMEDOUT");
     });
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "a")), deny(join(root, "b"))] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "a")), deny(join(root, "b"))] });
     expect(set.unresolved.map(row => row.reason)).toEqual(["helper-unavailable", "helper-unavailable"]);
     expect(pin).toHaveBeenCalledTimes(1);
   });
@@ -56,7 +56,7 @@ describe.runIf(process.platform === "win32")("admitObligations pin failures", ()
     vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation(() => {
       throw Object.assign(new Error("Windows path facts helper failed (exit 4)"), { status: 4 });
     });
-    const set = admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox", rows: [deny(join(root, "a"))] });
+    const set = admitObligations({ purpose: "sandbox-config", principal: "os-sandbox", rows: [deny(join(root, "a"))] });
     expect(set.unresolved.map(row => row.reason)).toEqual(["incomplete-walk"]);
   });
 });

@@ -498,6 +498,7 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
         case "state-missing": return t("gitMarketplace.error.localDataDamaged.stateMissing", { source });
         case "state-invalid": return t("gitMarketplace.error.localDataDamaged.stateInvalid", { source });
         case "state-unreadable": return t("gitMarketplace.error.localDataDamaged.stateUnreadable", { source });
+        case "pending-review": return t("gitMarketplace.error.localDataDamaged.pendingReview", { source });
         // The pin is kept.
         case "snapshot-invalid": return t("gitMarketplace.error.localDataDamaged.snapshotInvalid", { source });
         case "snapshot-unreadable": return t("gitMarketplace.error.localDataDamaged.snapshotUnreadable", { source });

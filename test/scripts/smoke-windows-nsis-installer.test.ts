@@ -1516,10 +1516,12 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(smoke).toContain(
       "isExactProtocolCommand(registration.command, installedExe)",
     );
-    const appStop = smoke.indexOf("await state.runningApp.stop()");
+    const appLaunch = smoke.indexOf("state.runningApp = await startInstalledApp(");
+    const appStop = smoke.indexOf("await state.runningApp.stop()", appLaunch);
     const hkcuAfterStop = smoke.indexOf(
       'await assertNoCurrentUserProtocolHandlers("installed app launch")',
     );
+    expect(appLaunch).toBeGreaterThan(-1);
     const postLaunchProbe = smoke.indexOf("await assertRuntimeNotificationArtifacts(state.machineInstall)");
     expect(hkcuAfterStop).toBeGreaterThan(appStop);
     expect(hkcuAfterStop).toBeLessThan(postLaunchProbe);

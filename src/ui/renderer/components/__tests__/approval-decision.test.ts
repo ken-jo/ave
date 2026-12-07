@@ -60,6 +60,7 @@ describe("approval decision models", () => {
     [undefined, "toolApprovalDialog.shellExactRuleUnavailable"],
     ["runtime-evaluation", "toolApprovalDialog.shellExactRuleRuntimeEvaluation"],
     ["executable-unverified", "toolApprovalDialog.gitBashExecutableUnverified"],
+    ["shell-builtin", "toolApprovalDialog.gitBashShellBuiltin"],
   ] as const)("a Git Bash card with no savable rule gives its project saves' reason (%s)", (cause, reasonKey) => {
     const model = shellDecisionModel(shell({
       exactRule: null, gitBashPrefixRule: null, denyRule: null, denyAllowed: false, sessionAllowed: false, persistentAllowed: false,

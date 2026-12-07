@@ -4,7 +4,7 @@ import { ThemeWrapper } from "./mcp-app-test-helpers.js";
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { notifyWorkspaceFilesChanged } from "../../utils/workspace-files-signal.js";
-import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
+import { registerProjectAdded, registerProjectListRefresh } from "../../utils/project-list-signal.js";
 import { useLayoutEffect, useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApprovalRequest, AveApi } from "../../types.js";
@@ -568,7 +568,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
       },
       {
         id: "url-1",
@@ -1051,10 +1051,52 @@ describe("ChatSidePanel", () => {
     // The ack panel is shown — the drop does NOT silently widen the read scope.
     await waitFor(() => expect(screen.getByTestId("chat-side-panel-root-warning")).toBeTruthy());
     expect(screen.getByTestId("chat-side-panel-root-warning-folder").textContent).toBe(t("chatPreviewRail.rootWarningFolder", { name: "dropped-proj" }));
-    // Confirming echoes the token and refreshes the app's project list, the one route the sidebar add uses too.
+    // With no warnings the panel names why it asks, not a sensitive-file warning with nothing listed.
+    expect(screen.getByTestId("chat-side-panel-root-warning").textContent).toContain(t("chatPreviewRail.rootDropConfirmTitle"));
+    expect(screen.getByTestId("chat-side-panel-root-warning").textContent).not.toContain(t("chatPreviewRail.rootWarningTitle"));
+    expect(screen.getByTestId("chat-side-panel-root-drop-reason").textContent).toBe(t("chatPreviewRail.rootDropConfirmReason"));
+    const projectAdded = vi.fn();
+    onTestFinished(registerProjectAdded(projectAdded));
+    // Confirming echoes the token and refreshes the app's project list, the one route the sidebar add uses too, and the
+    // shell switches to the new project and says so.
     fireEvent.click(screen.getByTestId("chat-side-panel-root-warning-confirm"));
     await waitFor(() => expect(pickRoot).toHaveBeenCalledWith({ ackToken: "drop-tok-1" }));
     await waitFor(() => expect(refreshProjects).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(projectAdded).toHaveBeenCalledWith("/ws/dropped-proj", false));
+  });
+
+  it("dropping a folder that is already a project switches to it without asking or adding it again", async () => {
+    const resolveDroppedPaths = vi.fn(() => ["/ws/listed"]);
+    const dropPrepare = vi.fn();
+    const pickRoot = vi.fn();
+    vi.stubGlobal("aveDrop", { resolveDroppedPaths });
+    (window as unknown as { aveDrop: unknown }).aveDrop = (globalThis as unknown as { aveDrop: unknown }).aveDrop;
+    vi.stubGlobal("ave", {
+      attach: { openExternal: vi.fn(async () => ({ ok: true })) },
+      preview: { ...makeMockAveNamespace().ns.preview, onAgentObservation: vi.fn(() => () => {}) },
+      workspace: {
+        listRoots: vi.fn(async () => ({ ok: true, defaultRoot: "/ws", roots: [{ path: "/ws", isDefault: true }, { path: "/ws/listed", isDefault: false }] })),
+        pickRoot,
+        listDir: vi.fn(async () => ({ ok: true, path: "/ws", entries: [], truncated: false })),
+        dropPrepare,
+      },
+    });
+    (window as unknown as { ave: unknown }).ave = (globalThis as unknown as { ave: unknown }).ave;
+    const projectAdded = vi.fn();
+    onTestFinished(registerProjectAdded(projectAdded));
+
+    renderPanel(
+      <HarnessPanel api={api()} sessionId="session-1" targets={[]} files={[]} initialSelectedId={null} />,
+    );
+    fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("file-browser")));
+    await waitFor(() => expect(screen.getByTestId("chat-side-panel-root-select")).toBeTruthy());
+    fireEvent.drop(screen.getByTestId("chat-side-panel-project-roots"), { dataTransfer: { files: [{ name: "listed" }] as unknown as FileList, dropEffect: "" } });
+
+    await waitFor(() => expect(projectAdded).toHaveBeenCalledWith("/ws/listed", true));
+    expect(screen.getByTestId("chat-side-panel-root-select")).toHaveValue("/ws/listed");
+    expect(dropPrepare).not.toHaveBeenCalled();
+    expect(pickRoot).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("chat-side-panel-root-warning")).toBeNull();
   });
 
   it("dropping a hard-denied folder surfaces a Korean-mapped error and shows no ack panel (#1458)", async () => {

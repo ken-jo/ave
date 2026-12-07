@@ -1,4 +1,5 @@
 import * as decisionProjection from "../pipeline/audit-entries.js";
+import { buildApprovalPurposeSuggestion } from "../pipeline/approval-purpose.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import * as persistenceGuards from "../../permissions/approval-persistence-guard.js";
 import type { ApprovalPersistenceGuard } from "../../permissions/approval-persistence-guard.js";
@@ -4937,5 +4938,15 @@ describe("privacy toggle governs tool-output masking", () => {
 
     expect(off.modelContent).toBe(PII_AND_CREDENTIAL);
     expect(on.modelContent).toBe(PII_AND_CREDENTIAL);
+  });
+});
+
+describe("approval purpose from the conversation", () => {
+  it("quotes the typed request, not the text pasted with it", () => {
+    const userIntent = ["----- Pasted text #1 (2 lines) -----", "회의 메모 1", "회의 메모 2", "----- end Pasted text #1 -----", "", "이 저장소를 설명해줘"].join("\n");
+    const suggestion = buildApprovalPurposeSuggestion({}, { userIntent } as Parameters<typeof buildApprovalPurposeSuggestion>[1]);
+    expect(suggestion?.text).toContain("이 저장소를 설명해줘");
+    expect(suggestion?.text).not.toContain("Pasted text");
+    expect(suggestion?.text).not.toContain("회의 메모");
   });
 });

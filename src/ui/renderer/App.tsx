@@ -1,7 +1,7 @@
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { conversationDeleteError } from "./utils/conversation-delete-error.js";
-import { registerProjectListRefresh } from "./utils/project-list-signal.js";
+import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
@@ -101,7 +101,7 @@ import { DocumentEngineInstallContent } from "./components/DocumentEngineInstall
 import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.js";
 import type { NotificationToastMeta } from "./hooks/use-status-bar.js";
 import { useWindowNotices } from "./hooks/use-window-notices.js";
-import { useMarketplaceContentRecoveryRequired } from "./installed-content.js";
+import { useMarketplaceContentRecovery } from "./installed-content.js";
 import { NotificationHistoryContext } from "./context/NotificationHistoryContext.js";
 import { useSettings } from "./hooks/use-settings.js";
 import { workBoardApprovalMatchesProject } from "./components/work-board/use-board-approvals.js";
@@ -184,12 +184,15 @@ export function App() {
     pushToast: statusPushToast,
     upsertToast: statusUpsertToast,
   } = useWindowNotices(api);
-  const marketplaceRecoveryRequired = useMarketplaceContentRecoveryRequired();
+  const marketplaceRecovery = useMarketplaceContentRecovery();
   useEffect(() => {
-    if (marketplaceRecoveryRequired) {
-      statusUpsertToast("marketplace-content-recovery", { severity: "warning", message: t("gitMarketplace.contentRecovery") });
+    if (marketplaceRecovery) {
+      statusUpsertToast("marketplace-content-recovery", {
+        severity: "warning",
+        message: t(marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
+      });
     }
-  }, [marketplaceRecoveryRequired, statusUpsertToast, t]);
+  }, [marketplaceRecovery, statusUpsertToast, t]);
 
   // Notification clicks restore and focus the window through notifyClick; other toasts carry no notification.
   const handleStatusToastClick = useCallback(
@@ -1288,6 +1291,7 @@ export function App() {
   }, [refreshWorkspaceProjects]);
   // Every add surface (sidebar, composer selector, side panel pick or drop) refreshes this one list.
   useEffect(() => registerProjectListRefresh(refreshWorkspaceProjects), [refreshWorkspaceProjects]);
+  useEffect(() => registerProjectAdded(handleProjectAdded), [handleProjectAdded]);
 
   // 프로젝트 제거 (cases 29–31): preview, confirm when something would be lost, then close what pointed at the folder.
   const removeProject = useRemoveProject({
@@ -2513,6 +2517,7 @@ export function App() {
                     status: bootstrapStatus,
                     onDismiss: dismissBootstrapStatus,
                     onRetry: () => void retryBootstrap(),
+                    onOpenPermissions: (section) => navigateToSettingsPath({ tab: "permissions", ...(section ? { section } : {}) }),
                   }}
                   workApprovals={{
                     api,

@@ -331,6 +331,12 @@ describe("scrubSecretsForLLM — credential-class SOT (#1499 E2 M1)", () => {
   it("redacts bearer tokens and auth headers", () => {
     expect(scrubSecretsForLLM("Bearer abcXYZ12345token")).not.toContain("abcXYZ12345token");
     expect(scrubSecretsForLLM("BEARER abcXYZ12345token")).toBe("Bearer [REDACTED:TOKEN]");
+    for (const scrub of [scrubSecretsForLLM, scrubDiagnosticSecrets]) {
+      expect(scrub("Missing bearer token in request")).toBe("Missing bearer token in request");
+      expect(scrub("Bearer tokens expire")).toBe("Bearer tokens expire");
+      expect(scrub("bearer token.abc123")).toBe("Bearer [REDACTED:TOKEN]");
+      expect(scrub("bearer tokenXYZ987")).toBe("Bearer [REDACTED:TOKEN]");
+    }
     expect(scrubSecretsForLLM("Authorization: Bearer abcXYZ12345token")).toBe("Authorization: [REDACTED:TOKEN]");
     // Authorization values extend to line end; embedded redaction markers are untrusted.
     expect(scrubSecretsForLLM("Authorization: Bearer [REDACTED:TOKEN] status=200")).toBe("Authorization: [REDACTED:TOKEN]");

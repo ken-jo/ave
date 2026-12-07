@@ -12,7 +12,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
-import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsItemAccess, type AveHomeRefusalReason } from "./ave-home.js";
+import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
@@ -39,7 +39,9 @@ interface TrustManifest {
 }
 
 /** Why an input reads as untrusted. */
-export type AveHomeTrustReason = "new" | "changed" | "link" | "unreadable" | "foreign-owner" | "foreign-access" | "foreign-read" | "home-refused" | "home-recovery";
+export type AveHomeTrustReason = "new" | "changed" | "link" | "unreadable" | "foreign-owner" | "foreign-access" | "foreign-read" | "home-refused" | "home-recovery"
+  /** The scan for stale inherited access could not read every entry of the home. */
+  | "inheritance-unchecked";
 
 /** Owner or ACL evidence that withdraws trust: another owner, another account that can change the item, or one that can only read it. */
 export type AveHomeWithdrawnReason = "foreign-owner" | "foreign-access" | "foreign-read";
@@ -65,6 +67,12 @@ interface ActiveTrust {
   readonly accessRepaired: Set<string>;
   /** Whether every evidence read so far (at boot and at each review) found no foreign owner or ACE and itself succeeded. */
   evidenceClean: boolean;
+  /** Entries anywhere in the home that keep another account's inherited allow the root no longer passes down (boot or later scan). */
+  staleInheritance?: StaleHomeInheritance;
+  /** The scan for stale inherited access could not read every entry: never read as clean. */
+  inheritanceUnchecked?: true;
+  /** The boot scan stopped at its time limit and the whole-home scan after boot has not finished: no approve-all until it has. */
+  inheritanceScanOpen?: true;
   readonly pendingAtBoot: boolean;
 }
 
@@ -758,6 +766,9 @@ export function classifyWindowsHomeEvidence(facts: readonly WindowsDaclFacts[], 
   return { withdrawn, clean };
 }
 
+/** The key of the review row for stale inherited access anywhere in the home; no covered input can be named ".". */
+export const AVE_HOME_INHERITANCE_KEY = ".";
+
 export interface AveHomeTrustVerdict {
   /** Any covered input is untrusted, or the manifest is unavailable: confinement is forced for this boot. */
   readonly pending: boolean;
@@ -769,7 +780,7 @@ export interface AveHomeTrustVerdict {
  * Evaluate the manifest once per boot, right after the configuration commit and before any loader runs. The lock owner writes
  * the initial state when a committed home has none and collapses `pendingWrite` intents (R5). Registers the write guard.
  */
-export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
+export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeScan): AveHomeTrustVerdict {
   const root = resolve(home);
   reviewSnapshot = undefined;
   const refusal = isAveHomeConfigurationRefused(root) ? aveHomeRefusalReason(root) : undefined;
@@ -802,7 +813,12 @@ export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
     changed = true;
   }
   const evidence = windowsEvidence(root, inputs);
-  active = { home: root, manifest, withdrawn: evidence.withdrawn, accessRepaired: new Set(), evidenceClean: evidence.clean, pendingAtBoot: false };
+  const staleInheritance = staleScan?.stale;
+  active = { home: root, manifest, withdrawn: evidence.withdrawn, accessRepaired: new Set(),
+    evidenceClean: evidence.clean && staleInheritance === undefined && staleScan?.stop !== "error",
+    ...(staleInheritance !== undefined ? { staleInheritance } : {}),
+    ...(staleScan?.stop === "error" ? { inheritanceUnchecked: true as const } : {}),
+    ...(staleScan?.stop === "budget" ? { inheritanceScanOpen: true as const } : {}), pendingAtBoot: false };
   if (changed && isAveHomeConfigurationOwner()) persist(active);
   const pending = reviewRows(active).length > 0;
   active = { ...active, pendingAtBoot: pending };
@@ -826,6 +842,8 @@ export interface AveHomeTrustRow {
   readonly approvable: boolean;
   /** The review repaired this item's permissions this run; the next boot reads its evidence again. */
   readonly accessRepaired?: true;
+  /** The row covers stale inherited access anywhere in the home, not one item: Repair only, never Approve or Remove. */
+  readonly scope?: "home";
   /** What the item would run or allow, from the same bytes as `hash`, with arguments, environment, headers and URL credentials left out. */
   readonly summary?: string;
 }
@@ -920,6 +938,14 @@ function reviewRows(trust: ActiveTrust): AveHomeTrustRow[] {
       ...(isAccessReason(decision.reason) && trust.accessRepaired.has(input.key) ? { accessRepaired: true as const } : {}),
     });
   }
+  const stale = trust.staleInheritance;
+  if (stale !== undefined || trust.inheritanceUnchecked) {
+    rows.push({
+      key: AVE_HOME_INHERITANCE_KEY, path: trust.home, kind: "entry", reason: stale?.reason ?? "inheritance-unchecked", approvable: false, scope: "home",
+      ...(stale !== undefined ? { summary: stale.paths.join(", ") + (stale.count > stale.paths.length ? `, +${stale.count - stale.paths.length}` : "") } : {}),
+      ...(trust.accessRepaired.has(AVE_HOME_INHERITANCE_KEY) ? { accessRepaired: true as const } : {}),
+    });
+  }
   return rows;
 }
 
@@ -973,7 +999,7 @@ export function getAveHomeTrustReview(): AveHomeTrustReview | undefined {
 
 /** Thrown for a review action the host cannot honour; the message is safe to show. */
 export class AveHomeTrustReviewError extends Error {
-  constructor(readonly code: "unavailable" | "stale" | "not-approvable" | "not-offered" | "not-repairable" | "repair-incomplete", message: string) {
+  constructor(readonly code: "unavailable" | "stale" | "not-approvable" | "not-offered" | "not-repairable" | "repair-incomplete" | "repair-denied", message: string) {
     super(message);
     this.name = "AveHomeTrustReviewError";
   }
@@ -981,7 +1007,36 @@ export class AveHomeTrustReviewError extends Error {
 
 /** D1①: one click only for an explicit `bootstrapped:false` manifest a clean commit wrote, with clean evidence and every row approvable. */
 function approveAllAllowed(trust: ActiveTrust, rows: readonly AveHomeTrustRow[]): boolean {
-  return trust.manifest.state === "bootstrapped:false" && trust.manifest.oneByOne !== true && trust.evidenceClean && rows.every((row) => row.approvable);
+  return trust.manifest.state === "bootstrapped:false" && trust.manifest.oneByOne !== true && trust.evidenceClean && trust.inheritanceScanOpen !== true &&
+    rows.every((row) => row.approvable);
+}
+
+/**
+ * After a boot whose stale-inheritance scan stopped at its time limit: scan the whole home without a deadline and feed the review.
+ * Stale access adds the whole-folder row and an unreadable entry adds the unchecked row; this boot's confinement verdict stands.
+ */
+export async function finishAveHomeInheritanceScan(scan: (home: string) => Promise<StaleHomeScan> = scanWindowsHomeInheritance): Promise<void> {
+  const trust = active;
+  if (trust === undefined || trust.inheritanceScanOpen !== true) return;
+  let result: StaleHomeScan;
+  try { result = await scan(trust.home); }
+  catch { result = { stop: "error" }; }
+  // A later evaluation (another boot in this process) owns the review now; this scan's finding is not about it.
+  if (active !== trust) return;
+  delete trust.inheritanceScanOpen;
+  if (result.stale !== undefined) trust.staleInheritance = result.stale;
+  if (result.stop !== undefined) trust.inheritanceUnchecked = true;
+  if (result.stale !== undefined || result.stop !== undefined) trust.evidenceClean = false;
+  reviewSnapshot = undefined;
+  try { reviewChangeListener?.(); }
+  catch { /* the hint is best effort; the review is re-read when it is next opened */ }
+}
+
+let reviewChangeListener: (() => void) | undefined;
+
+/** The host's hint that the content review changed without a review action (a scan that finished after boot); listeners re-read it. */
+export function setAveHomeTrustReviewChangeListener(listener?: () => void): void {
+  reviewChangeListener = listener;
 }
 
 function reviewTarget(snapshotId: string): { trust: ActiveTrust; rows: readonly AveHomeTrustRow[] } {
@@ -1027,7 +1082,7 @@ export function approveAveHomeTrustItems(snapshotId: string, keys?: readonly str
   }
   for (const row of selected) {
     if (!row.approvable || row.hash === undefined) {
-      throw new AveHomeTrustReviewError("not-approvable", isAccessReason(row.reason)
+      throw new AveHomeTrustReviewError("not-approvable", isAccessReason(row.reason) || row.scope === "home"
         ? `${row.path} cannot be approved while another account has access; repair its permissions first.`
         : `${row.path} cannot be approved; remove it instead.`);
     }
@@ -1048,6 +1103,7 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   const row = reviewRow(rows, key);
   if (row === undefined) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+  if (row.scope === "home") throw new AveHomeTrustReviewError("not-approvable", "The Ave folder itself is never removed; repair its permissions.");
   assertAveHomeRootWritable(trust.home, row.path);
   removeNoFollow(row.path, trust.home);
   const manifestKey = foldKey(row.key);
@@ -1063,11 +1119,15 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
  * stale inherited allows leave each directory between the home and the item, the item and its tree. The item stays withdrawn
  * for this run (R1: evidence read now never restores trust); the next boot reads its evidence again.
  */
-export function repairAveHomeTrustItemAccess(snapshotId: string, key: string): void {
+export async function repairAveHomeTrustItemAccess(snapshotId: string, key: string): Promise<void> {
   const { trust, rows } = reviewTarget(snapshotId);
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   const row = reviewRow(rows, key);
   if (row === undefined) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+  if (row.scope === "home") {
+    await repairHomeInheritance(trust);
+    return;
+  }
   if (!isAccessReason(row.reason)) throw new AveHomeTrustReviewError("not-repairable", `${row.path} has no permission problem to repair.`);
   const segments = homeSegments(trust.home, row.path);
   if (segments === undefined || segments.length === 0) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
@@ -1081,6 +1141,31 @@ export function repairAveHomeTrustItemAccess(snapshotId: string, key: string): v
   if (result.left > 0 || result.unfinished || after === undefined || after.withdrawn.size > 0) throw incomplete();
   trust.accessRepaired.add(foldKey(row.key));
   reviewSnapshot = undefined;
+}
+
+/** The whole-home row: re-inherit every unprotected entry from the root, then scan again; the row clears at the next boot (R1). */
+async function repairHomeInheritance(trust: ActiveTrust): Promise<void> {
+  assertAveHomeRootWritable(trust.home, trust.home, "repair permissions");
+  let result: WindowsHomeInheritanceRepair;
+  try { result = await repairWindowsHomeInheritance(trust.home); }
+  catch { throw new AveHomeTrustReviewError("repair-incomplete", `The permissions in ${trust.home} could not be repaired. Try again.`); }
+  reviewSnapshot = undefined;
+  const named = (paths: readonly string[]) => paths.map((path) => join(trust.home, path)).join(", ");
+  if (result.denied.length > 0) {
+    throw new AveHomeTrustReviewError("repair-denied", `Ave may not change the permissions of ${named(result.denied)}: another account owns them or keeps you from changing their permissions. Fix their owner or permissions, then repair again.`);
+  }
+  if (result.unfinished || result.after.stop === "budget") {
+    const where = result.stoppedAt === undefined ? trust.home : join(trust.home, result.stoppedAt);
+    throw new AveHomeTrustReviewError("repair-incomplete", `Repairing the permissions in ${trust.home} reached its time limit at ${where}. Repair again: it starts over and changes only what is still wrong.`);
+  }
+  if (result.left > 0) {
+    throw new AveHomeTrustReviewError("repair-incomplete", `Some permissions in ${result.failed.length > 0 ? named(result.failed) : trust.home} could not be repaired. Close what uses them and try again.`);
+  }
+  if (result.after.stop === "error") throw new AveHomeTrustReviewError("repair-incomplete", `Ave could not check every entry in ${trust.home} after the repair. Try again.`);
+  if (result.after.stale !== undefined) {
+    throw new AveHomeTrustReviewError("repair-incomplete", `Another account still has access to ${named(result.after.stale.paths)} after the repair. Try again.`);
+  }
+  trust.accessRepaired.add(AVE_HOME_INHERITANCE_KEY);
 }
 
 /**

@@ -84,6 +84,10 @@ describe("stripMarkdown", () => {
     expect(stripMarkdown("[wiki](https://en.wikipedia.org/wiki/Foo_(bar)) note")).toBe("wiki note");
   });
 
+  it("drops code fence lines and keeps the code", () => {
+    expect(stripMarkdown(["see", "```bash", "ls -la", "```", "end"].join("\n"))).toBe(["see", "", "ls -la", "", "end"].join("\n"));
+  });
+
   it("preserves emoji surrogate pairs inside emphasis", () => {
     expect(stripMarkdown("**👍 done**")).toBe("👍 done");
   });

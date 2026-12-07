@@ -1,6 +1,5 @@
 import type { HostShellExecutionPlanAuditProjection } from "../permissions/host-shell-execution-plan.js";
 import type { ContainerBackend } from "./container-platform.js";
-import type { WindowsReadDenyPrincipal } from "./windows-read-deny-evidence.js";
 
 
 /** What the sandbox confines, by platform. `network` is false where egress is not contained. */
@@ -20,10 +19,6 @@ export interface SandboxWindowsDiagnostics {
     category: AveHomePrivacyFailureCategory;
     extraPrincipals?: AveHomePrincipal[];
   };
-  profileReadDenyWarnings?: readonly {
-    path: string;
-    principals?: readonly WindowsReadDenyPrincipal[];
-  }[];
 
 }
 
@@ -487,7 +482,6 @@ export interface SandboxCapabilityInfo {
   /** Host-issued default shell route, distinct from the platform potential. */
   shellExecutionPlan?: HostShellExecutionPlanAuditProjection;
   homePrivacyError?: SandboxWindowsDiagnostics["homePrivacyError"];
-  profileReadDenyWarnings?: SandboxWindowsDiagnostics["profileReadDenyWarnings"];
   platform: NodeJS.Platform;
   /** Whether the shell sandbox setting (`features.osToolSandbox`, or its env escape-hatch `AVE_SANDBOX_ENABLED=1`) is currently enabled. */
   enabled: boolean;

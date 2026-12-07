@@ -70,6 +70,7 @@ function installApi(
     permission: {
       recentlyDeniedList: vi.fn(async () => ({ ok: true as const, entries: [], total: 0 })),
       onRecentlyDeniedChanged: vi.fn(() => () => undefined),
+      onHomeTrustReviewChanged: vi.fn(() => () => undefined),
       egressGrantsList: vi.fn(async () => ({ ok: true as const, grants: [] })),
       egressGrantRevoke: vi.fn(async () => ({ ok: true as const })),
       getMode: vi.fn(async () => ({ mode: "default" })),
@@ -1268,6 +1269,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
         recentlyDeniedList: vi.fn(async () => ({ ok: true, entries: [], total: 0 })),
         recentlyDeniedRerun: vi.fn(async () => ({ ok: true })),
         onRecentlyDeniedChanged: vi.fn(() => () => undefined),
+        onHomeTrustReviewChanged: vi.fn(() => () => undefined),
         hookTrustList: vi.fn(async () => ({ ok: true, active: [], disabled: [], totalDisabled: 0 })),
         dirDispatch: vi.fn(async () => ({
           ok: true as const,
@@ -1719,26 +1721,6 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
       .toBe(t("permissionsTab.osSandboxWindowsMxcReasonRuntimeRootUnproved"));
   });
 
-  it("shows Korean profile warnings from capability with both toggles off", async () => {
-    const previousLocale = getLocale();
-    setLocale("ko");
-    try {
-      const path = String.raw`D:\Users\tester\.ssh`;
-      const unverified = String.raw`D:\Users\tester\.aws`;
-      const { ave } = installApiWithWindows({ togglesOff: true });
-      const capability = await ave.permission.sandboxCapability();
-      ave.permission.sandboxCapability.mockResolvedValue({ ...capability,
-        profileReadDenyWarnings: [{ path, principals: ["Users", "Authenticated Users", "INTERACTIVE"] }, { path: unverified }],
-      } as never);
-      await act(async () => { render(<PermissionsTab />); });
-      const notices = screen.getAllByTestId("os-sandbox-windows-profile-read-deny-warning");
-      expect(notices).toHaveLength(2);
-      expect(notices[0]).toHaveTextContent(`${path} 경로는 Users, Authenticated Users, INTERACTIVE 주체가 읽을 수 있으며 샌드박스로 보호할 수 없습니다`);
-      expect(notices[1]).toHaveTextContent(`${unverified} 경로의 읽기 보호가 검증되지 않았으며 샌드박스로 보호할 수 없습니다`);
-    } finally {
-      setLocale(previousLocale);
-    }
-  });
 
   it("says the container check is still running instead of claiming MXC or a failure", async () => {
     const { ave } = installApiWithWindows();

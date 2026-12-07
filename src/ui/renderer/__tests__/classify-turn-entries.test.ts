@@ -85,6 +85,12 @@ describe("approvalTriggerMessage", () => {
     ], 200)).toBe("RUNSB: Remove-Item");
   });
 
+  it("quotes what the person typed, not the pasted-text chip", () => {
+    expect(approvalTriggerMessage([
+      { kind: "user", text: "[Pasted text #1 +14 lines] 위 메모는 참고용이야. 이 저장소를 설명해줘", createdAt: 100 },
+    ], 200)).toBe("위 메모는 참고용이야. 이 저장소를 설명해줘");
+  });
+
   it("names guidance that reached the turn before the request", () => {
     expect(approvalTriggerMessage([
       { kind: "user", text: "first", createdAt: 100 },

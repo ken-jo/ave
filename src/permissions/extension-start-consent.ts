@@ -38,6 +38,15 @@ export function isExtensionStartConsentRequired(error: unknown): error is Extens
   return error instanceof ExtensionStartConsentRequiredError;
 }
 
+/** Why a refused start needed approval: from the error or any error in its cause chain. Every consumer holds the thrown error
+ * (no boundary relays it as text), so text that merely reads like the refusal is not one. */
+export function extensionStartConsentCause(error: unknown): ExtensionStartUnconfinedCause | undefined {
+  for (let cause: unknown = error, depth = 0; cause instanceof Error && depth < 8; depth++, cause = cause.cause) {
+    if (isExtensionStartConsentRequired(cause)) return cause.unconfinedCause;
+  }
+  return undefined;
+}
+
 declare const EXTENSION_START_CONSENT: unique symbol;
 /** Opaque, single-use, bound to one start key and the identity the person was shown. Minted only by a human answer in this module. */
 interface ExtensionStartConsent { readonly [EXTENSION_START_CONSENT]: true }

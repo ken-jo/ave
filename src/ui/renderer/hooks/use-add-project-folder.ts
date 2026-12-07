@@ -24,7 +24,7 @@ export type ProjectErrorReporter = (
 
 /** Keep cancelled, warning, added and failed outcomes distinct; only failed carries a localized IPC error code. */
 export type AddProjectFolderOutcome =
-  | { status: "added"; roots: WorkspaceRootIdentity[]; added: string }
+  | { status: "added"; roots: WorkspaceRootIdentity[]; added: string; alreadyListed: boolean }
   | { status: "canceled" }
   | { status: "needs-acknowledgement" }
   | { status: "failed"; error?: string };
@@ -53,13 +53,13 @@ export interface UseAddProjectFolderResult {
  * A successful pick's outcome. Main answers a dismissed dialog with `{ ok: true, canceled: true, roots }` and an added folder
  * with `added` set; an `ok` answer that is neither names no folder, and is refused rather than guessed at.
  */
-export function addedOutcome(res: { canceled?: boolean; added?: string; roots?: WorkspaceRootIdentity[] }): AddProjectFolderOutcome {
+export function addedOutcome(res: { canceled?: boolean; added?: string; alreadyListed?: boolean; roots?: WorkspaceRootIdentity[] }): AddProjectFolderOutcome {
   if (res.canceled) return { status: "canceled" };
   if (!res.roots || !res.added) {
     console.error("[workspace] pickRoot answered ok without the folder it added");
     return { status: "failed", error: "invalid-response" };
   }
-  return { status: "added", roots: res.roots, added: res.added };
+  return { status: "added", roots: res.roots, added: res.added, alreadyListed: res.alreadyListed === true };
 }
 
 async function listedOutcome(outcome: AddProjectFolderOutcome): Promise<AddProjectFolderOutcome> {

@@ -49,13 +49,12 @@ describe("a write the user denied in this turn", () => {
   it("is refused without a new card when the model repeats it, and asked again in a new turn", async () => {
     const path = join(project, "Target.txt");
     await runWithTurnDenials(async () => {
+      // Both results are host refusals carrying the stop-and-report outcome for the model, never the tool's own output.
       const first = await write(path);
-      expect(first.is_error).toBe(true);
-      expect(first.content).not.toBe(retryRefusal);
+      expect(first).toMatchObject({ is_error: true, hostRefused: true, content: t("be_executor.approvalDeniedByUser", { name: "write_file" }) });
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       const retry = await write(path);
-      expect(retry.is_error).toBe(true);
-      expect(retry.content).toBe(retryRefusal);
+      expect(retry).toMatchObject({ is_error: true, hostRefused: true, content: retryRefusal });
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       // Other arguments are another call, which gets its own card.
       await write(path, "other content\n");

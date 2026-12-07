@@ -22,7 +22,7 @@ vi.mock("../tool-timeout-policy.js", async original => {
 const MISSING = {
   exists: false, canonical: null, volumeSerial: null, fileId: null, volumeSerialNumber: null, fileIndex: null,
   changeTime: null, attributes: 0, reparseTag: 0, reparseTarget: null, directory: false, ancestors: [],
-  currentUserSid: "S-1-5-21-1-2-3-1001", elevated: false, principals: {}, identity: null, parent: null,
+  currentUserSid: "S-1-5-21-1-2-3-1001", elevated: false, identity: null, parent: null,
 };
 
 function stdoutWithEncoding(bytes: Buffer, encoding: OutputEncoding): string | Buffer {

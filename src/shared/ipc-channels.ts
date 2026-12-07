@@ -172,6 +172,8 @@ export const PERMISSIONS = {
   updateSecuritySettings: "ave:permissions:update-security-settings",
   // Home content review: the read serves one snapshot; approve and remove act only on its rows and need a user gesture.
   homeTrustReview: "ave:permissions:home-trust-review",
+  // Hint event: the review changed without a review action (a scan that finished after boot); listeners re-read it.
+  homeTrustReviewChanged: "ave:permissions:home-trust-review-changed",
   homeTrustApprove: "ave:permissions:home-trust-approve",
   homeTrustRemove: "ave:permissions:home-trust-remove",
   homeTrustRepairAccess: "ave:permissions:home-trust-repair-access",

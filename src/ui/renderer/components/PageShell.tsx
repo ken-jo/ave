@@ -207,11 +207,12 @@ export function SettingsSection({
       )}
     >
       {(title || description || badge || actions) ? (
-        <header className="mb-4 flex min-w-0 items-start justify-between gap-4">
-          <div className="min-w-0 space-y-1">
+        // In a narrow pane the actions wrap under the title instead of squeezing it to one character.
+        <header data-testid="settings-section-header" className="mb-4 flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div className="min-w-0 flex-[1_1_10rem] space-y-1">
             {title ? (
               <h3 className="flex min-w-0 items-center gap-2 text-body font-semibold leading-6 text-foreground">
-                <span className="min-w-0 truncate">{title}</span>
+                <span className="min-w-0 break-keep [overflow-wrap:anywhere]">{title}</span>
                 {description ? (
                   <SettingsHelpPopover
                     ariaLabel={typeof title === "string" ? title : undefined}

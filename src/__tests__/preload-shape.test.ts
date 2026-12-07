@@ -319,6 +319,7 @@ describe("preload contextBridge world shape lock", () => {
             "listScopedRules",
             "onConfigChanged",
             "onConversationShellRouteChanged",
+            "onHomeTrustReviewChanged",
             "onManifestViolation",
             "onModeChanged",
             "onRecentlyDeniedChanged",

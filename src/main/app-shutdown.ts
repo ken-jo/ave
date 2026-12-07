@@ -36,6 +36,7 @@ import {
   markAppUpdateInstallPrepared,
 } from "./app-update-install-intent.js";
 import { errorMessage } from "../shared/error-message.js";
+import { stopWindowsHomeBoundaryRuns } from "../shared/ave-home.js";
 import { interruptRunningTurnsForExit } from "../engine/turn/turn-journal.js";
 import { disposeBrowserUploads } from "./browser/browser-upload.js";
 import { drainMxcHolderLifetimes, sealMxcHolderLifetimeAdmission } from "../permissions/mxc-holder-lifetime.js";
@@ -247,6 +248,8 @@ export async function runAppShutdownCleanup(options: {
   beginToolInvocationShutdown();
   sealMxcHolderLifetimeAdmission(options.reason);
   sealManagedChildProcessAdmission(options.reason);
+  // A whole-home permission scan or repair runs PowerShell outside the managed children; stop it, and start no more.
+  stopWindowsHomeBoundaryRuns();
   const cleanupTimeoutMs = resolveShutdownCleanupTimeoutMs(
     svc?.settingsService.get("system")?.shutdownCleanupTimeoutMs,
   );

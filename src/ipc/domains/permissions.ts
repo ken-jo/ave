@@ -28,9 +28,8 @@ const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
-import { getWindowsProfileReadDenyWarnings } from "../../permissions/os-sandbox.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
   HOME_FOLDER_REFUSED,
@@ -288,6 +287,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   const { conversationLoop, approvalGate } = deps;
   // The status snapshot can change after the first renderer read (the Windows MXC start probe settles seconds after boot); push a hint on every change.
   setSandboxStatusChangeListener(() => broadcastSandboxCapabilityChanged(deps));
+  // A whole-home scan that finishes after boot can add a row; an open review re-reads it.
+  setAveHomeTrustReviewChangeListener(() => {
+    for (const win of deps.getAppWindows?.() ?? [deps.getMainWindow()]) sendToWindow(win, PERMISSIONS.homeTrustReviewChanged, {});
+  });
   const reviewSuggestionTracker = createPermissionReviewSuggestionTracker();
   const isNativeApprovalFrame = (event: IpcMainInvokeEvent): boolean => {
     if (!event.sender || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) return false;
@@ -400,7 +403,6 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       potentialReason,
       runtime,
       workerRuntime,
-      ...(platform === "win32" ? { profileReadDenyWarnings: getWindowsProfileReadDenyWarnings() } : {}),
       workerRestartPending: boot !== null && resolveEnvBackedBoolean(
         "features.pluginWorkerConfinement",
         deps.settingsService.get("features")?.pluginWorkerConfinement ?? false,
@@ -674,10 +676,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (typeof body.snapshotId !== "string" || typeof body.key !== "string") {
       return { ok: false, error: "invalid-payload", message: "snapshotId and key are required" };
     }
-    return homeTrustAction("home_content_access_repaired", () => {
-      repairAveHomeTrustItemAccess(body.snapshotId as string, body.key as string);
-      return { ok: true as const, detail: { key: body.key } };
-    });
+    try {
+      await repairAveHomeTrustItemAccess(body.snapshotId, body.key);
+    } catch (error) {
+      return homeTrustAction("home_content_access_repaired", () => { throw error; });
+    }
+    return homeTrustAction("home_content_access_repaired", () => ({ ok: true as const, detail: { key: body.key } }));
   });
 
   let securitySettingsWrite: Promise<unknown> = Promise.resolve();

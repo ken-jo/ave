@@ -673,7 +673,8 @@ function scrubCredentialShapes(text: string, mode: "broad" | "precise"): string 
       /((?:x-api-key|x-auth-token)\s*:\s*)[A-Za-z0-9._\-~+/=]+/gi,
       "$1[REDACTED:TOKEN]",
     )
-    .replace(/\bbearer\s+[A-Za-z0-9._\-~+/=]+/gi, "Bearer [REDACTED:TOKEN]");
+    // The bare word in "bearer token" names the scheme, not a value.
+    .replace(/\bbearer\s+(?!tokens?(?![A-Za-z0-9._\-~+/=]))[A-Za-z0-9._\-~+/=]+/gi, "Bearer [REDACTED:TOKEN]");
   out = maskQueryCredentials(out)
     .replace(
       /(["'](?:api[_-]?key|token|access[_-]?token|refresh[_-]?token|x-api-key|x-auth-token|aws[_-]?secret[_-]?access[_-]?key)["']\s*:\s*["'])[^"']+(["'])/gi,

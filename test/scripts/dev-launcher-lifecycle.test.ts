@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { devRunnerExitCode } from "../../scripts/lib/dev-relaunch-policy.mjs";
-import { parseWindowsProcessList, staleDevLaunchers } from "../../scripts/lib/dev-stale-processes.mjs";
+import { parseWindowsProcessList, staleDevLaunchers, staleDevProcesses, survivingProcesses } from "../../scripts/lib/dev-stale-processes.mjs";
 
 describe("devRunnerExitCode", () => {
   it("fails the launcher when the app fails, and passes a clean quit", () => {
@@ -41,5 +41,36 @@ describe("parseWindowsProcessList", () => {
     expect(parseWindowsProcessList(JSON.stringify(one))).toEqual([{ pid: 4, ppid: 0, name: "node.exe", commandLine: "node a.mjs" }]);
     expect(parseWindowsProcessList(JSON.stringify([one, { ...one, ProcessId: 5, CommandLine: null }])).map((entry) => entry.commandLine)).toEqual(["node a.mjs", null]);
     expect(parseWindowsProcessList("  \r\n")).toEqual([]);
+  });
+});
+
+describe("staleDevProcesses", () => {
+  const MAIN = String.raw`D:\work\ave\dist\src\main\main.js`;
+  const PROFILE = String.raw`D:\work\profiles\dev`;
+  const WORKSPACE = String.raw`D:\work\ave\.local-indexer-workspace`;
+  const row = (pid: number, ppid: number, name: string, commandLine: string | null) => ({ pid, ppid, name, commandLine });
+  const processes = [
+    row(100, 1, "electron.exe", `electron.exe ${MAIN} --user-data-dir=${PROFILE}`),
+    // A helper of that main process: its tree stop takes it, so it is never a target of its own.
+    row(101, 100, "electron.exe", `electron.exe --type=renderer ${MAIN} --user-data-dir=${PROFILE}`),
+    row(200, 1, "electron.exe", String.raw`electron.exe D:\other\main.js --user-data-dir=${PROFILE}`),
+    row(300, 1, "electron.exe", String.raw`electron.exe ${MAIN} --user-data-dir=D:\work\profiles\other`),
+    row(400, 1, "python.exe", `python local_indexer_worker.py --workspace ${WORKSPACE.toLowerCase()}`),
+    row(500, 1, "python.exe", String.raw`python local_indexer_worker.py --workspace D:\elsewhere`),
+  ];
+
+  it("names main processes of this checkout and profile and its indexer workers, never their helpers", () => {
+    expect(staleDevProcesses(processes, { mainEntryPath: MAIN, userDataDir: PROFILE, localIndexerWorkspace: WORKSPACE })
+      .map((entry) => entry.pid)).toEqual([100, 400]);
+  });
+
+  it("keeps the instance the prune keeps, and its helpers", () => {
+    expect(staleDevProcesses(processes, { mainEntryPath: MAIN, userDataDir: PROFILE, keepPid: 100 })).toEqual([]);
+  });
+
+  it("reports a stop as failed only when the target itself is still running", () => {
+    const [stopped, , , , running] = processes;
+    if (!stopped || !running) throw new Error("fixture rows missing");
+    expect(survivingProcesses([stopped, running], [running, row(100, 1, "notepad.exe", null)])).toEqual([running]);
   });
 });
