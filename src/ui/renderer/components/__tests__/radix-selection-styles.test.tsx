@@ -14,7 +14,8 @@ describe("Radix selection styles", () => {
 
     expect(root).toHaveAttribute("data-state", "unchecked");
     expect(root?.className).toContain("data-[state=checked]:bg-primary");
-    expect(root?.className).toContain("data-[state=unchecked]:bg-input");
+    // Unchecked, the track is the plain recess (`bg-sink`); checked, the primary fill.
+    expect(root?.className).toContain("bg-sink");
     expect(thumb?.className).toContain(
       "group-data-[state=checked]/switch:translate-x-[calc(100%-2px)]"
     );

@@ -11,6 +11,9 @@ import { Input } from "../input.js";
 import { Textarea } from "../textarea.js";
 import { NativeSelect } from "../native-select.js";
 import { Select, SelectTrigger, SelectValue } from "../select.js";
+import { Switch } from "../switch.js";
+import { Slider } from "../slider.js";
+import { Progress } from "../progress.js";
 
 const classes = (element: Element | null | undefined) => (element?.getAttribute("class") ?? "").split(/\s+/);
 
@@ -56,5 +59,48 @@ describe("input primitives are recessed", () => {
     expect(classes(area)).not.toContain("shadow-(--depth-sink)");
     expect(classes(area)).not.toContain("bg-sink");
     expect(area?.hasAttribute("data-depth")).toBe(false);
+  });
+});
+
+describe("value tracks are recessed and their thumbs raised", () => {
+  it("draws the toggle as a recessed track with a raised thumb that springs across", () => {
+    const { container } = render(<Switch aria-label="on" />);
+    const track = container.querySelector("[data-slot='switch']");
+    const trackCls = classes(track);
+    expect(trackCls).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "data-[state=checked]:bg-primary"]));
+    expect(track?.getAttribute("data-depth")).toBe("sink");
+    expect(track?.getAttribute("data-depth-role")).toBe("track");
+    expect(trackCls.filter((token) => /border/.test(token))).toEqual([]);
+    expectOutlineFocus(trackCls);
+    // The track's colour eases on the standard curve; the outline is never in its transition.
+    expect(trackCls).toEqual(expect.arrayContaining(["transition-[background-color]", "ease-standard"]));
+    const thumb = container.querySelector("[data-slot='switch-thumb']");
+    const thumbCls = classes(thumb);
+    expect(thumbCls).toEqual(expect.arrayContaining([
+      "from-raise-top", "to-raise-bottom", "shadow-(--depth-raise)", "transition-transform", "duration-(--motion-base)", "ease-spring",
+    ]));
+    expect(thumb?.getAttribute("data-depth")).toBe("raise");
+  });
+
+  it("draws the slider's track as a recess and its thumb raised, with an outline focus and no ring", () => {
+    const { container } = render(<Slider aria-label="tint" defaultValue={[40]} />);
+    const track = container.querySelector("[data-slot='slider-track']");
+    expect(classes(track)).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)"]));
+    expect(track?.getAttribute("data-depth")).toBe("sink");
+    const thumb = container.querySelector("[data-slot='slider-thumb']");
+    const thumbCls = classes(thumb);
+    expect(thumbCls).toEqual(expect.arrayContaining(["from-raise-top", "to-raise-bottom", "shadow-(--depth-raise)"]));
+    expectOutlineFocus(thumbCls);
+    expect(thumbCls.filter((token) => /border|bg-background/.test(token))).toEqual([]);
+  });
+
+  it("draws a progress bar as a recessed track with the primary fill", () => {
+    const { container } = render(<Progress aria-label="download" value={3} max={10} />);
+    const bar = container.querySelector("progress");
+    expect(bar?.getAttribute("value")).toBe("3");
+    expect(bar?.getAttribute("max")).toBe("10");
+    expect(classes(bar)).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "appearance-none", "[&::-webkit-progress-value]:bg-primary"]));
+    expect(bar?.getAttribute("data-depth")).toBe("sink");
+    expect(bar?.getAttribute("data-depth-role")).toBe("track");
   });
 });

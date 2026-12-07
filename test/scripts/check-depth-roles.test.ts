@@ -14,7 +14,7 @@ const roots: string[] = [];
 /** The gate's ROLE_MAP files: each must exist, so every fixture tree carries them (empty unless a test fills one). */
 const MAPPED_FILES = [
   "src/components/ui/input.tsx", "src/components/ui/textarea.tsx", "src/components/ui/native-select.tsx",
-  "src/components/ui/select.tsx", "src/components/ui/switch.tsx", "src/components/ui/slider.tsx", "src/components/ui/segmented.tsx",
+  "src/components/ui/select.tsx", "src/components/ui/switch.tsx", "src/components/ui/slider.tsx", "src/components/ui/segmented.tsx", "src/components/ui/progress.tsx", "src/ui/renderer/tabs/PluginConfigTab.tsx",
   "src/components/ui/button.tsx", "src/ui/renderer/components/chat-surface.ts", "src/ui/renderer/components/WorkBoardPanel.tsx",
   "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx", "src/ui/renderer/components/sidebar/SelectionPlate.tsx",
   "src/ui/renderer/components/PaneFrame.tsx", "src/ui/renderer/App.tsx", "src/ui/renderer/components/CustomTitleBar.tsx",

@@ -348,7 +348,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `board-column` | concave | `sink-soft` | work board columns, which are drop zones |
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
-| `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
+| `pressable` | convex | `raise`, `primary` | buttons, toggle thumbs and slider thumbs; `primary` for the one command |
 | `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`), and a segmented thumb |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |

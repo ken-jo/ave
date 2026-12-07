@@ -27,6 +27,9 @@ const ROLE_MAP = {
     [`${UI}/switch.tsx`]: "value-track",
     [`${UI}/slider.tsx`]: "value-track",
     [`${UI}/segmented.tsx`]: "value-track",
+    [`${UI}/progress.tsx`]: "value-track",
+    // The plugin preparation bar, a determinate track.
+    ["src/ui/renderer/tabs/PluginConfigTab.tsx"]: "value-track",
     [`${RENDERER}/chat-surface.ts`]: "composer",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",
@@ -38,6 +41,7 @@ const ROLE_MAP = {
   raise: {
     [`${UI}/button.tsx`]: "pressable",
     [`${UI}/switch.tsx`]: "pressable",
+    [`${UI}/slider.tsx`]: "pressable",
     // The rail's, the sidebar's and the tree's one selection plate; their rows stay flat.
     [`${RENDERER}/sidebar/SelectionPlate.tsx`]: "selected",
     // The segmented control's thumb: the same sliding plate, on its value track.

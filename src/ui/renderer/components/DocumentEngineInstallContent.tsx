@@ -8,6 +8,7 @@ import type { DocumentEngineApi, DocumentEngineApiError } from "../../../shared/
 import type { DocumentEngineInstallationState } from "../../../shared/document-engine.js";
 import { DOCUMENT_ENGINE_IMPORTER } from "../../../shared/document-engine-importer.js";
 import { getApi, isDarwin } from "../api-client.js";
+import { Progress } from "../../../components/ui/progress.js";
 
 const INSTALLATION_POLL_MS = 500;
 /** LibreOffice is installed by the user, like any other app (owner decision 2026-11-28). */
@@ -177,7 +178,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
     {working && <div className="space-y-1" role="status" aria-live="polite">
       <div className="flex items-center gap-1.5 text-micro"><Loader size={12} />
         {t(phaseKey)}{state?.phase === "downloading" ? ` · ${percent}%` : ""}</div>
-      {state?.phase === "downloading" && <progress className="h-1.5 w-full accent-primary" max={state.downloadBytes || 1}
+      {state?.phase === "downloading" && <Progress max={state.downloadBytes || 1}
         value={state.downloadedBytes} aria-label={t("documentEngine.downloading")} />}
     </div>}
     {ready && <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.ready")}</p>}
