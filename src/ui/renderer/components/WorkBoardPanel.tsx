@@ -379,17 +379,22 @@ function liveChipLabel(phase: RunPhase | undefined): string | null {
  * settled, so it is flat, the well showing through inside its hairline. The card whose run waits on the user is the one
  * decision, the decision plate, whatever its column: needing you wins over done, so a completed card with a waiting run is
  * not flat. Overdue (drawn by the caller) is a 1px destructive edge beside the overdue badge.
+ *
+ * Under the pointer a plate lifts one step (owner decision on #876): the raise recipe stacked on its plane, so the drop only
+ * deepens, with the halo kept; the ground stays the same. The shadow eases on the fast motion step and holds still under
+ * reduced motion. A done card does not lift.
  */
 const CARD_DEPTH = {
   done: "bg-transparent shadow-(--depth-hairline)",
-  plate: "bg-card shadow-(--depth-plane)",
-  decision: `bg-card ${DECISION_PLATE}`,
+  plate: "bg-card shadow-(--depth-plane) hover:shadow-[var(--depth-plane),var(--depth-raise)]",
+  decision: `bg-card ${DECISION_PLATE} hover:shadow-[var(--depth-plane),var(--signal-halo),var(--depth-raise)]`,
 } as const;
+const CARD_LIFT = "transition-shadow duration-(--motion-fast) ease-standard motion-reduce:transition-none";
 
 function cardDepth(needsYou: boolean, isCompleted: boolean): string {
-  if (needsYou) return CARD_DEPTH.decision;
+  if (needsYou) return `${CARD_DEPTH.decision} ${CARD_LIFT}`;
   if (isCompleted) return CARD_DEPTH.done;
-  return CARD_DEPTH.plate;
+  return `${CARD_DEPTH.plate} ${CARD_LIFT}`;
 }
 
 function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, reviewPending: boolean): boolean {

@@ -110,7 +110,7 @@ describe("check-depth-roles", () => {
     expect(result.stderr).not.toContain("src/ui/renderer/components/PaneFrame.tsx:1  bg-surface-main");
     expect(result.stderr).toContain("src/ui/renderer/components/Sidebar.tsx:1  bg-surface-main outside its roles (main-panel)");
     // The rows of a list stay flat: only the selection plate raises.
-    expect(result.stderr).toContain("src/ui/renderer/components/sidebar/Rail.tsx:1  from-raise-top outside its roles (pressable, selected)");
+    expect(result.stderr).toContain("src/ui/renderer/components/sidebar/Rail.tsx:1  from-raise-top outside its roles (pressable, selected, hover-lift)");
     for (const spelling of ["bg-sink", "bg-signal", "text-signal", "--depth-frost-edge", "bg-canvas", "border-raise-top"]) {
       expect(result.stderr).toContain(`src/ui/renderer/components/ChatView.tsx:1  ${spelling} outside its roles`);
     }

@@ -301,6 +301,27 @@ describe("Work Board — depth", () => {
     expect(card.className).not.toMatch(/bg-transparent|depth-hairline/);
   });
 
+  it("lifts a plate one step under the pointer, the raise recipe stacked on its plane and halo, and leaves a done card flat", async () => {
+    const { api } = stubApi([
+      item({ id: 1, title: "Idle", status: "planned", status_resolved: "planned", runStatus: undefined, runId: undefined, runHistory: undefined }),
+      item({ id: 2, title: "Done", status: "completed", status_resolved: "completed", runStatus: "completed" }),
+      item({ id: 4, title: "Waiting", runStatus: "awaiting_approval" }),
+    ], TRANSCRIPT.slice(0, 1));
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    const cards = await screen.findAllByTestId("work-board-card");
+    const byTitle = (title: string) => {
+      const found = cards.find((card) => within(card).queryByRole("button", { name: title }));
+      if (!found) throw new Error(`no card ${title}`);
+      return found;
+    };
+    await vi.waitFor(() => expect(byTitle("Waiting").getAttribute("data-signal")).toBe("approval"));
+    const lift = ["transition-shadow", "duration-(--motion-fast)", "ease-standard", "motion-reduce:transition-none"];
+    expect(classes(byTitle("Idle"))).toEqual(expect.arrayContaining(["hover:shadow-[var(--depth-plane),var(--depth-raise)]", ...lift]));
+    expect(classes(byTitle("Waiting"))).toEqual(expect.arrayContaining(["hover:shadow-[var(--depth-plane),var(--signal-halo),var(--depth-raise)]", ...lift]));
+    // The ground never changes under the pointer, and a done card has no hover depth at all.
+    for (const title of ["Idle", "Waiting", "Done"]) expect(classes(byTitle(title)).filter((c) => /^hover:bg-/.test(c)), title).toEqual([]);
+    expect(classes(byTitle("Done")).filter((c) => /^hover:|^transition/.test(c))).toEqual([]);
+  });
 
   it("keeps the card's badges flat: a tint or nothing, P1's danger in its own edge, running in the working tone", async () => {
     const idle = { status: "planned" as const, status_resolved: "planned" as const, runStatus: undefined, runId: undefined, runHistory: undefined };
