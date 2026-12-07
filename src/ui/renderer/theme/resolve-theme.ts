@@ -405,7 +405,6 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "message-user-fg": foreground, overlay: "#000000",
     "focus-ring": foreground, "link-fg": foreground,
     "selection-bg": palette.selectionBackground, "selection-fg": selectionForeground,
-    "scrollbar-thumb": strong,
     "kbd-bg": mix(0.065), "kbd-border": border, "code-fg": foreground, "code-border": border,
     // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
     // their palette hue and move only in lightness, like the status colours.

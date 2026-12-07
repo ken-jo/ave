@@ -19,7 +19,6 @@ export const THEME_TOKEN_NAMES = [
   "overlay",
   "focus-ring", "link-fg",
   "selection-bg", "selection-fg",
-  "scrollbar-thumb",
   "kbd-bg", "kbd-border",
   "code-bg", "code-fg", "code-border",
   "chart-1", "chart-2", "chart-3", "chart-4", "chart-5",

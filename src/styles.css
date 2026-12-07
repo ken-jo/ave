@@ -880,7 +880,6 @@
     --link-fg: 210.0000 28.5714% 5.4902%;
     --selection-bg: 216.0000 2.2831% 57.0588%;
     --selection-fg: 210.0000 28.5714% 5.4902%;
-    --scrollbar-thumb: 210.0000 2.5974% 69.8039%;
     --kbd-bg: 180.0000 3.0303% 93.5294%;
     --kbd-border: 210.0000 2.2727% 82.7451%;
     --code-bg: 0.0000 0.0000% 97.6471%;
@@ -1094,33 +1093,16 @@
     color: hsl(var(--selection-fg));
   }
 
-  /* ── Native scrollbars — webkit (Chrome/Safari/Electron) ───────────────
-     The track and corner are clear, so a scroller shows the ground it sits
-     on (card, main panel, recess or glass) with no strip of another colour;
-     the thumb's border is clear too and the thumb paints inside it. */
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-  ::-webkit-scrollbar-track {
-    background-color: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background-color: hsl(var(--scrollbar-thumb));
-    background-clip: padding-box;
-    border-radius: 5px;
-    border: 2px solid transparent;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background-color: hsl(var(--scrollbar-thumb) / 0.85);
-  }
-  ::-webkit-scrollbar-corner {
-    background-color: transparent;
-  }
-
-  /* The standard property; where it is set it takes over from the pseudo-elements above, so its track is clear too. */
+  /* ── Native scrollbars ─────────────────────────────────────────────────
+     One mechanism: the standard `scrollbar-color`. Once it is set the engine
+     ignores the `::-webkit-scrollbar*` pseudo-elements, so none are declared.
+     The track is clear, so a scroller shows the ground it sits on (card, main
+     panel, recess or glass) with no strip of another colour. The thumb is the
+     foreground at a fixed alpha, so it moves toward the ink on every ground,
+     opaque or glass over any material; schemes.test reads this alpha and holds
+     the thumb to its contrast floor on all of them. */
   * {
-    scrollbar-color: hsl(var(--scrollbar-thumb)) transparent;
+    scrollbar-color: hsl(var(--foreground) / 0.4) transparent;
   }
 
   /* ── Settings inline scroll body — gutter always reserved (G2) ──────────

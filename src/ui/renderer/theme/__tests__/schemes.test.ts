@@ -54,7 +54,7 @@ const ROLE_CLASS = {
   // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
   "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
   border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative",
-  "border-subtle": "decorative", "border-strong": "decorative", "scrollbar-thumb": "decorative",
+  "border-subtle": "decorative", "border-strong": "decorative",
   overlay: "decorative",
   // The one shadow ink and the bevel highlight are drawn only at low alpha inside the depth recipes.
   "shadow-ink": "decorative", "depth-lip": "decorative",
@@ -74,10 +74,14 @@ const INK_PAIRS = [
 const DECORATIVE_PAIRS = [
   ["border", "background"], ["input", "background"], ["kbd-border", "kbd-bg"], ["code-border", "code-bg"],
   ["border-subtle", "background"], ["border-strong", "background"],
-  // The scrollbar track is clear, so the thumb stands on whatever ground its scroller has.
-  ["scrollbar-thumb", "background"], ["scrollbar-thumb", "card"], ["scrollbar-thumb", "surface-main"],
-  ["scrollbar-thumb", "canvas"], ["scrollbar-thumb", "sink"],
 ] as const satisfies readonly (readonly [RoleName, RoleName])[];
+/** The scrollbar thumb's alpha over the foreground, read from the one rule that draws it, and the floor it is held to. */
+const SCROLLBAR_THUMB_ALPHA = (() => {
+  const match = /\*\s*\{\s*scrollbar-color:\s*hsl\(var\(--foreground\) \/ ([0-9.]+)\) transparent;\s*\}/.exec(readRepoFile("src/styles.css"));
+  if (!match) throw new Error("styles.css must draw scrollbars with `scrollbar-color: hsl(var(--foreground) / <alpha>) transparent`");
+  return Number(match[1]);
+})();
+const SCROLLBAR_THUMB_FLOOR = 1.6;
 /**
  * Neighbouring depth grounds must stay apart, or the steps collapse into one flat colour in some scheme. A measured
  * minimum for a visible step, not a WCAG figure.
@@ -214,6 +218,30 @@ describe("curated color schemes", () => {
           expect(ratio, `${tint}% over grey ${material}: body text`).toBeGreaterThanOrEqual(4.5);
           expect(ratio, `${tint}% over grey ${material}: headers and icons`).toBeGreaterThanOrEqual(3);
         }
+      }
+    });
+    it(`${scheme.id} keeps the scrollbar thumb visible on every ground it can stand on, opaque or glass`, () => {
+      // The track is clear, so the thumb (the foreground at the alpha styles.css gives it) is drawn over whatever ground
+      // its scroller has: any opaque ground role, or the glass tint at any cover over any material grey. 1.6:1 is the
+      // floor for a visible bar: a non-text mark a user looks for, held well above the 1.1:1 of a decorative line.
+      const thumbAlpha = SCROLLBAR_THUMB_ALPHA;
+      const theme = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...theme.tokens, ...theme.surfaces };
+      const channels = (hex: string) => [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
+      const toHex = (rgb: number[]) => `#${rgb.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
+      const over = (top: number[], alpha: number, under: number[]) => top.map((c, i) => c * alpha + (under[i] ?? Number.NaN) * (1 - alpha));
+      const foreground = channels(rgbHex(all.foreground));
+      const grounds = (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground")
+        .map((name) => [name, channels(rgbHex(all[name]))] as const);
+      const tint = channels(rgbHex(all.surface));
+      const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
+      for (let cover = 0; cover <= 100; cover += 5) {
+        for (let material = minimumMaterial; material <= maximumMaterial; material++) {
+          grounds.push([`glass ${cover}% over grey ${material}` as RoleName, over(tint, cover / 100, [material, material, material])]);
+        }
+      }
+      for (const [name, ground] of grounds) {
+        expect(contrastRatio(toHex(over(foreground, thumbAlpha, ground)), toHex(ground)), `thumb on ${name}`).toBeGreaterThanOrEqual(SCROLLBAR_THUMB_FLOOR);
       }
     });
     it(`${scheme.id} keeps muted text readable on every text surface`, () => {
