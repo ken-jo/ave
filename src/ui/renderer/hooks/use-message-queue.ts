@@ -196,6 +196,11 @@ export function useMessageQueue({
     intent?: UserKeyboardIntentSnapshot;
     composerItemId?: string;
   } = {}) {
+    // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
+    if (!intent && chatSubmitBlockedRef.current) {
+      heldDrainRef.current = true;
+      return;
+    }
     if (!intent && (queueAutoInflightRef.current || guideFlushInflightRef.current)) return;
     const reserveGroup = () => {
       const pending = messageQueueStore.getPending().filter((item) => itemIds === undefined || itemIds.has(item.id));
@@ -259,6 +264,10 @@ export function useMessageQueue({
           lastDeliveryAccepted = true;
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
+          if (chatSubmitBlockedRef.current) {
+            heldDrainRef.current = true;
+            return;
+          }
           reservation = reserveGroup();
         }
       } finally {
@@ -276,7 +285,7 @@ export function useMessageQueue({
   /** Keep rows until guide acceptance; serialize flushes and stop retrying refusals until turn end, when queued text can
    * drain as a fresh turn. */
   const flushQueueViaGuide = useCallback(function flushQueueViaGuide(itemIds?: ReadonlySet<string>) {
-    if (!guide || queueAutoInflightRef.current) return;
+    if (!guide || queueAutoInflightRef.current || chatSubmitBlockedRef.current) return;
     if (guideFlushInflightRef.current || guideFlushBlockedRef.current) return;
     const batchIds = itemIds ?? new Set(messageQueueStore.getPending().map((item) => item.id));
     const reservation = messageQueueStore.reservePending(batchIds);
@@ -348,7 +357,6 @@ export function useMessageQueue({
         return;
       }
       if (ev.type === "tool_end") {
-        if (chatSubmitBlockedRef.current) return;
         // mid-turn brake-point — 엔진 round boundary 에 합류 (onGuide).
         flushQueueViaGuide();
         return;
@@ -390,10 +398,6 @@ export function useMessageQueue({
         // 검사 우회 (IPC stream context = user gesture 밖).
         // re-entrancy guard (critic Round 2 M4): inflight inject 중 재 done
         // event 무시 — rapid done sequence 시 cascade race 방지.
-        if (chatSubmitBlockedRef.current) {
-          heldDrainRef.current = true;
-          return;
-        }
         drainPendingQueue();
       }
     });

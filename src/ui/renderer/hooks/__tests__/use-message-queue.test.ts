@@ -597,11 +597,13 @@ function makeDeferredQueueGuide(surface: ComposerSurface = "main", isCurrentTurn
     emit = handler;
     return () => {};
   };
-  const { result, rerender } = renderHook(({ sessionId, streaming = true }: { sessionId: string; streaming?: boolean }) => useMessageQueue({
+  type Props = { sessionId: string; streaming?: boolean; blocked?: boolean };
+  const { result, rerender } = renderHook(({ sessionId, streaming = true, blocked = false }: Props) => useMessageQueue({
     surface, subscribeStream, composerRef: { current: null },
     currentSessionId: sessionId, question: "", attachments: [], streaming,
     setQuestion: () => {}, setAttachments: () => {}, onAsk, guide, onAbort: vi.fn(), isCurrentTurnEvent,
-  }), { initialProps: { sessionId: "queue-session" } as { sessionId: string; streaming?: boolean } });
+    chatSubmitBlocked: blocked,
+  }), { initialProps: { sessionId: "queue-session" } as Props });
   act(() => {
     result.current.messageQueueStore.add("first");
     result.current.messageQueueStore.add("second");
@@ -811,6 +813,30 @@ describe("queue guide reply after turn completion", () => {
     expect(store.getItems()).toEqual([]);
     await act(async () => { f.emit({ type: "done" }); });
     expect(f.onAsk).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["denied", "error"])("keeps the owed drain while an approval holds the queue when a %s guide reply arrives", async (outcome) => {
+    const f = makeDeferredQueueGuide();
+    const store = f.result.current.messageQueueStore;
+    f.emit({ type: "tool_end" });
+    expect(f.inject).toHaveBeenCalledOnce();
+    // An owned child parks on an approval while the hand-off is outstanding, then the parent's turn ends.
+    f.rerender({ sessionId: "queue-session", blocked: true });
+    await act(async () => { f.emit({ type: "done" }); });
+    await act(async () => {
+      if (outcome === "denied") f.pending.resolve({ ok: false, error: "no-active-turn" });
+      else f.pending.reject(new Error("unavailable"));
+      await f.pending.promise.catch(() => {});
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(f.onAsk).not.toHaveBeenCalled();
+    expect(store.getPending().map((row) => row.text)).toEqual(["first", "second"]);
+
+    f.rerender({ sessionId: "queue-session", blocked: false });
+    await act(async () => { await Promise.resolve(); });
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk.mock.calls[0][0]).toContain("- first\n- second");
+    expect(f.onAsk.mock.calls[0][2]).toEqual(expect.objectContaining({ inputOrigin: "queue-auto" }));
   });
 
   it("does not auto-drain an accepted handoff after done", async () => {
