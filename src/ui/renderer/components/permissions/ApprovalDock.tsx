@@ -282,6 +282,14 @@ function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
   return scope?.querySelector<HTMLElement>(testIdSelector(TEST_IDS.questionOverlay)) ?? null;
 }
 
+/** Another dock still pending in the scope keeps focus: the question and the composer stay behind it until it is answered. */
+function focusRemainingDock(scope: HTMLElement | null): boolean {
+  const dock = scope?.querySelector<HTMLElement>(testIdSelector(TEST_IDS.approvalDock));
+  if (!dock) return false;
+  (dock.querySelector<HTMLElement>(APPROVAL_PANEL_SELECTOR) ?? dock).focus();
+  return true;
+}
+
 function focusPendingQuestion(scope: HTMLElement | null): boolean {
   const overlay = pendingQuestionIn(scope);
   if (!overlay) return false;
@@ -384,6 +392,7 @@ export function ApprovalDock({
         const completeFocusHandoff = (attempt: number) => {
           returnFocusFrameRef.current = null;
           if (activeRequestIdRef.current !== null) return;
+          if (focusRemainingDock(scope)) return;
           // A question can arrive while its composer subtree is inert beneath the approval overlay. Its one-shot mount
           // focus cannot run again, so hand focus to the now-visible question before restoring the older composer/route target.
           if (focusPendingQuestion(scope)) return;

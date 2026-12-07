@@ -669,6 +669,29 @@ describe("ApprovalDock", () => {
       await waitFor(() => expect(document.activeElement).toBe(getByRole("option", { name: /Today/ })));
     });
 
+    it("hands focus to a second dock still pending in the scope, not to the question behind it", async () => {
+      const { api } = makeMockAveApi();
+      const question = { id: "q-1", sessionId: "s-1", questions: [{ question: "Which day?", choices: ["Today", "Tomorrow"] }], createdAt: 1 };
+      const tree = (chat: ApprovalRequest[]) => (
+        <main data-testid="pane" data-approval-scope>
+          <div data-composer-placement="bottom">
+            <textarea aria-label="Draft" />
+            <QuestionOverlay api={api as never} requests={[question]} onResolved={vi.fn()} />
+          </div>
+          <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} />
+          <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+        </main>
+      );
+      const { getAllByTestId, rerender } = render(tree([makeRequest({ id: "req-chat" })]));
+      const chatDock = getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat")!;
+      await waitFor(() => expect(chatDock.contains(document.activeElement)).toBe(true));
+      rerender(tree([]));
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      const boardDock = getAllByTestId(TEST_IDS.approvalDock)[0]!;
+      expect(boardDock.dataset.approvalRequestId).toBe("req-board");
+      expect(boardDock.contains(document.activeElement)).toBe(true);
+    });
+
     it("covers the composer only in a pane too short to hold both", async () => {
       paneHeight = 250;
       const { getByTestId, container } = render(pane([makeRequest()]));
