@@ -145,6 +145,13 @@ describe("no full-foreground edge outside focus", () => {
     }
   });
 
+  it("composer: the frame keeps its focus outline's reach inside the clipping column on every side", () => {
+    // The column clips, so the frame never sits flush with it: sides and bottom by margin, top by padding.
+    const frame = readRepoFile("src/ui/renderer/components/ChatComposerDock.tsx").split("\n")
+      .find((line) => /<div className=\{`relative mx-3 mb-2 /.test(line)) ?? "";
+    expect(frame, "composer frame wrapper").toMatch(/"pt-9" : "pt-1"/);
+  });
+
   it("terminal: status rows and command rows carry their meaning in a label, not a 4px side bar", () => {
     for (const file of ["src/ui/renderer/components/TerminalObservationContent.tsx", "src/ui/renderer/components/PtyTerminalView.tsx"]) {
       expect(readRepoFile(file), file).not.toMatch(/border-l-4/);

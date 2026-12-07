@@ -193,6 +193,36 @@ test.describe("depth roles at runtime", () => {
     }
   });
 
+  test("the composer's focus outline is drawn whole, inside every clipping ancestor", async () => {
+    const { app, page } = await launch();
+    const field = page.getByTestId("composer-textarea").first();
+    // At its tallest, in a short window, the well fills the dock column, so its top edge meets the column's clip.
+    await setWindowSize(app, 900, 600);
+    await field.click();
+    await field.fill(Array.from({ length: 30 }, (_, line) => `line ${line + 1}`).join("\n"));
+    await expect.poll(() => field.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    const clipped = await page.getByTestId("composer-frame").first().evaluate((frame) => {
+      const cs = getComputedStyle(frame);
+      if (cs.outlineStyle === "none") return ["no focus outline"];
+      const reach = Number.parseFloat(cs.outlineWidth) + Number.parseFloat(cs.outlineOffset);
+      const box = frame.getBoundingClientRect();
+      const outline = { top: box.top - reach, left: box.left - reach, right: box.right + reach, bottom: box.bottom + reach };
+      const found: string[] = [];
+      for (let p = frame.parentElement; p; p = p.parentElement) {
+        const style = getComputedStyle(p);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const clip = p.getBoundingClientRect();
+        const name = p.getAttribute("data-testid") ?? p.className.toString().slice(0, 60);
+        if (outline.top < clip.top - 0.5) found.push(`${name} top ${(clip.top - outline.top).toFixed(1)}px`);
+        if (outline.left < clip.left - 0.5) found.push(`${name} left ${(clip.left - outline.left).toFixed(1)}px`);
+        if (outline.right > clip.right + 0.5) found.push(`${name} right ${(outline.right - clip.right).toFixed(1)}px`);
+        if (outline.bottom > clip.bottom + 0.5) found.push(`${name} bottom ${(outline.bottom - clip.bottom).toFixed(1)}px`);
+      }
+      return found;
+    });
+    expect(clipped).toEqual([]);
+  });
+
   test("a button held on the title band is a visible step off the canvas in every scheme", async () => {
     const { page } = await launch();
     const bell = page.getByTestId("notification-bell");
