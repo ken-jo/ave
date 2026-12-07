@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 as winPath } from "node:path";
@@ -9,6 +10,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { configureHostResources } from "../../main/host-resources.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import * as helperPath from "../../main/windows-path-kind-launcher.js";
 import { t } from "../../i18n/index.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
 import { deferWatchedReceipt, isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
@@ -211,6 +213,7 @@ import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js"
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
+import * as releaseGate from "../../permissions/mxc-release-gate.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
@@ -1120,6 +1123,40 @@ describe("prepareMxcShellLaunch", () => {
       expect(() => delivery?.assertStillValid?.()).toThrow();
       expect(release).not.toHaveBeenCalled();
     } finally { exited.resolve(); await lifecycle.dispose(); }
+  });
+
+  it.skipIf(process.platform !== "win32")("creates no policy release marker or helper after listener setup loses the runtime root proof", async () => {
+    const root = mkdtempSync(join(tmpdir(), "shell-policy-root-"));
+    const lifecycle = createContainedShellLifecycle();
+    const refusal = new Error("Runtime root proof lost");
+    const marker = vi.spyOn(releaseGate, "createMxcReleaseGate");
+    vi.spyOn(helperPath, "withWindowsPathKindHelper").mockImplementation(launch => launch("ave-path-kind.exe"));
+    const spawn = vi.spyOn(childProcess, "spawn").mockImplementation(() => { throw new Error("Unexpected policy helper start"); });
+    let proved = true;
+    relay();
+    const open = h.openRelay.getMockImplementation();
+    if (open === undefined) throw new Error("Missing relay fixture");
+    h.openRelay.mockImplementation(async (...args) => {
+      const listener = await open(...args);
+      proved = false;
+      return listener;
+    });
+    try {
+      await h.startRoot.withImplementation(() => {
+        if (!proved) throw refusal;
+        return root;
+      }, async () => {
+        const result = await prepareMxcShellLaunch({ ...INPUT, commandLine: "x".repeat(25_000) }, lifecycle)
+          .catch((error: unknown) => error);
+        expect(marker).not.toHaveBeenCalled();
+        expect(spawn).not.toHaveBeenCalled();
+        expect(readdirSync(root)).toEqual([]);
+        expect(result).toMatchObject({ cause: refusal });
+      });
+    } finally {
+      await lifecycle.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("observes the seal four times for a piped launch: preparation, activation and each policy write", async () => {

@@ -150,6 +150,9 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   if (capability === undefined) throw new Error("Container shell route is unavailable");
   // Before anything is allocated: a runtime root that was not proved private refuses every container start.
   const runtimeRoot = requireMxcContainerStartRoot();
+  const assertRuntimeRoot = (): void => {
+    if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
+  };
   const token = input.egressToken;
   const isRouteCurrent = (): boolean => detectMxcShellCapability() === capability;
   const egress = openShellEgressAdmission({ token, lifecycle, isRouteCurrent, releaseOnRevoke: true });
@@ -180,7 +183,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   };
   // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
   const { observation: { grants }, seal } = sealTargetObservation(() => {
-    if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
+    assertRuntimeRoot();
     const insideBoundary = (path: string): boolean => aveHomeReadBoundaryCovering(path) !== undefined;
     // The container runtime root is closed to reads and writes alike: a grant inside it would outrank its deny. Only this invocation's own HOME is granted there, and the deny is restated so it holds beneath a granted ancestor.
     const privateRoots = appOwnedSandboxPrivateRoots();
@@ -259,6 +262,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const transport = await openMxcRequestTransport(request, wxcExec, {
     root: runtimeRoot, signal: lifecycle.signal,
     held: input.directoryHeld === true,
+    assertBeforeSetup: assertRuntimeRoot,
     assertStillValid: () => withLocalityDecision(() => {
       assertDispatch(false);
       if (egress.active) input.assertDelivery?.();

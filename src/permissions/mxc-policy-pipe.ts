@@ -86,6 +86,7 @@ interface MxcPolicyAdmission {
   root: string;
   signal: AbortSignal;
   assertStillValid: () => void;
+  assertBeforeSetup?: () => void;
   // Runs with assertStillValid only where policy bytes are written: nothing earlier releases the policy to the reader.
   assertBeforeRelease?: () => void;
   held?: boolean;
@@ -114,10 +115,15 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
     admission?.assertBeforeRelease?.();
     admission?.signal.throwIfAborted();
   };
-  const gate = admission ? commitUnderAdmission(assertLive, () => createMxcReleaseGate(admission.root)) : undefined;
+  const assertSetup = () => {
+    assertLive();
+    admission?.assertBeforeSetup?.();
+    admission?.signal.throwIfAborted();
+  };
+  const gate = admission ? commitUnderAdmission(assertSetup, () => createMxcReleaseGate(admission.root)) : undefined;
   let server: childProcess.ChildProcessWithoutNullStreams;
   try {
-    server = withWindowsPathKindHelper(helper => commitUnderAdmission(assertLive, () => childProcess.spawn(helper,
+    server = withWindowsPathKindHelper(helper => commitUnderAdmission(assertSetup, () => childProcess.spawn(helper,
       [held ? "--mxc-policy-held-v1" : "--mxc-policy", pipe, String(TOOL_TIMEOUT_POLICY.mxcRequestTransportMs), ...(gate ? [gate.path, "--authorize"] : [])], {
         cwd: dirname(helper), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"],
       })));
