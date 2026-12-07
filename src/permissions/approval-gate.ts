@@ -9,7 +9,7 @@ import { aveHome, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { WebContents } from "electron";
-import type { WorkBoardApprovalProject } from "./approval-surface-registry.js";
+import { isApprovalRendererUnresponsive, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
 import { APPROVAL_SETTLED_CHANNEL } from "../contract/app-contract.js";
 import { t } from "../i18n/index.js";
 import { approvalActionSummary } from "../shared/approval-action-summary.js";
@@ -393,7 +393,7 @@ export interface ApprovalDecision {
   requestId: string;
   choice: ApprovalChoice;
   /** Host refusal before delivery. Renderer responses cannot set host rejection provenance. */
-  reasonCode?: "unattended-approval-denied";
+  reasonCode?: "unattended-approval-denied" | "approval-recipient-unresponsive";
   userOwnedSurfaceChoice?: UserOwnedSurfaceChoice;
   // For an `egress-host` ask answered `allow-once`: how long the allow lasts, one of the request's `egressHost.scopes`. Required there, ignored everywhere else; a missing or unoffered scope makes the answer a deny.
   egressScope?: EgressGrantScope;
@@ -1448,7 +1448,7 @@ export class ApprovalGate {
     }
   }
 
-  private canDeliverToRenderer(surface: WebContents | null | undefined): surface is WebContents {
+  private hasLiveRenderer(surface: WebContents | null | undefined): surface is WebContents {
     // The window can retain its registration across renderer exit and recovery.
     return surface != null && !surface.isDestroyed() && !surface.isCrashed?.() && surface.getOSProcessId?.() !== 0;
   }
@@ -1456,7 +1456,7 @@ export class ApprovalGate {
   // The currently registered renderer, or null. Run kinds and visible chat holders do not imply ownership.
   private liveSurfaceFor(sessionId: string | undefined): WebContents | null {
     const surface = this.resolveSurface?.(sessionId) ?? null;
-    return this.canDeliverToRenderer(surface) ? surface : null;
+    return this.hasLiveRenderer(surface) ? surface : null;
   }
 
   hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
@@ -1470,9 +1470,17 @@ export class ApprovalGate {
     return this.liveSurfaceFor(sessionId) !== null || project !== undefined && this.projectRecipient(project) !== null;
   }
 
+  // A live but hung renderer still counts as attended for permission routing.
+  hasUnresponsiveToolApprovalRecipient(sessionId: string | undefined): boolean {
+    if (this.lifetime.signal.aborted) return false;
+    const project = this.resolveSurface?.projectOf?.(sessionId);
+    const recipient = project === undefined ? this.liveSurfaceFor(sessionId) : this.projectRecipient(project);
+    return recipient !== null && isApprovalRendererUnresponsive(recipient);
+  }
+
   private projectRecipient(project: WorkBoardApprovalProject): WebContents | null {
     const candidate = this.resolveSurface?.findProjectRecipient?.(project.projectRoot);
-    return this.canDeliverToRenderer(candidate) && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
+    return this.hasLiveRenderer(candidate) && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
   }
 
   private ownsProjectDelivery(delivery: NonNullable<PendingEntry["projectDelivery"]>, recipient: WebContents): boolean {
@@ -1768,6 +1776,12 @@ export class ApprovalGate {
       return rejectBeforeAnswer("execution plan did not match the host shell binding", request, boundExecutionPlan);
     }
     const executionPlanAudit = boundExecutionPlan ?? suppliedExecutionPlan;
+    if (this.hasUnresponsiveToolApprovalRecipient(req.sessionId)) {
+      return isAborted() ? denyForAbortedTurn(request, executionPlanAudit) : markHostApprovalRejectedDecision({
+        requestId: req.id, choice: "deny-once", reasonCode: "approval-recipient-unresponsive",
+        rememberPattern: t("reasonCodes.approval-recipient-unresponsive"),
+      });
+    }
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
     if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
         (ownerUnattended || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true) && !this.hasToolApprovalRecipient(req.sessionId) ||

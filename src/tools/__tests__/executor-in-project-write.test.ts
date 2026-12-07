@@ -1,4 +1,7 @@
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
+import { onTestFinished, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { t } from "../../i18n/index.js";
 import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
@@ -24,7 +27,7 @@ beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "reso
 
 describe("checkpointed project file writes", () => {
   let root: string, project: string, sessionId: string;
-  let manager: PermissionManager, executor: ToolExecutor;
+  let manager: PermissionManager, executor: ToolExecutor, registry: ToolRegistry;
   const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "allow-once" as const }));
   const hasToolApprovalRecipient = vi.fn<(sessionId: string | undefined) => boolean>();
   beforeEach(async () => {
@@ -36,7 +39,7 @@ describe("checkpointed project file writes", () => {
     __resetSessionStoreForTest();
     requestAndWait.mockClear();
     hasToolApprovalRecipient.mockReset().mockReturnValue(true);
-    const registry = new ToolRegistry();
+    registry = new ToolRegistry();
     for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
     manager = new PermissionManager(join(root, "permissions.json"));
     // These checkpoint fixtures exercise Allow writes; fresh installs select Default.
@@ -87,6 +90,27 @@ describe("checkpointed project file writes", () => {
         expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
         await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
       }
+    });
+
+    it("refuses a routine wake write with an exact saved project approval when its recipient hangs", async () => {
+      manager.setMode("strict");
+      const path = join(project, "notes.txt");
+      await remember(path, "persistent", "llm-tool-arg");
+      const send = vi.fn();
+      const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getOSProcessId: () => 42, send });
+      const window = { id: 1, isDestroyed: () => false, webContents: contents } as never;
+      registerMainWindow(window, "primary");
+      const gate = new ApprovalGate(contents as never, undefined, 100);
+      onTestFinished(() => { gate.disposeAll(); unregisterMainWindow(window); });
+      executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+      contents.emit("unresponsive");
+      const result = await turnExtensionPolicyContext.run({
+        allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+      }, () => write(path, { trustOrigin: "plugin-emitted", headless: false, approvalSurface: "interactive" }));
+      expect(result).toMatchObject({ is_error: true, hostRefused: true, content: t("reasonCodes.approval-recipient-unresponsive") });
+      expect(send).not.toHaveBeenCalled();
+      expect(gate.pendingCount).toBe(0);
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
     it("writes with a saved project Edit rule", async () => {

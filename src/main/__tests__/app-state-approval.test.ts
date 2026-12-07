@@ -43,6 +43,29 @@ function fixture() {
 }
 
 describe("main-window lifecycle for unattributed approvals", () => {
+  it("refuses an unresponsive registered recipient and delivers the next request after recovery", async () => {
+    const { window, contents, cards } = mainWindow(101);
+    registerMainWindow(window, "primary");
+    const gate = new ApprovalGate(approvalSurfaceResolver());
+    gates.push(gate);
+    const request = { id: "panel-request", category: "tool", toolName: "panel_status", toolCategory: "write",
+      source: "plugin", sourcePluginId: "sample-panel", args: {}, reason: "Panel request", createdAt: Date.now() } as const;
+
+    contents.emit("unresponsive");
+    const blocked = gate.requestAndWait(request);
+    expect(gate.pendingCount).toBe(0);
+    expect(cards()).toEqual([]);
+    expect(isHostApprovalRejectedDecision(await blocked)).toBe(true);
+    await expect(blocked).resolves.toMatchObject({ choice: "deny-once", reasonCode: "approval-recipient-unresponsive" });
+
+    contents.emit("responsive");
+    const pending = gate.requestAndWait(request);
+    expect(cards()).toHaveLength(1);
+    const card = cards()[0];
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, contents);
+    await expect(pending).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
   it("keeps the receiving window authorized after focus changes and rejects other senders", async () => {
     const h = fixture();
     markMainWindowFocused(h.second.window);

@@ -250,6 +250,7 @@ export const en = {
   "workflowSchedule.unavailable": "The workflow schedule could not be saved or loaded.",
   "workflowSchedule.failed": "The scheduled workflow could not run.",
   "workflowSchedule.runNow": "Run now",
+  "reasonCodes.approval-recipient-unresponsive": "The approval window is unresponsive. Wait for it to respond before trying again.",
   "reasonCodes.unattended-approval-denied": "This action requires approval. Run it in an interactive conversation. Do not retry in this stage.",
   "reasonCodes.routine-tool-calls-blocked": "Every action this run tried was blocked, so none of its work was done.",
   "reasonCodes.routine-approval-needed": "An action in this run needs approval.",

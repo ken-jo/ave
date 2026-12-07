@@ -252,6 +252,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowSchedule.unavailable": "워크플로 일정을 저장하거나 불러오지 못했습니다.",
   "workflowSchedule.failed": "예약된 워크플로를 실행하지 못했습니다.",
   "workflowSchedule.runNow": "지금 실행",
+  "reasonCodes.approval-recipient-unresponsive": "승인 창이 응답하지 않습니다. 창이 다시 응답할 때까지 기다린 뒤 다시 시도하세요.",
   "reasonCodes.unattended-approval-denied": "이 작업에는 승인이 필요합니다. 대화에서 직접 실행해 주세요. 이 단계에서 다시 시도하지 마세요.",
   "reasonCodes.routine-tool-calls-blocked": "이번 실행이 시도한 작업이 모두 차단되어 아무 작업도 하지 못했습니다.",
   "reasonCodes.routine-approval-needed": "이번 실행에 승인이 필요한 작업이 있습니다.",

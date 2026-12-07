@@ -1,5 +1,27 @@
 import type { WebContents } from "electron";
 
+const unresponsiveRenderers = new WeakSet<WebContents>();
+
+export function isApprovalRendererUnresponsive(surface: WebContents): boolean {
+  return unresponsiveRenderers.has(surface);
+}
+
+export function clearApprovalRendererUnresponsive(surface: WebContents): void {
+  unresponsiveRenderers.delete(surface);
+}
+
+export function trackApprovalRendererResponsiveness(surface: WebContents): () => void {
+  const markUnresponsive = (): void => { unresponsiveRenderers.add(surface); };
+  const clearUnresponsive = (): void => clearApprovalRendererUnresponsive(surface);
+  surface.on?.("unresponsive", markUnresponsive);
+  surface.on?.("responsive", clearUnresponsive);
+  return () => {
+    surface.off?.("unresponsive", markUnresponsive);
+    surface.off?.("responsive", clearUnresponsive);
+    clearUnresponsive();
+  };
+}
+
 export interface WorkBoardApprovalProject {
   readonly itemId: number;
   readonly projectRoot: string | undefined;

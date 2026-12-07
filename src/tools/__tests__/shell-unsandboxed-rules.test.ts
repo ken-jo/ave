@@ -15,6 +15,8 @@ import * as gitInspector from "../../permissions/rules/git-repository-inspection
 import { inspectGitRepository } from "../../permissions/rules/git-repository-inputs.js";
 import { inspectGitStatusIndex } from "../../permissions/rules/git-status-inputs.js";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
 import { PassThrough } from "node:stream";
 import { RoutineEngine } from "../../routines/routine-engine.js";
 import type { TurnCallbacks } from "../../engine/turn/types.js";
@@ -122,7 +124,7 @@ async function run(input: {
   mockContainedOutput?: string;
   headless?: boolean;
   detached?: boolean;
-  renderer?: "crashed" | "gone" | "recovered";
+  renderer?: "crashed" | "gone" | "recovered" | "hung" | "responsive";
 }) {
   arrangeSubstrate(input.substrate);
   const pm = input.pm ?? new PermissionManager(join(dir, "permissions.json"));
@@ -165,12 +167,19 @@ async function run(input: {
     if (input.onCard) input.onCard(pm, gate, request, answer);
     else answer(input.answer);
   });
-  const nativeWebContents = {
+  const nativeWebContents = Object.assign(new EventEmitter(), {
     isDestroyed: () => input.detached === true,
     isCrashed: () => input.renderer === "crashed",
     getOSProcessId: () => input.renderer === "gone" ? 0 : 42,
     send,
-  };
+  });
+  if (input.renderer === "hung" || input.renderer === "responsive") {
+    const window = { id: 1, isDestroyed: () => false, webContents: nativeWebContents } as never;
+    registerMainWindow(window, "primary");
+    onTestFinished(() => unregisterMainWindow(window));
+    nativeWebContents.emit("unresponsive");
+    if (input.renderer === "responsive") nativeWebContents.emit("responsive");
+  }
   gate = new ApprovalGate(nativeWebContents as never);
   const executor = new ToolExecutor(registry, input.hookRunner, pm, undefined, gate);
   const toolInput = {
@@ -424,6 +433,20 @@ describe("sandbox off (user's choice)", () => {
     } else {
       expect(decision).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
       expect(cards).toHaveLength(0);
+    }
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["hung", "responsive"] as const)("handles a %s routine approval recipient", async renderer => {
+    const { result, cards, execute } = await turnExtensionPolicyContext.run(policy, () =>
+      run({ ...routineHost, mode: "strict", renderer }));
+    expect(result).toMatchObject({ is_error: true });
+    if (renderer === "hung") {
+      expect(result).toMatchObject({ hostRefused: true, content: t("reasonCodes.approval-recipient-unresponsive") });
+      expect(cards).toHaveLength(0);
+    } else {
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ requireExplicit: true, allowedChoices: ["allow-once", "deny-once"] });
     }
     expect(execute).not.toHaveBeenCalled();
   });

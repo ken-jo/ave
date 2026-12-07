@@ -22,6 +22,8 @@ vi.mock("../../shared/windows-drive-locality.js", () => ({
 }));
 vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 
+import { EventEmitter } from "node:events";
+import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
@@ -338,8 +340,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     });
     const saves: Array<Awaited<ReturnType<typeof saveApprovalCardRule>>> = [];
     const cards: ApprovalRequest[] = [];
-    const webContents = {
+    const webContents = Object.assign(new EventEmitter(), {
       isDestroyed: () => false,
+      getOSProcessId: () => 42,
       send: vi.fn((channel: string, request: ApprovalRequest) => {
         if (channel !== "ave:approval:request") return;
         cards.push(request);
@@ -361,7 +364,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             nonce: request.nonce, hmac: request.hmac }, webContents as never);
         })();
       }),
-    };
+    });
     const gate = new ApprovalGate(webContents as never);
     try {
       const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
@@ -490,6 +493,23 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: testRoot, sid: "S-1-5-21-1" });
 
         expect(cards).toHaveLength(2);
+      }
+      if (headless && pattern === "GitBash(sort -r)") {
+        const window = { id: 1, isDestroyed: () => false, webContents } as never;
+        registerMainWindow(window, "primary");
+        try {
+          webContents.emit("unresponsive");
+          const cardCount = cards.length;
+          const executionCount = execute.mock.calls.length;
+          const [hung] = await turnExtensionPolicyContext.run({
+            allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+          }, () => run("routine-hung", command));
+          expect(hung).toMatchObject({ is_error: true, hostRefused: true, content: t("reasonCodes.approval-recipient-unresponsive") });
+          expect(cards).toHaveLength(cardCount);
+          expect(execute).toHaveBeenCalledTimes(executionCount);
+        } finally {
+          unregisterMainWindow(window);
+        }
       }
       if (headless && pattern.startsWith("GitBashPrefix")) {
         const hasRecipient = vi.spyOn(gate, "hasToolApprovalRecipient");

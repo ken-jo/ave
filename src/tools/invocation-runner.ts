@@ -1586,6 +1586,7 @@ async function runToolInvocationAttempt(
     const checkFileAttendance = ownerAwayTurn && isProjectFileEdit({ name: tool.name, source });
     const checkShellAttendance = () => hostShellToolName !== undefined && !disposableShellRouteSelected() &&
       (hostShellExecutionPlan?.mode === "plain" || ownerAwayTurn);
+    const approvalSessionId = permissionContext.unattributedApproval ? undefined : sessionId;
     const hasRemoteApprover = () => !permissionContext.unattributedApproval &&
       (checkFileAttendance || checkShellAttendance() && hostShellExecutionPlan?.executionRequest === "default" &&
         (hostShellExecutionPlan.mode === "plain" || hostShellExecutionPlan.sandboxed)) &&
@@ -1597,7 +1598,7 @@ async function runToolInvocationAttempt(
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
         if (!checkFileAttendance && !checkShellAttendance()) return false;
-        return services.approvalGate?.hasToolApprovalRecipient?.(permissionContext.unattributedApproval ? undefined : sessionId) === false;
+        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
@@ -1608,6 +1609,20 @@ async function runToolInvocationAttempt(
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
+    if ((checkFileAttendance || checkShellAttendance()) &&
+        services.approvalGate?.hasUnresponsiveToolApprovalRecipient?.(approvalSessionId) === true) {
+      const reasonCode = "approval-recipient-unresponsive";
+      const message = t("reasonCodes.approval-recipient-unresponsive");
+      const permission: PermissionCheckResult = { ...refusal(message, HOST_PROVENANCE), reasonCode };
+      const durationMs = Date.now() - startTime;
+      emitToolStart(callbacks, toolUse.name, finalInput, meta);
+      callbacks?.onToolEnd?.(toolUse.name, message, true, meta, undefined, durationMs);
+      await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
+        permission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
+      return withHostShellExecutionPlan({
+        tool_use_id: toolUse.id, content: message, is_error: true, hostRefused: true, durationMs,
+      });
+    }
     const approvalPurpose = buildApprovalPurposeSuggestion(finalInput, invocationPermissionContext);
     const auditInput = auditSafeToolInput(
       finalInput,
