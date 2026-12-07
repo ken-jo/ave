@@ -8,7 +8,7 @@
  * c. the approval card's halo is a blurred glow in the signal fill, and the pending-answer dot is the signal fill with its
  *    dot-ring wash;
  * d. the question card itself, focused by keyboard, draws the standard focus ring, not the signal;
- * e. a terminal pane that asked for the user glows inside its half gutter, where the clipping column still shows it.
+ * e. a terminal pane that asked for the user glows inside its half gutter, faded out where the clipping column cuts.
  * The measured values (halo, dot, dot ring, badge colours and contrasts) go to the test's output as `signal-measure.json`.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -319,36 +319,37 @@ test("the question card, focused by keyboard, draws the standard focus ring and 
   }
 });
 
-/** One CSS pixel column across the pane's top edge: the four gutter rows above it and the pane's first row, each composited
- * over the window ground. The gutter is see-through on a glass window (the capture keeps its alpha, and the OS material
- * behind it is not in the capture), so the scheme's `background` stands in for what shows through, as in the probe above. */
-async function gutterColumn(page: Page, x: number, top: number): Promise<number[][]> {
+/** One CSS pixel column from the clipping column's top edge down to the pane's first row: the gutter rows, then the pane's
+ * first row, each composited over the window ground. The gutter is see-through on a glass window (the capture keeps its
+ * alpha, and the OS material behind it is not in the capture), so the scheme's `background` stands in for what shows
+ * through, as in the probe above. */
+async function gutterColumn(page: Page, x: number, clipTop: number, height: number): Promise<number[][]> {
   const cdp = await page.context().newCDPSession(page);
   try {
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x, y: top - 4, width: 1, height: 5, scale: 1 } });
-    return await page.evaluate(async (data) => {
+    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x, y: clipTop, width: 1, height, scale: 1 } });
+    return await page.evaluate(async ({ data, height }) => {
       const image = new Image();
       image.src = `data:image/png;base64,${data}`;
       await image.decode();
-      if (image.width !== 1 || image.height !== 5) throw new Error(`Expected a 1x5 capture, got ${image.width}x${image.height}`);
+      if (image.width !== 1 || image.height !== height) throw new Error(`Expected a 1x${height} capture, got ${image.width}x${image.height}`);
       const canvas = document.createElement("canvas");
       canvas.width = 1;
-      canvas.height = 5;
+      canvas.height = height;
       const context2d = canvas.getContext("2d");
       if (!context2d) throw new Error("Expected a 2d context");
       context2d.drawImage(image, 0, 0);
-      const pixels = context2d.getImageData(0, 0, 1, 5).data;
+      const pixels = context2d.getImageData(0, 0, 1, height).data;
       const probe = document.createElement("span");
       probe.className = "bg-background";
       document.body.append(probe);
       const ground = (/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(getComputedStyle(probe).backgroundColor) ?? []).slice(1, 4).map(Number);
       probe.remove();
       if (ground.length !== 3) throw new Error("unreadable window ground");
-      return [0, 1, 2, 3, 4].map((row) => {
+      return Array.from({ length: height }, (_, row) => {
         const alpha = (pixels[row * 4 + 3] ?? 0) / 255;
         return [0, 1, 2].map((channel) => Math.round((pixels[row * 4 + channel] ?? 0) * alpha + (ground[channel] ?? 0) * (1 - alpha)));
       });
-    }, shot.data);
+    }, { data: shot.data, height });
   } finally {
     await cdp.detach();
   }
@@ -392,22 +393,30 @@ test("a terminal pane that asked for the user glows inside its half gutter", asy
     const schemes = [["light", "github-light"], ["dark", "github-dark"]] as const;
     const settle = () => expect.poll(() => page.evaluate(() => document.getAnimations()
       .every((animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity))).toBe(true);
+    // The gutter above the pane runs from the clipping column's top edge to the pane.
     const box = await pane.evaluate((el) => {
       const rect = el.getBoundingClientRect();
-      return { x: Math.round(rect.left + rect.width / 2), top: Math.round(rect.top) };
+      let clip = el.parentElement;
+      while (clip && getComputedStyle(clip).overflow !== "hidden") clip = clip.parentElement;
+      if (!clip) throw new Error("Expected a clipping column around the pane");
+      return { x: Math.round(rect.left + rect.width / 2), top: Math.round(rect.top), clipTop: Math.round(clip.getBoundingClientRect().top) };
     });
+    const gap = box.top - box.clipTop;
+    expect(gap, "the pane's half gutter").toBeGreaterThan(0);
     // The quiet gutter in each scheme first, then the same rows once the terminal has asked.
     const before = new Map<string, number[][]>();
     for (const [mode, scheme] of schemes) {
       await applyScheme(page, mode, scheme);
       await expect(pane).not.toHaveAttribute("data-attention", "true");
       await settle();
-      before.set(scheme, await gutterColumn(page, box.x, box.top));
+      before.set(scheme, await gutterColumn(page, box.x, box.clipTop, gap + 1));
     }
     // The terminal rings: an OSC 9 notification in its output, as a shell's `printf '\e]9;…\a'` sends it, while the user is
     // in another app. A background run emulates a focused page, and a focused window counts the notice as already seen, so
     // the emulation is lifted while the pane rings and is measured: the window's real state, unfocused, decides.
     const cdp = await page.context().newCDPSession(page);
+    // An unfocused window also tells the OS; the test must not put a notification on the screen.
+    await page.evaluate(() => Object.defineProperty(window, "Notification", { value: undefined, configurable: true }));
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
     await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
     await withPageWindow(app, page, (win, id) => {
@@ -420,18 +429,20 @@ test("a terminal pane that asked for the user glows inside its half gutter", asy
       await applyScheme(page, mode, scheme);
       await settle();
       const quiet = before.get(scheme) ?? [];
-      const after = await gutterColumn(page, box.x, box.top);
+      const after = await gutterColumn(page, box.x, box.clipTop, gap + 1);
       const step = (row: number) => {
         const [hi, lo] = [relativeLuminance(after[row] ?? []), relativeLuminance(quiet[row] ?? [])].sort((a, b) => b - a) as [number, number];
         return Math.round(((hi + 0.05) / (lo + 0.05)) * 1000) / 1000;
       };
       const shadow = await pane.evaluate((el) => getComputedStyle(el).boxShadow);
-      // Row 3 is the gutter row against the pane; row 0 the far row, where the column clips.
-      const entry = { scheme, shadow, before: quiet, after, edgeStep: step(3), farStep: step(0) };
+      // The last gutter row lies against the pane; row 0 is where the column clips.
+      const entry = { scheme, gap, shadow, before: quiet, after, edgeStep: step(gap - 1), farStep: step(0) };
       measured.push(entry);
       writeFileSync(testInfo.outputPath("pane-glow-measure.json"), JSON.stringify(measured, null, 2));
-      expect(shadow, `${scheme} pane glow`).toMatch(/0px 0px 4px 2px/);
+      expect(shadow, `${scheme} pane glow`).toMatch(new RegExp(`0px 0px ${gap}px 0px`));
       expect(entry.edgeStep, `${scheme} glow step beside the pane (${JSON.stringify(entry)})`).toBeGreaterThanOrEqual(1.06);
+      // Faded toward the clip, so the clip does not cut the glow into a band.
+      expect(entry.farStep, `${scheme} glow at the clip (${JSON.stringify(entry)})`).toBeLessThan(entry.edgeStep);
     }
     // Focus coming back marks an attended terminal read, so the emulation returns only once the glow is measured.
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });

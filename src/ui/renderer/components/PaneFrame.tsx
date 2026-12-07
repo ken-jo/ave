@@ -374,7 +374,8 @@ export function PaneFrame({
         "relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) bg-surface-main p-px",
         // Attention is "needs you" (docs/DESIGN.md, Signal): the signal glow around the frost edge. It is a glow with no ring
         // edge, so it never reads as focus, and it sits in the shadow slot, so the focus cue below still composes. The pane
-        // sits in its half gutter inside a clipping column, so it takes the glow sized to that gutter, not the card halo.
+        // sits in its half gutter inside a clipping column, so it takes the glow that fades out across that gutter, not the
+        // card halo the clip would cut.
         attention !== null ? "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]" : "shadow-(--depth-frost-edge)",
         enters ? "ave-anim-slide-up" : "",
         // Focus lives on the frame, and it is quiet: the focused group's inner

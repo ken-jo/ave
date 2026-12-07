@@ -331,7 +331,7 @@ the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The 
 | `--depth-hairline` | the flat edge of a record, a chip or a done card, in the depth ink at `--depth-a-hairline` |
 | `--depth-frost-edge` | the main session panel's light inner edge |
 | `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`), glow only: drawn with the plane, which keeps the one drop; no ring edge |
-| `--signal-halo-gap` | the same glow for the main panel, sized to its 4px half gutter so the clipping column keeps it |
+| `--signal-halo-gap` | the same glow for the main panel, blurred over its half gutter so it has faded out where the column clips |
 | `--signal-dot-ring` | a 3px wash of `signal-fill` around a signal dot |
 | `--mark-queued` | a 1px outline for a queued run mark |
 | `--mark-scheduled` | a 1.2px outline for a scheduled run mark |

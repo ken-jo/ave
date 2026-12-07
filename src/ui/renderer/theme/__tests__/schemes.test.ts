@@ -128,15 +128,22 @@ function normalCdf(x: number): number {
  * with the ground. */
 const SIGNAL_GRAPHIC_ALPHA = (() => {
   const css = readRepoFile("src/styles.css");
+  // The pane glow's blur is the shell's half gutter: half the tight chrome gap.
+  const halfGap = Number(/--chrome-gap-tight: ([0-9.]+)px;/.exec(css)?.[1]) / 2;
   const glow = (name: string) => {
-    const match = new RegExp(`--${name}:\\s*0 0 ([0-9.]+)px ([0-9.]+)px hsl\\(var\\(--signal-fill\\) \\/ ([0-9.]+)\\);`).exec(css);
-    if (!match) throw new Error(`styles.css must draw --${name} as one glow of --signal-fill`);
-    const [, blur, spread, alpha] = match.map(Number);
-    return Number(alpha) * normalCdf(Number(spread) / (Number(blur) / 2));
+    const match = new RegExp(`--${name}:\\s*0 0 ([0-9.]+px|var\\(--shell-card-half-gap\\)) ([0-9.]+)(?:px)? hsl\\(var\\(--signal-fill\\) \\/ ([0-9.]+)\\);`).exec(css);
+    if (!match || !(halfGap > 0)) throw new Error(`styles.css must draw --${name} as one glow of --signal-fill`);
+    const blur = match[1]?.startsWith("var(") ? halfGap : Number.parseFloat(match[1] ?? "");
+    const spread = Number(match[2]);
+    const alpha = Number(match[3]);
+    // How much is left where the shell column clips, one half gutter out: the glow must have faded by then.
+    const atClip = alpha * normalCdf((spread - halfGap) / (blur / 2));
+    return { edge: alpha * normalCdf(spread / (blur / 2)), atClip };
   };
   const ring = /--signal-dot-ring: 0 0 0 3px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\)/.exec(css);
   if (!ring) throw new Error("styles.css must draw --signal-dot-ring from --signal-fill at an alpha");
-  return { halo: glow("signal-halo"), haloGap: glow("signal-halo-gap"), ring: Number(ring[1]) };
+  const haloGap = glow("signal-halo-gap");
+  return { halo: glow("signal-halo").edge, haloGap: haloGap.edge, haloGapAtClip: haloGap.atClip, ring: Number(ring[1]) };
 })();
 /** The grounds a "needs you" mark sits on: the window, the plane, the main panel and the canvas. */
 const SIGNAL_GROUNDS = ["background", "card", "surface-main", "canvas"] as const;
@@ -476,6 +483,9 @@ describe("curated color schemes", () => {
         expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.halo), under), `halo edge on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
         expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.haloGap), under), `pane glow edge on ${ground}`)
           .toBeGreaterThanOrEqual(HALO_FLOOR);
+        // Where the column clips, the pane glow is gone: no step there for the clip to cut into a hard band.
+        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.haloGapAtClip), under), `pane glow at the clip on ${ground}`)
+          .toBeLessThan(1.03);
       }
       // A filled badge's words on its fill, opaque and on glass; a pill's foreground words on its wash.
       expect(contrastRatio(rgbHex(tokens["signal-foreground"]), fill), "badge text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
