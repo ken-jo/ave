@@ -9,6 +9,7 @@
  * e. the session pane is not a recess.
  * And, in github-dark, the exaggerated-edge sweep: the user bubble, a popup menu, a status chip and the chosen scheme
  * card draw no edge that reads as a full-foreground line.
+ * And, in every scheme on an opaque window, a button held on the title band sinks a visible step off the canvas.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,6 +19,7 @@ import {
   type SeededElectronContext,
 } from "./seeded-electron.js";
 import { sendRendererEvent } from "./renderer-events.js";
+import { DARK_SCHEME_IDS, LIGHT_SCHEME_IDS } from "../../../src/shared/appearance-settings.js";
 
 const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
 const CONCAVE_ROLES = ["input", "composer", "track", "lane", "pending", "pressed"];
@@ -189,6 +191,51 @@ test.describe("depth roles at runtime", () => {
       await sendRendererEvent(app, page, "ave:view:activate", { viewKey: "home" });
       await page.getByTestId("composer-textarea").first().waitFor();
     }
+  });
+
+  test("a button held on the title band is a visible step off the canvas in every scheme", async () => {
+    const { page } = await launch();
+    const bell = page.getByTestId("notification-bell");
+    const held: string[] = [];
+    for (const [mode, ids] of [["light", LIGHT_SCHEME_IDS], ["dark", DARK_SCHEME_IDS]] as const) {
+      for (const scheme of ids) {
+        await applyScheme(page, mode, scheme);
+        // The opaque window: on glass the band shows the window material, not the canvas.
+        await page.evaluate(() => document.documentElement.removeAttribute("data-glass"));
+        const box = await bell.boundingBox();
+        if (!box) throw new Error("bell has no box");
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        // Read the held plate once its ground has finished sinking.
+        await expect.poll(() => bell.evaluate((el) => getComputedStyle(el).transform)).not.toBe("none");
+        await page.waitForTimeout(250);
+        const ratio = await bell.evaluate((el) => {
+          const paint = document.createElement("canvas").getContext("2d");
+          if (!paint) throw new Error("no 2d context");
+          const rgb = (c: string) => {
+            paint.fillStyle = "#000";
+            paint.fillStyle = c;
+            const v = String(paint.fillStyle);
+            return v.startsWith("#") ? [1, 3, 5].map((k) => Number.parseInt(v.slice(k, k + 2), 16)) : (v.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
+          };
+          const channel = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+          const lum = ([r = 0, g = 0, b = 0]: number[]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+          let ground: number[] | undefined;
+          for (let p = el.parentElement; p && !ground; p = p.parentElement) {
+            const bg = getComputedStyle(p).backgroundColor;
+            if (!/^rgba\(0, 0, 0, 0\)$|^transparent$/.test(bg)) ground = rgb(bg);
+          }
+          if (!ground) throw new Error("no opaque ground behind the bell");
+          const plate = rgb(getComputedStyle(el).getPropertyValue("--plate-bottom").trim());
+          const [a, b] = [lum(plate), lum(ground)];
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        });
+        await page.mouse.move(0, 0);
+        await page.mouse.up();
+        if (ratio < 1.06) held.push(`${scheme} ${ratio.toFixed(3)}`);
+      }
+    }
+    expect(held, "held title-band button closer than a visible step to the canvas").toEqual([]);
   });
 
   test("in github-dark the bubble, a popup, a status chip and the chosen scheme card draw no full-foreground edge", async () => {

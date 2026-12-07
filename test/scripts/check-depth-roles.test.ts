@@ -239,6 +239,22 @@ describe("check-depth-roles", () => {
     for (const line of [1, 2, 3, 6]) expect(result.stderr).not.toContain(`src/styles.css:${line} `);
   });
 
+  it("keeps the canvas's pressed ground to the held press on the canvas", () => {
+    const root = createRoot({
+      "src/styles.css": [
+        "[data-press-ground=\"canvas\"] .ave-press:not(.ave-press-primary):active:not(:disabled) { --plate-top: hsl(var(--canvas-sink)); }",
+        ".title-band { background: hsl(var(--canvas-sink)); }",
+        "",
+      ].join("\n"),
+      "src/ui/renderer/components/ChatView.tsx": `const a = "bg-canvas-sink";\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/styles.css:2  --canvas-sink in src/styles.css is only the press-depth utility (`.ave-press` while held)");
+    expect(result.stderr).toContain("src/ui/renderer/components/ChatView.tsx:1");
+    expect(result.stderr).not.toContain("src/styles.css:1 ");
+  });
+
   it("reads no name in comments, test ids or unrelated words that only end in a token name", () => {
     const root = createRoot({
       "src/x/a.tsx": [

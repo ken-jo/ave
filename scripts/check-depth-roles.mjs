@@ -89,7 +89,7 @@ const PRESS_UTILITY = { raise: /\.ave-press\b/, sink: /\.ave-press\b[^,{]*:activ
 const NAMES = {
   "depth-sink-soft": "sink-soft", "depth-sink": "sink", "depth-raise": "raise", "depth-primary": "primary",
   "depth-frost-edge": "frost-edge", "signal-halo": "signal-halo", "signal-dot-ring": "signal",
-  "sink-soft": "sink-soft", sink: "sink", "raise-top": "raise", "raise-bottom": "raise",
+  "sink-soft": "sink-soft", "canvas-sink": "sink", sink: "sink", "raise-top": "raise", "raise-bottom": "raise",
   "surface-main": "surface-main", canvas: "canvas",
   "glass-signal-foreground": "signal", "glass-signal-fill": "signal", "glass-signal": "signal",
   "signal-foreground": "signal", "signal-fill": "signal", "signal-wash": "signal", signal: "signal",

@@ -38,6 +38,8 @@ const ROLE_CLASS = {
   "surface-sunken": "ground", surface: "ground", "surface-raised": "ground", "surface-overlay": "ground",
   // Depth grounds (docs/DESIGN.md, Depth): every one is in the solver's surface set, so all text clears it.
   canvas: "ground", "surface-main": "ground", sink: "ground", "sink-soft": "ground", "raise-top": "ground", "raise-bottom": "ground",
+  // A button held on the window ground (the title band) is drawn on this.
+  "canvas-sink": "ground",
   foreground: "text", "card-foreground": "text", "popover-foreground": "text", "muted-foreground": "text",
   "message-user-fg": "text", "code-fg": "text", "link-fg": "text", "secondary-foreground": "text", "accent-foreground": "text",
   destructive: "text", warning: "text", success: "text", info: "text", emphasis: "text",
@@ -324,6 +326,11 @@ describe("curated color schemes", () => {
       expect(lightness("surface-main")).toBeGreaterThan(lightness("sink"));
       expect(lightness("surface-main")).toBeGreaterThan(lightness("sink-soft"));
       expect(lightness("raise-top")).toBeGreaterThan(lightness("raise-bottom"));
+    });
+    it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
+      const { surfaces } = resolveTheme(scheme);
+      expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")
+        .toBeGreaterThanOrEqual(DEPTH_SEPARATION);
     });
     it(`${scheme.id} leaves danger and approval exactly as they were`, () => {
       const { tokens, glassStatus } = resolveTheme(scheme);

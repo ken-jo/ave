@@ -274,6 +274,7 @@ grounds. Each one joins the solver's surface set, so every text and graphic role
 | `canvas` (the window ground) | a step below the main panel | the scheme background (lowered below it where the steps need room) |
 | `surface-main` (the session panel) | a step between the plane and the canvas | the same |
 | `sink`, `sink-soft` | below the main panel | below the canvas |
+| `canvas-sink` (a press held on the canvas) | a step above the canvas | a step below the canvas, or above it where black leaves no step |
 | `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
 | `primary-top` → `primary` | the command button's gradient | the same |
 
@@ -294,8 +295,11 @@ keeps three things, all tested in `schemes.test.ts`:
   ground or a darker light ground would. A recess that starts too close to the main panel steps deeper, so where a
   scheme has little room `sink-soft` can land on `sink`. The recesses are guaranteed a step from the main panel only,
   not from the canvas: a dark scheme whose canvas sits near black has no step left under it (github-dark's canvas is
-  1.059:1 from black), and nothing draws a recess on the canvas. A press or an input placed on the canvas takes a ground
-  that is guaranteed against it (the main panel or the plane), never the sink.
+  1.059:1 from black), and nothing draws a recess on the canvas. An input placed on the canvas takes a ground that is
+  guaranteed against it (the main panel or the plane), never the sink. A button held on the canvas (the title band,
+  marked `data-press-ground="canvas"`) takes `canvas-sink`, solved last: a step below the canvas where that keeps
+  danger and approval and black leaves room, otherwise a step above it. Every light scheme and github-dark step up,
+  the other dark schemes down; it is at least 1.06:1 from the canvas in every scheme.
 
 The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
 allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever

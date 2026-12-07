@@ -230,6 +230,21 @@ const DEPTH_SEPARATION = 1.06;
 const DEPTH_SCALE_STEP = 0.005;
 
 /**
+ * The first ground from `start` in `direction` (lighter 1, darker -1) a visible step from `fixed`; `start` counts only
+ * when it already lies on that side. Undefined when the lightness range ends first.
+ */
+function apart(fixed: string, start: string, direction: 1 | -1) {
+  const sign = (hex: string) => Math.sign(hexToOklch(hex).l - hexToOklch(fixed).l);
+  let ground = sign(start) === direction ? start : fixed;
+  while (contrastRatio(fixed, ground) < DEPTH_SEPARATION) {
+    const next = step(ground, direction * DEPTH_SCALE_STEP);
+    if (next === ground) return undefined;
+    ground = next;
+  }
+  return ground;
+}
+
+/**
  * The opaque depth grounds: the plane, canvas and recesses at `plane` of the target, the convex gradient's top lifted
  * `raise` of the target above the plane; the gradient keeps its full span.
  * Every one joins the contrast solver's surface set, so text stays readable on each.
@@ -241,16 +256,6 @@ function depthGrounds(background: string, dark: boolean, plane: number, raise: n
   // targets leave a pair closer than a visible step, the free side moves: a dark shell steps the panel and then the canvas
   // down, a light one steps the panel and then the plane up. Neither direction can re-solve danger or approval (a darker
   // dark ground or a lighter light ground only adds contrast), so the solved depth below is untouched by it.
-  const apart = (fixed: string, start: string, direction: 1 | -1) => {
-    const sign = (hex: string) => Math.sign(hexToOklch(hex).l - hexToOklch(fixed).l);
-    let ground = sign(start) === direction ? start : fixed;
-    while (contrastRatio(fixed, ground) < DEPTH_SEPARATION) {
-      const next = step(ground, direction * DEPTH_SCALE_STEP);
-      if (next === ground) return undefined;
-      ground = next;
-    }
-    return ground;
-  };
   const scaledCard = step(background, target.card * plane), scaledCanvas = step(background, target.canvas * plane);
   const half = oklchToHex(mixOklch(hexToOklch(scaledCard), hexToOklch(scaledCanvas), 0.5));
   let card: string | undefined, main: string | undefined, canvas: string | undefined;
@@ -290,7 +295,7 @@ function depthGrounds(background: string, dark: boolean, plane: number, raise: n
  */
 function solveDepth(background: string, dark: boolean, ladder: readonly string[], glassGround: string,
   pinned: readonly (readonly [string, string, string])[], label: string) {
-  const keeps = (grounds: ReturnType<typeof depthGrounds>) => {
+  const keeps = (grounds: Record<string, string> | undefined) => {
     // Too shallow for three visible steps: no deeper ground was involved, so it re-solves nothing; the result is checked
     // for fitting below.
     if (!grounds) return true;
@@ -320,7 +325,14 @@ function solveDepth(background: string, dark: boolean, ladder: readonly string[]
   const raise = deepest((scale) => keeps(depthGrounds(background, dark, plane, scale)));
   const grounds = raise === undefined ? undefined : depthGrounds(background, dark, plane, raise);
   if (!grounds) throw new Error(`The convex gradient cannot keep danger and approval: ${label}`);
-  return { plane, raise, grounds };
+  // A button held on the canvas (the title band) has its own ground: the shared sink is solved against the main panel,
+  // and on the canvas it can land on the canvas itself. It sinks a visible step below the canvas; where that step would
+  // re-solve danger or approval, or a dark canvas has no visible step left above black, it steps up a visible step
+  // instead, which never re-solves them in that case. Either way the press is a visible change, never the flat canvas.
+  const canvasSink = ([-1, 1] as const).map((direction) => apart(grounds.canvas, grounds.canvas, direction))
+    .find((ground) => ground !== undefined && keeps({ ...grounds, "canvas-sink": ground }));
+  if (!canvasSink) throw new Error(`A pressed button on the canvas cannot keep danger and approval: ${label}`);
+  return { plane, raise, grounds: { ...grounds, "canvas-sink": canvasSink } };
 }
 
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
