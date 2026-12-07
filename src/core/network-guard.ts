@@ -29,6 +29,7 @@
  */
 import { promises as dns } from "node:dns";
 import { isIPv4, isIPv6 } from "node:net";
+import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
 export class NetworkGuardError extends Error {
@@ -86,7 +87,7 @@ export type AddressPolicyFetchInit = RequestInit & {
 
 type NetworkGuardFetchInit = RequestInit & NetworkGuardOptions & {
   /** Host permission check on every actual destination, before transport. */
-  authorizeTarget?: (url: URL) => Promise<void>;
+  authorizeTarget?: (url: URL, signal: AbortSignal) => Promise<void>;
   /** The transport this request runs on. REQUIRED, and deliberately without a default. It used to default to the ambient `fetch`, which is Node's; a stack that reads neither the machine's proxy configuration nor its trust store. A caller that passed the guard but forgot the
    * transport therefore went out direct, on a path the user never chose, and said nothing about it. The guard is the one place every caller here already passes through, so the requirement lives here: forgetting the transport is now a compile error rather than a silent route change. */
   fetchImpl: typeof fetch;
@@ -347,9 +348,12 @@ export function validateHttpUrl(rawUrl: string): URL {
 export async function ensurePublicHttpUrl(
   rawUrl: string,
   options: NetworkGuardOptions = {},
+  signal?: AbortSignal,
 ): Promise<URL> {
+  signal?.throwIfAborted();
   const parsed = validateHttpUrl(rawUrl);
-  const addresses = await resolveHostAddresses(parsed.hostname);
+  const addresses = await raceWithAbort(resolveHostAddresses(parsed.hostname), signal);
+  signal?.throwIfAborted();
   if (addresses.length === 0) {
     throw new NetworkGuardError(`target host did not resolve: ${parsed.hostname}`);
   }
@@ -416,8 +420,11 @@ export async function fetchPublicHttpResponse(
     ...request
   } = init;
   return followRedirects(rawUrl, request, { maxRedirects, timeoutMs, signal }, async (url, requestInit) => {
-    await authorizeTarget?.(validateHttpUrl(url));
-    await ensurePublicHttpUrl(url, { allowPrivateNetworks, allowLoopback, allowCarrierGradeNat });
+    if (authorizeTarget) {
+      await raceWithAbort(authorizeTarget(validateHttpUrl(url), requestInit.signal), requestInit.signal);
+    }
+    await ensurePublicHttpUrl(url, { allowPrivateNetworks, allowLoopback, allowCarrierGradeNat }, requestInit.signal);
+    requestInit.signal.throwIfAborted();
     return fetchImpl(url, requestInit);
   });
 }
@@ -446,7 +453,7 @@ async function followRedirects(
   rawUrl: string,
   restInit: RequestInit,
   limits: { maxRedirects: number | undefined; timeoutMs: number | undefined; signal: AbortSignal | null | undefined },
-  send: (url: string, requestInit: RequestInit) => Promise<Response>,
+  send: (url: string, requestInit: RequestInit & { signal: AbortSignal }) => Promise<Response>,
 ): Promise<Response> {
   const maxRedirects = limits.maxRedirects ?? 5;
   const timeoutMs = limits.timeoutMs ?? TOOL_TIMEOUT_POLICY.networkFetchDefaultMs;
@@ -456,23 +463,17 @@ async function followRedirects(
   // Unbounded loop: the redirect cap is enforced by the single `hop >= maxRedirects` check below. The last permitted
   // hop (hop === maxRedirects) always returns a final response or throws, so control never falls through past the loop.
   for (let hop = 0; ; hop++) {
+    externalSignal?.throwIfAborted();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    // Forward aborts from the caller-supplied signal so callers can cancel long-running requests (e.g., transport.close()). The per-hop timer still fires independently.
-    let externalAbortListener: (() => void) | null = null;
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort();
-      } else {
-        externalAbortListener = () => controller.abort();
-        externalSignal.addEventListener("abort", externalAbortListener, { once: true });
-      }
-    }
+    // The caller's signal stays bound to the response body after the headers arrive, so cancelling a streamed
+    // reply closes the connection. The per-hop timer covers only the wait for headers.
+    const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
     try {
       const response = await send(currentUrl, {
         ...restInit,
         redirect: "manual",
-        signal: controller.signal,
+        signal,
       });
       // Not a redirect → final response
       if (response.status < 300 || response.status >= 400) {
@@ -482,15 +483,13 @@ async function followRedirects(
       if (!location) {
         return response;
       }
+      void response.body?.cancel().catch(() => {});
       if (hop >= maxRedirects) {
         throw new NetworkGuardError(`too many redirects (>${maxRedirects})`);
       }
       currentUrl = new URL(location, currentUrl).toString();
     } finally {
       clearTimeout(timer);
-      if (externalAbortListener && externalSignal) {
-        externalSignal.removeEventListener("abort", externalAbortListener);
-      }
     }
   }
 }

@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRationaleHostRuntime } from "../../__tests__/support/rationale-host-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { toolUseAnswer } from "../../__tests__/support/standing-answer.js";
@@ -180,10 +181,17 @@ describe("invocation permission pipeline orchestration", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it("asks a fresh card on manual rerun without approval memory", async () => {
-    const { context, requestAndWait, memorySkip } = fixture({ manualRerun: true });
+  it.each([false, true])("checks approval memory for an anchored write unless it is a manual rerun (manual rerun: %s)", async (manualRerun) => {
+    const { context, requestAndWait, memorySkip } = fixture({ category: "write", mode: "strict", manualRerun });
+    context.finalInput = { path: join(directory, "resource.txt"), content: "requested content" };
+    context.rationaleBatchContext = {
+      runtime: createRationaleHostRuntime().runtime,
+      batchId: "pipeline-batch",
+      originalToolUseIds: [context.toolUse.id],
+      completedToolUseIds: [],
+    };
     await authorizeToolInvocation(context);
     expect(requestAndWait).toHaveBeenCalledOnce();
-    expect(memorySkip).not.toHaveBeenCalled();
+    expect(memorySkip).toHaveBeenCalledTimes(manualRerun ? 0 : 1);
   });
 });

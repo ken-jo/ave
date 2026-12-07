@@ -121,7 +121,12 @@ export async function tryUserApprovalMemorySkip(
     identity,
     executionCwd,
     sessionId,
-  ).catch(() => null); // storage failure must never block tool execution
+  ).catch(() => {
+    logPermissionEvent("approval_memory_lookup_failed", {
+      invocationId: permissionLogId(invocationId), tool: permissionLogId(toolName), source, trustOrigin: context.trustOrigin,
+    }, "warn");
+    return null;
+  });
 
   // A human's exact re-adjudication has its own store namespace. Its evidence
   // describes the original decision and is not re-evaluated on reuse.

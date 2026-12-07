@@ -2093,6 +2093,7 @@ export const en = {
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "Please set up your API key first...",
   "composerPlaceholder.streamingHint": "Will be added to the message queue (interrupt immediately with {shortcut})",
+  "composerPlaceholder.approvalHeldHint": "Messages wait until you answer the approval card",
   "composerPlaceholder.defaultHint": "typing, {pasteModifier}+V, /",
 
   // composerProjectSelector

@@ -2095,6 +2095,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "API 키를 먼저 설정해 주세요...",
   "composerPlaceholder.streamingHint": "메시지 큐에 추가됩니다 (즉시 인터럽트는 {shortcut})",
+  "composerPlaceholder.approvalHeldHint": "승인 카드에 답할 때까지 메시지는 대기합니다",
   "composerPlaceholder.defaultHint": "typing, {pasteModifier}+V, /",
 
   // composerProjectSelector
