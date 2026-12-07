@@ -298,14 +298,19 @@ function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
   return scope?.querySelector<HTMLElement>(testIdSelector(TEST_IDS.questionOverlay)) ?? null;
 }
 
-/** Another dock still pending in the scope keeps focus: the question and the composer stay behind it until it is answered. */
+/** Another dock still pending in the scope keeps focus: the question and the composer stay behind it until it is answered.
+ * Only an interactive dock can take it; true once focus is in that dock or deliberately elsewhere (a draft, another tile). */
 function focusRemainingDock(scope: HTMLElement | null): boolean {
-  const docks = [...(scope?.querySelectorAll<HTMLElement>(DOCK_SELECTOR) ?? [])];
-  const dock = docks.find((each) => !each.inert) ?? docks[0];
+  const dock = [...(scope?.querySelectorAll<HTMLElement>(DOCK_SELECTOR) ?? [])].find((each) => !each.inert);
   if (!dock) return false;
   // A draft in progress under a stacked card keeps its caret, as when a card first arrives.
   if (focusIsFreeFor(dock) && !focusedTextField()) (dock.querySelector<HTMLElement>(APPROVAL_PANEL_SELECTOR) ?? dock).focus();
-  return true;
+  return dock.contains(document.activeElement) || focusedTextField() !== null || !focusIsFreeFor(dock);
+}
+
+/** A covered dock that the closing one will reveal once its layout catches up. */
+function coveredDockIn(scope: HTMLElement | null): boolean {
+  return (scope?.querySelector(`${DOCK_SELECTOR}[inert]`) ?? null) !== null;
 }
 
 function focusPendingQuestion(scope: HTMLElement | null): boolean {
@@ -414,7 +419,7 @@ export function ApprovalDock({
           // A question can arrive while its composer subtree is inert beneath the approval overlay. Its one-shot mount
           // focus cannot run again, so hand focus to the now-visible question before restoring the older composer/route target.
           if (focusPendingQuestion(scope)) return;
-          if (attempt < 3 && pendingQuestionIn(scope) !== null) {
+          if (attempt < 3 && (pendingQuestionIn(scope) !== null || coveredDockIn(scope))) {
             returnFocusFrameRef.current = requestAnimationFrame(
               () => completeFocusHandoff(attempt + 1),
             );
@@ -432,12 +437,17 @@ export function ApprovalDock({
     previousRequestIdRef.current = requestId;
   }, [dockHadFocusBeforeRender, focusApprovalCard, requestId]);
 
-  // A dock that another dock now covers hands its focus to the visible one rather than dropping it to the page.
+  // A dock that another dock now covers hands its focus to the visible one rather than dropping it to the page; a revealed
+  // dock takes focus the closed one left on the page, and leaves any the user has moved elsewhere.
+  const wasCoveredRef = useRef(false);
   useLayoutEffect(() => {
     const root = rootRef.current;
-    if (!covered || !root?.contains(document.activeElement)) return;
-    focusRemainingDock(approvalScopeOf(root));
-  }, [covered]);
+    const revealed = wasCoveredRef.current && !covered;
+    wasCoveredRef.current = covered;
+    if (covered && root?.contains(document.activeElement)) focusRemainingDock(approvalScopeOf(root));
+    const active = document.activeElement;
+    if (revealed && (active === null || active === document.body)) focusApprovalCard();
+  }, [covered, focusApprovalCard]);
 
   // A card stacked above the composer leaves it visible and usable. One that covers it (a pane too short for both) obscures it,
   // leaving an active draft editable until its text field loses focus.

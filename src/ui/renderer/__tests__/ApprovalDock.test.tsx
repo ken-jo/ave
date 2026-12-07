@@ -1,7 +1,7 @@
 /** ApprovalDock unit tests. The route-independent dock floats at the route canvas bottom and
  * never portals or applies modal semantics. Security and durable-decision assertions stay colocated. */
 import "../../../../test/renderer/setup.js";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { ApprovalDock, ApprovalLaneCard, blockingSurfaceCovers, unattributedRequestLabel } from "../components/permissions/ApprovalDock.js";
@@ -700,9 +700,12 @@ describe("ApprovalDock", () => {
       });
       try {
         const decideBoard = vi.fn();
+        // One element across renders: the board card does not re-render when the conversation card closes, so only its own
+        // remeasure reveals it, as in the app.
+        const boardDock = <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={decideBoard} />;
         const tree = (chat: ApprovalRequest[]) => (
           <main data-testid="pane" data-approval-scope>
-            <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={decideBoard} />
+            {boardDock}
             <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
           </main>
         );
@@ -727,9 +730,19 @@ describe("ApprovalDock", () => {
         fireEvent.click(boardApprove);
         expect(decideBoard).not.toHaveBeenCalled();
 
+        // Deciding the visible card's last request reveals the board card, which takes the keyboard once it is interactive.
+        (chat.querySelector(testIdSelector(TEST_IDS.approveButton)) as HTMLElement).focus();
+        // From here focus behaves as in a browser: nothing under `inert` can take it.
+        const focus = HTMLElement.prototype.focus;
+        const inertFocus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+          if (this.closest("[inert]") === null) focus.call(this, options);
+        });
+        onTestFinished(() => inertFocus.mockRestore());
         rerender(tree([]));
         await waitFor(() => expect(dockFor("req-board")).not.toHaveAttribute("inert"));
         expect(dockFor("req-board")).not.toHaveAttribute("aria-hidden");
+        await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+        expect(dockFor("req-board").contains(document.activeElement)).toBe(true);
       } finally {
         rects.mockRestore();
       }
