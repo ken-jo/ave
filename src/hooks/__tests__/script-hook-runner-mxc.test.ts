@@ -203,13 +203,16 @@ it("uses the ordinary consent path for a plugin hook with typed container absenc
   }
 });
 
-it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents"])(
+it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "PATH-resolved executable"])(
   "asks again after a change to the hook's %s",
   async (change) => {
     const consent = await vi.importActual<typeof import("../../permissions/extension-start-consent.js")>("../../permissions/extension-start-consent.js");
     const home = mkdtempSync(join(fixtureRoot, "declines-"));
     const script = join(home, "hook.cjs");
+    const executable = join(home, "hook-runtime.exe");
     writeFileSync(script, "// original");
+    writeFileSync(executable, "first image");
+    if (change === "PATH-resolved executable") vi.stubEnv("PATH", home);
     vi.stubEnv("AVE_HOME", home);
     vi.stubEnv("LANG", "en_US");
     capabilityState.setWindowsSandboxSubstrate(windowsSubstrateFor({
@@ -226,7 +229,8 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
       consent.setExtensionStartAsker({ ask, notify: vi.fn(), declinedStarts: createExtensionStartDeclineStore() });
       askExtensionStart.mockImplementation(consent.requestExtensionStartConsent);
     };
-    const hook = { ...pluginHook([process.execPath, script]), fileDependencies: [script] };
+    const command = change === "PATH-resolved executable" ? "hook-runtime" : executable;
+    const hook = { ...pluginHook([command, script]), fileDependencies: [script] };
     const run = (definition: RunnableHook) => turnExtensionPolicyContext.run({ allowExternalHooks: true },
       () => runOneHookScript(definition, PAYLOAD, { cwd: projectDir }));
     try {
@@ -239,6 +243,7 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
       boot();
       if (change === "inherited environment") vi.stubEnv("LANG", "ko_KR");
       if (change === "script contents") writeFileSync(script, "// revised!");
+      if (change === "PATH-resolved executable") writeFileSync(executable, "other image");
       const definition = change === "declared environment" ? { ...hook, env: { HOOK_LEVEL: "normal" } } : hook;
       expect(await run(definition)).toMatchObject({ decision: "deny" });
       expect(ask).toHaveBeenCalledTimes(2);
