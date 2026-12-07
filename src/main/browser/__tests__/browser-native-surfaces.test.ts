@@ -1012,7 +1012,14 @@ describe("native browser user commands and state", () => {
     expect(page.navigationHistory.goForward).toHaveBeenCalledTimes(1);
     expect(page.reload).toHaveBeenCalledTimes(1);
     expect(deps.userFocus).toHaveBeenCalledWith(state.webContentsId, true);
-    expect(page.openDevTools).toHaveBeenCalledExactlyOnceWith({ mode: "detach" });
+    expect(page.openDevTools).toHaveBeenCalledExactlyOnceWith({ mode: "detach", activate: true });
+  });
+
+  it("opens detached developer tools without activation in background mode", async () => {
+    native.background = true;
+    const state = await create();
+    expect(await host.request(1, { action: "devtools", tabId: state.tabId, webContentsId: state.webContentsId })).toMatchObject({ ok: true });
+    expect(nativePage().openDevTools).toHaveBeenCalledExactlyOnceWith({ mode: "detach", activate: false });
   });
 
   it("publishes increasing revisions for page navigation, title and loading events", async () => {

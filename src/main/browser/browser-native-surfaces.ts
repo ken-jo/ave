@@ -204,7 +204,7 @@ export class BrowserNativeSurfaceHost {
         }
       } else if (request.action === "devtools") {
         this.deps.userFocus(entry.contentsId, true);
-        entry.contents.openDevTools({ mode: "detach" });
+        entry.contents.openDevTools({ mode: "detach", activate: !isBackgroundWindowRuntime() });
       } else {
         if (request.action === "navigate") {
           const url = request.url === "about:blank" ? request.url : validateExternalUrl(request.url);

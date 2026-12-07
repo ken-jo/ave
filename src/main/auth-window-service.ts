@@ -602,10 +602,11 @@ async function openAuthWindowInternal(
           input.alt &&
           (input.key === "i" || input.key === "I");
         if (!(isF12 || isCmdAltI)) return;
+        const activate = !isBackgroundWindowRuntime();
         if (authContents && !authContents.isDestroyed()) {
-          authContents.openDevTools({ mode: "detach" });
+          authContents.openDevTools({ mode: "detach", activate });
         } else if (!authWindow.isDestroyed()) {
-          authWindow.webContents.openDevTools({ mode: "detach" });
+          authWindow.webContents.openDevTools({ mode: "detach", activate });
         }
       });
     }
