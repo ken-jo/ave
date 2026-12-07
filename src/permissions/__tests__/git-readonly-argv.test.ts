@@ -64,7 +64,7 @@ describe("closed repository read arguments", () => {
     ["git", "show"], ["git", "show", "HEAD"], ["git", "show", "--no-patch", "HEAD:file"],
     ["git", "show", "--no-patch", "HEAD", "--show-signature"], ["git", "log", "--format=%G?"],
     ["git", "log", "--pretty=custom"], ["git", "log", "--use-mailmap"], ["git", "log", "--notes"],
-    ["git", "log", "--output=out"], ["git", "log", "--walk-reflogs"], ["git", "log", "HEAD", "main"],
+    ["git", "log", "--output=out"], ["git", "-c", "core.pager=x", "log"], ["git", "-c", "core.pager=x", "--no-pager", "log"], ["git", "log", "--walk-reflogs"], ["git", "log", "HEAD", "main"],
     ["git", "log", "-n", "-1"], ["git", "log", "--max-count=1000000"], ["git", "log", "-n", "01"],
     ["git", "log", "-n"], ["git", "log", "-n", "1", "--max-count=1"], ["git", "log", "--oneline", "--oneline"],
     ["git", "rev-parse", "HEAD"], ["git", "rev-parse", "--verify", "--output-object-format=sha1", "HEAD"],

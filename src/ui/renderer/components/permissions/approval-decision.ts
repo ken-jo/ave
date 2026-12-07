@@ -101,6 +101,8 @@ function exactRuleUnavailableKey(rule: ShellRuleApproval): string {
 }
 
 export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): ApprovalDecisionModel {
+  // The host holds this card's command, dialect, cwd and route for the conversation; there is no rule to show or edit.
+  const conversation = rule.conversationAllowed === true ? offered(null, null, "toolApprovalDialog.decisionAllowConversation") : undefined;
   if (rule.gitBashPrefixRule !== undefined) {
     const unavailable = (choice: RememberingChoice) => refused("toolApprovalDialog.persistentUnavailableOneShot", label(choice));
     const choice = (pattern: string | null, editing: RuleEditing, labelKey: string) => pattern !== null && rule.persistentAllowed
@@ -110,13 +112,13 @@ export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): A
       variant: "git-bash",
       options: {
         "deny-always": unavailable("deny-always"),
-        "allow-session": unavailable("allow-session"),
+        "allow-session": conversation ?? unavailable("allow-session"),
         "allow-run": NO_RUN_ALLOW,
         "allow-project": choice(rule.exactRule, null, "toolApprovalDialog.gitBashAllowExact"),
         "allow-everywhere": choice(rule.gitBashPrefixRule, "inline", "toolApprovalDialog.gitBashAllowPrefix"),
       },
       warnsOnWildcardAllow: false,
-      allowChoices: ["allow-project", "allow-everywhere"],
+      allowChoices: conversation === undefined ? ["allow-project", "allow-everywhere"] : ["allow-session", "allow-project", "allow-everywhere"],
     };
   }
   if (rule.floorSessionOnly === true) {
@@ -149,7 +151,7 @@ export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): A
       "deny-always": rule.denyAllowed
         ? offered(rule.denyRule, "inline", label("deny-always"), rule.denyRule === null)
         : refused("toolApprovalDialog.persistentUnavailableOneShot", label("deny-always")),
-      "allow-session": allow("allow-session", rule.sessionAllowed),
+      "allow-session": conversation ?? allow("allow-session", rule.sessionAllowed),
       // The run rule is the session rule's text, kept for the run's stage sessions instead of this one.
       "allow-run": stage?.runAllowOffered === true ? allow("allow-run", rule.sessionAllowed) : NO_RUN_ALLOW,
       "allow-project": allow("allow-project", rule.persistentAllowed),

@@ -346,6 +346,10 @@ export type ApprovalRequestInput = Omit<
   // Host-only: the forced card answers the sandbox-unavailable floor alone (`offersFloorSessionAllow`), so later shells and hooks of this conversation may also pass that floor.
   readonly floorSessionAllowed?: true;
   readonly floorSessionPolicyEpoch?: string;
+  // Host-only: the host-derived subject (command text, dialect, cwd, route) an "Allow for this conversation" answer would hold, and the
+  // policy epoch it was offered at. Memory only, this conversation only.
+  readonly shellConversationSubject?: string;
+  readonly shellConversationPolicyEpoch?: string;
   // Host-only: this request types one command into the user's own host terminal. Only the desktop window answers it (no remote, plugin,
   // parked observer or away answer), it is never remembered and offers no rule saves. Set by the
   // executor from the sealed terminal target, never by a renderer.
@@ -880,6 +884,7 @@ interface PendingEntry {
   gitBashExecutable?: GitBashExecutableProof;
   // Host-only: the floor a "This session" save on this card answers (never sent to the renderer).
   floorSessionGrant?: FloorSessionGrant & { policyEpoch: string; plan: NonNullable<ApprovalRequestInput["hostShellExecutionPlan"]> };
+  shellConversationGrant?: { readonly subject: string; readonly policyEpoch: string };
   hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
   verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
   invocationToolUseId?: string;
@@ -1575,6 +1580,8 @@ export class ApprovalGate {
       processCwd,
       floorSessionAllowed: requestedFloorSessionAllowed,
       floorSessionPolicyEpoch,
+      shellConversationSubject,
+      shellConversationPolicyEpoch,
       hostTerminal,
       hostTerminalAfterExternalContent: _requestedAfterExternalContent,
       homeFolderRefused: _requestedHomeFolderRefused,
@@ -1703,6 +1710,12 @@ export class ApprovalGate {
       typeof req.sessionId === "string" && req.sessionId.length > 0 && req.source === "builtin" && req.toolCategory === "shell" &&
       req.category === "tool" && (req.kind === undefined || req.kind === "tool")
       ? Object.freeze({ code: "sandbox-unavailable" as const, policyEpoch: floorSessionPolicyEpoch, plan: floorSessionPlan })
+      : undefined;
+    const shellConversationGrant: PendingEntry["shellConversationGrant"] = shellConversationSubject !== undefined &&
+      shellConversationPolicyEpoch !== undefined && hostTerminal === undefined && requestedUserOwnedSurface === undefined &&
+      (req.toolName === "bash" || req.toolName === "powershell") && typeof req.sessionId === "string" && req.sessionId.length > 0 &&
+      req.source === "builtin" && req.toolCategory === "shell" && req.category === "tool" && (req.kind === undefined || req.kind === "tool")
+      ? Object.freeze({ subject: shellConversationSubject, policyEpoch: shellConversationPolicyEpoch })
       : undefined;
     if (
       hostShellExecutionPermitBinding !== undefined &&
@@ -1853,7 +1866,7 @@ export class ApprovalGate {
           environment: gitBashRuleEnvironment, allowedDirectories: oneShotPermitBinding.allowedDirectories,
           sessionId: req.sessionId, verifiedCommand: verifiedShellCommand })
         : undefined;
-      const shellRule: ShellRuleApproval | undefined = floorRuleContext !== undefined && floorSessionGrant !== undefined
+      const cardShellRule: ShellRuleApproval | undefined = floorRuleContext !== undefined && floorSessionGrant !== undefined
         ? { ...floorRuleContext, exactRule: null, sessionAllowed: true, persistentAllowed: false, floorSessionOnly: true }
         : gitBashHost && builtShellRule !== undefined && gitBashExecutable === undefined
           ? { ...builtShellRule, exactRule: null, gitBashPrefixRule: null, persistentAllowed: false,
@@ -1862,6 +1875,11 @@ export class ApprovalGate {
                 ? "shell-builtin" as const : "executable-unverified" as const,
             } : {}) }
           : builtShellRule;
+      // A card with no session allow of its own may allow the same command, dialect, cwd and route for this conversation.
+      // Only a command an exact rule could name (proven, past every floor) is offered.
+      const shellRule: ShellRuleApproval | undefined = cardShellRule !== undefined && shellConversationGrant !== undefined &&
+        builtShellRule?.exactRule != null && cardShellRule.floorSessionOnly !== true && !cardShellRule.sessionAllowed
+        ? { ...cardShellRule, conversationAllowed: true } : cardShellRule;
       const projectRootBinding = shellRule?.persistentAllowed ? captureProjectRuleRootBinding(shellRule.projectCwd) : undefined;
       const shellRuleProjectRoot = projectRootBinding?.path === shellRule?.projectRoot ? projectRootBinding : undefined;
       return { workingDirectory, persistentAllowAllowed, readjudication, shellRule, shellRuleProjectRoot, gitBashExecutable };
@@ -2168,6 +2186,7 @@ export class ApprovalGate {
         ...(shellRuleProjectRoot === undefined ? {} : { shellRuleProjectRoot }),
         ...(gitBashExecutable === undefined ? {} : { gitBashExecutable }),
         ...(floorSessionGrant !== undefined && shellRule?.sessionAllowed === true ? { floorSessionGrant } : {}),
+        ...(shellConversationGrant !== undefined && shellRule?.conversationAllowed === true ? { shellConversationGrant } : {}),
         verifiedShellCommand,
         hostShellExecutionPlan: gitBashPlan ?? hostShellExecutionPlan,
         ...(invocationToolUseId === undefined ? {} : { invocationToolUseId }),
@@ -2779,6 +2798,7 @@ export class ApprovalGate {
     shellRuleProjectRoot?: ProjectRuleRootBinding;
     gitBashExecutable?: GitBashExecutableProof;
     floorSessionGrant?: PendingEntry["floorSessionGrant"];
+    shellConversationGrant?: PendingEntry["shellConversationGrant"];
     hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
     verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
     egress: (NonNullable<PendingEntry["egressRule"]> & { scopes: readonly EgressGrantScope[] }) | undefined;
@@ -2807,6 +2827,7 @@ export class ApprovalGate {
       ...(entry.shellRuleProjectRoot === undefined ? {} : { shellRuleProjectRoot: entry.shellRuleProjectRoot }),
       ...(entry.gitBashExecutable === undefined ? {} : { gitBashExecutable: entry.gitBashExecutable }),
       ...(entry.floorSessionGrant === undefined ? {} : { floorSessionGrant: entry.floorSessionGrant }),
+      ...(entry.shellConversationGrant === undefined ? {} : { shellConversationGrant: entry.shellConversationGrant }),
       ...(entry.hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan: entry.hostShellExecutionPlan }),
       ...(entry.verifiedShellCommand === undefined ? {} : { verifiedShellCommand: entry.verifiedShellCommand }),
       egress: entry.egressRule === undefined ? undefined : {

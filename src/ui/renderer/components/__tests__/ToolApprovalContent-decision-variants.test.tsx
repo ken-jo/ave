@@ -213,3 +213,23 @@ describe("exact tool approval while boot refuses the home folder", () => {
     expect(notice).toHaveBeenCalledWith(t("toolApprovalDialog.homeFolderRefusedOnce"));
   });
 });
+
+// Owner decision 2026-12-07: a Git Bash card the host lets allow for this conversation records a session save with no rule text.
+describe("Git Bash card: allow for this conversation", () => {
+  const gitBashRequest = (): ApprovalRequest => ({
+    id: "git-bash-1", category: "tool", toolName: "bash", toolCategory: "shell", args: { command: "sort -r" }, source: "builtin",
+    reason: "Git Bash", createdAt: 0, requireExplicit: true, sessionId: "conversation-1", allowedChoices: ["allow-once", "deny-once"],
+    shellRule: { dialect: "bash", exactRule: null, gitBashPrefixRule: null, exactRuleUnavailable: "executable-unverified", denyRule: null,
+      denyAllowed: false, projectCwd: "/workspace/project", projectRoot: "/workspace/project", sessionAllowed: false, persistentAllowed: false,
+      conversationAllowed: true },
+  } as ApprovalRequest);
+
+  it("saves the conversation allow and answers once", async () => {
+    const { onDecide, record } = renderCard(gitBashRequest());
+    expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toHaveTextContent(t("toolApprovalDialog.decisionAllowConversation"));
+    fireEvent.click(screen.getByTestId(TEST_IDS.allowSessionButton));
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ requestId: "git-bash-1", decision: "allow", scope: "session",
+      rule: { action: "allow", scope: "session" } }));
+    await waitFor(() => expect(onDecide).toHaveBeenCalledWith("allow-once", undefined));
+  });
+});

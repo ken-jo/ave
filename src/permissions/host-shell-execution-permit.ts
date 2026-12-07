@@ -214,19 +214,22 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
   const approvalDecision = spendStandingAnswer(input.answer, "shell-permit", toolUseAction(input.binding.toolUseId))?.decision;
   if (input.answer !== undefined && approvalDecision === undefined) return undefined;
   let floorSessionAuthorized = false;
+  let floorSessionKind: "conversation" | "in-project-read-only" | undefined;
   if (input.requireSavedHeadlessRule && (approvalDecision !== undefined || policyApproved)) return undefined;
   if (approvalDecision === undefined && policyApproved) {
     // The policy lane already decided this exact action.
   } else if (approvalDecision === undefined && isIssuedFloorSessionDecision(input.floorSessionDecision, input.permissionManager)) {
     // Burn the floor session proof before any plan check, so a mismatch cannot be probed or replayed.
-    floorSessionAuthorized = consumeIssuedFloorSessionDecision(input.floorSessionDecision, {
+    const floorSession = consumeIssuedFloorSessionDecision(input.floorSessionDecision, {
       toolName: input.binding.toolName,
       dialect: input.binding.toolName,
       command: input.binding.command,
       cwd: input.binding.resolvedCwd,
       planIdentity: input.binding.planIdentity,
-    }, input.permissionManager) !== undefined;
-    if (!floorSessionAuthorized) return undefined;
+    }, input.permissionManager);
+    if (floorSession === undefined) return undefined;
+    floorSessionAuthorized = true;
+    floorSessionKind = floorSession.kind;
   } else if (approvalDecision === undefined) {
     if (input.allowRuleDecision === undefined) return undefined;
     // Burn the rule proof before any plan check, so a mismatch cannot be probed or replayed.
@@ -253,8 +256,10 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
   if (allowRuleAuthorization !== undefined && (requiresUnsandboxedShellAsk(input.plan)
     ? !exactRulePassesUnsandboxedShellAsk(input.plan) || allowRuleAuthorization.floorPlanIdentity !== input.plan.identity
     : allowRuleAuthorization.floorPlanIdentity !== undefined)) return undefined;
-  // A floor session allow answers only the marked plan it was approved under.
-  if (floorSessionAuthorized && (input.plan.fallbackReason === "git-bash-host" || !requiresUnsandboxedShellAsk(input.plan) || input.plan.identity !== input.binding.planIdentity)) return undefined;
+  // A floor session allow answers only the marked plan it was approved under. A conversation allow or card-free in-project read
+  // also answers the Git Bash plan, and only on a plan with verified home privacy.
+  if (floorSessionAuthorized && (floorSessionKind === undefined ? input.plan.fallbackReason === "git-bash-host" : !exactRulePassesUnsandboxedShellAsk(input.plan))) return undefined;
+  if (floorSessionAuthorized && (!requiresUnsandboxedShellAsk(input.plan) || input.plan.identity !== input.binding.planIdentity)) return undefined;
   if (
     input.binding.plan !== input.plan ||
     input.binding.planIdentity !== input.plan.identity

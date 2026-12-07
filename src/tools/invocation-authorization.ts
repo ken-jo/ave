@@ -468,6 +468,7 @@ export async function authorizeToolInvocation(
             ...(sessionId !== undefined ? { sessionId } : {}),
             ...(scopedRuleSubject ? { ruleSubject: scopedRuleSubject } : {}),
             ...(projectRulesCwd !== undefined ? { projectRulesCwd } : {}),
+            approvedRoots: [executionCwd],
           },
         )
       : {
@@ -994,6 +995,9 @@ export async function authorizeToolInvocation(
                   ? { floorSessionAllowed: true as const, floorSessionPolicyEpoch: approvalPolicyEpoch } : {}),
               }
             : {}),
+          ...(approvalPolicyEpoch !== undefined && permissionResult.pipelineRequest?.shellConversationSubject !== undefined &&
+              permissionResult.pipelineRequest.shellConversationGranted !== true && !context.hostTerminalReapproval
+            ? { shellConversationSubject: permissionResult.pipelineRequest.shellConversationSubject, shellConversationPolicyEpoch: approvalPolicyEpoch } : {}),
           ...(hostShellExecutionPermitBinding === undefined || !hostShellRequiresExplicitApproval ? {} : { hostShellExecutionPermitBinding }),
           ...(isGitBashHostPlan(hostShellExecutionPermitBinding?.plan) && exactRulePassesUnsandboxedShellAsk(hostShellExecutionPermitBinding?.plan) &&
               permissionResult.pipelineRequest?.floor?.code === "sandbox-unavailable" && !permissionResult.pipelineRequest.competingFloor &&

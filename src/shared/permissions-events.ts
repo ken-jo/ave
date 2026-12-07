@@ -163,6 +163,8 @@ export interface ShellRuleApproval {
   sessionAllowed: boolean;
   /** The sandbox-unavailable floor card: "Allow for session" lets this conversation's later shell commands and hooks run without the sandbox while it is unavailable (no rule text), and nothing else is remembered. */
   floorSessionOnly?: true;
+  /** "Allow for this conversation" is offered: this exact command text, dialect, cwd and route run without a card for the rest of this conversation. Memory only, saves no rule, never inherited. */
+  conversationAllowed?: true;
   /** "Always allow in this project" and "Always allow everywhere" are offered. */
   persistentAllowed: boolean;
 }

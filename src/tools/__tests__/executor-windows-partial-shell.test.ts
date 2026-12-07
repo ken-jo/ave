@@ -311,6 +311,136 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
+  // Owner decision 2026-12-07 (reference level): on the Git Bash host plan, a literal pwd or echo in the project runs without a card,
+  // and "Allow for this conversation" holds one command text, dialect, cwd and route for this conversation only.
+  function gitBashHarness() {
+    partialWindowsSandbox();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
+    const home = join(testRoot, "home");
+    mkdirSync(home);
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home, sid: "S-1-5-21-1" });
+    const project = join(testRoot, "project");
+    const bin = join(testRoot, "bin");
+    mkdirSync(project);
+    mkdirSync(bin);
+    const interpreter = join(bin, "bash.exe");
+    writeFileSync(interpreter, "fixture");
+    writeFileSync(join(bin, "sort.exe"), "fixture");
+    vi.stubEnv("PATH", bin);
+    const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+      cmd: interpreter, windowsFlavor: "msys", shellArgs: (script) => ["-c", script],
+    });
+    const permissionsFile = join(testRoot, "permissions.json");
+    const manager = new PermissionManager(permissionsFile);
+    const execute = vi.fn();
+    const tool = new BashTool();
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    vi.spyOn(tool, "execute").mockImplementation(async (input) => {
+      execute((input as { command: string }).command);
+      return { output: "executed", isError: false };
+    });
+    const cards: ApprovalRequest[] = [];
+    const saves: Array<Awaited<ReturnType<typeof saveApprovalCardRule>>> = [];
+    let answer: "conversation" | "deny" = "deny";
+    const webContents = {
+      isDestroyed: () => false,
+      send: vi.fn((channel: string, request: ApprovalRequest) => {
+        if (channel !== "ave:approval:request") return;
+        cards.push(request);
+        if (answer === "deny" || request.shellRule?.conversationAllowed !== true) {
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+          return;
+        }
+        void (async () => {
+          const snapshot = gate.getRequestSnapshot(request.id);
+          if (snapshot === null) throw new Error("Approval request snapshot is missing");
+          const token = gate.beginApprovalRuleSave(request.id, manager.getPolicyEpoch());
+          const saved = await saveApprovalCardRule(snapshot, { action: "allow", scope: "session" },
+            { decision: "allow", scope: "session", displayedVerdictAtApproval: snapshot.verdictAtApproval }, manager);
+          saves.push(saved);
+          gate.completeApprovalRuleSave(token, manager.getPolicyEpoch(), saved.ok ? saved.scope : undefined);
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+        })();
+      }),
+    };
+    const gate = new ApprovalGate(webContents as never);
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+    const run = async (session: string, command: string, extra: { cwd?: string; context?: Parameters<typeof permissionContext>[0] } = {}) => {
+      const [result] = await executor.executeAll([{ id: `${session}-${execute.mock.calls.length}-${cards.length}`, name: "bash",
+        input: { command, ...(extra.cwd === undefined ? {} : { cwd: extra.cwd }) } }], {
+        sessionId: session, executionCwd: project, permissionContext: permissionContext(extra.context ?? {}),
+      });
+      return result;
+    };
+    return { project, permissionsFile, manager, execute, cards, saves, run, setAnswer: (next: typeof answer) => { answer = next; },
+      dispose: () => { shell.mockRestore(); gate.disposeAll(); } };
+  }
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("runs a literal pwd or echo in the project without a card, and asks for every lookalike", async () => {
+    const harness = gitBashHarness();
+    try {
+      for (const command of ["pwd", "pwd -P", "echo hello world", "echo 'quoted text'"]) {
+        const result = await harness.run("in-project", command);
+        expect(result?.is_error, command).toBeUndefined();
+      }
+      expect(harness.cards).toHaveLength(0);
+      expect(harness.execute.mock.calls.map(([command]) => command)).toEqual(["pwd", "pwd -P", "echo hello world", "echo 'quoted text'"]);
+      const lookalikes = ["echo $(whoami)", "echo $HOME", "echo ~", "echo *", "echo hi > out.txt", "pwd; whoami", "pwd -W",
+        "eval echo hi", "builtin echo hi", "command echo hi", "git log --output=x", "git -c core.pager=x log", "git status"];
+      for (const command of lookalikes) {
+        const result = await harness.run("in-project", command);
+        expect(result?.is_error, command).toBe(true);
+      }
+      expect(harness.cards).toHaveLength(lookalikes.length);
+      expect(harness.execute).toHaveBeenCalledTimes(4);
+      // The floors stay: outside the project, a tainted turn and a remote turn each keep the card.
+      await harness.run("in-project", "pwd", { cwd: join(testRoot, "bin") });
+      await harness.run("in-project", "pwd", { context: { trustOrigin: "agent-message" } });
+      await harness.run("in-project", "pwd", { context: { trustOrigin: "tailnet-surface" } });
+      expect(harness.execute).toHaveBeenCalledTimes(4);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("holds a conversation allow for the same command text, dialect, cwd and route, in memory only", async () => {
+    const harness = gitBashHarness();
+    try {
+      harness.setAnswer("conversation");
+      expect((await harness.run("conversation", "sort -r"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      const card = defined(harness.cards[0], "conversation card");
+      expect(card.shellRule).toMatchObject({ conversationAllowed: true, sessionAllowed: false });
+      expect(harness.saves).toEqual([expect.objectContaining({ ok: true, scope: "session" })]);
+
+      harness.setAnswer("deny");
+      expect((await harness.run("conversation", "sort -r"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+
+      // Another text, another cwd, another conversation, a subagent's session or a tainted turn asks again.
+      const sub = join(harness.project, "sub");
+      mkdirSync(sub);
+      await harness.run("conversation", "sort -r ");
+      await harness.run("conversation", "sort -f");
+      await harness.run("conversation", "sort -r", { cwd: sub });
+      await harness.run("other-conversation", "sort -r");
+      await harness.run("conversation-subagent", "sort -r");
+      await harness.run("conversation", "sort -r", { context: { trustOrigin: "agent-message" } });
+      expect(harness.cards).toHaveLength(7);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+      expect(harness.manager.listSessionRules("conversation")).toEqual([]);
+    } finally {
+      harness.dispose();
+    }
+  });
+
   it.each([
     { platform: "win32", name: "powershell", command: "Get-Date -Format o" },
     { platform: "win32", name: "bash", command: "printf child" },
