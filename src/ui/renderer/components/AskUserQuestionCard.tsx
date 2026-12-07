@@ -40,7 +40,7 @@ export interface AskUserQuestionRequest {
   createdAt: number;
 }
 
-interface DraftAnswer {
+export interface DraftAnswer {
   choice?: string;
   /** Index in the question's `choices` array of the selected chip. Carried alongside `choice` so selection and keyboard
    * movement stay bound to the ordered choice slot instead of mutable rendered text. */
@@ -267,8 +267,9 @@ export function AskUserQuestionCard({
       ref={cardRef}
       data-pip-reservation
       aria-label={t("askUserQuestionCard.cardAriaLabel")}
-      className={`${chatSurface({ elevation: "floating" })} w-full max-w-none text-input-bar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/(--opacity-medium) ${className ?? ""}`}
+      className={`${chatSurface({ elevation: "signal" })} w-full max-w-none text-input-bar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className ?? ""}`}
       data-testid="ask-user-question-card"
+      data-signal="answer"
       role="group"
       tabIndex={0}
       onKeyDown={(e) => {
@@ -504,16 +505,16 @@ function isTextEditingTarget(target: EventTarget | null): boolean {
  *
  * When the parent Button is `variant="default"` (selected), its background
  * becomes `bg-primary` and `text-primary` / `bg-primary/(--opacity-soft)` become
- * invisible.  Using a ring-based border-only style with `currentColor`
- * fallback text ensures the badge reads correctly against both the
- * outline (unselected) and filled primary (selected) button backgrounds.
+ * invisible.  A `currentColor` tint with inherited text reads correctly
+ * against both the outline (unselected) and filled primary (selected)
+ * button backgrounds, with no drawn edge (exaggerated-edge sweep).
  */
 function ChoiceBadge({ kind }: { kind: "recommend" | "alt" }) {
   const { t } = useTranslation();
   const cls =
     kind === "recommend"
-      ? "border border-current/(--opacity-strong) text-inherit opacity-90"
-      : "border border-current/(--opacity-medium) text-inherit opacity-60";
+      ? "bg-current/(--opacity-soft) text-inherit opacity-90"
+      : "bg-current/(--opacity-faint) text-inherit opacity-60";
   return (
     <span
       className={`flex-shrink-0 rounded px-1.5 py-[1px] text-tiny font-semibold tracking-wider ${cls}`}
@@ -783,7 +784,8 @@ const QuestionForm = forwardRef<QuestionFormHandle, QuestionFormProps>(function 
   );
 });
 
-function ConfirmReview({
+/** The review step: each question with its drafted answer. Exported for its test; the card is its only caller. */
+export function ConfirmReview({
   request,
   drafts,
   onJumpTo,
@@ -809,8 +811,12 @@ function ConfirmReview({
                 onClick={() => onJumpTo(i)}
               >
                 <div className="text-dense text-muted-foreground">{label}</div>
+                {/* A question still unanswered needs the user: the signal, never the approval-risk warning. The words
+                    ("(no answer)") are the cue; the colour only repeats them. */}
                 <div
-                  className={`text-body-sm ${isAnswerComplete(item, drafts[i]) ? "" : "text-warning"}`}
+                  className={`text-body-sm ${isAnswerComplete(item, drafts[i]) ? "" : "text-signal"}`}
+                  data-signal={isAnswerComplete(item, drafts[i]) ? undefined : "answer"}
+                  data-testid="ask-user-question-review-answer"
                 >
                   {describeAnswer(item, drafts[i])}
                 </div>

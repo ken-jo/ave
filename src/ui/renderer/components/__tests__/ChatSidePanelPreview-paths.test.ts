@@ -1,6 +1,6 @@
 /** Renderer path containment cannot import the host helper because it depends on node:path. */
 import { describe, it, expect } from "vitest";
-import { isPathWithinRoot, toRelativePath } from "../ChatSidePanelPreview.js";
+import { isPathWithinRoot, statusTone, toRelativePath } from "../ChatSidePanelPreview.js";
 
 describe("isPathWithinRoot", () => {
   it("accepts a descendant of a root that already ends in a separator", () => {
@@ -33,5 +33,15 @@ describe("toRelativePath", () => {
 
   it("returns the absolute path when the candidate is not a descendant", () => {
     expect(toRelativePath("/srv/data", "/srv/data-evil/x")).toBe("/srv/data-evil/x");
+  });
+});
+
+describe("statusTone", () => {
+  it("draws running in the neutral working tone, never warning; only an error takes a status colour", () => {
+    expect(statusTone("running")).toBe("text-muted-foreground");
+    expect(statusTone("error")).toBe("text-destructive");
+    for (const status of ["running", "idle", "done", undefined] as const) {
+      expect(statusTone(status as Parameters<typeof statusTone>[0])).not.toMatch(/warning|signal/);
+    }
   });
 });

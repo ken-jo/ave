@@ -330,7 +330,8 @@ the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The 
 | `--depth-primary` | the command button: lip plus a deeper drop |
 | `--depth-hairline` | the flat edge of a record, a chip or a done card, in the depth ink at `--depth-a-hairline` |
 | `--depth-frost-edge` | the main session panel's light inner edge |
-| `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`) plus the plane's drop; no ring edge |
+| `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`), glow only: drawn with the plane, which keeps the one drop; no ring edge |
+| `--signal-halo-gap` | the same glow for the main panel, blurred over its half gutter so it has faded out where the column clips |
 | `--signal-dot-ring` | a 3px wash of `signal-fill` around a signal dot |
 | `--mark-queued` | a 1px outline for a queued run mark |
 | `--mark-scheduled` | a 1.2px outline for a scheduled run mark |
@@ -617,7 +618,7 @@ holds that conversation: the pane holding it, or a side chat's own panel. It is 
 to another pane, and the window draws none of them. When that surface is not on screen — a
 pane the tree hides behind a maximized neighbour, a side chat whose panel is closed or whose
 tab is not in front, a conversation no pane holds — the card stays parked in it, and the way
-to it is marked with the **pending-answer dot**: one token (`--warning`), one size, one
+to it is marked with the **pending-answer dot**: the signal (`signal-fill` with its dot ring), one size, one
 label ("답변 대기 중"). The sidebar row of the interrupted conversation (a side chat's row and
 its parent's both) carries it whenever a turn is parked, whether or not the card is on screen:
 the row says "interrupted here". The maximize control of the pane covering a hidden one, the
@@ -672,15 +673,17 @@ state never moves the row.
 |---|---|---|
 | idle / done | the mark | none |
 | working | the loader in place of the mark | — |
-| waiting (for an answer or an approval) | the mark | `--warning` (the pending-answer dot) |
+| waiting (for an answer or an approval) | the mark | the signal (the pending-answer dot: `signal-fill` with its dot ring) |
 | blocked (denied, cannot go on) | the mark | `--destructive` |
 | error | the mark | `--destructive` |
 | exited / stopped | the mark | `--muted-foreground` |
 
 Working and a badge are separate inputs: a conversation can be running while one of its
-side chats waits on a card, and the square then shows the loader with the warning badge.
-`--warning` means "needs your answer" and nothing else; a running agent is never warning.
-Every badge carries an aria-label. A badge never takes the pointer: it overhangs the square,
+side chats waits on a card, and the square then shows the loader with the signal badge.
+The signal means "needs you" and nothing else (see Signal); a running agent is never the
+signal, and `--warning` stays the approval colour of a risk, never a waiting state. Blocked and
+error stay `--destructive`. Every badge carries an aria-label, and a signal badge also carries
+`data-signal` naming its need. A badge never takes the pointer: it overhangs the square,
 and a row's hover control (the sidebar's pin) sits under that corner. Where the square takes
 the pointer (a tab, a sub-agent or run row, a group row, a tile header) it is the tooltip for
 what it shows. In a sidebar row the whole slot is pointer-transparent too, so the pin under it
@@ -701,8 +704,9 @@ in the work panel, and a run row in the work board's live panel. Text labels nex
 square (a sub-agent's "Waiting", a run's phase chip) stay, in the same tone as the badge.
 
 Not drawn as the slot: action buttons that lead to a hidden card (maximize, work-panel
-toggle) carry the bare pending-answer dot; a terminal tab's unread notice is the
-primary dot (`TerminalAttentionDot`), which is read state; the app's own status is a
+toggle) carry the bare pending-answer dot; a terminal that asked for the user carries the
+signal dot on its tab (`TerminalAttentionDot`), the signal notice on its sidebar row and the
+gutter glow (`--signal-halo-gap`) with a worded pill on its pane; the app's own status is a
 toolbar pill; an agent controlling a browser tab (the tab's `Bot` mark and the control
 badge) is activity, drawn in the neutral working tone, never warning; spinners inside the transcript (tool groups, reasoning) are content, not
 session status. No conversation-level producer exists yet for blocked or a
@@ -750,7 +754,8 @@ not be drawn with the same value.
     drawn only by the surface holding that conversation (see Workbench model, "One frame
     for what must be settled before the next input").
   - Pending-answer dot (`PendingAnswerDot`): the one mark for "a card is waiting for your
-    answer" — `--warning` fill, a ring of the surface colour, one aria-label — on the
+    answer" — the signal fill with its dot ring (never a ring edge), one aria-label and
+    `data-signal` — on the
     sidebar row of every interrupted conversation, and on the maximize control, the
     work-panel toggle, the side-chat tab and the Plugins row while the card is behind them.
     One selector feeds every instance.

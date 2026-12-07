@@ -4162,6 +4162,7 @@ export const en = {
   "pane.maximize": "Show only this pane",
   "pane.restore": "Show all panes",
   "pane.resize": "Resize panes",
+  "pane.attention": "Asks for you",
 
   // pendingAnswerDot
   "pendingAnswerDot.label": "Awaiting your answer",
@@ -7083,6 +7084,10 @@ export const en = {
   "workApprovals.tabOverview": "Overview",
   "workApprovals.tabApprovals": "Needs review {count}",
   "workApprovals.ageMinutes": "{count}m ago",
+  "workApprovals.averageWaitNow": "Average wait under a minute",
+  "workApprovals.averageWaitMinutes": "Average wait {count}m",
+  "workApprovals.averageWaitHours": "Average wait {count}h",
+  "workApprovals.averageWaitDays": "Average wait {count}d",
   "workApprovals.ageHours": "{count}h ago",
   "workApprovals.ageDays": "{count}d ago",
   "workApprovals.ageNow": "just now",

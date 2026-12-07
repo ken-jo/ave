@@ -31,6 +31,10 @@ const SWEPT: Record<string, string[]> = {
     "src/ui/renderer/components/RemoteA2AActionButton.tsx",
     "src/ui/renderer/components/BrowserWorkspaceCard.tsx",
   ],
+  approvals: [
+    "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx",
+    "src/ui/renderer/components/permissions/ApprovalDock.tsx",
+  ],
 };
 
 /** The near-foreground edge colours: `primary` and `ring` are the foreground in every scheme, `ui-line` is a 3:1 control line. */
@@ -189,6 +193,20 @@ describe("no full-foreground edge outside focus", () => {
       expect(source).toContain("SELECTED_ROW_RAISE");
     });
   }
+
+  it("approvals: the reviewer's box and the review details are tints with no drawn edge; the choice badges too", () => {
+    const decision = readRepoFile("src/ui/renderer/components/permissions/PermissionDecisionCard.tsx");
+    const reviewBox = /export function reviewBoxClass[\s\S]*?\n}/.exec(decision)?.[0] ?? "";
+    expect(reviewBox).toContain("bg-destructive/(--opacity-subtle)");
+    expect(reviewBox).not.toMatch(/\bborder/);
+    const tool = readRepoFile("src/ui/renderer/components/ToolApprovalContent.tsx");
+    expect(tool).not.toContain("border-border-strong");
+    expect(tool).not.toMatch(/rounded-md border \$\{reviewClassName\}/);
+    const ask = readRepoFile("src/ui/renderer/components/AskUserQuestionCard.tsx");
+    const badge = /function ChoiceBadge[\s\S]*?\n}/.exec(ask)?.[0] ?? "";
+    expect(badge).toContain("bg-current/(--opacity-soft)");
+    expect(badge).not.toMatch(/\bborder\b/);
+  });
 
   it("finds the patterns it is meant to find, and lets focus and filled chips through", () => {
     expect(foregroundEdges(`<div className="border border-primary ring-1 ring-primary" />`)).toEqual(["1: border-primary", "1: ring-1", "1: ring-primary"]);

@@ -4164,6 +4164,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pane.maximize": "이 패널만 보기",
   "pane.restore": "모든 패널 보기",
   "pane.resize": "패널 크기 조절",
+  "pane.attention": "확인 요청",
 
   // pendingAnswerDot
   "pendingAnswerDot.label": "답변 대기 중",
@@ -7085,6 +7086,10 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workApprovals.tabOverview": "개요",
   "workApprovals.tabApprovals": "확인 필요 {count}",
   "workApprovals.ageMinutes": "{count}분 전",
+  "workApprovals.averageWaitNow": "평균 대기 1분 미만",
+  "workApprovals.averageWaitMinutes": "평균 대기 {count}분",
+  "workApprovals.averageWaitHours": "평균 대기 {count}시간",
+  "workApprovals.averageWaitDays": "평균 대기 {count}일",
   "workApprovals.ageHours": "{count}시간 전",
   "workApprovals.ageDays": "{count}일 전",
   "workApprovals.ageNow": "방금",

@@ -2394,6 +2394,9 @@ describe("Sidebar — the dedicated Suggestions conversation", () => {
       expect(row.contains(badge)).toBe(true);
       expect(badge.textContent).toBe("3");
       expect(badge.getAttribute("aria-label")).toBe("대기 중인 제안 3개");
+      // It is "needs you": the filled signal badge with its own ink, never the primary (foreground) chip.
+      expect(badge.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-signal-fill", "text-signal-foreground"]));
+      expect(badge.getAttribute("data-signal")).toBe("suggestions");
       // The count stands in for the dot on that row; other rows carry none.
       expect(queryByTestId(`sidebar-pending-answer-${SUGGESTIONS_SESSION_ID}`)).toBeNull();
       expect(queryByTestId("sidebar-pending-count-sess-2")).toBeNull();

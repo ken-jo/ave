@@ -567,8 +567,9 @@ function ApprovalWaitingBand({ pendingApprovals }: { pendingApprovals: readonly 
       className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
       data-testid="approval-waiting-band"
       data-tool-names={tools}
+      data-signal="approval"
     >
-      <ShieldQuestion className="h-3 w-3 shrink-0 text-warning" />
+      <ShieldQuestion className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
       <span className="min-w-0 truncate">{t("chatView.approvalWaitingBand", { tools })}</span>
     </div>
   );

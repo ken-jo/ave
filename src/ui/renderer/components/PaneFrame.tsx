@@ -113,8 +113,9 @@ interface PaneFrameProps {
   amongSeveral?: boolean;
   /** The tile's id in its layout's `EnterScope`: a tile that arrives after the window is live rises in once. */
   enterId?: string;
-  /** What the pane's content asked the user to look at and they have not yet seen (a terminal's notification). Drawn as a
-   * ring around the tile, and as the header's tooltip, until the pane is seen. */
+  /** What the pane's content asked the user to look at and they have not yet seen (a terminal's notification). "Needs you":
+   * drawn as the signal halo around the tile and a worded signal cue in the header (its tooltip the message), until the
+   * pane is seen. */
   attention?: string | null;
   /** A short fact about the content after the title — a terminal's directory. */
   meta?: { text: string; title: string } | null;
@@ -370,17 +371,19 @@ export function PaneFrame({
         // canvas, edged by the frost's light inner 1px. No border: every edge below is a box shadow, so nothing shifts. The
         // edge keeps its 1px as padding, so the header and its title stay on the shell's lines (the sidebar card's header
         // centre, the title band's lead) where the old border put them.
-        "relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) bg-surface-main p-px shadow-(--depth-frost-edge)",
+        "relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-(--shell-card-radius) bg-surface-main p-px",
+        // Attention is "needs you" (docs/DESIGN.md, Signal): the signal glow around the frost edge. It is a glow with no ring
+        // edge, so it never reads as focus, and it sits in the shadow slot, so the focus cue below still composes. The pane
+        // sits in its half gutter inside a clipping column, so it takes the glow that fades out across that gutter, not the
+        // card halo the clip would cut.
+        attention !== null ? "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]" : "shadow-(--depth-frost-edge)",
         enters ? "ave-anim-slide-up" : "",
         // Focus lives on the frame, and it is quiet: the focused group's inner
         // 1px firms to a faint ink accent (primary at 15%), drawn as an inset
         // ring over the frost edge, so a group never changes size when focus
         // moves to it. The ring only tells panes apart, so a pane shown alone
-        // draws none. Attention keeps a full-strength inner 1px and rings
-        // OUTSIDE it; it outranks focus because it is what is not yet seen.
-        attention !== null
-          ? "inset-ring inset-ring-primary ring-2 ring-primary/(--opacity-half)"
-          : focused && amongSeveral ? "inset-ring inset-ring-primary/(--opacity-soft)" : "",
+        // draws none.
+        focused && amongSeveral ? "inset-ring inset-ring-primary/(--opacity-soft)" : "",
       ].join(" ")}
     >
       {/* One approval scope per pane: the column that holds this pane's
@@ -426,6 +429,18 @@ export function PaneFrame({
             ) : null}
           </h2>
           {titleAccessory}
+          {attention !== null ? (
+            // The header's worded cue: the signal pill, so the halo is never the colour alone. The message is its tooltip.
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-signal-wash px-1.5 text-tiny text-foreground"
+              title={attention}
+              data-testid="pane-attention"
+              data-signal="terminal"
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill" aria-hidden="true" />
+              {t("pane.attention")}
+            </span>
+          ) : null}
         </div>
         {headerActions.map((action) =>
           action.items ? (

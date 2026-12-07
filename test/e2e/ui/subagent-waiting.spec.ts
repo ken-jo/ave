@@ -56,7 +56,7 @@ test("budget-suspended sub-agent renders waiting in the workspace rail", async (
   await expect(row).toContainText("Budget suspended agent");
   await expect(row).toContainText(t("subAgentCard.statusWaiting"));
   await expect(row).not.toContainText(t("subAgentCard.statusDone"));
-  await expect(row.getByText(t("subAgentCard.statusWaiting"))).toHaveClass(/text-warning/);
+  await expect(row.getByText(t("subAgentCard.statusWaiting"))).toHaveClass(/text-signal/);
   const opacityAtCapture = await rail.evaluate((element) => getComputedStyle(element).opacity);
   expect(opacityAtCapture).toBe("1");
 

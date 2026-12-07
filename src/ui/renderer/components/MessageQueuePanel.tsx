@@ -79,8 +79,9 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQ
         )}
         {heldByApproval ? (
           <span
-            className="ml-2 min-w-0 truncate font-medium text-warning"
+            className="ml-2 min-w-0 truncate font-medium text-signal"
             data-testid="message-queue-held-by-approval"
+            data-signal="approval"
           >
             · {t("messageQueuePanel.heldByApprovalHint")}
           </span>

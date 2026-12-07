@@ -114,6 +114,41 @@ const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
   "tokyo-night-day": ["#b90045", "#ffffff", "#755728", "#ffffff", "#9d003a", "#ffffff", "#654818", "#ffffff"],
 };
 const SIGNAL_HUE = hexToOklch(SIGNAL_SOURCE).h;
+/** Standard normal CDF, by the Abramowitz-Stegun 7.1.26 erf (error under 1.5e-7). */
+function normalCdf(x: number): number {
+  const z = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * z);
+  const erf = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z);
+  return 0.5 * (1 + (x < 0 ? -erf : erf));
+}
+/** The alpha each signal glow shows where it meets the element's edge, and the dot ring's wash, read from the one
+ * depth-recipes block that defines them. A glow `0 0 <blur> <spread>` is the element grown by its spread, blurred with a
+ * standard deviation of half the blur (CSS Backgrounds 3): at the element's edge, `spread` inside the grown shape, the
+ * glow covers Φ(spread / (blur / 2)) of its alpha. That edge value, not the declared alpha, is what the eye compares
+ * with the ground. */
+const SIGNAL_GRAPHIC_ALPHA = (() => {
+  const css = readRepoFile("src/styles.css");
+  // The pane glow's blur is the shell's half gutter: half the tight chrome gap.
+  const halfGap = Number(/--chrome-gap-tight: ([0-9.]+)px;/.exec(css)?.[1]) / 2;
+  const glow = (name: string) => {
+    const match = new RegExp(`--${name}:\\s*0 0 ([0-9.]+px|var\\(--shell-card-half-gap\\)) ([0-9.]+)(?:px)? hsl\\(var\\(--signal-fill\\) \\/ ([0-9.]+)\\);`).exec(css);
+    if (!match || !(halfGap > 0)) throw new Error(`styles.css must draw --${name} as one glow of --signal-fill`);
+    const blur = match[1]?.startsWith("var(") ? halfGap : Number.parseFloat(match[1] ?? "");
+    const spread = Number(match[2]);
+    const alpha = Number(match[3]);
+    // How much is left where the shell column clips, one half gutter out: the glow must have faded by then.
+    const atClip = alpha * normalCdf((spread - halfGap) / (blur / 2));
+    return { edge: alpha * normalCdf(spread / (blur / 2)), atClip };
+  };
+  const ring = /--signal-dot-ring: 0 0 0 3px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\)/.exec(css);
+  if (!ring) throw new Error("styles.css must draw --signal-dot-ring from --signal-fill at an alpha");
+  const haloGap = glow("signal-halo-gap");
+  return { halo: glow("signal-halo").edge, haloGap: haloGap.edge, haloGapAtClip: haloGap.atClip, ring: Number(ring[1]) };
+})();
+/** The grounds a "needs you" mark sits on: the window, the plane, the main panel and the canvas. */
+const SIGNAL_GROUNDS = ["background", "card", "surface-main", "canvas"] as const;
+/** The halo's glow must still read as a tint of its ground, the same visible step the depth grounds keep. */
+const HALO_FLOOR = DEPTH_SEPARATION;
 /** The floor for marks that sit side by side but are not chart marks; the solver aims for the chart distance. */
 /** Paint `top` at `alpha` over `under`, as a CSS opacity does. */
 function over(top: string, under: string, alpha: number): string {
@@ -433,6 +468,45 @@ describe("curated color schemes", () => {
       const recoloured = resolveTheme({ ...scheme, terminal: { ...scheme.terminal, magenta: scheme.shell === "dark" ? "#ff00ff" : "#800080" } });
       expect({ ...recoloured.tokens, ...recoloured.surfaces }).toEqual({ ...tokens, ...surfaces });
     });
+    it(`${scheme.id} draws the signal dot, its ring, the halo and the badge text where they can be seen`, () => {
+      const { tokens, surfaces, glassStatus } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      const fill = rgbHex(tokens["signal-fill"]);
+      for (const ground of SIGNAL_GROUNDS) {
+        const under = rgbHex(all[ground]);
+        // The dot is a graphic: 3:1 on its ground, and on the wash of its own ring that surrounds it.
+        expect(contrastRatio(fill, under), `dot on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+        const ring = over(fill, under, SIGNAL_GRAPHIC_ALPHA.ring);
+        expect(contrastRatio(fill, ring), `dot on its ring over ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+        // The ring and the halo are washes: never a hard edge, but a visible step off the ground.
+        expect(contrastRatio(ring, under), `dot ring on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
+        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.halo), under), `halo edge on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
+        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.haloGap), under), `pane glow edge on ${ground}`)
+          .toBeGreaterThanOrEqual(HALO_FLOOR);
+        // Where the column clips, the pane glow is gone: no step there for the clip to cut into a hard band.
+        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.haloGapAtClip), under), `pane glow at the clip on ${ground}`)
+          .toBeLessThan(1.03);
+      }
+      // A filled badge's words on its fill, opaque and on glass; a pill's foreground words on its wash.
+      expect(contrastRatio(rgbHex(tokens["signal-foreground"]), fill), "badge text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(glassStatus["signal-foreground"]), rgbHex(glassStatus["signal-fill"])), "glass badge text")
+        .toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens["signal-wash"])), "pill text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+    });
+    it(`${scheme.id} keeps a failed routine's kind chip readable on the card, the pending slot and an accent row`, () => {
+      // The chip is a solid danger fill with its own ink, so its words never take their contrast from the ground below.
+      const { tokens, surfaces, glassStatus } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      for (const ground of ["card", "sink-soft", "accent"] as const) {
+        const under = rgbHex(all[ground]);
+        // Opaque fill: what is painted is the fill, whatever the ground.
+        const fill = over(rgbHex(tokens.destructive), under, 1);
+        expect(contrastRatio(rgbHex(tokens["destructive-foreground"]), fill), `chip words on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+        const glassFill = over(rgbHex(glassStatus.destructive), under, 1);
+        expect(contrastRatio(rgbHex(glassStatus["destructive-foreground"]), glassFill), `glass chip words on ${ground}`)
+          .toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+    });
     it(`${scheme.id} keeps "needs you" out of the plugin token set`, () => {
       const theme = resolveTheme(scheme);
       const host = schemeToHostTokens(theme);
@@ -516,7 +590,7 @@ describe("curated color schemes", () => {
   });
   it("lets glass swap only the signal graphic for a 3:1 colour, never a text colour", () => {
     // Inside the glass tint, every token a text utility reads must point at a glass colour solved for body text; the
-    // signal graphics (halo, dot ring) are declared again there so they draw with the glass fill, not the opaque one.
+    // signal graphics (halo, pane glow, dot ring) are declared again there so they draw with the glass fill, not the opaque one.
     const css = readRepoFile("src/styles.css");
     const start = css.indexOf("html[data-glass] .ave-glass-tint {");
     expect(start).toBeGreaterThan(-1);
@@ -543,7 +617,7 @@ describe("curated color schemes", () => {
       const at = source.indexOf(graphic);
       return at === -1 ? undefined : source.slice(at + graphic.length, source.indexOf(";", at)).replace(/\s+/g, " ").trim();
     };
-    for (const graphic of ["--signal-halo:", "--signal-dot-ring:"]) {
+    for (const graphic of ["--signal-halo:", "--signal-halo-gap:", "--signal-dot-ring:"]) {
       const value = declared(block, graphic);
       expect(value, graphic).toBeDefined();
       expect(value).toContain("var(--signal-fill)");

@@ -47,6 +47,24 @@ export function approvalAge(arrivedAt: string | null, now: number): string | nul
   return t("workApprovals.ageDays", { count: Math.floor(hours / 24) });
 }
 
+/** The footer's fact: how long the listed items have waited on average, or null when none of them carries an arrival time
+ * (a navigation item has none) — then the fact is left out rather than guessed. */
+function averageWait(items: readonly WorkApprovalView[], now: number): string | null {
+  const waits: number[] = [];
+  for (const item of items) {
+    if (!("arrivedAt" in item) || item.arrivedAt === null) continue;
+    const at = Date.parse(item.arrivedAt);
+    if (Number.isFinite(at)) waits.push(Math.max(0, now - at));
+  }
+  if (waits.length === 0) return null;
+  const minutes = Math.floor(waits.reduce((sum, wait) => sum + wait, 0) / waits.length / 60_000);
+  if (minutes < 1) return t("workApprovals.averageWaitNow");
+  if (minutes < 60) return t("workApprovals.averageWaitMinutes", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("workApprovals.averageWaitHours", { count: hours });
+  return t("workApprovals.averageWaitDays", { count: Math.floor(hours / 24) });
+}
+
 /** Arrival order, oldest first; an item without a time sorts last, then by key so the order is stable. */
 export function sortByArrival(items: readonly WorkApprovalView[]): WorkApprovalView[] {
   return [...items].sort((a, b) => {
@@ -95,8 +113,10 @@ function KindChip({ item }: { item: WorkApprovalView }) {
     <Badge
       variant="outline"
       className={cn(
-        "shrink-0 text-dense",
-        item.kind === "routine-attention" ? "border-destructive/(--opacity-medium) text-destructive" : "border-primary/(--opacity-medium) text-primary",
+        // The words carry the kind, with no foreground edge (exaggerated-edge sweep). A failed routine stays danger: a solid
+        // danger fill with its own ink, so its words keep 4.5:1 whatever row or card the chip sits on.
+        "shrink-0 border-transparent text-dense",
+        item.kind === "routine-attention" ? "bg-destructive text-destructive-foreground" : "text-foreground",
       )}
       data-testid="work-approval-kind"
     >
@@ -443,9 +463,12 @@ function HeadCard({
       onFocus={() => onFocusItem(item.key)}
       data-approval-key={item.key}
       data-testid="work-approval-head"
+      // The one decision in front of the user (docs/DESIGN.md, Signal): the plane with the signal halo, no border and no
+      // ring edge, so the focus ring that composes over it stays the only ring. A failed routine keeps its danger bar.
+      data-signal="approval"
       aria-label={item.title}
       className={cn(
-        "rounded-lg border bg-card p-3 shadow-e1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "rounded-lg bg-card p-3 shadow-[var(--depth-plane),var(--signal-halo)] outline-none focus-visible:ring-2 focus-visible:ring-ring",
         item.kind === "routine-attention" && "border-l-4 border-l-destructive",
       )}
     >
@@ -514,12 +537,17 @@ function QueuedRow({
       onKeyDown={onKeyDown}
       data-approval-key={item.key}
       data-testid="work-approval-row"
+      // A queued item waits its turn in a pending slot: concave, nothing more (docs/DESIGN.md, Depth). No grip: the rows do
+      // not drag, so a drag handle would promise what they cannot do. The row whose card is open beside the list (all-projects
+      // mode) is no longer waiting: it leaves the slot for the plane, so the change of depth, not a near-ground tint, marks it.
+      data-depth={selected ? undefined : "sink-soft"}
+      data-depth-role={selected ? undefined : "pending"}
       aria-label={item.title}
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex items-center gap-2 rounded-md border bg-card px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex items-center gap-2 rounded-md px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        selected ? "bg-card shadow-(--depth-plane)" : "bg-sink-soft shadow-(--depth-sink-soft)",
         item.kind === "routine-attention" && "border-l-4 border-l-destructive",
-        selected && "border-primary bg-accent",
       )}
     >
       <KindChip item={item} />
@@ -700,6 +728,7 @@ export function WorkApprovalStack({
   );
   const roving = useRovingFocus(order);
   const clock = now();
+  const waited = averageWait(listed, clock);
   const fresh = state.status === "ready" && state.requestKey === requestKey;
 
   const parkedToolCount = parkedToolApprovals?.count ?? 0;
@@ -869,7 +898,16 @@ export function WorkApprovalStack({
       <header className="flex flex-wrap items-center gap-2">
         <CheckSquare className="h-4 w-4 text-muted-foreground" aria-hidden />
         <h2 ref={stackHeading} tabIndex={-1} className="text-body-sm font-semibold">{t("workApprovals.title")}</h2>
-        <Badge variant="outline" data-testid="work-approvals-count">{totalCount}</Badge>
+        {/* How many items need the user: the filled signal badge, named in words for assistive tech (docs/DESIGN.md, Signal). */}
+        <Badge
+          variant="outline"
+          className={totalCount > 0 ? "border-transparent bg-signal-fill text-signal-foreground" : undefined}
+          data-testid="work-approvals-count"
+          data-signal={totalCount > 0 ? "approval" : undefined}
+          aria-label={t("workApprovals.popoverTitle", { count: totalCount })}
+        >
+          {totalCount}
+        </Badge>
         <span className="min-w-0 flex-1 truncate text-micro text-muted-foreground" data-testid="work-approvals-scope">
           {allProjects
             ? t("workApprovals.headerAllProjects", { count: totalCount })
@@ -939,7 +977,10 @@ export function WorkApprovalStack({
         </>
       )}
       {head !== null && (
-        <p className="text-dense text-muted-foreground" data-testid="work-approvals-keyboard-legend">{t("workApprovals.keyboardLegend")}</p>
+        <p className="text-dense text-muted-foreground" data-testid="work-approvals-footer">
+          {waited !== null && <><span data-testid="work-approvals-average-wait">{waited}</span>{" · "}</>}
+          <span data-testid="work-approvals-keyboard-legend">{t("workApprovals.keyboardLegend")}</span>
+        </p>
       )}
       {parkedTools}
       <ReplanningList items={replanning} onOpen={openNavigation} focusRef={roving.focusRef}

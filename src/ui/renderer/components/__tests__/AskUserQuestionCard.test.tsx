@@ -2,7 +2,7 @@
 import "../../../../../test/renderer/setup.ts";
 import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent, act, waitFor } from "@testing-library/react";
-import { AskUserQuestionCard } from "../AskUserQuestionCard.js";
+import { AskUserQuestionCard, ConfirmReview } from "../AskUserQuestionCard.js";
 import type { AskUserQuestionRequest } from "../AskUserQuestionCard.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 
@@ -731,5 +731,29 @@ describe("AskUserQuestionCard — 4-question pagination", () => {
         ],
       }),
     );
+  });
+});
+
+describe("AskUserQuestionCard — focus", () => {
+  it("gives the card itself the standard focus ring, never a tint of the primary", () => {
+    const { getByTestId } = renderQuestion(askUserQuestionApi(), makeRequest(), vi.fn());
+    const card = getByTestId("ask-user-question-card").className.split(/\s+/);
+    expect(card).toEqual(expect.arrayContaining(["focus-visible:ring-2", "focus-visible:ring-ring"]));
+    expect(card.filter((token) => token.startsWith("focus-visible:ring-primary"))).toEqual([]);
+  });
+});
+
+describe("AskUserQuestionCard — review step signal", () => {
+  it("marks a question still unanswered with the signal and its words, and an answered one with neither", () => {
+    const request = makeTwoQuestionRequest();
+    const { getAllByTestId } = render(<ConfirmReview request={request} drafts={[{ choice: "A", choiceIndex: 0 }, {}]} onJumpTo={vi.fn()} />);
+    const [answered, unanswered] = getAllByTestId("ask-user-question-review-answer");
+    expect(answered?.getAttribute("data-signal")).toBeNull();
+    expect(answered?.className).not.toMatch(/text-(?:signal|warning)/);
+    // "Needs you", not approval risk: the signal colour, named in words.
+    expect(unanswered?.getAttribute("data-signal")).toBe("answer");
+    expect(unanswered?.className.split(/\s+/)).toContain("text-signal");
+    expect(unanswered?.className).not.toMatch(/text-warning/);
+    expect(unanswered?.textContent).toBe("(미응답)");
   });
 });

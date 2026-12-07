@@ -379,6 +379,32 @@ describe("확인 필요 — all projects", () => {
     expect(within(screen.getByTestId("work-approval-head")).getByTestId("work-approval-title").textContent).toBe("Default plan");
   });
 
+  it("lifts the row whose card is open out of its pending slot onto the plane, so the choice is a change of depth", async () => {
+    const list = okList([
+      plan({ key: "plan:2", itemId: 2, title: "Handbook plan", arrivedAt: "2026-06-15T09:00:00.000Z", scope: { type: "project", projectRoot: "/work/handbook", isDefault: false } }),
+      plan({ key: "plan:1", itemId: 1, title: "Default plan", scope: { type: "project", projectRoot: "/work/default", isDefault: true } }),
+    ]);
+    const { api } = stubApi(list);
+    render(<WorkApprovalStack api={api} project={CHECKOUT} actions={actions()} now={() => NOW} showAllProjects />);
+    await screen.findByTestId("work-approval-head");
+    const [chosen, waiting] = screen.getAllByTestId("work-approval-row");
+    expect(chosen?.getAttribute("aria-current")).toBe("true");
+    // The chosen row is a plane: no recess marker, so the runtime depth census counts it as convex, not as a pending slot.
+    expect(chosen?.getAttribute("data-depth")).toBeNull();
+    expect(chosen?.getAttribute("data-depth-role")).toBeNull();
+    expect(chosen?.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-card", "shadow-(--depth-plane)"]));
+    expect(chosen?.className).not.toMatch(/sink-soft|bg-accent/);
+    // The row still waiting stays in its slot.
+    expect(waiting?.getAttribute("aria-current")).toBeNull();
+    expect(waiting?.getAttribute("data-depth")).toBe("sink-soft");
+    expect(waiting?.getAttribute("data-depth-role")).toBe("pending");
+    expect(waiting?.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-sink-soft", "shadow-(--depth-sink-soft)"]));
+    // Choosing the other row moves the plane with it.
+    fireEvent.click(within(waiting as HTMLElement).getByTestId("work-approval-row-title"));
+    expect(waiting?.getAttribute("data-depth")).toBeNull();
+    expect(chosen?.getAttribute("data-depth")).toBe("sink-soft");
+  });
+
   it("asks which project an accepted proposal joins", async () => {
     const accept = vi.fn(async () => ({ ok: true as const, itemId: 9 }));
     const { api } = stubApi(okList([proposal()]));

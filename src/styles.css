@@ -852,11 +852,13 @@
     --depth-hairline: inset 0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-hairline));
     /* The main session panel's light inner edge; the panel itself is flat. */
     --depth-frost-edge: inset 0 0 0 1px hsl(var(--depth-lip) / var(--depth-a-frost));
-    /* Needs you: a soft glow (never a ring edge, so it cannot read as focus)
-     * plus the drop it shares with the plane. */
-    --signal-halo:
-      0 0 18px 2px hsl(var(--signal-fill) / 0.26),
-      0 10px 24px -10px hsl(var(--shadow-ink) / 0.22);
+    /* Needs you: a soft glow, never a ring edge, so it cannot read as focus. Glow only: it is drawn after the plane, whose
+     * drop it keeps, so a card that needs you has one drop shadow. */
+    --signal-halo: 0 0 18px 2px hsl(var(--signal-fill) / 0.26);
+    /* The same glow for the main panel. The column clips at the half gutter around it (2px on the window side), so the
+     * glow starts at the panel's edge and blurs over that gutter: by the clip it has faded to 2% of its alpha, so the clip
+     * never cuts it into a hard band. */
+    --signal-halo-gap: 0 0 var(--shell-card-half-gap) 0 hsl(var(--signal-fill) / 0.5);
     --signal-dot-ring: 0 0 0 3px hsl(var(--signal-fill) / 0.16);
     /* Run marks: queued and scheduled slots are outlines, not fills. */
     --mark-queued: inset 0 0 0 1px hsl(var(--ui-line));
@@ -1462,9 +1464,8 @@ html[data-glass] .ave-glass-tint {
   --signal-foreground: var(--glass-signal-foreground);
   /* The signal graphics are custom properties resolved where they are declared, so they are declared again here to
    * draw with the glass fill. Same recipes as the depth-recipes block. */
-  --signal-halo:
-    0 0 18px 2px hsl(var(--signal-fill) / 0.26),
-    0 10px 24px -10px hsl(var(--shadow-ink) / 0.22);
+  --signal-halo: 0 0 18px 2px hsl(var(--signal-fill) / 0.26);
+  --signal-halo-gap: 0 0 var(--shell-card-half-gap) 0 hsl(var(--signal-fill) / 0.5);
   --signal-dot-ring: 0 0 0 3px hsl(var(--signal-fill) / 0.16);
   color: hsl(var(--foreground));
   background-color: hsl(var(--surface) / var(--glass-tint-alpha));

@@ -18,6 +18,11 @@ const MAPPED_FILES = [
   "src/components/ui/button.tsx", "src/ui/renderer/components/chat-surface.ts", "src/ui/renderer/components/WorkBoardPanel.tsx",
   "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx", "src/ui/renderer/components/sidebar/SelectionPlate.tsx",
   "src/ui/renderer/components/PaneFrame.tsx", "src/ui/renderer/App.tsx", "src/ui/renderer/components/CustomTitleBar.tsx",
+  "src/ui/renderer/components/PendingAnswerDot.tsx", "src/ui/renderer/components/sidebar/SurfaceRow.tsx",
+  "src/ui/renderer/components/work-board/LiveRunPanel.tsx", "src/ui/renderer/components/ChatSidePanel.tsx",
+  "src/ui/renderer/components/ChatSidePanelLayout.tsx", "src/ui/renderer/components/SidebarPreview.tsx",
+  "src/ui/renderer/components/ChatComposerDock.tsx", "src/ui/renderer/components/MessageQueuePanel.tsx", "src/ui/renderer/components/AskUserQuestionCard.tsx",
+  "src/ui/renderer/components/sidebar/ProjectTree.tsx",
   "src/styles.css",
 ];
 
@@ -54,7 +59,7 @@ describe("check-depth-roles", () => {
       "src/ui/renderer/components/WorkBoardPanel.tsx": `const lane = "bg-sink-soft shadow-(--depth-sink-soft)"; const needs = "shadow-[var(--depth-plane),var(--signal-halo)]";\n`,
       "src/ui/renderer/components/sidebar/SelectionPlate.tsx": `const plate = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
       "src/components/ui/segmented.tsx": `const track = "bg-sink shadow-(--depth-sink)"; const thumb = "from-raise-top to-raise-bottom shadow-(--depth-raise)";\n`,
-      "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)";\n`,
+      "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)"; const asks = "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]";\n`,
       "src/ui/renderer/App.tsx": `const main = "bg-canvas";\n`,
       "src/ui/renderer/components/CustomTitleBar.tsx": `const band = "bg-canvas";\n`,
       // A command-line flag and a word in a comment are not tokens.
@@ -89,7 +94,7 @@ describe("check-depth-roles", () => {
       "src/ui/renderer/components/Sidebar.tsx": `const card = "bg-surface-main";\n`,
       "src/ui/renderer/components/ChatView.tsx": `const a = "bg-sink"; const b = "bg-signal text-signal"; const c = "shadow-(--depth-frost-edge)"; const d = "bg-canvas border-raise-top";\n`,
       "src/components/ui/badge.tsx": `const a = "shadow-depth-raise"; const b = "shadow-[var(--depth-primary)]";\n`,
-      "src/ui/renderer/components/Composer.tsx": `const a = "shadow-(--depth-sink-soft)"; const b = "shadow-(--signal-halo)";\n`,
+      "src/ui/renderer/components/Composer.tsx": `const a = "shadow-(--depth-sink-soft)"; const b = "shadow-(--signal-halo)"; const c = "shadow-(--signal-halo-gap)";\n`,
     });
     const result = runGateScript(SCRIPT, root);
     expect(result.status).toBe(1);
@@ -98,6 +103,7 @@ describe("check-depth-roles", () => {
     expect(result.stderr).toContain("src/components/ui/badge.tsx:1  --depth-primary outside its roles");
     expect(result.stderr).toContain("src/ui/renderer/components/Composer.tsx:1  --depth-sink-soft outside its roles");
     expect(result.stderr).toContain("src/ui/renderer/components/Composer.tsx:1  --signal-halo outside its roles");
+    expect(result.stderr).toContain("src/ui/renderer/components/Composer.tsx:1  --signal-halo-gap outside its roles");
     // The main panel is flat: its own file may not recess it, and no other file takes its ground.
     expect(result.stderr).not.toContain("src/ui/renderer/components/PaneFrame.tsx:1  bg-surface-main");
     expect(result.stderr).toContain("src/ui/renderer/components/Sidebar.tsx:1  bg-surface-main outside its roles (main-panel)");

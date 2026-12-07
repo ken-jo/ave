@@ -1022,7 +1022,7 @@ export function ToolApprovalContent({
   // finalVerdict already computed above (before the null-check guard); use it here.
   const isSurfaceReviewFallback = request.userOwnedSurfaceReviewFallback === true;
   const badgeClassName = isSurfaceReviewFallback ? "text-muted-foreground" : levelBadgeClass(finalVerdict as RiskLevel);
-  const reviewClassName = isSurfaceReviewFallback ? "border-border" : reviewBoxClass(finalVerdict as RiskLevel);
+  const reviewClassName = isSurfaceReviewFallback ? "bg-muted/(--opacity-light)" : reviewBoxClass(finalVerdict as RiskLevel);
   // Path-grant cards supply their own evidence rows inside the shared frame.
   const rows = isOutOfDir
     ? []
@@ -1225,7 +1225,7 @@ export function ToolApprovalContent({
             <ApprovalEditDiff request={request} />
 
             <details
-              className="group min-w-0 overflow-hidden rounded-lg border border-border-strong bg-muted/(--opacity-light)"
+              className="group min-w-0 overflow-hidden rounded-lg bg-muted/(--opacity-light) shadow-(--depth-hairline)"
               data-testid={TEST_IDS.approvalReviewDetails}
               open={showFullArgsByDefault || undefined}
             >
@@ -1252,7 +1252,7 @@ export function ToolApprovalContent({
                 </p>
                 {isOutOfDir ? (
                   <div
-                    className={`min-w-0 overflow-hidden rounded-md border ${reviewClassName}`}
+                    className={`min-w-0 overflow-hidden rounded-md ${reviewClassName}`}
                     data-testid="approval-path-grant-evidence"
                   >
                     <h4 className="border-b px-3 py-2 text-micro font-semibold">
@@ -1284,7 +1284,7 @@ export function ToolApprovalContent({
                     ) : null}
                   </div>
                 ) : (
-                  <div className={`min-w-0 overflow-hidden rounded-md border ${reviewClassName}`}>
+                  <div className={`min-w-0 overflow-hidden rounded-md ${reviewClassName}`}>
                     <h4 className="border-b px-3 py-2 text-micro font-semibold">
                       {reviewTitleForCategory(category)}
                     </h4>

@@ -581,7 +581,8 @@ it("shows the review waiting chip when a template run parks at a human gate", as
   finish({ itemId: item.id, status: "awaiting_approval", at });
   const chip = await screen.findByTestId("work-board-live-chip");
   expect(chip).toHaveAttribute("data-state", "awaiting-review");
-  expect(chip).toHaveClass("text-warning");
+  expect(chip).toHaveClass("bg-signal-wash", "text-foreground");
+  expect(chip).toHaveAttribute("data-signal", "approval");
   expect(chip).toHaveTextContent(t("workBoard.liveChipAwaitingReview"));
   expect(chip).not.toHaveTextContent(t("workBoard.liveChipExecuting"));
 });
