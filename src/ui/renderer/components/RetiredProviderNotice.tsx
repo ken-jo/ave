@@ -27,7 +27,7 @@ export function RetiredProviderNotice({
   return (
     <div
       role={announcedByHistory ? undefined : "alert"}
-      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 border border-transparent bg-popover px-4 py-2 text-body-sm text-warning shadow-[var(--elevation-floating)]"
+      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 ave-banner-warning px-4 py-2 text-body-sm text-popover-foreground shadow-[var(--elevation-floating)]"
       data-testid="retired-provider-notice"
       {...(retiredModel
         ? { "data-retired-model": retiredModel.model, "data-retired-reason": retiredModel.reason }
@@ -35,7 +35,7 @@ export function RetiredProviderNotice({
     >
       <span className="min-w-0 flex-1">
         <span className="block font-medium leading-5 [overflow-wrap:anywhere]">{title}</span>
-        <span className="block text-dense leading-4 text-warning/(--opacity-emphatic)">
+        <span className="block text-dense leading-4">
           {body}
         </span>
       </span>
@@ -72,7 +72,7 @@ export function DeprecatedModelNotice({
   return (
     <div
       role={announcedByHistory ? undefined : "status"}
-      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 border border-transparent bg-popover px-4 py-2 text-body-sm text-info shadow-[var(--elevation-floating)]"
+      className="flex items-center justify-between gap-3 rounded-md mx-2 mt-2 ave-banner-info px-4 py-2 text-body-sm text-popover-foreground shadow-[var(--elevation-floating)]"
       data-testid="deprecated-model-notice"
       data-deprecated-model={model}
     >
@@ -80,7 +80,7 @@ export function DeprecatedModelNotice({
         <span className="block font-medium leading-5 [overflow-wrap:anywhere]">
           {t("app.deprecatedModelNoticeTitle", { model })}
         </span>
-        <span className="block text-dense leading-4 text-info/(--opacity-emphatic)">
+        <span className="block text-dense leading-4">
           {t("app.deprecatedModelNoticeBody")}
         </span>
       </span>

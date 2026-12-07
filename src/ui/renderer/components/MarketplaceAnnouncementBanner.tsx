@@ -35,7 +35,7 @@ export function MarketplaceAnnouncementBanner({
 
   return (
     <div
-      className={`flex h-11 items-center justify-between gap-2 overflow-hidden text-body-sm px-4 py-1.5 rounded-md mx-2 mt-2 shadow-[var(--elevation-floating)] ave-anim-slide-down border bg-popover ${palette.container}`}
+      className={`flex h-11 items-center justify-between gap-2 overflow-hidden text-body-sm px-4 py-1.5 rounded-md mx-2 mt-2 shadow-[var(--elevation-floating)] ave-anim-slide-down text-popover-foreground ${palette.container}`}
       data-testid="marketplace-announcement-banner"
       data-level={current.level}
       // Severity sets the role, as for every notice: a critical announcement is an alert, the rest are status.
@@ -53,7 +53,7 @@ export function MarketplaceAnnouncementBanner({
         />
         <TruncatedText
           text={current.body}
-          className={`text-dense leading-3 ${palette.body}`}
+          className="text-dense leading-3"
           data-testid="marketplace-announcement-body"
         />
       </span>
@@ -75,7 +75,7 @@ export function MarketplaceAnnouncementBanner({
           size="sm"
           onClick={() => onDismiss(current.id)}
           aria-label={t("marketplaceAnnouncementBanner.dismissAriaLabel")}
-          className={`h-auto p-1 ${palette.dismiss}`}
+          className="h-auto p-1"
           data-testid="marketplace-announcement-dismiss"
         >
           ✕
@@ -87,25 +87,19 @@ export function MarketplaceAnnouncementBanner({
 
 const LEVEL_PALETTE: Record<
   MarketplaceAnnouncement["level"],
-  { container: string; body: string; dismiss: string; action: string }
+  { container: string; action: string }
 > = {
   info: {
-    container: "border-transparent text-info",
-    body: "text-info/(--opacity-emphatic)",
-    dismiss: "text-info hover:text-info/(--opacity-intense)",
+    container: "ave-banner-info",
     action: "border-info/(--opacity-medium) text-info hover:text-info/(--opacity-intense)",
   },
   warning: {
-    container: "border-transparent text-warning",
-    body: "text-warning/(--opacity-emphatic)",
-    dismiss: "text-warning hover:text-warning/(--opacity-intense)",
+    container: "ave-banner-warning",
     action:
       "border-warning/(--opacity-medium) text-warning hover:text-warning/(--opacity-intense)",
   },
   critical: {
-    container: "border-destructive/(--opacity-medium) text-destructive",
-    body: "text-destructive/(--opacity-emphatic)",
-    dismiss: "text-destructive hover:text-destructive/(--opacity-intense)",
+    container: "ave-banner-critical",
     action:
       "border-destructive/(--opacity-medium) text-destructive "
       + "hover:text-destructive/(--opacity-intense)",

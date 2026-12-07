@@ -62,12 +62,29 @@ describe("no full-foreground edge outside focus", () => {
     }
   });
 
-  it("banners: a floating notice stands on the floating shadow and its hairline, not a drawn outline; danger keeps its edge", () => {
-    const retired = readRepoFile("src/ui/renderer/components/RetiredProviderNotice.tsx");
-    expect(retired).not.toMatch(/border-(?:warning|info)\//);
-    expect(retired).toContain("shadow-[var(--elevation-floating)]");
+  it("banners: every window banner is a tint ground in its status colour, with no border, and popover-foreground text", () => {
+    const css = readRepoFile("src/styles.css");
+    for (const [level, token] of [["info", "info"], ["warning", "warning"], ["critical", "destructive"]] as const) {
+      expect(css, level).toContain(`.ave-banner-${level} { background-color: color-mix(in srgb, hsl(var(--${token})) var(--opacity-subtle), hsl(var(--popover))); }`);
+    }
+    const marketplace = readRepoFile("src/ui/renderer/components/MarketplaceAnnouncementBanner.tsx");
+    for (const level of ["info", "warning", "critical"]) expect(marketplace, level).toContain(`container: "ave-banner-${level}"`);
+    const notices = readRepoFile("src/ui/renderer/components/RetiredProviderNotice.tsx");
+    expect(notices).toContain("ave-banner-warning");
+    expect(notices).toContain("ave-banner-info");
+    for (const [file, source] of [["MarketplaceAnnouncementBanner", marketplace], ["RetiredProviderNotice", notices]] as const) {
+      const containers = source.split("\n").filter((line) => /shadow-\[var\(--elevation-floating\)\]/.test(line));
+      expect(containers.length, file).toBeGreaterThan(0);
+      for (const line of containers) {
+        expect(line, file).toContain("text-popover-foreground");
+        expect(line, file).not.toMatch(/(?:^|[\s"'`])border(?:-[a-z]+)?(?:\/\S*)?(?=[\s"'`$])/);
+        expect(line, file).not.toMatch(/\bbg-popover\b/);
+      }
+      // The status colour falls under 4.5:1 on its own tint: no title, body or dismiss text is drawn in it.
+      expect(source, file).not.toMatch(/text-(?:info|warning|destructive)\/\(--opacity-emphatic\)/);
+    }
+    expect(marketplace).not.toMatch(/container: "[^"]*border/);
     expect(readRepoFile("src/ui/renderer/components/MemoryQuestionBox.tsx")).toMatch(/border-transparent [^"]*shadow-\[var\(--elevation-floating\)\]/);
-    expect(readRepoFile("src/ui/renderer/components/MarketplaceAnnouncementBanner.tsx")).toContain('container: "border-destructive/(--opacity-medium) text-destructive"');
   });
 
   it("popups: the mention menu, the slash menu and the terminal find bar float on the floating shadow, with no drawn border", () => {

@@ -332,6 +332,19 @@ describe("curated color schemes", () => {
       expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")
         .toBeGreaterThanOrEqual(DEPTH_SEPARATION);
     });
+    it(`${scheme.id} keeps banner text readable on its tint ground and the critical tint apart from the canvas`, () => {
+      // `.ave-banner-*` (src/styles.css): the status colour at --opacity-subtle (10%) over the popover, mixed in sRGB.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const popover = rgbHex(tokens.popover), text = rgbHex(tokens["popover-foreground"]);
+      for (const status of ["info", "warning", "destructive"] as const) {
+        const tint = over(rgbHex(tokens[status]), popover, 0.1);
+        expect(contrastRatio(text, tint), `text on the ${status} banner`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      const critical = over(rgbHex(tokens.destructive), popover, 0.1);
+      for (const ground of ["canvas", "surface-main"] as const) {
+        expect(contrastRatio(critical, rgbHex(surfaces[ground])), `critical banner apart from ${ground}`).toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      }
+    });
     it(`${scheme.id} leaves danger and approval exactly as they were`, () => {
       const { tokens, glassStatus } = resolveTheme(scheme);
       const keys = ["destructive", "destructive-foreground", "warning", "warning-foreground"] as const;

@@ -412,6 +412,13 @@
 
   .ave-surface-floating { box-shadow: var(--elevation-floating); }
 
+  /* A window banner is a tint ground: its status colour at `--opacity-subtle` over the popover, opaque, with no border.
+     The colour, not an outline, tells a critical banner from the rest. Its text is the popover foreground: the status
+     colour itself falls under 4.5:1 on its own tint (schemes.test.ts). */
+  .ave-banner-info { background-color: color-mix(in srgb, hsl(var(--info)) var(--opacity-subtle), hsl(var(--popover))); }
+  .ave-banner-warning { background-color: color-mix(in srgb, hsl(var(--warning)) var(--opacity-subtle), hsl(var(--popover))); }
+  .ave-banner-critical { background-color: color-mix(in srgb, hsl(var(--destructive)) var(--opacity-subtle), hsl(var(--popover))); }
+
   /* Height expand/collapse: works by toggling `data-expanded`. The upper bound
      is the optional `--expand-max-h`, which the element or any ancestor may set;
      1200px when none does. Animation interpolates between 0 and that bound.

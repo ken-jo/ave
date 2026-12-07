@@ -27,8 +27,8 @@ describe("MarketplaceAnnouncementBanner", () => {
     expect(banner).toHaveAttribute("data-level", "warning");
     // Card fill is the opaque popover surface so chat content cannot bleed through the floating overlay. The level colour
     // rides on the text; the edge is the floating shadow's own hairline, not a drawn status-coloured outline.
-    expect(banner.className).toContain("bg-popover");
-    expect(banner.className).toContain("text-warning");
+    expect(banner.className).toContain("ave-banner-warning");
+    expect(banner.className).toContain("text-popover-foreground");
     expect(banner.className).toContain("shadow-[var(--elevation-floating)]");
     expect(banner.className).not.toMatch(/border-warning/);
     expect(banner.textContent).toContain("Scheduled maintenance");
@@ -45,7 +45,7 @@ describe("MarketplaceAnnouncementBanner", () => {
     expect(screen.getByTestId("marketplace-announcement-banner")).toHaveAttribute("role", "status");
   });
 
-  it("uses destructive tokens for critical announcements", () => {
+  it("draws a critical announcement on the destructive tint ground, with no border", () => {
     render(
       <MarketplaceAnnouncementBanner
         announcements={[announcement(1, "Outage", "critical")]}
@@ -54,8 +54,9 @@ describe("MarketplaceAnnouncementBanner", () => {
       />,
     );
     const banner = screen.getByTestId("marketplace-announcement-banner");
-    expect(banner.className).toContain("bg-popover");
-    expect(banner.className).toContain("border-destructive/(--opacity-medium)");
+    expect(banner.className).toContain("ave-banner-critical");
+    expect(banner.className).toContain("text-popover-foreground");
+    expect(banner.className).not.toMatch(/(?:^|\s)border(?:-|\s|$)/);
   });
 
   it('appends an "외 N건" count when more than one is active', () => {
