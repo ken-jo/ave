@@ -848,6 +848,30 @@ describe("queue guide reply after turn completion", () => {
     expect(f.result.current.messageQueueStore.getItems().every((item) => item.handedOffAs !== undefined)).toBe(true);
   });
 
+  it.each(["release before reply", "reply before release"] as const)("delivers a row queued behind an accepted guide hand-off once an approval hold clears (%s)", async (order) => {
+    const f = makeDeferredQueueGuide();
+    f.emit({ type: "tool_end" });
+    expect(f.inject).toHaveBeenCalledOnce();
+    act(() => { f.result.current.messageQueueStore.add("third"); });
+    f.rerender({ sessionId: "queue-session", blocked: true });
+    await act(async () => { f.emit({ type: "done" }); });
+    const release = async () => {
+      f.rerender({ sessionId: "queue-session", blocked: false });
+      await act(async () => { await Promise.resolve(); });
+    };
+    if (order === "release before reply") await release();
+    await f.accept();
+    await act(async () => { await Promise.resolve(); });
+    if (order === "reply before release") {
+      expect(f.onAsk).not.toHaveBeenCalled();
+      await release();
+    }
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk.mock.calls[0][0]).toContain("third");
+    expect(f.onAsk.mock.calls[0][0]).not.toContain("first");
+    expect(f.inject).toHaveBeenCalledOnce();
+  });
+
   it("does not drain over a new turn when the previous guide reply arrives late", async () => {
     const f = makeDeferredQueueGuide();
     f.emit({ type: "tool_end", streamId: 1 });

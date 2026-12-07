@@ -201,7 +201,11 @@ export function useMessageQueue({
       heldDrainRef.current = true;
       return;
     }
-    if (!intent && (queueAutoInflightRef.current || guideFlushInflightRef.current)) return;
+    if (!intent && (queueAutoInflightRef.current || guideFlushInflightRef.current)) {
+      // Rows outside an in-flight guide batch stay owed the drain; the guide's completion runs it.
+      if (guideFlushInflightRef.current && messageQueueStore.getPending().length > 0) heldDrainRef.current = true;
+      return;
+    }
     const reserveGroup = () => {
       const pending = messageQueueStore.getPending().filter((item) => itemIds === undefined || itemIds.has(item.id));
       const group = groupQueueItems(pending)[0];
@@ -327,10 +331,13 @@ export function useMessageQueue({
         if (guideFlushInflightRef.current === handoff) {
           guideFlushInflightRef.current = null;
           if (completedTurnEpochRef.current === turnEpoch) {
-            // A done frame may have arrived while these rows were reserved. Retry its drain only if no newer turn owns the surface.
+            // A done frame may have arrived while these rows were reserved. Retry its drain only if no newer turn owns the surface;
+            // a drain owed to rows outside this batch covers every pending row.
             queueMicrotask(() => {
               if (turnEpochRef.current === turnEpoch && completedTurnEpochRef.current === turnEpoch) {
-                drainPendingQueue({ deferSend: false, ...(accepted ? { itemIds: batchIds } : {}) });
+                const owed = heldDrainRef.current;
+                heldDrainRef.current = false;
+                drainPendingQueue({ deferSend: false, ...(accepted && !owed ? { itemIds: batchIds } : {}) });
               }
             });
           } else if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
