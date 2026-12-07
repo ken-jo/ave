@@ -94,7 +94,7 @@ export function TargetRows({
             </span>
           </span>
           {awaitingApproval?.(target)
-            ? <span className="shrink-0 text-tiny text-warning" data-testid="target-row-awaiting-approval">{t("chatPreviewRail.awaitingApproval")}</span>
+            ? <span className="shrink-0 text-tiny text-signal" data-testid="target-row-awaiting-approval" data-signal="approval">{t("chatPreviewRail.awaitingApproval")}</span>
             : target.status ? <span className={`shrink-0 text-tiny ${statusTone(target.status)}`}>{target.status}</span> : null}
         </button>
       ))}

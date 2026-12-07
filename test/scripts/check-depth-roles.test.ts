@@ -18,6 +18,10 @@ const MAPPED_FILES = [
   "src/components/ui/button.tsx", "src/ui/renderer/components/chat-surface.ts", "src/ui/renderer/components/WorkBoardPanel.tsx",
   "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx", "src/ui/renderer/components/sidebar/SelectionPlate.tsx",
   "src/ui/renderer/components/PaneFrame.tsx", "src/ui/renderer/App.tsx", "src/ui/renderer/components/CustomTitleBar.tsx",
+  "src/ui/renderer/components/PendingAnswerDot.tsx", "src/ui/renderer/components/sidebar/SurfaceRow.tsx",
+  "src/ui/renderer/components/work-board/LiveRunPanel.tsx", "src/ui/renderer/components/ChatSidePanel.tsx",
+  "src/ui/renderer/components/ChatSidePanelLayout.tsx", "src/ui/renderer/components/SidebarPreview.tsx",
+  "src/ui/renderer/components/ChatComposerDock.tsx", "src/ui/renderer/components/MessageQueuePanel.tsx",
   "src/styles.css",
 ];
 

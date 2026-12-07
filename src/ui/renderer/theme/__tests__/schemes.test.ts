@@ -114,6 +114,18 @@ const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
   "tokyo-night-day": ["#b90045", "#ffffff", "#755728", "#ffffff", "#9d003a", "#ffffff", "#654818", "#ffffff"],
 };
 const SIGNAL_HUE = hexToOklch(SIGNAL_SOURCE).h;
+/** The alphas the halo's glow and the dot ring wash `signal-fill` at, read from the one depth-recipes block that defines them. */
+const SIGNAL_GRAPHIC_ALPHA = (() => {
+  const css = readRepoFile("src/styles.css");
+  const halo = /--signal-halo:\s*0 0 18px 2px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\)/.exec(css);
+  const ring = /--signal-dot-ring: 0 0 0 3px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\)/.exec(css);
+  if (!halo || !ring) throw new Error("styles.css must draw --signal-halo and --signal-dot-ring from --signal-fill at an alpha");
+  return { halo: Number(halo[1]), ring: Number(ring[1]) };
+})();
+/** The grounds a "needs you" mark sits on: the window, the plane, the main panel and the canvas. */
+const SIGNAL_GROUNDS = ["background", "card", "surface-main", "canvas"] as const;
+/** The halo's glow must still read as a tint of its ground, the same visible step the depth grounds keep. */
+const HALO_FLOOR = DEPTH_SEPARATION;
 /** The floor for marks that sit side by side but are not chart marks; the solver aims for the chart distance. */
 /** Paint `top` at `alpha` over `under`, as a CSS opacity does. */
 function over(top: string, under: string, alpha: number): string {
@@ -432,6 +444,26 @@ describe("curated color schemes", () => {
       // No derived role reads the palette's magenta, so a scheme cannot bring it back through any of them.
       const recoloured = resolveTheme({ ...scheme, terminal: { ...scheme.terminal, magenta: scheme.shell === "dark" ? "#ff00ff" : "#800080" } });
       expect({ ...recoloured.tokens, ...recoloured.surfaces }).toEqual({ ...tokens, ...surfaces });
+    });
+    it(`${scheme.id} draws the signal dot, its ring, the halo and the badge text where they can be seen`, () => {
+      const { tokens, surfaces, glassStatus } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      const fill = rgbHex(tokens["signal-fill"]);
+      for (const ground of SIGNAL_GROUNDS) {
+        const under = rgbHex(all[ground]);
+        // The dot is a graphic: 3:1 on its ground, and on the wash of its own ring that surrounds it.
+        expect(contrastRatio(fill, under), `dot on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+        const ring = over(fill, under, SIGNAL_GRAPHIC_ALPHA.ring);
+        expect(contrastRatio(fill, ring), `dot on its ring over ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+        // The ring and the halo are washes: never a hard edge, but a visible step off the ground.
+        expect(contrastRatio(ring, under), `dot ring on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
+        expect(contrastRatio(over(fill, under, SIGNAL_GRAPHIC_ALPHA.halo), under), `halo on ${ground}`).toBeGreaterThanOrEqual(HALO_FLOOR);
+      }
+      // A filled badge's words on its fill, opaque and on glass; a pill's foreground words on its wash.
+      expect(contrastRatio(rgbHex(tokens["signal-foreground"]), fill), "badge text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(glassStatus["signal-foreground"]), rgbHex(glassStatus["signal-fill"])), "glass badge text")
+        .toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens["signal-wash"])), "pill text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
     });
     it(`${scheme.id} keeps "needs you" out of the plugin token set`, () => {
       const theme = resolveTheme(scheme);

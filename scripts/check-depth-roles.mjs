@@ -63,6 +63,20 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "needs-you",
     [`${RENDERER}/WorkBoardPanel.tsx`]: "needs-you",
     [`${RENDERER}/PaneFrame.tsx`]: "needs-you",
+    // The shared status dot's "needs you" tone: the pending-answer dot and a terminal that asked for the user.
+    [`${RENDERER}/PendingAnswerDot.tsx`]: "needs-you",
+    // A terminal row's notice in the sidebar.
+    [`${RENDERER}/sidebar/SurfaceRow.tsx`]: "needs-you",
+    // A run waiting on its plan or a tool approval.
+    [`${RENDERER}/work-board/LiveRunPanel.tsx`]: "needs-you",
+    // A sub-agent waiting on its answer, and a side-chat target waiting on an approval.
+    [`${RENDERER}/ChatSidePanel.tsx`]: "needs-you",
+    [`${RENDERER}/ChatSidePanelLayout.tsx`]: "needs-you",
+    // The hover card's "awaiting your answer" pill.
+    [`${RENDERER}/SidebarPreview.tsx`]: "needs-you",
+    // The band above the composer naming the tools that wait on an approval, and the queue it holds.
+    [`${RENDERER}/ChatComposerDock.tsx`]: "needs-you",
+    [`${RENDERER}/MessageQueuePanel.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",

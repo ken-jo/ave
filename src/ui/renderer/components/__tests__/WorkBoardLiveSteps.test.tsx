@@ -431,7 +431,7 @@ describe("Work Board — a run row's status slot", () => {
     };
     await waitFor(() => expect(slotFor("4").getAttribute("data-agent-badge")).toBe("waiting"));
     expect(slotFor("4").getAttribute("data-agent-status")).toBe("idle");
-    expect(within(slotFor("4")).getByTestId("live-run-row-status-badge").className).toContain("bg-warning");
+    expect(within(slotFor("4")).getByTestId("live-run-row-status-badge").className).toContain("bg-signal-fill");
     expect(slotFor("5").getAttribute("data-agent-status")).toBe("working");
     expect(slotFor("5").hasAttribute("data-agent-badge")).toBe(false);
   });

@@ -617,7 +617,7 @@ holds that conversation: the pane holding it, or a side chat's own panel. It is 
 to another pane, and the window draws none of them. When that surface is not on screen — a
 pane the tree hides behind a maximized neighbour, a side chat whose panel is closed or whose
 tab is not in front, a conversation no pane holds — the card stays parked in it, and the way
-to it is marked with the **pending-answer dot**: one token (`--warning`), one size, one
+to it is marked with the **pending-answer dot**: the signal (`signal-fill` with its dot ring), one size, one
 label ("답변 대기 중"). The sidebar row of the interrupted conversation (a side chat's row and
 its parent's both) carries it whenever a turn is parked, whether or not the card is on screen:
 the row says "interrupted here". The maximize control of the pane covering a hidden one, the
@@ -672,15 +672,17 @@ state never moves the row.
 |---|---|---|
 | idle / done | the mark | none |
 | working | the loader in place of the mark | — |
-| waiting (for an answer or an approval) | the mark | `--warning` (the pending-answer dot) |
+| waiting (for an answer or an approval) | the mark | the signal (the pending-answer dot: `signal-fill` with its dot ring) |
 | blocked (denied, cannot go on) | the mark | `--destructive` |
 | error | the mark | `--destructive` |
 | exited / stopped | the mark | `--muted-foreground` |
 
 Working and a badge are separate inputs: a conversation can be running while one of its
-side chats waits on a card, and the square then shows the loader with the warning badge.
-`--warning` means "needs your answer" and nothing else; a running agent is never warning.
-Every badge carries an aria-label. A badge never takes the pointer: it overhangs the square,
+side chats waits on a card, and the square then shows the loader with the signal badge.
+The signal means "needs you" and nothing else (see Signal); a running agent is never the
+signal, and `--warning` stays the approval colour of a risk, never a waiting state. Blocked and
+error stay `--destructive`. Every badge carries an aria-label, and a signal badge also carries
+`data-signal` naming its need. A badge never takes the pointer: it overhangs the square,
 and a row's hover control (the sidebar's pin) sits under that corner. Where the square takes
 the pointer (a tab, a sub-agent or run row, a group row, a tile header) it is the tooltip for
 what it shows. In a sidebar row the whole slot is pointer-transparent too, so the pin under it
@@ -750,7 +752,8 @@ not be drawn with the same value.
     drawn only by the surface holding that conversation (see Workbench model, "One frame
     for what must be settled before the next input").
   - Pending-answer dot (`PendingAnswerDot`): the one mark for "a card is waiting for your
-    answer" — `--warning` fill, a ring of the surface colour, one aria-label — on the
+    answer" — the signal fill with its dot ring (never a ring edge), one aria-label and
+    `data-signal` — on the
     sidebar row of every interrupted conversation, and on the maximize control, the
     work-panel toggle, the side-chat tab and the Plugins row while the card is behind them.
     One selector feeds every instance.

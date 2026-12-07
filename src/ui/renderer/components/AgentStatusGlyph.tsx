@@ -11,7 +11,7 @@ import { PendingAnswerDot, StatusDot } from "./PendingAnswerDot.js";
 export type AgentStatusBadge = "waiting" | "blocked" | "error" | "exited";
 
 /** One semantic token per meaning. `waiting` is the pending-answer dot itself, so it is not in this table. */
-const BADGE_STYLE: Record<Exclude<AgentStatusBadge, "waiting">, { tone: string; labelKey: string }> = {
+const BADGE_STYLE: Record<Exclude<AgentStatusBadge, "waiting">, { tone: `bg-${string}`; labelKey: string }> = {
   blocked: { tone: "bg-destructive", labelKey: "agentStatus.blocked" },
   error: { tone: "bg-destructive", labelKey: "agentStatus.error" },
   exited: { tone: "bg-muted-foreground", labelKey: "agentStatus.exited" },
