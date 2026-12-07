@@ -97,7 +97,7 @@ export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFl
 }
 
 export type MxcShellPreparationStage = "sandbox-prep" | "egress-prep" | "inline-policy-ready" | "policy-pipe-ready";
-export type MxcParserPreparationStage = MxcShellPreparationStage | "launcher-verified" | "seal-verified" | "seal-verified-at-activation";
+export type MxcParserPreparationStage = MxcShellPreparationStage | "launcher-verified" | "dispatch-verified" | "seal-verified-at-activation";
 
 export interface PrepareMxcShellLaunchInput {
   /** The invocation's egress token (`egress-invocations.ts`): the identity its listener stamps. */
@@ -231,9 +231,11 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       grantFacts,
     };
   }, JSON.stringify);
-  const assertDispatch = (): void => withLocalityDecision(() => {
+  // The seal is observed again only where the policy reaches the container: at activation and at each pipe write.
+  // Steps before those release nothing, so they keep the cheap checks.
+  const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
     assertAdmission();
-    seal.verify();
+    if (sealed) seal.verify();
     input.assertCommand?.();
     if (getHostWxcExecIdentity() !== launcherIdentity) throw new Error("Contained shell launcher changed before spawn");
   });
@@ -241,8 +243,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   markTiming?.("sandbox-prep");
   const listener = await egress.openProxy();
   markTiming?.("egress-prep");
-  assertDispatch();
-  input.markParserTiming?.("seal-verified");
+  assertDispatch(false);
+  input.markParserTiming?.("dispatch-verified");
   const systemRoot = windowsSystemRoot();
   const env = containerShellEnvironment(input.env);
   if (!Object.keys(env).some((key) => key.toUpperCase() === "SYSTEMROOT")) env["SYSTEMROOT"] = systemRoot;
@@ -258,9 +260,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     root: runtimeRoot, signal: lifecycle.signal,
     held: input.directoryHeld === true,
     assertStillValid: () => withLocalityDecision(() => {
-      assertDispatch();
+      assertDispatch(false);
       if (egress.active) input.assertDelivery?.();
     }),
+    assertBeforeRelease: () => withLocalityDecision(() => seal.verify()),
   });
   lifecycle.defer(() => transport.release());
   assertAdmission();
@@ -293,7 +296,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {
       const assertStillValid = (): void => {
-        assertDispatch();
+        assertDispatch(true);
         assertSpawnDirectory?.();
       };
       if (claim === undefined) withLocalityDecision(assertStillValid);

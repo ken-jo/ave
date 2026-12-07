@@ -228,10 +228,11 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
       const pipe = PIPE.slice(0, -32) + randomBytes(16).toString("hex");
       const root = gated ? mkdtempSync(join(tmpdir(), "mxc-held-policy-gate-")) : undefined;
       const assertStillValid = vi.fn();
+      const assertBeforeRelease = vi.fn();
       let transport: Awaited<ReturnType<typeof openMxcPolicyPipe>> | undefined;
       try {
         const owned = await openMxcPolicyPipe(Buffer.from(payload), pipe, root === undefined ? true : {
-          root, signal: new AbortController().signal, assertStillValid, held: true,
+          root, signal: new AbortController().signal, assertStillValid, assertBeforeRelease, held: true,
         });
         transport = owned;
         const launcher = start(held, reader, pipe, binary);
@@ -252,6 +253,8 @@ describe.skipIf(process.platform !== "win32")("native held policy delivery", () 
         const reads = JSON.stringify([payload.length, payload.length]);
         expect(launcher.output()).toBe(otherReaders ? `other-readers 0 0\n${reads}` : reads);
         if (gated) expect(assertStillValid.mock.calls.length - checksAtBinding).toBe(4);
+        // The release check runs once per policy write and nowhere else.
+        if (gated) expect(assertBeforeRelease).toHaveBeenCalledTimes(2);
       } finally {
         try { await transport?.release(); }
         finally { if (root !== undefined) rmSync(root, { recursive: true, force: true }); }

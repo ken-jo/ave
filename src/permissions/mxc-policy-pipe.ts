@@ -86,6 +86,8 @@ interface MxcPolicyAdmission {
   root: string;
   signal: AbortSignal;
   assertStillValid: () => void;
+  // Runs with assertStillValid only where policy bytes are written: nothing earlier releases the policy to the reader.
+  assertBeforeRelease?: () => void;
   held?: boolean;
 }
 
@@ -105,6 +107,11 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
   const assertLive = () => {
     admission?.signal.throwIfAborted();
     admission?.assertStillValid();
+    admission?.signal.throwIfAborted();
+  };
+  const assertRelease = () => {
+    assertLive();
+    admission?.assertBeforeRelease?.();
     admission?.signal.throwIfAborted();
   };
   const gate = admission ? commitUnderAdmission(assertLive, () => createMxcReleaseGate(admission.root)) : undefined;
@@ -221,7 +228,7 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
             const offer = /^deliver ([1-9a-f][0-9a-f]{0,15}) ([1-9][0-9]{0,19})\n$/u.exec(line);
             if (!awaitingDelivery || !offer || server.pid === undefined) throw invalidResponse();
             writePolicyUnderAdmission(frame.subarray(header.length), gate.path, server.pid, boundReaderPid,
-              BigInt(`0x${offer[1]}`), BigInt(offer[2]), assertLive);
+              BigInt(`0x${offer[1]}`), BigInt(offer[2]), assertRelease);
             awaitingDelivery = false;
             server.stdin.write(Buffer.from([2]));
           } catch (error) { fail(error); return; }
