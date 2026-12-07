@@ -7,6 +7,7 @@ import { ensureFileAccess } from "../../tools/file-access-policy.js";
 import { canReadVerifiedShellPaths } from "../../tools/shell-path-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { setWindowsDriveTypeForTest, WINDOWS_DRIVE_FIXED } from "../../shared/windows-drive-type.js";
 import * as admittedObligation from "../admitted-obligation.js";
@@ -61,17 +62,37 @@ describe.runIf(process.platform === "win32")("Windows verified read locality", (
   });
 
   it("proves in-project metadata but refuses ordinary writes when an unused drive query fails", async () => {
-    const projectDrive = project.slice(0, 2).toUpperCase();
-    const otherDrive = projectDrive === "X:" ? "Y:" : "X:";
+    // The read fence also checks the session namespace and compares the operand with the host runtime.
+    const policyPaths = [aveHome(), process.execPath];
+    const inspectedPaths = [project, ...policyPaths, ...policyPaths.map(path => realpathSync.native(path))];
+    const inspectedDrives = new Set(inspectedPaths.map(path => path.slice(0, 2).toUpperCase()));
+    const otherDrive = [..."ZYXWVUTSRQPONMLKJIHGFEDCBA"].map(letter => `${letter}:`)
+      .find(drive => !inspectedDrives.has(drive));
+    if (!otherDrive) throw new Error("No drive letter available for the unused grant fixture");
     const driveQueryError = new Error("unused drive query failed");
+    let refusedDrive: string | undefined;
     setWindowsDriveQueryForTest(drive => {
-      if (drive.toUpperCase() !== projectDrive) throw driveQueryError;
+      if (!inspectedDrives.has(drive)) {
+        refusedDrive = drive;
+        throw driveQueryError;
+      }
       return String.raw`\Device\HarddiskVolume3`;
     });
     setWindowsDriveTypeForTest(() => WINDOWS_DRIVE_FIXED);
     const extraAllowed = [`${otherDrive}\\Other`];
-    const canRead = (paths: readonly VerifiedReadPath[]) => canReadVerifiedShellPaths(paths, project, extraAllowed, true);
-    expect(await inspectVerifiedReadInputs(project, METADATA, canRead)).toBeDefined();
+    let lastBatch: readonly VerifiedReadPath[] | undefined;
+    const canRead = (paths: readonly VerifiedReadPath[]) => {
+      lastBatch = paths;
+      return canReadVerifiedShellPaths(paths, project, extraAllowed, true);
+    };
+    const proof = await inspectVerifiedReadInputs(project, METADATA, canRead);
+    const lastInputs = lastBatch?.map(({ lexical, physical }) => lexical === physical ? lexical : `${lexical} -> ${physical}`).join(", ");
+    expect(proof, [
+      `Proof refused for ${join(project, ".git")}.`,
+      `Last read-fence inputs: ${lastInputs ?? "none"}.`,
+      `Failed drive query: ${refusedDrive ?? "none"}.`,
+      `Fixture paths: ${inspectedPaths.join(", ")}.`,
+    ].join("\n")).toBeDefined();
 
     const target = join(project, "note.txt");
     const context = { cwd: project, extraAllowedDirectories: extraAllowed, metadata: {} };
