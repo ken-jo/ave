@@ -76,7 +76,7 @@ function readCurrentAppearance() {
   return normalizeAppearance(stored);
 }
 
-// Initial glass availability is stable for each document. Native gaps also follow live reduced-transparency changes;
+// Initial glass availability is stable for each document. The native ground also follows live reduced-transparency changes;
 // a window created opaque stays opaque until a new window is opened.
 const glassStates = new WeakMap<WebContents, InitialGlassState>();
 
@@ -155,7 +155,8 @@ export function createWindow(
   glassStates.set(win.webContents, glass ? "on" : glassMaterial === null ? "unsupported" : "reduced");
   registerMainWindow(win, nextMainWindowRole());
   bindAppWindowZoom(win);
-  // Native gaps use the same resolved ground as the app document; the UI view stays transparent.
+  // The native ground matches the app document: the UI view is transparent, so it shows before first paint and while a
+  // live resize outruns the document.
   let ground = resolveAppearanceScheme(appearance, nativeTheme.shouldUseDarkColors).terminal.background;
   let reduced = false;
   const unsubscribeTheme = onEvent("host.theme.changed", (payload) => {
@@ -167,7 +168,7 @@ export function createWindow(
   const syncTransparency = (): void => {
     if (win.isDestroyed() || reduced === nativeTheme.prefersReducedTransparency) return;
     reduced = nativeTheme.prefersReducedTransparency;
-    // The uncovered strip shares the document's opaque ground when the native material is disabled.
+    // With the native material disabled, the ground under the transparent UI view is the document's opaque ground.
     win.setVibrancy(reduced ? null : "under-window");
     win.setBackgroundColor(reduced ? ground : "#00000000");
   };
