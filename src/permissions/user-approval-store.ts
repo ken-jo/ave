@@ -22,6 +22,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld } from "../shared/turn-extension-policy.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
+import { captureShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import { requireRunGrantKey, runGrantKeyOfSession } from "./run-grants.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
@@ -96,6 +97,19 @@ export function captureApprovalWorkingDirectory(executionCwd: string): { path: s
   return Object.freeze({ path, identity: sha256Hex(caseFoldForMatch(path)) });
 }
 
+export function isWindowsFileWriteMemory(memoryKey: string | undefined): boolean {
+  return process.platform === "win32" && memoryKey?.startsWith("file-write-path:") === true;
+}
+
+export function captureFileWriteApprovalDirectory(executionCwd: string): { path: string; identity: string } | undefined {
+  const directory = captureShellWorkingDirectoryIdentity(executionCwd);
+  if (directory === undefined || directory.ino === 0n) return undefined;
+  return Object.freeze({
+    path: directory.realpath,
+    identity: sha256Hex(canonicalStringify(["windows-directory", String(directory.dev), String(directory.ino)])),
+  });
+}
+
 // The identity components of one invocation that Store B keys on, besides tool, args, source, trust origin and working directory: - `key`: the tool's policy `approvalCacheKey`. Under args identity it only narrows the exact-input hash (and it is what pre-v2 rows were hashed with). - `memoryKey`: present only when the tool opted into target-wide memory; it then REPLACES the args as the remembered identity.
 export interface ApprovalCacheKeyIdentity {
   readonly key?: string;
@@ -128,7 +142,7 @@ export function approvalCacheKeyIdentity(
       throw new Error("Tool approval memory identity does not match its scope");
     }
   }
-  const legacyFileWritePath = process.platform === "win32" && memory.scope.kind === "path" && memory.key.startsWith("file-write-path:")
+  const legacyFileWritePath = memory.scope.kind === "path" && isWindowsFileWriteMemory(memory.key)
     ? memory.scope.path : undefined;
   // Store A still evaluates the original literal policy key. Canonicalize only the Store B identity.
   const cacheKey = legacyFileWritePath !== undefined && key === `write_file:path:${legacyFileWritePath}`
@@ -445,22 +459,31 @@ export async function lookupUserDecision(
   executionCwd?: string,
   sessionId?: string,
 ): Promise<UserApprovalEntry | null> {
-  const workingDirectoryIdentity = executionCwd === undefined
-    ? undefined
-    : captureApprovalWorkingDirectory(executionCwd).identity;
+  const physicalScope = executionCwd !== undefined && isWindowsFileWriteMemory(approvalCacheKey?.memoryKey);
+  const priorDirectoryIdentity = executionCwd === undefined ? undefined : captureApprovalWorkingDirectory(executionCwd).identity;
+  const workingDirectoryIdentity = physicalScope
+    ? captureFileWriteApprovalDirectory(executionCwd)?.identity
+    : priorDirectoryIdentity;
   const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey, workingDirectoryIdentity);
   // Rows that may only ever restrict this lookup, never allow it: - the unscoped key: existing unscoped denials retain their original scope and precedence; no legacy allow is migrated or widened. - for a target-wide identity, the rows the same invocation has under the args(+policy key) formula. An exact deny saved before the tool opted in keeps blocking; an old allow (identical-input only) is ignored.
   const denyOnlyKeys = new Set<string>();
   const unscopedKey = entryKey(toolName, args, source, trustOrigin, approvalCacheKey);
   if (unscopedKey !== key) denyOnlyKeys.add(unscopedKey);
+  if (physicalScope) {
+    const priorKey = entryKey(toolName, args, source, trustOrigin, approvalCacheKey, priorDirectoryIdentity);
+    denyOnlyKeys.add(priorKey);
+    if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(priorKey, sessionId));
+  }
   if (approvalCacheKey?.memoryKey !== undefined) {
     const addDenyKeys = (keyFor: (directory?: string) => string): void => {
       const unscoped = keyFor();
       denyOnlyKeys.add(unscoped);
       denyOnlyKeys.add(globalEntryKey(unscoped));
-      const scoped = workingDirectoryIdentity === undefined ? unscoped : keyFor(workingDirectoryIdentity);
-      denyOnlyKeys.add(scoped);
-      if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(scoped, sessionId));
+      for (const directory of new Set([workingDirectoryIdentity, priorDirectoryIdentity])) {
+        const scoped = directory === undefined ? unscoped : keyFor(directory);
+        denyOnlyKeys.add(scoped);
+        if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(scoped, sessionId));
+      }
     };
     const legacyPolicyKeys = new Set([approvalCacheKey.key]);
     const legacyMemoryKey = approvalCacheKey.memoryKey;
@@ -508,10 +531,12 @@ export async function lookupUserDecision(
   const global = readActive(globalKey);
   if (global?.decision === "deny") return global;
   const conversation = sessionKey === undefined ? undefined : sessionStore.get(sessionKey);
-  const withheld = sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
+  const unprovenScope = physicalScope && workingDirectoryIdentity === undefined;
+  const withheld = unprovenScope || sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
     && (withheld ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
+  if (unprovenScope) return null;
   // "Allow for this run" (tree node R): read only by a live member of that attended run, after the conversation row and before the saved
   // ones. Every deny was returned above. A turn that inherits no session allows reads none of the run's either.
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);
@@ -587,8 +612,10 @@ export async function revokeApproval(
   approvalCacheKey?: ApprovalCacheKeyIdentity,
   executionCwd?: string,
 ): Promise<void> {
-  const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey,
-    executionCwd === undefined ? undefined : captureApprovalWorkingDirectory(executionCwd).identity);
+  const workingDirectory = executionCwd === undefined ? undefined : isWindowsFileWriteMemory(approvalCacheKey?.memoryKey)
+    ? captureFileWriteApprovalDirectory(executionCwd) : captureApprovalWorkingDirectory(executionCwd);
+  if (executionCwd !== undefined && workingDirectory === undefined) return;
+  const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey, workingDirectory?.identity);
 
   // Evict from session store.
   sessionStore.delete(key);

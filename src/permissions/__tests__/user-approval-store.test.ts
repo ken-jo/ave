@@ -13,6 +13,7 @@ process.env.AVE_HOME = TEST_HOME;
 import {
   approvalCacheKeyIdentity,
   captureApprovalWorkingDirectory,
+  captureFileWriteApprovalDirectory,
   isExactArgsDecision,
   recordApproval,
   lookupApproval,
@@ -639,7 +640,8 @@ describe("shared builtin file-write path memory", () => {
     await mkdir(second);
     const memory = pathMemory(join(TEST_HOME, "target.txt"));
     await recordApproval("write_file", '{}', "builtin", {
-      ...allow, approvalCacheKey: memory, workingDirectoryIdentity: captureApprovalWorkingDirectory(first).identity,
+      ...allow, approvalCacheKey: memory,
+      workingDirectoryIdentity: (process.platform === "win32" ? captureFileWriteApprovalDirectory(first)! : captureApprovalWorkingDirectory(first)).identity,
     });
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, first, SESSION)).not.toBeNull();
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, second, SESSION)).toBeNull();

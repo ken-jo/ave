@@ -5,7 +5,8 @@ import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite
 import { configureHostResources } from "../../main/host-resources.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import * as shellDirectory from "../../permissions/shell-working-directory-identity.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -192,6 +193,32 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     expect((await run("read_file", { path: input.path }, "llm-tool-arg", nativeCwd)).is_error).toBeUndefined();
     expect((await run("write_file", input, "llm-tool-arg", nativeCwd)).is_error).toBeUndefined();
     expect(cards).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === "win32")("requires the same physical project identity for saved file-write approval", async () => {
+    const cwd = dir.toLowerCase().replaceAll("\\", "/");
+    const otherProject = join(dirname(dir), basename(dir).toUpperCase());
+    const nativeCapture = shellDirectory.captureShellWorkingDirectoryIdentity;
+    const physical = nativeCapture(cwd)!;
+    // Model the two file IDs returned by a case-sensitive directory. This host's temp parent is case-insensitive.
+    const directoryEvidence = vi.spyOn(shellDirectory, "captureShellWorkingDirectoryIdentity")
+      .mockImplementation((path, batch) => path === otherProject
+        ? { realpath: otherProject, dev: physical.dev, ino: physical.ino + 1n }
+        : nativeCapture(path, batch));
+    try {
+      const tool = new WriteFileTool();
+      const { run } = harness([tool], () => "allow-always", { reviewer: false });
+      const input = { path: join(dir, "shared.txt"), content: "saved" };
+      expect((await run("write_file", input, "llm-tool-arg", cwd)).is_error).toBeUndefined();
+      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
+      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
+      const lookup = (project: string) => lookupUserDecision(tool.name, canonicalStringify(input), tool.source,
+        "llm-tool-arg", identity, project);
+      expect(await lookup(dir)).toMatchObject({ decision: "allow" });
+      expect(await lookup(otherProject)).toBeNull();
+    } finally {
+      directoryEvidence.mockRestore();
+    }
   });
 
   /** The real web_fetch identity (keys + schema), with the network stubbed out. */
