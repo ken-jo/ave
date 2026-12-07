@@ -431,6 +431,13 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `danger badge label on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
       }
     });
+    it(`${scheme.id} sets a narrow board's open stage tab apart from the main panel it sits on`, () => {
+      // BoardStageTab: the open tab is the selection plate on the main panel; its words are the foreground.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const plate = rgbHex(surfaces["selection-plate"]);
+      expect(contrastRatio(plate, rgbHex(surfaces["surface-main"])), "open tab apart from the main panel").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      expect(contrastRatio(rgbHex(tokens.foreground), plate), "open tab words").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+    });
     it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
       const { surfaces } = resolveTheme(scheme);
       expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")

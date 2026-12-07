@@ -2,6 +2,7 @@ import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { BoardDragSurface, useBoardMove, useBoardDropTarget } from "./work-board/BoardDragSurface.js";
 import { BoardStageTab } from "./work-board/BoardStageTab.js";
+import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
 import { BoardMoveDialog } from "./work-board/BoardMoveDialog.js";
 import type { WorkBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { ReviewInspector } from "./work-board/ReviewInspector.js";
@@ -812,8 +813,10 @@ function PriorityPicker({
             aria-checked={active}
             disabled={disabled}
             onClick={() => onChange(opt)}
+            // The chosen priority stands on the raised selection plate (docs/DESIGN.md, Depth: a selection is convex), not a
+            // full-foreground frame; the others keep the base hairline.
             className={`flex items-center gap-1 rounded-md border px-2 py-1 text-micro transition-colors disabled:opacity-50 ${
-              active ? "border-primary bg-primary/(--opacity-subtle) font-medium" : "text-muted-foreground hover:bg-muted/(--opacity-strong)"
+              active ? `border-transparent ${SELECTED_ROW_RAISE} font-medium` : "text-muted-foreground hover:bg-muted/(--opacity-strong)"
             }`}
             data-testid={`work-board-priority-${opt}`}
           >

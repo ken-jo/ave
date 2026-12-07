@@ -4,7 +4,7 @@
 import "../../../../../test/renderer/setup.js";
 import { withApprovalSurface } from "../../../../../test/renderer/helpers.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
 import type { AveApi } from "../../types.js";
 import type {
@@ -322,6 +322,38 @@ describe("Work Board — depth", () => {
       for (const button of Array.from(card.querySelectorAll("button"))) {
         expect(button.getAttribute("data-depth") ?? "", button.textContent ?? "").not.toMatch(/^sink/);
       }
+    }
+  });
+
+  it("stands the open stage tab of a narrow board on the raised plate, the others flat, and keeps them tabs and drop targets", async () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const { api } = stubApi([item({ runStatus: "completed" })]);
+      render(withApprovalSurface(<WorkBoardPanel api={api} />));
+      await screen.findByTestId("work-board-card");
+      await act(async () => { for (const cb of callbacks) cb([{ contentRect: { width: 640 } } as ResizeObserverEntry], {} as ResizeObserver); });
+      const tabs = within(screen.getByTestId("work-board-status-tabs")).getAllByRole("tab");
+      expect(tabs.length).toBe(4);
+      const open = tabs.filter((tab) => tab.getAttribute("aria-selected") === "true");
+      expect(open.length).toBe(1);
+      for (const tab of tabs) {
+        const chosen = tab.getAttribute("aria-selected") === "true";
+        expect(classes(tab).includes("shadow-(--depth-raise)"), tab.textContent ?? "").toBe(chosen);
+        expect(classes(tab), tab.textContent ?? "").toEqual(expect.arrayContaining(["data-drop-target:ring-2", "data-drop-target:ring-ring"]));
+        expect(tab.className).not.toMatch(/(?:^|\s)ring-|border-b-2/);
+        expect(tab.hasAttribute("data-drop-enabled")).toBe(true);
+      }
+      const closed = tabs.find((tab) => tab.getAttribute("aria-selected") !== "true");
+      if (!closed) throw new Error("no closed tab");
+      fireEvent.click(closed);
+      expect(within(screen.getByTestId("work-board-status-tabs")).getAllByRole("tab").filter((tab) => classes(tab).includes("shadow-(--depth-raise)")).length).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

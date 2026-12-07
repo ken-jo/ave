@@ -58,3 +58,13 @@ it("says in words that no item is added before the legacy board copy is finished
 it("shows any other refusal as the store sent it", async () => {
   expect((await submit("title exceeds 200 chars")).error).toBe("title exceeds 200 chars");
 });
+
+it("stands the chosen priority on the raised plate, not a foreground frame, and moves it with the choice", () => {
+  render(<WorkItemCreateDialog api={{} as AveApi} onClose={vi.fn()} onCreated={vi.fn()} />);
+  const raised = () => ["high", "medium", "low"].filter((p) => screen.getByTestId(`work-board-priority-${p}`).className.split(/\s+/).includes("shadow-(--depth-raise)"));
+  for (const p of ["high", "medium", "low"]) expect(screen.getByTestId(`work-board-priority-${p}`).className, p).not.toMatch(/border-primary|bg-primary/);
+  const chosen = ["high", "medium", "low"].find((p) => screen.getByTestId(`work-board-priority-${p}`).getAttribute("aria-checked") === "true");
+  expect(raised()).toEqual([chosen]);
+  fireEvent.click(screen.getByTestId("work-board-priority-low"));
+  expect(raised()).toEqual(["low"]);
+});
