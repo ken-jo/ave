@@ -190,11 +190,12 @@ export function useMessageQueue({
 
   useEffect(() => { resetQueue(); }, [currentSessionId, resetQueue]);
 
-  const drainPendingQueue = useCallback(function drainPendingQueue({ deferSend = true, itemIds, intent, composerItemId }: {
+  const drainPendingQueue = useCallback(function drainPendingQueue({ deferSend = true, itemIds, intent, composerItemId, restoreHeldDrainOnRefusal = false }: {
     deferSend?: boolean;
     itemIds?: ReadonlySet<string>;
     intent?: UserKeyboardIntentSnapshot;
     composerItemId?: string;
+    restoreHeldDrainOnRefusal?: boolean;
   } = {}) {
     // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
     if (!intent && chatSubmitBlockedRef.current) {
@@ -224,6 +225,7 @@ export function useMessageQueue({
           const group = reservation.items;
           const reservationId = reservation.id;
           startQueueTurn();
+          const sendTurnEpoch = turnEpochRef.current;
           const appSource = queueAppSource(group);
           const composerItem = group.find((item) => item.id === composerItemId);
           const queued = group.filter((item) => item !== composerItem);
@@ -264,7 +266,12 @@ export function useMessageQueue({
             // An adapter that returned without a disposition did not prove delivery.
             refuse();
           }
-          if (deliveryState.disposition !== "accepted") return;
+          if (deliveryState.disposition !== "accepted") {
+            if (restoreHeldDrainOnRefusal && first && queueDeliveryEpochRef.current === deliveryEpoch && turnEpochRef.current === sendTurnEpoch) {
+              heldDrainRef.current = true;
+            }
+            return;
+          }
           lastDeliveryAccepted = true;
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
@@ -338,7 +345,11 @@ export function useMessageQueue({
               const owed = heldDrainRef.current;
               if (completedTurnEpoch !== turnEpoch && (!owed || chatSubmitBlockedRef.current)) return;
               heldDrainRef.current = false;
-              drainPendingQueue({ deferSend: false, ...(accepted && !owed ? { itemIds: batchIds } : {}) });
+              drainPendingQueue({
+                deferSend: false,
+                restoreHeldDrainOnRefusal: completedTurnEpoch !== turnEpoch,
+                ...(accepted && !owed ? { itemIds: batchIds } : {}),
+              });
             });
           } else if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
             queueMicrotask(() => flushQueueViaGuide(batchIds));

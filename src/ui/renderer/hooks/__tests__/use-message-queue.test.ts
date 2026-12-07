@@ -597,11 +597,11 @@ function makeDeferredQueueGuide(surface: ComposerSurface = "main", isCurrentTurn
     emit = handler;
     return () => {};
   };
-  type Props = { sessionId: string; streaming?: boolean; blocked?: boolean; question?: string };
-  const { result, rerender } = renderHook(({ sessionId, streaming = true, blocked = false, question = "" }: Props) => useMessageQueue({
+  type Props = { sessionId: string; streaming?: boolean; blocked?: boolean; question?: string; ask?: UseMessageQueueParams["onAsk"] };
+  const { result, rerender } = renderHook(({ sessionId, streaming = true, blocked = false, question = "", ask = onAsk }: Props) => useMessageQueue({
     surface, subscribeStream, composerRef: { current: null },
     currentSessionId: sessionId, question, attachments: [], streaming,
-    setQuestion: () => {}, setAttachments: () => {}, onAsk, guide, onAbort: vi.fn(), isCurrentTurnEvent,
+    setQuestion: () => {}, setAttachments: () => {}, onAsk: ask, guide, onAbort: vi.fn(), isCurrentTurnEvent,
     chatSubmitBlocked: blocked,
   }), { initialProps: { sessionId: "queue-session" } as Props });
   act(() => {
@@ -933,6 +933,51 @@ describe("queue guide reply after turn completion", () => {
     if (outcome === "accepted") expect(f.onAsk.mock.calls[1][0]).toBe("second");
     else expect(f.onAsk.mock.calls[1][0]).toContain("- first\n- second");
     expect(store.getItems()).toEqual([]);
+  });
+
+  it.each(["refused", "failed"] as const)("keeps the newer turn drain owed after its resumed send is %s", async (outcome) => {
+    const f = makeDeferredQueueGuide();
+    const store = f.result.current.messageQueueStore;
+    act(() => { store.remove(store.getPending()[1].id); });
+    f.emit({ type: "tool_end", streamId: 1 });
+    f.emit({ type: "done", streamId: 1 });
+
+    const idle = { sessionId: "queue-session", streaming: false };
+    f.rerender({ ...idle, question: "ordinary send" });
+    act(() => f.result.current.handleComposerSend({ inputOrigin: "user-keyboard", token: "" }));
+    f.emit({ type: "user_message", streamId: 2 });
+    f.rerender({ ...idle, streaming: true });
+    act(() => { store.add("second"); });
+    await act(async () => { f.emit({ type: "done", streamId: 2 }); });
+    f.rerender(idle);
+
+    const settlement = deferred<void>();
+    f.onAsk.mockImplementationOnce(async (_text, _intent, opts) => {
+      await settlement.promise;
+      if (outcome === "failed") throw new Error("send unavailable");
+      opts?.onRefused?.();
+    });
+    await f.accept();
+    expect(f.onAsk.mock.calls.map(([text]) => text)).toEqual(["ordinary send", "second"]);
+    f.emit({ type: "guidance_injected", text: f.inject.mock.calls[0][0], streamId: 1 });
+    await act(async () => {
+      f.emit({ type: "error", streamId: 3 });
+      f.emit({ type: "done", streamId: 3 });
+      settlement.resolve();
+    });
+    expect(f.onAsk).toHaveBeenCalledTimes(2);
+    expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
+
+    const ask = vi.fn<UseMessageQueueParams["onAsk"]>((_text, _intent, opts) => { opts?.onAccepted?.(); });
+    if (outcome === "failed") {
+      await act(async () => { f.rerender({ ...idle, ask, blocked: true }); });
+      expect(ask).not.toHaveBeenCalled();
+    }
+    await act(async () => { f.rerender({ ...idle, ask }); });
+    expect(ask.mock.calls.map(([text]) => text)).toEqual(["second"]);
+    expect(store.getItems()).toEqual([]);
+    await act(async () => { f.emit({ type: "done", streamId: 3 }); });
+    expect(ask).toHaveBeenCalledOnce();
   });
 
   it("does not drain a replacement session until that session's own guide reply arrives", async () => {
