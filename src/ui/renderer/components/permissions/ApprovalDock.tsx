@@ -140,20 +140,19 @@ const MIN_LANE_ABOVE_CARD_REM = 10;
 /** Below MIN_LANE_ABOVE_CARD_REM the card keeps its 8rem floor and the lane yields instead, down to this; it ends above the
  * card either way, and both scroll. Panes shorter than the two floors (under ~14rem of body) are below the supported size. */
 const MIN_LANE_VISIBLE_REM = 4;
-/** Set on the scope while the lane must end above the card; FloatingRightLane reads it as its bottom inset. */
-const LANE_RESERVE_PROPERTY = "--approval-dock-lane-reserve";
 const DOCK_SELECTOR = testIdSelector(TEST_IDS.approvalDock);
 /** Each dock's lane reserve per scope: a routed board's dock and its conversation's dock can share one pane. */
 const laneReserveClaims = new WeakMap<HTMLElement, Map<object, number>>();
 
-/** Records `owner`'s reserve (`null` withdraws it) and sets the scope's property to the largest one still claimed. */
+/** Records `owner`'s reserve (`null` withdraws it) and sets the scope's `--approval-dock-lane-reserve` to the largest one still
+ * claimed; FloatingRightLane reads it as its bottom inset. The name stays literal so the CSS-variable check sees the writer. */
 function claimLaneReserve(scope: HTMLElement, owner: object, reserve: number | null): void {
   const claims = laneReserveClaims.get(scope) ?? new Map<object, number>();
   if (reserve === null) claims.delete(owner);
   else claims.set(owner, reserve);
   laneReserveClaims.set(scope, claims);
-  if (claims.size === 0) scope.style.removeProperty(LANE_RESERVE_PROPERTY);
-  else scope.style.setProperty(LANE_RESERVE_PROPERTY, `${Math.max(...claims.values())}px`);
+  if (claims.size === 0) scope.style.removeProperty("--approval-dock-lane-reserve");
+  else scope.style.setProperty("--approval-dock-lane-reserve", `${Math.max(...claims.values())}px`);
 }
 
 /** Height of the card parts that never scroll (header, notices, decision footer), so its buttons are never clipped. */
