@@ -1373,6 +1373,23 @@ describe("Sidebar rail", () => {
     restore();
   });
 
+  it("paints no fill inside a rail button at rest: the house and the launchers' plus show the rail card itself", () => {
+    const home: ProjectIdentity = { projectRoot: "/home/example/.ave/workspace", projectName: "workspace", isDefault: true };
+    const { getByTestId, restore } = renderSidebar({ projectSelection: { kind: "root", root: home.projectRoot }, selectedProject: home });
+    try {
+      for (const id of ["sidebar-project-button", "sidebar-new-chat", "sidebar-web", "sidebar-terminal", "sidebar-folder", "sidebar-search"]) {
+        const button = getByTestId(id);
+        // On glass the rail card is translucent, so no opaque fill can match it: a knock-out or tile reads as a white blob.
+        const painted = [button, ...button.querySelectorAll("*")]
+          .map((element) => element.getAttribute("class") ?? "")
+          .filter((name) => /(^|\s)(bg-(?!transparent)|from-)/.test(name.replace(/(^|\s)(hover|focus-visible|active|disabled):\S+/g, "")));
+        expect(painted, id).toEqual([]);
+      }
+    } finally {
+      restore();
+    }
+  });
+
   it("launches nothing until the selection has loaded", () => {
     const onLaunch = vi.fn();
     // The selection has not been read yet: neither a project nor the all-projects view.

@@ -261,6 +261,7 @@ grounds. Each one joins the solver's surface set, so every text and graphic role
 | `surface-main` (the session panel) | a step between the plane and the canvas | the same |
 | `sink`, `sink-soft` | below the main panel | below the canvas |
 | `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
+| `selection-plate` | the selection plate's fill: `accent` where that is a step from the plane and the surface, else the nearest such step | the same |
 | `primary-top` → `primary` | the command button's gradient | the same |
 
 Each scheme is as deep as it allows. The target is the full depth: in light the canvas 0.055 and
@@ -286,6 +287,14 @@ keeps three things, all tested in `schemes.test.ts`:
 The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
 allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever
 loosened to make room for depth.
+
+The selection plate does not take that gradient. In a light scheme the convex top is the plane
+itself, so a plate drawn with it disappears into the card, and on the glass rail it reads as a white blob. The
+plate is filled with `selection-plate` under the raise shadow. That fill is `accent` (the hover ground) when it
+is at least 1.06:1 from both the plane and `surface`, the glass rail's opaque fallback. Otherwise it is the nearest
+step from `accent` that is, toward the foreground first. Like the depth grounds, it backs off for colours already
+solved. It is checked against the foreground, muted, status and control-line roles, and is not added to the surface
+set, which would re-solve danger and approval. A scheme with no such step throws.
 
 ### Shadows: eleven kinds, one ink
 
@@ -346,7 +355,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
 | `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
-| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`), and a segmented thumb |
+| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
 | `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |

@@ -36,14 +36,19 @@ export interface ProjectMenuModel {
   onAddProject: () => void;
 }
 
-/** The mark a project shows: a house for the 기본 프로젝트, else its initials. */
-export function ProjectMark({ project, name, size = "sm" }: { project: ProjectIdentity | undefined; name: string; size?: "sm" | "md" }) {
+/**
+ * The mark a project shows: a house for the 기본 프로젝트, a grid for every project, else its initials. `bare` drops the glyph
+ * marks' tile, for a place that is already a button on a card (the rail): a tile there reads as a fill at rest. Initials
+ * keep their tile, which is the mark itself.
+ */
+export function ProjectMark({ project, name, size = "sm", bare = false }: { project: ProjectIdentity | undefined; name: string; size?: "sm" | "md"; bare?: boolean }) {
   const box = size === "md" ? "h-7 w-7 text-dense" : "h-5 w-5 text-tiny";
+  const tile = bare ? "" : " rounded-md bg-muted";
   if (!project) {
-    return <span className={`flex ${box} items-center justify-center rounded-md bg-muted`}><LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" /></span>;
+    return <span className={`flex ${box} items-center justify-center${tile}`}><LayoutGrid className={bare ? "h-4 w-4" : "h-3.5 w-3.5"} aria-hidden="true" /></span>;
   }
   if (project.isDefault) {
-    return <span className={`flex ${box} items-center justify-center rounded-md bg-muted`}><House className="h-3.5 w-3.5" aria-hidden="true" /></span>;
+    return <span className={`flex ${box} items-center justify-center${tile}`}><House className={bare ? "h-4 w-4" : "h-3.5 w-3.5"} aria-hidden="true" /></span>;
   }
   return (
     <span className={`flex ${box} items-center justify-center rounded-md bg-foreground font-semibold text-background`} aria-hidden="true">

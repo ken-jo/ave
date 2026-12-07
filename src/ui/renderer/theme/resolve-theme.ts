@@ -422,6 +422,20 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "shadow-ink": dark ? "#000000" : oklchToHex({ l: 0.2, c: Math.min(fg.c, 0.03), h: fg.h }),
     "depth-lip": dark ? foreground : surfaceHex.card,
   };
+  // The selection plate (SelectionPlate): the hover ground, `accent`, where it stands a step from both the plane it sits on
+  // and the glass rail's opaque fallback (`surface`); otherwise the nearest step from `accent` that does, toward the foreground first. The
+  // raise gradient cannot be the plate: in a light scheme its top is the plane itself. Like the depth grounds, the plate backs
+  // off for the colours already solved: it is not added to the surface set (that would re-solve danger and approval), it is
+  // checked against them, and a scheme where no step keeps them throws.
+  const plateText = [foreground, muted, ...Object.values(status)];
+  const plateFits = (hex: string) => [surfaceHex.card, surfaceHex.surface].every((ground) => contrastRatio(hex, ground) >= DEPTH_SEPARATION)
+    && plateText.every((text) => contrastRatio(text, hex) >= 4.5) && contrastRatio(uiLine, hex) >= 3;
+  let selectionPlate = surfaceHex.accent;
+  for (let dL = 0.005; !plateFits(selectionPlate) && dL <= 0.1; dL += 0.005) {
+    selectionPlate = [dark ? dL : -dL, dark ? -dL : dL].map((delta) => step(surfaceHex.accent, delta)).find(plateFits) ?? selectionPlate;
+  }
+  if (!plateFits(selectionPlate)) throw new Error(`${scheme.id}/selection-plate: no step from the card and the surface keeps the text roles`);
+  colors["selection-plate"] = selectionPlate;
   // The view action sits beside the compact action, whose hue it was turned from; it keeps the chart marks' distance.
   colors["action-view"] = apartFrom(readableColor(cyan, surfaces, 4.5, dark, `${scheme.id}/action-view`),
     { "action-compact": colors["action-compact"] }, dark, `${scheme.id}/action-view`);

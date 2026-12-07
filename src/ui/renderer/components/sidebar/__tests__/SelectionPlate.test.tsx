@@ -7,7 +7,10 @@ import { Rail, RailButton } from "../Rail.js";
 import { PlateList, plateRow } from "../SelectionPlate.js";
 import { treeRowTone } from "../SurfaceRow.js";
 
-const RAISE = ["bg-linear-to-b", "from-raise-top", "to-raise-bottom", "shadow-(--depth-raise)"];
+// The plate's fill is `selection-plate`, a solved ground a step from both the card and the glass surface in every scheme; the
+// raise gradient's top is the plane itself in a light scheme, so a plate drawn with it vanished on the card. The raise shadow
+// keeps it convex.
+const RAISE = ["bg-selection-plate", "shadow-(--depth-raise)"];
 
 function rail(selectedId: string | null) {
   return (
