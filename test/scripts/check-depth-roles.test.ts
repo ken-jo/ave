@@ -14,7 +14,7 @@ const roots: string[] = [];
 /** The gate's ROLE_MAP files: each must exist, so every fixture tree carries them (empty unless a test fills one). */
 const MAPPED_FILES = [
   "src/components/ui/input.tsx", "src/components/ui/textarea.tsx", "src/components/ui/native-select.tsx",
-  "src/components/ui/select.tsx", "src/components/ui/switch.tsx", "src/components/ui/slider.tsx",
+  "src/components/ui/select.tsx", "src/components/ui/switch.tsx", "src/components/ui/slider.tsx", "src/components/ui/segmented.tsx",
   "src/components/ui/button.tsx", "src/ui/renderer/components/chat-surface.ts", "src/ui/renderer/components/WorkBoardPanel.tsx",
   "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx", "src/ui/renderer/components/sidebar/SelectionPlate.tsx",
   "src/ui/renderer/components/PaneFrame.tsx", "src/ui/renderer/App.tsx", "src/ui/renderer/components/CustomTitleBar.tsx",
@@ -53,6 +53,7 @@ describe("check-depth-roles", () => {
       ].join("\n"),
       "src/ui/renderer/components/WorkBoardPanel.tsx": `const lane = "bg-sink-soft shadow-(--depth-sink-soft)"; const needs = "shadow-[var(--depth-plane),var(--signal-halo)]";\n`,
       "src/ui/renderer/components/sidebar/SelectionPlate.tsx": `const plate = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
+      "src/components/ui/segmented.tsx": `const track = "bg-sink shadow-(--depth-sink)"; const thumb = "from-raise-top to-raise-bottom shadow-(--depth-raise)";\n`,
       "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)";\n`,
       "src/ui/renderer/App.tsx": `const main = "bg-canvas";\n`,
       "src/ui/renderer/components/CustomTitleBar.tsx": `const band = "bg-canvas";\n`,
