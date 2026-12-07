@@ -101,6 +101,37 @@ describe("Work Board — 확인 필요 stack", () => {
     expect(screen.getByTestId("work-approvals-tool-note")).toBeTruthy();
   });
 
+  it("lifts the card on the signal halo, sinks the queue into pending slots and states the average wait", async () => {
+    const { api } = stubApi([routine(), proposal()]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));
+    const head = await screen.findByTestId("work-approval-head");
+    const headClasses = head.className.split(/\s+/);
+    expect(headClasses).toContain("shadow-[var(--depth-plane),var(--signal-halo)]");
+    // No border and no resting ring: the focus ring is the card's only ring.
+    expect(headClasses.filter((token) => /^(?:border|ring|shadow-e)/.test(token))).toEqual([]);
+    expect(head.getAttribute("data-signal")).toBe("approval");
+    const row = screen.getByTestId("work-approval-row");
+    expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-sink-soft", "shadow-(--depth-sink-soft)"]));
+    expect(row.getAttribute("data-depth")).toBe("sink-soft");
+    expect(row.getAttribute("data-depth-role")).toBe("pending");
+    const grip = within(row).getByTestId("work-approval-row-grip");
+    expect(grip.getAttribute("class")).toContain("text-muted-foreground");
+    expect(grip.getAttribute("aria-hidden")).toBe("true");
+    // The queued failed routine keeps its danger bar; the kind chip is a flat tint with no foreground edge.
+    expect(row.className).toContain("border-l-destructive");
+    expect(within(head).getByTestId("work-approval-kind").className).not.toMatch(/border-primary/);
+    expect(screen.getByTestId("work-approvals-average-wait").textContent).toMatch(/^평균 대기 \d+(?:분|시간|일)$|^평균 대기 1분 미만$/);
+    expect(screen.getByTestId("work-approvals-footer").textContent).toContain(screen.getByTestId("work-approvals-keyboard-legend").textContent);
+  });
+
+  it("leaves the average wait out when no listed item carries an arrival time", async () => {
+    const { api } = stubApi([routine({ arrivedAt: null })]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));
+    await screen.findByTestId("work-approval-head");
+    expect(screen.queryByTestId("work-approvals-average-wait")).toBeNull();
+    expect(screen.getByTestId("work-approvals-footer").textContent).toBe(screen.getByTestId("work-approvals-keyboard-legend").textContent);
+  });
+
   it("names a briefing proposal as the briefing's, not a plugin's", async () => {
     const { api } = stubApi([proposal({ proposalId: "ave.briefing:follow-up:abc", pluginLabel: "Briefing" })]);
     render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));

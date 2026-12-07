@@ -57,6 +57,8 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "decision",
     [`${RENDERER}/WorkBoardPanel.tsx`]: "decision",
     [`${RENDERER}/PaneFrame.tsx`]: "decision",
+    // The approval card at the top of the stack; the queued rows behind it are pending slots.
+    [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "decision",
   },
   // The signal colours and the dot ring: the dot, badge, pill and text of an item that needs you.
   signal: {
