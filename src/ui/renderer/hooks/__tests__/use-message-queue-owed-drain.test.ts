@@ -28,7 +28,7 @@ function makeHarness() {
   let blocked = false;
   let streaming = true;
   let sessionId = "session";
-  let foreignRunning = false;
+  let turnRunning = false;
   let replaced = false;
   let nextPolicy: "accept" | "pend" = "accept";
   const label = (text: string) => [...rows.keys()].filter((key) => text.includes(rows.get(key) ?? "\0")).sort().join("+");
@@ -36,7 +36,7 @@ function makeHarness() {
   const makeOnAsk = (): UseMessageQueueParams["onAsk"] => (text, _intent, opts) => {
     const auto = opts?.inputOrigin === "queue-auto";
     if (auto && blocked) violations.push(`automatic send under hold: ${label(text)}`);
-    if (auto && foreignRunning) violations.push(`automatic send into a newer turn: ${label(text)}`);
+    if (auto && turnRunning) violations.push(`automatic send into a newer turn: ${label(text)}`);
     for (const other of attempts) {
       if (other.state !== "accepted" && other.state !== "pending") continue;
       const overlap = label(text).split("+").filter((row) => row && label(other.text).split("+").includes(row));
@@ -98,14 +98,16 @@ function makeHarness() {
   return {
     add: (key: string) => step(() => { rows.set(key, `row-${key}-text`); store().add(`row-${key}-text`); }),
     toolEnd: () => emit({ type: "tool_end" }),
-    done: () => step(() => { foreignRunning = false; emitFrame({ type: "done" }); }),
+    done: () => step(() => { turnRunning = false; emitFrame({ type: "done" }); }),
     /** A turn this queue did not send is admitted. */
-    admitForeign: () => step(() => { foreignRunning = true; emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() }); }),
+    admitForeign: () => step(() => { turnRunning = true; emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() }); }),
     /** The newest pending send is admitted by the host; a no-op when no send is pending. */
     admitPending: () => step(() => {
       const attempt = livePending().at(-1);
       const id = attempt?.opts?.queueDelivery?.sendRequestId;
-      if (id !== undefined) emitFrame({ type: "user_message", sendRequestId: id });
+      if (id === undefined) return;
+      turnRunning = true;
+      emitFrame({ type: "user_message", sendRequestId: id });
     }),
     guide: (outcome: Outcome) => step(() => {
       const reply = guides.find((entry) => !entry.settled);
@@ -315,6 +317,20 @@ const rows: Row[] = [
     main: ["B"],
     expected: ["B"],
   },
+  // An explicit send is admitted after the interrupted turn's closing done; its own turn still runs when the send resolves.
+  ...([false, true] as const).map((held): Row => ({
+    name: `admitted Send Now does not drain into its own running turn${held ? " (hold caught the closing done)" : ""}`,
+    script: async (h) => {
+      await h.add("A"); await h.add("B");
+      h.pendNext(); await h.sendNow("A");
+      if (held) await h.hold(true);
+      await h.done();
+      if (held) await h.hold(false);
+      await h.admitPending(); await h.settle("accept"); await h.done();
+    },
+    main: ["A", "B"],
+    expected: ["A", "B"],
+  })),
   {
     name: "bound: a refused resumed send is retried once, not on every callback refresh",
     script: async (h) => {
