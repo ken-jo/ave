@@ -7,7 +7,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../../shared/windows-drive-type.js";
 import { createPermissionPathEvidence } from "../sensitive-paths.js";
-import type { ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
+import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
 import { containsReadControlCharacter, type VerifiedReadTarget } from "./verified-local-read-argv.js";
 
 const MAX_READ_ENTRIES = 4096;
@@ -96,7 +96,10 @@ async function localFilesystem(signal: AbortSignal | undefined): Promise<{ local
         if (!WINDOWS_DRIVE_ROOT.test(path)) return false;
         const drive = path.slice(0, 2).toUpperCase();
         let local = drives.get(drive);
-        if (local === undefined) drives.set(drive, local = isLocalFixedWindowsDrive(drive));
+        if (local === undefined) {
+          local = isLocalFixedWindowsDrive(drive);
+          drives.set(drive, local);
+        }
         return local;
       },
       mountPoints: new Set(),
@@ -192,7 +195,10 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     if (!directory.stat?.isDirectory()) return undefined;
     evidence = createPermissionPathEvidence(directory.physical, undefined, { inspectHostFiles: false, keyMaterialByName: true });
     if (!allowed(resolve(cwd), directory.physical)) return undefined;
-    const identity = { realpath: directory.physical, dev: directory.stat.dev, ino: directory.stat.ino };
+    // Windows execution pins its cwd by volume serial and file id; the proof names the same directory in that form.
+    const pinned = process.platform === "win32" ? captureShellWorkingDirectoryIdentity(directory.physical) : undefined;
+    if (process.platform === "win32" && (pinned?.realpath !== directory.physical || pinned.ino !== directory.stat.ino)) return undefined;
+    const identity = pinned ?? { realpath: directory.physical, dev: directory.stat.dev, ino: directory.stat.ino };
     let entries = 0;
     const walk = async (path: string, entry: ReadEntry, target: VerifiedReadTarget, depth: number, device: bigint | undefined): Promise<void> => {
       if (++entries > MAX_READ_ENTRIES || depth > MAX_READ_DEPTH) throw new Error("Verified read exceeded the directory budget");

@@ -20,7 +20,9 @@ function bindDriveType(): DriveTypeQuery {
 export function windowsDriveType(root: string): number {
   if (!/^[A-Za-z]:\\$/u.test(root)) return 0;
   try {
-    return (override ?? (bound ??= bindDriveType()))(root);
+    if (override !== undefined) return override(root);
+    bound ??= bindDriveType();
+    return bound(root);
   } catch {
     return 0;
   }

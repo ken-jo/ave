@@ -1,13 +1,17 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { setWindowsDriveTypeForTest, WINDOWS_DRIVE_FIXED } from "../../shared/windows-drive-type.js";
 import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
 
 // The suite setup answers every drive as local; these cases need the classifier with injected drive facts.
 vi.unmock("../../shared/windows-drive-locality.js");
+withSourceHostResources();
 
 const METADATA = [{ path: ".git", access: "metadata", depth: Infinity }] as const;
 let root: string;
@@ -20,6 +24,12 @@ function driveFacts(mapping: string | null | Error, type: number): void {
   });
   setWindowsDriveTypeForTest(() => type);
 }
+
+beforeAll(() => {
+  // The proof names its cwd as execution pins it, through the shipped path-kind helper.
+  configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+  if (process.platform === "win32") resolveWindowsPathKindHelper();
+});
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "verified-read-windows-")));
