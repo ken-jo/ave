@@ -102,16 +102,17 @@ test('rail, recent section and bell badge hold in github light and dark, glass o
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ave-font-size-scale').trim())).toBe('1.125');
     const large = await rail.evaluate((element) => {
       const card = element.getBoundingClientRect();
-      return [...element.querySelectorAll('[data-testid="sidebar-project-button"], [data-testid^="sidebar-new-chat"], [data-testid="sidebar-web"], [data-testid="sidebar-terminal"], [data-testid="sidebar-folder"], [data-testid="sidebar-search"]')]
+      return [...element.querySelectorAll('[data-testid="sidebar-project-button"], [data-testid="sidebar-new-chat"], [data-testid="sidebar-web"], [data-testid="sidebar-terminal"], [data-testid="sidebar-folder"], [data-testid="sidebar-search"]')]
         .map((button) => { const box = button.getBoundingClientRect(); return { id: button.getAttribute('data-testid'), width: box.width, left: box.left - card.left, right: card.right - box.right, card: card.width }; });
     });
     expect.soft(large.length).toBe(6);
     for (const control of large) {
       expect.soft(control.card, 'rail card width at 1.125').toBe(46);
       expect.soft(Math.min(control.left, control.right), `${control.id}: ring room at 1.125`).toBeGreaterThanOrEqual(2);
+      expect.soft(control.width, `${control.id}: width at 1.125`).toBeCloseTo(40.5, 1);
     }
-    expect.soft(large.find((control) => control.id === 'sidebar-new-chat')?.width, 'launcher at 1.125').toBeCloseTo(40.5, 1);
     await page.evaluate(() => window.aveApi.updateSettings({ appearance: { font: { sizeScale: 0.875 } } }));
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ave-font-size-scale').trim())).toBe('0.875');
 
     // ── Item 3 runs once: it depends on the list, not on the scheme.
     await page.getByTestId('sidebar-project-home').click();
