@@ -32,7 +32,6 @@ import { t } from "../i18n/index.js";
 
 import type { PathEffect } from "../permissions/allowed-directories.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
-import { projectRootKey } from "../shared/project-identity.js";
 import { canonicalizePathForMatch, caseFoldForMatch, judgedPathNamesOpenedFile } from "../permissions/sensitive-paths.js";
 import { fileTargetSealFailureKey, openSealedReadTarget, TargetIdentityChangedError, type TargetSeal } from "../permissions/target-seal.js";
 import { registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
@@ -1160,8 +1159,7 @@ export class WriteFileTool extends FileTool<typeof WriteFileInputSchema> {
   override readonly category: ToolCategory = "write";
 
   approvalCacheKey(input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">): string {
-    const path = this.resolveApprovalPath(this.requireStringField(input, "path"), ctx);
-    return `path:${process.platform === "win32" ? projectRootKey(path) ?? path : path}`;
+    return `path:${this.resolveApprovalPath(this.requireStringField(input, "path"), ctx)}`;
   }
 
   approvalMemoryScope(input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">): ApprovalMemoryScope {

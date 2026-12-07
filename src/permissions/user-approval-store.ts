@@ -8,6 +8,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import { matchesMcpToolApprovalMemory, mcpToolApprovalCacheKey, isMcpToolApprovalScope } from "../shared/mcp-tool-approval.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
+import { projectRootKey } from "../shared/project-identity.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import type {
   ApprovalMemory,
@@ -127,9 +128,13 @@ export function approvalCacheKeyIdentity(
       throw new Error("Tool approval memory identity does not match its scope");
     }
   }
-  return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
-    ...(process.platform === "win32" && memory.scope.kind === "path" && memory.key.startsWith("file-write-path:")
-      ? { legacyFileWritePath: memory.scope.path } : {}),
+  const legacyFileWritePath = process.platform === "win32" && memory.scope.kind === "path" && memory.key.startsWith("file-write-path:")
+    ? memory.scope.path : undefined;
+  // Store A still evaluates the original literal policy key. Canonicalize only the Store B identity.
+  const cacheKey = legacyFileWritePath !== undefined && key === `write_file:path:${legacyFileWritePath}`
+    ? `write_file:path:${projectRootKey(legacyFileWritePath) ?? legacyFileWritePath}` : key;
+  return Object.freeze({ ...(cacheKey === undefined ? {} : { key: cacheKey }), memoryKey: memory.key,
+    ...(legacyFileWritePath === undefined ? {} : { legacyFileWritePath }),
     ...(memory.scope.kind === "mcp-tool" ? { scopeKind: "mcp-tool" as const } : {}),
   });
 }

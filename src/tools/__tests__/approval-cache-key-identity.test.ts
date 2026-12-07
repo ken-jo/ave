@@ -181,7 +181,9 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       return lookupUserDecision(tool.name, canonicalStringify(input), tool.source, "llm-tool-arg",
         approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), cwd);
     };
-    expect(await lookup(slashCwd)).toMatchObject({ decision: "allow", scope: "persistent" });
+    expect(await lookup(slashCwd)).toMatchObject({
+      decision: "allow", scope: "persistent", approvalCacheKey: `write_file:path:${slashCwd}/${input.path}`,
+    });
     expect.soft(await lookup(nativeCwd)).toMatchObject({ decision: "allow", scope: "persistent" });
     const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, nativeCwd);
     expect.soft(await tryUserApprovalMemorySkip(tool.name, tool.source, tool.category, tool.pathFields, input,
