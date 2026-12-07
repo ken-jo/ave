@@ -505,16 +505,16 @@ function isTextEditingTarget(target: EventTarget | null): boolean {
  *
  * When the parent Button is `variant="default"` (selected), its background
  * becomes `bg-primary` and `text-primary` / `bg-primary/(--opacity-soft)` become
- * invisible.  Using a ring-based border-only style with `currentColor`
- * fallback text ensures the badge reads correctly against both the
- * outline (unselected) and filled primary (selected) button backgrounds.
+ * invisible.  A `currentColor` tint with inherited text reads correctly
+ * against both the outline (unselected) and filled primary (selected)
+ * button backgrounds, with no drawn edge (exaggerated-edge sweep).
  */
 function ChoiceBadge({ kind }: { kind: "recommend" | "alt" }) {
   const { t } = useTranslation();
   const cls =
     kind === "recommend"
-      ? "border border-current/(--opacity-strong) text-inherit opacity-90"
-      : "border border-current/(--opacity-medium) text-inherit opacity-60";
+      ? "bg-current/(--opacity-soft) text-inherit opacity-90"
+      : "bg-current/(--opacity-faint) text-inherit opacity-60";
   return (
     <span
       className={`flex-shrink-0 rounded px-1.5 py-[1px] text-tiny font-semibold tracking-wider ${cls}`}

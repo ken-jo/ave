@@ -56,10 +56,12 @@ export function levelBadgeClass(level: RiskLevel) {
   return "border-primary text-primary";
 }
 
+/** The reviewer's box: a tint in the risk's colour and no drawn edge, like every banner (docs/DESIGN.md, exaggerated-edge
+ * sweep). Danger and approval keep their colours; only the border goes. */
 export function reviewBoxClass(level: RiskLevel) {
-  if (level === "high") return "border-destructive/(--opacity-half) bg-destructive/(--opacity-subtle)";
-  if (level === "medium") return "border-warning/(--opacity-half) bg-warning/(--opacity-subtle)";
-  return "border-primary/(--opacity-medium) bg-primary/(--opacity-faint)";
+  if (level === "high") return "bg-destructive/(--opacity-subtle)";
+  if (level === "medium") return "bg-warning/(--opacity-subtle)";
+  return "bg-primary/(--opacity-faint)";
 }
 
 export function reviewTitleForCategory(category: ToolCategory) {
