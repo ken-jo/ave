@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
@@ -29,7 +29,7 @@ import type {
   NativeContextMenuAction,
   NativeContextMenuPayload,
 } from "../../../../shared/native-context-menu.js";
-import { setTerminalExited, useTerminalAttentionWatcher } from "../../preview/terminal-attention.js";
+import { markTerminalRead, setTerminalExited, useTerminalAttentionWatcher } from "../../preview/terminal-attention.js";
 import { restoreSurfaceUsedAt } from "../../preview/active-surface.js";
 import { installWaapi, stubColumnLayout, stubReducedMotion } from "../../../../components/ui/motion/__tests__/waapi-stub.js";
 
@@ -1642,7 +1642,15 @@ describe("Sidebar project tree paging", () => {
     const surface: MainSurface = { tabId, kind: "terminal", ordinal: 9, url: null, projectRoot: DEFAULT_ROOT };
     // Older than every conversation, so the terminal sorts past the cap.
     const olderThanAll = () => restoreSurfaceUsedAt([{ tabId, usedAt: Date.now() - 3_600_000 }]);
+    // Conversations with real session ids: main is only ever told ids it can read.
+    const idOf = (index: number) => `00000000-0000-4000-8000-0000000000${index.toString().padStart(2, "0")}`;
+    const idConversations = (count: number) => manyConversations(count, "일반", inDefault.selectedProject).map((session, index) => ({ ...session, id: idOf(index) }));
     const recentKeys = (container: HTMLElement) => [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.getAttribute("data-tree-key"));
+    // Attention and exit marks live in a window-wide store: clear both, so one case's mark cannot keep the row for the next.
+    afterEach(() => {
+      markTerminalRead(tabId);
+      setTerminalExited(tabId, false);
+    });
 
     it("keeps the terminal on screen in a pane", () => {
       olderThanAll();
@@ -1704,13 +1712,28 @@ describe("Sidebar project tree paging", () => {
       }
     });
 
+    it("keeps a conversation that is responding, and names it to main", () => {
+      const onSessionListOptionsChange = vi.fn();
+      const conversationActions = { isArchived: () => false, isUnread: () => false, isResponding: (id: string) => id === idOf(8),
+        onRename: vi.fn(), onSetArchived: vi.fn(), onSetUnread: vi.fn(), onShare: vi.fn(), onCopy: vi.fn(), onDelete: vi.fn() };
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: idConversations(9), conversationActions,
+        onSessionListOptionsChange });
+      try {
+        expect(recentKeys(container)).toContain(`session:${idOf(8)}`);
+        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSessionIds: [idOf(8)] }));
+      } finally {
+        restore();
+      }
+    });
+
     it("keeps a conversation open in a pane that is not focused", () => {
       const onSessionListOptionsChange = vi.fn();
-      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), currentSessionId: "일반-0",
-        openSessionIds: new Set(["일반-0", "일반-7"]), onSessionListOptionsChange });
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: idConversations(9), currentSessionId: idOf(0),
+        // A pane that has not started its conversation holds no id yet: it is not sent.
+        openSessionIds: new Set([idOf(0), idOf(7), ""]), onSessionListOptionsChange });
       try {
-        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSessionIds: ["일반-0", "일반-7"] }));
-        expect(recentKeys(container)).toEqual([...[0, 1, 2, 3, 4, 7].map((index) => `session:일반-${index}`), "more:project"]);
+        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSessionIds: [idOf(0), idOf(7)] }));
+        expect(recentKeys(container)).toEqual([...[0, 1, 2, 3, 4, 7].map((index) => `session:${idOf(index)}`), "more:project"]);
       } finally {
         restore();
       }

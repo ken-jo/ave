@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, MessageSquareText, MoreHorizontal, Pin, Plus } from "lucide-react";
+import { isValidSessionId } from "../../../../shared/session-id.js";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { formatRelativeSessionTime } from "../../../../shared/format-time.js";
@@ -654,7 +655,11 @@ export function ProjectTree({
     expandedParentIds: [...new Set([...Object.keys(expandedSessions).filter((id) => expandedSessions[id]), ...(selectedId ? [selectedId] : [])])],
     selectedSessionId: selectedId,
     // The rows the recent cap keeps (keepsRow below) must also survive main's page.
-    keptSessionIds: [...new Set([...openSessionIds ?? [], ...pendingAnswerSessionIds ?? []])].sort(),
+    // Main retains running sub-agents itself, but not a conversation whose own turn is responding.
+    keptSessionIds: [...new Set([...openSessionIds ?? [], ...pendingAnswerSessionIds ?? [],
+      ...sessions.filter((session) => conversationActions?.isResponding(session.id)).map((session) => session.id)])]
+      // Main rejects a list holding anything but session ids; a pane that has not started its conversation holds "".
+      .filter(isValidSessionId).sort(),
     keptSurfaceIds: surfaces.map((surface) => surface.tabId)
       .filter((tabId) => Boolean(isSurfaceVisible?.(tabId)) || attention.has(tabId) || exitedTerminals.has(tabId)).sort(),
     pinnedSessionIds,
