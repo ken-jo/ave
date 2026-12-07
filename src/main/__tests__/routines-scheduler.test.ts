@@ -244,8 +244,8 @@ describe("scheduled routine plugin availability", () => {
       vi.setSystemTime(new Date(early));
       installed = ["required-plugin"];
       expect(await scheduler.dispatchNow(routine.id)).toBe(true);
-      const manualFire = store.list()[0].lastFiredAt!;
-      expect(manualFire).toBe("2026-09-26T10:01:00.001Z");
+      const manualFire = "2026-09-26T10:01:00.001Z";
+      expect(store.list()[0].lastFiredAt).toBe(manualFire);
       await store.recordRunOutcome(routine.id, manualFire, { ok: true });
 
       vi.setSystemTime(new Date(at));
@@ -253,8 +253,8 @@ describe("scheduled routine plugin availability", () => {
       await reopened.load();
       await startScheduler(reopened).checkAndFire();
       expect(fired).toHaveBeenCalledTimes(2);
-      const scheduledFire = reopened.list()[0].lastFiredAt!;
-      expect(scheduledFire).toBe("2026-09-26T10:01:00.002Z");
+      const scheduledFire = "2026-09-26T10:01:00.002Z";
+      expect(reopened.list()[0].lastFiredAt).toBe(scheduledFire);
       // A failure puts the routine back on the active list, so dismissal cannot mask a duplicate.
       await reopened.recordRunOutcome(routine.id, scheduledFire, { ok: false, kind: "error", reason: "failed" });
 

@@ -450,20 +450,21 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
   });
 
   it.each([TARGET, undefined])("fails a fire whose every tool call the host refused, and only that fire (chat %s)", async (targetSessionId) => {
-    const turn = { text: "I could not write the file.", toolCalls: [{ name: "write_file" }, { name: "bash" }], route: "llm", stopReason: "end_turn" };
-    const loop = { ...makeLoop(), loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET) };
+    const turn = { text: "I could not write the file.", toolCalls: [{ name: "write_file" }, { name: "bash" }], route: "llm", stopReason: "end_turn" as const };
+    const runTurn = vi.fn<(_prompt: string, callbacks: TurnCallbacks) => Promise<typeof turn & { allToolCallsRefused?: boolean }>>();
+    const loop = { ...makeLoop(), runTurn, loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET) };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
     const fire = () => engine.runRoutine({ id: "linked", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
-    loop.runTurn.mockResolvedValueOnce({ ...turn, allToolCallsRefused: true } as never);
+    runTurn.mockResolvedValueOnce({ ...turn, allToolCallsRefused: true });
     expect(await fire()).toMatchObject({ failureReason: "routine-tool-calls-blocked" });
-    loop.runTurn.mockImplementationOnce(async (_prompt: string, callbacks: TurnCallbacks) => {
+    runTurn.mockImplementationOnce(async (_prompt, callbacks) => {
       callbacks.onToolEnd?.("write_file", "blocked", true, {
         groupId: "routine-turn", toolUseId: "write", displayOrder: 0, hostDenial: "no-approver",
       }, undefined, 0);
-      return { ...turn, allToolCallsRefused: true } as never;
+      return { ...turn, allToolCallsRefused: true };
     });
     expect(await fire()).toMatchObject({ failureReason: "routine-approval-needed" });
-    loop.runTurn.mockResolvedValueOnce(turn as never);
+    runTurn.mockResolvedValueOnce(turn);
     expect((await fire()).failureReason).toBeUndefined();
   });
 
