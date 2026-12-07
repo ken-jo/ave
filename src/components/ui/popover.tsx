@@ -10,7 +10,7 @@ const PopoverAnchor = PopoverPrimitive.Anchor;
 const PopoverContent = React.forwardRef<
   React.ElementRef<typeof PopoverPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
->(({ className, align = "center", sideOffset = 4, onInteractOutside, onEscapeKeyDown, ...props }, ref) => {
+>(({ className, align = "center", sideOffset = 4, onInteractOutside, onEscapeKeyDown, onCloseAutoFocus, ...props }, ref) => {
   const guard = useClosingLayerGuard(ref);
   return (
     <PopoverPrimitive.Portal>
@@ -22,6 +22,7 @@ const PopoverContent = React.forwardRef<
         {...props}
         onInteractOutside={guard.outside(onInteractOutside)}
         onEscapeKeyDown={guard.escapeKey(onEscapeKeyDown)}
+        onCloseAutoFocus={guard.closeAutoFocus(onCloseAutoFocus)}
       />
     </PopoverPrimitive.Portal>
   );

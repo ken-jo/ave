@@ -12,6 +12,12 @@ type OutsideEvent = Preventable & { detail: { originalEvent: Event } };
  * presses that begin while it is closing, and refuses exactly those as outside presses. Every other press, and focus
  * leaving the layer, reach the caller as before, so a layer that reopened dismisses like any open one. Escape is refused
  * only while the layer is closing. The press listener stands only while the content does.
+ *
+ * A layer hands focus back to its trigger when it unmounts, which is after its exit. A press refused while closing never
+ * counts as leaving the layer, and Radix ignores focus moving while that press is pending, so whatever the press led to
+ * (a card the user returned to, a field they clicked into) took focus that the unmount would then pull back to the trigger.
+ * Focus that rests on something else when the layer unmounts stays there; focus that stayed in the layer, and so fell to
+ * the body with it, still returns to the trigger.
  */
 export function useClosingLayerGuard<T extends HTMLElement>(forwarded: Ref<T> | undefined) {
   const node = useRef<T | null>(null);
@@ -42,5 +48,15 @@ export function useClosingLayerGuard<T extends HTMLElement>(forwarded: Ref<T> | 
     if (node.current?.dataset.state === "closed") event.preventDefault();
     else handler?.(event);
   };
-  return { ref, outside, escapeKey };
+  /** Wrap `onCloseAutoFocus`: the trigger gets focus back only if focus is nowhere else. Runs the caller's handler first. */
+  const closeAutoFocus = <E extends Preventable & { defaultPrevented: boolean; target: EventTarget | null }>(
+    handler: ((event: E) => void) | undefined,
+  ) => (event: E) => {
+    handler?.(event);
+    if (event.defaultPrevented) return;
+    const doc = event.target instanceof Node ? event.target.ownerDocument : null;
+    const active = doc?.activeElement;
+    if (active && active !== doc.body && active.isConnected) event.preventDefault();
+  };
+  return { ref, outside, escapeKey, closeAutoFocus };
 }
