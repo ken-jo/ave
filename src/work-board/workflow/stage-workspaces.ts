@@ -6,13 +6,13 @@ import { isSensitivePath } from "../../permissions/sensitive-paths.js";
 import { aveHome, getAveHomePrivacyFailure } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { canonicalWorkflowJson, resultHashOf } from "../../shared/workflow-template-output.js";
-import type { TemplateStage } from "../../shared/workflow-template-types.js";
+import type { TemplateStage, WorkspaceRefusal as Refusal } from "../../shared/workflow-template-types.js";
 import { isStageId } from "../template-graph.js";
 import { type NameReader, plainFolderIgnore, projectFoldsCase } from "./folder-ignore.js";
 import { createHostGit, type HostGit, HostGitError } from "./host-git.js";
-import { type FolderId, holdDir, type NodeId, type OwnedDir, OwnedFsError, type Pin, realDirId, realWithin, type SourceRoot } from "./owned-fs.js";
+import { type FolderId, holdDir, type NodeId, openSource, type OwnedDir, OwnedFsError, type Pin, realDirId, realWithin, type SourceRoot } from "./owned-fs.js";
 import type { JoinConflict } from "./shipped-shapes.js";
-import type { RemovedRunProject, RunRef, StageWorkspaceProvider, WORKSPACE_REFUSALS } from "./stage-workspace.js";
+import type { RemovedRunProject, RunRef, StageWorkspaceProvider } from "./stage-workspace.js";
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
 import { isRecordFilePath, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
@@ -20,7 +20,6 @@ import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
 const log = createLogger("work-board-stage-workspace");
 
-type Refusal = typeof WORKSPACE_REFUSALS[number];
 type ConflictFile = JoinConflict["files"][number];
 /** A run folder as one call holds it: its record, and the directories `<worktrees>/<project>/<run>` as they were when it was read.
  * `live` is the project the caller has open, there only while the record's path for its project is that one by text; its `gitDir` is
@@ -61,6 +60,32 @@ const END_OF_OPTIONS = "--end-of-options";
 const NUL = "\0";
 const nul = (text: string): string[] => text.split(NUL).filter(entry => entry !== "");
 const chunked = <T>(items: readonly T[], size = 200): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
+const LFS_POINTER_MAX_BYTES = 1024;
+const LFS_POINTER = /^version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?\n(?:ext-\d+-[^\s]+ sha256:[0-9a-f]{64}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize \d+\r?\n?$/u;
+
+async function isLfsPointer(root: OwnedDir, path: string): Promise<boolean> {
+  const segments = path.split("/");
+  const parent = root.walk(segments.slice(0, -1));
+  const name = segments[segments.length - 1];
+  if (!parent?.isFile(name)) return false;
+  const source = await openSource(parent, [name]);
+  try {
+    const size = (await source.stat()).size;
+    if (size === 0 || size > LFS_POINTER_MAX_BYTES) return false;
+    // Bound the read even if the file grows after stat.
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await source.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    parent.check();
+    return offset === size && LFS_POINTER.test(bytes.toString("latin1", 0, offset));
+  } finally {
+    await source.close();
+  }
+}
 
 /** Stage workspaces under `<aveHome>/worktrees`: a git worktree per stage for a git project, a seeded plain folder otherwise. */
 export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}): StageWorkspaceProvider {
@@ -633,6 +658,22 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     writeRunFile(at, file);
   }
 
+  async function hasLfsPointers(inStage: ReturnType<typeof gitIn>, held: OwnedDir, tracked: readonly string[], isCurrent: () => boolean): Promise<boolean> {
+    const args = ["check-attr", "--cached", "-z", "--stdin", "filter"];
+    for (const paths of chunked(tracked, 4096)) {
+      if (!isCurrent()) return false;
+      const fields = answered(args, await inStage(args, { stdin: `${paths.join(NUL)}${NUL}`, exact: true })).split(NUL);
+      if (fields.length !== paths.length * 3 + 1 || fields.at(-1) !== "") throw new Error("Git returned incomplete filter attributes");
+      for (const [index, path] of paths.entries()) {
+        if (!isCurrent()) return false;
+        const field = index * 3;
+        if (fields[field] !== path || fields[field + 1] !== "filter") throw new Error("Git returned unexpected filter attributes");
+        if (fields[field + 2] === "lfs" && await isLfsPointer(held, path)) return true;
+      }
+    }
+    return false;
+  }
+
   async function prepareGit(at: Held, stage: TemplateStage, held: OwnedDir, isCurrent: () => boolean): Promise<Refusal | null> {
     const { file } = at;
     const root = at.live?.root;
@@ -652,19 +693,25 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (!isCurrent()) return "workspace-unavailable";
       held.check();
       // A tracked secret file is not handed to a stage. It is found, and then removed, by its name: one that is no text is neither.
-      const tracked = nul(answered(["ls-files"], await gitIn(at, stage.id, held)(["ls-files", "-z"], { exact: true })));
+      const inStage = gitIn(at, stage.id, held);
+      const tracked = nul(answered(["ls-files"], await inStage(["ls-files", "-z"], { exact: true })));
       held.check();
+      const visible: string[] = [];
       for (const path of tracked) {
         if (!isCurrent()) return "workspace-unavailable";
-        if (!sensitive(join(held.path, path))) continue;
+        if (!sensitive(join(held.path, path))) {
+          if (isRecordFilePath(path)) visible.push(path);
+          continue;
+        }
         const segments = path.split("/");
         await held.walk(segments.slice(0, -1))?.remove(segments.at(-1) as string);
       }
+      const gitLfsPointerFiles = await hasLfsPointers(inStage, held, visible, isCurrent);
       if (!isCurrent()) return "workspace-unavailable";
       const link = exactText(held.readFile(".git"));
       if (link === undefined) throw new Error("the stage folder has no worktree link");
       const entry = file.stages[stage.id];
-      if (entry) Object.assign(entry, { ready: true, base: head, link });
+      if (entry) Object.assign(entry, { ready: true, base: head, link, ...(gitLfsPointerFiles && { gitLfsPointerFiles: true }) });
       writeRunFile(at, file);
       return null;
     } catch (error) {
@@ -737,7 +784,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const { file } = found;
       const name = stageDirName(stage.id);
       const existing = file.stages[stage.id];
-      const ready = (dir: OwnedDir, base: string | undefined) => ({ ok: true as const, workspace: { root: dir.path, kind: file.kind, ...(base !== undefined ? { baseCommit: base } : {}) } });
+      const ready = (dir: OwnedDir, entry: StageEntry) => ({ ok: true as const, workspace: {
+        root: dir.path, kind: file.kind, ...(entry.base !== undefined && { baseCommit: entry.base }),
+        ...(entry.gitLfsPointerFiles && { gitLfsPointerFiles: entry.gitLfsPointerFiles }),
+      } });
       let there: OwnedDir | undefined;
       if (existing?.ready === true && existing.dir !== undefined) {
         try { there = found.run.child(name, existing.dir); } catch { /* not the folder the record names: handled as a stale entry below */ }
@@ -748,7 +798,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           Object.assign(existing, { attempt, sealed: false, manifest: undefined });
           writeRunFile(found, file);
         }
-        return ready(there, existing.base);
+        return ready(there, existing);
       }
       // A git run with no open project that its record names gets nothing made: no step in its repository could be taken.
       if (file.kind === "git" && found.live === undefined) return unavailable;
@@ -782,7 +832,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (file.stages[stage.id] !== undefined) await removeStage(found, stage.id).catch(() => undefined);
         return { ok: false, code: refused ?? unavailable.code };
       }
-      return ready(held, file.stages[stage.id]?.base);
+      return ready(held, entry);
     });
   }
 

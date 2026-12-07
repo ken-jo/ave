@@ -7,7 +7,7 @@ import { access } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DENY_ALL_TOOL_SCOPE, exactToolScope, MAX_STAGE_SUB_AGENTS, PARENT_ALL_TOOL_SCOPE, type SubAgentRunner, type SubAgentSpawnResult } from "../../engine/subagent-runner.js";
-import { STAGE_TOOL_CALLS_REFUSED } from "../../shared/workflow-template-types.js";
+import { STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS } from "../../shared/workflow-template-types.js";
 import { createLogger } from "../../lib/logger.js";
 import type { LoadedAgentProfile } from "../../main/agent-profile-store.js";
 import type { RunClass } from "../../main/run-classification.js";
@@ -1488,6 +1488,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       const gateSuffix = stage.gate.type === "auto" ? deps.passConditions.promptSuffix(stage.gate.pass.kind) : undefined;
       const prompt = buildStagePrompt({
         item, stage, workspaceRoot: stageRoot, inputs: stageInputsOf(version, stage, record.stageRuns),
+        gitLfsPointerFiles: prepared.workspace.gitLfsPointerFiles,
         ...(revision ? { revision } : {}), ...(version.setupCommands ? { setupCommands: version.setupCommands } : {}), ...(gateSuffix ? { gateSuffix } : {}),
       });
       const stored = await beforeDeadline(() => serializeWrite(state, () => writeRun(state, current => {
@@ -1762,10 +1763,16 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       } else {
         const stopped = error instanceof WorkflowInvariantError && error.code === "run-stopped";
         if (!stopped) log.warn("stage child did not start (id=%d, stage=%s): %s", state.itemId, stageId, errorMessage(error));
+        const workspaceRefusal = error instanceof WorkflowInvariantError && error.code === "workspace-missing"
+          ? WORKSPACE_REFUSALS.find(code => code === error.reasonCode) : undefined;
         const failure: StageFailure = state.revoked.has(stageId) ? "workspace-revoked"
           : stopped ? "interrupted"
-          : error instanceof WorkflowInvariantError && error.code === "workspace-missing" && error.reasonCode?.startsWith("seed") ? "seed" : "error";
-        next = { type: "stage_ended", stageId, attempt, ok: false, reason: errorMessage(error), failure, ...(stopped ? { interrupted: true } : {}) };
+          : workspaceRefusal?.startsWith("seed") ? "seed" : "error";
+        next = {
+          type: "stage_ended", stageId, attempt, ok: false, reason: errorMessage(error), failure,
+          ...(workspaceRefusal && (failure === "error" || failure === "seed") && { failureReason: `reasonCodes.${workspaceRefusal}` }),
+          ...(stopped ? { interrupted: true } : {}),
+        };
       }
     } finally {
       state.due.delete(`${stageId}#${attempt}`);

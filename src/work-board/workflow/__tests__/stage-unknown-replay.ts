@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { type HostGit, HostGitError } from "../host-git.js";
 import { RUN_FILE } from "../workspace-layout.js";
 import { stageOf, writeUnder as write } from "./stage-fixtures.js";
@@ -83,6 +84,7 @@ const discardAndSweep: Lifecycle = async (fx, git, stop) => {
 
 const LIFECYCLES = { "git run": gitRun, "folder in a repository": folderInRepo, "discard and sweep": discardAndSweep } as const;
 type LifecycleName = keyof typeof LIFECYCLES;
+withSourceHostResources();
 const copyFixture = seedGitFixtures();
 
 /** Runs `name` on a fixture of its own, with git failing the call `fails` names in the way `kind` says. */
@@ -164,6 +166,8 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
   "git run": [
     "add -A #1",
     "add -A #2",
+    "check-attr --cached -z #1",
+    "check-attr --cached -z #2",
     "check-attr -z --stdin #1",
     "commit -q --no-verify #1",
     "commit -q --no-verify #2",

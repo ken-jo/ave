@@ -3,6 +3,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { aveHome } from "../../../shared/ave-home.js";
 import { type HostGit, HostGitError } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
@@ -13,6 +14,7 @@ import { type GitFixture, gitFixture, sealed, stageRoot, seedGitFixtures } from 
 let fx: GitFixture;
 let base: string;
 let repo: string;
+withSourceHostResources();
 const createFixture = seedGitFixtures();
 const userGit = (cwd: string, ...args: string[]): string => fx.userGit(cwd, ...args);
 const commitAll = (message: string): string => fx.commitAll(message);
@@ -519,7 +521,7 @@ describe("git stage workspaces", () => {
     const kinds = ["ls-files", "check-attr", "check-ignore", "--show-toplevel", "--git-common-dir", "--name-only"];
     const names = calls.filter(({ args }) => !args.includes("--diff-filter=U") && kinds.some(kind => args.includes(kind)));
     expect.soft(names.filter(call => !call.exact).map(call => call.args.join(" "))).toEqual([]);
-    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "--show-toplevel", "--git-common-dir", "--name-only"]);
+    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "check-attr", "--show-toplevel", "--git-common-dir", "--name-only"]);
   });
 
   it.each([
