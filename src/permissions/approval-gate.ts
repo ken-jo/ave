@@ -834,7 +834,7 @@ interface PendingEntry {
   userOwnedSurface?: UserOwnedSurface;
   userOwnedSurfaceReviewFallback?: true;
   ruleSaveTransition?: ApprovalPolicyTransition;
-  resolve: (decision: ApprovalDecision) => void;
+  resolve: (decision: ApprovalDecision, refusedRecipient?: WebContents) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
   // Permission origin captured with the approval prompt.
@@ -1332,6 +1332,7 @@ export class ApprovalGate {
   private readonly lifetime = new AbortController();
   // Renderers that displayed a pending card, including a former owner after a conversation move. Settlement removes stale cards from each of them.
   private readonly refetchedBy = new Map<string, Set<WebContents>>();
+  private readonly settlementsOnRecovery = new WeakMap<WebContents, Map<string, RequestedOutputCardResolution | undefined>>();
   // Null only for a gate built without any desktop surface (headless/tests).
   private readonly resolveSurface: ApprovalSurfaceResolver | null;
   // Timeout in milliseconds. Defaults to five minutes.
@@ -1455,6 +1456,36 @@ export class ApprovalGate {
     }
   }
 
+  private announceSettlementOnRecovery(
+    target: WebContents,
+    requestId: string,
+    resolvedBy?: RequestedOutputCardResolution,
+  ): void {
+    if (!isApprovalRendererUnresponsive(target)) {
+      this.announceSettledToRenderer(requestId, [target], resolvedBy);
+      return;
+    }
+    const deferred = this.settlementsOnRecovery.get(target);
+    if (deferred) {
+      deferred.set(requestId, resolvedBy);
+      return;
+    }
+    const settlements = new Map([[requestId, resolvedBy]]);
+    const detach = (): void => {
+      this.settlementsOnRecovery.delete(target);
+      target.off("responsive", recover);
+      target.off("destroyed", detach);
+    };
+    const recover = (): void => {
+      detach();
+      if (this.lifetime.signal.aborted) return;
+      for (const [id, resolution] of settlements) this.announceSettledToRenderer(id, [target], resolution);
+    };
+    this.settlementsOnRecovery.set(target, settlements);
+    target.once("responsive", recover);
+    target.once("destroyed", detach);
+  }
+
   private hasLiveRenderer(surface: WebContents | null | undefined): surface is WebContents {
     // The window can retain its registration across renderer exit and recovery.
     return surface != null && !surface.isDestroyed() && !surface.isCrashed?.() && surface.getOSProcessId?.() !== 0;
@@ -1499,7 +1530,7 @@ export class ApprovalGate {
     if (this.pending.get(requestId) === entry) {
       this.pending.delete(requestId);
       clearTimeout(entry.timer);
-      entry.resolve(unresponsiveRecipientDecision(requestId));
+      entry.resolve(unresponsiveRecipientDecision(requestId), recipient);
     }
     return true;
   }
@@ -2081,7 +2112,7 @@ export class ApprovalGate {
       // The renderer the card was sent to; the settle announcement reaches it and whichever renderer shows the session by then.
       let sentTo: WebContents | null = null;
       const projectDelivery: PendingEntry["projectDelivery"] = deliveryProject === undefined ? undefined : { project: deliveryProject, recipient: null };
-      const settle = (decision: ApprovalDecision): void => {
+      const settle = (decision: ApprovalDecision, refusedRecipient?: WebContents): void => {
         clearInterval(checkRecipients);
         detachAbortListener?.();
         detachAbortListener = undefined;
@@ -2105,11 +2136,15 @@ export class ApprovalGate {
         // Ownership contract errors still propagate on reads and answers.
         resolve(decision);
         const recipients = [projectDelivery?.recipient ?? sentTo, ...refetchers, toastSurface];
-        this.announceSettledToRenderer(fullReq.id, recipients, outputEntry && (outputEntry.resolvedBy ?? "expired"));
+        const resolution = outputEntry && (outputEntry.resolvedBy ?? "expired");
+        this.announceSettledToRenderer(fullReq.id, recipients.filter(recipient => recipient !== refusedRecipient), resolution);
+        if (refusedRecipient && recipients.includes(refusedRecipient)) {
+          this.announceSettlementOnRecovery(refusedRecipient, fullReq.id, resolution);
+        }
         if (projectDelivery) return;
         try {
           const currentOwner = this.liveSurfaceFor(fullReq.sessionId);
-          if (currentOwner && !recipients.includes(currentOwner) &&
+          if (currentOwner && currentOwner !== refusedRecipient && !recipients.includes(currentOwner) &&
               (decision.reasonCode !== "approval-recipient-unresponsive" || !isApprovalRendererUnresponsive(currentOwner))) {
             this.announceSettledToRenderer(fullReq.id, [currentOwner]);
           }
