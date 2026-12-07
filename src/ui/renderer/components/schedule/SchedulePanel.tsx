@@ -5,7 +5,7 @@ import { Loader } from "../../../../components/ui/loader.js";
 import { RunMetrics } from "./RunMetrics.js";
 import type { RoutineRunMetrics } from "../../../../shared/routines-types.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { AlarmClock, AlertCircle, Check, ChevronLeft, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
+import { AlarmClock, AlertCircle, Check, ChevronLeft, CircleDot, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
 import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
@@ -16,7 +16,7 @@ import type {
   RoutineEditPatch,
   RoutineRecord,
 } from "../../../../shared/routines-types.js";
-import { MAX_PERSISTED_ROUTINES } from "../../../../shared/routines-types.js";
+import { MAX_PERSISTED_ROUTINES, routineRunDisplay } from "../../../../shared/routines-types.js";
 import { packageRoutineSource, type AgentPluginRoutineTemplate } from "../../../../shared/agent-plugin-routine-template.js";
 import { useInstalledContent } from "../../installed-content.js";
 import { useContainerNarrow } from "../../hooks/use-container-narrow.js";
@@ -47,7 +47,7 @@ const SCHEDULE_UNDO_MS = 6_000;
 const NARROW_ENTER = 760;
 const NARROW_EXIT = 820;
 
-type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "skipped" | "running";
+type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "needs-you" | "skipped" | "running";
 
 interface ScheduleEntry {
   key: string;
@@ -108,11 +108,13 @@ const SCHEDULED_EDGE = "border-dashed border-border-strong bg-background text-fo
  * edge is never the only cue; no chip draws a full-foreground line (docs/DESIGN.md, Depth
  * rule 7). Done is a settled tint, running is the loader in the neutral working tone, and the dashed and dotted edges of
  * scheduled, paused and lost items take the strong border step. Danger (failed) and the approval colour (skipped, missed) keep
- * their edges. */
+ * their edges. A fire stopped on an approval or an allow rule (routineRunDisplay) needs the user: the signal wash and its dot
+ * icon, as on its popover, the home, the board and the chat. */
 function statusClass(status: EntryStatus): string {
   switch (status) {
     case "done": return "border-transparent bg-muted text-foreground";
     case "failed": return "border-destructive bg-destructive/(--opacity-subtle) text-destructive";
+    case "needs-you": return "border-transparent bg-signal-wash text-foreground";
     case "skipped": return "border-warning bg-background text-warning";
     case "running": return "border-border bg-background text-foreground";
     case "paused": return "border-dashed border-border-strong bg-muted text-muted-foreground";
@@ -126,6 +128,7 @@ function StatusIcon({ status }: { status: EntryStatus }) {
   if (status === "running") return <Loader size={12} />;
   if (status === "done") return <Check className="h-3 w-3 shrink-0" aria-hidden="true" />;
   if (status === "paused") return <Pause className="h-3 w-3 shrink-0" aria-hidden="true" />;
+  if (status === "needs-you") return <CircleDot className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />;
   if (status === "failed" || status === "skipped" || status === "missed" || status === "orphaned") return <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />;
   return <Repeat2 className="h-3 w-3 shrink-0" aria-hidden="true" />;
 }
@@ -219,7 +222,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       if (!visible(run.routineId)) continue;
       const isRunning = running.get(run.routineId) === run.firedAt;
       out.push({ key: `run:${run.routineId}:${run.firedAt}`, routine: byId.get(run.routineId)!, atMs: Date.parse(run.firedAt),
-        status: isRunning ? "running" : run.status, ...(!isRunning && run.metrics ? { metrics: run.metrics } : {}), ...(run.sessionId ? { sessionId: run.sessionId } : {}) });
+        status: isRunning ? "running" : routineRunDisplay(run), ...(!isRunning && run.metrics ? { metrics: run.metrics } : {}), ...(run.sessionId ? { sessionId: run.sessionId } : {}) });
     }
     for (const [routineId, firedAt] of running) {
       if (!visible(routineId) || runs.some((r) => r.routineId === routineId && r.firedAt === firedAt)) continue;

@@ -80,6 +80,29 @@ describe("SchedulePanel", () => {
     }
   });
 
+  it("draws a fire stopped on an approval or an allow rule as needing you in the signal, and a broken run as failed", async () => {
+    const api = makeApi({
+      routines: [routine()],
+      runs: [
+        { routineId: "build", firedAt: at(2, 9), status: "failed", reason: "provider down" },
+        { routineId: "build", firedAt: at(3, 9), status: "failed", reason: "routine-tool-calls-blocked" },
+        { routineId: "build", firedAt: at(4, 9), status: "failed", reason: "routine-approval-needed" },
+      ],
+    });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    await waitFor(() => expect(view.getAllByTestId("schedule-chip")).toHaveLength(3));
+    const [broken, blocked, approval] = view.getAllByTestId("schedule-chip") as [HTMLElement, HTMLElement, HTMLElement];
+    expect([broken, blocked, approval].map((c) => c.getAttribute("data-status"))).toEqual(["failed", "needs-you", "needs-you"]);
+    expect(broken.className).toContain("text-destructive");
+    expect(broken.getAttribute("aria-label")).toContain("실패");
+    for (const chip of [blocked, approval]) {
+      expect(chip.className).toContain("bg-signal-wash");
+      expect(chip.className).not.toContain("destructive");
+      expect(chip.getAttribute("aria-label")).toContain("확인 필요");
+      expect(chip.querySelector("svg.text-signal")).not.toBeNull();
+    }
+  });
+
   it("draws occurrences and past runs as chips with their status", async () => {
     const api = makeApi({
       routines: [routine()],

@@ -5498,6 +5498,7 @@ export const en = {
   "schedulePanel.status_scheduled": "upcoming",
   "schedulePanel.status_done": "done",
   "schedulePanel.status_failed": "failed",
+  "schedulePanel.status_needs-you": "needs you",
   "schedulePanel.status_skipped": "skipped",
   "schedulePanel.status_running": "running",
   "schedulePanel.status_paused": "paused",
@@ -7683,7 +7684,7 @@ export const en = {
   "workBoard.scheduleWeekRuns": "{count} schedule runs this week",
   "workBoard.scheduleRunCount": "×{count}",
   "workBoard.scheduleFailedCount": "{count} failed",
-  "workBoard.scheduleNeedsYouCount": "{count} need you",
+  "workBoard.scheduleNeedsYouCount": "Needs you: {count}",
   "workBoard.columnCountWithSchedule": "{items} items · {schedules} schedules",
   "workBoard.columnCountWithScheduleRuns": "{items} items · {schedules} schedule runs",
 

@@ -5500,6 +5500,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "schedulePanel.status_scheduled": "예정",
   "schedulePanel.status_done": "완료",
   "schedulePanel.status_failed": "실패",
+  "schedulePanel.status_needs-you": "확인 필요",
   "schedulePanel.status_skipped": "건너뜀",
   "schedulePanel.status_running": "실행 중",
   "schedulePanel.status_paused": "일시정지",

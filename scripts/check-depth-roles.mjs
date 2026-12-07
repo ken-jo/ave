@@ -98,6 +98,7 @@ const ROLE_MAP = {
     [`${RENDERER}/schedule/BoardScheduleCards.tsx`]: "needs-you",
     [`${RENDERER}/schedule/ScheduleChatChip.tsx`]: "needs-you",
     [`${RENDERER}/schedule/ScheduleRecentRuns.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/SchedulePanel.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",
