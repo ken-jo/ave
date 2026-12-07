@@ -1,10 +1,41 @@
 import { withPageWindow } from "./renderer-events.js";
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures.js';
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { setWindowSize } from "./seeded-electron.js";
 import { waitForApprovalArming } from "./approval-keyboard.js";
 import { liveByTestId } from './live-locator.js';
+
+/** A pending card stacks above its composer, which stays visible and focusable, or covers it in a pane too short for both.
+ * Either way the card is on top at its decisions and its composer cannot sit above it. */
+async function expectDockOverComposerContract(dock: Locator, composerDock: Locator): Promise<'above-composer' | 'over-composer'> {
+  const placement = await dock.getAttribute('data-approval-dock-placement');
+  expect(['above-composer', 'over-composer']).toContain(placement);
+  if (placement === 'over-composer') {
+    await expect(composerDock).toHaveAttribute('inert', '');
+    await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
+  } else {
+    await expect(composerDock).not.toHaveAttribute('inert', '');
+    await expect(composerDock).not.toHaveAttribute('aria-hidden', 'true');
+  }
+  await expect.poll(() => dock.evaluate((element, stacked) => {
+    const root = element as HTMLElement;
+    const composer = document.querySelector<HTMLElement>('[data-testid="composer-input-bar"]');
+    const approve = root.querySelector<HTMLElement>('[data-testid="approve-button"]');
+    if (!composer || !approve) return 'missing';
+    const dockRect = root.getBoundingClientRect();
+    const composerRect = composer.getBoundingClientRect();
+    const approveRect = approve.getBoundingClientRect();
+    const onTop = document.elementFromPoint(approveRect.left + approveRect.width / 2, approveRect.top + approveRect.height / 2)
+      ?.closest('[data-testid="approval-dock"]') === root;
+    if (!onTop) return 'decision covered';
+    if (!stacked) return 'ok';
+    if (dockRect.bottom > composerRect.top + 1) return 'card overlaps composer';
+    const composerHit = document.elementFromPoint(composerRect.left + composerRect.width / 2, composerRect.top + composerRect.height / 2);
+    return composerHit !== null && composer.contains(composerHit) ? 'ok' : 'composer covered';
+  }, placement === 'above-composer')).toBe('ok');
+  return placement as 'above-composer' | 'over-composer';
+}
 
 // Geometry coverage needs no seeded plugin.
 test.use({ seedViewFixturePlugin: false });
@@ -243,23 +274,21 @@ test('approval dock floats over the route without changing its layout', async ({
   const composerInput = mainWindow.getByTestId(TEST_IDS.composerInputBar).first();
   await expect(composerDock).toBeVisible();
   await expect(composerInput).toBeVisible();
-  await expect(composerDock).toHaveAttribute('inert', '');
-  await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
-  await expect.poll(() => dock.evaluate((element) => {
-    const root = element as HTMLElement;
-    const composer = document.querySelector<HTMLElement>('[data-testid="composer-input-bar"]');
-    if (!composer) return false;
-    const dockRect = root.getBoundingClientRect();
-    const composerRect = composer.getBoundingClientRect();
-    const overlapTop = Math.max(dockRect.top, composerRect.top);
-    const overlapBottom = Math.min(dockRect.bottom, composerRect.bottom);
-    if (overlapBottom - overlapTop < 24) return false;
-    const x = Math.max(dockRect.left, composerRect.left)
-      + Math.min(dockRect.width, composerRect.width) / 2;
-    const y = overlapTop + (overlapBottom - overlapTop) / 2;
-    return document.elementFromPoint(x, y)?.closest('[data-testid="approval-dock"]') === root;
-  })).toBe(true);
+  const placement = await expectDockOverComposerContract(dock, composerDock);
   await expect(dock).toBeVisible();
+  if (placement === 'above-composer') {
+    // The composer stays usable for drafting, but Enter does not send while the card waits: the draft stays put.
+    const composerTextarea = composerDock.getByTestId(TEST_IDS.composerTextarea);
+    await composerTextarea.click();
+    await composerTextarea.fill('drafted while the card waits');
+    await composerTextarea.press('Enter');
+    await expect(composerTextarea).toHaveValue('drafted while the card waits');
+    await expect(dock).toBeVisible();
+    await expect(panel).toHaveAttribute('data-approval-request-id', 'approval-dock-e2e');
+    await composerTextarea.fill('');
+    await panel.focus();
+    await expect(panel).toBeFocused();
+  }
 
   // Approval floats above the composer and takes precedence over simultaneous questions.
   await withPageWindow(app, mainWindow,(win, sid) => {
@@ -275,8 +304,9 @@ test('approval dock floats over the route without changing its layout', async ({
   }, sessionId);
   const questionOverlay = mainWindow.getByTestId(TEST_IDS.questionOverlay);
   await expect(questionOverlay).toBeVisible();
-  await expect(composerDock).toHaveAttribute('inert', '');
-  await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
+  await expectDockOverComposerContract(dock, composerDock);
+  // The question does not pull keyboard focus while the card is pending.
+  await expect(questionOverlay.locator(":focus")).toHaveCount(0);
   await expect.poll(() => dock.evaluate((element) => {
     const root = element as HTMLElement;
     const question = document.querySelector<HTMLElement>('[data-testid="question-overlay"]');
@@ -285,7 +315,8 @@ test('approval dock floats over the route without changing its layout', async ({
     const questionRect = question.getBoundingClientRect();
     const overlapTop = Math.max(dockRect.top, questionRect.top);
     const overlapBottom = Math.min(dockRect.bottom, questionRect.bottom);
-    if (overlapBottom - overlapTop <= 0) return false;
+    // A card stacked above the composer may not overlap the question at all; nothing covers it then.
+    if (overlapBottom - overlapTop <= 0) return true;
     const x = Math.max(dockRect.left, questionRect.left)
       + Math.min(dockRect.width, questionRect.width) / 2;
     const y = overlapTop + (overlapBottom - overlapTop) / 2;
@@ -322,8 +353,7 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(dock).toBeVisible();
   await expect(panel).toHaveAttribute('data-approval-request-id', 'approval-dock-layout-continuation-e2e');
   await expect(panel).toBeFocused();
-  await expect(composerDock).toHaveAttribute('inert', '');
-  await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
+  await expectDockOverComposerContract(dock, composerDock);
 
   // At minimum height, scroll only the card body while header and decisions remain visible.
   await openWorkBoard();
