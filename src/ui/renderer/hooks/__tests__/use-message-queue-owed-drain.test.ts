@@ -1,0 +1,333 @@
+// @vitest-environment jsdom
+import "../../../../../test/renderer/setup.js";
+import { describe, it, expect, vi } from "vitest";
+import { renderHook, act } from "@testing-library/react";
+import { useMessageQueue, type UseMessageQueueParams } from "../use-message-queue.js";
+import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
+import { deferred } from "../../../../../test/renderer/helpers.js";
+
+type SendOptions = NonNullable<Parameters<UseMessageQueueParams["onAsk"]>[2]>;
+type GuideResult = { ok: true } | { ok: false; error: string };
+type Outcome = "accept" | "refuse" | "reject";
+
+interface Attempt {
+  text: string;
+  opts: SendOptions | undefined;
+  auto: boolean;
+  state: "pending" | "accepted" | "refused";
+  settle?: (outcome: Outcome) => void;
+}
+
+/** Drives the hook with scripted stream frames, guide replies, holds and adapter dispositions, and checks the
+ * delivery invariants on every send attempt. */
+function makeHarness() {
+  let emitFrame!: (event: ChatStreamEvent) => void;
+  const attempts: Attempt[] = [];
+  const violations: string[] = [];
+  const rows = new Map<string, string>();
+  const guides: { resolve: (value: GuideResult) => void; reject: (reason: Error) => void; settled: boolean }[] = [];
+  let blocked = false;
+  let streaming = true;
+  let sessionId = "session";
+  let foreignRunning = false;
+  let replaced = false;
+  let nextPolicy: "accept" | "pend" = "accept";
+  const label = (text: string) => [...rows.keys()].filter((key) => text.includes(rows.get(key) ?? "\0")).sort().join("+");
+
+  const makeOnAsk = (): UseMessageQueueParams["onAsk"] => (text, _intent, opts) => {
+    const auto = opts?.inputOrigin === "queue-auto";
+    if (auto && blocked) violations.push(`automatic send under hold: ${label(text)}`);
+    if (auto && foreignRunning) violations.push(`automatic send into a newer turn: ${label(text)}`);
+    for (const other of attempts) {
+      if (other.state !== "accepted" && other.state !== "pending") continue;
+      const overlap = label(text).split("+").filter((row) => row && label(other.text).split("+").includes(row));
+      if (overlap.length > 0) violations.push(`row ${overlap.join("+")} in two live or delivered sends`);
+    }
+    const attempt: Attempt = { text, opts, auto, state: "pending" };
+    attempts.push(attempt);
+    const policy = nextPolicy;
+    nextPolicy = "accept";
+    if (policy === "accept") {
+      attempt.state = "accepted";
+      opts?.onAccepted?.();
+      return undefined;
+    }
+    const delivery = deferred<void>();
+    attempt.settle = (outcome) => {
+      if (outcome === "accept") {
+        if (attempt.state === "pending") attempt.state = "accepted";
+        opts?.onAccepted?.();
+        delivery.resolve();
+      } else if (outcome === "refuse") {
+        if (attempt.state === "pending") attempt.state = "refused";
+        opts?.onRefused?.();
+        delivery.resolve();
+      } else {
+        if (attempt.state === "pending") attempt.state = "refused";
+        delivery.reject(new Error("send failed"));
+      }
+    };
+    return delivery.promise;
+  };
+
+  let onAsk = makeOnAsk();
+  const guide = {
+    inject: vi.fn((_text: string) => new Promise<GuideResult>((resolve, reject) => { guides.push({ resolve, reject, settled: false }); })),
+    onError: vi.fn(),
+  };
+  const subscribeStream = (handler: (event: ChatStreamEvent) => void) => { emitFrame = handler; return () => {}; };
+  type Props = { sessionId: string; streaming: boolean; blocked: boolean; onAsk: UseMessageQueueParams["onAsk"] };
+  const { result, rerender } = renderHook((props: Props) => useMessageQueue({
+    surface: "main", subscribeStream, composerRef: { current: null }, currentSessionId: props.sessionId,
+    question: "", attachments: [], streaming: props.streaming, setQuestion: () => {}, setAttachments: () => {},
+    onAsk: props.onAsk, guide, onAbort: vi.fn(), chatSubmitBlocked: props.blocked,
+  }), { initialProps: { sessionId, streaming, blocked, onAsk } });
+  const render = () => rerender({ sessionId, streaming, blocked, onAsk });
+  const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
+  // A disposition policy covers only the sends that start during the next step.
+  const step = (fn: () => void) => act(async () => { fn(); await flush(); nextPolicy = "accept"; });
+  const store = () => result.current.messageQueueStore;
+  const emit = (event: ChatStreamEvent) => step(() => emitFrame(event));
+  const livePending = () => attempts.filter((attempt) => attempt.state === "pending" && attempt.settle);
+
+  return {
+    add: (key: string) => step(() => { rows.set(key, `row-${key}-text`); store().add(`row-${key}-text`); }),
+    toolEnd: () => emit({ type: "tool_end" }),
+    done: () => step(() => { foreignRunning = false; emitFrame({ type: "done" }); }),
+    /** A turn this queue did not send is admitted. */
+    admitForeign: () => step(() => { foreignRunning = true; emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() }); }),
+    /** The newest pending send is admitted by the host; a no-op when no send is pending. */
+    admitPending: () => step(() => {
+      const attempt = livePending().at(-1);
+      const id = attempt?.opts?.queueDelivery?.sendRequestId;
+      if (id !== undefined) emitFrame({ type: "user_message", sendRequestId: id });
+    }),
+    guide: (outcome: Outcome) => step(() => {
+      const reply = guides.find((entry) => !entry.settled);
+      if (!reply) return;
+      reply.settled = true;
+      if (outcome === "accept") reply.resolve({ ok: true });
+      else if (outcome === "refuse") reply.resolve({ ok: false, error: "no-active-turn" });
+      else reply.reject(new Error("guide unavailable"));
+    }),
+    hold: (on: boolean) => step(() => { blocked = on; render(); }),
+    /** The caller re-renders with a fresh send callback, as the chat tile does on every render. */
+    refresh: () => step(() => { onAsk = makeOnAsk(); render(); }),
+    streamingEdge: () => step(() => { streaming = false; render(); streaming = true; render(); }),
+    replaceSession: () => step(() => { replaced = true; sessionId = `${sessionId}-next`; render(); }),
+    pendNext: () => { nextPolicy = "pend"; },
+    /** Settles the newest pending send; a no-op when none is pending. */
+    settle: (outcome: Outcome) => step(() => { livePending().at(-1)?.settle?.(outcome); }),
+    sendNow: (key: string) => step(() => {
+      const row = store().getPending().find((item) => item.text === rows.get(key));
+      if (row) result.current.handleMessageQueueSendNow(row);
+    }),
+    report: () => {
+      const accepted = attempts.filter((attempt) => attempt.state === "accepted");
+      const delivered = accepted.map((attempt) => label(attempt.text));
+      const items = store().getItems();
+      for (const key of rows.keys()) {
+        const text = rows.get(key) ?? "";
+        const sent = delivered.some((entry) => entry.split("+").includes(key));
+        const kept = items.some((item) => item.text === text);
+        if (!sent && !kept && !replaced) violations.push(`row ${key} lost`);
+        if (sent && items.some((item) => item.text === text && item.handedOffAs !== undefined)) violations.push(`row ${key} sent after guide hand-off`);
+      }
+      const pending = store().getPending().map((item) => label(item.text)).sort();
+      return { delivered, pending, violations };
+    },
+  };
+}
+
+type Harness = ReturnType<typeof makeHarness>;
+interface Row {
+  name: string;
+  script: (h: Harness) => Promise<void>;
+  /** Accepted sends on origin/main for the same script (measured; the floor). */
+  main: string[];
+  /** Accepted sends required now. */
+  expected: string[];
+}
+
+/** Turn 1 hands A to a guide and ends; turn 2 is admitted and ends while that guide reply is outstanding. */
+const olderGuideBehindNewerTurn = async (h: Harness, rowsDuringTurn2: string[] = []) => {
+  await h.add("A");
+  await h.toolEnd();
+  await h.done();
+  await h.admitForeign();
+  for (const key of rowsDuringTurn2) await h.add(key);
+  await h.done();
+};
+
+const rows: Row[] = [
+  // Original #883 symptom: the older guide reply settles after the newer turn completed with B queued.
+  ...(["accept", "refuse", "reject"] as const).map((outcome): Row => ({
+    name: `symptom: older guide ${outcome} after newer turn completes`,
+    script: async (h) => { await olderGuideBehindNewerTurn(h, ["B"]); await h.guide(outcome); },
+    main: [],
+    expected: outcome === "accept" ? ["B"] : ["A+B"],
+  })),
+  {
+    name: "symptom: hold across the older guide reply, released after",
+    script: async (h) => {
+      await h.add("A"); await h.toolEnd(); await h.done(); await h.admitForeign(); await h.add("B");
+      await h.hold(true); await h.done(); await h.guide("accept"); await h.hold(false);
+    },
+    main: ["B"],
+    expected: ["B"],
+  },
+  // rv1 / rv6 / rv7 / rv8 P3: the older guide reserved the only row through both completions.
+  ...(["accept", "refuse", "reject"] as const).map((outcome): Row => ({
+    name: `P3 sole reserved row: older guide ${outcome}`,
+    script: async (h) => { await olderGuideBehindNewerTurn(h); await h.guide(outcome); },
+    main: [],
+    expected: outcome === "accept" ? [] : ["A"],
+  })),
+  // rv2: B is added after the newer completion; only the guide's row is owed.
+  ...(["refuse", "reject", "accept"] as const).map((outcome): Row => ({
+    name: `rv2: row added after the newer done, older guide ${outcome}`,
+    script: async (h) => { await olderGuideBehindNewerTurn(h); await h.add("B"); await h.guide(outcome); },
+    main: [],
+    expected: outcome === "accept" ? [] : ["A"],
+  })),
+  {
+    name: "rv2: hold starts after the newer done, older guide refuses, then release",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h); await h.add("B"); await h.hold(true); await h.guide("refuse");
+      await h.hold(false);
+    },
+    main: [],
+    expected: ["A"],
+  },
+  // rv3: the resumed send is admitted, B is queued during its turn, and that turn's done precedes the send's settlement.
+  ...([false, true] as const).map((held): Row => ({
+    name: `rv3: resumed send's own done arrives before it settles${held ? " under a hold" : ""}`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h);
+      h.pendNext(); await h.guide("refuse");
+      await h.admitPending(); await h.add("B");
+      if (held) await h.hold(true);
+      await h.done(); await h.settle("accept");
+      if (held) await h.hold(false);
+    },
+    main: ["A+B"],
+    expected: ["A", "B"],
+  })),
+  // rv4: a different turn is admitted and completes while the resumed send is unadmitted; the send is then refused.
+  ...([false, true] as const).map((held): Row => ({
+    name: `rv4: newer turn completes during an unadmitted resumed send, then refusal${held ? " (hold released before)" : ""}`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h);
+      h.pendNext(); await h.guide("refuse");
+      await h.admitForeign(); await h.add("B");
+      if (held) await h.hold(true);
+      await h.done();
+      if (held) await h.hold(false);
+      await h.settle("refuse");
+    },
+    main: ["A+B"],
+    expected: ["A+B"],
+  })),
+  // rv5a: refused Send Now while a hold catches the running turn's done.
+  {
+    name: "rv5: refused Send Now under a hold keeps the interrupted turn's drain",
+    script: async (h) => {
+      await h.add("A"); await h.add("B");
+      h.pendNext(); await h.sendNow("A");
+      await h.hold(true); await h.done(); await h.settle("refuse"); await h.hold(false);
+    },
+    main: ["A+B"],
+    expected: ["A+B"],
+  },
+  // rv5b: same-turn guide, B pending at done, C added before the guide accepts.
+  {
+    name: "rv5: same-turn guide accepts with B pending at done and C added after",
+    script: async (h) => {
+      await h.add("A"); await h.toolEnd(); await h.add("B"); await h.done(); await h.add("C"); await h.guide("accept");
+    },
+    main: ["B+C"],
+    expected: ["B+C"],
+  },
+  // rv6: the resumed send is refused before admission; a later callback refresh pays the drain.
+  ...(["refuse", "reject"] as const).map((outcome): Row => ({
+    name: `rv6: resumed send ${outcome === "refuse" ? "refused" : "failed"}, then callback refresh`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle(outcome); await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+  })),
+  // rv7: the callback refresh (and the send's own optimistic streaming edge) lands while the resumed send is pending.
+  ...([false, true] as const).map((edge): Row => ({
+    name: `rv7: callback refresh during the resumed send, then refusal${edge ? " after its own streaming edge" : ""}`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept");
+      if (edge) await h.streamingEdge();
+      await h.refresh(); await h.settle("refuse");
+    },
+    main: ["B"],
+    expected: ["B"],
+  })),
+  // rv8: a newer turn is admitted and finishes while the resumed send holds B; the send is then settled.
+  {
+    name: "rv8: newer turn finishes during the resumed send, then refusal",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.done(); await h.settle("refuse");
+    },
+    main: ["B"],
+    expected: ["B"],
+  },
+  {
+    name: "rv8: newer turn still running at refusal, then finishes",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.settle("refuse"); await h.done();
+    },
+    main: ["B"],
+    expected: ["B"],
+  },
+  {
+    name: "rv8: newer turn finishes during the resumed send, then acceptance",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.done(); await h.settle("accept");
+    },
+    main: ["B"],
+    expected: ["B"],
+  },
+  {
+    name: "rv8: hold closed at refusal, released after",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.hold(true); await h.done();
+      await h.settle("refuse"); await h.hold(false);
+    },
+    main: ["B"],
+    expected: ["B"],
+  },
+  {
+    name: "rv8: session replaced before refusal",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.replaceSession(); await h.done();
+      await h.settle("refuse");
+    },
+    main: [],
+    expected: [],
+  },
+];
+
+describe("queue owed-drain event orders", () => {
+  it.each(rows)("$name", async ({ script, main, expected }) => {
+    const h = makeHarness();
+    await script(h);
+    const { delivered, violations } = h.report();
+    expect(violations).toEqual([]);
+    const sent = new Set(delivered.flatMap((entry) => entry.split("+")));
+    expect(main.flatMap((entry) => entry.split("+")).filter((row) => row && !sent.has(row))).toEqual([]);
+    expect(delivered).toEqual(expected);
+  });
+});
