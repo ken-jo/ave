@@ -9,6 +9,8 @@ import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home
 import { matchesMcpToolApprovalMemory, mcpToolApprovalCacheKey, isMcpToolApprovalScope } from "../shared/mcp-tool-approval.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { projectRootKey } from "../shared/project-identity.js";
+import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
+import { rethrowLocalityFailure } from "../shared/local-path-io.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import type {
   ApprovalMemory,
@@ -27,6 +29,7 @@ import { requireRunGrantKey, runGrantKeyOfSession } from "./run-grants.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 
+const FILE_WRITE_TOOLS = ["write_file", "edit_file", "multi_edit", "apply_patch"];
 let persistentWrites = createSerialQueue();
 
 export interface UserApprovalEntry {
@@ -192,7 +195,7 @@ function memoryEntryKey(
   workingDirectoryIdentity?: string,
 ): string {
   const identityTool = source === "builtin" && memoryKey.startsWith("file-write-path:")
-    && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(toolName)
+    && FILE_WRITE_TOOLS.includes(toolName)
     ? "file-write-path" : toolName;
   return scopeToWorkingDirectory(sha256Hex(canonicalStringify({
     version: "approval-memory-key/v2",
@@ -449,6 +452,28 @@ async function recordRunApproval(
   approvalGeneration += 1;
 }
 
+function fileWritePolicyPath(entry: UserApprovalEntry): string | undefined {
+  return entry.approvalCacheKey?.match(/^(?:write_file|edit_file|multi_edit):path:(.+)$/u)?.[1];
+}
+
+// Old rows store a digest as their map key. Path policy keys can show whether a deny targeted another file.
+function couldBeLegacyFileWriteDeny(
+  entry: UserApprovalEntry,
+  toolName: string,
+  trustOrigin: string | undefined,
+  sessionId: string | undefined,
+  targetKey: string | undefined,
+): boolean {
+  if (entry?.decision !== "deny" || entry.revokedAt ||
+      (entry.source !== undefined && entry.source !== "builtin") ||
+      (entry.toolName !== undefined && !FILE_WRITE_TOOLS.includes(entry.toolName)) ||
+      (entry.rememberBy === "args" && entry.toolName !== undefined && entry.toolName !== toolName) ||
+      (entry.trustOrigin !== undefined && entry.trustOrigin !== trustOrigin) ||
+      (entry.sessionId !== undefined && entry.sessionId !== sessionId)) return false;
+  const deniedTarget = projectRootKey(fileWritePolicyPath(entry));
+  return deniedTarget === undefined || targetKey === undefined || targetKey === deniedTarget;
+}
+
 // Look up an active (non-revoked) approval for the given triple. Fast path: checks the in-memory session store first. For persistent-scoped entries that survived a restart, falls through to the disk file. Returns null when no approval is found or the approval is revoked.
 export async function lookupUserDecision(
   toolName: string,
@@ -459,6 +484,7 @@ export async function lookupUserDecision(
   executionCwd?: string,
   sessionId?: string,
 ): Promise<UserApprovalEntry | null> {
+  const fileWritePath = source === "builtin" && FILE_WRITE_TOOLS.includes(toolName) ? approvalCacheKey?.legacyFileWritePath : undefined;
   const physicalScope = executionCwd !== undefined && isWindowsFileWriteMemory(approvalCacheKey?.memoryKey);
   const priorDirectoryIdentity = executionCwd === undefined ? undefined : captureApprovalWorkingDirectory(executionCwd).identity;
   const workingDirectoryIdentity = physicalScope
@@ -474,43 +500,72 @@ export async function lookupUserDecision(
     denyOnlyKeys.add(priorKey);
     if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(priorKey, sessionId));
   }
+  const addDenyKeys = (keyFor: (directory?: string) => string): void => {
+    const unscoped = keyFor();
+    denyOnlyKeys.add(unscoped);
+    denyOnlyKeys.add(globalEntryKey(unscoped));
+    for (const directory of new Set([workingDirectoryIdentity, priorDirectoryIdentity])) {
+      const scoped = directory === undefined ? unscoped : keyFor(directory);
+      denyOnlyKeys.add(scoped);
+      if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(scoped, sessionId));
+    }
+  };
+  const checkedSpellings = new Set<string>();
+  const addFileWriteSpelling = (path: string): void => {
+    if (checkedSpellings.has(path)) return;
+    checkedSpellings.add(path);
+    const suffix = `:${canonicalStringify({ scope: { kind: "path", path }, executionPlan: null })}`;
+    for (const prefix of ["file-write-path", toolName]) {
+      addDenyKeys((directory) => memoryEntryKey(toolName, source, trustOrigin, prefix + suffix, directory));
+    }
+    if (toolName !== "apply_patch") {
+      addDenyKeys((directory) => argsEntryKey(toolName, args, source, trustOrigin, `${toolName}:path:${path}`, directory));
+    }
+  };
   if (approvalCacheKey?.memoryKey !== undefined) {
-    const addDenyKeys = (keyFor: (directory?: string) => string): void => {
-      const unscoped = keyFor();
-      denyOnlyKeys.add(unscoped);
-      denyOnlyKeys.add(globalEntryKey(unscoped));
-      for (const directory of new Set([workingDirectoryIdentity, priorDirectoryIdentity])) {
-        const scoped = directory === undefined ? unscoped : keyFor(directory);
-        denyOnlyKeys.add(scoped);
-        if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(scoped, sessionId));
-      }
-    };
-    const legacyPolicyKeys = new Set([approvalCacheKey.key]);
     const legacyMemoryKey = approvalCacheKey.memoryKey;
     // Old per-tool path denies remain restrictive; old allows never widen to the shared identity.
-    if (source === "builtin" && legacyMemoryKey.startsWith("file-write-path:")
-      && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(toolName)) {
+    if (source === "builtin" && legacyMemoryKey.startsWith("file-write-path:") && FILE_WRITE_TOOLS.includes(toolName)) {
       const suffix = legacyMemoryKey.slice("file-write-path".length);
       addDenyKeys((directory) => memoryEntryKey(toolName, source, trustOrigin, toolName + suffix, directory));
-      const path = approvalCacheKey.legacyFileWritePath;
-      if (path !== undefined) {
-        const oldSuffix = `:${canonicalStringify({ scope: { kind: "path", path }, executionPlan: null })}`;
-        for (const prefix of ["file-write-path", toolName]) {
-          addDenyKeys((directory) => memoryEntryKey(toolName, source, trustOrigin, prefix + oldSuffix, directory));
-        }
-        if (toolName === "write_file") legacyPolicyKeys.add(`${toolName}:path:${path}`);
+      if (fileWritePath !== undefined) {
+        addFileWriteSpelling(fileWritePath);
+        addFileWriteSpelling(fileWritePath.replace(/^[a-z]:/iu, (drive) => drive.toUpperCase()));
+        addFileWriteSpelling(fileWritePath.replace(/^[a-z]:/iu, (drive) => drive.toLowerCase()));
       }
     }
+    addDenyKeys((directory) => argsEntryKey(toolName, args, source, trustOrigin, approvalCacheKey.key, directory));
     // Server tools had no policy key before per-tool scopes. Preserve those exact denials.
-    if (source === "mcp" && approvalCacheKey.scopeKind === "mcp-tool") legacyPolicyKeys.add(undefined);
-    for (const policyKey of legacyPolicyKeys) {
-      addDenyKeys((directory) => argsEntryKey(toolName, args, source, trustOrigin, policyKey, directory));
+    if (source === "mcp" && approvalCacheKey.scopeKind === "mcp-tool") {
+      addDenyKeys((directory) => argsEntryKey(toolName, args, source, trustOrigin, undefined, directory));
     }
   }
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);
   const globalKey = globalEntryKey(unscopedKey);
   const keys = [...denyOnlyKeys, key, globalKey];
-  const file = keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
+  const file = fileWritePath !== undefined || keys.some((candidate) => !sessionStore.has(candidate))
+    ? await readApprovalsFile() : undefined;
+  let unresolvedDeny = false;
+  if (fileWritePath !== undefined) {
+    const targetKey = projectRootKey(fileWritePath);
+    const couldRestrict = (entry: UserApprovalEntry) => couldBeLegacyFileWriteDeny(entry, toolName, trustOrigin, sessionId, targetKey);
+    const candidates = [
+      ...[...sessionStore.values()].filter(couldRestrict),
+      ...Object.entries(file?.approvals ?? {}).filter(([candidate, entry]) => !sessionStore.has(candidate) && couldRestrict(entry)).map(([, entry]) => entry),
+    ];
+    unresolvedDeny = candidates.length !== 0;
+    for (const candidate of candidates) {
+      const spelling = fileWritePolicyPath(candidate);
+      if (spelling === undefined || checkedSpellings.has(spelling) || projectRootKey(spelling) !== targetKey) continue;
+      try {
+        const native = resolvePhysicalFilesystemPath(fileWritePath, "", Number.POSITIVE_INFINITY);
+        if (resolvePhysicalFilesystemPath(spelling, "", Number.POSITIVE_INFINITY) === native) addFileWriteSpelling(spelling);
+      } catch (error) {
+        rethrowLocalityFailure(error);
+        // An unproved alias can only prevent reuse.
+      }
+    }
+  }
   const readActive = (candidate: string): UserApprovalEntry | null => {
     const entry = sessionStore.get(candidate) ?? file?.approvals[candidate];
     if (!entry || entry.revokedAt) return null;
@@ -532,11 +587,11 @@ export async function lookupUserDecision(
   if (global?.decision === "deny") return global;
   const conversation = sessionKey === undefined ? undefined : sessionStore.get(sessionKey);
   const unprovenScope = physicalScope && workingDirectoryIdentity === undefined;
-  const withheld = unprovenScope || sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
+  const withheld = unresolvedDeny || unprovenScope || sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
     && (withheld ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
-  if (unprovenScope) return null;
+  if (unresolvedDeny || unprovenScope) return null;
   // "Allow for this run" (tree node R): read only by a live member of that attended run, after the conversation row and before the saved
   // ones. Every deny was returned above. A turn that inherits no session allows reads none of the run's either.
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);

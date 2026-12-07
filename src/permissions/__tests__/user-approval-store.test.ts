@@ -639,9 +639,10 @@ describe("shared builtin file-write path memory", () => {
     await mkdir(first);
     await mkdir(second);
     const memory = pathMemory(join(TEST_HOME, "target.txt"));
+    const directory = process.platform === "win32" ? captureFileWriteApprovalDirectory(first) : captureApprovalWorkingDirectory(first);
+    if (directory === undefined) throw new Error("Fixture directory identity is unavailable");
     await recordApproval("write_file", '{}', "builtin", {
-      ...allow, approvalCacheKey: memory,
-      workingDirectoryIdentity: (process.platform === "win32" ? captureFileWriteApprovalDirectory(first)! : captureApprovalWorkingDirectory(first)).identity,
+      ...allow, approvalCacheKey: memory, workingDirectoryIdentity: directory.identity,
     });
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, first, SESSION)).not.toBeNull();
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, second, SESSION)).toBeNull();

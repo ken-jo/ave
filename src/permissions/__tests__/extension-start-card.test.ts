@@ -132,7 +132,7 @@ describe("the shared extension-start card", () => {
       await mkdir(permissions, { mode: 0o700 });
       const filePath = join(permissions, "extension-start-declines.json");
       await writeFile(filePath, "{", { mode: 0o600 });
-      const { wc, gate, notify, spawned } = waitingStarts([KEYS[0]!], ID, true);
+      const { wc, gate, notify, spawned } = waitingStarts(KEYS.slice(0, 1), ID, true);
       await settlePendingExtensionStarts(SESSION);
       expect(sentApprovalCards(wc)).toHaveLength(0);
       expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: KEYS[0] }), "decline-store-unavailable");

@@ -199,7 +199,8 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     const cwd = dir.toLowerCase().replaceAll("\\", "/");
     const otherProject = join(dirname(dir), basename(dir).toUpperCase());
     const nativeCapture = shellDirectory.captureShellWorkingDirectoryIdentity;
-    const physical = nativeCapture(cwd)!;
+    const physical = nativeCapture(cwd);
+    if (physical === undefined) throw new Error("Fixture directory identity is unavailable");
     // Model the two file IDs returned by a case-sensitive directory. This host's temp parent is case-insensitive.
     const directoryEvidence = vi.spyOn(shellDirectory, "captureShellWorkingDirectoryIdentity")
       .mockImplementation((path, batch) => path === otherProject
@@ -220,6 +221,38 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       directoryEvidence.mockRestore();
     }
   });
+
+  it.runIf(process.platform === "win32").each(["uppercase drive", "equivalent casing", "unproven casing"])(
+    "checks an older deny with %s before using a remembered write",
+    async (spelling) => {
+      const cwd = dir.toLowerCase().replaceAll("\\", "/");
+      const tool = new WriteFileTool();
+      const { run } = harness([tool], () => "allow-always", { reviewer: false });
+      const input = { path: "shared.txt", content: "saved" };
+      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
+      const args = canonicalStringify(input);
+      const trustOrigin = "llm-tool-arg";
+      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
+      const lookup = () => lookupUserDecision(tool.name, args, tool.source, trustOrigin, identity, cwd);
+      expect((await run("write_file", input, trustOrigin, cwd)).is_error).toBeUndefined();
+      expect(await lookup()).toMatchObject({ decision: "allow" });
+
+      const path = `${cwd}/${input.path}`;
+      const legacyPath = spelling === "uppercase drive" ? `${path.charAt(0).toUpperCase()}${path.slice(1)}` : path.toUpperCase();
+      const scope = { kind: "path", path: legacyPath };
+      await recordApproval(tool.name, args, tool.source, {
+        scope: "persistent", decision: "deny", nlJustification: null, verdictAtApproval: "low", trustOrigin,
+        approvalCacheKey: {
+          ...(spelling === "unproven casing" ? {} : { key: `write_file:path:${legacyPath}` }),
+          memoryKey: `file-write-path:${canonicalStringify({ scope, executionPlan: null })}`,
+        },
+      });
+      __resetSessionStoreForTest();
+      const remembered = await lookup();
+      if (spelling !== "unproven casing") expect(remembered).toMatchObject({ decision: "deny" });
+      else expect(remembered).toBeNull();
+    },
+  );
 
   /** The real web_fetch identity (keys + schema), with the network stubbed out. */
   function webFetch(execute = vi.fn(async () => ({ output: "ok", isError: false }))) {
