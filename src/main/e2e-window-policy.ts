@@ -1,5 +1,5 @@
 import { app } from "electron";
-import { beginFocusEmulation, isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { beginFocusEmulation, isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { isAppQuitRequested } from "./app-quit-intent.js";
 
 /**
@@ -9,7 +9,7 @@ import { isAppQuitRequested } from "./app-quit-intent.js";
  * render, report visible, and take page input through the protocol.
  */
 export function configureE2eWindowPolicy(): void {
-  if (app.isPackaged || !isBackgroundE2eRuntime()) return;
+  if (app.isPackaged || !isBackgroundWindowRuntime()) return;
   if (process.platform === "darwin") app.setActivationPolicy("prohibited");
   app.on("browser-window-created", (_event, window) => {
     window.setFocusable(false);

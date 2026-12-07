@@ -101,7 +101,7 @@ vi.mock("electron", async () => {
   return { View: NativeContainer, WebContentsView: NativePage };
 });
 vi.mock("../../e2e-window-presentation.js", () => ({
-  isBackgroundE2eRuntime: () => native.background,
+  isBackgroundWindowRuntime: () => native.background,
   whenFocusEmulated: vi.fn(async () => native.emulated),
 }));
 

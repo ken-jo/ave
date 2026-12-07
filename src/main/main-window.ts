@@ -4,7 +4,7 @@ import type { SafeThemePayload } from "../shared/host-theme-replay.js";
 import { app, ipcMain, nativeTheme, screen, shell, type IpcMainEvent, type WebContents } from "electron";
 import { createMainWindowHost, closeMainWindowUi, type MainWindow } from "./main-window-host.js";
 import { zoomLevelToZoomFactor } from "../shared/app-zoom.js";
-import { isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { bindAppWindowZoom } from "./app-zoom.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -139,8 +139,8 @@ export function createWindow(
     ...initialMainWindowBounds(),
     minWidth: MAIN_WINDOW_MIN_WIDTH,
     minHeight: MAIN_WINDOW_MIN_HEIGHT,
-    show: !isBackgroundE2eRuntime(),
-    focusable: !isBackgroundE2eRuntime(),
+    show: !isBackgroundWindowRuntime(),
+    focusable: !isBackgroundWindowRuntime(),
     icon: resolveAppIconPath(),
     title: app.name,
     autoHideMenuBar: false,
@@ -322,7 +322,7 @@ export async function loadMainInterface(win: MainWindow, reason: string) {
 export function showMainWindow(win: MainWindow): void {
   if (win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
-  if (isBackgroundE2eRuntime()) {
+  if (isBackgroundWindowRuntime()) {
     win.showInactive();
     return;
   }

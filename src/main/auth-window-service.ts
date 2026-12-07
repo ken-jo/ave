@@ -1,6 +1,6 @@
 import { approvalPresentationDenial, presentRequiredApproval } from "../permissions/approval-presentation.js";
 import { showNativeMessage } from "./desktop-approval-presentation.js";
-import { isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { rememberPluginAuthPartition } from "./plugin-auth-partition-tracker.js";
 export { wirePluginAuthPartitionPersistence, seedPluginAuthPartitions, rememberPluginAuthPartition, getTrackedPluginAuthPartitions, forgetTrackedPluginAuthPartitions } from "./plugin-auth-partition-tracker.js";
 // The host owns login-window lifecycle; plugins supply completion patterns and cookie-domain allowlists.
@@ -377,7 +377,7 @@ async function openAuthWindowInternal(
         `[auth-window:dedup] reusing in-flight visible auth window for partition=${effectivePartition} title=${windowTitle}`,
       );
       if (existing.window.isMinimized()) existing.window.restore();
-      if (isBackgroundE2eRuntime()) existing.window.showInactive();
+      if (isBackgroundWindowRuntime()) existing.window.showInactive();
       else existing.window.focus();
       return existing.promise;
     }
@@ -400,7 +400,7 @@ async function openAuthWindowInternal(
       // Native controls keep both login lanes independent of host IPC capabilities.
       ...authWindowChromeOptions(),
       // Explicit show:false suppresses initial display and later web-content focus while still permitting navigation and harvest.
-      show: showRequested && !isBackgroundE2eRuntime(),
+      show: showRequested && !isBackgroundWindowRuntime(),
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
@@ -420,7 +420,7 @@ async function openAuthWindowInternal(
     });
     return window;
   });
-  if (showRequested && isBackgroundE2eRuntime()) authWindow.showInactive();
+  if (showRequested && isBackgroundWindowRuntime()) authWindow.showInactive();
   // Centering only matters for visible windows; skip the geometry math when the caller asked for a hidden warmup.
   if (showRequested) centerAuthWindowOnScreen(authWindow);
   if (typeof authWindow.setMenu === "function") authWindow.setMenu(null);

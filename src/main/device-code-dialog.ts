@@ -6,7 +6,7 @@ import { t } from "../i18n/index.js";
 import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { markAsAuthOwned } from "./auth-window-registry.js";
-import { isBackgroundE2eRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
 
 function verificationUrl(raw: string): string {
   const url = new URL(raw);
@@ -112,7 +112,7 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         return effect();
       };
       const window = presentRequiredApproval(() => runPresentationTurn(() => new BrowserWindow({
-          parent, modal: !isBackgroundE2eRuntime(), show: false, width: 600, height: 470,
+          parent, modal: !isBackgroundWindowRuntime(), show: false, width: 600, height: 470,
           minWidth: 460, minHeight: 430, resizable: true, minimizable: false, maximizable: false,
           title: t("deviceCode.title"), autoHideMenuBar: true,
           webPreferences: { session: isolatedSession, sandbox: true, contextIsolation: true,

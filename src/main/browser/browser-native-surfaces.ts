@@ -14,7 +14,7 @@ import { guestFaviconSource } from "../../shared/browser-favicon.js";
 import type { BrowserTabBindRequest, BrowserTabBindResult } from "../../shared/browser-surface.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import { AVE_SIDE_BROWSER_PARTITION } from "../../shared/side-browser.js";
-import { isBackgroundE2eRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
+import { isBackgroundWindowRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
 import { attachMainWindowPage, mainWindowUiOrigin, type MainWindow } from "../main-window-host.js";
 import { subscribeBrowserGuestDestroyed } from "./browser-guest-lifecycle.js";
 
@@ -152,9 +152,9 @@ export class BrowserNativeSurfaceHost {
         } else this.gestures.set(windowId, { entry, epoch: entry.epoch, sequence: input.sequence, buttons: new Set([input.button]) });
       }
       if (input.type === "mouseDown" || input.type === "mouseWheel") {
-        if (!entry.owner.isFocused() && !isBackgroundE2eRuntime()) return this.rejectInput(windowId, input);
+        if (!entry.owner.isFocused() && !isBackgroundWindowRuntime()) return this.rejectInput(windowId, input);
         this.deps.userFocus(entry.contentsId, true);
-        if (input.type === "mouseDown" && !isBackgroundE2eRuntime()) entry.contents.focus();
+        if (input.type === "mouseDown" && !isBackgroundWindowRuntime()) entry.contents.focus();
       }
       if (!this.current(entry) || !entry.attached) return this.rejectInput(windowId, input);
       if (input.type === "mouseWheel") {
@@ -194,7 +194,7 @@ export class BrowserNativeSurfaceHost {
         entry.sequence = request.sequence;
       } else if (request.action === "focus") {
         if (!entry.attached || !this.ownerVisible(entry.owner)) return { ok: false, error: "native-surface-unavailable" };
-        if (isBackgroundE2eRuntime()) {
+        if (isBackgroundWindowRuntime()) {
           if (!await whenFocusEmulated(entry.contents) || !this.current(entry) || !entry.attached) return { ok: false, error: "native-surface-unavailable" };
           this.deps.userFocus(entry.contentsId, true);
         } else {
