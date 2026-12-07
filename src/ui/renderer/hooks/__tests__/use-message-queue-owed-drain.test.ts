@@ -4,7 +4,6 @@ import { describe, it, expect, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useMessageQueue, type UseMessageQueueParams } from "../use-message-queue.js";
 import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
-import { deferred } from "../../../../../test/renderer/helpers.js";
 
 type SendOptions = NonNullable<Parameters<UseMessageQueueParams["onAsk"]>[2]>;
 type GuideResult = { ok: true } | { ok: false; error: string };
@@ -52,22 +51,24 @@ function makeHarness() {
       opts?.onAccepted?.();
       return undefined;
     }
-    const delivery = deferred<void>();
+    let resolveDelivery!: () => void;
+    let rejectDelivery!: (reason: Error) => void;
+    const delivery = new Promise<void>((resolve, reject) => { resolveDelivery = resolve; rejectDelivery = reject; });
     attempt.settle = (outcome) => {
       if (outcome === "accept") {
         if (attempt.state === "pending") attempt.state = "accepted";
         opts?.onAccepted?.();
-        delivery.resolve();
+        resolveDelivery();
       } else if (outcome === "refuse") {
         if (attempt.state === "pending") attempt.state = "refused";
         opts?.onRefused?.();
-        delivery.resolve();
+        resolveDelivery();
       } else {
         if (attempt.state === "pending") attempt.state = "refused";
-        delivery.reject(new Error("send failed"));
+        rejectDelivery(new Error("send failed"));
       }
     };
-    return delivery.promise;
+    return delivery;
   };
 
   let onAsk = makeOnAsk();
@@ -85,7 +86,11 @@ function makeHarness() {
   const render = () => rerender({ sessionId, streaming, blocked, onAsk });
   const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
   // A disposition policy covers only the sends that start during the next step.
-  const step = (fn: () => void) => act(async () => { fn(); await flush(); nextPolicy = "accept"; });
+  const step = async (fn: () => void) => {
+    await act(async () => { fn(); await flush(); });
+    // Effects run when act settles, so the policy expires only after it.
+    nextPolicy = "accept";
+  };
   const store = () => result.current.messageQueueStore;
   const emit = (event: ChatStreamEvent) => step(() => emitFrame(event));
   const livePending = () => attempts.filter((attempt) => attempt.state === "pending" && attempt.settle);
@@ -134,7 +139,7 @@ function makeHarness() {
         if (sent && items.some((item) => item.text === text && item.handedOffAs !== undefined)) violations.push(`row ${key} sent after guide hand-off`);
       }
       const pending = store().getPending().map((item) => label(item.text)).sort();
-      return { delivered, pending, violations };
+      return { delivered, pending, violations, attempts: attempts.length };
     },
   };
 }
@@ -147,6 +152,8 @@ interface Row {
   main: string[];
   /** Accepted sends required now. */
   expected: string[];
+  /** Send attempts allowed, where the row bounds retries. */
+  maxAttempts?: number;
 }
 
 /** Turn 1 hands A to a guide and ends; turn 2 is admitted and ends while that guide reply is outstanding. */
@@ -309,6 +316,18 @@ const rows: Row[] = [
     expected: ["B"],
   },
   {
+    name: "bound: a refused resumed send is retried once, not on every callback refresh",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse");
+      h.pendNext(); await h.refresh(); await h.settle("refuse");
+      await h.refresh(); await h.refresh();
+    },
+    main: [],
+    expected: [],
+    maxAttempts: 2,
+  },
+  {
     name: "rv8: session replaced before refusal",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
@@ -321,13 +340,14 @@ const rows: Row[] = [
 ];
 
 describe("queue owed-drain event orders", () => {
-  it.each(rows)("$name", async ({ script, main, expected }) => {
+  it.each(rows)("$name", async ({ script, main, expected, maxAttempts }) => {
     const h = makeHarness();
     await script(h);
-    const { delivered, violations } = h.report();
+    const { delivered, violations, attempts } = h.report();
     expect(violations).toEqual([]);
     const sent = new Set(delivered.flatMap((entry) => entry.split("+")));
     expect(main.flatMap((entry) => entry.split("+")).filter((row) => row && !sent.has(row))).toEqual([]);
     expect(delivered).toEqual(expected);
+    if (maxAttempts !== undefined) expect(attempts).toBeLessThanOrEqual(maxAttempts);
   });
 });
