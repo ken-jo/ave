@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { AskUserQuestionCard, type AskUserQuestionRequest } from "./AskUserQuestionCard.js";
 import { focusIsFreeFor } from "./permissions/ApprovalDock.js";
 import type { AveApi } from "../types.js";
-import { TEST_IDS } from "../../../shared/test-ids.js";
+import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 
 export interface QuestionOverlayProps {
   api: AveApi;
@@ -22,6 +22,8 @@ export function QuestionOverlay({ api, requests, onResolved }: QuestionOverlayPr
 
     const focusFirstChoiceWhenExposed = () => {
       if (composer.inert || composer.getAttribute("aria-hidden") === "true") return;
+      // An approval card in this surface stays the topmost decision; it hands focus here when it closes.
+      if ((root.closest("[data-approval-scope]") ?? document).querySelector(testIdSelector(TEST_IDS.approvalDock))) return;
       if (root.contains(document.activeElement)) return;
       // The caret of a user typing in another tile stays where it is.
       if (!focusIsFreeFor(root)) return;

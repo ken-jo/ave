@@ -593,6 +593,66 @@ describe("ApprovalDock", () => {
     });
   });
 
+  describe("with a laid-out pane", () => {
+    // jsdom lays nothing out: the pane and its composer report the rects a real pane would.
+    let paneHeight = 800;
+    const composerHeight = 150;
+    let rects: { mockRestore: () => void } | undefined;
+    beforeEach(() => {
+      rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "pane") return new DOMRect(0, 0, 900, paneHeight);
+        if (this.hasAttribute("data-composer-placement")) return new DOMRect(0, paneHeight - composerHeight, 900, composerHeight);
+        return new DOMRect(0, 0, 0, 0);
+      });
+    });
+    afterEach(() => {
+      paneHeight = 800;
+      rects?.mockRestore();
+    });
+    const pane = (queue: ApprovalRequest[], onDecide = vi.fn()) => (
+      <main data-testid="pane" data-approval-scope>
+        <div data-composer-placement="bottom">
+          <textarea aria-label="Draft" placeholder="Messages wait until you answer the approval card" />
+        </div>
+        <ApprovalDock conversationLabel="conversation" queue={queue} onDecide={onDecide} />
+      </main>
+    );
+
+    it("stacks the card above its composer, which stays visible and usable while the card waits", async () => {
+      const onDecide = vi.fn();
+      const user = userEvent.setup();
+      const { getByTestId, getByRole, container } = render(pane([makeRequest()], onDecide));
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      const composer = container.querySelector("[data-composer-placement]") as HTMLElement;
+      await waitFor(() => expect(dock).toHaveAttribute("data-approval-dock-placement", "above-composer"));
+      expect(dock.style.bottom).toBe(`${composerHeight}px`);
+      expect(dock.style.maxHeight).toContain(`100% - ${composerHeight}px - 0.75rem`);
+      // The card took focus, and the composer it no longer covers is still there to use.
+      await waitFor(() => expect(dock.contains(document.activeElement)).toBe(true));
+      expect(composer).not.toHaveAttribute("inert");
+      expect(composer).not.toHaveAttribute("aria-hidden");
+      const draft = getByRole("textbox", { name: "Draft" });
+      expect(draft).toHaveAttribute("placeholder", "Messages wait until you answer the approval card");
+      await waitForApprovalArming();
+      await user.click(draft);
+      await user.keyboard("a d{Enter}");
+      expect(draft).toHaveFocus();
+      expect((draft as HTMLTextAreaElement).value.trimEnd()).toBe("a d");
+      expect(onDecide).not.toHaveBeenCalled();
+      expect(dock).toBeVisible();
+      expect(composer).not.toHaveAttribute("inert");
+    });
+
+    it("covers the composer only in a pane too short to hold both", async () => {
+      paneHeight = 250;
+      const { getByTestId, container } = render(pane([makeRequest()]));
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      const composer = container.querySelector("[data-composer-placement]") as HTMLElement;
+      expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+      await waitFor(() => expect(composer).toHaveAttribute("inert"));
+    });
+  });
+
   it("blockingSurfaceCovers: a card in the composer's own surface covers it, one in another surface does not, a modal always does", () => {
     render(
       <main data-testid={TEST_IDS.routeCanvas}>

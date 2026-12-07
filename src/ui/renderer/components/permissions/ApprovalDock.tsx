@@ -1,5 +1,5 @@
 import { chatSurface } from "../chat-surface.js";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
@@ -128,6 +128,44 @@ export function focusIsFreeFor(root: HTMLElement | null): boolean {
   return approvalScopeOf(root)?.contains(active) === true;
 }
 
+/** The least room, in rem, a card needs above the composer. A shorter pane falls back to covering the composer. */
+const MIN_CARD_SPACE_REM = 8;
+
+/** How far above its box's bottom edge the card sits so that its scope's composer stays visible, or `null` when it covers the
+ * composer: no composer is drawn, or the pane is too short to hold both. */
+function useComposerClearance(rootRef: { readonly current: HTMLElement | null }, active: boolean) {
+  const [clearance, setClearance] = useState<number | null>(null);
+  // Read by effects that run before the state above commits.
+  const stackedRef = useRef(false);
+  useLayoutEffect(() => {
+    stackedRef.current = false;
+    const root = rootRef.current;
+    if (!active || !root) return;
+    const box = (root.offsetParent as HTMLElement | null) ?? root.parentElement;
+    const composer = approvalScopeOf(root)?.querySelector<HTMLElement>("[data-composer-placement]") ?? null;
+    if (!box || !composer || !box.contains(composer)) {
+      setClearance(null);
+      return;
+    }
+    const measure = () => {
+      const boxRect = box.getBoundingClientRect();
+      const composerRect = composer.getBoundingClientRect();
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const above = Math.max(0, Math.round(boxRect.bottom - composerRect.top));
+      const fits = composerRect.height > 0 && boxRect.height - above >= MIN_CARD_SPACE_REM * rem;
+      stackedRef.current = fits;
+      setClearance(fits ? above : null);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [active, rootRef]);
+  return { clearance: active ? clearance : null, stackedRef };
+}
+
 function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
   return scope?.querySelector<HTMLElement>(testIdSelector(TEST_IDS.questionOverlay)) ?? null;
 }
@@ -173,6 +211,8 @@ export function ApprovalDock({
   const activeRequestIdRef = useRef<string | null>(requestId);
   activeRequestIdRef.current = requestId;
   const rootRef = useRef<HTMLElement>(null);
+  const { clearance, stackedRef } = useComposerClearance(rootRef, requestId !== null);
+  const stacked = clearance !== null;
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.
   const scopeRef = useRef<HTMLElement | null>(null);
@@ -252,9 +292,10 @@ export function ApprovalDock({
     previousRequestIdRef.current = requestId;
   }, [dockHadFocusBeforeRender, focusApprovalCard, requestId]);
 
-  // Leave an active draft editable until its text field loses focus.
+  // A card stacked above the composer leaves it visible and usable. One that covers it (a pane too short for both) obscures it,
+  // leaving an active draft editable until its text field loses focus.
   useEffect(() => {
-    if (requestId === null) return;
+    if (requestId === null || stacked || stackedRef.current) return;
     const canvas = approvalScopeOf(rootRef.current);
     if (!canvas) return;
 
@@ -297,7 +338,7 @@ export function ApprovalDock({
         else composer.setAttribute("aria-hidden", snapshot.ariaHidden);
       }
     };
-  }, [focusApprovalCard, requestId]);
+  }, [focusApprovalCard, requestId, stacked, stackedRef]);
 
   if (!request) return null;
 
@@ -328,10 +369,16 @@ export function ApprovalDock({
         left: "max(0.75rem, env(safe-area-inset-left, 0px))",
         right: "max(0.75rem, env(safe-area-inset-right, 0px))",
         width: "auto",
-        bottom: "max(0.75rem, env(safe-area-inset-bottom, 0px))",
-        maxHeight: "min(48dvh, 28rem, max(8rem, calc(100% - max(0.75rem, env(safe-area-inset-bottom, 0px)) - 0.75rem)))",
+        ...(stacked ? {
+          bottom: `${clearance}px`,
+          maxHeight: `min(48dvh, 28rem, calc(100% - ${clearance}px - 0.75rem))`,
+        } : {
+          bottom: "max(0.75rem, env(safe-area-inset-bottom, 0px))",
+          maxHeight: "min(48dvh, 28rem, max(8rem, calc(100% - max(0.75rem, env(safe-area-inset-bottom, 0px)) - 0.75rem)))",
+        }),
       }}
       data-testid={TEST_IDS.approvalDock}
+      data-approval-dock-placement={stacked ? "above-composer" : "over-composer"}
       data-signal="approval"
       data-overlay-position="bottom"
       data-approval-request-id={request.id}
