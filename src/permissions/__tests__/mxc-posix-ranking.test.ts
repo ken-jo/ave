@@ -3,8 +3,9 @@ import type { ContainerBackend } from "../../shared/container-platform.js";
 import { describe, expect, it } from "vitest";
 import {
   _assertPosixDenyOutcomesForTest, _rankPosixContainerRowsForTest,
-  PosixContainerPolicyError, posixExecutableReadRoot, rankPosixContainerRows, type PosixPolicyLookups, type PosixPolicyRefusal,
+  PosixContainerPolicyError, rankPosixContainerRows, type PosixPolicyLookups, type PosixPolicyRefusal,
 } from "../mxc-posix.js";
+import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyFloorRow, type PolicyGrantRow } from "../policy-model.js";
 
 const lookups: PosixPolicyLookups = {

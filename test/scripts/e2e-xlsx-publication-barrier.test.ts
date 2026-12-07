@@ -46,6 +46,8 @@ beforeAll(async () => {
   mkdirSync(join(checkout, "build"));
   writeFileSync(join(checkout, "build", "icon.png"), "icon");
   mkdirSync(join(checkout, "resources"));
+  mkdirSync(join(checkout, "node_modules", "dependency"), { recursive: true });
+  writeFileSync(join(checkout, "node_modules", "dependency", "index.js"), "module.exports = 1;\n");
   stageWindowsPathKindHelper(join(checkout, "resources"));
   sharedScript = join(scripts, "edit-xlsx.cjs");
   await build({ entryPoints: [resolve("src/skills/xlsx-edit-cli.ts")], outfile: sharedScript,
@@ -63,6 +65,8 @@ function expectSharedBuildUsable(): void {
   expect(readFileSync(sharedManifest)).toEqual(manifestBytes);
   configureHostResources({ resourcePath: join(checkout, "resources"), isPackaged: false });
   expect(isVerifiedHostScript(sharedScript)).toBe(true);
+  // Removing a copy unlinks its dependency link and never empties the checkout's install.
+  expect(readFileSync(join(checkout, "node_modules", "dependency", "index.js"), "utf8")).toBe("module.exports = 1;\n");
 }
 
 function leftoverBuilds(): string[] {
@@ -74,6 +78,7 @@ function faultyIo(fault: (operation: keyof FixtureBuildIo, path: string) => bool
   return {
     canonical: (path) => { if (fault("canonical", path)) throw new Error(`canonical fault ${path}`); return fileSystemIo.canonical(path); },
     copy: (source, target) => { if (fault("copy", target)) throw new Error(`copy fault ${target}`); fileSystemIo.copy(source, target); },
+    link: (target, path) => { if (fault("link", path)) throw new Error(`link fault ${path}`); fileSystemIo.link(target, path); },
     write: (path, bytes) => { if (fault("write", path)) throw new Error(`write fault ${path}`); fileSystemIo.write(path, bytes); },
     remove: (path) => { if (fault("remove", path)) throw new Error(`remove fault ${path}`); fileSystemIo.remove(path); },
   };
@@ -100,6 +105,8 @@ describe("workbook publication build", () => {
       const { projectRoot } = resolveRuntimePathsFromModuleUrl(pathToFileURL(fixture.mainEntry).href);
       expect(projectRoot).toBe(fixture.root);
       expect(readFileSync(join(projectRoot, "build", "icon.png"), "utf8")).toBe("icon");
+      // The unpackaged app resolves its container shell SDK under its own root.
+      expect(realpathSync.native(join(projectRoot, "node_modules"))).toBe(realpathSync.native(join(checkout, "node_modules")));
       configureHostResources({ resourcePath: join(projectRoot, "resources"), isPackaged: false });
       expect(hostScriptRuntimePaths()?.bundledScriptsDirectory).toBe(dirname(fixture.scriptPath));
       const argv = fixture.argv(process.execPath, workbookPath, requestPath);
@@ -165,6 +172,7 @@ describe("workbook publication build", () => {
     ["the root canonicalization", "canonical", ""],
     ["the build copy", "copy", join("dist", "src")],
     ["the resource copy", "copy", "resources"],
+    ["the dependency link", "link", "node_modules"],
     ["the prelude install", "write", "edit-xlsx.cjs"],
     ["the manifest install", "write", "manifest.json"],
   ] as const)("leaves the shared build usable when %s fails", (_name, operation, suffix) => {
@@ -186,6 +194,18 @@ describe("workbook publication build", () => {
     expect(() => prepareWorkbookPublicationBuild(malformed, join(root, "workspace"), record)).toThrow("outside its directory");
     expect(calls).toEqual([]);
     expect(existsSync(join(malformed, ".cache"))).toBe(false);
+  });
+
+  it("refuses a checkout without installed dependencies before any copy or write", () => {
+    const bare = join(root, "bare-checkout");
+    mkdirSync(join(bare, "dist", "skill-scripts"), { recursive: true });
+    writeFileSync(join(bare, "dist", "skill-scripts", "edit-xlsx.cjs"), producerBytes);
+    writeFileSync(join(bare, "dist", "skill-scripts", "manifest.json"), manifestBytes);
+    const calls: string[] = [];
+    const record = faultyIo((operation, path) => { calls.push(`${operation} ${path}`); return false; });
+    expect(() => prepareWorkbookPublicationBuild(bare, join(root, "workspace"), record)).toThrow("no installed dependencies");
+    expect(calls).toEqual([]);
+    expect(existsSync(join(bare, ".cache"))).toBe(false);
   });
 
   it("leaves the shared build usable when launch, teardown or a worker fails", () => {

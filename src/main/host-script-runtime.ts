@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { admitWindowsReparse, mapWindowsGenericRights, readWindowsDacls } from "../shared/windows-path-facts.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { getConfiguredHostResources, type HostResources } from "./host-resources.js";
+import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
 
 interface ScriptRuntimePaths { javascriptRuntime: string; bundledScriptsDirectory: string }
 interface ScriptRootSnapshot { device: bigint; inode: bigint; manifestDigest: string }
@@ -99,7 +100,11 @@ export function hostScriptInvocationReadPaths(
   if (!paths || !runtime || !script || runtime !== paths.javascriptRuntime || !isAbsolute(runtime) || !sameFile(runtime, paths.javascriptRuntime)
     || !isVerifiedHostScript(script)) return [];
   if (isWindowsWorkbookScript(script) && (windowsWorkbookOperand === undefined || windowsWorkbookOperand !== argv[2])) return [];
-  return [...new Set([runtime, realpathSync.native(runtime), dirname(realpathSync.native(runtime)), script])];
+  const real = realpathSync.native(runtime);
+  // A macOS app bundle's executable loads its frameworks from beside Contents/MacOS, so a confined start needs the
+  // bundle's Contents; elsewhere the runtime's own folder holds what it loads.
+  const runtimeRoot = process.platform === "darwin" ? posixExecutableReadRoot(real, "darwin") : dirname(real);
+  return [...new Set([runtime, real, runtimeRoot, script])];
 }
 
 export function isWindowsWorkbookScript(path: string | undefined): boolean {

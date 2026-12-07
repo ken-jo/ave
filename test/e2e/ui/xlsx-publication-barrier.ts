@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PUBLICATION_BARRIER_PRELUDE = String.raw`"use strict";
@@ -32,15 +32,26 @@ function digest(bytes: Uint8Array): string {
 export interface FixtureBuildIo {
   canonical(path: string): string;
   copy(source: string, target: string): void;
+  link(target: string, path: string): void;
   write(path: string, bytes: Uint8Array): void;
   remove(path: string): void;
 }
 
+/** The copy reaches the checkout's dependencies through this link; removal drops it alone, never what it points to. */
+const DEPENDENCY_LINK = "node_modules";
+
 export const fileSystemIo: FixtureBuildIo = {
   canonical: (path) => realpathSync.native(path),
   copy: (source, target) => cpSync(source, target, { recursive: true, errorOnExist: true, force: false }),
+  // A junction needs no privilege on Windows; elsewhere the type is ignored.
+  link: (target, path) => symlinkSync(target, path, "junction"),
   write: (path, bytes) => writeFileSync(path, bytes, { flag: "wx" }),
-  remove: (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5 }),
+  remove: (path) => {
+    // A recursive removal must not descend into the shared install, so the link goes first and on its own.
+    const link = join(path, DEPENDENCY_LINK);
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
+    rmSync(path, { recursive: true, force: true, maxRetries: 5 });
+  },
 };
 
 export interface FixtureDeadlines {
@@ -231,6 +242,7 @@ export function prepareWorkbookPublicationBuild(checkout: string, workspace: str
   // The host verifier's script name shape: a direct basename, so no copy can leave the disposable root.
   const invalid = Object.keys(manifest.scripts).find((entry) => !/^[a-z][a-z0-9-]*\.cjs$/.test(entry));
   if (invalid !== undefined) throw new Error(`Resource manifest names a script outside its directory: ${JSON.stringify(invalid)}`);
+  if (!existsSync(join(checkout, DEPENDENCY_LINK))) throw new Error("The checkout has no installed dependencies for its copy");
   const script = Buffer.concat([Buffer.from(PUBLICATION_BARRIER_PRELUDE), producer]);
   const preparedManifest = Buffer.from(`${JSON.stringify({ ...manifest,
     scripts: { ...manifest.scripts, [name]: digest(script) } }, null, 2)}\n`);
@@ -243,6 +255,9 @@ export function prepareWorkbookPublicationBuild(checkout: string, workspace: str
     io.copy(join(checkout, "dist", "src"), join(root, "dist", "src"));
     io.copy(join(checkout, "resources"), join(root, "resources"));
     if (existsSync(join(checkout, "build"))) io.copy(join(checkout, "build"), join(root, "build"));
+    // An unpackaged app finds the container shell SDK under its own root (mxcShellSupervisorLocation). Without it the
+    // copy boots with the shell container unavailable, runs the edit on the host and never journals its cells.
+    io.link(join(checkout, DEPENDENCY_LINK), join(root, DEPENDENCY_LINK));
     mkdirSync(scriptsDirectory());
     for (const entry of Object.keys(manifest.scripts)) {
       if (entry !== name) io.copy(join(sharedScripts, entry), join(scriptsDirectory(), entry));
