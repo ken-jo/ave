@@ -298,6 +298,7 @@ function LanguageSection() {
       <Segmented
         data-setting-id="appearance.language"
         aria-label={t("settings.appearance.language.title")}
+        wrap
         value={locale}
         onValueChange={(code) => { void save(() => setLocale(code)); }}
         options={visibleLocales.map((code) => ({

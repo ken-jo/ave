@@ -912,7 +912,7 @@ export function FileBrowserWorkspace({
             value,
             testId: `chat-side-panel-file-filter-${value}`,
             label: <>
-              {t(value === "all" ? "chatPreviewRail.fileFilterAll" : value === "changed" ? "chatPreviewRail.fileFilterChanged" : "chatPreviewRail.fileFilterSession")}
+              <span className="min-w-0 truncate">{t(value === "all" ? "chatPreviewRail.fileFilterAll" : value === "changed" ? "chatPreviewRail.fileFilterChanged" : "chatPreviewRail.fileFilterSession")}</span>
               {value !== "all" ? <span className="tabular-nums">{value === "changed" ? changes.changedFiles.length : changes.sessionFiles.length}</span> : null}
             </>,
           }))}

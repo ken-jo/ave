@@ -22,6 +22,8 @@ interface SegmentedProps<V extends string> extends Omit<HTMLAttributes<HTMLDivEl
   fill?: boolean;
   /** Extra classes for every option, such as a taller option for a two-line label. */
   optionClassName?: string;
+  /** Let the options flow onto more rows when the track runs out of width (a list of languages). */
+  wrap?: boolean;
 }
 
 const SIZE = {
@@ -32,14 +34,18 @@ const SIZE = {
 /**
  * A value track (docs/DESIGN.md, Depth): pick one of a few values in place. The track is a recess, the chosen option sits
  * on one raised plate that slides between options (Motion row 16), and the other options are flat. It is a radio group:
- * one tab stop on the chosen option, the arrow keys move and choose, Home and End jump. A control that swaps a panel is
- * a tab list (`tabs.tsx`), not this.
+ * one tab stop on the chosen option (the first enabled one when the value is missing or disabled), the arrow keys move
+ * and choose, Home and End jump. A disabled option is `aria-disabled`, not `disabled`: it stays focusable, so disabling
+ * the options while one has focus (a save in flight) never drops focus to the page. A control that swaps a panel is a
+ * tab list (`tabs.tsx`), not this.
  */
 export function Segmented<V extends string>({
-  value, onValueChange, options, size = "default", fill = false, optionClassName, className, onKeyDown, ...rest
+  value, onValueChange, options, size = "default", fill = false, wrap = false, optionClassName, className, onKeyDown, ...rest
 }: SegmentedProps<V>) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const plateRef = useSelectionPlate(listRef, value, "x");
+  const chosen = options.find((option) => option.value === value && !option.disabled);
+  const tabStop = chosen?.value ?? options.find((option) => !option.disabled)?.value ?? value;
   const choose = (next: SegmentedOption<V>) => {
     if (next.disabled) return;
     if (next.value !== value) onValueChange(next.value);
@@ -69,7 +75,7 @@ export function Segmented<V extends string>({
       role="radiogroup"
       data-depth="sink"
       data-depth-role="track"
-      className={cn("relative inline-flex items-center gap-0.5 rounded-md bg-sink p-0.5 shadow-(--depth-sink)", fill ? "flex w-full" : "w-fit", className)}
+      className={cn("relative inline-flex items-center gap-0.5 rounded-md bg-sink p-0.5 shadow-(--depth-sink)", fill ? "flex w-full" : "w-fit", wrap && "max-w-full flex-wrap", className)}
       onKeyDown={handleKeyDown}
       {...rest}
     >
@@ -92,17 +98,17 @@ export function Segmented<V extends string>({
             aria-checked={checked}
             aria-label={option["aria-label"]}
             title={option.title}
-            tabIndex={checked ? 0 : -1}
-            disabled={option.disabled}
+            tabIndex={option.value === tabStop ? 0 : -1}
+            aria-disabled={option.disabled || undefined}
             data-plate-id={option.value}
             data-value={option.value}
             data-state={checked ? "on" : "off"}
             data-testid={option.testId}
             onClick={() => choose(option)}
             className={cn(
-              "relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
+              "relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
               SIZE[size],
-              fill && "min-w-0 flex-1",
+              fill && "min-w-0 flex-1 overflow-hidden",
               optionClassName,
               checked ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}

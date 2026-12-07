@@ -86,9 +86,41 @@ describe("Segmented", () => {
         options={[{ value: "a", label: "A" }, { value: "b", label: "B", disabled: true }, { value: "c", label: "C" }]} />,
     );
     const [a, b] = screen.getAllByRole("radio");
-    expect(b).toBeDisabled();
+    expect(b).toHaveAttribute("aria-disabled", "true");
     if (!a) throw new Error("no first option");
     fireEvent.keyDown(a, { key: "ArrowRight" });
     expect(onChange).toHaveBeenLastCalledWith("c");
+  });
+
+  it("keeps one tab stop when the value is missing or disabled: the first enabled option", () => {
+    const options = [{ value: "a", label: "A", disabled: true }, { value: "b", label: "B" }, { value: "c", label: "C" }];
+    const { rerender } = render(<Segmented aria-label="Mode" value="gone" onValueChange={() => {}} options={options} />);
+    expect(screen.getAllByRole("radio").map((radio) => radio.tabIndex)).toEqual([-1, 0, -1]);
+    rerender(<Segmented aria-label="Mode" value="a" onValueChange={() => {}} options={options} />);
+    expect(screen.getAllByRole("radio").map((radio) => radio.tabIndex)).toEqual([-1, 0, -1]);
+  });
+
+  it("keeps focus on an option that becomes disabled (a save in flight) and ignores it until enabled", () => {
+    const onChange = vi.fn();
+    const options = (disabled: boolean) => [{ value: "a", label: "A", disabled }, { value: "b", label: "B", disabled }];
+    const { rerender } = render(<Segmented aria-label="Mode" value="a" onValueChange={onChange} options={options(false)} />);
+    const [a, b] = screen.getAllByRole("radio");
+    if (!a || !b) throw new Error("no options");
+    a.focus();
+    rerender(<Segmented aria-label="Mode" value="a" onValueChange={onChange} options={options(true)} />);
+    expect(document.activeElement).toBe(a);
+    expect(a).not.toHaveAttribute("disabled");
+    fireEvent.click(b);
+    fireEvent.keyDown(a, { key: "ArrowRight" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("wraps its options onto more rows when asked, and clips a filled option's label instead of overflowing", () => {
+    const { rerender } = render(<Segmented aria-label="Language" value="a" onValueChange={() => {}} wrap
+      options={[{ value: "a", label: "English" }, { value: "b", label: "한국어" }]} data-testid="track" />);
+    expect(classes(screen.getByTestId("track"))).toContain("flex-wrap");
+    rerender(<Segmented aria-label="Filter" value="a" onValueChange={() => {}} fill
+      options={[{ value: "a", label: "All" }, { value: "b", label: "Changed" }]} data-testid="track" />);
+    for (const radio of screen.getAllByRole("radio")) expect(classes(radio)).toEqual(expect.arrayContaining(["min-w-0", "overflow-hidden"]));
   });
 });
