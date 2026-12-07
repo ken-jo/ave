@@ -38,6 +38,37 @@ const DEV_STORE_KEY: Record<ComposerSurface, "__ave_message_queue_store__" | "__
   side: "__ave_side_chat_message_queue_store__",
 };
 
+/** Rows an owed drain may send: every pending row, or only a guide batch that was reserved when its turn ended. */
+type DrainScope = "all" | ReadonlySet<string>;
+/** `normal` is a payment main also makes; `early` pays a newer turn's debt at an older guide's reply; `retry` is the one
+ * replay of a refused early payment; `explicit` is Send Now, Esc or Cmd-Enter. */
+type DrainAttemptKind = "normal" | "early" | "retry" | "explicit";
+type DrainResume =
+  | { phase: "idle" }
+  /** A completed turn's drain is unpaid, waiting for the hold, a guide reply or an unadmitted start to clear. */
+  | { phase: "owed"; gen: number; scope: DrainScope }
+  /** An early payment was refused; the next trigger pays it once. */
+  | { phase: "released"; gen: number; scope: DrainScope };
+interface DrainInFlight {
+  phase: "in-flight";
+  kind: DrainAttemptKind;
+  /** The state a refusal returns to. */
+  resume: DrainResume;
+  /** A turn was admitted while this send was in flight. */
+  admitted: boolean;
+  /** A trigger arrived while this send was in flight; a refusal replays it once. */
+  latched: boolean;
+  /** A done arrived meanwhile: `contingent` is paid only after acceptance, `durable` after either outcome. */
+  after: "none" | "contingent" | "durable";
+}
+/** The queue's single drain owner: idle → owed → in-flight → idle | released → in-flight (retry) → idle. */
+type DrainState = DrainResume | DrainInFlight;
+const IDLE: DrainResume = { phase: "idle" };
+
+function mergeDrainScope(left: DrainScope, right: DrainScope): DrainScope {
+  return left === "all" || right === "all" ? "all" : new Set([...left, ...right]);
+}
+
 export interface UseMessageQueueParams {
   /** Which composer this queue belongs to — selects the dev/e2e store seam. */
   surface: ComposerSurface;
@@ -122,11 +153,19 @@ export function useMessageQueue({
   const draftIdentityRef = useRef(draftIdentity);
   draftIdentityRef.current = draftIdentity;
 
-  const queueAutoInflightRef = useRef(false);
+  const onAskRef = useRef(onAsk);
   const queueDeliveryEpochRef = useRef(0);
   const queueDeliveryInflightRef = useRef(new Map<string, () => void>());
+  /** Sole owner of the end-of-turn drain; see {@link DrainState}. */
+  const drainRef = useRef<DrainState>(IDLE);
+  /** Admission generation: advanced by every admitted turn, so a guide can tell whether a newer turn owns the debt. */
+  const admissionGenRef = useRef(0);
+  /** A turn this queue did not send is starting but not yet admitted; automatic delivery waits for it. */
+  const foreignStartRef = useRef({ active: false, token: 0 });
   /** A guide hand-off is awaiting its result — do not send the same items again. */
-  const guideFlushInflightRef = useRef<{ id: string; text: string; disposition?: "dropped" | "delivered" } | null>(null);
+  const guideFlushInflightRef = useRef<{
+    id: string; text: string; ids: ReadonlySet<string>; gen: number; disposition?: "dropped" | "delivered";
+  } | null>(null);
   /** The engine refused this turn's hand-off — stop retrying until the turn ends. */
   const guideFlushBlockedRef = useRef(false);
   const turnEpochRef = useRef(0);
@@ -136,7 +175,6 @@ export function useMessageQueue({
   // leaves its drain owed; the hold's release pays it.
   const chatSubmitBlockedRef = useRef(chatSubmitBlocked);
   chatSubmitBlockedRef.current = chatSubmitBlocked;
-  const heldDrainRef = useRef(false);
 
   const startQueueTurn = useCallback(() => {
     turnEpochRef.current += 1;
@@ -144,10 +182,150 @@ export function useMessageQueue({
     guideFlushBlockedRef.current = false;
   }, []);
 
+  const drain = useMemo(() => {
+    /** Run the owed drain if nothing blocks it. A trigger that arrives while a send is in flight is latched instead. */
+    function pump({ early = false }: { early?: boolean } = {}): void {
+      const state = drainRef.current;
+      if (state.phase === "in-flight") {
+        state.latched = true;
+        return;
+      }
+      if (state.phase === "idle") return;
+      if (chatSubmitBlockedRef.current || guideFlushInflightRef.current || foreignStartRef.current.active) return;
+      const kind: DrainAttemptKind = state.phase === "released" ? "retry" : early ? "early" : "normal";
+      drainRef.current = IDLE;
+      start({
+        kind,
+        ...(state.scope === "all" ? {} : { itemIds: state.scope }),
+        // Only an attempt main would not make returns its debt on refusal, so a refresh cannot loop on a refused send.
+        resume: kind === "early" ? { phase: "released", gen: state.gen, scope: state.scope } : IDLE,
+      });
+    }
+
+    function start({ kind, resume, deferSend = true, itemIds, intent, composerItemId }: {
+      kind: DrainAttemptKind;
+      resume: DrainResume;
+      deferSend?: boolean;
+      itemIds?: ReadonlySet<string>;
+      intent?: UserKeyboardIntentSnapshot;
+      composerItemId?: string;
+    }): void {
+      const reserveGroup = () => {
+        const pending = messageQueueStore.getPending().filter((item) => itemIds === undefined || itemIds.has(item.id));
+        const group = groupQueueItems(pending)[0];
+        return group ? messageQueueStore.reservePending(new Set(group.map((item) => item.id))) : null;
+      };
+      const firstReservation = reserveGroup();
+      if (!firstReservation) return;
+      const deliveryEpoch = ++queueDeliveryEpochRef.current;
+      const flight: DrainInFlight = { phase: "in-flight", kind, resume, admitted: false, latched: false, after: "none" };
+      drainRef.current = flight;
+      const send = async () => {
+        let accepted = false;
+        let heldBeforeNextGroup = false;
+        try {
+          let reservation: ReturnType<MessageQueueStore["reservePending"]> = firstReservation;
+          let first = true;
+          while (reservation && queueDeliveryEpochRef.current === deliveryEpoch) {
+            const group = reservation.items;
+            const reservationId = reservation.id;
+            startQueueTurn();
+            const appSource = queueAppSource(group);
+            const composerItem = group.find((item) => item.id === composerItemId);
+            const queued = group.filter((item) => item !== composerItem);
+            const text = [formatQueueInject(queued), ...(composerItem ? [composerItem.text] : [])].filter(Boolean).join("\n");
+            const interrupt = first && intent !== undefined;
+            const deliveryState: { disposition: "pending" | "accepted" | "refused"; accepted: boolean; sendRequestId: string } = {
+              disposition: "pending",
+              accepted: false,
+              sendRequestId: crypto.randomUUID(),
+            };
+            const accept = () => {
+              if (deliveryState.disposition !== "pending") return;
+              deliveryState.disposition = "accepted";
+              deliveryState.accepted = true;
+              messageQueueStore.commitReservation(reservationId);
+            };
+            const refuse = () => {
+              if (deliveryState.disposition !== "pending") return;
+              deliveryState.disposition = "refused";
+              messageQueueStore.releaseReservation(reservationId);
+            };
+            queueDeliveryInflightRef.current.set(deliveryState.sendRequestId, accept);
+            accepted = false;
+            try {
+              const delivery = onAskRef.current(text, interrupt ? intent : undefined, {
+                ...(interrupt ? { injectHint: "interrupt" as const } : { injectHint: "queue" as const, inputOrigin: "queue-auto" as const }),
+                ...(appSource === undefined ? {} : { appSource }),
+                queueDelivery: deliveryState,
+                onAccepted: accept,
+                onRefused: refuse,
+              });
+              if (delivery) await delivery;
+            } catch (error) {
+              refuse();
+              console.warn("[message-queue] delivery failed; items kept:", errorMessage(error));
+            } finally {
+              queueDeliveryInflightRef.current.delete(deliveryState.sendRequestId);
+              // An adapter that returned without a disposition did not prove delivery.
+              refuse();
+            }
+            if (deliveryState.disposition !== "accepted") return;
+            accepted = true;
+            first = false;
+            if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
+            if (chatSubmitBlockedRef.current) {
+              heldBeforeNextGroup = true;
+              return;
+            }
+            reservation = reserveGroup();
+          }
+        } finally {
+          if (queueDeliveryEpochRef.current === deliveryEpoch && drainRef.current === flight) settle(flight, accepted, heldBeforeNextGroup);
+        }
+      };
+      // Claim only this source group; later groups stay queued until their own send starts.
+      if (deferSend) queueMicrotask(() => { void send(); });
+      else void send();
+    }
+
+    function settle(flight: DrainInFlight, accepted: boolean, heldBeforeNextGroup: boolean): void {
+      const owedNow: DrainState = { phase: "owed", gen: admissionGenRef.current, scope: "all" };
+      if (accepted) {
+        // Acceptance is an admission: earlier debts are paid. A done seen meanwhile, or groups left behind a hold, owe anew.
+        drainRef.current = heldBeforeNextGroup || flight.after !== "none" ? owedNow : IDLE;
+        pump();
+        return;
+      }
+      drainRef.current = flight.after === "durable" ? owedNow : flight.resume;
+      if (flight.after === "durable" || flight.latched) pump();
+    }
+
+    return { pump, start };
+  }, [messageQueueStore, startQueueTurn]);
+
+  /** Mark a send this queue does not own as starting; automatic delivery waits until it is admitted or settles. */
+  const trackForeignStart = useCallback((delivery: void | Promise<void>) => {
+    const token = foreignStartRef.current.token + 1;
+    foreignStartRef.current = { active: true, token };
+    void Promise.resolve(delivery).catch(() => {}).finally(() => {
+      if (foreignStartRef.current.token !== token || !foreignStartRef.current.active) return;
+      foreignStartRef.current = { active: false, token };
+      drain.pump();
+    });
+  }, [drain]);
+
   useEffect(() => {
-    if (streaming && !previousStreamingRef.current) startQueueTurn();
+    if (streaming && !previousStreamingRef.current) {
+      // Our own send's optimistic stream start is not a foreign turn.
+      if (drainRef.current.phase !== "in-flight") foreignStartRef.current = { ...foreignStartRef.current, active: true };
+      startQueueTurn();
+    } else if (!streaming && previousStreamingRef.current && foreignStartRef.current.active) {
+      foreignStartRef.current = { ...foreignStartRef.current, active: false };
+      drain.pump();
+    }
     previousStreamingRef.current = streaming;
-  }, [streaming, startQueueTurn]);
+  }, [streaming, startQueueTurn, drain]);
 
   // dev/e2e runtime test hook — Playwright launches production-built renderer assets, so this must use preload runtime env
   // instead of build-time NODE_ENV.
@@ -176,9 +354,10 @@ export function useMessageQueue({
   );
   const resetQueue = useCallback(() => {
     messageQueueStore.clear();
-    heldDrainRef.current = false;
+    drainRef.current = IDLE;
+    admissionGenRef.current += 1;
+    foreignStartRef.current = { active: false, token: foreignStartRef.current.token + 1 };
     queueDeliveryEpochRef.current += 1;
-    queueAutoInflightRef.current = false;
     queueDeliveryInflightRef.current.clear();
     // The guide-flush refs are turn-scoped, and `done` is what normally clears
     // them. Switching sessions mid-turn means that `done` never arrives for
@@ -190,106 +369,17 @@ export function useMessageQueue({
 
   useEffect(() => { resetQueue(); }, [currentSessionId, resetQueue]);
 
-  const drainPendingQueue = useCallback(function drainPendingQueue({ deferSend = true, itemIds, intent, composerItemId }: {
-    deferSend?: boolean;
-    itemIds?: ReadonlySet<string>;
-    intent?: UserKeyboardIntentSnapshot;
-    composerItemId?: string;
-  } = {}) {
-    // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
-    if (!intent && chatSubmitBlockedRef.current) {
-      heldDrainRef.current = true;
-      return;
-    }
-    if (!intent && (queueAutoInflightRef.current || guideFlushInflightRef.current)) {
-      // Rows outside an in-flight guide batch stay owed the drain; the guide's completion runs it.
-      if (guideFlushInflightRef.current && messageQueueStore.getPending().length > 0) heldDrainRef.current = true;
-      return;
-    }
-    const reserveGroup = () => {
-      const pending = messageQueueStore.getPending().filter((item) => itemIds === undefined || itemIds.has(item.id));
-      const group = groupQueueItems(pending)[0];
-      return group ? messageQueueStore.reservePending(new Set(group.map((item) => item.id))) : null;
-    };
-    const firstReservation = reserveGroup();
-    if (!firstReservation) return;
-    const deliveryEpoch = ++queueDeliveryEpochRef.current;
-    queueAutoInflightRef.current = true;
-    const send = async () => {
-      let lastDeliveryAccepted = false;
-      try {
-        let reservation: ReturnType<MessageQueueStore["reservePending"]> = firstReservation;
-        let first = true;
-        while (reservation && queueDeliveryEpochRef.current === deliveryEpoch) {
-          const group = reservation.items;
-          const reservationId = reservation.id;
-          startQueueTurn();
-          const appSource = queueAppSource(group);
-          const composerItem = group.find((item) => item.id === composerItemId);
-          const queued = group.filter((item) => item !== composerItem);
-          const text = [formatQueueInject(queued), ...(composerItem ? [composerItem.text] : [])].filter(Boolean).join("\n");
-          const interrupt = first && intent !== undefined;
-          const deliveryState: { disposition: "pending" | "accepted" | "refused"; accepted: boolean; sendRequestId: string } = {
-            disposition: "pending",
-            accepted: false,
-            sendRequestId: crypto.randomUUID(),
-          };
-          const accept = () => {
-            if (deliveryState.disposition !== "pending") return;
-            deliveryState.disposition = "accepted";
-            deliveryState.accepted = true;
-            messageQueueStore.commitReservation(reservationId);
-          };
-          const refuse = () => {
-            if (deliveryState.disposition !== "pending") return;
-            deliveryState.disposition = "refused";
-            messageQueueStore.releaseReservation(reservationId);
-          };
-          queueDeliveryInflightRef.current.set(deliveryState.sendRequestId, accept);
-          lastDeliveryAccepted = false;
-          try {
-            const delivery = onAsk(text, interrupt ? intent : undefined, {
-              ...(interrupt ? { injectHint: "interrupt" as const } : { injectHint: "queue" as const, inputOrigin: "queue-auto" as const }),
-              ...(appSource === undefined ? {} : { appSource }),
-              queueDelivery: deliveryState,
-              onAccepted: accept,
-              onRefused: refuse,
-            });
-            if (delivery) await delivery;
-          } catch (error) {
-            refuse();
-            console.warn("[message-queue] delivery failed; items kept:", errorMessage(error));
-          } finally {
-            queueDeliveryInflightRef.current.delete(deliveryState.sendRequestId);
-            // An adapter that returned without a disposition did not prove delivery.
-            refuse();
-          }
-          if (deliveryState.disposition !== "accepted") return;
-          lastDeliveryAccepted = true;
-          first = false;
-          if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
-          if (chatSubmitBlockedRef.current) {
-            heldDrainRef.current = true;
-            return;
-          }
-          reservation = reserveGroup();
-        }
-      } finally {
-        if (queueDeliveryEpochRef.current === deliveryEpoch) {
-          queueAutoInflightRef.current = false;
-          if (intent && lastDeliveryAccepted && completedTurnEpochRef.current === turnEpochRef.current) drainPendingQueue();
-        }
-      }
-    };
-    // Claim only this source group; later groups stay queued until their own send starts.
-    if (deferSend) queueMicrotask(() => { void send(); });
-    else void send();
-  }, [messageQueueStore, onAsk, startQueueTurn]);
+  /** An explicit delivery (Send Now, Esc, Cmd-Enter) supersedes an automatic flight; a refusal restores the earlier debt. */
+  const sendExplicitly = useCallback((options: { itemIds?: ReadonlySet<string>; intent: UserKeyboardIntentSnapshot; composerItemId?: string }) => {
+    const state = drainRef.current;
+    const resume: DrainResume = state.phase === "in-flight" ? state.resume : state;
+    drain.start({ kind: "explicit", resume, deferSend: false, ...options });
+  }, [drain]);
 
   /** Keep rows until guide acceptance; serialize flushes and stop retrying refusals until turn end, when queued text can
    * drain as a fresh turn. */
   const flushQueueViaGuide = useCallback(function flushQueueViaGuide(itemIds?: ReadonlySet<string>) {
-    if (!guide || queueAutoInflightRef.current || chatSubmitBlockedRef.current) return;
+    if (!guide || drainRef.current.phase === "in-flight" || chatSubmitBlockedRef.current) return;
     if (guideFlushInflightRef.current || guideFlushBlockedRef.current) return;
     const batchIds = itemIds ?? new Set(messageQueueStore.getPending().map((item) => item.id));
     const reservation = messageQueueStore.reservePending(batchIds);
@@ -297,7 +387,10 @@ export function useMessageQueue({
     const count = reservation.items.length;
     const formatted = formatQueueInject(reservation.items);
     const turnEpoch = turnEpochRef.current;
-    const handoff = { id: reservation.id, text: formatted, disposition: undefined as "dropped" | "delivered" | undefined };
+    const handoff = {
+      id: reservation.id, text: formatted, ids: new Set(reservation.items.map((item) => item.id)), gen: admissionGenRef.current,
+      disposition: undefined as "dropped" | "delivered" | undefined,
+    };
     guideFlushInflightRef.current = handoff;
     void (async () => {
       let accepted = false;
@@ -330,23 +423,22 @@ export function useMessageQueue({
         messageQueueStore.settleReservation(reservation.id);
         if (guideFlushInflightRef.current === handoff) {
           guideFlushInflightRef.current = null;
-          if (completedTurnEpochRef.current === turnEpoch) {
-            // A done frame may have arrived while these rows were reserved. Retry its drain only if no newer turn owns the surface;
-            // a drain owed to rows outside this batch covers every pending row.
-            queueMicrotask(() => {
-              if (turnEpochRef.current === turnEpoch && completedTurnEpochRef.current === turnEpoch) {
-                const owed = heldDrainRef.current;
-                heldDrainRef.current = false;
-                drainPendingQueue({ deferSend: false, ...(accepted && !owed ? { itemIds: batchIds } : {}) });
-              }
-            });
-          } else if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
+          const state = drainRef.current;
+          // A completion of this guide's own turn owes every pending row once the reply did not deliver the batch.
+          if (!accepted && state.phase === "owed" && state.gen === handoff.gen) state.scope = "all";
+          if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
             queueMicrotask(() => flushQueueViaGuide(batchIds));
+          } else {
+            // The reply settles a drain owed while these rows were reserved. One owed by a newer turn is paid early.
+            queueMicrotask(() => {
+              const owed = drainRef.current;
+              drain.pump({ early: owed.phase === "owed" && owed.gen !== handoff.gen });
+            });
           }
         }
       }
     })();
-  }, [messageQueueStore, guide, t, drainPendingQueue]);
+  }, [messageQueueStore, guide, t, drain]);
 
   useEffect(() => {
     const unsub = subscribeStream((ev) => {
@@ -359,7 +451,16 @@ export function useMessageQueue({
         return;
       }
       if (ev.type === "user_message") {
-        heldDrainRef.current = false;
+        // An admitted turn supersedes every earlier debt; its own done owes afresh.
+        admissionGenRef.current += 1;
+        foreignStartRef.current = { ...foreignStartRef.current, active: false };
+        const state = drainRef.current;
+        if (state.phase === "in-flight") {
+          state.admitted = true;
+          state.resume = IDLE;
+        } else {
+          drainRef.current = IDLE;
+        }
         startQueueTurn();
         return;
       }
@@ -403,19 +504,40 @@ export function useMessageQueue({
         // turn 종료 시 큐 잔존 항목 → 새 user message 로 자동 inject.
         // inputOrigin "queue-auto" 사용 — chat.ts validator 가 userActivation
         // 검사 우회 (IPC stream context = user gesture 밖).
-        // re-entrancy guard (critic Round 2 M4): inflight inject 중 재 done
-        // event 무시 — rapid done sequence 시 cascade race 방지.
-        drainPendingQueue();
+        const state = drainRef.current;
+        if (state.phase === "in-flight") {
+          // A done during a send is paid by that send's acceptance. It survives a refusal only when a hold caught it or a
+          // newer turn was admitted during the send; otherwise it is the trailing frame of the turn the send replaces.
+          if (chatSubmitBlockedRef.current || state.admitted) {
+            state.after = "durable";
+            state.latched = true;
+          } else if (state.after === "none") {
+            state.after = "contingent";
+          }
+          return;
+        }
+        foreignStartRef.current = { ...foreignStartRef.current, active: false };
+        // With nothing pending behind an outstanding guide, only that batch is owed (it drains if the reply does not deliver it).
+        const handoff = guideFlushInflightRef.current;
+        const scope: DrainScope = chatSubmitBlockedRef.current || !handoff || messageQueueStore.getPending().length > 0
+          ? "all"
+          : handoff.ids;
+        drainRef.current = {
+          phase: "owed",
+          gen: admissionGenRef.current,
+          scope: state.phase === "idle" ? scope : mergeDrainScope(state.scope, scope),
+        };
+        drain.pump();
       }
     });
     return unsub;
-  }, [subscribeStream, flushQueueViaGuide, messageQueueStore, drainPendingQueue, startQueueTurn, isCurrentTurnEvent, resetQueue]);
+  }, [subscribeStream, flushQueueViaGuide, messageQueueStore, drain, startQueueTurn, isCurrentTurnEvent, resetQueue]);
 
+  // Hold release and a refreshed send callback are drain triggers; automatic sends use the latest committed callback.
   useEffect(() => {
-    if (chatSubmitBlocked || !heldDrainRef.current) return;
-    heldDrainRef.current = false;
-    drainPendingQueue();
-  }, [chatSubmitBlocked, drainPendingQueue]);
+    onAskRef.current = onAsk;
+    if (!chatSubmitBlocked) drain.pump();
+  }, [chatSubmitBlocked, onAsk, drain]);
 
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves
   // Escape as abort only.
@@ -425,8 +547,8 @@ export function useMessageQueue({
       return;
     }
     if (chatSubmitBlocked) return;
-    drainPendingQueue({ deferSend: false, intent: captureComposerKeyboardIntent() });
-  }, [messageQueueStore, onAbort, drainPendingQueue, chatSubmitBlocked]);
+    sendExplicitly({ intent: captureComposerKeyboardIntent() });
+  }, [messageQueueStore, onAbort, sendExplicitly, chatSubmitBlocked]);
 
   // composer Enter morph — busy = queue.add, idle = onAsk 직행. ⌘⏎ = 즉시 주입 (LLM abort + 큐 selected + 현재 입력).
   const handleComposerSend = useCallback(
@@ -455,13 +577,12 @@ export function useMessageQueue({
       } else {
         // Idle: 직행 전송
         startQueueTurn();
-        if (appSource === undefined) void onAsk(text, intent);
-        else void onAsk(text, undefined, { appSource });
+        trackForeignStart(appSource === undefined ? onAsk(text, intent) : onAsk(text, undefined, { appSource }));
       }
     },
     [
       question, appSource, attachments, streaming, messageQueueStore, onAsk,
-      setQuestion, setAttachments, interceptSubmit, chatSubmitBlocked, startQueueTurn,
+      setQuestion, setAttachments, interceptSubmit, chatSubmitBlocked, startQueueTurn, trackForeignStart,
     ],
   );
 
@@ -480,11 +601,12 @@ export function useMessageQueue({
       const taken = messageQueueStore.takeAll(new Set(selected.map((item) => item.id)));
       const combined = [formatQueueInject(taken), text].filter(Boolean).join("\n");
       queueDeliveryEpochRef.current += 1;
-      queueAutoInflightRef.current = false;
+      const state = drainRef.current;
+      if (state.phase === "in-flight") drainRef.current = state.resume;
       setQuestion("");
       startQueueTurn();
-      void onAsk(combined, captureComposerKeyboardIntent(), { injectHint: "interrupt",
-        ...(source === undefined ? {} : { appSource: source }) });
+      trackForeignStart(onAsk(combined, captureComposerKeyboardIntent(), { injectHint: "interrupt",
+        ...(source === undefined ? {} : { appSource: source }) }));
       return;
     }
     let composerItem: MessageQueueItem | undefined;
@@ -498,14 +620,15 @@ export function useMessageQueue({
     }
     const itemIds = new Set([...selected.map((item) => item.id), ...(composerItem ? [composerItem.id] : [])]);
     setQuestion("");
-    drainPendingQueue({ deferSend: false, itemIds, intent: captureComposerKeyboardIntent(), composerItemId: composerItem?.id });
-  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, drainPendingQueue, startQueueTurn, onAsk, chatSubmitBlocked]);
+    sendExplicitly({ itemIds, intent: captureComposerKeyboardIntent(), ...(composerItem ? { composerItemId: composerItem.id } : {}) });
+  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, sendExplicitly, startQueueTurn, onAsk, chatSubmitBlocked,
+    trackForeignStart]);
 
   // Queue delivery waits like draft submit while a turn-parking approval is pending.
   const handleMessageQueueSendNow = useCallback((item: MessageQueueItem) => {
     if (chatSubmitBlocked) return;
-    drainPendingQueue({ deferSend: false, itemIds: new Set([item.id]), intent: captureComposerKeyboardIntent() });
-  }, [drainPendingQueue, chatSubmitBlocked]);
+    sendExplicitly({ itemIds: new Set([item.id]), intent: captureComposerKeyboardIntent() });
+  }, [sendExplicitly, chatSubmitBlocked]);
 
   // ESC 우선순위
   //   1. 모달 (Radix Dialog [data-state="open"]) → 모달이 가로챔 (defensive)
