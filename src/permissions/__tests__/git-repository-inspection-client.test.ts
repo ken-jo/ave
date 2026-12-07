@@ -129,6 +129,21 @@ describe("repository inspection worker", () => {
     expect(actual).toEqual(expected);
   });
 
+  it("returns both pinned git directories for a linked checkout", async () => {
+    const checkout = join(root, "linked");
+    const commonDirectory = join(cwd, ".git");
+    const gitDirectory = join(commonDirectory, "worktrees", "linked");
+    mkdirSync(checkout);
+    mkdirSync(gitDirectory, { recursive: true });
+    writeFileSync(join(checkout, ".git"), `gitdir: ${gitDirectory}\n`);
+    writeFileSync(join(gitDirectory, "gitdir"), `${join(checkout, ".git")}\n`);
+    writeFileSync(join(gitDirectory, "commondir"), "../..\n");
+    writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/main\n");
+    const { actual, expected } = await inspectInBothThreads(checkout);
+    expect(expected).toMatchObject({ gitDirectory, commonDirectory, hasWorktreeAdministration: true });
+    expect(actual).toEqual(expected);
+  });
+
   it("refuses unsupported root spelling", async () => {
     for (const path of ["relative", "", "invalid\0cwd"]) expect(await client.inspectGitRepositoryAsync(path)).toBeNull();
   });

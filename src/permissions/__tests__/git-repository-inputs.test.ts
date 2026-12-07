@@ -466,7 +466,8 @@ describe("checked repository metadata inputs", () => {
     const { admin, checkout, common } = registerLinkedWorktree();
     const repository = inspectGitRepository(checkout);
     expect(repository).toMatchObject({ gitDirectory: admin, workTree: checkout, commonDirectory: common });
-    expect(gitReadOnlyEnvironment({ git_common_dir: "ignored" }, repository!, join(root, "absent-index"))).toMatchObject({
+    if (repository === null) throw new Error("Expected verified linked metadata");
+    expect(gitReadOnlyEnvironment({ git_common_dir: "ignored" }, repository, join(root, "absent-index"))).toMatchObject({
       GIT_DIR: admin, GIT_COMMON_DIR: common, GIT_WORK_TREE: checkout,
     });
   });
@@ -478,7 +479,7 @@ describe("checked repository metadata inputs", () => {
     if (defect === "linked common") {
       const outside = join(root, "common-pointer");
       fs.renameSync(commonPointer, outside);
-      // Model a Windows reparse point without requiring symlink privileges.
+      // Use a junction so the fixture can run without symlink privileges.
       fs.mkdirSync(join(root, "outside-directory"));
       fs.symlinkSync(join(root, "outside-directory"), commonPointer, "junction");
     }

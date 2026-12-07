@@ -56,7 +56,10 @@ function isInspectionResult(value: unknown): value is GitRepositoryInputs | null
     && result.referenceBackend === "files" && typeof result.stateFingerprint === "string"
     && (result.statusSupported === undefined || result.statusSupported === true)
     && (result.remoteListingSupported === undefined || result.remoteListingSupported === true)
-    && Object.keys(result).every(key => ["gitDirectory", "workTree", "referenceBackend", "stateFingerprint", "statusSupported", "remoteListingSupported"].includes(key));
+    && (result.commonDirectory === undefined || typeof result.commonDirectory === "string" && result.hasWorktreeAdministration === true)
+    && (result.hasWorktreeAdministration === undefined || result.hasWorktreeAdministration === true)
+    && Object.keys(result).every(key => ["gitDirectory", "workTree", "referenceBackend", "stateFingerprint", "statusSupported",
+      "remoteListingSupported", "commonDirectory", "hasWorktreeAdministration"].includes(key));
 }
 
 function workerEntry(): string {

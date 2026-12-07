@@ -179,7 +179,7 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
   const evidence: [string, string, string][] = [];
   const requestedGitDirectory = join(workTree, ".git");
   const marker = nativeWindows ? admitGitPaths([requestedGitDirectory])?.[0] : requestedGitDirectory;
-  if (marker !== requestedGitDirectory || !nativeWindows && process.platform === "win32" && !areOrdinaryWindowsPaths([marker])) return null;
+  if (marker === undefined || !nativeWindows && process.platform === "win32" && !areOrdinaryWindowsPaths([marker])) return null;
   const readStat = (path: string) => nativeWindows
     ? localFs.lstatBigint(ordinaryLocalRoute(path).verdict) : lstatSync(path, { bigint: true });
   const markerStat = readStat(marker);

@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { aveHome } from "../shared/ave-home.js";
+import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isHostGitWorkspaceAvailable } from "../shared/host-git.js";
 import { resolveHostGit, supportsVerifiedHostGit, WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../shared/host-git-executable.js";
 import { runWorkspaceGitProbe } from "../shared/host-git-probe.js";
@@ -23,6 +25,7 @@ import { inspectVerifiedReadInputs, type VerifyReadPaths } from "./rules/verifie
 import { proveVerifiedLauncherArgv } from "./rules/verified-launcher-argv.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { encodedPowerShellExecutionReason } from "./rules/powershell-encoded-command.js";
+import { isOwnStageWorkspacePath } from "./stage-workspace-binding.js";
 import { matchesShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { VerifiedNativePlan } from "./rules/verified-native-plan.js";
 
@@ -35,7 +38,7 @@ interface VerifiedState {
   readonly plan: VerifiedNativePlan;
   readonly executionPlan?: HostShellExecutionPlan;
 }
-interface HostReadOptions { readonly canRead: VerifyReadPaths }
+interface HostReadOptions { readonly canRead: VerifyReadPaths; readonly sessionId?: string | undefined }
 
 const issued = new WeakMap<VerifiedShellCommand, VerifiedState>();
 const repositoryProbeResults = new WeakMap<VerifiedShellCommand, boolean>();
@@ -92,6 +95,24 @@ async function provenWindowsGitRoute(): Promise<{ git: ProvenWindowsInstallation
   return git && bash ? { git, bash } : undefined;
 }
 
+// Compare the already-inspected checkout against the live physical Ave home.
+function gitHomeLocation(workTree: string): "outside" | "stage" | "home" {
+  const home = aveHome();
+  const realHome = tryNativeRealpath(home);
+  const suffix = relative(realHome ?? home, workTree);
+  const segments = suffix.split(sep);
+  if (isAbsolute(suffix) || segments[0] === "..") return "outside";
+  const namespace = process.platform === "win32" ? segments[0]?.toLowerCase() : segments[0];
+  return realHome !== undefined && namespace === "worktrees" && segments.length >= 3 ? "stage" : "home";
+}
+
+function isStageWorktreeGitRead(argv: readonly string[]): boolean {
+  return argv.length === 2 && argv[1] === "status"
+    || argv.length === 4 && argv[1] === "show" && argv[2] === "--no-patch" && argv[3] === "HEAD"
+    || argv.length === 4 && argv[1] === "log" && argv[2] === "-n" && argv[3] === "3"
+    || argv.length === 5 && argv[1] === "diff" && argv[2] === "--name-status";
+}
+
 /** A cancelled preparation issues no plan; the caller observes the same signal. */
 async function proveNative(argv: readonly string[], cwd: string, signal: AbortSignal | undefined, hostRead: HostReadOptions | undefined, dialect: VerifiedShellIdentity["dialect"]): Promise<VerifiedNativePlan | undefined> {
   if (encodedPowerShellExecutionReason(argv) !== null) return undefined;
@@ -113,7 +134,11 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (signal?.aborted || repository === null) return undefined;
   const commonDirectory = repository.commonDirectory;
   const hasWorktreeAdministration = commonDirectory !== undefined || repository.hasWorktreeAdministration === true;
-  if (hasWorktreeAdministration && (!metadata || !hostRead || !VERIFIED_WORKTREE_COMMANDS.has(argv[1]!))) return undefined;
+  if (hasWorktreeAdministration && (!metadata || !hostRead || !VERIFIED_WORKTREE_COMMANDS.has(argv[1] ?? ""))) return undefined;
+  const homeLocation = hasWorktreeAdministration ? gitHomeLocation(repository.workTree) : "outside";
+  const isOwnStage = () => isOwnStageWorkspacePath(hostRead?.sessionId, repository.workTree);
+  const stageWorktree = commonDirectory !== undefined && homeLocation === "stage" && isStageWorktreeGitRead(argv) && isOwnStage();
+  if (homeLocation !== "outside" && !stageWorktree || commonDirectory !== undefined && gitHomeLocation(commonDirectory) !== "outside") return undefined;
   const inspectCommon = () => commonDirectory === undefined ? undefined
     : inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal);
   const commonMetadata = await inspectCommon();
@@ -133,7 +158,9 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const indexFile = index?.path ?? join(dirname(executable), ".ave-readonly-index");
   if (!index && !await isAbsent(indexFile) || signal?.aborted) return undefined;
   const available = () => isHostGitWorkspaceAvailable(repository.workTree)
-    && (commonDirectory === undefined || isHostGitWorkspaceAvailable(commonDirectory))
+    && (commonDirectory === undefined || isHostGitWorkspaceAvailable(commonDirectory) && gitHomeLocation(commonDirectory) === "outside")
+    && (!hasWorktreeAdministration || gitHomeLocation(repository.workTree) === homeLocation)
+    && (!stageWorktree || isOwnStage())
     && (!windowsRoute || windowsRoute.git.stillCurrent() && windowsRoute.bash.stillCurrent());
   const revalidateLaunch = windowsRoute ? async () => {
     const [git, bash] = await Promise.all([windowsRoute.git.revalidate(), windowsRoute.bash.revalidate()]);
@@ -185,6 +212,7 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
     args: Object.freeze([...repositoryArgs, ...readArgs]),
     environment: Object.freeze(prepareEnvironment({})), prepareEnvironment,
     ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null || hasWorktreeAdministration,
+      ...(stageWorktree ? { stageWorktree: true as const } : {}),
       ...(windowsRoute ? { bashExecutable: windowsRoute.bash.executable } : {}) }) } : {}),
     available, revalidateLaunch, assertExecutableCurrent, resultRefusal,
     ...(index && windowsRoute && hooksPath && metadata ? {
@@ -337,9 +365,10 @@ function stateFor(handle: VerifiedShellCommand | undefined, identity: VerifiedSh
       matchesShellWorkingDirectoryIdentity(state.identity.cwd, state.plan.hostRead.cwd)) ? state : undefined;
 }
 
-export function hasVerifiedHostRead(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, executionPlan: HostShellExecutionPlan): boolean {
+export function hasVerifiedHostRead(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, executionPlan: HostShellExecutionPlan, stageWorktreeOnly = false): boolean {
   const state = stateFor(handle, identity);
   return state?.executionPlan === executionPlan && state.plan.hostRead !== undefined
+    && (!stageWorktreeOnly || state.plan.hostRead.stageWorktree === true)
     && (handle === undefined || repositoryProbeResults.get(handle) !== false);
 }
 
