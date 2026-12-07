@@ -525,6 +525,8 @@ describe("powerShellMxcCommandLine", () => {
     const encodedCwd = Buffer.from(windowsCwd, "utf16le").toString("base64");
     expect(script).toContain(`[System.Convert]::FromBase64String('${encodedCwd}')`);
     expect(script.endsWith(`\n${command}`)).toBe(true);
+    // The container console would otherwise start on the OEM code page.
+    expect(script.startsWith("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n")).toBe(true);
     expect(line).not.toContain("pwsh");
   });
 });
