@@ -58,6 +58,7 @@
     ],
     "out-of-process": [
       "src/__tests__/packaging-discipline-source.test.ts",
+      "src/__tests__/sacrificial-host-ready.test.ts",
       "src/__tests__/tsx-child-env.test.ts",
       "src/api/__tests__/tailnet-surface-server.test.ts",
       "src/plugins/runtime/__tests__/sandbox-withdrawal-real.test.ts",
