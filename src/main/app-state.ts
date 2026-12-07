@@ -2,7 +2,7 @@ import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
 import type { AppServices } from "../boot.js";
-import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import { trackApprovalRendererResponsiveness, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type GitMarketplaceDeepLink } from "../shared/git-marketplace.js";
 
 // Broadcast only to live main windows, never all windows, which includes remote-content viewers.
@@ -10,7 +10,7 @@ import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type GitMarketpla
 export type MainWindowRole = "primary" | "secondary";
 
 // Capture native identities while the window is live; closed handlers cannot read them.
-const mainWindows = new Map<MainWindow, { id: number; surface: WebContents; onDestroyed: () => void }>();
+const mainWindows = new Map<MainWindow, { id: number; surface: WebContents; onDestroyed: () => void; stopTrackingResponsiveness: () => void }>();
 let focusedMainWindowId: number | null = null;
 let primaryMainWindowId: number | null = null;
 // Main window ids, least to most recently focused (opening counts as focus).
@@ -58,7 +58,7 @@ export function registerMainWindow(win: MainWindow, role: MainWindowRole): void 
     primaryMainWindowId = id;
   }
   const onDestroyed = (): void => unregisterMainWindow(win);
-  mainWindows.set(win, { id, surface, onDestroyed });
+  mainWindows.set(win, { id, surface, onDestroyed, stopTrackingResponsiveness: trackApprovalRendererResponsiveness(surface) });
   // Publish the successor before any per-request destruction listener hands off cards.
   surface.once?.("destroyed", onDestroyed);
   recordFocus(id);
@@ -67,7 +67,8 @@ export function registerMainWindow(win: MainWindow, role: MainWindowRole): void 
 export function unregisterMainWindow(win: MainWindow): void {
   const entry = mainWindows.get(win);
   if (!entry) return;
-  const { id, surface, onDestroyed } = entry;
+  const { id, surface, onDestroyed, stopTrackingResponsiveness } = entry;
+  stopTrackingResponsiveness();
   surface.off?.("destroyed", onDestroyed);
   mainWindows.delete(win);
   const historyIndex = focusHistory.indexOf(id);
@@ -143,7 +144,8 @@ export function sideChatOwnerWindow(): MainWindow | null {
 
 // @internal test-only reset for isolated module-state tests.
 export function resetMainWindowsForTests(): void {
-  for (const { surface, onDestroyed } of mainWindows.values()) {
+  for (const { surface, onDestroyed, stopTrackingResponsiveness } of mainWindows.values()) {
+    stopTrackingResponsiveness();
     surface.off?.("destroyed", onDestroyed);
     updateApprovalSurface({ kind: "release-owner", surface });
   }

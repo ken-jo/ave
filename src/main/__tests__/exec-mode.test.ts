@@ -27,6 +27,8 @@ import { ApprovalGate } from "../../permissions/approval-gate.js";
 import type { PermissionManager } from "../../permissions/permission-manager.js";
 import type { SettingsService } from "../../data/settings-store.js";
 import type { ConversationLoop, TurnResult } from "../../engine/conversation-loop.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
+import { t } from "../../i18n/index.js";
 import {
   isIssuedUnattendedTurnAuthority,
   issueAuthorizationRequiredControl,
@@ -722,6 +724,23 @@ describe("runExecTurn — headless approvals", () => {
 
     expect(harness.stderr.text()).toContain("auto-denied approval req-1 tool=bash");
     expect(harness.stdout.text()).not.toContain("auto-denied");
+  });
+
+  it("preserves the explicit ask notice and keeps the missing-rule guidance", async () => {
+    const harness = makeDeps();
+    const explicitAskNotice = "A person must approve this request. Run it in an attended session.";
+    harness.runTurn.mockImplementationOnce(async (_prompt, callbacks) => {
+      const { onToolEnd } = callbacks as TurnCallbacks;
+      const missingGrant = { groupId: "exec", toolUseId: "missing", displayOrder: 0, hostDenial: "no-approver" as const };
+      const explicitAsk = { ...missingGrant, toolUseId: "ask", displayOrder: 1, hostDenialReason: "rule-ask-no-approver" as const };
+      onToolEnd?.("bash", t("be_executor.headlessShellNoApprover"), true, missingGrant, undefined, 0);
+      onToolEnd?.("bash", explicitAskNotice, true, explicitAsk, undefined, 0);
+      return COMPLETED_TURN;
+    });
+
+    await runExecTurn(harness.deps, turnRequest({ output: "json" }));
+
+    expect(harness.stderr.lines()).toEqual([t("be_executor.headlessShellNoApprover"), explicitAskNotice]);
   });
 
   it("rejects a gate that was not constructed for headless execution", async () => {

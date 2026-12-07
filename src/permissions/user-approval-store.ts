@@ -21,6 +21,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld } from "../shared/turn-extension-policy.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
+import { isProjectFileEdit } from "./decision-pipeline.js";
 import { requireRunGrantKey, runGrantKeyOfSession } from "./run-grants.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
@@ -109,6 +110,7 @@ export interface ApprovalCacheKeyIdentity {
   readonly key?: string;
   readonly memoryKey?: string;
   readonly canonicalMemoryKey?: string;
+  readonly lowercaseDriveMemoryKey?: string;
   /** Retains restrictive argument decisions written before this scope had a policy key. */
   readonly scopeKind?: "mcp-tool";
 }
@@ -140,8 +142,12 @@ export function approvalCacheKeyIdentity(
   const canonicalPath = fileWritePath === undefined ? undefined : uppercaseDriveLetter(fileWritePath);
   const canonicalMemoryKey = canonicalPath === undefined || canonicalPath === fileWritePath ? undefined
     : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: canonicalPath }, executionPlan: null });
+  const lowercasePath = fileWritePath?.replace(/^[A-Z]:(?=[/\\])/u, (drive) => drive.toLowerCase());
+  const lowercaseDriveMemoryKey = lowercasePath === undefined || lowercasePath === fileWritePath ? undefined
+    : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: lowercasePath }, executionPlan: null });
   return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
     ...(canonicalMemoryKey === undefined ? {} : { canonicalMemoryKey }),
+    ...(lowercaseDriveMemoryKey === undefined ? {} : { lowercaseDriveMemoryKey }),
     ...(memory.scope.kind === "mcp-tool" ? { scopeKind: "mcp-tool" as const } : {}),
   });
 }
@@ -458,6 +464,7 @@ export async function lookupUserDecision(
   approvalCacheKey?: ApprovalCacheKeyIdentity,
   executionCwd?: string,
   sessionId?: string,
+  projectAllowOnly: boolean | "routine-project" = false,
 ): Promise<UserApprovalEntry | null> {
   const workingDirectoryIdentity = executionCwd === undefined
     ? undefined
@@ -511,8 +518,23 @@ export async function lookupUserDecision(
     if (canonicalUnscopedKey !== canonicalKey) denyOnlyKeys.add(canonicalUnscopedKey);
     savedKeys.push(canonicalKey, globalEntryKey(canonicalUnscopedKey));
   }
+  const projectWriteMemoryKey = projectAllowOnly && source === "builtin" &&
+    workingDirectoryIdentity !== undefined && isProjectFileEdit({ name: toolName, source })
+    ? approvalCacheKey?.memoryKey : undefined;
+  const lowercaseDriveMemoryKey = projectWriteMemoryKey === undefined ? undefined : approvalCacheKey?.lowercaseDriveMemoryKey;
+  const lowercaseProjectKey = lowercaseDriveMemoryKey === undefined ? undefined
+    : memoryEntryKey(toolName, source, trustOrigin, lowercaseDriveMemoryKey, workingDirectoryIdentity);
+  const alternateDriveMemoryKey = projectWriteMemoryKey === undefined ? undefined
+    : approvalCacheKey?.canonicalMemoryKey ?? lowercaseDriveMemoryKey;
+  const legacyProjectWriteKey = (memoryKey: string, origin: string | undefined): string =>
+    memoryEntryKey(toolName, source, origin, toolName + memoryKey.slice("file-write-path".length), workingDirectoryIdentity);
+  if (alternateDriveMemoryKey !== undefined) {
+    denyOnlyKeys.add(legacyProjectWriteKey(alternateDriveMemoryKey, trustOrigin));
+  }
   const keys = [...denyOnlyKeys, ...savedKeys];
-  const file = keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
+  if (lowercaseProjectKey !== undefined) keys.push(lowercaseProjectKey);
+  const scanRoutineProject = projectAllowOnly === "routine-project" && projectWriteMemoryKey !== undefined;
+  const file = scanRoutineProject || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
     const entry = sessionStore.get(candidate) ?? file?.approvals[candidate];
     if (!entry || entry.revokedAt) return null;
@@ -531,11 +553,33 @@ export async function lookupUserDecision(
   for (const entry of saved) {
     if (entry?.decision === "deny") return entry;
   }
+  const lowercaseProject = lowercaseProjectKey === undefined ? null : readActive(lowercaseProjectKey);
+  if (lowercaseProject?.scope === "persistent" && lowercaseProject.decision === "deny") return lowercaseProject;
   const conversation = sessionKey === undefined ? undefined : sessionStore.get(sessionKey);
   const withheld = sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
-    && (withheld ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
+    && (withheld || projectAllowOnly ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
+  if (projectAllowOnly) {
+    const [rawProject, , canonicalProject] = saved;
+    const projectApproval = [rawProject, canonicalProject, lowercaseProject].find((entry) => entry?.scope === "persistent") ?? null;
+    if (!scanRoutineProject || file === undefined) return projectApproval;
+    // Check the project-scoped target key using the origin recorded when the owner approved it.
+    const routineMemoryKeys = [projectWriteMemoryKey, approvalCacheKey?.canonicalMemoryKey, lowercaseDriveMemoryKey];
+    let routineApproval: UserApprovalEntry | null = null;
+    for (const [candidate, entry] of Object.entries(file.approvals)) {
+      if (entry.scope !== "persistent" ||
+          !routineMemoryKeys.some((memoryKey) => memoryKey !== undefined &&
+            candidate === memoryEntryKey(toolName, source, entry.trustOrigin, memoryKey, workingDirectoryIdentity))) continue;
+      const active = readActive(candidate);
+      if (active?.scope !== "persistent") continue;
+      if (active.decision === "deny") return null;
+      if (alternateDriveMemoryKey !== undefined && routineMemoryKeys.some((memoryKey) =>
+        memoryKey !== undefined && readActive(legacyProjectWriteKey(memoryKey, entry.trustOrigin))?.decision === "deny")) return null;
+      routineApproval ??= active;
+    }
+    return projectApproval ?? routineApproval;
+  }
   // "Allow for this run" (tree node R): read only by a live member of that attended run, after the conversation row and before the saved
   // ones. Every deny was returned above. A turn that inherits no session allows reads none of the run's either.
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);

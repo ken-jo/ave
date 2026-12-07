@@ -1,8 +1,11 @@
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
+import { onTestFinished, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { t } from "../../i18n/index.js";
 import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { ToolExecutor } from "../executor.js";
@@ -12,18 +15,21 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { markCodeCheckpointUnavailable, restoreCodeCheckpoint, trackCodeCheckpointChild, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
-import { approvalCacheKeyFor, ARGS_APPROVAL_MEMORY } from "../pipeline/display-mask.js";
-import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import { approvalCacheKeyFor, approvalIdentityFor, ARGS_APPROVAL_MEMORY } from "../pipeline/display-mask.js";
+import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, revokeApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import type { ExecuteOptions } from "../executor-contract.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { RoutineEngine } from "../../routines/routine-engine.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 describe("checkpointed project file writes", () => {
   let root: string, project: string, sessionId: string;
-  let manager: PermissionManager, executor: ToolExecutor;
+  let manager: PermissionManager, executor: ToolExecutor, registry: ToolRegistry;
   const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "allow-once" as const }));
+  const hasToolApprovalRecipient = vi.fn<(sessionId: string | undefined) => boolean>();
   beforeEach(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-project-write-")));
     project = join(root, "project");
@@ -32,18 +38,378 @@ describe("checkpointed project file writes", () => {
     sessionId = randomUUID();
     __resetSessionStoreForTest();
     requestAndWait.mockClear();
-    const registry = new ToolRegistry();
+    hasToolApprovalRecipient.mockReset().mockReturnValue(true);
+    registry = new ToolRegistry();
     for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
     manager = new PermissionManager(join(root, "permissions.json"));
     // These checkpoint fixtures exercise Allow writes; fresh installs select Default.
     manager.setMode("default");
-    executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never, undefined);
+    executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait, hasToolApprovalRecipient } as never, undefined);
   });
   afterEach(async () => {  vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await rm(root, { recursive: true, force: true }); });
   const run = (name: string, input: Record<string, unknown>, opts: Partial<ExecuteOptions> = {}) => executor.executeAll([{ id: randomUUID(), name, input }], {
     sessionId, executionCwd: project, permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [] }, ...opts,
   });
   const turn = <T>(fn: () => Promise<T>) => withCodeCheckpoint({ sessionId, messageId: "turn" }, fn);
+
+
+  describe("headless project edits", () => {
+    const context = { trustOrigin: "user-keyboard" as const, headless: true };
+    const savedEdit = async () => manager.addRulePersist({ action: "allow", pattern: "Edit(**)" },
+      { kind: "project", projectCwd: project });
+    const remember = async (path: string, scope: "persistent" | "session",
+      trustOrigin: "user-keyboard" | "llm-tool-arg" = context.trustOrigin, decision: "allow" | "deny" = "allow") => {
+      const input = { path, content: scope === "session" || !path.startsWith(project) ? "headless write" : "approved" };
+      const identity = await approvalIdentityFor(new WriteFileTool(), input, project, undefined, sessionId);
+      const key = approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory);
+      await recordApproval("write_file", canonicalStringify(input), "builtin", {
+        decision, scope, ...(scope === "persistent" ? { projectCwd: project } : { sessionId }),
+        workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
+        approvalCacheKey: key,
+        verdictAtApproval: "high", nlJustification: null, trustOrigin,
+      });
+      return { args: canonicalStringify(input), key };
+    };
+    const write = async (path: string, extra: Partial<NonNullable<ExecuteOptions["permissionContext"]>> = {}) =>
+      (await turn(() => run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, ...extra } })))[0];
+
+    it.each([true, false])("requires fresh approval for a Strict routine wake write (live recipient %s)", async live => {
+      manager.setMode("strict");
+      hasToolApprovalRecipient.mockReturnValue(live);
+      const path = join(project, "notes.txt");
+      await remember(path, "session");
+      const result = await turnExtensionPolicyContext.run({
+        allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+      }, () => write(path, { headless: false, approvalSurface: "interactive" }));
+      if (live) {
+        expect(requestAndWait).toHaveBeenCalledTimes(1);
+        expect(result.is_error, String(result.content)).toBeFalsy();
+        expect(await readFile(path, "utf8")).toBe("headless write");
+      } else {
+        expect(requestAndWait).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+        await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+
+    it("refuses a routine wake write with an exact saved project approval when its recipient hangs", async () => {
+      manager.setMode("strict");
+      const path = join(project, "notes.txt");
+      await remember(path, "persistent", "llm-tool-arg");
+      const send = vi.fn();
+      const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getOSProcessId: () => 42, send });
+      const window = { id: 1, isDestroyed: () => false, webContents: contents } as never;
+      registerMainWindow(window, "primary");
+      const gate = new ApprovalGate(contents as never, undefined, 100);
+      onTestFinished(() => { gate.disposeAll(); unregisterMainWindow(window); });
+      executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+      contents.emit("unresponsive");
+      const result = await turnExtensionPolicyContext.run({
+        allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+      }, () => write(path, { trustOrigin: "plugin-emitted", headless: false, approvalSurface: "interactive" }));
+      expect(result).toMatchObject({ is_error: true, hostRefused: true, content: t("reasonCodes.approval-recipient-unresponsive") });
+      expect(send).not.toHaveBeenCalled();
+      expect(gate.pendingCount).toBe(0);
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("writes with a saved project Edit rule", async () => {
+      manager.setMode("strict");
+      await savedEdit();
+      const path = join(project, "notes.txt");
+      expect((await write(path)).is_error).toBeFalsy();
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("writes with a persistent project path approval", async () => {
+      manager.setMode("strict");
+      const path = join(project, "notes.txt");
+      await remember(path, "persistent");
+      const review = vi.spyOn(manager, "dispatchReviewer");
+      expect((await write(path)).is_error).toBeFalsy();
+      expect(review).not.toHaveBeenCalled();
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("uses a chat-saved project approval in a standalone scheduled routine", async () => {
+      manager.setMode("strict");
+      const path = join(project, "scheduled.txt");
+      await remember(path, "persistent", "llm-tool-arg");
+      const engine = new RoutineEngine({ createConversationLoop: () => ({
+        startRoutineConversation: async () => sessionId,
+        runTurn: () => turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true), async () => {
+          const result = await write(path, { trustOrigin: "plugin-emitted" });
+          expect(result.is_error, String(result.content)).toBeFalsy();
+          return { text: "<summary>Finished</summary>" };
+        }),
+        cleanupSession: async () => {},
+      }) as never });
+      expect((await engine.runRoutine({ id: "project-update", trigger: "schedule", prePrompt: "Update notes" })).summary).toBe("Finished");
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it.each(["approved", "grantless", "revoked", "protected", "tainted", "deny rule", "saved denial", "different target", "plain headless"] as const)(
+      "checks the chat-saved project approval before writing under %s", async scenario => {
+        manager.setMode("strict");
+        hasToolApprovalRecipient.mockReturnValue(false);
+        const path = join(project, scenario === "protected" ? "AGENTS.md" : "notes.txt");
+        if (scenario !== "grantless") {
+          const { args, key } = await remember(scenario === "different target" ? join(project, "other.txt") : path, "persistent", "llm-tool-arg");
+          if (scenario === "revoked") await revokeApproval("write_file", args, "builtin", "llm-tool-arg", key, project);
+        }
+        if (scenario === "deny rule") manager.setRules([{ action: "deny", pattern: "write_file" }]);
+        if (scenario === "saved denial") await remember(path, "persistent", "user-keyboard", "deny");
+        const check = vi.spyOn(manager, "checkDetailed");
+        const runWrite = () => write(path, {
+          trustOrigin: "plugin-emitted", otherPrincipal: scenario === "tainted", headless: scenario === "plain headless",
+        });
+        const result = await (scenario === "plain headless" ? runWrite() : turnExtensionPolicyContext.run({
+          allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+        }, runWrite));
+        expect(requestAndWait).not.toHaveBeenCalled();
+        if (scenario === "approved") {
+          expect(result.is_error, String(result.content)).toBeFalsy();
+          expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "standing-project-write-grant" });
+          expect(await readFile(path, "utf8")).toBe("headless write");
+        } else {
+          expect(result).toMatchObject({ is_error: true, hostRefused: true });
+          await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      },
+    );
+
+    it.runIf(process.platform === "win32").each([
+      { scenario: "uppercase grant for lowercase target", targetDrive: "lower", allowDrive: "upper", allowed: true },
+      { scenario: "lowercase grant for uppercase target", targetDrive: "upper", allowDrive: "lower", allowed: true },
+      { scenario: "uppercase deny over lowercase grant", targetDrive: "lower", allowDrive: "lower", denyDrive: "upper", allowed: false },
+      { scenario: "lowercase deny over uppercase grant", targetDrive: "upper", allowDrive: "upper", denyDrive: "lower", allowed: false },
+      { scenario: "Everywhere grant", targetDrive: "lower", allowDrive: "upper", global: true, allowed: false },
+      { scenario: "different path segment case", targetDrive: "lower", allowDrive: "upper", path: "note.txt", allowed: false },
+      { scenario: "different project for the same target", targetDrive: "lower", allowDrive: "upper", otherProject: true, allowed: false },
+    ] as const)("checks W3 exact project authority with a $scenario", async (testCase) => {
+      manager.setMode("strict");
+      hasToolApprovalRecipient.mockReturnValue(false);
+      const drive = (path: string, spelling: "upper" | "lower") =>
+        path.replace(/^[a-z]:/iu, (prefix) => spelling === "upper" ? prefix.toUpperCase() : prefix.toLowerCase());
+      const target = join(project, "Note.txt");
+      const projectCwd = "otherProject" in testCase ? root : project;
+      const input = { path: drive(target, testCase.allowDrive), content: "approved content" };
+      const tool = new WriteFileTool();
+      const save = async (spelling: "upper" | "lower", decision: "allow" | "deny") => {
+        const savedInput = { ...input, path: drive(target, spelling) };
+        const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, savedInput, projectCwd);
+        if (approvalMemory.kind !== "key" || approvalMemory.scope.kind !== "path") throw new Error("Expected file-write memory");
+        expect(approvalMemory.scope.path).toBe(savedInput.path);
+        await recordApproval(tool.name, canonicalStringify(savedInput), tool.source, {
+          scope: "global" in testCase ? "global" : "persistent", decision,
+          ...("global" in testCase ? {} : { projectCwd, workingDirectoryIdentity: captureApprovalWorkingDirectory(projectCwd).identity }),
+          approvalCacheKey: { key: approvalCacheKey, memoryKey: approvalMemory.key },
+          verdictAtApproval: "high", nlJustification: null, trustOrigin: "llm-tool-arg",
+        });
+      };
+      await save(testCase.allowDrive, "allow");
+      if (testCase.denyDrive !== undefined) await save(testCase.denyDrive, "deny");
+      __resetSessionStoreForTest();
+
+      const check = vi.spyOn(manager, "checkDetailed");
+      const path = drive(join(project, testCase.path ?? "Note.txt"), testCase.targetDrive);
+      const policy = resolveTurnExtensionPolicy(undefined, true, { routineProjectApprovalSessionId: sessionId });
+      const [result] = await turnExtensionPolicyContext.run(policy, () =>
+        turn(() => run(tool.name, { path, content: "headless write" }, {
+          executionCwd: drive(project, testCase.targetDrive),
+          permissionContext: { headless: true, trustOrigin: "plugin-emitted" },
+        })));
+      expect(requestAndWait).not.toHaveBeenCalled();
+      if (testCase.allowed) {
+        expect(result.is_error, String(result.content)).toBeFalsy();
+        expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "standing-project-write-grant" });
+        expect(await readFile(target, "utf8")).toBe("headless write");
+      } else {
+        expect(result).toMatchObject({ is_error: true, hostRefused: true });
+        await expect(readFile(target)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+
+    it.runIf(process.platform === "win32").each([
+      ["upper", "same origin"], ["lower", "same origin"],
+      ["upper", "scheduled routine"], ["lower", "scheduled routine"],
+    ] as const)(
+      "enforces an alternate-spelling per-tool project deny before a %s-drive headless write from a %s",
+      async (invocationDrive, scenario) => {
+        manager.setMode("strict");
+        hasToolApprovalRecipient.mockReturnValue(false);
+        const execute = vi.spyOn(WriteFileTool.prototype, "execute");
+        const upper = (path: string) => path.replace(/^[a-z]:/iu, drive => drive.toUpperCase());
+        const lower = (path: string) => path.replace(/^[a-z]:/iu, drive => drive.toLowerCase());
+        const invocationSpelling = invocationDrive === "upper" ? upper : lower;
+        const savedSpelling = invocationDrive === "upper" ? lower : upper;
+        const target = join(project, "Note.txt");
+        const savedInput = { path: savedSpelling(target), content: "approved content" };
+        const tool = new WriteFileTool();
+        const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, savedInput, project);
+        if (approvalMemory.kind !== "key" || approvalMemory.scope.kind !== "path") throw new Error("Expected file-write memory");
+        expect(approvalMemory.scope.path).toBe(savedInput.path);
+        const args = canonicalStringify(savedInput);
+        const approval = {
+          scope: "persistent" as const, projectCwd: project,
+          workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
+          verdictAtApproval: "high" as const, nlJustification: null, trustOrigin: context.trustOrigin,
+        };
+        const legacyKey = { key: approvalCacheKey, memoryKey: approvalMemory.key.replace(/^file-write-path:/u, "write_file:") };
+        await recordApproval(tool.name, args, tool.source, {
+          ...approval, approvalCacheKey: { key: approvalCacheKey, memoryKey: approvalMemory.key },
+        });
+        await recordApproval(tool.name, args, tool.source, { ...approval, decision: "deny", approvalCacheKey: legacyKey });
+        __resetSessionStoreForTest();
+
+        const policy = scenario === "scheduled routine"
+          ? resolveTurnExtensionPolicy(undefined, true, { routineProjectApprovalSessionId: sessionId }) : undefined;
+        const permissionContext = policy === undefined ? context : { ...context, trustOrigin: "plugin-emitted" as const };
+        const invoke = async () => {
+          const executeWrite = () => run(tool.name, { ...savedInput, path: invocationSpelling(target) }, {
+            executionCwd: invocationSpelling(project), permissionContext,
+          });
+          return (await (policy === undefined ? executeWrite() : turnExtensionPolicyContext.run(policy, executeWrite)))[0];
+        };
+        expect(await invoke()).toMatchObject({ is_error: true, hostRefused: true });
+        expect(execute).not.toHaveBeenCalled();
+        await revokeApproval(tool.name, args, tool.source, context.trustOrigin, legacyKey, project);
+
+        const accepted = await invoke();
+        expect(accepted.is_error, String(accepted.content)).toBeFalsy();
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(await readFile(target, "utf8")).toBe(savedInput.content);
+        expect(requestAndWait).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["same origin", "scheduled routine"] as const)("applies only the approved exact path set for a %s", async scenario => {
+      manager.setMode("strict");
+      const trustOrigin = scenario === "scheduled routine" ? "llm-tool-arg" : context.trustOrigin;
+      const tool = new ApplyPatchTool();
+      const patch = (...paths: string[]) => ({
+        patch: ["*** Begin Patch", ...paths.map(path => `*** Add File: ${path}\n+updated`), "*** End Patch"].join("\n"),
+      });
+      const rememberPatch = async (input: { patch: string }) => {
+        const identity = await approvalIdentityFor(tool, input, project, undefined, sessionId);
+        const key = approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory);
+        await recordApproval(tool.name, canonicalStringify(input), "builtin", {
+          scope: "persistent", projectCwd: project, trustOrigin,
+          workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
+          approvalCacheKey: key, verdictAtApproval: "high", nlJustification: null,
+        });
+        return key;
+      };
+      const apply = async (input: { patch: string }) => {
+        if (scenario === "same origin") return (await run(tool.name, input, { permissionContext: context }))[0];
+        return turnExtensionPolicyContext.run({ allowExternalHooks: true, routineProjectApprovalSessionId: sessionId }, async () =>
+          (await run(tool.name, input, { permissionContext: { ...context, trustOrigin: "plugin-emitted" } }))[0]);
+      };
+      const approved = patch("notes.txt", "summary.txt");
+      const key = await rememberPatch(approved);
+      const accepted = await apply(patch("summary.txt", "notes.txt"));
+      expect(accepted.is_error, String(accepted.content)).toBeFalsy();
+      for (const path of ["notes.txt", "summary.txt"]) {
+        expect(await readFile(join(project, path), "utf8")).toBe("updated\n");
+      }
+      expect(await apply(patch("notes.txt", "other.txt"))).toMatchObject({ is_error: true, hostRefused: true });
+      const protectedPatch = patch("notes.txt", "AGENTS.md");
+      await rememberPatch(protectedPatch);
+      expect(await apply(protectedPatch)).toMatchObject({ is_error: true, hostRefused: true });
+      await revokeApproval(tool.name, canonicalStringify(approved), "builtin", trustOrigin, key, project);
+      expect(await apply(approved)).toMatchObject({ is_error: true, hostRefused: true });
+    });
+
+    it.each(["default", "auto", "allow"] as const)("%s requires a grant for checkpointed headless writes and edits", async (mode) => {
+      manager.setMode(mode);
+      const path = join(project, "notes.txt");
+      const review = vi.spyOn(manager, "dispatchReviewer");
+      expect(await write(path)).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+
+      await savedEdit();
+      await turn(async () => {
+        expect((await run("write_file", { path, content: "before" }, { permissionContext: context }))[0].is_error).toBeFalsy();
+        await run("read_file", { path }, { permissionContext: context });
+        expect((await run("edit_file", { path, oldText: "before", newText: "after" }, { permissionContext: context }))[0].is_error).toBeFalsy();
+      });
+      expect(await readFile(path, "utf8")).toBe("after");
+      expect(await restoreCodeCheckpoint(sessionId, "turn", { cwd: project, extraAllowedDirectories: [] })).toEqual({ ok: true });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    });
+
+    it("reports that an explicit ask needs a person even when a saved Edit rule matches", async () => {
+      await savedEdit();
+      await manager.addRulePersist({ action: "ask", pattern: "Edit(notes.txt)" }, { kind: "project", projectCwd: project });
+      const path = join(project, "notes.txt");
+      const onToolEnd = vi.fn();
+      const [result] = await run("write_file", { path, content: "blocked" }, {
+        permissionContext: context,
+        callbacks: { onToolEnd },
+      });
+
+      expect(result).toMatchObject({ is_error: true, hostRefused: true });
+      expect(onToolEnd).toHaveBeenCalledExactlyOnceWith(
+        "write_file", expect.stringMatching(/A person must approve|사람이 승인해야/), true,
+        expect.objectContaining({ hostDenial: "no-approver", hostDenialReason: "rule-ask-no-approver" }),
+        undefined, expect.any(Number),
+      );
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("writes without a checkpoint with a saved project Edit rule", async () => {
+      await savedEdit();
+      const path = join(project, "notes.txt");
+      expect((await run("write_file", { path, content: "headless write" }, { permissionContext: context }))[0].is_error).toBeFalsy();
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: "Strict without a grant", mode: "strict", checkpoint: true, conversation: false },
+      { label: "Default without a checkpoint or grant", mode: "default", checkpoint: false, conversation: false },
+      { label: "Auto without a checkpoint or grant", mode: "auto", checkpoint: false, conversation: false },
+      { label: "conversation approval alone", mode: "strict", checkpoint: true, conversation: true },
+    ] as const)("denies $label", async ({ mode, checkpoint, conversation }) => {
+      manager.setMode(mode);
+      const path = join(project, "notes.txt");
+      if (conversation) await remember(path, "session");
+      const review = vi.spyOn(manager, "dispatchReviewer");
+      const result = checkpoint ? await write(path) : (await run("write_file", { path, content: "headless write" }, { permissionContext: context }))[0];
+      expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: "protected path", target: ".git/config" },
+      { label: "instruction file", target: "AGENTS.md" },
+      { label: "application home", target: ".ave/notes.txt" },
+      { label: "outside path", target: "../outside.txt" },
+      { label: "secret", target: ".env" },
+      { label: "tainted turn", target: "tainted.txt", otherPrincipal: true },
+      { label: "link out", target: "escape/linked.txt", link: true },
+    ])("denies $label even with a project grant", async ({ target, otherPrincipal, link }) => {
+      const path = join(project, target);
+      if (link) await symlink(root, join(project, "escape"), "junction");
+      else await mkdir(dirname(path), { recursive: true });
+      await savedEdit();
+      if (target === "../outside.txt") await remember(path, "persistent");
+      manager.setMode("auto");
+      const review = vi.spyOn(manager, "dispatchReviewer");
+      expect(await write(path, { additionalDirectories: [root], otherPrincipal })).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    });
+  });
 
   it.each(["default", "auto"] as const)("%s writes and rewinds without a card", async (mode) => {
     manager.setMode(mode);
@@ -101,13 +467,23 @@ describe("checkpointed project file writes", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it("uses configured additional project roots without treating temp grants as project roots", async () => {
+  it.each([false, true])("applies attendance and grant requirements at configured project roots (headless=%s)", async (headless) => {
     const extra = join(root, "extra"); await mkdir(extra);
+    const permissionContext = { trustOrigin: "user-keyboard" as const, headless, additionalDirectories: [root], projectDirectories: [extra] };
     await turn(async () => {
-      await run("write_file", { path: join(extra, "file"), content: "ok" }, { permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [root], projectDirectories: [extra] } });
+      const projectPath = join(extra, "file");
+      const [projectWrite] = await run("write_file", { path: projectPath, content: "ok" }, { permissionContext });
+      if (headless) {
+        expect(projectWrite).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+        await expect(readFile(projectPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(projectWrite.is_error).toBeFalsy();
+        expect(await readFile(projectPath, "utf8")).toBe("ok");
+      }
       expect(requestAndWait).not.toHaveBeenCalled();
-      await run("write_file", { path: join(root, "temp-only"), content: "ok" }, { permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [root], projectDirectories: [extra] } });
-      expect(requestAndWait).toHaveBeenCalledTimes(1);
+      const [result] = await run("write_file", { path: join(root, "temp-only"), content: "ok" }, { permissionContext });
+      expect(result.is_error === true).toBe(headless);
+      expect(requestAndWait).toHaveBeenCalledTimes(headless ? 0 : 1);
     });
   });
 
@@ -181,6 +557,29 @@ describe("checkpointed project file writes", () => {
     const sourcePath = join(project, "tree"); await mkdir(sourcePath); await writeFile(join(sourcePath, "file"), "ok");
     expect((await turn(() => run("copy_path", { sourcePath, destinationPath: join(project, "copy") })))[0].is_error).toBeFalsy();
     expect(requestAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("uses attended Auto review for an owner-away write only with a live recipient (%s)", async live => {
+    manager.setMode("auto");
+    hasToolApprovalRecipient.mockReturnValue(live);
+    const review = vi.spyOn(manager, "dispatchReviewer").mockResolvedValue({
+      verdict: { level: "low", reason: "reviewed write" }, outcome: "host-determined",
+      cacheReason: "miss-not-found", judge: reviewerJudgeOutcomeForTest("allow", "reviewed write"),
+    });
+    const path = join(project, "notes.txt");
+    const [result] = await run("write_file", { path, content: "reviewed" }, {
+      permissionContext: { trustOrigin: "user-keyboard", ownerUnattended: true, approvalSurface: "interactive" },
+    });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    if (live) {
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(result.is_error, String(result.content)).toBeFalsy();
+      expect(await readFile(path, "utf8")).toBe("reviewed");
+    } else {
+      expect(review).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it.each(["unavailable", "no-turn", "child-alive"])("preserves auto reviewer routing with %s checkpoint", async (reason) => {
@@ -277,7 +676,7 @@ describe("checkpointed project file writes", () => {
     const results = await turn(() => run("write_file", { path, content: "no" }, { permissionContext: { trustOrigin: "user-keyboard", headless: true }, callbacks: { onToolEnd } }));
     expect(results[0].is_error).toBe(true);
     // The routine summary and a paired recipient get the no-approver notice from this marker.
-    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("write_file", expect.any(String), true, expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("write_file", t("be_executor.headlessEditNoApprover"), true, expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
     expect(requestAndWait).not.toHaveBeenCalled();
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
   });

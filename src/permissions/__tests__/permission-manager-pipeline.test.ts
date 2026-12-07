@@ -1,10 +1,10 @@
 import { ok } from "node:assert/strict";
-import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { ApprovalGate } from "../approval-gate.js";
 import { answeredApprovalDecision } from "../../__tests__/support/answering-approval-gate.js";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { join, relative, resolve } from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { PermissionManager, isIssuedShellAllowRuleDecision, type PermissionCheckContext, type ReviewerDispatchResult } from "../permission-manager.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { buildHostShellExecutionPlan, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL } from "../host-shell-execution-plan.js";
@@ -336,6 +336,63 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context).decision).toBe("ask");
     manager.setMode("default");
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+  });
+
+  it.each(["multi_edit", "apply_patch"])("requires a W3 grant and clear targets for %s", async (tool) => {
+    const path = (name: string) => {
+      const target = join(directory, name);
+      return { lexical: target, canonical: target, runtimePath: target, effect: "write" as const };
+    };
+    const targets = [path("notes.txt"), ...(tool === "apply_patch" ? [path("summary.txt")] : [])];
+    await manager.ensureProjectRulesLoaded(directory);
+    const check = (paths: typeof targets, approvalSurface: "interactive" | "unavailable" = "unavailable") => manager.checkDetailed(tool, "builtin", "write", undefined, {
+      ownerUnattended: true, approvalSurface, paths, projectRulesCwd: directory,
+      ruleSubject: {
+        kind: "edit", cwd: directory, paths: paths.map(path => path.lexical),
+        targets: paths.map(path => ({ filePath: path.lexical, canonicalPath: path.canonical })),
+      },
+      fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
+    });
+    manager.setMode("strict");
+    expect(check(targets, "interactive")).toMatchObject({ decision: "ask", pipelineRequest: { headless: false } });
+    manager.setMode("default");
+    expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+
+    await manager.addRulePersist({ action: "allow", pattern: "Edit(**)" }, { kind: "project", projectCwd: directory });
+    expect(check(targets)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+    expect(check([...targets.slice(0, -1), path("AGENTS.md")])).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+  });
+
+  it.each(["absolute", "relative", "dot segment"])("checks contained shell operands against an approved %s directory alias", (spelling) => {
+    const fixture = spelling === "relative" ? mkdtempSync(join(process.cwd(), "permission-pipeline-")) : directory;
+    if (fixture !== directory) onTestFinished(() => cleanupTmpDir(fixture));
+    const cwd = join(fixture, "project");
+    const approved = join(fixture, "approved");
+    const outside = join(fixture, "outside");
+    for (const root of [cwd, approved, outside]) {
+      mkdirSync(root);
+      writeFileSync(join(root, "notes.txt"), "fixture");
+    }
+    const alias = join(fixture, "approved-alias");
+    const otherAlias = join(fixture, "other-alias");
+    const outsideLink = join(approved, "escape");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(approved, alias, linkType);
+    symlinkSync(approved, otherAlias, linkType);
+    symlinkSync(outside, outsideLink, linkType);
+    const configuredAlias = spelling === "relative" ? `./${relative(process.cwd(), alias)}` : spelling === "dot segment" ? `${fixture}/./approved-alias` : alias;
+    const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
+      ownerUnattended: true, approvalSurface: headless ? "unavailable" : "interactive",
+      nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [configuredAlias],
+      ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
+      shellExecution: { runsSandboxed: true, environmentSnapshot: {} },
+    });
+    expect(check(alias, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell", pipelineRequest: { headless: false } });
+    expect(check(alias, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(approved, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(otherAlias, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(check(outside, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(check(join(alias, "escape"), true)).toMatchObject({ decision: "deny" });
   });
 
   it("asks once for outside writes and accepts the invocation folder approval", () => {

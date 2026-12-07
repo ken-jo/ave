@@ -1,4 +1,4 @@
-import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { assertIssuedConversationShellRoute } from "../permissions/host-shell-execution-plan-issuance.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -36,6 +36,8 @@ import { isCanonicalBashTool, isCanonicalPowerShellTool } from "./shell-tools.js
 import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
+import { approvalCacheKeyIdentity, canonicalStringify, getUserApprovalGeneration, lookupUserDecision } from "../permissions/user-approval-store.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -45,6 +47,7 @@ import {
 } from "../shared/chat-origin.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { t } from "../i18n/index.js";
+import { headlessNoApproverNotice } from "./headless-denial-notice.js";
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
@@ -253,7 +256,13 @@ export async function authorizeToolInvocation(
     } = {},
   ): Promise<ToolResult> {
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    callbacks?.onToolEnd?.(toolUse.name, message, true, endMeta, undefined, durationMs);
+    const explicitAsk = endMeta.hostDenial === "no-approver" && permission.reasonCode === RULE_ASK_NO_APPROVER_CODE;
+    const notice = explicitAsk ? t("be_executor.headlessExplicitAsk")
+      : endMeta.hostDenial === "no-approver" && permission.reason === NO_APPROVER_MESSAGE
+        ? headlessNoApproverNotice(toolUse.name, source, message)
+        : message;
+    const completionMeta: typeof meta = explicitAsk ? { ...endMeta, hostDenialReason: RULE_ASK_NO_APPROVER_CODE } : endMeta;
+    callbacks?.onToolEnd?.(toolUse.name, notice, true, completionMeta, undefined, durationMs);
     await auditCurrentToolCall(
       sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
       permission, Infinity, invocationPermissionContext, invocationCategory, executionCwd,
@@ -434,6 +443,37 @@ export async function authorizeToolInvocation(
         await services.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
       } else await services.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
     }
+    const fileWritePolicy = context.fileWritePolicy;
+    let projectApprovalGeneration: string | undefined;
+    let projectApprovalDenial: PermissionDecisionRequest["admissionDenial"];
+    const approvalMemory = invocationPermissionContext.approvalMemory;
+    const approvalScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
+    const turnPolicy = turnExtensionPolicyContext.getStore();
+    if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
+        (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
+          turnPolicy?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
+        (approvalScope?.kind === "path" || approvalScope?.kind === "paths" && tool.name === "apply_patch")) {
+      try {
+        const generation = getUserApprovalGeneration();
+        const routineProjectLookup = invocationPermissionContext.headless === true && sessionId !== undefined &&
+          (turnPolicy?.routineProjectApprovalSessionId === sessionId ||
+            turnPolicy?.withholdSessionAuthority === true && turnPolicy.autonomousHostCommands === true);
+        const stored = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, invocationPermissionContext.trustOrigin,
+          approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, sessionId, routineProjectLookup ? "routine-project" : true);
+        if (stored?.decision === "deny") projectApprovalDenial = { code: "rule-deny", reason: "Tool decision for this target denied in permission settings." };
+        else if (stored?.scope === "persistent") {
+          if (approvalScope.kind === "path") projectApprovalGeneration = generation;
+          else {
+            const targets = new Set(scopedRuleSubject.targets?.map(target => target.filePath));
+            if (targets.size > 0 && targets.size === approvalScope.paths.length && approvalScope.paths.every(path => targets.has(path))) {
+              projectApprovalGeneration = generation;
+            }
+          }
+        }
+      } catch {
+        projectApprovalDenial = { code: "policy-unreadable", reason: "The stored permission decisions could not be read." };
+      }
+    }
     const readPermission = (requireHuman?: true, candidatePaths?: PermissionDecisionRequest["paths"]): PermissionCheckResult => services.permissionManager
       ? services.permissionManager.checkDetailed(
           toolUse.name,
@@ -444,10 +484,10 @@ export async function authorizeToolInvocation(
             ...invocationPermissionContext,
             ...(requireHuman ? { manualRerun: true as const } : {}),
             decisionOverride: metaOverride,
-            fileWritePolicy: context.fileWritePolicy,
+            fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
             floor,
             ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-            admissionDenial: context.admissionDenial,
+            admissionDenial: context.admissionDenial ?? projectApprovalDenial,
             ...(hostTerminalScope ? { hostTerminalTurn: hostTerminalScope } : {}),
             userOwnedBrowser: userOwnedBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
             agentBrowser: agentBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
@@ -466,6 +506,8 @@ export async function authorizeToolInvocation(
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
             ...(shellExecution === undefined ? {} : { shellExecution }),
+            ...(shellDialect !== undefined && hostShellExecutionPlan !== undefined && invocationPermissionContext.disposableSubstrate === undefined
+              ? { nativeToolLaunch: true as const } : {}),
             ...(sessionId !== undefined ? { sessionId } : {}),
             ...(scopedRuleSubject ? { ruleSubject: scopedRuleSubject } : {}),
             ...(projectRulesCwd !== undefined ? { projectRulesCwd } : {}),
@@ -560,7 +602,7 @@ export async function authorizeToolInvocation(
       (permissionResult.decision === "ask" && ordinaryRequest?.headless === false &&
         !(permissionResult.reviewer?.route === "foreground-auto" && permissionResult.reviewer.verdict === undefined));
     if (permissionResult.decision !== "allow" && ordinaryRequest !== undefined && !ordinaryRequest.unattended && !ordinaryRequest.admissionDenial &&
-        !ordinaryRequest.floor && !(ordinaryRequest.headless && ordinaryRequest.shell?.ordinaryHost) && ordinaryRequest.rules?.deny === undefined && ordinaryRequest.rules?.ask === undefined && ordinaryRequest.ruleAnalysisAsk === undefined &&
+        !ordinaryRequest.floor && !ordinaryRequest.fileWrite?.headlessEdit && !(ordinaryRequest.headless && (ordinaryRequest.shell?.ordinaryHost || ordinaryRequest.shell?.headlessExecution)) && ordinaryRequest.rules?.deny === undefined && ordinaryRequest.rules?.ask === undefined && ordinaryRequest.ruleAnalysisAsk === undefined &&
         ordinaryRequest.manualRerun !== true && !context.hostTerminalReapproval && context.reviewedPermissionForCard === undefined && rationaleResumeContext === undefined &&
         canCheckBatchMemory && services.permissionManager !== undefined) {
       const memorySkip = await services.tryUserApprovalMemorySkip(

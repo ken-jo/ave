@@ -1,10 +1,11 @@
+import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWorkBoardProjectScope } from "../../ipc/work-board-project-scope.js";
 import { getDefaultWorkspaceRoot } from "../../main/default-workspace-root.js";
 import type { MainWindow } from "../../main/main-window-host.js";
-import { ApprovalSurfaceRegistry, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
-import { ApprovalGate, isHostApprovalRejectedDecision, isHostApprovalTimeoutDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
+import { ApprovalSurfaceRegistry, trackApprovalRendererResponsiveness, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
+import { ApprovalGate, IPC_APPROVAL_SETTLED, isHostApprovalRejectedDecision, isHostApprovalTimeoutDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { approvalSurfaceResolver } from "../approval-surface.js";
 import { makeTestPolicy } from "../../permissions/__tests__/test-helpers.js";
 import { createExtensionStartAsker } from "../../permissions/extension-start-asker.js";
@@ -12,7 +13,9 @@ import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.j
 
 function surfaceFixture() {
   const state = { destroyed: false };
-  const contents = { isDestroyed: () => state.destroyed, send: vi.fn(), on: vi.fn(), mainFrame: {} } as unknown as WebContents;
+  const contents = Object.assign(new EventEmitter(), {
+    isDestroyed: () => state.destroyed, send: vi.fn(), mainFrame: {},
+  }) as unknown as WebContents;
   return { state, contents };
 }
 
@@ -88,7 +91,7 @@ describe("registered approval surface resolution", () => {
     expect(owner.contents.send).not.toHaveBeenCalled();
   });
 
-  it("delivers a pending project card with the originally registered root", async () => {
+  it.each([false, true])("checks project delivery with the originally registered root and hung recipient %s", async hung => {
     vi.useFakeTimers();
     const owner = surfaceFixture();
     const window = { webContents: owner.contents, isDestroyed: () => owner.state.destroyed } as MainWindow;
@@ -97,6 +100,7 @@ describe("registered approval surface resolution", () => {
     const projectRoot = getDefaultWorkspaceRoot();
     const project = { itemId: 1, projectRoot };
     updateApprovalSurface({ kind: "attach-project", sessionId, project });
+    const stopTracking = trackApprovalRendererResponsiveness(owner.contents);
     try {
       const pending = gate.requestAndWait({ ...request("parked-project"), sessionId });
       await vi.advanceTimersByTimeAsync(0);
@@ -105,8 +109,17 @@ describe("registered approval surface resolution", () => {
 
       project.projectRoot = `${projectRoot}/another-project`;
       expect(setWorkBoardProjectScope(owner.contents, projectRoot)).toBe(true);
+      if (hung) owner.contents.emit("unresponsive");
       gate.reconcileWorkBoardProjectApprovals();
 
+      if (hung) {
+        expect(owner.contents.send).not.toHaveBeenCalled();
+        expect(gate.pendingCount).toBe(0);
+        const result = await pending;
+        expect(isHostApprovalRejectedDecision(result)).toBe(true);
+        expect(result).toMatchObject({ choice: "deny-once", reasonCode: "approval-recipient-unresponsive" });
+        return;
+      }
       const [card] = gate.listPendingRendererRequests(owner.contents);
       expect(card?.workBoardProjectApproval).toEqual({ itemId: 1, projectRoot, parked: true });
       expect(owner.contents.send).toHaveBeenCalledWith("ave:approval:request", card);
@@ -115,6 +128,51 @@ describe("registered approval surface resolution", () => {
       }, owner.contents);
       await expect(pending).resolves.toMatchObject({ choice: "allow-once" });
     } finally {
+      stopTracking();
+      gate.disposeAll();
+      updateApprovalSurface({ kind: "release", sessionId });
+    }
+  });
+
+  it("clears a formerly attached project recipient's card only after it responds again", async () => {
+    vi.useFakeTimers();
+    const first = surfaceFixture();
+    const second = surfaceFixture();
+    const windows = [first, second].map(({ contents, state }) =>
+      ({ webContents: contents, isDestroyed: () => state.destroyed }) as MainWindow);
+    const gate = new ApprovalGate(approvalSurfaceResolver(undefined, () => windows), makeTestPolicy());
+    const sessionId = "returning-project-recipient";
+    const id = "returning-project-card";
+    const projectRoot = getDefaultWorkspaceRoot();
+    updateApprovalSurface({ kind: "attach-project", sessionId, project: { itemId: 1, projectRoot } });
+    const stopTracking = trackApprovalRendererResponsiveness(first.contents);
+    try {
+      expect(setWorkBoardProjectScope(first.contents, projectRoot)).toBe(true);
+      const pending = gate.requestAndWait({ ...request(id), sessionId });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(gate.listPendingRendererRequests(first.contents)).toMatchObject([{ id }]);
+
+      setWorkBoardProjectScope(first.contents, null);
+      expect(setWorkBoardProjectScope(second.contents, projectRoot)).toBe(true);
+      gate.reconcileWorkBoardProjectApprovals();
+      expect(gate.listPendingRendererRequests(second.contents)).toMatchObject([{ id }]);
+      vi.mocked(first.contents.send).mockClear();
+      vi.mocked(second.contents.send).mockClear();
+
+      first.contents.emit("unresponsive");
+      setWorkBoardProjectScope(second.contents, null);
+      expect(setWorkBoardProjectScope(first.contents, projectRoot)).toBe(true);
+      gate.reconcileWorkBoardProjectApprovals();
+
+      await expect(pending).resolves.toMatchObject({ choice: "deny-once", reasonCode: "approval-recipient-unresponsive" });
+      expect(first.contents.send).not.toHaveBeenCalled();
+      expect(second.contents.send).toHaveBeenCalledWith(IPC_APPROVAL_SETTLED, { requestId: id });
+
+      first.contents.emit("responsive");
+      expect(first.contents.send).toHaveBeenCalledExactlyOnceWith(IPC_APPROVAL_SETTLED, { requestId: id });
+      expect(gate.listPendingRendererRequests(first.contents)).toEqual([]);
+    } finally {
+      stopTracking();
       gate.disposeAll();
       updateApprovalSurface({ kind: "release", sessionId });
     }

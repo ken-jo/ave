@@ -24,6 +24,16 @@ it("retains the existing confined-read, attended host and general headless rows"
   );
 });
 
+it("records both unattended decisions and retains every other table row", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  const rows = tree.split("\n").filter(line => line.startsWith("|"));
+  const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
+  expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
+    .toBe("56a516fa2f0e7f9385c5ffd446b0495fbc1f42d5b9fd6808ffcf2dde981a6bc4");
+  expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
+  expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
+});
+
 it("documents the saved-rule and attended read-only paths through the Windows Git Bash floor", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const lines = tree.split("\n");

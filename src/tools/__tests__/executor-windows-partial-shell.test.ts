@@ -22,6 +22,8 @@ vi.mock("../../shared/windows-drive-locality.js", () => ({
 }));
 vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 
+import { EventEmitter } from "node:events";
+import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
@@ -37,6 +39,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 
 const childProcessMock = vi.hoisted(() => ({
   execFileSync: vi.fn(),
@@ -107,7 +110,6 @@ import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import * as childProcess from "node:child_process";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
@@ -223,6 +225,59 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     rmSync(testRoot, { recursive: true, force: true });
   });
 
+
+  it.each([
+    { scenario: "proven contained read", available: true, command: "Get-Location", rule: undefined, attended: "runs", headless: "runs" },
+    { scenario: "unproven confinement", available: false, command: "Get-Location", rule: undefined, attended: "cards", headless: "denies" },
+    { scenario: "explicit ask", available: true, command: "Get-Location", rule: "ask", attended: "cards", headless: "denies" },
+    { scenario: "explicit deny", available: true, command: "Get-Location", rule: "deny", attended: "denies", headless: "denies" },
+    { scenario: "unproven command", available: true, command: "& $selectedCommand", rule: undefined, attended: "cards", headless: "denies" },
+    { scenario: "protected target", available: true, command: "Set-Content -LiteralPath .git/config -Value fixture", rule: undefined, attended: "cards", headless: "denies" },
+  ] as const)("keeps the chat decision for $scenario when there is no approver", async ({ available, command, rule, attended, headless }) => {
+    partialWindowsSandbox();
+    const mxc = available ? { state: "available" as const } : { state: "unavailable" as const, reason: "container-unavailable" as const };
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc, windowsBuild: null }, "proxy-only"),
+      available ? mxcShellCapability() : undefined);
+    const manager = new PermissionManager(join(testRoot, "permissions.json"));
+    manager.setMode("strict");
+    if (rule) manager.setRules([{ pattern: "powershell", action: rule }]);
+    const check = vi.spyOn(manager, "checkDetailed");
+    const tool = new PowerShellTool();
+    const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    const { gate, send } = gateResolving("deny-once");
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+    try {
+      const hasRecipient = vi.spyOn(gate, "hasToolApprovalRecipient");
+      for (const origin of ["chat", "headless", "live routine", "detached routine"] as const) {
+        execute.mockClear();
+        send.mockClear();
+        hasRecipient.mockReturnValue(origin !== "detached routine");
+        const run = () => executor.executeAll([{ id: origin, name: tool.name, input: { command } }], {
+          sessionId: "contained-shell", executionCwd: testRoot, permissionContext: permissionContext({
+            headless: origin === "headless", ...(origin === "detached routine" ? { trustOrigin: "plugin-emitted" } : {}),
+          }),
+        });
+        const [result] = await (origin.endsWith("routine")
+          ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
+        const expectation = origin === "chat" ? attended
+          : origin === "live routine" ? attended === "runs" ? "cards" : attended
+          : headless;
+        expect(result?.is_error === true, result?.content).toBe(expectation !== "runs");
+        expect(execute).toHaveBeenCalledTimes(expectation === "runs" ? 1 : 0);
+        expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(expectation === "cards" ? 1 : 0);
+        if (expectation === "runs") expect(execute.mock.calls[0]?.[1].hostShellExecutionPlan).toMatchObject({ sandboxed: true, substrate: "mxc" });
+        if (expectation === "runs" && (origin === "headless" || origin === "detached routine")) {
+          expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "read-only-shell" });
+        }
+        if (expectation === "denies" && rule !== "deny") expect(result?.content).toContain(NO_APPROVER_MESSAGE);
+      }
+    } finally {
+      gate.disposeAll();
+    }
+  });
+
   it.each([
     { scenario: "denied", context: {} },
     { scenario: "headless", context: { headless: true } },
@@ -285,8 +340,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     });
     const saves: Array<Awaited<ReturnType<typeof saveApprovalCardRule>>> = [];
     const cards: ApprovalRequest[] = [];
-    const webContents = {
+    const webContents = Object.assign(new EventEmitter(), {
       isDestroyed: () => false,
+      getOSProcessId: () => 42,
       send: vi.fn((channel: string, request: ApprovalRequest) => {
         if (channel !== "ave:approval:request") return;
         cards.push(request);
@@ -308,7 +364,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             nonce: request.nonce, hmac: request.hmac }, webContents as never);
         })();
       }),
-    };
+    });
     const gate = new ApprovalGate(webContents as never);
     try {
       const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
@@ -363,7 +419,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           { id: "agent-message", context: { trustOrigin: "agent-message" } },
           { id: "tailnet", context: { trustOrigin: "tailnet-surface" } },
           { id: "bridge", context: { trustOrigin: "platform-bridge" } },
-          { id: "owner-unattended", context: { ownerUnattended: true } },
           { id: "remote", context: { remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
         ] as const;
         for (const entry of blockedCases) {
@@ -437,7 +492,64 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(execute).toHaveBeenCalledTimes(2);
         setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: testRoot, sid: "S-1-5-21-1" });
 
+        expect(cards).toHaveLength(2);
+      }
+      if (headless && pattern === "GitBash(sort -r)") {
+        const window = { id: 1, isDestroyed: () => false, webContents } as never;
+        registerMainWindow(window, "primary");
+        try {
+          webContents.emit("unresponsive");
+          const cardCount = cards.length;
+          const executionCount = execute.mock.calls.length;
+          const [hung] = await turnExtensionPolicyContext.run({
+            allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+          }, () => run("routine-hung", command));
+          expect(hung).toMatchObject({ is_error: true, hostRefused: true, content: t("reasonCodes.approval-recipient-unresponsive") });
+          expect(cards).toHaveLength(cardCount);
+          expect(execute).toHaveBeenCalledTimes(executionCount);
+        } finally {
+          unregisterMainWindow(window);
+        }
+      }
+      if (headless && pattern.startsWith("GitBashPrefix")) {
+        const hasRecipient = vi.spyOn(gate, "hasToolApprovalRecipient");
+        const routine = { allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true } as const;
+        const executeBefore = execute.mock.calls.length;
+        const cardsBefore = cards.length;
+
+        hasRecipient.mockReturnValue(true);
+        const [ownerAway] = await run("owner-away-attended", command, { ownerUnattended: true });
+        expect(ownerAway?.is_error).toBe(true);
+        expect(cards).toHaveLength(cardsBefore + 1);
+
+        const check = vi.spyOn(manager, "checkDetailed");
+        const [routineWake] = await turnExtensionPolicyContext.run(routine, () => run("routine-attended", command));
+        expect(routineWake?.is_error).toBeUndefined();
+        expect(check).toHaveReturnedWith(expect.objectContaining({ decision: "allow", reasonCode: "git-bash-host-rule" }));
+        expect(cards).toHaveLength(cardsBefore + 1);
+        expect(execute).toHaveBeenCalledTimes(executeBefore + 1);
+
+        check.mockClear();
+        const [otherPrincipal] = await turnExtensionPolicyContext.run(routine, () =>
+          run("routine-other-principal", command, { otherPrincipal: true }));
+        expect(otherPrincipal?.is_error).toBe(true);
+        expect(check).toHaveReturnedWith(expect.objectContaining({ decision: "ask", reasonCode: "other-principal", forceModal: true }));
+        expect(cards).toHaveLength(cardsBefore + 2);
+        expect(execute).toHaveBeenCalledTimes(executeBefore + 1);
+        check.mockRestore();
+
+        hasRecipient.mockReturnValue(false);
+        const [ownerAwaySaved] = await run("owner-away-detached", command, { ownerUnattended: true });
+        const [routineSaved] = await turnExtensionPolicyContext.run(routine, () => run("routine-detached", command));
+        expect(ownerAwaySaved?.is_error).toBeUndefined();
+        expect(routineSaved?.is_error).toBeUndefined();
+        expect(cards).toHaveLength(cardsBefore + 2);
+        expect(execute).toHaveBeenCalledTimes(executeBefore + 3);
+        hasRecipient.mockRestore();
+      }
+      if (headless) {
         // Exercise the real tool and launch handoff, then intercept process creation.
+        const cardsBefore = cards.length;
         executeShell.mockRestore();
         const spawnFailure = "fixture stopped process creation";
         const originalSpawn = childProcess.spawn;
@@ -452,7 +564,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           const [attempted] = await run("headless-spawn", command, context);
           expect(attempted?.content).toContain(spawnFailure);
           expect(spawn.mock.calls.filter(([file, args]) => file === interpreter || Array.isArray(args) && args.includes(interpreter))).toHaveLength(1);
-          expect(cards).toHaveLength(2);
+          expect(cards).toHaveLength(cardsBefore);
         } finally {
           spawn.mockRestore();
         }
@@ -626,6 +738,13 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(latestDecision()).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
       await harness.run("git-read-away", command, { context: { ownerUnattended: true } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
+      const cardsBeforeHeadless = harness.cards.length;
+      expect((await harness.run("git-read-away-headless", command, { context: {
+        ownerUnattended: true, approvalSurface: "unavailable",
+      } }))?.is_error).toBe(true);
+      expect(latestDecision()).toMatchObject({ decision: "deny", reasonCode: "headless-host-rule-required" });
+      expect(harness.cards).toHaveLength(cardsBeforeHeadless);
+      expect(harness.execute).toHaveBeenCalledTimes(reads.length + 1);
       const session = "git-read-remote";
       await harness.run(session, command, { context: {
         remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), session),

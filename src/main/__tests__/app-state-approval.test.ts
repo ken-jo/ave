@@ -33,16 +33,40 @@ function fixture() {
   markMainWindowFocused(first.window);
   const gate = new ApprovalGate(approvalSurfaceResolver(), undefined, undefined);
   gates.push(gate);
-  const pending = gate.requestAndWait({ id: "panel-request", category: "tool", toolName: "panel_status", toolCategory: "write",
-    source: "plugin", sourcePluginId: "sample-panel", args: {}, reason: "Panel request", createdAt: Date.now() });
+  const request = { id: "panel-request", category: "tool", toolName: "panel_status", toolCategory: "write",
+    source: "plugin", sourcePluginId: "sample-panel", args: {}, reason: "Panel request", createdAt: Date.now() } as const;
+  const pending = gate.requestAndWait(request);
   const answer = (owner: WebContents) => {
     const card = first.cards()[0];
     return gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, owner);
   };
-  return { first, second, gate, pending, answer };
+  return { first, second, gate, pending, request, answer };
 }
 
 describe("main-window lifecycle for unattributed approvals", () => {
+  it("refuses an unresponsive registered recipient and delivers the next request after recovery", async () => {
+    const { window, contents, cards } = mainWindow(101);
+    registerMainWindow(window, "primary");
+    const gate = new ApprovalGate(approvalSurfaceResolver());
+    gates.push(gate);
+    const request = { id: "panel-request", category: "tool", toolName: "panel_status", toolCategory: "write",
+      source: "plugin", sourcePluginId: "sample-panel", args: {}, reason: "Panel request", createdAt: Date.now() } as const;
+
+    contents.emit("unresponsive");
+    const blocked = gate.requestAndWait(request);
+    expect(gate.pendingCount).toBe(0);
+    expect(cards()).toEqual([]);
+    expect(isHostApprovalRejectedDecision(await blocked)).toBe(true);
+    await expect(blocked).resolves.toMatchObject({ choice: "deny-once", reasonCode: "approval-recipient-unresponsive" });
+
+    contents.emit("responsive");
+    const pending = gate.requestAndWait(request);
+    expect(cards()).toHaveLength(1);
+    const card = cards()[0];
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, contents);
+    await expect(pending).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
   it("keeps the receiving window authorized after focus changes and rejects other senders", async () => {
     const h = fixture();
     markMainWindowFocused(h.second.window);
@@ -81,6 +105,28 @@ describe("main-window lifecycle for unattributed approvals", () => {
     expect(h.second.cards()).toHaveLength(1);
     expect(h.answer(h.second.contents)?.choice).toBe("allow-once");
     await h.pending;
+  });
+
+  it("refuses a pending approval at handoff to an unresponsive successor", async () => {
+    const h = fixture();
+    expect(h.first.cards()).toHaveLength(1);
+    markMainWindowFocused(h.second.window);
+    h.second.contents.emit("unresponsive");
+    unregisterMainWindow(h.first.window);
+
+    expect(h.gate.pendingCount).toBe(0);
+    expect(h.second.contents.send).not.toHaveBeenCalled();
+    expect(h.answer(h.second.contents)).toBeNull();
+    const result = await h.pending;
+    expect(isHostApprovalRejectedDecision(result)).toBe(true);
+    expect(result).toMatchObject({ choice: "deny-once", reasonCode: "approval-recipient-unresponsive" });
+
+    h.second.contents.emit("responsive");
+    const pending = h.gate.requestAndWait({ ...h.request, id: "panel-recovery" });
+    expect(h.second.cards()).toHaveLength(1);
+    const card = h.second.cards()[0];
+    h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, h.second.contents);
+    await expect(pending).resolves.toMatchObject({ choice: "allow-once" });
   });
 
   it("denies a pending approval when an unattended handoff cannot present the card", async () => {
