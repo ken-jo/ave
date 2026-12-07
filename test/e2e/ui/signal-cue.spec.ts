@@ -6,16 +6,21 @@
  *    focus outline in the focus colour, not the signal, and no signal element draws an outline or a hard (unblurred) ring
  *    in the signal colour;
  * c. the approval card's halo is a blurred glow in the signal fill, and the pending-answer dot is the signal fill with its
- *    dot-ring wash.
+ *    dot-ring wash;
+ * d. the question card itself, focused by keyboard, draws the standard focus ring, not the signal;
+ * e. a terminal pane that asked for the user glows inside its half gutter, where the clipping column still shows it.
  * The measured values (halo, dot, dot ring, badge colours and contrasts) go to the test's output as `signal-measure.json`.
  */
-import { writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import {
-  applyScheme, buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron, type SeededElectronContext,
+  applyScheme, buildE2eBaseSettings, buildE2eSecrets, buildIsolatedElectronEnv, buildLlmSettings, launchElectron, launchSeededElectron,
+  MAIN_ENTRY, setWindowSize, teardownSeededElectron, type SeededElectronContext,
 } from "./seeded-electron.js";
-import { withPageWindow } from "./renderer-events.js";
+import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
 
 // A conversation with history, so it has a sidebar row to carry the pending-answer badge.
 const SESSION_ID = "e3000000-cc22-4dd3-8ee4-ffffffffffff";
@@ -100,6 +105,11 @@ function probe(page: Page) {
     const glassFill = read(getComputedStyle(glassProbe).backgroundColor);
     glassProbe.remove();
     const sameRgb = (a: number[] | null, b: number[]) => near(a, b) || (b === fill && near(a, glassFill));
+    const ringProbe = document.createElement("span");
+    ringProbe.className = "bg-ring";
+    document.body.append(ringProbe);
+    const focusColour = read(getComputedStyle(ringProbe).backgroundColor);
+    ringProbe.remove();
 
     const signals = Array.from(document.querySelectorAll<HTMLElement>("[data-signal]")).filter((el) => {
       const rect = el.getBoundingClientRect();
@@ -144,6 +154,8 @@ function probe(page: Page) {
       indicated: activeStyle.outlineStyle !== "none" || focusRings.length > 0,
       indicatorIsSignal: (activeStyle.outlineStyle !== "none" && sameRgb(parse(activeStyle.outlineColor), fill))
         || focusRings.some((layer) => sameRgb(parse(layer), fill)),
+      // The standard focus ring: an unblurred ring in the full `ring` colour, at full strength.
+      standardRing: focusRings.some((layer) => near(parse(layer), focusColour) && (parse(layer)?.[3] ?? 0) >= 0.99),
     } : null;
     const dot = signals.find((el) => el.dataset.signal === "answer" && el.getAttribute("role") === "img");
     // The fill where the dot is drawn: on the glass sidebar the signal graphic is the glass fill.
@@ -163,6 +175,16 @@ function probe(page: Page) {
     const dockGround = ground(dock?.parentElement ?? null);
     const haloLayer = dock ? layers(getComputedStyle(dock).boxShadow).find((layer) => /18px 2px/.test(layer)) ?? "" : "";
     const halo = parse(haloLayer);
+    // What the halo shows where it meets the card: a glow `0 0 <blur> <spread>` is the card grown by the spread and blurred
+    // with a standard deviation of half the blur, so at the card's edge it covers Φ(spread / (blur / 2)) of its alpha.
+    const normalCdf = (x: number) => {
+      const z = Math.abs(x) / Math.SQRT2;
+      const t = 1 / (1 + 0.3275911 * z);
+      const erf = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z);
+      return 0.5 * (1 + (x < 0 ? -erf : erf));
+    };
+    const haloGeometry = /(-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px ([\d.]+)px$/.exec(haloLayer);
+    const haloEdgeAlpha = halo && haloGeometry ? halo[3] * normalCdf(Number(haloGeometry[4]) / (Number(haloGeometry[3]) / 2)) : null;
     const ringLayer = dot ? layers(getComputedStyle(dot).boxShadow).find((layer) => /0px 0px 0px 3px/.test(layer)) ?? "" : "";
     const ring = parse(ringLayer);
     const focusRing = rootStyle.getPropertyValue("--focus-ring").trim();
@@ -173,7 +195,13 @@ function probe(page: Page) {
         scheme: document.documentElement.getAttribute("data-scheme"),
         signalFill: `rgb(${fill.slice(0, 3).join(", ")})`,
         focusRingToken: focusRing,
-        halo: { layer: haloLayer, onGround: halo ? contrast(mix(halo, dockGround, halo[3]), dockGround) : null, ground: `rgb(${dockGround.join(", ")})` },
+        halo: {
+          layer: haloLayer,
+          edgeAlpha: haloEdgeAlpha === null ? null : Math.round(haloEdgeAlpha * 1000) / 1000,
+          onGround: halo && haloEdgeAlpha !== null ? contrast(mix(halo, dockGround, haloEdgeAlpha), dockGround) : null,
+          ground: `rgb(${dockGround.join(", ")})`,
+          layers: dock ? layers(getComputedStyle(dock).boxShadow).length : 0,
+        },
         dot: dot ? {
           background: getComputedStyle(dot).backgroundColor,
           expected: `rgb(${dotFill.slice(0, 3).join(", ")})`,
@@ -249,7 +277,7 @@ test("every needs-you signal names its need, and none sits on the focus outline"
 
     // c. The halo is a blurred glow in the signal fill, and the dot the fill with its wash.
     expect(measure.halo.layer, `${scheme} halo`).toMatch(/0px 0px 18px 2px$/);
-    expect(measure.halo.onGround, `${scheme} halo step`).toBeGreaterThanOrEqual(1.06);
+    expect(measure.halo.onGround, `${scheme} halo step at the card's edge`).toBeGreaterThanOrEqual(1.06);
     expect(measure.dot?.background, `${scheme} dot`).toBe(measure.dot?.expected);
     expect(measure.dot?.onGround, `${scheme} dot on its ground`).toBeGreaterThanOrEqual(3);
     expect(measure.dot?.onRing, `${scheme} dot on its ring`).toBeGreaterThanOrEqual(3);
@@ -257,4 +285,161 @@ test("every needs-you signal names its need, and none sits on the focus outline"
     expect(measure.pill.contrast, `${scheme} pill text`).toBeGreaterThanOrEqual(4.5);
   }
   await testInfo.attach("signal-measure", { path: testInfo.outputPath("signal-measure.json"), contentType: "application/json" });
+});
+
+test("the question card, focused by keyboard, draws the standard focus ring and not the signal", async () => {
+  const now = Date.now();
+  context = await launchSeededElectron({
+    settings: buildLlmSettings(),
+    sessionId: SESSION_ID,
+    historyRows: [{ index: 0, role: "user", content: "Pick a plan", createdAt: now - 2000 }],
+  });
+  const { app, page: mainWindow } = context;
+  await setWindowSize(app, 1280, 800);
+  await mainWindow.getByTestId("composer-textarea").first().waitFor({ timeout: 60_000 });
+  await sendRendererEvent(app, mainWindow, "ave:ask-user-question:request", {
+    id: "question-signal-e2e", sessionId: SESSION_ID, createdAt: Date.now(),
+    questions: [{ question: "Which plan?", choices: ["Keep going", "Stop"] }],
+  });
+  const card = mainWindow.getByTestId("ask-user-question-card");
+  await expect(card).toHaveAttribute("data-signal", "answer");
+  for (const [mode, scheme] of [["light", "github-light"], ["dark", "github-dark"]] as const) {
+    await applyScheme(mainWindow, mode, scheme);
+    // A keyboard step first, so the card's own focus that follows is keyboard focus (:focus-visible), then onto the card.
+    await card.getByRole("button").first().focus();
+    await mainWindow.keyboard.press("Tab");
+    await card.focus();
+    await expect(card).toBeFocused();
+    expect(await card.evaluate((el) => el.matches(":focus-visible")), `${scheme} keyboard focus`).toBe(true);
+    const { focus } = await probe(mainWindow);
+    expect(focus?.testId, scheme).toBe("ask-user-question-card");
+    expect(focus?.insideSignal, scheme).toBe("answer");
+    expect(focus?.standardRing, `${scheme} standard focus ring (${JSON.stringify(focus?.rings)})`).toBe(true);
+    expect(focus?.indicatorIsSignal, `${scheme} focus ring colour`).toBe(false);
+  }
+});
+
+/** One CSS pixel column across the pane's top edge: the four gutter rows above it and the pane's first row, each composited
+ * over the window ground. The gutter is see-through on a glass window (the capture keeps its alpha, and the OS material
+ * behind it is not in the capture), so the scheme's `background` stands in for what shows through, as in the probe above. */
+async function gutterColumn(page: Page, x: number, top: number): Promise<number[][]> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x, y: top - 4, width: 1, height: 5, scale: 1 } });
+    return await page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      if (image.width !== 1 || image.height !== 5) throw new Error(`Expected a 1x5 capture, got ${image.width}x${image.height}`);
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 5;
+      const context2d = canvas.getContext("2d");
+      if (!context2d) throw new Error("Expected a 2d context");
+      context2d.drawImage(image, 0, 0);
+      const pixels = context2d.getImageData(0, 0, 1, 5).data;
+      const probe = document.createElement("span");
+      probe.className = "bg-background";
+      document.body.append(probe);
+      const ground = (/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(getComputedStyle(probe).backgroundColor) ?? []).slice(1, 4).map(Number);
+      probe.remove();
+      if (ground.length !== 3) throw new Error("unreadable window ground");
+      return [0, 1, 2, 3, 4].map((row) => {
+        const alpha = (pixels[row * 4 + 3] ?? 0) / 255;
+        return [0, 1, 2].map((channel) => Math.round((pixels[row * 4 + channel] ?? 0) * alpha + (ground[channel] ?? 0) * (1 - alpha)));
+      });
+    }, shot.data);
+  } finally {
+    await cdp.detach();
+  }
+}
+
+function relativeLuminance([r, g, b]: number[]): number {
+  const lin = (c: number) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(r ?? 0) + 0.7152 * lin(g ?? 0) + 0.0722 * lin(b ?? 0);
+}
+
+test("a terminal pane that asked for the user glows inside its half gutter", async () => {
+  const testInfo = test.info();
+  const root = mkdtempSync(join(tmpdir(), "ave-signal-pane-"));
+  const userData = join(root, "user-data");
+  const home = join(root, "home");
+  const aveHome = join(home, ".ave");
+  const tabId = "terminal:5e1a0000-1";
+  try {
+    mkdirSync(userData, { recursive: true });
+    mkdirSync(join(aveHome, "workspace"), { recursive: true });
+    // The terminal is the main pane's surface, in the default project (AVE_HOME/workspace, as the app resolves it).
+    const terminal = { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: realpathSync(join(aveHome, "workspace")) };
+    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify({
+      ...buildE2eBaseSettings(true, "en"),
+      system: { mainLayout: {
+        version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
+        surfaces: { main: terminal }, openSurfaces: [terminal], panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
+      } },
+    }));
+    writeFileSync(join(userData, "ave-secrets.json"), JSON.stringify(buildE2eSecrets()), { mode: 0o600 });
+    const app = await launchElectron({
+      args: [MAIN_ENTRY, `--user-data-dir=${userData}`, "--no-sandbox"],
+      env: buildIsolatedElectronEnv({ HOME: home, USERPROFILE: home, AVE_HOME: aveHome, AVE_DEV: "1", AVE_E2E: "1", NODE_ENV: "test" }),
+    });
+    const page = await app.firstWindow();
+    context = { app, page, userDataDir: userData, tempHome: home, aveHome };
+    await expect(page.getByTestId("main-toolbar").first()).toBeVisible({ timeout: 60_000 });
+    await setWindowSize(app, 1280, 800);
+    await expect(page.locator(`[data-testid="surface-pane"][data-tab-id="${tabId}"]`)).toBeVisible();
+    const pane = page.locator('[data-testid="pane"]').filter({ has: page.locator(`[data-testid="surface-pane"][data-tab-id="${tabId}"]`) });
+    const schemes = [["light", "github-light"], ["dark", "github-dark"]] as const;
+    const settle = () => expect.poll(() => page.evaluate(() => document.getAnimations()
+      .every((animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity))).toBe(true);
+    const box = await pane.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return { x: Math.round(rect.left + rect.width / 2), top: Math.round(rect.top) };
+    });
+    // The quiet gutter in each scheme first, then the same rows once the terminal has asked.
+    const before = new Map<string, number[][]>();
+    for (const [mode, scheme] of schemes) {
+      await applyScheme(page, mode, scheme);
+      await expect(pane).not.toHaveAttribute("data-attention", "true");
+      await settle();
+      before.set(scheme, await gutterColumn(page, box.x, box.top));
+    }
+    // The terminal rings: an OSC 9 notification in its output, as a shell's `printf '\e]9;…\a'` sends it, while the user is
+    // in another app. A background run emulates a focused page, and a focused window counts the notice as already seen, so
+    // the emulation is lifted while the pane rings and is measured: the window's real state, unfocused, decides.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
+    await withPageWindow(app, page, (win, id) => {
+      win.webContents.send("ave:terminal:data", { tabId: id, lane: "manual", terminalSessionId: "signal-e2e", chunk: "\u001b]9;Build finished\u0007" });
+    }, tabId);
+    await expect(pane).toHaveAttribute("data-attention", "true");
+    await expect(page.getByTestId("pane-attention")).toBeVisible();
+    const measured: unknown[] = [];
+    for (const [mode, scheme] of schemes) {
+      await applyScheme(page, mode, scheme);
+      await settle();
+      const quiet = before.get(scheme) ?? [];
+      const after = await gutterColumn(page, box.x, box.top);
+      const step = (row: number) => {
+        const [hi, lo] = [relativeLuminance(after[row] ?? []), relativeLuminance(quiet[row] ?? [])].sort((a, b) => b - a) as [number, number];
+        return Math.round(((hi + 0.05) / (lo + 0.05)) * 1000) / 1000;
+      };
+      const shadow = await pane.evaluate((el) => getComputedStyle(el).boxShadow);
+      // Row 3 is the gutter row against the pane; row 0 the far row, where the column clips.
+      const entry = { scheme, shadow, before: quiet, after, edgeStep: step(3), farStep: step(0) };
+      measured.push(entry);
+      writeFileSync(testInfo.outputPath("pane-glow-measure.json"), JSON.stringify(measured, null, 2));
+      expect(shadow, `${scheme} pane glow`).toMatch(/0px 0px 4px 2px/);
+      expect(entry.edgeStep, `${scheme} glow step beside the pane (${JSON.stringify(entry)})`).toBeGreaterThanOrEqual(1.06);
+    }
+    // Focus coming back marks an attended terminal read, so the emulation returns only once the glow is measured.
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await cdp.detach();
+    await testInfo.attach("pane-glow-measure", { path: testInfo.outputPath("pane-glow-measure.json"), contentType: "application/json" });
+  } finally {
+    if (context) await teardownSeededElectron(context, { terminate: true });
+    context = undefined;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
