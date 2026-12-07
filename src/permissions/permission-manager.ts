@@ -112,6 +112,7 @@ import {
   caseFoldForMatch,
   protectedControlEntryFor,
 } from "./sensitive-paths.js";
+import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
@@ -2134,6 +2135,8 @@ export class PermissionManager {
     const unknownProtectedWrite = shellPaths?.unknownProtectedWrite ?? powerShellPaths?.unknownProtectedWrite;
     if (unknownProtectedWrite) floor ??= { code: "protected-path", reason: unknownProtectedWrite };
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
+    const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
+    const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];
     for (const found of [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])]) {
       const evidence = withoutOwnStageFloor(found);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
@@ -2142,7 +2145,10 @@ export class PermissionManager {
         : [projectRulesCwd ?? ruleSubject?.cwd ?? process.cwd()];
       const criticalDelete = evidence.deleteIntent ? criticalDeleteTargetFor(evidence, deleteRoots, { inspectHostFiles: !brokerGuestRoute }) : undefined;
       if (criticalDelete) floor ??= { code: "critical-delete", reason: criticalDelete };
-      if (evidence.projectEscape) floor ??= { code: "project-escape", reason: "The shell target escapes the project boundary." };
+      if (evidence.projectEscape || (headlessGitBashFloor && analysisCwd !== undefined &&
+        !validateSandboxPath(evidence.runtimePath ?? evidence.canonical, analysisCwd, shellAllowedDirectories).allowed)) {
+        floor ??= { code: "project-escape", reason: "The shell target escapes the project boundary." };
+      }
       if (evidence.protectedControl) floor ??= { code: "protected-path", reason: evidence.protectedControl };
       secretRead ||= evidence.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
@@ -2209,6 +2215,7 @@ export class PermissionManager {
         const savedRuleScopes = shellRuleScopes.slice(0, 2);
         const exact = exactShellRuleFor(ruleSubject.dialect, command, ruleSubject.cwd, context.verifiedShellCommand, context.hostShellExecutionPlan);
         const gitBashExecutable = gitBashHost && exact !== null && !shellSignals?.sensitive &&
+          (!headlessGitBashFloor || shellPaths?.unproven === null) &&
           projectRuleState?.ok === true && projectRules.some(rule => rule.gitBashExecutable !== undefined) &&
           shellExecution.environmentSnapshot !== undefined && shellExecution.allowedDirectories !== undefined
           ? resolveGitBashExecutable({ command, cwd: exactRuleCwdIdentity.realpath, projectRoot: projectRuleState.projectRoot,
