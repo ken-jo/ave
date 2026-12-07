@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { isE2eTestRuntime, isConfigured, setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
@@ -13,6 +13,10 @@ import { configureE2eWindowPolicy } from "../e2e-window-policy.js";
 import { isBackgroundWindowRuntime, showWindowForRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
 
 const originalPlatform = process.platform;
+beforeEach(() => {
+  vi.stubEnv("AVE_BACKGROUND_WINDOWS", undefined);
+  vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", undefined);
+});
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
@@ -87,7 +91,6 @@ describe("background test windows", () => {
     runtime.isPackaged = packaged;
     setIsPackaged(packaged);
     vi.stubEnv("AVE_E2E", flag);
-    vi.stubEnv("AVE_BACKGROUND_WINDOWS", undefined);
     vi.stubEnv("NODE_ENV", env);
     vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", foreground ? "foreground" : "cdp");
     configureE2eWindowPolicy();
@@ -265,7 +268,6 @@ describe("background windows for source-run probes", () => {
     setProcessPlatform("darwin");
     vi.stubEnv("AVE_E2E", "");
     vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
-    vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", undefined);
     runtime.isPackaged = packaged;
     expect(isConfigured()).toBe(false);
     const markers = [
@@ -330,7 +332,6 @@ describe("background windows for source-run probes", () => {
     setProcessPlatform("darwin");
     setIsPackaged(false);
     vi.stubEnv("AVE_BACKGROUND_WINDOWS", "0");
-    vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", undefined);
     stderr.mockImplementationOnce(() => { throw new Error("Bad file descriptor"); });
     expect(() => configureE2eWindowPolicy()).not.toThrow();
     expect(stderr).toHaveBeenCalledExactlyOnceWith(2, expect.stringContaining("AVE_BACKGROUND_WINDOWS"));
