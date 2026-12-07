@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { canReadVerifiedShellPaths } from "../../tools/shell-path-policy.js";
+import { canReadVerifiedShellPaths, findResolvedShellPathViolation } from "../../tools/shell-path-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
@@ -67,8 +67,10 @@ describe.runIf(process.platform === "win32")("Windows verified read locality", (
       return String.raw`\Device\HarddiskVolume3`;
     });
     setWindowsDriveTypeForTest(() => WINDOWS_DRIVE_FIXED);
-    const canRead = (paths: readonly VerifiedReadPath[]) =>
-      canReadVerifiedShellPaths(paths, project, [otherDrive + "\\Other"], true);
+    const extraAllowed = [otherDrive + "\\Other"];
+    const target = join(project, ".git", "HEAD");
+    expect(findResolvedShellPathViolation(target, target, project, extraAllowed, "read", true)).toBeNull();
+    const canRead = (paths: readonly VerifiedReadPath[]) => canReadVerifiedShellPaths(paths, project, extraAllowed, true);
     expect(await inspectVerifiedReadInputs(project, METADATA, canRead)).toBeDefined();
   });
 

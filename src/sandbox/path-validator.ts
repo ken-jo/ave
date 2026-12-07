@@ -50,7 +50,7 @@ function validateInDecision(
   extraAllowed: readonly string[],
   pinned?: ReadonlyMap<string, AdmittedObligation>,
 ): SandboxValidationResult {
-  const authorities = shareAuthorities(cwd, extraAllowed);
+  const authorities = () => shareAuthorities(cwd, extraAllowed);
   const resolved = canonicalizeInDecision(path, authorities, pinned);
   const resolvedCwd = canonicalizeInDecision(cwd, authorities, pinned);
 
@@ -197,14 +197,14 @@ interface Lookups {
 
 function canonicalizeInDecision(
   path: string,
-  authorities: readonly string[],
+  authorities: () => readonly string[],
   pinned?: ReadonlyMap<string, AdmittedObligation>,
 ): string {
   const absolute = pathResolve(expandLeadingTilde(path));
   if (windowsObligationsApply()) {
     const share = windowsSharePath(absolute);
     if (share !== undefined) {
-      const resolved = resolveAuthorizedShare(share, authorities);
+      const resolved = resolveAuthorizedShare(share, authorities());
       if (resolved === undefined) throw new PathResolutionError("cannot resolve sandbox path (outside its share authority)");
       return resolved;
     }
