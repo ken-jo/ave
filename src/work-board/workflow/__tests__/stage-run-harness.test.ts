@@ -7,7 +7,7 @@ import * as namespace from "../../../main/storage/feature-namespace.js";
 import { WorkBoardStore } from "../../../main/work-board-store.js";
 import { boardRunState } from "../run-state.js";
 import { autoStageOf, stageOf } from "./stage-fixtures.js";
-import { workBoardOriginSessionId } from "../../../shared/work-board-types.js";
+import { MAX_STAGE_ATTEMPTS, workBoardOriginSessionId } from "../../../shared/work-board-types.js";
 import type { StageWorkspaceProvider } from "../stage-workspace.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 
@@ -61,6 +61,45 @@ it("reports an all-refused workflow attempt once, preserves it over restart, and
     await h.drainRunWork();
     await h.cleanup();
   }
+});
+
+it("reports exhausted attempts across restart and still lets the user stop a failed scheduled run", async () => {
+  const h = await stageRunHarness({ observeRunWork: true });
+  await h.runThenEnd(async () => {
+    const version = await h.confirm([autoStageOf("a")]);
+    const { source } = await h.attach(version);
+    if (source.kind !== "schedule-attachment") throw new Error("Expected a schedule source");
+    const started = await h.engine.startScheduledTemplate(source, "Scheduled work");
+    if (!started.ok) throw new Error(started.code);
+    const id = started.itemId;
+    for (let attempt = 1; attempt <= MAX_STAGE_ATTEMPTS; attempt += 1) {
+      (await h.untilLive(1, id))[0].finish({ ok: false, summary: "failed", error: "failed" });
+      await h.drainRunWork();
+      const { runId = "" } = await h.item(id);
+      expect(await h.stageRun(id, "a")).toMatchObject({ status: "failed", attempt });
+      if (attempt < MAX_STAGE_ATTEMPTS) {
+        expect(await h.engine.retryStage(id, { runId, stageId: "a", attempt })).toEqual({ ok: true });
+      }
+    }
+    await expect(started.result).resolves.toMatchObject({ status: "awaiting_approval", reasonCode: "stage-failed" });
+    const expectExhausted = async () => {
+      const item = await h.item(id);
+      if (!item.record) throw new Error("Expected the saved run record");
+      expect(await h.engine.readScheduledOutcome(item.record)).toBe("failed");
+      expect(await h.engine.projectTemplateRuns([item])).toMatchObject([{
+        runStatus: "executing", templateRunState: "attempts_exhausted",
+      }]);
+      expect(await h.engine.retryStage(id, { runId: item.record.runId, stageId: "a", attempt: MAX_STAGE_ATTEMPTS }))
+        .toEqual({ ok: false, reason: "attempts_exhausted" });
+      expect(h.events.filter(event => event.reasonCode === "stage-retry-needed")).toHaveLength(MAX_STAGE_ATTEMPTS - 1);
+    };
+    await expectExhausted();
+    await h.makeEngine().adoptParkedTemplateRuns();
+    await expectExhausted();
+    expect(h.engine.cancelRun(id)).toEqual({ ok: true });
+    await h.drainRunWork();
+    expect((await h.item(id)).runStatus).toBe("cancelled");
+  });
 });
 
 it("reports retry attention after the running sibling finishes", async () => {

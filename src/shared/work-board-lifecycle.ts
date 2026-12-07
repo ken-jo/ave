@@ -18,8 +18,9 @@ export function workBoardStage(item: WorkItem & Pick<WorkItemResolved, "template
     case "planned": case "in_progress": case "completed": break;
     default: throw new Error(`Unknown stored work item status: ${String(item.status)}`);
   }
-  // The host projects the stages that need a decision or a retry; the row still owns an active run.
-  if (item.status !== "completed" && (item.templateRunState === "awaiting_review" || item.templateRunState === "awaiting_retry")) return "review";
+  // The host projects workflow attention while the row still owns an active run.
+  if (item.status !== "completed" && (item.templateRunState === "awaiting_review" || item.templateRunState === "awaiting_retry"
+    || item.templateRunState === "attempts_exhausted")) return "review";
   if (item.status !== "completed" && (item.runStatus === "planning" || item.runStatus === "executing")) return "in_progress";
   return workBoardReviewKind(item) === null ? item.status : "review";
 }

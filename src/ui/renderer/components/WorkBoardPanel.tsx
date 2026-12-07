@@ -414,16 +414,17 @@ function LiveRunChip({
   startedAt: string | undefined;
   /** One of the run's tool approvals waits for the user: the run is paused on it. */
   toolApprovalPending: boolean;
-  attention: "review" | "retry" | undefined;
+  attention: "review" | "retry" | "exhausted" | undefined;
 }) {
   const now = useNowTick(attention === undefined);
   const label = attention === "review" ? t("workBoard.liveChipAwaitingReview")
-    : attention === "retry" ? t("workflowTemplates.retryNeeded") : liveChipLabel(run.phase);
+    : attention === "retry" ? t("workflowTemplates.retryNeeded")
+    : attention === "exhausted" ? t("workflowTemplates.attemptsExhausted") : liveChipLabel(run.phase);
   if (label === null) return null;
   const turn = currentPhaseTurn(run);
   const startMs = startedAt ? Date.parse(startedAt) : Number.NaN;
   // Stopping and a waiting tool approval outrank the phase word: they are what the run is doing now.
-  const state = run.stopping ? "stopping" : toolApprovalPending ? "tool-approval" : attention ? `awaiting-${attention}` : (run.phase ?? "starting");
+  const state = run.stopping ? "stopping" : toolApprovalPending ? "tool-approval" : attention === "exhausted" ? "attempts-exhausted" : attention ? `awaiting-${attention}` : (run.phase ?? "starting");
   const parts = [run.stopping ? t("workBoard.liveChipStopping") : toolApprovalPending ? t("workBoard.liveChipToolApproval") : label];
   if (!run.stopping && !attention && turn !== undefined) parts.push(t("workBoard.liveChipTurn", { turn }));
   if (!run.stopping && !toolApprovalPending && !attention && Number.isFinite(startMs)) parts.push(formatElapsed(now - startMs));
@@ -440,7 +441,7 @@ function LiveRunChip({
       data-phase={attention === "review" ? "awaiting_approval" : run.phase ?? "starting"}
       data-state={state}
       data-signal={needsYou ? "approval" : undefined}
-      role={state === "awaiting-retry" ? "status" : undefined}
+      role={state === "awaiting-retry" || state === "attempts-exhausted" ? "status" : undefined}
     >
       {needsYou ? (
         <ShieldAlert className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
@@ -495,7 +496,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
   const stepsShowing = actions.stepsShowingId === item.id;
   const toolApprovalPending = toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id);
   const attention = item.templateRunState === "awaiting_review" ? "review"
-    : item.templateRunState === "awaiting_retry" ? "retry" : undefined;
+    : item.templateRunState === "awaiting_retry" ? "retry"
+    : item.templateRunState === "attempts_exhausted" ? "exhausted" : undefined;
   const needsYou = live !== undefined && runNeedsYou(live, toolApprovalPending, attention !== undefined);
   const narrationLine = (className: string) => (
     live?.heldNotice ? (
@@ -1170,8 +1172,9 @@ function RunHistorySection({
               className="flex w-full items-center justify-between gap-2 rounded px-1 py-0.5 text-left hover:bg-muted"
             >
               <span className="min-w-0 line-clamp-1">
-                {t(h.runId === item.runId && item.templateRunState === "awaiting_retry"
-                  ? "workflowTemplates.retryNeeded" : `workBoard.run_${h.status}`)} · {isoToLocalDate(h.startedAt)}
+                {t(h.runId === item.runId && item.templateRunState === "awaiting_retry" ? "workflowTemplates.retryNeeded"
+                  : h.runId === item.runId && item.templateRunState === "attempts_exhausted" ? "workflowTemplates.attemptsExhausted"
+                  : `workBoard.run_${h.status}`)} · {isoToLocalDate(h.startedAt)}
               </span>
               <span className="text-muted-foreground">{openRun === h.runId ? "▲" : "▼"}</span>
             </button>

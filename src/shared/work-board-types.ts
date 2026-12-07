@@ -136,7 +136,7 @@ export interface WorkItemResolved extends WorkItem {
   templateRunError?: "invalid-template-run" | "template-runs-pending-review" | "template-run-not-found";
   /** Where the row's template run stands, told by the host from the run file and its own state. resuming: a restart left the run and
    * the host has not taken it over yet. Never persisted; a value a board row carries is dropped. */
-  templateRunState?: "running" | "awaiting_review" | "awaiting_retry" | "resuming";
+  templateRunState?: "running" | "awaiting_review" | "awaiting_retry" | "attempts_exhausted" | "resuming";
   /** Host-issued snapshot revision for conditional lifecycle mutations; never persisted. */
   mutationRevision?: string;
   status_resolved: WorkItemStatusResolved;

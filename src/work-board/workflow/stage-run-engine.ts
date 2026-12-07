@@ -1804,7 +1804,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     return outcome ?? null;
   }
 
-  function retryableStages(state: RunState, record: RunRecord): WorkItemStageRun[] {
+  function failedStagesNeedingAttention(state: RunState, record: RunRecord): WorkItemStageRun[] {
     if (record.settled !== undefined || isAwaitingStageReview(record)
       || (record.stageJoins ?? []).some(join => join.status === "integrating")
       || committedScheduleOutcome(record, state) !== "failed") return [];
@@ -1815,7 +1815,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     const authority = runAuthority(state.ref);
     if (authority.aborted) return;
     let recorded = false;
-    for (const stage of retryableStages(state, record)) {
+    for (const stage of failedStagesNeedingAttention(state, record)) {
+      if (stageRetryRefusal(state, stage) !== null) continue;
       const added = await store.recordWorkflowRetry(record.itemId, record.runId, stage.stageId, stage.attempt)
         .catch((error: unknown) => {
           log.warn("workflow retry activity not recorded (id=%d): %s", record.itemId, errorMessage(error));
@@ -2295,14 +2296,19 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     return await workspace.openJoinFolder(ref, open) ? { ok: true } : { ok: false, reason: "join-folder-unavailable" };
   }
 
+  function stageRetryRefusal(state: RunState | undefined, stage: WorkItemStageRun): "not_pending" | "attempts_exhausted" | null {
+    if (!state || stage.status !== "failed" || !decidable(state.itemId)
+      || state.live.has(stage.stageId) || state.starting.has(stage.stageId)) return "not_pending";
+    return stage.attempt >= MAX_STAGE_ATTEMPTS ? "attempts_exhausted" : null;
+  }
+
   async function retryStage(itemId: number, i: StageRetryInput): Promise<StageRetryResult> {
     const reason = await decide(itemId, i.runId, { type: "retry_requested", stageId: i.stageId }, (record) => {
       const state = runs.get(itemId);
       const run = record.stageRuns.find(candidate => candidate.stageId === i.stageId);
       if (!run) return "not_found";
-      if (run.attempt !== i.attempt || run.status !== "failed" || !decidable(itemId)) return "not_pending";
-      if (state?.live.has(i.stageId) || state?.starting.has(i.stageId)) return "not_pending";
-      return run.attempt >= MAX_STAGE_ATTEMPTS ? "attempts_exhausted" : null;
+      if (run.attempt !== i.attempt) return "not_pending";
+      return stageRetryRefusal(state, run);
     });
     return reason === null ? { ok: true } : { ok: false, reason };
   }
@@ -2673,8 +2679,10 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         clean.runHistory = clean.runHistory.map(entry => entry.runId === run.runId && entry.endedAt === undefined
           ? { ...entry, status: "executing" } : entry);
       }
+      const retryRefusals = failedStagesNeedingAttention(state, run).map(stage => stageRetryRefusal(state, stage));
       const templateRunState = isAwaitingStageReview(run) ? "awaiting_review"
-        : retryableStages(state, run).length > 0 ? "awaiting_retry" : "running";
+        : retryRefusals.includes(null) ? "awaiting_retry"
+        : retryRefusals.includes("attempts_exhausted") ? "attempts_exhausted" : "running";
       return { ...clean, runStatus: "executing", templateRunState };
     }));
   }

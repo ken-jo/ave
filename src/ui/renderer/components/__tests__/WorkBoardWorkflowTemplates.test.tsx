@@ -640,14 +640,17 @@ it("shows the review waiting chip when a template run parks at a human gate", as
   expect(card).toHaveAttribute("data-signal", "approval");
 });
 
-it("shows retry attention on the Board card, in the workflow, and in its open run log", async () => {
+it.each([
+  { templateRunState: "awaiting_retry", chipState: "awaiting-retry", noticeKey: "workflowTemplates.retryNeeded" },
+  { templateRunState: "attempts_exhausted", chipState: "attempts-exhausted", noticeKey: "workflowTemplates.attemptsExhausted" },
+] as const)("shows $templateRunState on the Board card, in the workflow, and in its open run log", async ({ templateRunState, chipState, noticeKey }) => {
   mount([{
-    ...item, runPin: pin, templateRunState: "awaiting_retry",
+    ...item, runPin: pin, templateRunState,
     runHistory: [{ runId: "run-a", startedAt: at, status: "executing" }],
   }]);
-  const notice = t("workflowTemplates.retryNeeded");
+  const notice = t(noticeKey);
   const chip = await screen.findByTestId("work-board-live-chip");
-  expect(chip).toHaveAttribute("data-state", "awaiting-retry");
+  expect(chip).toHaveAttribute("data-state", chipState);
   expect(chip).toHaveTextContent(notice);
   fireEvent.click(screen.getByRole("button", { name: t("workflowTemplates.openRun") }));
   const workflow = within(await screen.findByRole("dialog", { name: item.title }));
