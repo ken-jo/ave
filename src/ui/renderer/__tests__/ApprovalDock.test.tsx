@@ -694,6 +694,26 @@ describe("ApprovalDock", () => {
       expect(boardDock.contains(document.activeElement)).toBe(true);
     });
 
+    it("leaves a draft's caret alone when the user moved into the composer before the handoff frame", async () => {
+      const tree = (chat: ApprovalRequest[]) => (
+        <main data-testid="pane" data-approval-scope>
+          <div data-composer-placement="bottom">
+            <textarea aria-label="Draft" />
+          </div>
+          <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} />
+          <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+        </main>
+      );
+      const { getAllByTestId, getByLabelText, rerender } = render(tree([makeRequest({ id: "req-chat" })]));
+      const chatDock = getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat") as HTMLElement;
+      await waitFor(() => expect(chatDock.contains(document.activeElement)).toBe(true));
+      rerender(tree([]));
+      const draft = getByLabelText("Draft");
+      draft.focus();
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      expect(document.activeElement).toBe(draft);
+    });
+
     it("covers the composer only in a pane too short to hold both", async () => {
       paneHeight = 250;
       const { getByTestId, container } = render(pane([makeRequest()]));

@@ -291,7 +291,8 @@ function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
 function focusRemainingDock(scope: HTMLElement | null): boolean {
   const dock = scope?.querySelector<HTMLElement>(testIdSelector(TEST_IDS.approvalDock));
   if (!dock) return false;
-  (dock.querySelector<HTMLElement>(APPROVAL_PANEL_SELECTOR) ?? dock).focus();
+  // A draft in progress under a stacked card keeps its caret, as when a card first arrives.
+  if (focusIsFreeFor(dock) && !focusedTextField()) (dock.querySelector<HTMLElement>(APPROVAL_PANEL_SELECTOR) ?? dock).focus();
   return true;
 }
 
