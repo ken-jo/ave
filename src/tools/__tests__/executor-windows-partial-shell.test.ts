@@ -3,6 +3,20 @@ vi.mock("../../shared/windows-path-facts.js", async original => (await import(".
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 vi.mock("../../permissions/sandbox-process-home.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedSandboxProcessHome(await original()));
+// Windows git reads: the installation proofs answer as the case sets them (the worker walk has its own suite), and drive facts are injected.
+const windowsGitFacts = vi.hoisted(() => ({ proven: false, current: true, localDrive: true }));
+vi.mock("../../permissions/rules/windows-installation-proof-client.js", () => ({
+  provenWindowsInstallation: async (candidates: readonly { executable: string }[]) => {
+    const candidate = candidates[0];
+    return !windowsGitFacts.proven || candidate === undefined ? null
+      : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`, stillCurrent: () => windowsGitFacts.current });
+  },
+}));
+vi.mock("../../shared/windows-drive-locality.js", () => ({
+  queryDriveIdentity: () => windowsGitFacts.localDrive ? { local: true } : { local: false, root: String.raw`\\?\GLOBALROOT\??\C:\substituted`, absent: false },
+  setWindowsDriveQueryForTest: () => undefined,
+}));
+vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
@@ -11,7 +25,9 @@ import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js
 import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -37,7 +53,10 @@ import { cardGate, defined, sessionGate } from "../../__tests__/support/forced-s
 import { commandRouteLabel, shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { t } from "../../i18n/runtime.js";
-import { preparedShellFacts } from "../prepared-shell-invocation.js";
+import { preparedShellCommand, preparedShellFacts } from "../prepared-shell-invocation.js";
+import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
+import { isSupportedGitVersion } from "../../permissions/rules/git-readonly-argv.js";
+import { setWindowsDriveTypeForTest } from "../../shared/windows-drive-type.js";
 import { markShellExecutableRefusal } from "../shell-executable-guard.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
@@ -88,6 +107,10 @@ withSourceHostResources();
 
 const ORIGINAL_PLATFORM = process.platform;
 let testRoot: string;
+const WINDOWS_GIT = WINDOWS_VERIFIED_GIT_INSTALLATIONS[0]?.executable ?? "";
+const WINDOWS_BASH = WINDOWS_VERIFIED_BASH_INSTALLATIONS[0]?.executable ?? "";
+const PROVEN_WINDOWS_GIT = ORIGINAL_PLATFORM === "win32" && existsSync(WINDOWS_GIT) && existsSync(WINDOWS_BASH) &&
+  isSupportedGitVersion(spawnSync(WINDOWS_GIT, ["--version"], { encoding: "utf8" }).stdout, "win32");
 
 function shellProbe(execute: (ctx: import("../types.js").ToolExecutionContext) => void): Tool {
   const tool = new BashTool();
@@ -176,6 +199,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   afterEach(() => {
     _resetAveHomePrivacyForTest();
+    Object.assign(windowsGitFacts, { proven: false, current: true, localDrive: true });
+    setWindowsDriveTypeForTest();
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
     __resetWindowsSandboxSubstrateForTest();
@@ -337,8 +362,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const tool = new BashTool();
     const registry = new ToolRegistry();
     registry.register(tool);
-    vi.spyOn(tool, "execute").mockImplementation(async (input) => {
+    const launches: Array<ReturnType<typeof preparedShellCommand> | undefined> = [];
+    vi.spyOn(tool, "execute").mockImplementation(async (input, ctx) => {
       execute((input as { command: string }).command);
+      launches.push(ctx?.preparedShellInvocation === undefined ? undefined : preparedShellCommand(ctx.preparedShellInvocation));
       return { output: "executed", isError: false };
     });
     const cards: ApprovalRequest[] = [];
@@ -376,7 +403,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       });
       return result;
     };
-    return { project, permissionsFile, manager, execute, cards, saves, run, setAnswer: (next: typeof answer) => { answer = next; },
+    return { project, permissionsFile, manager, execute, launches, cards, saves, run, setAnswer: (next: typeof answer) => { answer = next; },
       dispose: () => { shell.mockRestore(); gate.disposeAll(); } };
   }
 
@@ -405,6 +432,64 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(existsSync(harness.permissionsFile)).toBe(false);
     } finally {
       harness.dispose();
+    }
+  });
+
+  it.skipIf(!PROVEN_WINDOWS_GIT)("runs a grammar-proven git read through the proven Git Bash without a card, and asks otherwise", async () => {
+    const harness = gitBashHarness();
+    try {
+      const git = (...args: string[]) => {
+        const result = spawnSync(WINDOWS_GIT, args, { cwd: harness.project, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: testRoot } });
+        if (result.status !== 0) throw new Error(result.stderr);
+      };
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(harness.project, "a.txt"), "one\n");
+      git("add", ".");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first");
+      const reads = ["git log --oneline -n 1", "git status", "git show --no-patch HEAD"];
+      // Until both installation proofs report, every read keeps the card.
+      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
+      expect(harness.cards).toHaveLength(reads.length);
+      expect(harness.execute).not.toHaveBeenCalled();
+
+      windowsGitFacts.proven = true;
+      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBeUndefined();
+      expect(harness.cards).toHaveLength(reads.length);
+      // The launch is the proven Git Bash running the proven git image with owned argv and environment.
+      for (const launch of harness.launches) {
+        expect(launch?.shell.cmd).toBe(WINDOWS_BASH);
+        expect(launch?.argv.slice(0, 3)).toEqual(["--noprofile", "--norc", "-c"]);
+        expect(launch?.argv[3]).toMatch(/^'C:\\Program Files\\Git\\ucrt64\\bin\\git\.exe' '--git-dir=/u);
+        expect(launch?.argv[3]).toContain("'core.hooksPath=C:\\Program Files\\Git\\ucrt64\\bin\\.ave-readonly-hooks'");
+        expect(Object.keys(launch?.environment ?? {}).filter(key => !key.startsWith("GIT_")).sort())
+          .toEqual(["LANG", "LC_ALL", "MSYS2_ARG_CONV_EXCL", "MSYS_NO_PATHCONV", "PATH"]);
+        expect(launch?.environment).toMatchObject({ PATH: "/usr/bin:/bin", MSYS_NO_PATHCONV: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+      }
+      expect(harness.launches).toHaveLength(reads.length);
+
+      // Lookalikes the grammar does not prove keep the card.
+      const lookalikes = ["git log | sort", "git -c core.pager=x log", "git log --output=x", "./git log", "git log -p", "git log; pwd", "GIT_DIR=x git log", "git log > out.txt"];
+      for (const command of lookalikes) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
+      expect(harness.cards).toHaveLength(reads.length + lookalikes.length);
+
+      // A changed install, a network drive and a tainted turn each keep the card.
+      windowsGitFacts.current = false;
+      expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
+      windowsGitFacts.current = true;
+      setWindowsDriveTypeForTest(() => 4);
+      expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
+      setWindowsDriveTypeForTest();
+      expect((await harness.run("git-read", "git status", { context: { trustOrigin: "agent-message" } }))?.is_error).toBe(true);
+      expect(harness.cards).toHaveLength(reads.length + lookalikes.length + 3);
+      // A substitute drive (not a local volume) runs nothing: the proof and the path policy both refuse it.
+      windowsGitFacts.localDrive = false;
+      expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
+      windowsGitFacts.localDrive = true;
+      expect(harness.execute).toHaveBeenCalledTimes(reads.length);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
+      await cleanupTmpDir(join(harness.project, ".git"));
     }
   });
 

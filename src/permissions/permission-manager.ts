@@ -90,7 +90,7 @@ import {
   HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL,
   type HostShellExecutionPlan,
 } from "./host-shell-execution-plan.js";
-import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
+import { isGitBashHostPlan, isVerifiedGitBashReadPlan } from "../shared/unsandboxed-shell-ask.js";
 import type { PermissionEvaluationContext } from "./evaluation-context.js";
 import type { VerdictCache } from "./reviewer/verdict-cache.js";
 import type { RecentlyDeniedStore } from "./reviewer/recently-denied.js";
@@ -2023,6 +2023,9 @@ export class PermissionManager {
       requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       context.disposableSubstrate === undefined && !context.disposableShellRoute &&
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
+    // Windows Git Bash host route: a host-proven read may still skip the sandbox-unavailable card (see inProjectReadOnly).
+    const gitBashVerifiedHost = gitBashHost && requestedRuleSubject?.dialect === "bash" && requestedRuleSubject.hostTerminal === undefined &&
+      !context.disposableShellRoute && !context.shellExecution?.runsSandboxed && isVerifiedGitBashReadPlan(hostPlan);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
       ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
     const hostCwd = gitBashHost || hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
@@ -2133,7 +2136,7 @@ export class PermissionManager {
     }
     const bound = ruleSubject?.cwd !== undefined && command !== undefined && !analysisLimited
       ? verifiedShellParsed(context.verifiedShellCommand, { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }) : undefined;
-    const verifiedHostRead = ordinaryHost && !headless && hostPlan && isCurrentIssuedHostShellExecutionPlan(hostPlan) &&
+    const verifiedHostRead = (ordinaryHost || gitBashVerifiedHost) && !headless && hostPlan && isCurrentIssuedHostShellExecutionPlan(hostPlan) &&
       ruleSubject?.cwd !== undefined && command !== undefined && !analysisLimited && hasVerifiedHostRead(context.verifiedShellCommand,
         { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }, hostPlan);
     const parsed = command !== undefined && ruleSubject?.dialect === "bash" && !analysisLimited
@@ -2342,7 +2345,9 @@ export class PermissionManager {
     })) : undefined;
     const inProjectReadOnly = conversationEligible && (toolName === "bash"
       ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed) &&
-        isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {})
+        isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {}) ||
+        // A Windows git read proven on the proven Git Bash; execution keeps that handle (shell.verifiedHostRead).
+        (gitBashVerifiedHost && verifiedHostRead === true)
       // `pwd` and `echo` are aliases a profile could redefine: only a pinned startup proves the built-in commands.
       : parsedPowerShell !== undefined && isPowerShellStartupPinned(context.hostShellExecutionPlan?.platform ?? process.platform, context.hostShellExecutionPlan) &&
         isLiteralPowerShellPwdOrEcho(parsedPowerShell)) &&

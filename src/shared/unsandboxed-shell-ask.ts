@@ -21,3 +21,8 @@ export function requiresUnsandboxedShellAsk(plan: HostShellExecutionPlan | undef
 export function exactRulePassesUnsandboxedShellAsk(plan: HostShellExecutionPlan | undefined): boolean {
   return plan !== undefined && requiresUnsandboxedShellAsk(plan) && plan.identity.endsWith(EXACT_RULE_PASS_MARKER + ASK_EVERY_COMMAND_SUFFIX);
 }
+
+// The Git Bash host route on which a host-proven read may skip the card: boot verified Ave home privacy.
+export function isVerifiedGitBashReadPlan(plan: HostShellExecutionPlan | undefined): boolean {
+  return isGitBashHostPlan(plan) && exactRulePassesUnsandboxedShellAsk(plan);
+}

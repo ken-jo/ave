@@ -89,7 +89,7 @@ export function isDirectRuleAsk(reasonCode: string | undefined): boolean {
   return reasonCode === "rule-ask";
 }
 
-const IN_PROJECT_READ_ONLY_REASON = "A literal pwd or echo in the project root only prints.";
+const IN_PROJECT_READ_ONLY_REASON = "A proven read-only command in the project root only prints.";
 const SHELL_CONVERSATION_REASON = "You allowed this command for this conversation.";
 
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
