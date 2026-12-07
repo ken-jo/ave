@@ -538,15 +538,16 @@ function QueuedRow({
       data-approval-key={item.key}
       data-testid="work-approval-row"
       // A queued item waits its turn in a pending slot: concave, nothing more (docs/DESIGN.md, Depth). No grip: the rows do
-      // not drag, so a drag handle would promise what they cannot do.
-      data-depth="sink-soft"
-      data-depth-role="pending"
+      // not drag, so a drag handle would promise what they cannot do. The row whose card is open beside the list (all-projects
+      // mode) is no longer waiting: it leaves the slot for the plane, so the change of depth, not a near-ground tint, marks it.
+      data-depth={selected ? undefined : "sink-soft"}
+      data-depth-role={selected ? undefined : "pending"}
       aria-label={item.title}
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex items-center gap-2 rounded-md bg-sink-soft px-3 py-2 shadow-(--depth-sink-soft) outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex items-center gap-2 rounded-md px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        selected ? "bg-card shadow-(--depth-plane)" : "bg-sink-soft shadow-(--depth-sink-soft)",
         item.kind === "routine-attention" && "border-l-4 border-l-destructive",
-        selected && "bg-accent",
       )}
     >
       <KindChip item={item} />
