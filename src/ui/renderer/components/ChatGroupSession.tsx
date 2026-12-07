@@ -789,7 +789,16 @@ export function ChatGroupSession({
   const [mcpPromptAwaitingArgs, setMcpPromptAwaitingArgs] = useState<McpPromptEntry | null>(null);
   const [pluginPromptAwaitingArgs, setPluginPromptAwaitingArgs] = useState<AgentPluginTemplatePrompt | null>(null);
 
+  // A turn-parking approval holds every send from this composer, picker prompts included; written once ownedApprovals is known.
+  const turnParkedRef = useRef(false);
+  const promptHeld = useCallback(() => {
+    if (!turnParkedRef.current) return false;
+    pushTileNotice({ severity: "warning", message: t("app.promptHeldByApproval"), ttlMs: 8000 });
+    return true;
+  }, [pushTileNotice, t]);
+
   const runPluginPrompt = useCallback(async (prompt: AgentPluginTemplatePrompt, args: string) => {
+    if (promptHeld()) return;
     try {
       const envelope = formatAgentPluginTemplatePrompt(prompt, args);
       await handleAskRef.current?.(envelope, "plugin-prompt", undefined, { pluginPromptId: prompt.id });
@@ -797,7 +806,7 @@ export function ChatGroupSession({
       pushTileNotice({ severity: "error", message: t(prompt.id.startsWith("extension:")
         ? "agentPluginPrompt.extensionFailed" : "agentPluginPrompt.failed"), ttlMs: 10000 });
     }
-  }, [handleAskRef, pushTileNotice, t]);
+  }, [handleAskRef, pushTileNotice, t, promptHeld]);
 
   const handleRunPluginPrompt = useCallback((prompt: AgentPluginTemplatePrompt) => {
     if (prompt.body.includes("{args}")) {
@@ -811,6 +820,7 @@ export function ChatGroupSession({
     async (prompt: McpPromptEntry, args: Record<string, string>) => {
       // The prompt NAME is server-authored, so it is bounded before it goes near host chrome (React escapes it; this is about
       // layout, and about the toast staying readable).
+      if (promptHeld()) return;
       const label = prompt.name.slice(0, 64);
       const fail = (error?: string) => {
         // The handler distinguishes rate-limited from empty-prompt from
@@ -847,7 +857,7 @@ export function ChatGroupSession({
         fail();
       }
     },
-    [handleAskRef, pushTileNotice, t],
+    [handleAskRef, pushTileNotice, t, promptHeld],
   );
 
   const handleRunMcpPrompt = useCallback((prompt: McpPromptEntry) => {
@@ -895,6 +905,7 @@ export function ChatGroupSession({
         && sessionOwnedBy(currentSessionId, ownedChildSessionIds, req.sessionId)),
     [approvals.queue, currentSessionId, ownedChildSessionIds],
   );
+  turnParkedRef.current = ownedApprovals.length > 0;
   // Do not mount approval docks in hidden tree panes: their autofocus would steal focus back to the hidden conversation.
   const drawnApprovals = useMemo(
     () => (paneHidden ? [] : ownedApprovals),

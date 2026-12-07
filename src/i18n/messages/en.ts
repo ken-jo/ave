@@ -459,6 +459,7 @@ export const en = {
   "app.mcpResourceTemplateCancel": "Cancel",
   "app.mcpPromptClipped": "The MCP prompt \"{name}\" was clipped by the host — part of what the server returned is not included.",
   "app.mcpPromptFailed": "Could not run the MCP prompt \"{name}\".",
+  "app.promptHeldByApproval": "Answer the pending approval first. The prompt was not sent.",
   "app.routineFailedSummary": "Routine execution failed: {error}",
   "app.errorCannotOpenPluginWindow": "Error: Cannot open extension window.",
   "app.errorCannotOpenPluginWindowDetail": "Error: Cannot open extension window. {error}",

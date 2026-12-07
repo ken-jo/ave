@@ -166,6 +166,33 @@ describe("useMessageQueue location references", () => {
     expect(result.current.messageQueueStore.getPending().map((row) => row.text)).toEqual(["explicit"]);
   });
 
+  it("holds send-now and stop-inject while a turn-parking approval blocks submit", () => {
+    const onAsk = vi.fn<UseMessageQueueParams["onAsk"]>(async () => {});
+    const onAbort = vi.fn();
+    const { result } = renderHook(() => useMessageQueue({
+      surface: "main",
+      subscribeStream: () => () => {},
+      composerRef: { current: null },
+      currentSessionId: "session-1",
+      question: "draft",
+      attachments: [],
+      streaming: true,
+      setQuestion: vi.fn(),
+      setAttachments: vi.fn(),
+      onAsk,
+      onAbort,
+      chatSubmitBlocked: true,
+    }));
+    act(() => {
+      const item = result.current.messageQueueStore.add("queued");
+      result.current.handleMessageQueueSendNow(item);
+      result.current.flushQueueAsUserMessage();
+    });
+    expect(onAsk).not.toHaveBeenCalled();
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(result.current.messageQueueStore.getPending().map((queued) => queued.text)).toEqual(["queued"]);
+  });
+
   it("does not turn a refused send-now into queue-auto when done arrives during the request", async () => {
     let emit: (event: ChatStreamEvent) => void = () => {};
     const delivery = deferred<void>();

@@ -528,6 +528,7 @@ export function ChatComposerDock({
             composerSendDisabled || (question.trim().length === 0 && attachments.length === 0)
           }
           onSend={onBottomSend}
+          isStopDisabled={pendingApprovals.length > 0}
           onCancel={() => {
             // ESC handler 와 동일: 큐를 inject + abort (멈춤 X, 입력으로 inject).
             onCancel();

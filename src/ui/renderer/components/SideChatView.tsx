@@ -369,7 +369,7 @@ function SideChatSession({
   // The side loop runs no local slash commands, so a missing credential blocks the field outright — there is no keyless "/"
   // path to keep open.
   const composerInputDisabled = !attachmentInputsReady || runtimeUnavailable || hasApiKey === false;
-  const composerSendDisabled = composerInputDisabled || draftHasUnsupportedAttachment;
+  const composerSendDisabled = composerInputDisabled || draftHasUnsupportedAttachment || approvalHead !== null;
   const hasDraft = draft.trim().length > 0 || attachments.length > 0;
   const composedDraft = useMemo(
     () => composeOutgoing({ raw: draft.trim(), attachments, activePreset: null }),
@@ -466,6 +466,7 @@ function SideChatSession({
     setAttachments,
     onAsk: handleAsk,
     onAbort: abort,
+    chatSubmitBlocked: approvalHead !== null,
     // Same verdict the transcript uses. An interrupted turn's trailing `done`
     // reaches this channel after the replacement turn has started; without the
     // shared guard the queue would read it as "the turn ended" and drain a row
@@ -712,6 +713,7 @@ function SideChatSession({
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
                 onSend={handleBottomSend}
+                isStopDisabled={approvalHead !== null}
                 onCancel={flushQueueAsUserMessage}
               />
             </div>

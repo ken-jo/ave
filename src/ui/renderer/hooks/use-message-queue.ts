@@ -395,8 +395,9 @@ export function useMessageQueue({
       void onAbort();
       return;
     }
+    if (chatSubmitBlocked) return;
     drainPendingQueue({ deferSend: false, intent: captureComposerKeyboardIntent() });
-  }, [messageQueueStore, onAbort, drainPendingQueue]);
+  }, [messageQueueStore, onAbort, drainPendingQueue, chatSubmitBlocked]);
 
   // composer Enter morph — busy = queue.add, idle = onAsk 직행. ⌘⏎ = 즉시 주입 (LLM abort + 큐 selected + 현재 입력).
   const handleComposerSend = useCallback(
@@ -441,6 +442,7 @@ export function useMessageQueue({
       setQuestion("");
       return;
     }
+    if (chatSubmitBlocked) return;
     const selected = messageQueueStore.getPending().filter((item) => item.selected);
     if (selected.length === 0 && text.length === 0) return;
     const candidates = [...selected, ...(text.length > 0 ? [{ appSource }] : [])];
@@ -468,11 +470,13 @@ export function useMessageQueue({
     const itemIds = new Set([...selected.map((item) => item.id), ...(composerItem ? [composerItem.id] : [])]);
     setQuestion("");
     drainPendingQueue({ deferSend: false, itemIds, intent: captureComposerKeyboardIntent(), composerItemId: composerItem?.id });
-  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, drainPendingQueue, startQueueTurn, onAsk]);
+  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, drainPendingQueue, startQueueTurn, onAsk, chatSubmitBlocked]);
 
+  // Queue delivery waits like draft submit while a turn-parking approval is pending.
   const handleMessageQueueSendNow = useCallback((item: MessageQueueItem) => {
+    if (chatSubmitBlocked) return;
     drainPendingQueue({ deferSend: false, itemIds: new Set([item.id]), intent: captureComposerKeyboardIntent() });
-  }, [drainPendingQueue]);
+  }, [drainPendingQueue, chatSubmitBlocked]);
 
   // ESC 우선순위
   //   1. 모달 (Radix Dialog [data-state="open"]) → 모달이 가로챔 (defensive)

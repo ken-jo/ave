@@ -104,6 +104,7 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQ
               rowRef={(node) => { rowRefs.current[index] = node; }}
               onToggle={() => store.toggleSelect(item.id)}
               onSendNow={() => onSendNow(item)}
+              sendNowDisabled={heldByApproval}
               onRemove={() => store.remove(item.id)}
               onEdit={(next) => store.update(item.id, next)}
               onMoveFocus={(delta) => focusRow(index + delta)}
@@ -136,6 +137,8 @@ interface MessageQueueRowProps {
   rowRef: (node: HTMLLIElement | null) => void;
   onToggle: () => void;
   onSendNow: () => void;
+  /** A turn-parking approval is pending: delivery waits for its decision. */
+  sendNowDisabled: boolean;
   onRemove: () => void;
 
   onEdit: (newText: string) => void;
@@ -158,6 +161,7 @@ function MessageQueueRow({
   rowRef,
   onToggle,
   onSendNow,
+  sendNowDisabled,
   onRemove,
   onEdit,
   onMoveFocus,
@@ -367,9 +371,10 @@ function MessageQueueRow({
           <button
             type="button"
             onClick={onSendNow}
+            disabled={sendNowDisabled}
             /** `text-info` at 10px only reaches 4.1:1 on the panel — under AA. The label rests in the readable foreground and the
              * panel's hue carries the hover/focus state instead, where it is decoration rather than the thing you have to read. */
-            className="inline-flex h-5 items-center gap-0.5 rounded border border-transparent px-1.5 text-tiny font-medium text-foreground transition-colors hover:border-info/(--opacity-medium) hover:bg-info/(--opacity-subtle) hover:text-info motion-reduce:transition-none"
+            className="inline-flex h-5 items-center gap-0.5 rounded border border-transparent px-1.5 text-tiny font-medium text-foreground transition-colors hover:border-info/(--opacity-medium) hover:bg-info/(--opacity-subtle) hover:text-info motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50"
             aria-label={t("messageQueuePanel.sendNowAriaLabel")}
             title={t("messageQueuePanel.sendNowTitle")}
             data-testid="message-queue-row-send-now-button"
