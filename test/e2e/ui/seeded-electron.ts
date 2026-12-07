@@ -542,3 +542,10 @@ export async function setWindowSize(
     throw new Error(`Window resize failed: ${facts}; requested ${w}x${h}; actual content ${actual?.content.join("x") ?? "unavailable"}; native UI ${JSON.stringify(actual?.ui) ?? "unavailable"}; renderer ${JSON.stringify(actual?.renderer) ?? "unavailable"}; display work area ${workArea.width}x${workArea.height} at ${workArea.x},${workArea.y}`, { cause });
   }
 }
+
+/** Switch the app's appearance to one scheme in one mode, and wait until the root carries it. */
+export async function applyScheme(page: Page, mode: "light" | "dark", scheme: string): Promise<void> {
+  await page.evaluate(({ mode, scheme }) => (window as unknown as { aveApi: { updateSettings(patch: unknown): Promise<unknown> } })
+    .aveApi.updateSettings({ appearance: { mode, [mode === "dark" ? "darkScheme" : "lightScheme"]: scheme } }), { mode, scheme });
+  await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-scheme"))).toBe(scheme);
+}
