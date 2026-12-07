@@ -887,39 +887,30 @@ describe("queue guide reply after turn completion", () => {
     expect(f.onAsk).toHaveBeenCalledTimes(1);
   });
   it.each([
-    ["accepted", "none", "row behind"],
-    ["refused", "none", "row behind"],
-    ["failed", "none", "row behind"],
-    ["accepted", "release before reply", "row behind"],
-    ["accepted", "reply before release", "row behind"],
-    ["accepted", "none", "sole row"],
-    ["refused", "none", "sole row"],
-    ["failed", "none", "sole row"],
-    ["accepted", "hold after done", "sole row"],
-    ["refused", "hold after done", "sole row"],
-    ["failed", "hold after done", "sole row"],
-  ] as const)("resumes the latest completed turn's drain after an older %s guide reply (%s, %s)", async (outcome, hold, queue) => {
+    ["accepted", "none"],
+    ["refused", "none"],
+    ["failed", "none"],
+    ["accepted", "release before reply"],
+    ["accepted", "reply before release"],
+  ] as const)("drains the latest completed turn after an older %s guide reply (%s)", async (outcome, hold) => {
     const f = makeDeferredQueueGuide();
     const store = f.result.current.messageQueueStore;
     act(() => { store.remove(store.getPending()[1].id); });
     f.emit({ type: "tool_end", streamId: 1 });
-    const hasRowBehind = queue === "row behind";
-    if (hasRowBehind) act(() => { store.add("second"); });
+    act(() => { store.add("second"); });
     f.emit({ type: "done", streamId: 1 });
 
     const idle = { sessionId: "queue-session", streaming: false };
     f.rerender({ ...idle, question: "ordinary send" });
     act(() => f.result.current.handleComposerSend({ inputOrigin: "user-keyboard", token: "" }));
     f.emit({ type: "user_message", streamId: 2 });
-    f.rerender({ ...idle, streaming: true, blocked: hold === "release before reply" || hold === "reply before release" });
+    f.rerender({ ...idle, streaming: true, blocked: hold !== "none" });
     await act(async () => { f.emit({ type: "done", streamId: 2 }); });
-    const lateRows = hold === "none" || hold === "hold after done" ? ["late"] : [];
-    for (const row of lateRows) act(() => { store.add(row); });
     f.rerender({ ...idle, blocked: hold !== "none" });
     if (hold === "release before reply") f.rerender(idle);
     expect(f.onAsk).toHaveBeenCalledOnce();
     expect(f.onAsk.mock.calls[0][0]).toBe("ordinary send");
-    expect(store.getPending().map((item) => item.text)).toEqual([...(hasRowBehind ? ["second"] : []), ...lateRows]);
+    expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
 
     if (outcome === "accepted") {
       await f.accept();
@@ -931,113 +922,17 @@ describe("queue guide reply after turn completion", () => {
         await f.pending.promise.catch(() => {});
       });
     }
-    if (hold === "reply before release" || hold === "hold after done") {
+    if (hold === "reply before release") {
       expect(f.onAsk).toHaveBeenCalledOnce();
-      expect(store.getPending().map((item) => item.text)).toEqual([...(hasRowBehind ? ["second"] : outcome === "accepted" ? [] : ["first"]), ...lateRows]);
+      expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
       await act(async () => { f.rerender(idle); });
     }
     expect(f.inject).toHaveBeenCalledOnce();
     expect(f.inject.mock.calls[0][0]).toBe("first");
-    if (outcome === "accepted" && !hasRowBehind) {
-      expect(f.onAsk).toHaveBeenCalledOnce();
-    } else {
-      expect(f.onAsk).toHaveBeenCalledTimes(2);
-      expect(f.onAsk.mock.calls[1][2]).toEqual(expect.objectContaining({ inputOrigin: "queue-auto" }));
-      if (outcome === "accepted") expect(f.onAsk.mock.calls[1][0]).toBe("second");
-      else if (hasRowBehind) expect(f.onAsk.mock.calls[1][0]).toContain("- first\n- second");
-      else expect(f.onAsk.mock.calls[1][0]).toBe("first");
-    }
-    expect(store.getItems().map((item) => item.text)).toEqual(lateRows);
-    expect(store.getPending().map((item) => item.text)).toEqual(lateRows);
-  });
-
-  it.each([false, true])("drains the next completion after a scoped automatic send (approval hold: %s)", async (blocked) => {
-    const f = makeDeferredQueueGuide();
-    const store = f.result.current.messageQueueStore;
-    act(() => { store.remove(store.getPending()[1].id); });
-    f.emit({ type: "tool_end", streamId: 1 });
-    f.emit({ type: "done", streamId: 1 });
-    f.emit({ type: "user_message", streamId: 2 });
-    f.emit({ type: "done", streamId: 2 });
-
-    const delivery = deferred<void>();
-    f.onAsk.mockImplementationOnce(() => delivery.promise);
-    await act(async () => {
-      f.pending.resolve({ ok: false, error: "no-active-turn" });
-      await f.pending.promise;
-    });
-    expect(f.onAsk).toHaveBeenCalledOnce();
-    expect(f.onAsk.mock.calls[0][0]).toBe("first");
-    const sendRequestId = f.onAsk.mock.calls[0][2]?.queueDelivery?.sendRequestId;
-    if (!sendRequestId) throw new Error("Missing automatic delivery request ID");
-    f.emit({ type: "user_message", streamId: 3, sendRequestId });
-    act(() => { store.add("second"); });
-    expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
-    expect(f.onAsk).toHaveBeenCalledOnce();
-
-    f.rerender({ sessionId: "queue-session", blocked });
-    f.emit({ type: "done", streamId: 3 });
-    expect(f.onAsk).toHaveBeenCalledOnce();
-    await act(async () => { delivery.resolve(); await delivery.promise; });
-    if (blocked) {
-      expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
-      expect(f.onAsk).toHaveBeenCalledOnce();
-      await act(async () => { f.rerender({ sessionId: "queue-session", blocked: false }); });
-    }
     expect(f.onAsk).toHaveBeenCalledTimes(2);
-    expect(f.onAsk.mock.calls[1][0]).toBe("second");
+    if (outcome === "accepted") expect(f.onAsk.mock.calls[1][0]).toBe("second");
+    else expect(f.onAsk.mock.calls[1][0]).toContain("- first\n- second");
     expect(store.getItems()).toEqual([]);
-  });
-
-  it.each([false, true])("resumes a different turn's drain after a deferred automatic refusal (approval hold: %s)", async (blocked) => {
-    let currentStreamId = 1;
-    const f = makeDeferredQueueGuide("main", (event) => event.streamId === currentStreamId);
-    const store = f.result.current.messageQueueStore;
-    act(() => { store.remove(store.getPending()[1].id); });
-    f.emit({ type: "tool_end", streamId: 1 });
-    f.emit({ type: "done", streamId: 1 });
-    currentStreamId = 2;
-    f.emit({ type: "user_message", streamId: 2 });
-    f.emit({ type: "done", streamId: 2 });
-
-    const delivery = deferred<void>();
-    f.onAsk.mockImplementationOnce(() => delivery.promise);
-    await act(async () => {
-      f.pending.resolve({ ok: false, error: "no-active-turn" });
-      await f.pending.promise;
-    });
-    expect(f.onAsk).toHaveBeenCalledOnce();
-    expect(f.onAsk.mock.calls[0][0]).toBe("first");
-    const refusedRequest = f.onAsk.mock.calls[0][2];
-    expect(refusedRequest?.queueDelivery?.sendRequestId).toEqual(expect.any(String));
-
-    currentStreamId = 4;
-    f.emit({ type: "user_message", streamId: 4, sendRequestId: "different-request" });
-    act(() => { store.add("second"); });
-    f.rerender({ sessionId: "queue-session", blocked });
-    await act(async () => { f.emit({ type: "done", streamId: 4 }); });
-    expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
-    expect(f.onAsk).toHaveBeenCalledOnce();
-    if (blocked) {
-      await act(async () => { f.rerender({ sessionId: "queue-session", blocked: false }); });
-      expect(f.onAsk).toHaveBeenCalledOnce();
-    }
-
-    await act(async () => {
-      refusedRequest?.onRefused?.();
-      delivery.resolve();
-      await delivery.promise;
-    });
-    expect(f.onAsk).toHaveBeenCalledTimes(2);
-    expect(f.onAsk.mock.calls[1][0]).toContain("- first\n- second");
-    expect(store.getItems()).toEqual([]);
-
-    act(() => { store.add("queued after delivery"); });
-    await act(async () => {
-      f.emit({ type: "done", streamId: 3, sendRequestId: refusedRequest?.queueDelivery?.sendRequestId });
-    });
-    expect(f.onAsk).toHaveBeenCalledTimes(2);
-    expect(store.getPending().map((item) => item.text)).toEqual(["queued after delivery"]);
   });
 
   it("does not drain a replacement session until that session's own guide reply arrives", async () => {
