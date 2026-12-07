@@ -278,7 +278,10 @@ keeps three things, all tested in `schemes.test.ts`:
   pair closer than a step, the free side moves: a dark shell steps the panel and then the canvas down, a light one
   steps the panel and then the plane up. Neither direction can re-solve danger or approval, which only a lighter dark
   ground or a darker light ground would. A recess that starts too close to the main panel steps deeper, so where a
-  scheme has little room `sink-soft` can land on `sink`.
+  scheme has little room `sink-soft` can land on `sink`. The recesses are guaranteed a step from the main panel only,
+  not from the canvas: a dark scheme whose canvas sits near black has no step left under it (github-dark's canvas is
+  1.059:1 from black), and nothing draws a recess on the canvas. A press or an input placed on the canvas takes a ground
+  that is guaranteed against it (the main panel or the plane), never the sink.
 
 The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
 allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever
