@@ -28,6 +28,7 @@ import { PlanDecisionControls, PlanText } from "./PlanDecisionControls.js";
 import { formatIpcError } from "../../format-ipc-error.js";
 import { errorMessage } from "../../../../shared/error-message.js";
 import { BRIEFING_PROPOSAL_SOURCE_ID } from "../../../../shared/work-board-types.js";
+import { routineFailureNeedsYou } from "../../../../shared/routines-types.js";
 import { useWorkApprovals, type WorkApprovalsRequest } from "../../hooks/use-work-approvals.js";
 import { DECISION_PLATE } from "../chat-surface.js";
 
@@ -99,7 +100,16 @@ export function kindLabel(item: WorkApprovalView): string {
   if (kind === "proposal") return t("workApprovals.kindProposal");
   if (kind === "stage-gate") return t("workflowTemplates.stageGate");
   if (kind === "join-conflict") return t("workflowTemplates.joinConflict");
-  return item.kind === "routine-attention" && item.failure ? t("workApprovals.kindRoutineFailed") : t("workApprovals.kindRoutineAttention");
+  return routineRunFailed(item) ? t("workApprovals.kindRoutineFailed") : t("workApprovals.kindRoutineAttention");
+}
+
+/**
+ * A routine whose run broke, as opposed to one the user can settle: missing plugins, an invalid plugin id, or a fire stopped
+ * for an approval or an allow rule. Only a broken run is drawn as danger; the rest needs you (the project home's pill draws the
+ * same split, so one routine never reads red in one place and needs-you in the other).
+ */
+function routineRunFailed(item: WorkApprovalView): boolean {
+  return item.kind === "routine-attention" && item.failure !== undefined && !routineFailureNeedsYou(item.failure);
 }
 
 export function approvalProjectRoot(item: WorkApprovalView, projects: readonly WorkApprovalProject[]): string | undefined {
@@ -110,17 +120,22 @@ export function approvalProjectRoot(item: WorkApprovalView, projects: readonly W
 }
 
 function KindChip({ item }: { item: WorkApprovalView }) {
+  const failed = routineRunFailed(item);
+  const needsYou = item.kind === "routine-attention" && !failed;
   return (
     <Badge
       variant="outline"
       className={cn(
-        // The words carry the kind, with no foreground edge (exaggerated-edge sweep). A failed routine stays danger: a solid
-        // danger fill with its own ink, so its words keep 4.5:1 whatever row or card the chip sits on.
+        // The words carry the kind, with no foreground edge (exaggerated-edge sweep). A failed run stays danger: a solid danger
+        // fill with its own ink, so its words keep 4.5:1 whatever row or card the chip sits on. A routine the user can settle is
+        // the signal (docs/DESIGN.md, Signal): the wash with foreground words and the signal dot in its ring.
         "shrink-0 border-transparent text-dense",
-        item.kind === "routine-attention" ? "bg-destructive text-destructive-foreground" : "text-foreground",
+        failed ? "bg-destructive text-destructive-foreground" : needsYou ? "gap-1.5 bg-signal-wash text-foreground" : "text-foreground",
       )}
       data-testid="work-approval-kind"
+      data-signal={needsYou ? "routine" : undefined}
     >
+      {needsYou ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" /> : null}
       {kindLabel(item)}
     </Badge>
   );
@@ -223,7 +238,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
       }
     };
     return (
-      <div className="flex shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
+      <div className="ml-auto flex max-w-full shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {failure && (
             <Button
@@ -273,7 +288,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
   };
   const busy = pending !== null;
   return (
-    <div className="flex shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
+    <div className="ml-auto flex max-w-full shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         {projectChoices && (
           <label className="flex items-center gap-1 text-dense text-muted-foreground">
@@ -465,12 +480,12 @@ function HeadCard({
       data-approval-key={item.key}
       data-testid="work-approval-head"
       // The one decision in front of the user (docs/DESIGN.md, Signal): the plane with the signal halo, no border and no
-      // ring edge, so the focus ring that composes over it stays the only ring. A failed routine keeps its danger bar.
+      // ring edge, so the focus ring that composes over it stays the only ring. A failed run keeps its danger bar.
       data-signal="approval"
       aria-label={item.title}
       className={cn(
         `rounded-lg bg-card p-3 ${DECISION_PLATE} outline-none focus-visible:ring-2 focus-visible:ring-ring`,
-        item.kind === "routine-attention" && "border-l-4 border-l-destructive",
+        routineRunFailed(item) && "border-l-4 border-l-destructive",
       )}
     >
       <header className="flex items-start gap-2">
@@ -546,9 +561,10 @@ function QueuedRow({
       aria-label={item.title}
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex items-center gap-2 rounded-md px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        // The actions wrap under the title when the row is too narrow to hold them (the project home's narrowest plate).
+        "flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected ? "bg-card shadow-(--depth-plane)" : "bg-sink-soft shadow-(--depth-sink-soft)",
-        item.kind === "routine-attention" && "border-l-4 border-l-destructive",
+        routineRunFailed(item) && "border-l-4 border-l-destructive",
       )}
     >
       <KindChip item={item} />

@@ -3,7 +3,7 @@ import "../../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AveApi } from "../../../types.js";
-import type { RoutineOccurrence, RoutineRecord } from "../../../../../shared/routines-types.js";
+import type { InvalidRoutine, RoutineOccurrence, RoutineOccurrencesResult, RoutineRecord } from "../../../../../shared/routines-types.js";
 import { HomeRoutineCard } from "../HomeRoutineCard.js";
 
 const NOW = new Date(2026, 11, 7, 14, 20);
@@ -16,11 +16,18 @@ function routine(patch: Partial<RoutineRecord> & Pick<RoutineRecord, "id">): Rou
   };
 }
 
-function makeApi(state: { routines: RoutineRecord[]; occurrences?: RoutineOccurrence[]; running?: Array<{ routineId: string; firedAt: string }> }) {
+function makeApi(state: {
+  routines: RoutineRecord[];
+  invalid?: InvalidRoutine[];
+  occurrences?: RoutineOccurrence[];
+  running?: Array<{ routineId: string; firedAt: string }>;
+  occurrencesResult?: RoutineOccurrencesResult;
+  listRoutines?: () => Promise<{ routines: RoutineRecord[]; invalid: InvalidRoutine[] }>;
+}) {
   const api = {
-    listRoutines: vi.fn(async () => ({ routines: state.routines, invalid: [] })),
-    listRoutineOccurrences: vi.fn(async () => ({ ok: true as const, occurrences: state.occurrences ?? [], runs: [], running: state.running ?? [] })),
-    onRoutinesChanged: vi.fn(() => () => {}),
+    listRoutines: vi.fn(state.listRoutines ?? (async () => ({ routines: state.routines, invalid: state.invalid ?? [] }))),
+    listRoutineOccurrences: vi.fn(async (): Promise<RoutineOccurrencesResult> => state.occurrencesResult ?? ({ ok: true as const, occurrences: state.occurrences ?? [], runs: [], running: state.running ?? [] })),
+    onRoutinesChanged: vi.fn((_listener: () => void) => () => {}),
   };
   return api as typeof api & AveApi;
 }
@@ -40,7 +47,7 @@ const BLOCKED = routine({
 });
 const REVIEW = routine({ id: "review", title: "PR 리뷰 요약", lastFiredAt: at(12), runs: [{ routineId: "review", firedAt: at(12), status: "done" }] });
 
-async function renderCard(period: "today" | "week" = "today") {
+async function renderCard() {
   const api = makeApi({
     routines: [BRIEFING, BLOCKED, REVIEW],
     running: [{ routineId: "review", firedAt: at(14) }],
@@ -49,7 +56,7 @@ async function renderCard(period: "today" | "week" = "today") {
   const onOpenRoutine = vi.fn();
   const onOpenSchedule = vi.fn();
   const view = render(
-    <HomeRoutineCard api={api} projectRoot="/work/shop" period={period} now={() => NOW} onOpenRoutine={onOpenRoutine} onOpenSchedule={onOpenSchedule} />,
+    <HomeRoutineCard api={api} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={onOpenRoutine} onOpenSchedule={onOpenSchedule} />,
   );
   await waitFor(() => expect(view.getAllByTestId("home-routine-row")).toHaveLength(3));
   return { api, view, onOpenRoutine, onOpenSchedule };
@@ -67,10 +74,10 @@ describe("HomeRoutineCard", () => {
     expect(api.listRoutines).toHaveBeenCalledWith({ projectRoot: "/work/shop" });
     expect(api.listRoutineOccurrences).toHaveBeenCalledWith({ projectRoot: "/work/shop", from: new Date(2026, 11, 7).toISOString(), to: new Date(2026, 11, 8).toISOString() });
     const briefing = row("briefing").getByTestId("home-routine-track");
-    expect(briefing.getAttribute("aria-label")).toBe("아침 브리핑 실행: 완료 1, 실패 1, 건너뜀 1, 실행 중 0, 예정 0");
+    expect(briefing.getAttribute("aria-label")).toBe("아침 브리핑 실행: 완료 1, 실패 1, 건너뜀 1, 실행 중 0, 예정 0. 트랙에는 최근 3개와 다음 예정 0개를 표시합니다");
     expect([...briefing.querySelectorAll("[data-run-state]")].map((mark) => mark.getAttribute("data-run-state"))).toEqual(["done", "failed", "skipped"]);
     const review = row("review").getByTestId("home-routine-track");
-    expect(review.getAttribute("aria-label")).toBe("PR 리뷰 요약 실행: 완료 1, 실패 0, 건너뜀 0, 실행 중 1, 예정 2");
+    expect(review.getAttribute("aria-label")).toBe("PR 리뷰 요약 실행: 완료 1, 실패 0, 건너뜀 0, 실행 중 1, 예정 2. 트랙에는 최근 2개와 다음 예정 2개를 표시합니다");
     expect(review.getAttribute("data-depth")).toBe("sink");
     expect(review.getAttribute("data-depth-role")).toBe("track");
     // The empty slots stand ahead of the marks, so every track has the same 24 columns.
@@ -108,7 +115,7 @@ describe("HomeRoutineCard", () => {
     expect(marks.map((mark) => mark.tabIndex)).toEqual([-1, -1, 0]);
   });
 
-  it("shows the focused or hovered mark's tooltip until Escape dismisses it", async () => {
+  it("shows the focused or hovered mark's tooltip until Escape dismisses it, and the pointer can move onto the tooltip", async () => {
     await renderCard();
     const track = row("briefing").getByTestId("home-routine-track");
     const marks = [...track.querySelectorAll<HTMLElement>("[data-run-state]")];
@@ -117,13 +124,88 @@ describe("HomeRoutineCard", () => {
     await waitFor(() => expect(tooltip()).toContain(marks[2]?.getAttribute("aria-label") ?? "-"));
     fireEvent.keyDown(track, { key: "Home" });
     await waitFor(() => expect(tooltip()).toContain(marks[0]?.getAttribute("aria-label") ?? "-"));
-    expect(marks[0]?.getAttribute("data-state")).not.toBe("closed");
     fireEvent.keyDown(track, { key: "Escape" });
     await waitFor(() => expect(marks[0]?.getAttribute("data-state")).toBe("closed"));
+    act(() => marks[0]?.blur());
+    // Opened by the pointer alone (focus elsewhere), Escape still dismisses it.
+    fireEvent.pointerEnter(marks[1] as HTMLElement);
+    await waitFor(() => expect(marks[1]?.getAttribute("data-state")).not.toBe("closed"));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(marks[1]?.getAttribute("data-state")).toBe("closed"));
+    // The pointer crosses from the mark onto its tooltip: the tooltip stays; leaving both closes it.
+    fireEvent.pointerLeave(marks[1] as HTMLElement);
     fireEvent.pointerEnter(marks[1] as HTMLElement);
     await waitFor(() => expect(marks[1]?.getAttribute("data-state")).not.toBe("closed"));
     fireEvent.pointerLeave(marks[1] as HTMLElement);
+    fireEvent.pointerEnter(screen.getByTestId("run-mark-tooltip"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(marks[1]?.getAttribute("data-state")).not.toBe("closed");
+    fireEvent.pointerLeave(screen.getByTestId("run-mark-tooltip"));
     await waitFor(() => expect(marks[1]?.getAttribute("data-state")).toBe("closed"));
+  });
+
+  it("keeps the tab stop on the same run when a refresh adds one", async () => {
+    const routines = [BRIEFING];
+    const api = makeApi({ routines });
+    let changed: (() => void) | undefined;
+    api.onRoutinesChanged.mockImplementation((listener: () => void) => { changed = listener; return () => {}; });
+    const view = render(<HomeRoutineCard api={api} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    await waitFor(() => expect(view.getAllByTestId("run-mark")).toHaveLength(3));
+    const track = view.getByTestId("home-routine-track");
+    act(() => view.getAllByTestId("run-mark")[2]?.focus());
+    fireEvent.keyDown(track, { key: "ArrowLeft" });
+    const chosen = view.getAllByTestId("run-mark")[1]?.getAttribute("data-run-key");
+    routines[0] = { ...BRIEFING, runs: [...(BRIEFING.runs ?? []), { routineId: "briefing", firedAt: at(13), status: "done" }] };
+    await act(async () => { changed?.(); });
+    await waitFor(() => expect(view.getAllByTestId("run-mark")).toHaveLength(4));
+    const stop = view.getAllByTestId("run-mark").find((mark) => mark.tabIndex === 0);
+    expect(stop?.getAttribute("data-run-key")).toBe(chosen);
+  });
+
+  it("gives every mark state its own silhouette, so none is told by colour alone, and the running mark the working pulse", async () => {
+    await renderCard();
+    const legend = screen.getByTestId("home-routines-legend");
+    const shapes = Object.fromEntries([...legend.querySelectorAll<HTMLElement>("[data-mark]")].map((mark) => [mark.dataset.mark, mark.dataset.markShape]));
+    expect(shapes).toEqual({ done: "bar", failed: "broken", skipped: "short", running: "half", queued: "outline" });
+    expect(new Set(Object.values(shapes)).size).toBe(5);
+    expect(legend.querySelector("[data-mark='running']")?.className).toContain("ave-working-pulse");
+    expect(legend.querySelector("[data-mark='failed']")?.children).toHaveLength(2);
+    expect(document.querySelector("[data-mark='running']")?.className).not.toContain("bg-info");
+  });
+
+  it("says it is loading until the first read, and says a failed read rather than an empty list", async () => {
+    let release: (() => void) | undefined;
+    const slow = makeApi({ routines: [], listRoutines: () => new Promise((resolve) => { release = () => resolve({ routines: [], invalid: [] }); }) });
+    const loading = render(<HomeRoutineCard api={slow} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    expect(loading.getByTestId("home-routines-waiting").getAttribute("aria-busy")).toBe("true");
+    expect((await loading.findByTestId("home-routines-loading")).getAttribute("role")).toBe("status");
+    await act(async () => { release?.(); });
+    await waitFor(() => expect(loading.getByTestId("home-routines-empty")).toBeTruthy(), { timeout: 2000 });
+    loading.unmount();
+
+    const rejected = render(<HomeRoutineCard api={makeApi({ routines: [], listRoutines: async () => { throw new Error("ipc down"); } })} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    expect((await rejected.findByTestId("home-routines-error")).textContent).toContain("ipc down");
+    expect(rejected.queryByTestId("home-routines-empty")).toBeNull();
+    rejected.unmount();
+
+    const refused = render(<HomeRoutineCard api={makeApi({ routines: [REVIEW], occurrencesResult: { ok: false, error: "store-unavailable" } })} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    expect((await refused.findByTestId("home-routines-error")).getAttribute("role")).toBe("alert");
+    expect(refused.getAllByTestId("home-routine-row")).toHaveLength(1);
+  });
+
+  it("lists an item the host could not read as a row that needs you, and a routine missing its plugins as needs-you", async () => {
+    const api = makeApi({
+      routines: [routine({ id: "gh", title: "이슈 정리", lastFiredAt: at(9), needsAttention: { missingPluginIds: ["gh-tools"] } })],
+      invalid: [{ id: "broken", field: "plugins", value: "bad id", reason: "invalid-plugin-id" }],
+    });
+    render(<HomeRoutineCard api={api} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    await waitFor(() => expect(screen.getAllByTestId("home-routine-row")).toHaveLength(2));
+    const missing = row("gh").getByTestId("home-routine-status");
+    expect(missing.getAttribute("data-status")).toBe("needs-you");
+    expect(missing.getAttribute("title")).toContain("gh-tools");
+    const broken = row("broken");
+    expect(broken.getByTestId("home-routine-status").getAttribute("data-status")).toBe("needs-you");
+    expect(broken.getByTestId("home-routine-invalid").textContent).toContain("읽을 수 없음");
   });
 
   it("opens an item and the schedule, and says so when the project has no items", async () => {
@@ -133,7 +215,7 @@ describe("HomeRoutineCard", () => {
     expect(onOpenRoutine).toHaveBeenCalledWith("blocked");
     expect(onOpenSchedule).toHaveBeenCalledTimes(1);
     const empty = render(
-      <HomeRoutineCard api={makeApi({ routines: [] })} projectRoot={undefined} period="today" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />,
+      <HomeRoutineCard api={makeApi({ routines: [] })} projectRoot={undefined} now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />,
     );
     expect((await empty.findByTestId("home-routines-empty")).textContent).toBe("어느 프로젝트에도 스케줄 항목이 없습니다.");
   });

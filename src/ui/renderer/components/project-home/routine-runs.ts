@@ -1,11 +1,13 @@
 // The project home's schedule card reads each routine's own run history (RoutineRecord.runs), the run in progress and the rest
 // of today's queue, and turns them into a fixed track of marks and one status. Real data only: an empty slot stays empty.
-import { ROUTINE_NEEDS_YOU_FAILURES, type RoutineOccurrence, type RoutineRecord, type RoutineRun } from "../../../../shared/routines-types.js";
+import { routineFailureNeedsYou, type RoutineOccurrence, type RoutineRecord, type RoutineRun } from "../../../../shared/routines-types.js";
 
 /** The marks one track holds: the latest runs, the run in progress and what is queued after it. */
 export const RUN_TRACK_SLOTS = 24;
+/** The most of today's queue a track draws, so a frequent schedule never pushes its own history off the track. */
+export const RUN_TRACK_QUEUED_SLOTS = 4;
 
-/** The period the home's segmented control picks: the runs it counts, and the chats it lists. */
+/** The period the home's segmented control picks: the recent chats it lists. */
 export type HomePeriod = "today" | "week" | "month";
 export const HOME_PERIODS: readonly HomePeriod[] = ["today", "week", "month"];
 const PERIOD_DAYS: Record<HomePeriod, number> = { today: 1, week: 7, month: 30 };
@@ -31,65 +33,90 @@ export type RunMark =
   | { state: RoutineRun["status"]; at: string; run: RoutineRun }
   | { state: "running" | "queued"; at: string };
 
-/**
- * One routine's track, oldest first: its settled runs inside the period, then the run in progress, then today's queue of
- * scheduled fires still ahead. When they do not fit the track, the oldest runs give way first, then the latest of the queue.
- */
-export function routineRunMarks(input: {
+/** A mark's identity across reads: its state and when it fired or is due. A run that settles keeps its time and changes state. */
+export function runMarkKey(mark: RunMark): string {
+  return `${mark.state}:${mark.at}`;
+}
+
+interface RunSource {
   routine: Pick<RoutineRecord, "id" | "runs">;
   /** firedAt of the run in progress, from the host's running list. */
   runningAt: string | undefined;
   occurrences: readonly RoutineOccurrence[];
-  since: Date;
   now: Date;
-  slots?: number;
-}): RunMark[] {
-  const slots = input.slots ?? RUN_TRACK_SLOTS;
-  const since = input.since.getTime();
+}
+
+/** The routine's settled runs, oldest first (the run in progress is not settled yet). */
+function settledRuns(input: RunSource): RoutineRun[] {
+  return (input.routine.runs ?? [])
+    .filter((run) => run.routineId === input.routine.id && run.firedAt !== input.runningAt)
+    .sort((a, b) => a.firedAt.localeCompare(b.firedAt));
+}
+
+/** Today's scheduled fires still ahead, soonest first. */
+function queuedFires(input: RunSource): string[] {
   const now = input.now.getTime();
   const end = endOfToday(input.now).getTime();
-  const settled = (input.routine.runs ?? [])
-    .filter((run) => run.routineId === input.routine.id && run.firedAt !== input.runningAt && Date.parse(run.firedAt) >= since)
-    .sort((a, b) => a.firedAt.localeCompare(b.firedAt))
-    .map((run): RunMark => ({ state: run.status, at: run.firedAt, run }));
-  const running: RunMark[] = input.runningAt === undefined ? [] : [{ state: "running", at: input.runningAt }];
-  const queued = input.occurrences
+  return input.occurrences
     .filter((occurrence) => {
       const at = Date.parse(occurrence.at);
       return occurrence.routineId === input.routine.id && occurrence.status === "scheduled" && at > now && at < end;
     })
     .map((occurrence) => occurrence.at)
-    .sort()
-    .slice(0, Math.max(0, slots - running.length))
+    .sort();
+}
+
+/**
+ * One routine's track, oldest first: its latest settled runs, then the run in progress, then the next few of today's queue
+ * (at most `RUN_TRACK_QUEUED_SLOTS`). The rest of the track is history, so a routine that fires every half hour still shows
+ * the runs it made; when the history does not fit, the oldest runs give way.
+ */
+export function routineRunMarks(input: RunSource & { slots?: number }): RunMark[] {
+  const slots = input.slots ?? RUN_TRACK_SLOTS;
+  const running: RunMark[] = input.runningAt === undefined ? [] : [{ state: "running", at: input.runningAt }];
+  const queued = queuedFires(input)
+    .slice(0, Math.min(RUN_TRACK_QUEUED_SLOTS, Math.max(0, slots - running.length)))
     .map((at): RunMark => ({ state: "queued", at }));
   const room = Math.max(0, slots - running.length - queued.length);
+  const settled = settledRuns(input).map((run): RunMark => ({ state: run.status, at: run.firedAt, run }));
   return [...(room === 0 ? [] : settled.slice(-room)), ...running, ...queued];
 }
 
-/** What the marks of one track add up to; the track's accessible summary states these counts. */
-export function countMarks(marks: readonly RunMark[]): Record<RunMarkState, number> {
-  const counts: Record<RunMarkState, number> = { done: 0, failed: 0, skipped: 0, running: 0, queued: 0 };
-  for (const mark of marks) counts[mark.state] += 1;
+/**
+ * What the routine's record holds, whatever the track has room to draw: every settled run it keeps by outcome, the run in
+ * progress, and every fire still queued today. The track's accessible summary and the failed pill state these totals.
+ */
+export function routineRunCounts(input: RunSource): Record<RunMarkState, number> {
+  const counts: Record<RunMarkState, number> = { done: 0, failed: 0, skipped: 0, running: input.runningAt === undefined ? 0 : 1, queued: queuedFires(input).length };
+  for (const run of settledRuns(input)) counts[run.status] += 1;
   return counts;
 }
 
 /**
  * The one status a routine row's pill shows, the first that holds:
- * `needs-you`: its latest fire was stopped for an approval or an allow rule (every call refused, or one needing an approver
- *   with none there), and the user has not acknowledged it;
- * `failed`: its latest fire failed for any other reason, unacknowledged;
+ * `failed`: its latest fire failed for a reason other than an approval or an allow rule, unacknowledged (a run failure, red);
+ * `needs-you`: something only the user can settle, unacknowledged: its latest fire was stopped for an approval or an allow rule
+ *   (every call refused, or one needing an approver with none there), or it names plugins that are not installed;
  * `running`: a run is in progress;
  * `paused`; `ok`: it has run before; `idle`: it never has.
+ * The 확인 필요 stack draws the same split: only a run failure is destructive, everything the user can settle is the signal.
  */
 export type RoutineHomeStatus =
-  | { kind: "needs-you"; reason: string }
+  | { kind: "needs-you"; reason: string; missingPluginIds?: readonly string[] }
   | { kind: "failed"; reason: string | undefined }
   | { kind: "running" | "paused" | "ok" | "idle" };
 
-export function routineHomeStatus(routine: Pick<RoutineRecord, "lastFailure" | "pausedAt" | "lastFiredAt" | "runs">, running: boolean): RoutineHomeStatus {
+export function routineHomeStatus(
+  routine: Pick<RoutineRecord, "lastFailure" | "pausedAt" | "lastFiredAt" | "runs" | "needsAttention" | "dismissedAt">,
+  running: boolean,
+): RoutineHomeStatus {
   const failure = routine.lastFailure && routine.lastFailure.acknowledgedAt === undefined ? routine.lastFailure : undefined;
-  if (failure?.kind === "error" && ROUTINE_NEEDS_YOU_FAILURES.includes(failure.reason)) return { kind: "needs-you", reason: failure.reason };
-  if (failure) return { kind: "failed", reason: failure.kind === "error" ? failure.reason : undefined };
+  if (failure && !routineFailureNeedsYou(failure)) return { kind: "failed", reason: failure.kind === "error" ? failure.reason : undefined };
+  if (failure?.kind === "error") return { kind: "needs-you", reason: failure.reason };
+  // The schedule list's own rule for missing plugins: an active (not dismissed) record the host marked.
+  if (routine.needsAttention && routine.dismissedAt === undefined) {
+    return { kind: "needs-you", reason: "plugins-missing", missingPluginIds: routine.needsAttention.missingPluginIds };
+  }
   if (running) return { kind: "running" };
   if (routine.pausedAt) return { kind: "paused" };
   return routine.lastFiredAt || (routine.runs?.length ?? 0) > 0 ? { kind: "ok" } : { kind: "idle" };

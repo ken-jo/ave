@@ -403,19 +403,23 @@ describe("curated color schemes", () => {
       }
     });
     it(`${scheme.id} keeps the project home's run track a step into its plate, every run mark visible on it, and the routine pills readable`, () => {
-      // project-home/run-track.tsx: the track is the sink on the card's plane; each mark state draws one colour on that sink
-      // (the queued mark is the --mark-queued outline in ui-line). HomeRoutineCard's pills sit on the card: words on their
+      // project-home/run-track.tsx: the track is the sink on the card's plane; each mark state draws its colours on that sink
+      // (the queued mark and the running mark's outline are the --mark-queued line in ui-line; the running fill is the working
+      // tone's foreground). No state is told by colour alone: each has its own silhouette (HomeRoutineCard.test.tsx). HomeRoutineCard's pills sit on the card: words on their
       // own ground (the signal wash, the working tone's muted) or straight on the card.
       const { tokens, surfaces } = resolveTheme(scheme);
       const all: Record<RoleName, string> = { ...tokens, ...surfaces };
       const ratio = (a: RoleName, b: RoleName) => contrastRatio(rgbHex(all[a]), rgbHex(all[b]));
       expect(ratio("sink", "card"), "run track apart from its plate").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
-      const marks = { done: "muted-foreground", failed: "destructive", skipped: "muted-foreground", running: "info", queued: "ui-line" } as const;
-      for (const [state, colour] of Object.entries(marks)) {
+      const marks = [
+        ["done", "muted-foreground"], ["failed", "destructive"], ["skipped", "muted-foreground"],
+        ["running outline", "ui-line"], ["running fill", "foreground"], ["queued", "ui-line"],
+      ] as const;
+      for (const [state, colour] of marks) {
         expect(ratio(colour, "sink"), `${state} mark (${colour}) on the run track`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
       }
       // The legend draws the same marks straight on the card.
-      for (const [state, colour] of Object.entries(marks)) {
+      for (const [state, colour] of marks) {
         expect(ratio(colour, "card"), `${state} legend mark (${colour}) on the card`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
       }
       for (const [text, ground] of [

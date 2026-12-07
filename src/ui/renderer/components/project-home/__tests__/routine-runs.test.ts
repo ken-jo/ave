@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RoutineOccurrence, RoutineRecord, RoutineRun } from "../../../../../shared/routines-types.js";
-import { countMarks, periodStart, routineHomeStatus, routineRunMarks, RUN_TRACK_SLOTS } from "../routine-runs.js";
+import { periodStart, routineHomeStatus, routineRunCounts, routineRunMarks, runMarkKey, RUN_TRACK_QUEUED_SLOTS, RUN_TRACK_SLOTS, type RunMark } from "../routine-runs.js";
 
 const NOW = new Date(2026, 11, 7, 14, 20);
 const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 0).toISOString();
@@ -9,48 +9,61 @@ const run = (firedAt: string, status: "done" | "failed" = "done"): RoutineRun =>
 const occurrence = (iso: string, status: RoutineOccurrence["status"] = "scheduled", routineId = "r1"): RoutineOccurrence => ({ routineId, at: iso, status });
 
 describe("routineRunMarks", () => {
-  it("lays the period's settled runs oldest first, then the run in progress, then the rest of today's queue", () => {
-    const marks = routineRunMarks({
-      routine: { id: "r1", runs: [run(at(7, 10), "failed"), run(at(6, 9)), run(at(7, 8)), { routineId: "r1", firedAt: at(7, 12), status: "skipped", reason: { code: "chat-busy" } }] },
+  it("lays the latest settled runs oldest first, whatever the day, then the run in progress, then the rest of today's queue", () => {
+    const source = {
+      routine: { id: "r1", runs: [run(at(7, 10), "failed"), run(at(6, 9)), run(at(7, 8)), { routineId: "r1", firedAt: at(7, 12), status: "skipped" as const, reason: { code: "chat-busy" as const } }] },
       runningAt: at(7, 14),
       occurrences: [occurrence(at(7, 16)), occurrence(at(7, 15)), occurrence(at(8, 9)), occurrence(at(7, 13)), occurrence(at(7, 18), "paused"), occurrence(at(7, 17), "scheduled", "other")],
-      since: periodStart("today", NOW),
       now: NOW,
-    });
-    expect(marks.map((mark) => [mark.state, mark.at])).toEqual([
-      ["done", at(7, 8)], ["failed", at(7, 10)], ["skipped", at(7, 12)], ["running", at(7, 14)], ["queued", at(7, 15)], ["queued", at(7, 16)],
+    };
+    expect(routineRunMarks(source).map((mark) => [mark.state, mark.at])).toEqual([
+      ["done", at(6, 9)], ["done", at(7, 8)], ["failed", at(7, 10)], ["skipped", at(7, 12)], ["running", at(7, 14)], ["queued", at(7, 15)], ["queued", at(7, 16)],
     ]);
-    expect(countMarks(marks)).toEqual({ done: 1, failed: 1, skipped: 1, running: 1, queued: 2 });
+    expect(routineRunCounts(source)).toEqual({ done: 2, failed: 1, skipped: 1, running: 1, queued: 2 });
   });
 
-  it("counts a longer period, and never shows the run in progress twice once its fire is also recorded", () => {
-    const marks = routineRunMarks({
-      routine: { id: "r1", runs: [run(new Date(2026, 10, 30, 23, 59).toISOString()), run(at(1, 0)), run(at(7, 14))] },
-      runningAt: at(7, 14),
-      occurrences: [],
-      since: periodStart("week", NOW),
-      now: NOW,
-    });
+  it("never shows the run in progress twice once its fire is also recorded", () => {
+    const marks = routineRunMarks({ routine: { id: "r1", runs: [run(at(1, 0)), run(at(7, 14))] }, runningAt: at(7, 14), occurrences: [], now: NOW });
     expect(marks.map((mark) => [mark.state, mark.at])).toEqual([["done", at(1, 0)], ["running", at(7, 14)]]);
-    expect(periodStart("month", NOW)).toEqual(new Date(2026, 10, 8));
   });
 
   it("keeps the track to 24 marks, letting the oldest runs go first", () => {
     const runs = Array.from({ length: 30 }, (_, index) => run(new Date(2026, 11, 7, 0, index).toISOString()));
-    const marks = routineRunMarks({
-      routine: { id: "r1", runs },
-      runningAt: undefined,
-      occurrences: [occurrence(at(7, 15)), occurrence(at(7, 16))],
-      since: periodStart("today", NOW),
-      now: NOW,
-    });
+    const marks = routineRunMarks({ routine: { id: "r1", runs }, runningAt: undefined, occurrences: [occurrence(at(7, 15)), occurrence(at(7, 16))], now: NOW });
     expect(marks).toHaveLength(RUN_TRACK_SLOTS);
     expect(marks.at(0)?.at).toBe(runs[8]?.firedAt);
     expect(marks.slice(-2).map((mark) => mark.state)).toEqual(["queued", "queued"]);
   });
 
+  it("keeps a frequent routine's history: a 30-minute item with 16 runs and 31 fires queued draws its 16 runs and the next few", () => {
+    const morning = new Date(2026, 11, 7, 8, 20);
+    const runs = Array.from({ length: 16 }, (_, index) => run(new Date(2026, 11, 7, 0, index * 30).toISOString()));
+    // Every half hour from 08:30 to 23:30: 31 fires still ahead today.
+    const occurrences = Array.from({ length: 31 }, (_, index) => occurrence(new Date(2026, 11, 7, 8, 30 + index * 30).toISOString()));
+    const source = { routine: { id: "r1", runs }, runningAt: undefined, occurrences, now: morning };
+    const marks = routineRunMarks(source);
+    expect(marks.filter((mark) => mark.state === "done")).toHaveLength(16);
+    expect(marks.filter((mark) => mark.state === "queued")).toHaveLength(RUN_TRACK_QUEUED_SLOTS);
+    // The summary counts every queued fire today, not the few the track draws.
+    expect(routineRunCounts(source)).toEqual({ done: 16, failed: 0, skipped: 0, running: 0, queued: 31 });
+  });
+
+  it("counts every failed run the record holds, though the track draws 24", () => {
+    const runs = Array.from({ length: 100 }, (_, index) => run(new Date(2026, 11, 3, 0, index).toISOString(), "failed"));
+    const source = { routine: { id: "r1", runs }, runningAt: undefined, occurrences: [], now: NOW };
+    expect(routineRunMarks(source)).toHaveLength(RUN_TRACK_SLOTS);
+    expect(routineRunCounts(source).failed).toBe(100);
+  });
+
   it("draws nothing for a routine with no runs and nothing queued", () => {
-    expect(routineRunMarks({ routine: { id: "r1" }, runningAt: undefined, occurrences: [], since: periodStart("today", NOW), now: NOW })).toEqual([]);
+    expect(routineRunMarks({ routine: { id: "r1" }, runningAt: undefined, occurrences: [], now: NOW })).toEqual([]);
+  });
+
+  it("gives each mark a key that stays with its run across reads", () => {
+    const first = routineRunMarks({ routine: { id: "r1", runs: [run(at(7, 8))] }, runningAt: undefined, occurrences: [], now: NOW });
+    const later = routineRunMarks({ routine: { id: "r1", runs: [run(at(7, 8)), run(at(7, 9))] }, runningAt: undefined, occurrences: [], now: NOW });
+    expect(later.map(runMarkKey)).toContain(runMarkKey(first[0] as RunMark));
+    expect(periodStart("month", NOW)).toEqual(new Date(2026, 10, 8));
   });
 });
 
@@ -63,6 +76,13 @@ describe("routineHomeStatus", () => {
     for (const reason of ["routine-approval-needed", "routine-tool-calls-blocked"]) {
       expect(routineHomeStatus({ lastFailure: failure(reason) }, true)).toEqual({ kind: "needs-you", reason });
     }
+  });
+
+  it("says an active routine with missing plugins needs you, and a run failure beside it stays failed", () => {
+    const needsAttention = { missingPluginIds: ["gh"] };
+    expect(routineHomeStatus({ needsAttention, lastFiredAt: at(7, 1) }, false)).toEqual({ kind: "needs-you", reason: "plugins-missing", missingPluginIds: ["gh"] });
+    expect(routineHomeStatus({ needsAttention, dismissedAt: at(7, 2), lastFiredAt: at(7, 1) }, false)).toEqual({ kind: "ok" });
+    expect(routineHomeStatus({ needsAttention, lastFailure: failure("provider timeout") }, false)).toEqual({ kind: "failed", reason: "provider timeout" });
   });
 
   it("calls any other unacknowledged failure failed, then running, paused, ok and never run", () => {

@@ -35,7 +35,7 @@ import { WorkBoardPanel, type WorkBoardRequest } from "./components/WorkBoardPan
 import { ProjectHomeView } from "./components/ProjectHomeView.js";
 import { HomeRoutineCard } from "./components/project-home/HomeRoutineCard.js";
 import { HomeRecentChats, recentChats } from "./components/project-home/HomeRecentChats.js";
-import { WorkApprovalStack } from "./components/work-approvals/WorkApprovalStack.js";
+import { HomeWorkApprovals } from "./components/project-home/HomeWorkApprovals.js";
 import { workApprovalActions } from "./components/work-approvals/approval-actions.js";
 import { StarredView } from "./components/StarredView.js";
 import { SettingsInlineView } from "./SettingsInlineView.js";
@@ -2274,15 +2274,17 @@ export function App() {
           onNewChat={() => { void handleNewChat(); }}
           onNewWorkItem={() => requestWorkBoard({ kind: "create" })}
           workApprovals={(
-            <WorkApprovalStack
+            <HomeWorkApprovals
               api={api}
               project={activeProject ?? defaultWorkspaceProject}
+              allProjects={projectSelection.selection?.kind === "all"}
               actions={homeApprovalActions}
               onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
             />
           )}
           recentChats={(period) => (
             <HomeRecentChats
+              loaded={sessionsLoaded}
               chats={recentChats({ sessions, project: activeProject, projects: workspaceProjects, period, now: new Date() })}
               onOpenSession={(sessionId) => {
                 void (async () => {
@@ -2292,11 +2294,10 @@ export function App() {
               }}
             />
           )}
-          routines={(period) => (
+          routines={(
             <HomeRoutineCard
               api={api}
               projectRoot={activeProject?.projectRoot}
-              period={period}
               onOpenRoutine={openRoutine}
               onOpenSchedule={() => handleViewSelect("routines")}
             />

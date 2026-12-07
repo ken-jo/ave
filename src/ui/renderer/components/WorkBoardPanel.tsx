@@ -59,10 +59,11 @@ import { formatLocalClock } from "../../../shared/format-time.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { shortSessionId } from "../../../shared/session-lookup.js";
 import { usePaneActions } from "./PaneFrame.js";
-import { ApprovalDock, ApprovalLaneCard } from "./permissions/ApprovalDock.js";
+import { ApprovalDock } from "./permissions/ApprovalDock.js";
+import { ApprovalLanes } from "./work-approvals/ApprovalLanes.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
 import { LiveRunPanel, LIVE_STEP_PANEL_ID, type LiveRunEntry } from "./work-board/LiveRunPanel.js";
-import { stageApprovalLanes, useBoardApprovals, useToolApprovalSurface, workBoardApprovalMatchesProject } from "./work-board/use-board-approvals.js";
+import { parkedApprovalsByItem, useBoardApprovals, useToolApprovalSurface } from "./work-board/use-board-approvals.js";
 import type { ApprovalRequest } from "../types.js";
 import { useScheduleData } from "./schedule/use-schedule-data.js";
 import { boardScheduleCards, weekStart } from "./schedule/board-schedule.js";
@@ -2258,40 +2259,9 @@ export function WorkBoardPanel({
   const decideHead = (head: ApprovalRequest) => (choice: Parameters<typeof approvalSurfaceValue.decide>[1], pattern?: string, extras?: Parameters<typeof approvalSurfaceValue.decide>[3]) => {
     void approvalSurfaceValue.decide(head.id, choice, pattern, extras);
   };
-  // One lane per stage session of the run: each stage's head card is drawn and answered on its own.
-  const renderApproval = (title: string, requests: readonly ApprovalRequest[]) => {
-    const lanes = stageApprovalLanes(requests);
-    if (lanes.length === 0) return null;
-    return lanes.map((lane) => {
-      const head = lane.requests[0];
-      return (
-        <div key={lane.stage?.stageId ?? "run"} className="space-y-1" data-testid="work-board-approval-lane" data-stage-id={lane.stage?.stageId ?? ""}>
-          {lane.stage ? (
-            <p className="truncate text-dense text-muted-foreground" data-testid="work-board-approval-lane-stage">
-              {t("toolApprovalDialog.runStage", { stage: lane.stage.stageName })}
-            </p>
-          ) : null}
-          <ApprovalLaneCard
-            queue={lane.requests}
-            conversationLabel={title}
-            proposedChoice={approvalSurfaceValue.proposal?.requestId === head.id ? approvalSurfaceValue.proposal.choice : null}
-            onDecide={decideHead(head)}
-            onOpenPermanentDeny={approvalSurfaceValue.openPermanentDeny}
-            interactionLocked={approvalSurfaceValue.lockedRequestId === head.id}
-            reviewerSuggestion={approvalSurfaceValue.reviewerSuggestion}
-          />
-        </div>
-      );
-    });
-  };
-  const parkedByItem = new Map<number, ApprovalRequest[]>();
-  for (const request of approvalSurfaceValue.queue) {
-    const route = request.workBoardProjectApproval;
-    if (!route?.parked || !workBoardApprovalMatchesProject(route, scopeRoot, project?.isDefault === true)) continue;
-    const requests = parkedByItem.get(route.itemId) ?? [];
-    requests.push(request);
-    parkedByItem.set(route.itemId, requests);
-  }
+  // One lane per stage session of the run, through the same decision path (shared with the project home's stack).
+  const renderApproval = (title: string, requests: readonly ApprovalRequest[]) => <ApprovalLanes title={title} requests={requests} />;
+  const parkedByItem = parkedApprovalsByItem(approvalSurfaceValue.queue, scopeRoot, project?.isDefault === true);
   const workflowParkedApprovals = workflowItem ? parkedByItem.get(workflowItem.id) : undefined;
   const parkedTools = [...parkedByItem].filter(([id]) => id !== workflowItem?.id).map(([id, requests]) => (
     <div key={id} className="space-y-1">

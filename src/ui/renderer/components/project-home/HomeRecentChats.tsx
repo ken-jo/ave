@@ -1,5 +1,6 @@
 import { MessageSquareText } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
+import { Loader, useLoadingReveal } from "../../../../components/ui/loader.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { formatRelativeSessionTime } from "../../../../shared/format-time.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
@@ -32,12 +33,25 @@ export function recentChats(input: {
  * raise) with the base hairline at rest; under the pointer the raise draws the edge, so the hairline steps aside rather than
  * doubling it.
  */
-export function HomeRecentChats({ chats, onOpenSession }: { chats: readonly SessionSummary[]; onOpenSession: (sessionId: string) => void }) {
+export function HomeRecentChats({ loaded, chats, onOpenSession }: {
+  /** Whether the session list has arrived; until then the strip says it is loading rather than that there are no chats. */
+  loaded: boolean;
+  chats: readonly SessionSummary[];
+  onOpenSession: (sessionId: string) => void;
+}) {
   const { t } = useTranslation();
+  const loading = useLoadingReveal(!loaded);
   return (
     <section aria-labelledby="home-recent-chats-title" className="flex min-w-0 flex-wrap items-center gap-2" data-testid="home-recent-chats">
       <h3 id="home-recent-chats-title" className="shrink-0 text-micro font-medium text-muted-foreground">{t("sidebar.treeRecent")}</h3>
-      {chats.length === 0 ? (
+      {loading === "waiting" ? (
+        <span aria-busy="true" className="min-h-8 flex-1" data-testid="home-recent-chats-waiting" />
+      ) : loading === "shown" ? (
+        <p role="status" aria-busy="true" className="flex items-center gap-1.5 text-micro text-muted-foreground" data-testid="home-recent-chats-loading">
+          <Loader size={12} />
+          {t("projectHome.recentChatsLoading")}
+        </p>
+      ) : chats.length === 0 ? (
         <p className="text-micro text-muted-foreground" data-testid="home-recent-chats-empty">{t("projectHome.recentChatsEmpty")}</p>
       ) : (
         <ul className="flex min-w-0 flex-1 flex-wrap gap-2">

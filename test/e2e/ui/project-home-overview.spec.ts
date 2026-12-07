@@ -110,7 +110,8 @@ function probe(page: Page) {
       const style = getComputedStyle(el);
       return { ground: ground(el), onPanel: contrast(ground(el), ground(el.parentElement)), shadow: style.boxShadow, border: style.borderTopWidth };
     };
-    const marks: Record<string, { width: number; height: number; colour: number[]; onTrack: number }> = {};
+    // Each state's silhouette and every colour it paints (a fill, or the --mark-queued outline), each against the track.
+    const marks: Record<string, { shape: string; width: number; height: number; parts: number; onTrack: number; hit: { width: number; height: number }; animation: string }> = {};
     for (const trigger of Array.from(document.querySelectorAll<HTMLElement>("[data-run-state]"))) {
       const state = trigger.getAttribute("data-run-state") ?? "";
       if (marks[state]) continue;
@@ -118,9 +119,23 @@ function probe(page: Page) {
       const track = trigger.closest("[data-testid='home-routine-track']");
       if (!mark || !track) continue;
       const box = mark.getBoundingClientRect();
-      const style = getComputedStyle(mark);
-      const colour = state === "queued" ? shadowColour(style.boxShadow) : colourOf(style.backgroundColor);
-      marks[state] = { width: box.width, height: box.height, colour, onTrack: contrast(colour, ground(track)) };
+      const hit = trigger.getBoundingClientRect();
+      const painted: number[][] = [];
+      for (const el of [mark, ...Array.from(mark.querySelectorAll<HTMLElement>("*"))]) {
+        const style = getComputedStyle(el);
+        const fill = parse(style.backgroundColor);
+        if (fill && fill[3] > 0) painted.push(fill.slice(0, 3));
+        if (style.boxShadow !== "none" && /inset/.test(style.boxShadow)) painted.push(shadowColour(style.boxShadow));
+      }
+      marks[state] = {
+        shape: mark.getAttribute("data-mark-shape") ?? "",
+        width: box.width,
+        height: box.height,
+        parts: mark.children.length,
+        onTrack: Math.min(...painted.map((colour) => contrast(colour, ground(track)))),
+        hit: { width: hit.width, height: hit.height },
+        animation: getComputedStyle(mark).animationName,
+      };
     }
     const track = document.querySelector("[data-testid='home-routine-track']");
     const pills: Record<string, { text: number; dot: number | null; shadow: string }> = {};
@@ -219,7 +234,7 @@ test("the project home shows each routine's runs and status, the approval stack 
   await page.getByTestId("sidebar-project-home").click();
   const home = page.getByTestId("project-home");
   await expect(home.getByTestId("home-routine-row")).toHaveCount(4, { timeout: 30_000 });
-  // The month keeps every seeded run inside the period whatever the hour the spec runs at.
+  // The period picks the recent chats only; the tracks keep each routine's latest runs whatever it is.
   await home.getByTestId("project-home-period-month").click();
   await expect(home.getByTestId("project-home-period-month")).toHaveAttribute("aria-checked", "true");
 
@@ -230,18 +245,24 @@ test("the project home shows each routine's runs and status, the approval stack 
   await expect(row("review").getByTestId("home-routine-status")).toHaveAttribute("data-status", "running", { timeout: 30_000 });
 
   // a. Each track says its real counts.
-  await expect(row("briefing").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "아침 브리핑 실행: 완료 20, 실패 0, 건너뜀 0, 실행 중 0, 예정 0");
-  await expect(row("ledger").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "정산 대사 실행: 완료 4, 실패 2, 건너뜀 0, 실행 중 0, 예정 0");
-  await expect(row("deps").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "의존성 점검 실행: 완료 2, 실패 1, 건너뜀 2, 실행 중 0, 예정 0");
-  await expect(row("review").getByTestId("home-routine-track")).toHaveAttribute("aria-label", /^PR 리뷰 요약 실행: 완료 3, 실패 0, 건너뜀 0, 실행 중 1, 예정 \d+$/);
+  await expect(row("briefing").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "아침 브리핑 실행: 완료 20, 실패 0, 건너뜀 0, 실행 중 0, 예정 0. 트랙에는 최근 20개와 다음 예정 0개를 표시합니다");
+  await expect(row("ledger").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "정산 대사 실행: 완료 4, 실패 2, 건너뜀 0, 실행 중 0, 예정 0. 트랙에는 최근 6개와 다음 예정 0개를 표시합니다");
+  await expect(row("deps").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "의존성 점검 실행: 완료 2, 실패 1, 건너뜀 2, 실행 중 0, 예정 0. 트랙에는 최근 5개와 다음 예정 0개를 표시합니다");
+  await expect(row("review").getByTestId("home-routine-track")).toHaveAttribute("aria-label", /^PR 리뷰 요약 실행: 완료 3, 실패 0, 건너뜀 0, 실행 중 1, 예정 \d+\. 트랙에는 최근 4개와 다음 예정 [0-4]개를 표시합니다$/);
   // b. The statuses in words.
   await expect(row("deps").getByTestId("home-routine-status")).toHaveText("확인 필요");
   await expect(row("deps").getByTestId("home-routine-status")).toHaveAttribute("data-signal", "routine");
   await expect(row("ledger").getByTestId("home-routine-status")).toHaveText("실패 2");
   await expect(row("review").getByTestId("home-routine-status")).toHaveText("실행 중");
   await expect(row("briefing").getByTestId("home-routine-status")).toHaveText("정상");
-  // d. The approval stack: the routine that needs you is its head card.
-  await expect(home.getByTestId("project-home-work-approvals").getByTestId("work-approval-head")).toBeVisible();
+  // d. The approval stack: the routine that needs you is its head card, the signal there as on its row; only the run that broke
+  // is danger.
+  const stack = home.getByTestId("project-home-work-approvals");
+  await expect(stack.getByTestId("work-approval-head")).toBeVisible();
+  const stackChip = (title: string) => stack.locator("[data-approval-key]").filter({ hasText: title }).getByTestId("work-approval-kind");
+  await expect(stackChip("의존성 점검")).toHaveAttribute("data-signal", "routine");
+  await expect(stackChip("의존성 점검")).toHaveText("루틴 주의");
+  await expect(stackChip("정산 대사")).toHaveText("루틴 실패");
   // e. The recent chats.
   await expect(home.getByTestId("home-recent-chat").filter({ hasText: CHAT_TITLE })).toHaveCount(1);
 
@@ -262,6 +283,18 @@ test("the project home shows each routine's runs and status, the approval stack 
   await expect(await tooltipOf()).toContainText("실행 실패");
   await expect(ledgerTrack.locator("[data-run-state][tabindex='0']")).toHaveCount(1);
   await page.keyboard.press("Escape");
+  await expect(page.getByTestId("run-mark-tooltip")).toHaveCount(0);
+  // Opened by the pointer, the tooltip can be hovered itself and Escape dismisses it (WCAG 1.4.13).
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const hoverMark = row("briefing").getByTestId("run-mark").last();
+  await hoverMark.hover();
+  const hoverTip = page.getByTestId("run-mark-tooltip");
+  await expect(hoverTip).toBeVisible();
+  await hoverTip.hover();
+  await page.waitForTimeout(300);
+  await expect(hoverTip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(hoverTip).toHaveCount(0);
   await page.mouse.move(0, 0);
 
   const out = testInfo.outputPath("measure");
@@ -293,7 +326,15 @@ test("the project home shows each routine's runs and status, the approval stack 
     for (const [state, mark] of Object.entries(rest.marks)) {
       expect(mark.width, `${scheme}: ${state} mark width`).toBeGreaterThanOrEqual(8);
       expect(mark.onTrack, `${scheme}: ${state} mark on the track`).toBeGreaterThanOrEqual(3);
+      // The pointer aims at the mark's whole column: the track's height and the full pitch.
+      expect(mark.hit.height, `${scheme}: ${state} hit column height`).toBeGreaterThanOrEqual(24);
+      expect(mark.hit.width, `${scheme}: ${state} hit column width`).toBeGreaterThanOrEqual(10);
     }
+    // No state is told by colour alone: each draws its own silhouette; running pulses (motion is allowed in this run).
+    const shapes = Object.fromEntries(Object.entries(rest.marks).map(([state, mark]) => [state, mark.shape]));
+    expect(new Set(Object.values(shapes)).size, `${scheme}: one silhouette per state ${JSON.stringify(shapes)}`).toBe(Object.keys(shapes).length);
+    expect(rest.marks.failed?.parts, `${scheme}: failed is the broken bar`).toBe(2);
+    expect(rest.marks.running?.animation, `${scheme}: running pulses`).toBe("ave-working-pulse");
     for (const [status, pill] of Object.entries(rest.pills)) {
       expect(pill.text, `${scheme}: ${status} pill words`).toBeGreaterThanOrEqual(4.5);
       if (pill.dot !== null) expect(pill.dot, `${scheme}: ${status} pill dot`).toBeGreaterThanOrEqual(3);
@@ -307,6 +348,39 @@ test("the project home shows each routine's runs and status, the approval stack 
     expect(rest.chip?.border, `${scheme}: chip hairline at rest`).toBe("1px");
     expect(hovered.shadow, `${scheme}: chip raises under the pointer`).not.toBe(rest.chip?.shadow);
   }
+  // The narrowest window: the plates stack in one column and every track stays inside its plate (it wraps to a line of its own
+  // and shrinks to its marks' width rather than run past the edge).
+  await applyScheme(page, "light", "github-light");
+  await setWindowSize(app, 360, 800, page);
+  await page.waitForTimeout(400);
+  const narrow = await home.evaluate((root) => {
+    const plate = root.querySelector<HTMLElement>("[data-testid='project-home-routines']");
+    const planes = root.querySelector<HTMLElement>("[data-testid='project-home-planes']");
+    if (!plate || !planes) throw new Error("no routines plate");
+    const inner = plate.getBoundingClientRect();
+    const tracks = Array.from(plate.querySelectorAll<HTMLElement>("[data-testid='home-routine-track']")).map((track) => {
+      const box = track.getBoundingClientRect();
+      return { left: box.left - inner.left, right: inner.right - box.right, width: box.width, scroll: track.scrollWidth - track.clientWidth };
+    });
+    const columns = getComputedStyle(planes).gridTemplateColumns.split(" ").length;
+    const name = root.querySelector<HTMLElement>("[data-testid='project-home-title']");
+    const titleClipped = name ? name.scrollWidth - name.clientWidth : Number.NaN;
+    const edge = root.getBoundingClientRect().right;
+    const past = Array.from(root.querySelectorAll<HTMLElement>("*")).filter((el) => el.getBoundingClientRect().right > edge + 0.5)
+      .map((el) => `${el.tagName}.${el.getAttribute("data-testid") ?? String(el.className).slice(0, 50)}:${Math.round(el.getBoundingClientRect().right - edge)}`).slice(0, 12);
+    return { plateWidth: inner.width, columns, tracks, plateOverflow: plate.scrollWidth - plate.clientWidth, homeOverflow: root.scrollWidth - root.clientWidth, past, rootWidth: root.clientWidth, titleClipped };
+  });
+  measured.narrow = narrow;
+  expect(narrow.columns, "one column at the narrowest window").toBe(1);
+  expect(narrow.plateOverflow, "routines plate does not overflow").toBeLessThanOrEqual(0);
+  expect(narrow.titleClipped, "the project name is not cut short by the controls").toBeLessThanOrEqual(0);
+  expect(narrow.homeOverflow, `home does not overflow ${JSON.stringify(narrow.past)}`).toBeLessThanOrEqual(0);
+  for (const track of narrow.tracks) {
+    expect(track.right, `track inside its plate ${JSON.stringify(track)}`).toBeGreaterThanOrEqual(0);
+    expect(track.scroll, "track does not clip its marks").toBeLessThanOrEqual(0);
+  }
+  await page.screenshot({ path: join(out, "project-home-narrow.png") });
+
   writeFileSync(join(out, "project-home.json"), `${JSON.stringify(measured, null, 2)}\n`);
   console.log(`[project-home] ${JSON.stringify(measured)}`);
 });

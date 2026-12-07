@@ -39,7 +39,7 @@ describe("HomeRecentChats", () => {
   it("draws each chat as a flat chip with the base hairline that steps aside for the hover raise, and opens it", () => {
     const onOpenSession = vi.fn();
     // The time label reads the wall clock, like the sidebar's rows.
-    render(<HomeRecentChats chats={[chat("a", 0, { modifiedAt: new Date(Date.now() - 3_600_000).toISOString() })]} onOpenSession={onOpenSession} />);
+    render(<HomeRecentChats loaded chats={[chat("a", 0, { modifiedAt: new Date(Date.now() - 3_600_000).toISOString() })]} onOpenSession={onOpenSession} />);
     const chip = screen.getByTestId("home-recent-chat");
     expect(chip.textContent).toContain("chat a");
     expect(chip.textContent).toContain("1시간");
@@ -52,8 +52,15 @@ describe("HomeRecentChats", () => {
     expect(onOpenSession).toHaveBeenCalledWith("a");
   });
 
+  it("says it is loading until the session list arrives, not that there are no chats", async () => {
+    const view = render(<HomeRecentChats loaded={false} chats={[]} onOpenSession={vi.fn()} />);
+    expect(view.getByTestId("home-recent-chats-waiting").getAttribute("aria-busy")).toBe("true");
+    expect((await view.findByTestId("home-recent-chats-loading")).textContent).toBe("대화를 불러오는 중…");
+    expect(view.queryByTestId("home-recent-chats-empty")).toBeNull();
+  });
+
   it("says so when the period has no chats", () => {
-    render(<HomeRecentChats chats={[]} onOpenSession={vi.fn()} />);
+    render(<HomeRecentChats loaded chats={[]} onOpenSession={vi.fn()} />);
     expect(screen.getByTestId("home-recent-chats-empty").textContent).toBe("이 기간에 대화가 없습니다.");
   });
 });

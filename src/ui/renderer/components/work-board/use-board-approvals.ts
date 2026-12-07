@@ -85,6 +85,25 @@ export function workBoardApprovalMatchesProject(
 }
 
 /**
+ * The tool approvals parked for a project's board items (a run's approval held until the user opens its project), by item, in
+ * the window queue's order. Every host of the 확인 필요 stack (the board, the project home) counts and draws the same set, so the
+ * two never disagree on how many decisions wait.
+ */
+export function parkedApprovalsByItem(
+  queue: readonly ApprovalRequest[], scopeRoot: string | undefined, isDefault: boolean,
+): Map<number, ApprovalRequest[]> {
+  const byItem = new Map<number, ApprovalRequest[]>();
+  for (const request of queue) {
+    const route = request.workBoardProjectApproval;
+    if (!route?.parked || !workBoardApprovalMatchesProject(route, scopeRoot, isDefault)) continue;
+    const requests = byItem.get(route.itemId) ?? [];
+    requests.push(request);
+    byItem.set(route.itemId, requests);
+  }
+  return byItem;
+}
+
+/**
  * Claim the tool approvals of this board's runs. A run's children are listed sessions that no tile can open (their transcripts live in
  * the subagent store), so without a claim their cards park behind a row dot with no surface to draw them. The board claims every phase
  * child it knows of, in both approval modes; the window's routing then holds those requests off the focused pane's lane, and the board

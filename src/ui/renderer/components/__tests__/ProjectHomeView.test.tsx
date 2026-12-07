@@ -79,23 +79,23 @@ describe("ProjectHomeView", () => {
     expect(onNewWorkItem).toHaveBeenCalledTimes(1);
   });
 
-  it("draws the period control only with the schedule card, and hands the card the period it picks", () => {
-    const routines = vi.fn((period: string) => <p>{`routines ${period}`}</p>);
+  it("draws the schedule card as given on its plate, and the period control only with the recent chats, which it alone drives", () => {
     const { rerender } = render(
-      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()} />,
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
+        routines={<p>routines</p>} />,
     );
     expect(screen.queryByTestId("project-home-period")).toBeNull();
+    expect(screen.getByTestId("project-home-routines").textContent).toBe("routines");
+    expect(screen.getByTestId("project-home-routines").className).toContain("shadow-(--depth-plane)");
     rerender(
       <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
-        routines={routines} />,
+        routines={<p>routines</p>} recentChats={(period) => <p>{`chats ${period}`}</p>} />,
     );
-    const period = screen.getByRole("radiogroup", { name: "기간" });
+    const period = screen.getByRole("radiogroup", { name: "최근 대화 기간" });
     expect(period.textContent).toBe("오늘7일30일");
-    expect(screen.getByTestId("project-home-routines").textContent).toBe("routines today");
-    expect(screen.getByTestId("project-home-routines").className).toContain("shadow-(--depth-plane)");
     fireEvent.click(screen.getByTestId("project-home-period-week"));
-    expect(screen.getByTestId("project-home-routines").textContent).toBe("routines week");
     expect(screen.getByTestId("project-home-period-week").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("project-home-routines").textContent).toBe("routines");
   });
 
   it("draws the recent chats under the plates for the same period, with the period control", () => {

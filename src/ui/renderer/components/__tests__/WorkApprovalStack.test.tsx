@@ -2,7 +2,9 @@
 /** The work board's 확인 필요 stack: proposals and routine attention from `ave:work-approvals:list`. Adding a proposal creates an ordinary
  * work item, and "추가하고 계획" runs that item's id through the host's plan/approve/execute flow; plugin text is never executable. */
 import "../../../../../test/renderer/setup.js";
-import { withApprovalSurface } from "../../../../../test/renderer/helpers.js";
+import { approvalRequest, approvalSurfaceStub, withApprovalSurface } from "../../../../../test/renderer/helpers.js";
+import { HomeWorkApprovals } from "../project-home/HomeWorkApprovals.js";
+import type { ApprovalRequest } from "../../types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
@@ -104,7 +106,10 @@ describe("Work Board — 확인 필요 stack", () => {
   });
 
   it("lifts the card on the signal halo, sinks the queue into grip-less pending slots and states the average wait", async () => {
-    const { api } = stubApi([routine(), proposal()]);
+    const { api } = stubApi([routine({
+      reasons: ["run-failed"], missingPluginIds: undefined,
+      failure: { kind: "error", firedAt: "2026-06-16T09:00:00.000Z", at: "2026-06-16T09:01:00.000Z", reason: "provider down" },
+    }), proposal()]);
     render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));
     const head = await screen.findByTestId("work-approval-head");
     const headClasses = head.className.split(/\s+/);
@@ -580,5 +585,75 @@ describe("Work Board — failed routine runs in 확인 필요", () => {
     const row = screen.getAllByTestId("work-approval-row")[0]!;
     expect(within(row).getByTestId("work-approval-routine-open")).toBeTruthy();
     expect(within(row).queryByTestId("work-approval-routine-acknowledge")).toBeNull();
+  });
+});
+
+describe("확인 필요 — a routine the user can settle is the signal; only a broken run is danger", () => {
+  afterEach(() => cleanup());
+
+  const missing = routine({ key: "routine:missing", routineId: "missing", title: "Mail digest" });
+  const blocked = routine({
+    key: "routine:blocked", routineId: "blocked", title: "Dependency check", reasons: ["run-failed"], missingPluginIds: undefined,
+    failure: { kind: "error", firedAt: "2026-06-16T08:00:00.000Z", at: "2026-06-16T08:01:00.000Z", reason: "routine-tool-calls-blocked" },
+  });
+  const broken = routine({
+    key: "routine:broken", routineId: "broken", title: "Ledger", reasons: ["run-failed"], missingPluginIds: undefined,
+    failure: { kind: "error", firedAt: "2026-06-16T07:00:00.000Z", at: "2026-06-16T07:01:00.000Z", reason: "provider down" },
+  });
+
+  const chipOf = (title: string) => {
+    const card = screen.getAllByText(title)[0]?.closest("[data-approval-key]") as HTMLElement | null;
+    if (!card) throw new Error(`no card ${title}`);
+    return { card, chip: within(card).getByTestId("work-approval-kind") };
+  };
+
+  for (const host of ["board", "home"] as const) {
+    it(`draws missing plugins and a blocked run as needs-you and a provider failure as danger, on the ${host}`, async () => {
+      const { api } = stubApi([broken, blocked, missing]);
+      render(withApprovalSurface(host === "board"
+        ? <WorkBoardPanel api={api} project={PROJECT} />
+        : <HomeWorkApprovals api={api} project={PROJECT} allProjects={false} actions={workApprovalActions(api, { afterAccept: async () => {}, runItem: vi.fn(), openRoutine: vi.fn() })} onOpenApproval={vi.fn()} />));
+      await screen.findByTestId("work-approval-head");
+      for (const title of ["Mail digest", "Dependency check"]) {
+        const { card, chip } = chipOf(title);
+        expect(chip.getAttribute("data-signal")).toBe("routine");
+        expect(chip.className).toContain("bg-signal-wash");
+        expect(chip.className).not.toContain("bg-destructive");
+        expect(chip.textContent).toBe("루틴 주의");
+        expect(card.className).not.toContain("border-l-destructive");
+      }
+      const { card, chip } = chipOf("Ledger");
+      expect(chip.getAttribute("data-signal")).toBeNull();
+      expect(chip.className).toContain("bg-destructive");
+      expect(chip.textContent).toBe("루틴 실패");
+      expect(card.className).toContain("border-l-destructive");
+    });
+  }
+
+  it("counts the same parked tool approvals on the home as on the board", async () => {
+    const parked = (id: string, itemId: number, projectRoot: string) => approvalRequest({
+      id, sessionId: `stage-${id}`, toolName: "read_file",
+      runStage: { stageId: "gather", stageName: "Gather", runAllowOffered: false },
+      workBoardProjectApproval: { projectRoot, itemId, parked: true },
+    }) as unknown as ApprovalRequest;
+    const surface = { ...approvalSurfaceStub(), queue: [parked("a", 11, PROJECT.projectRoot), parked("b", 11, PROJECT.projectRoot), parked("c", 12, "/work/other")] };
+    const { api } = stubApi([proposal()], {
+      getWorkBoardItem: vi.fn(async () => ({ status: "found", item: { id: 11, title: "Quarterly report" } })) as unknown as AveApi["getWorkBoardItem"],
+    });
+    const actions = workApprovalActions(api, { afterAccept: async () => {}, runItem: vi.fn(), openRoutine: vi.fn() });
+    const home = render(withApprovalSurface(<HomeWorkApprovals api={api} project={PROJECT} allProjects={false} actions={actions} onOpenApproval={vi.fn()} />, surface));
+    await waitFor(() => expect(home.getByTestId("work-approvals-count").textContent).toBe("3"));
+    expect(await home.findByText("Quarterly report")).toBeTruthy();
+    home.unmount();
+    const board = render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />, surface));
+    await waitFor(() => expect(board.getByTestId("work-approvals-count").textContent).toBe("3"));
+  });
+
+  it("opens the all-projects home's stack in its all-projects mode", async () => {
+    const { api } = stubApi([proposal()], {
+      listWorkApprovals: vi.fn(async () => ({ ok: true as const, items: [proposal()], total: 1, projects: [{ ...PROJECT, isDefault: true }] })) as unknown as AveApi["listWorkApprovals"],
+    });
+    render(withApprovalSurface(<HomeWorkApprovals api={api} project={PROJECT} allProjects actions={workApprovalActions(api, { afterAccept: async () => {}, runItem: vi.fn(), openRoutine: vi.fn() })} onOpenApproval={vi.fn()} />));
+    await waitFor(() => expect(screen.getByTestId("work-approvals-scope").textContent).toBe("업무 승인 · 전체 프로젝트 1"));
   });
 });

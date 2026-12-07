@@ -29,10 +29,10 @@ export interface ProjectHomeViewProps {
   /** Mount point for the 확인 필요 (work approvals) stack, which the work-approvals lane renders here. Nothing is drawn when
    * absent. */
   workApprovals?: ReactNode;
-  /** The schedule card, drawn for the period the title zone's segmented control picks. The control is drawn only with this or
-   * the recent chats. */
-  routines?: (period: HomePeriod) => ReactNode;
-  /** The recent-chat strip under the plates, for the same period. */
+  /** The schedule card: each routine's latest runs, whatever the period. */
+  routines?: ReactNode;
+  /** The recent-chat strip under the plates, for the period the title zone's segmented control picks; the control is drawn only
+   * with it. */
   recentChats?: (period: HomePeriod) => ReactNode;
 }
 
@@ -64,7 +64,8 @@ export function ProjectHomeView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4" data-testid="project-home">
       <header className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-2" data-testid="project-home-header">
-        <div className="min-w-0 flex-1">
+        {/* The name keeps a line of its own width before the controls beside it; on a narrow pane they wrap under it. */}
+        <div className="min-w-0 flex-[1_1_12rem]">
           <h2 className="truncate text-body font-semibold" title={title} data-testid="project-home-title">{title}</h2>
           {project ? (
             <p className="truncate font-mono text-micro text-muted-foreground" title={project.projectRoot} data-testid="project-home-path">
@@ -74,7 +75,7 @@ export function ProjectHomeView({
             <p className="text-micro text-muted-foreground">{t("projectHome.allProjectsCount", { count: projects.length })}</p>
           )}
         </div>
-        {routines || recentChats ? (
+        {recentChats ? (
           <Segmented
             value={period}
             onValueChange={setPeriod}
@@ -101,9 +102,9 @@ export function ProjectHomeView({
           </div>
         ) : null}
       </header>
-      <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(18rem,1fr))] items-start gap-4" data-testid="project-home-planes">
+      <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(18rem,100%),1fr))] items-start gap-4" data-testid="project-home-planes">
         <div className="flex min-w-0 flex-col gap-4">
-          {routines ? <div className={PLANE} data-testid="project-home-routines">{routines(period)}</div> : null}
+          {routines ? <div className={PLANE} data-testid="project-home-routines">{routines}</div> : null}
           <section aria-labelledby="project-home-open" className={PLANE} data-testid="project-home-surfaces">
             <h3 id="project-home-open" className="mb-2 text-micro font-medium text-muted-foreground">
               {t("projectHome.openSurfaces", { count: openCount })}
