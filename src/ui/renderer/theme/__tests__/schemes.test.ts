@@ -402,6 +402,78 @@ describe("curated color schemes", () => {
         expect(all["selection-plate"]).toBe(all.accent);
       }
     });
+    it(`${scheme.id} sets the work board's cards apart on its column well, and keeps their marks and words readable there`, () => {
+      // WorkBoardPanel: a column is the soft well; a card is the plane on it; a done card is flat, the well showing through
+      // inside the depth hairline; an overdue card adds a 1px destructive outline, drawn over the well around the plate.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const well = rgbHex(surfaces["sink-soft"]);
+      expect(contrastRatio(rgbHex(tokens.card), well), "card apart from its column").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      const css = readRepoFile("src/styles.css");
+      const [lightAlpha, darkAlpha] = [...css.matchAll(/--depth-a-hairline:\s*([\d.]+);/g)].map((match) => Number(match[1]));
+      const ink = rgbHex(surfaces[scheme.shell === "dark" ? "depth-lip" : "shadow-ink"]);
+      const hairline = over(ink, well, scheme.shell === "dark" ? darkAlpha ?? Number.NaN : lightAlpha ?? Number.NaN);
+      expect(contrastRatio(hairline, well), "done card hairline on its column").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      for (const text of ["foreground", "muted-foreground"] as const) {
+        expect(contrastRatio(rgbHex(tokens[text]), well), `${text} on a done card`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      for (const [ground, colour] of [["card", tokens.card], ["sink-soft", surfaces["sink-soft"]]] as const) {
+        expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `overdue edge against ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+    });
+    it(`${scheme.id} lets a waiting board card's halo show on its column well, and fade inside the column's top gutter`, () => {
+      // WorkBoardPanel: the halo is drawn on the soft well. At the sides the viewport ends where the well does; at the top
+      // it ends under the heading, 18px above the first card in the running app (the work-board-depth e2e), where the glow
+      // must have faded like the pane glow's.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const fill = rgbHex(tokens["signal-fill"]);
+      const well = rgbHex(surfaces["sink-soft"]);
+      expect(contrastRatio(over(fill, well, SIGNAL_GRAPHIC_ALPHA.halo), well), "halo edge on the column").toBeGreaterThanOrEqual(HALO_FLOOR);
+      const css = readRepoFile("src/styles.css");
+      const [, blur, spread, alpha] = /--signal-halo:\s*0 0 ([0-9.]+)px ([0-9.]+)px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\);/.exec(css) ?? [];
+      const atTopClip = Number(alpha) * (1 - normalCdf((18 - Number(spread)) / (Number(blur) / 2)));
+      expect(contrastRatio(over(fill, well, atTopClip), well), "halo where the column's viewport cuts it at the top").toBeLessThan(1.03);
+    });
+    it(`${scheme.id} keeps the work board's flat badges readable on a card and on its column`, () => {
+      // The P2 badge and the running chip are muted tints with foreground words; P1, overdue and a lost run record carry
+      // their danger in a 1px destructive edge and label with no tint; the count and schedule badges are the secondary tint.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens.muted)), "foreground on the muted tint").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(tokens["muted-foreground"]), rgbHex(tokens.card)), "P3 on a card").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(tokens["secondary-foreground"]), rgbHex(tokens.secondary)), "secondary badge").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      for (const [ground, colour] of [["card", tokens.card], ["sink-soft", surfaces["sink-soft"]]] as const) {
+        expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `danger badge label on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+    });
+    it(`${scheme.id} sets a narrow board's stage tab track apart from the main panel, and its open tab apart from the track`, () => {
+      // BoardStageTabs: the segmented track in tab semantics (owner decision on #876). The track is the sink on the main panel;
+      // the open tab stands on the raise plate (its gradient from raise-top to raise-bottom) in that track; its words are the
+      // foreground, the others the muted foreground on the track.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const track = rgbHex(surfaces.sink);
+      expect(contrastRatio(track, rgbHex(surfaces["surface-main"])), "tab track apart from the main panel").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      for (const stop of ["raise-top", "raise-bottom"] as const) {
+        const plate = rgbHex(surfaces[stop]);
+        expect(contrastRatio(plate, track), `open tab plate (${stop}) apart from the track`).toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+        expect(contrastRatio(rgbHex(tokens.foreground), plate), `open tab words on ${stop}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      expect(contrastRatio(rgbHex(tokens["muted-foreground"]), track), "closed tab words on the track").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+    });
+    it(`${scheme.id} keeps the live run's steer bubble and steer field readable and their marks visible`, () => {
+      // LiveRunPanel: a sent steer is the user bubble's plate (its words, the muted status and a dropped steer's danger); the
+      // steer field is the sink, outlined in the focus colour while focused or in the destructive colour once refused.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const bubble = rgbHex(tokens["message-user-bg"]);
+      for (const text of ["message-user-fg", "muted-foreground", "destructive"] as const) {
+        expect(contrastRatio(rgbHex(tokens[text]), bubble), `${text} on the steer bubble`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      const well = rgbHex(surfaces.sink);
+      for (const mark of ["ring", "destructive"] as const) {
+        expect(contrastRatio(rgbHex(tokens[mark]), well), `${mark} outline around the steer field`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+      // The field sits in the panel's footer on the card ground: the sink is a depth step off it. (On the panel's own
+      // background it would not be: github-dark puts them 1.049 apart.)
+      expect(contrastRatio(well, rgbHex(tokens.card)), "steer field apart from the footer it sits in").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+    });
     it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
       const { surfaces } = resolveTheme(scheme);
       expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")

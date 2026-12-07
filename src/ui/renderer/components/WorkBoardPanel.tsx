@@ -1,7 +1,7 @@
 import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { BoardDragSurface, useBoardMove, useBoardDropTarget } from "./work-board/BoardDragSurface.js";
-import { BoardStageTab } from "./work-board/BoardStageTab.js";
+import { BoardStageTabs, type BoardStageKey } from "./work-board/BoardStageTab.js";
 import { BoardMoveDialog } from "./work-board/BoardMoveDialog.js";
 import type { WorkBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { ReviewInspector } from "./work-board/ReviewInspector.js";
@@ -23,6 +23,8 @@ import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
+import { Segmented } from "../../../components/ui/segmented.js";
+import { DECISION_PLATE, DECISION_PLATE_LIFTED } from "./chat-surface.js";
 import { Textarea } from "../../../components/ui/textarea.js";
 import {
   Dialog,
@@ -180,18 +182,20 @@ const PRIORITY_FULL_LABEL: Record<WorkItemPriority, string> = {
   low: "priorityLowLabel",
 };
 
-const PRIORITY_OPTIONS: WorkItemPriority[] = ["high", "medium", "low"];
+const PRIORITY_OPTIONS: readonly WorkItemPriority[] = ["high", "medium", "low"];
+
+/** The priority badge is flat (docs/DESIGN.md, Depth): a tint or nothing, never an edge, except P1, whose danger lives in its
+ * own 1px edge and label in the destructive colour (a tint under the label would take it below 4.5:1). */
+const PRIORITY_CHIP_TONE: Record<WorkItemPriority, string> = {
+  high: "border-destructive text-destructive",
+  medium: "border-transparent bg-muted text-foreground",
+  low: "border-transparent text-muted-foreground",
+};
 
 function PriorityChip({ priority }: { priority: WorkItemPriority }) {
-  const cls =
-    priority === "high"
-      ? "border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) text-destructive"
-      : priority === "medium"
-        ? "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary"
-        : "text-muted-foreground";
   return (
     <span
-      className={`inline-flex items-center rounded px-1.5 py-0.5 text-tiny font-semibold leading-none border ${cls}`}
+      className={`inline-flex items-center rounded px-1.5 py-0.5 text-tiny font-semibold leading-none border ${PRIORITY_CHIP_TONE[priority]}`}
       title={t(`workBoard.${PRIORITY_FULL_LABEL[priority]}`)}
     >
       {t(`workBoard.${PRIORITY_CHIP_LABEL[priority]}`)}
@@ -326,7 +330,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
   const awaiting = phase === "awaiting_approval";
   const tone = awaiting
     ? "border-transparent bg-signal-wash text-foreground"
-    : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
+    : "border-transparent bg-muted text-foreground";
   return (
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border ${tone}`}
@@ -368,6 +372,35 @@ function liveChipLabel(phase: RunPhase | undefined): string | null {
   }
 }
 
+/**
+ * A card's depth (docs/DESIGN.md, Depth). A card is a plate on its column's well: shadow only, no border. A done card is
+ * settled, so it is flat, the well showing through inside its hairline. The card whose run waits on the user is the one
+ * decision, the decision plate, whatever its column: needing you wins over done, so a completed card with a waiting run is
+ * not flat. Overdue (drawn by the caller) is a 1px destructive edge beside the overdue badge.
+ *
+ * Under the pointer a plate lifts one step (owner decision on #876): the raise recipe stacked on its plane, so the drop only
+ * deepens, with the halo kept; the ground stays the same. The shadow eases on the fast motion step and holds still under
+ * reduced motion. A done card does not lift.
+ */
+const CARD_DEPTH = {
+  done: "bg-transparent shadow-(--depth-hairline)",
+  plate: "bg-card shadow-(--depth-plane) hover:shadow-[var(--depth-plane),var(--depth-raise)]",
+  decision: `bg-card ${DECISION_PLATE} ${DECISION_PLATE_LIFTED}`,
+} as const;
+const CARD_LIFT = "transition-shadow duration-(--motion-fast) ease-standard motion-reduce:transition-none";
+
+function cardDepth(needsYou: boolean, isCompleted: boolean): string {
+  if (needsYou) return `${CARD_DEPTH.decision} ${CARD_LIFT}`;
+  if (isCompleted) return CARD_DEPTH.done;
+  return `${CARD_DEPTH.plate} ${CARD_LIFT}`;
+}
+
+/** The run waits on the user: its plan, one of its tool calls, or its review. A run being stopped asks nothing any more. The
+ * card's halo and its chip's signal pill both read this, so they cannot disagree. */
+function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, reviewPending: boolean): boolean {
+  return !run.stopping && (toolApprovalPending || reviewPending || run.phase === "awaiting_approval");
+}
+
 /** "실행 중 · N턴째 · m:ss" — phase, the current phase's turn (once it took one), and the time since the run began (once the
  * listed item carries this run's start). The chip owns the 1s clock, so the tick re-renders only the chip, not the board or an
  * open detail dialog. */
@@ -394,21 +427,21 @@ function LiveRunChip({
   if (!run.stopping && !reviewPending && turn !== undefined) parts.push(t("workBoard.liveChipTurn", { turn }));
   if (!run.stopping && !toolApprovalPending && !reviewPending && Number.isFinite(startMs)) parts.push(formatElapsed(now - startMs));
   // A plan or a tool call waiting on the user is "needs you": the signal pill, as in the agent status slot.
-  const awaiting = toolApprovalPending || reviewPending || run.phase === "awaiting_approval";
+  const needsYou = runNeedsYou(run, toolApprovalPending, reviewPending);
   const tone = run.stopping
     ? "border-border bg-muted text-muted-foreground"
-    : awaiting
+    : needsYou
     ? "border-transparent bg-signal-wash text-foreground"
-    : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
+    : "border-transparent bg-muted text-foreground";
   return (
     <span
       className={`inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border ${tone}`}
       data-testid="work-board-live-chip"
       data-phase={reviewPending ? "awaiting_approval" : run.phase ?? "starting"}
       data-state={state}
-      data-signal={awaiting && !run.stopping ? "approval" : undefined}
+      data-signal={needsYou ? "approval" : undefined}
     >
-      {awaiting && !run.stopping ? (
+      {needsYou ? (
         <ShieldAlert className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
       ) : (
         <WorkingLoader size={12} />
@@ -459,6 +492,9 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
   const narration = templateRun ? undefined : latestTurn(live);
   const toolApproval = live ? actions.toolApprovals.get(item.id)?.[0] : undefined;
   const stepsShowing = actions.stepsShowingId === item.id;
+  const toolApprovalPending = toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id);
+  const reviewPending = item.templateRunState === "awaiting_review";
+  const needsYou = live !== undefined && runNeedsYou(live, toolApprovalPending, reviewPending);
   const narrationLine = (className: string) => (
     live?.heldNotice ? (
       <p role="status" className={className} data-testid="work-board-run-held">{live.heldNotice}</p>
@@ -508,9 +544,10 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-        overdue ? "border-destructive/(--opacity-half) bg-destructive/(--opacity-faint)" : "border-border/(--opacity-strong)"
+      className={`w-full rounded-lg p-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${cardDepth(needsYou, isCompleted)} ${
+        overdue ? "outline outline-destructive" : ""
       }`}
+      data-signal={needsYou ? "approval" : undefined}
       data-testid="work-board-card"
       onClick={() => onOpenDetail(item.id)}
       onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onOpenDetail(item.id); }}
@@ -519,8 +556,9 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <PriorityChip priority={item.priority} />
+            {/* The grip is a ghost pressable: flat at rest, raised on hover, sunk only while held; a locked grip stays flat. */}
             <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("workBoard.dragCard", { title: item.title })}
-              disabled={dragLocked} onClick={(event) => event.stopPropagation()} className="cursor-grab rounded p-1 text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default" data-testid="work-board-drag-handle">
+              disabled={dragLocked} onClick={(event) => event.stopPropagation()} className={`${dragLocked ? "" : "ave-press ave-press-ghost "}cursor-grab rounded p-1 text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default`} data-testid="work-board-drag-handle">
               <GripVertical className="h-3 w-3" />
             </button>
             <button type="button" onClick={(event) => { event.stopPropagation(); onOpenDetail(item.id); }} className={`min-w-0 line-clamp-1 text-left text-body-sm font-semibold leading-snug ${isCompleted ? "text-muted-foreground line-through" : "text-foreground"}`}>
@@ -539,15 +577,15 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
                 data-testid="work-board-live-row"
               >
                 {overdue && (
-                  <Badge variant="outline" className="shrink-0 border-destructive/(--opacity-half) text-destructive">
+                  <Badge variant="outline" className="shrink-0 border-destructive text-destructive">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
                 <LiveRunChip
                   run={live}
                   startedAt={runStartedAt(item)}
-                  toolApprovalPending={toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id)}
-                  reviewPending={item.templateRunState === "awaiting_review"}
+                  toolApprovalPending={toolApprovalPending}
+                  reviewPending={reviewPending}
                 />
                 {/* A strut in the due line's type, so this row is exactly as tall as the due line it replaces. */}
                 <span aria-hidden="true" className="invisible w-0 text-dense">{"\u200b"}</span>
@@ -572,13 +610,13 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
               )}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {overdue && (
-                  <Badge variant="outline" className="border-destructive/(--opacity-half) text-destructive">
+                  <Badge variant="outline" className="border-destructive text-destructive">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
                 <span className="text-dense text-muted-foreground">{formatDue(item.due_at)}</span>
                 {runMissing ? (
-                  <Badge variant="outline" className="border-destructive/(--opacity-half) text-destructive" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
+                  <Badge variant="outline" className="border-destructive text-destructive" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
                     {t("workBoard.runRecordNotFound")}
                   </Badge>
                 ) : <RunIndicator run={run} item={item} />}
@@ -742,9 +780,14 @@ function BoardColumn({
   // The list takes whatever height the section is given and scrolls. Its floor belongs to the grid that sizes the
   // section (see WorkBoardPanel), not to the list: a min-height on the inner list left the section free to shrink to its
   // header while the list was clipped below it.
+  // A column holds cards and takes drops, so it is concave (docs/DESIGN.md, Depth): the soft well, a step darker than the
+  // main panel, with no border and no drop shadow. Its heading row is flat on the well's own ground. Held over, it stays the
+  // same well: the only addition is the drop ring, keyed to the `data-drop-target` mark, and the card in flight floats on e1.
   return (
-    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined} className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border bg-muted/(--opacity-light) shadow-e1 ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
-      <div className={`items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
+    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined}
+      data-depth="sink-soft" data-depth-role="lane"
+      className="flex min-h-0 flex-col overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) data-drop-target:ring-2 data-drop-target:ring-ring" data-testid={testId}>
+      <div className={`items-center justify-between px-3 pt-2 ${narrow ? "hidden" : "flex"}`}>
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
           className="flex h-5 min-w-[20px] items-center justify-center whitespace-nowrap rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground"
@@ -753,18 +796,25 @@ function BoardColumn({
           {hasSchedule && schedule.count > 0 ? t(schedule.countKey, { items: String(items.length), schedules: String(schedule.count) }) : items.length}
         </span>
       </div>
-      <ScrollArea className="min-h-0 flex-1 px-2 pb-2" data-testid={`${testId}-list`}>
+      {/* The gutter is inside the scrolling viewport, which clips: a waiting card's halo spreads across it instead of being
+          cut at the card's edge. At the sides and the bottom the viewport ends where the well does. A wide column's viewport
+          ends at the top under the heading, inside the well, so its top gutter (the column's old gap folded in) is wide enough
+          for the halo to have faded there; a narrow column has no heading, its viewport starts at the well's top, and its top
+          gutter is the side gutter, so the first row's halo and overdue edge stand clear of the clip as they do at the sides. */}
+      <ScrollArea className="min-h-0 flex-1" data-testid={`${testId}-list`}>
+        <div className={narrow ? "px-2 pt-2 pb-2" : "px-2 pt-5 pb-2"}>
         {loading ? (
           <div className="py-8 text-center text-body-sm text-muted-foreground">{t("workBoard.loadingLabel")}</div>
         ) : items.length === 0 && !hasSchedule ? (
           <EmptyState align="center" className="px-0 py-8" title={emptyLabel} />
         ) : (
-          <div className={narrow ? "grid grid-cols-2 gap-2 pt-2" : "space-y-2"}>
+          <div className={narrow ? "grid grid-cols-2 gap-2" : "space-y-2"}>
             {columnOrder(items, hasSchedule ? schedule.cards : []).map((entry) => (entry.kind === "schedule" ? entry.node : (
               <WorkItemCard key={entry.item.id} item={entry.item} run={runState[entry.item.id]} actions={actions} />
             )))}
           </div>
         )}
+        </div>
       </ScrollArea>
     </section>
   );
@@ -779,29 +829,21 @@ function PriorityPicker({
   onChange: (p: WorkItemPriority) => void;
   disabled?: boolean;
 }) {
+  // A value picked in place, so it is the segmented value track (docs/DESIGN.md, Depth rule 9): the chosen priority on the
+  // track's one raised plate, the others flat, no hairlines.
   return (
-    <div className="flex gap-1" role="radiogroup" aria-label={t("workBoard.priorityLabel")}>
-      {PRIORITY_OPTIONS.map((opt) => {
-        const active = opt === value;
-        return (
-          <button
-            key={opt}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            disabled={disabled}
-            onClick={() => onChange(opt)}
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-micro transition-colors disabled:opacity-50 ${
-              active ? "border-primary bg-primary/(--opacity-subtle) font-medium" : "text-muted-foreground hover:bg-muted/(--opacity-strong)"
-            }`}
-            data-testid={`work-board-priority-${opt}`}
-          >
-            <PriorityChip priority={opt} />
-            <span>{t(`workBoard.${PRIORITY_FULL_LABEL[opt]}`)}</span>
-          </button>
-        );
-      })}
-    </div>
+    <Segmented
+      size="sm"
+      aria-label={t("workBoard.priorityLabel")}
+      value={value}
+      onValueChange={onChange}
+      options={PRIORITY_OPTIONS.map((opt) => ({
+        value: opt,
+        label: <><PriorityChip priority={opt} /><span>{t(`workBoard.${PRIORITY_FULL_LABEL[opt]}`)}</span></>,
+        testId: `work-board-priority-${opt}`,
+        disabled,
+      }))}
+    />
   );
 }
 
@@ -1027,7 +1069,9 @@ function PlanDecisionPanel({ api, item, onDecided }: { api: AveApi; item: WorkIt
   const approval = item.planApproval;
   if (item.runStatus !== "awaiting_approval" || approval?.status !== "pending" || !item.runId) return null;
   return (
-    <section className="space-y-2 rounded-md border border-primary/(--opacity-medium) p-2.5" data-testid="work-board-plan-decision">
+    // The plan waits on the user's decision: the one decision, the plate with the signal halo (docs/DESIGN.md, Signal), as on
+    // the board card it came from, not a foreground frame.
+    <section className={`space-y-2 rounded-md bg-card p-2.5 ${DECISION_PLATE}`} data-signal="approval" data-testid="work-board-plan-decision">
       <div className="flex items-baseline justify-between gap-2">
         <h4 className="text-micro font-semibold">{t("workBoard.planDecisionHeading")}</h4>
         {approval.revision > 0 && (
@@ -1106,7 +1150,7 @@ function RunHistorySection({
   };
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-run-history">
+    <section className="rounded-lg bg-card shadow-(--depth-plane)" data-testid="work-board-run-history">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
         <h4 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
           {t("workBoard.runHistoryHeading")}
@@ -1522,7 +1566,7 @@ function ReportsSection({ api, project }: { api: AveApi; project?: ProjectIdenti
   );
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-reports">
+    <section className="rounded-lg bg-card shadow-(--depth-plane)" data-testid="work-board-reports">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-4 py-2.5">
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{t("workBoard.reportsHeading")}</h3>
       </div>
@@ -2135,7 +2179,7 @@ export function WorkBoardPanel({
   }), [onStart, onComplete, onReopen, onRun, clearRun, onOpenDetail, onOpenWorkflowRun, showSteps, stepsOpen, stepsItemId, toolApprovals, pendingOutputItemIds, approvalSurface]);
 
   // Below the narrow panel width the overview's columns become status tabs and the step panel docks below the board.
-  const [statusTab, setStatusTab] = useState<"planned" | "in-progress" | "review" | "completed">("in-progress");
+  const [statusTab, setStatusTab] = useState<BoardStageKey>("in-progress");
   // The board's share of a narrow pane; the docked panel takes the rest and needs room for its run list, log and composer.
   const [dockPercent, setDockPercent] = useState(40);
 
@@ -2290,16 +2334,8 @@ export function WorkBoardPanel({
 
   const columns = narrow ? (
     <div className="flex min-h-[20rem] flex-1 flex-col gap-2" data-testid="work-board-columns" data-layout="tabs">
-      <div role="tablist" aria-label={t("workBoard.panelTitle")} data-testid="work-board-status-tabs" className="flex shrink-0 gap-1">
-        {([
-          ["planned", t("workBoard.columnPlanned"), planned.length],
-          ["in-progress", t("workBoard.columnInProgress"), inProgress.length],
-          ["review", t("workBoard.columnReview"), review.length],
-          ["completed", t("workBoard.columnCompleted"), completed.length],
-        ] as const).map(([key, , count]) => (
-          <BoardStageTab key={key} stage={key === "in-progress" ? "in_progress" : key} selected={statusTab === key} count={count} onSelect={() => setStatusTab(key)} />
-        ))}
-      </div>
+      <BoardStageTabs value={statusTab} onValueChange={setStatusTab}
+        counts={{ planned: planned.length, "in-progress": inProgress.length, review: review.length, completed: completed.length }} />
       <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
         {statusTab === "planned" && renderColumn(t("workBoard.columnPlanned"), planned, t("workBoard.emptyPlanned"), "work-board-column-planned", plannedSchedule, true)}
         {statusTab === "in-progress" && renderColumn(t("workBoard.columnInProgress"), inProgress, t("workBoard.emptyInProgress"), "work-board-column-in-progress", runningSchedule, true)}
@@ -2357,7 +2393,7 @@ export function WorkBoardPanel({
               {t("workBoard.openSchedule")}
             </Button>
           )}
-          <Badge variant="outline" className="whitespace-nowrap" title={t("workBoard.panelTitle")} data-testid="work-board-item-count">
+          <Badge variant="secondary" className="whitespace-nowrap" title={t("workBoard.panelTitle")} data-testid="work-board-item-count">
             {t("workBoard.itemCount", { count: items.length })}
           </Badge>
         </div>

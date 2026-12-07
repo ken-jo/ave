@@ -111,6 +111,22 @@ describe("Work Board — schedule cards", () => {
     expect(within(planned).getByTestId("work-board-column-planned-count").textContent).toBe(t("workBoard.columnCountWithSchedule", { items: "0", schedules: "1" }));
   });
 
+  it("draws the schedule cards by depth: the next run flat and dashed, a running card and the week's bundle as plates", async () => {
+    const { api, startRun } = stubApi();
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT_A} />));
+    const next = await screen.findByTestId("board-schedule-card-deps");
+    expect(next.className.split(/\s+/)).toEqual(expect.arrayContaining(["border-dashed", "bg-transparent"]));
+    expect(next.className).not.toMatch(/shadow-e\d|depth-plane/);
+    startRun("brief", iso("2026-11-05T09:56:00"));
+    const live = await screen.findByTestId("board-schedule-running-brief");
+    const bundle = screen.getByTestId("board-schedule-week");
+    for (const plate of [live, bundle]) {
+      expect(plate.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-card", "shadow-(--depth-plane)"]));
+      // Running is the loader and its words, not a 2px foreground frame.
+      expect(plate.className).not.toMatch(/(?:^|\s)border(?:-|\s|$)|shadow-e\d/);
+    }
+  });
+
   it("hides the cards when the toggle is off, and remembers that per project", async () => {
     const { api } = stubApi();
     const first = render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT_A} />));

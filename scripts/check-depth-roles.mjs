@@ -31,6 +31,8 @@ const ROLE_MAP = {
     // The plugin preparation bar, a determinate track.
     "src/ui/renderer/tabs/PluginConfigTab.tsx": "value-track",
     [`${RENDERER}/chat-surface.ts`]: "composer",
+    // The run's steer field in the live step panel.
+    [`${RENDERER}/work-board/LiveRunPanel.tsx`]: "input",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",
   },
@@ -46,6 +48,10 @@ const ROLE_MAP = {
     [`${RENDERER}/sidebar/SelectionPlate.tsx`]: "selected",
     // The segmented control's thumb: the same sliding plate, on its value track.
     [`${UI}/segmented.tsx`]: "selected",
+    // A board card under the pointer: its plane lifted one step, the raise recipe stacked on it.
+    [`${RENDERER}/WorkBoardPanel.tsx`]: "hover-lift",
+    // The decision plate's lifted form, kept beside the plate it extends.
+    [`${RENDERER}/chat-surface.ts`]: "hover-lift",
     "src/styles.css": "pressable",
   },
   primary: {
@@ -57,8 +63,6 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "decision",
     [`${RENDERER}/WorkBoardPanel.tsx`]: "decision",
     [`${RENDERER}/PaneFrame.tsx`]: "decision",
-    // The approval card at the top of the stack; the queued rows behind it are pending slots.
-    [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "decision",
   },
   // The signal colours and the dot ring: the dot, badge, pill and text of an item that needs you.
   signal: {

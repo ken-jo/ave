@@ -67,6 +67,19 @@ describe("SchedulePanel", () => {
     });
   });
 
+  it("floats its empty card and its day add button on the floating elevation alone, with no border beside the shadow", async () => {
+    const api = makeApi({ routines: [] });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    const empty = await view.findByTestId("schedule-empty");
+    const floating = [empty.firstElementChild, view.getAllByTestId("schedule-day-add")[0]];
+    for (const el of floating) {
+      if (!(el instanceof HTMLElement)) throw new Error("no floating element");
+      const tokens = el.className.split(/\s+/);
+      expect(tokens).toEqual(expect.arrayContaining(["bg-popover", "shadow-[var(--elevation-floating)]"]));
+      expect(tokens.filter((token) => /^border(?:-|$)|^shadow-e\d/.test(token))).toEqual([]);
+    }
+  });
+
   it("draws occurrences and past runs as chips with their status", async () => {
     const api = makeApi({
       routines: [routine()],
@@ -77,6 +90,33 @@ describe("SchedulePanel", () => {
     await waitFor(() => expect(view.getAllByTestId("schedule-chip")).toHaveLength(3));
     expect(view.getAllByTestId("schedule-chip").map((c) => c.getAttribute("data-status"))).toEqual(["done", "failed", "scheduled"]);
     expect(view.queryByTestId("schedule-empty")).toBeNull();
+  });
+
+  it("draws no chip with a foreground fill or frame, tells done from scheduled by its icon, and keys the legend to the scheduled edge", async () => {
+    const api = makeApi({
+      routines: [routine()],
+      occurrences: [{ routineId: "build", at: at(5, 9), status: "scheduled" }],
+      runs: [{ routineId: "build", firedAt: at(3, 9), status: "failed", sessionId: "s1" }, { routineId: "build", firedAt: at(2, 9), status: "done" }],
+    });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    await waitFor(() => expect(view.getAllByTestId("schedule-chip")).toHaveLength(3));
+    const chips: Record<string, HTMLElement> = Object.fromEntries(view.getAllByTestId("schedule-chip").map((c) => [c.getAttribute("data-status") ?? "", c]));
+    for (const [status, chip] of Object.entries(chips)) {
+      expect(chip.className, status).not.toMatch(/border-foreground|bg-foreground|border-primary|border-muted-foreground|border-2/);
+    }
+    // Done and scheduled no longer share an icon: the edge is not the only cue between them.
+    const icon = (status: string) => chips[status]?.querySelector("svg")?.getAttribute("class") ?? "";
+    expect(icon("done")).not.toBe(icon("scheduled"));
+    // The failed chip keeps its danger edge.
+    expect(chips.failed?.className).toContain("border-destructive");
+    const swatch = view.getByTestId("schedule-legend-swatch").className.split(/\s+/);
+    for (const token of ["border-dashed", "border-border-strong"]) {
+      expect(swatch).toContain(token);
+      expect(chips.scheduled?.className.split(/\s+/)).toContain(token);
+    }
+    // The open view is the raised plate, not a 2px underline.
+    const open = view.getAllByRole("tab").find((tab) => tab.getAttribute("aria-selected") === "true");
+    expect(open?.className.split(/\s+/)).toContain("shadow-(--depth-raise)");
   });
 
   it("edits from the chip popover; 저장 waits for a change", async () => {

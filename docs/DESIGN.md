@@ -257,7 +257,9 @@ Rules that follow from it:
    (`--kbd-lip`), no side border.
 9. **A value track picks a value in place; a tab list swaps a panel.** Value pickers are the
    `Segmented` track (concave, with the raised thumb); navigation tabs stay tabs, and their open
-   tab is the raise plate, never an underline.
+   tab is the raise plate, never an underline. A few tabs in a track of their own (a narrow
+   board's stage tabs) are the same `Segmented` track in its tab semantics (`semantics="tabs"`):
+   still a tab list with tabs, the open one on the thumb.
 
 **The main session panel is not recessed.** It is flat on `surface-main` with a light inner edge
 (`--depth-frost-edge`), between the plane and the canvas.
@@ -369,16 +371,17 @@ Adding a file to the gate needs its role row here in the same change.
 <!-- depth-roles:start -->
 | Role | Depth | Tokens | Where |
 |---|---|---|---|
-| `input` | concave | `sink` | text inputs, textareas, native selects, the select trigger |
+| `input` | concave | `sink` | text inputs, textareas, native selects, the select trigger, the live run's steer field |
 | `composer` | concave | `sink` | the chat composer well |
-| `value-track` | concave | `sink` | segmented, toggle, slider and progress tracks |
+| `value-track` | concave | `sink` | segmented (also in tab semantics), toggle, slider and progress tracks |
 | `run-track` | concave | `sink` | run-value tracks (the recent-runs strip) |
 | `board-column` | concave | `sink-soft` | work board columns, which are drop zones |
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
 | `pressable` | convex | `raise`, `primary` | buttons, toggle thumbs and slider thumbs; `primary` for the one command |
-| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb |
-| `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
+| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb: value tracks such as the work item's priority picker, and the same track in tab semantics for a narrow board's stage tabs; the schedule's open view tab stands on `SelectionPlate` |
+| `hover-lift` | convex | `raise` | a board card under the pointer: the raise recipe stacked on its plane (and its halo), one step more lift; a done card stays flat |
+| `decision` | convex | `signal-halo` | the one item that needs you, on its plane: one shared string, `DECISION_PLATE` in `chat-surface.ts` |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
 | `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |
 | `window-ground` | flat | `canvas` | the window ground behind the planes: the body, the title band and the main column |

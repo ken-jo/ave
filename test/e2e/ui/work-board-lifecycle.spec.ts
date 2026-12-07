@@ -53,6 +53,9 @@ for (const width of [1243, 900]) {
     await page.mouse.move(sourceBox.x + sourceBox.width / 2 + 10, sourceBox.y + sourceBox.height / 2, { steps: 3 });
     await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { steps: 12 });
     await expect(target).toHaveAttribute("data-drop-enabled", "true");
+    // The accepted target is marked and draws its drop ring (the control for the refused target below).
+    await expect(target).toHaveAttribute("data-drop-target", "true");
+    expect(await target.evaluate((el) => /0px 0px 0px 2px/.test(getComputedStyle(el).boxShadow))).toBe(true);
     await page.mouse.up();
     await expect(liveByTestId(page, "work-board-move-dialog")).toBeVisible();
     await expect(page.getByRole("combobox")).toHaveValue("in_progress");
@@ -83,7 +86,8 @@ for (const width of [1243, 900]) {
     await page.mouse.move(forbiddenBox.x + forbiddenBox.width / 2, forbiddenBox.y + forbiddenBox.height / 2, { steps: 12 });
     await expect(forbidden).toHaveAttribute("data-drop-enabled", "false");
     await expect(forbidden).not.toHaveAttribute("data-drop-target", "true");
-    await expect(forbidden).not.toHaveClass(/ring-2/);
+    // The drop ring is keyed to the drop mark: a refused target draws none (no unblurred 2px ring in its computed shadow).
+    expect(await forbidden.evaluate((el) => /0px 0px 0px 2px/.test(getComputedStyle(el).boxShadow))).toBe(false);
     await expect(page.getByTestId("work-board-drop-feedback")).toContainText("cannot be assigned manually");
     await page.screenshot({ path: testInfo.outputPath(`forbidden-drop-${width}.png`) });
     await page.mouse.up();

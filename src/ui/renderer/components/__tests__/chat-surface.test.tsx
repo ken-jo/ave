@@ -4,12 +4,22 @@ import { join } from "node:path";
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Card } from "../../../../components/ui/card.js";
-import { chatSurface } from "../chat-surface.js";
+import { chatSurface, DECISION_PLATE, DECISION_PLATE_LIFTED } from "../chat-surface.js";
 import { ComposerFrame } from "../Composer.js";
 
 const classes = (value: string) => value.split(/\s+/).filter(Boolean);
 
 describe("shell surfaces are shadow-only planes", () => {
+  it("lifts the decision plate by stacking the raise on its own layers, so the two strings cannot drift apart", () => {
+    const layers = (value: string, prefix: string) => {
+      const match = new RegExp(`^${prefix}\\[(.*)\\]$`).exec(value);
+      if (!match?.[1]) throw new Error(`not a ${prefix}[…] class: ${value}`);
+      return match[1].split(",");
+    };
+    const plate = layers(DECISION_PLATE, "shadow-");
+    expect(layers(DECISION_PLATE_LIFTED, "hover:shadow-")).toEqual([...plate, "var(--depth-raise)"]);
+  });
+
   it("draws a raised chat surface as the depth plane, its border slot transparent so nothing shifts", () => {
     const raised = classes(chatSurface());
     expect(raised).toEqual(expect.arrayContaining(["border", "border-transparent", "shadow-(--depth-plane)"]));

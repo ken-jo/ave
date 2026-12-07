@@ -5,7 +5,9 @@
  * keeps a full-foreground edge from coming back to it.
  *
  * Allowed: anything under a focus variant (`focus:`, `focus-visible:`, `focus-within:`, `has-focus-visible:`,
- * `has-[:focus-visible]:`), and a filled chip whose border is its own fill (`border-primary` beside `bg-primary`).
+ * `has-[:focus-visible]:`), anything under the drop-target mark (`data-drop-target:`, a board column or stage tab while a
+ * card is held over it: that ring is the drop target's function), and a filled chip whose border is its own fill
+ * (`border-primary` beside `bg-primary`).
  */
 import { describe, expect, it } from "vitest";
 import { readRepoFile } from "../../../__tests__/test-helpers.js";
@@ -35,6 +37,14 @@ const SWEPT: Record<string, string[]> = {
     "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx",
     "src/ui/renderer/components/permissions/ApprovalDock.tsx",
   ],
+  board: [
+    "src/ui/renderer/components/WorkBoardPanel.tsx",
+    "src/ui/renderer/components/work-board/BoardStageTab.tsx",
+    "src/ui/renderer/components/work-board/BoardDragSurface.tsx",
+    "src/ui/renderer/components/work-board/LiveRunPanel.tsx",
+    "src/ui/renderer/components/schedule/BoardScheduleCards.tsx",
+    "src/ui/renderer/components/schedule/SchedulePanel.tsx",
+  ],
 };
 
 /** The near-foreground edge colours: `primary` and `ring` are the foreground in every scheme, `ui-line` is a 3:1 control line. */
@@ -61,7 +71,7 @@ function foregroundEdges(source: string): string[] {
       for (const raw of tokens) {
         const parts = raw.split(":");
         const token = (parts.pop() ?? "").replace(/^!|!$/g, "");
-        if (parts.some((variant) => /focus/.test(variant))) continue;
+        if (parts.some((variant) => /focus|^data-drop-target$/.test(variant))) continue;
         if (!new RegExp(`^(?:${FOREGROUND_EDGE.source})$`).test(token)) continue;
         const prefix = parts.map((p) => `${p}:`).join("");
         if (/^border-primary$/.test(token) && tokens.some((other) => other.replace(/^!|!$/g, "") === `${prefix}bg-primary`)) continue;
@@ -186,6 +196,18 @@ describe("no full-foreground edge outside focus", () => {
     }
   });
 
+  it("board: a running chip is the working tone, the schedule's open view the plate, and its chips draw no foreground fill or frame", () => {
+    const board = readRepoFile("src/ui/renderer/components/WorkBoardPanel.tsx");
+    expect(board).not.toMatch(/bg-primary\/\(--opacity-subtle\) text-primary/);
+    const schedule = readRepoFile("src/ui/renderer/components/schedule/SchedulePanel.tsx");
+    expect(schedule).not.toMatch(/border-b-2|border-foreground bg-foreground|border-2 border-primary|border-muted-foreground/);
+    expect(schedule).toContain("SELECTED_ROW_RAISE");
+    expect(readRepoFile("src/ui/renderer/components/schedule/BoardScheduleCards.tsx")).not.toMatch(/border-2|shadow-e\d/);
+    // The card in flight floats on e1 with no border; the steer field is a well, not a ringed box.
+    expect(readRepoFile("src/ui/renderer/components/work-board/BoardDragSurface.tsx")).toMatch(/<DragOverlay[^>]*>\{dragTitle !== null && <div className="rounded-lg bg-card p-3 text-body-sm shadow-e1"/);
+    expect(readRepoFile("src/ui/renderer/components/work-board/LiveRunPanel.tsx")).not.toMatch(/border-primary|ring-2 ring-ring/);
+  });
+
   for (const file of UNDERLINE_TABS) {
     it(`marketplace: ${file} marks the open tab with the plate, not an underline`, () => {
       const source = readRepoFile(file);
@@ -211,6 +233,9 @@ describe("no full-foreground edge outside focus", () => {
   it("finds the patterns it is meant to find, and lets focus and filled chips through", () => {
     expect(foregroundEdges(`<div className="border border-primary ring-1 ring-primary" />`)).toEqual(["1: border-primary", "1: ring-1", "1: ring-primary"]);
     expect(foregroundEdges(`<b className="focus-visible:ring-2 focus-visible:ring-ring has-[:focus-visible]:ring-2 focus-visible:outline-ring" />`)).toEqual([]);
+    // A drop target's ring under its mark passes; the same ring at rest, or under another data mark, does not.
+    expect(foregroundEdges(`<b className="data-drop-target:ring-2 data-drop-target:ring-ring" />`)).toEqual([]);
+    expect(foregroundEdges(`<b className="ring-2 ring-ring data-active:ring-ring" />`)).toEqual(["1: ring-2", "1: ring-ring", "1: data-active:ring-ring"]);
     expect(foregroundEdges(`<b className="rounded-full border border-primary bg-primary text-primary-foreground" />`)).toEqual([]);
     expect(foregroundEdges(`<b className="ring-primary/(--opacity-medium)" />`)).toEqual(["1: ring-primary/(--opacity-medium)"]);
     // An outline in a foreground colour at rest, a logical side, an important flag, an arbitrary value and the control line.

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
 import type { AveApi } from "../../types.js";
+import { t } from "../../../../i18n/runtime.js";
 import type { RunProgressEventPayload, WorkItemResolved } from "../../../../shared/work-board-types.js";
 
 const HASH = "b".repeat(64);
@@ -50,6 +51,20 @@ async function openDetail(api: AveApi) {
 
 describe("Work Board — plan decision", () => {
   afterEach(() => cleanup());
+
+  it("draws the pending plan as the one decision: the plate with the signal halo and its need named", async () => {
+    // The item's detail, opened on the item (the board's review inspector draws its own copy in place).
+    render(withApprovalSurface(<WorkBoardPanel api={stubApi(awaitingItem(), vi.fn())} focusItemId={5} />));
+    const section = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('section[data-testid="work-board-plan-decision"]');
+      if (!found) throw new Error("no detail plan decision");
+      return found;
+    });
+    expect(section.getAttribute("data-signal")).toBe("approval");
+    expect(section.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-card", "shadow-[var(--depth-plane),var(--signal-halo)]"]));
+    expect(section.className).not.toMatch(/primary|(?:^|\s)border(?:-|\s|$)/);
+    expect(section.textContent).toContain(t("workBoard.planDecisionHeading"));
+  });
 
   it("approves the stored plan by its run and hash", async () => {
     const decide = vi.fn(async () => ({ ok: true as const, status: "approved" as const }));
