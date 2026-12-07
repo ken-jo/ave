@@ -7183,6 +7183,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowTemplates.noProject": "프로젝트 없음",
   "workflowTemplates.createAndRun": "만들고 실행",
   "workflowTemplates.runFailed": "워크플로를 시작하지 못했습니다. 현재 템플릿 버전을 검토한 후 다시 시도하세요.",
+  "workflowTemplates.addFailedWithReason": "작업 추가에 실패했습니다: {reason}",
   "workflowTemplates.projectMismatch": "여기에서 실행하려면 해당 프로젝트에서 템플릿을 여세요.",
   "workflowTemplates.openRun": "워크플로 실행 열기",
   "workflowTemplates.runGraphUnavailable": "이 데스크톱 화면에는 이 실행의 저장된 그래프가 없습니다. 호스트가 전송하는 단계 업데이트가 여기에 표시됩니다.",

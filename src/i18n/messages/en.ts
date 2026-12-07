@@ -7181,6 +7181,7 @@ export const en = {
   "workflowTemplates.noProject": "No project",
   "workflowTemplates.createAndRun": "Create and run",
   "workflowTemplates.runFailed": "Could not start the workflow. Review the current template version and try again.",
+  "workflowTemplates.addFailedWithReason": "Failed to add the task: {reason}",
   "workflowTemplates.projectMismatch": "Open this template from its project to start a run here.",
   "workflowTemplates.openRun": "Open workflow run",
   "workflowTemplates.runGraphUnavailable": "This desktop view has no saved graph for this run. Live stage updates appear as the host reports them.",

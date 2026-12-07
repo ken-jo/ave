@@ -19,8 +19,9 @@ import { registerWorkApprovalsHandlers } from "../work-approvals.js";
 // A stage gate, a join decision, a stage retry and the start of a template run are work approvals: a sender-validated board-window main
 // frame with a consumed keyboard gesture. The renderer names hashes and ids; it never mints the run source.
 import { beforeEach, expect, it, vi } from "vitest";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
 import * as namespace from "../../../main/storage/feature-namespace.js";
 import { autoStageOf, stageOf } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
@@ -221,6 +222,33 @@ it("creates and runs only the new item described by the native launch receipt", 
     templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot },
     approvalSurface: event.sender,
   });
+});
+
+it("creates and runs a card whose project the renderer spells other than the registry, in the registry's spelling", async () => {
+  const { event, engine, create } = setup();
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings");
+  const dir = mkdtempSync(join(tmpdir(), "wb-root-"));
+  try {
+    const root = join(dir, "Proj");
+    mkdirSync(root);
+    projectSettings.mockReturnValue({ ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] } });
+    const registered = resolveAuthorizedWorkspaceProject(root).project?.projectRoot;
+    if (!registered) throw new Error("the project was not registered");
+    // The native picker's spelling with a trailing separator: the same project, never the registry's bytes.
+    const spelled = `${root}${sep}`;
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: spelled };
+    const launch = { ...TUPLE, projectRoot: spelled };
+    await expect(decide(WORK_BOARD.add, event, input, launch)).resolves.toMatchObject({ status: "created", item: { projectRoot: registered } });
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot: registered }));
+    expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
+      templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot: registered },
+      approvalSurface: event.sender,
+    });
+  } finally {
+    projectSettings.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("records the exact typed detail only with a live native add gesture", async () => {

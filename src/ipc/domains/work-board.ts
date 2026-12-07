@@ -47,6 +47,7 @@ import type {
   WorkItemResolved,
 } from "../../main/work-board-store.js";
 import { resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
+import { projectRootEquals } from "../../shared/project-identity.js";
 
 const log = createLogger("work-board-ipc");
 const NO_STORE = { ok: false, error: "no-store" as const };
@@ -312,12 +313,14 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
         return UNAUTHORIZED_FRAME;
       }
       const tuple = parseTemplateRunTuple(launch);
-      if (!tuple || tuple.pin.templateId !== input.templateId || tuple.projectRoot !== normalized.input.projectRoot) {
+      // The launch names the card's project in the renderer's spelling; the registry root it resolves to is the run's project.
+      const launchRoot = tuple?.projectRoot === undefined ? undefined : resolveAuthorizedWorkspaceProject(tuple.projectRoot).project?.projectRoot;
+      if (!tuple || tuple.pin.templateId !== input.templateId || !projectRootEquals(launchRoot, normalized.input.projectRoot)) {
         return { status: "invalid", reason: "invalid-input" };
       }
       if (!spendDecisionIntent(e, WORK_BOARD.add, input, launch, intent)) return { status: "invalid", reason: "user-gesture-required" };
       if (!workBoardEngine) return NO_ENGINE;
-      source = { kind: "local-create-and-run", pin: tuple.pin, projectRoot: tuple.projectRoot };
+      source = { kind: "local-create-and-run", pin: tuple.pin, projectRoot: normalized.input.projectRoot };
     }
     const skillMemory = skillOwnerInput === true ? deps.conversationLoop.deps?.skillMemory : undefined;
     const verifiedDetail = skillMemory && typeof input.detail === "string" && isBoardOwnerFrame(e)
