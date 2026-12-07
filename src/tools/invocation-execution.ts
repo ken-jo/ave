@@ -865,8 +865,10 @@ export async function executeAuthorizedToolInvocation(
         const hasPerCallApproval = humanApproved || (permissionResult?.decision === "allow" && permissionResult.reasonCode !== "allow-mode");
         let scopedFetch = false;
         let first = true;
-        return async (url: URL): Promise<void> => {
+        return async (url: URL, signal?: AbortSignal): Promise<void> => {
+          signal?.throwIfAborted();
           const rules = await services.permissionManager!.checkNetworkRules(url.href, executionCwd, finalInput.allowPrivateNetwork === true);
+          signal?.throwIfAborted();
           if (rules.admissionDenial) throw new Error(rules.admissionDenial);
           const initial = first && url.href === initialUrl.href;
           first = false;

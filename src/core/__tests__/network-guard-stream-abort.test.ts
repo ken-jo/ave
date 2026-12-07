@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchPublicHttpResponse } from "../network-guard.js";
 
 describe("fetchPublicHttpResponse streamed body", () => {
@@ -8,6 +8,48 @@ describe("fetchPublicHttpResponse streamed body", () => {
   afterEach(async () => {
     server?.closeAllConnections();
     await new Promise<void>((resolve) => server ? server.close(() => resolve()) : resolve());
+  });
+
+  it("skips authorization when already cancelled", async () => {
+    const caller = new AbortController();
+    caller.abort();
+    const authorizeTarget = vi.fn(async () => {});
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(fetchPublicHttpResponse("https://example.test", {
+      authorizeTarget, fetchImpl, signal: caller.signal,
+    })).rejects.toThrow();
+    expect(authorizeTarget).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting for authorization on cancellation", async () => {
+    const caller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>();
+    const response = fetchPublicHttpResponse("https://example.test", {
+      authorizeTarget: async (_url, signal) => {
+        caller.abort();
+        expect(signal.aborted).toBe(true);
+        await new Promise<never>(() => {});
+      },
+      fetchImpl, signal: caller.signal,
+    });
+    await expect(response).rejects.toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("cancels a discarded redirect response body", async () => {
+    const cancel = vi.fn();
+    const moved = new Response(new ReadableStream({ cancel }), {
+      status: 302, headers: { location: "/next" },
+    });
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(moved)
+      .mockResolvedValueOnce(new Response("done"));
+    const response = await fetchPublicHttpResponse("http://127.0.0.1/start", {
+      fetchImpl, allowLoopback: true,
+    });
+    expect(await response.text()).toBe("done");
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("closes the connection when the caller aborts after the headers arrive", async () => {
