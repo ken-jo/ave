@@ -55,6 +55,7 @@ export const SECTION_SETTING_CONTROLS: Readonly<Record<string, readonly SettingC
   "permissions-network": [{ path: "features.shellEgressAsk", label: "permissionsTab.networkTitle" }],
   "permissions-approval-dialog": [{ path: "permissions.ownerAwayAutoSkipMinutes", label: "permissionsTab.ownerAwayAutoSkipLabel" }],
   "permissions-work-board-approvals": [{ path: "workBoard.toolApprovalSurface", label: "workBoard.approvalSurfaceTitle" }],
+  "permissions-work-board-worktrees": [{ path: "features.worktreeIncludeFiles", label: "workBoard.worktreeIncludeFilesLabel" }, { path: "features.worktreeSymlinkFolders", label: "workBoard.worktreeSymlinkFoldersLabel" }],
   "remote-local-api": [{ path: "system.localApiServer", label: "localApiSurfaces.localApiLabel" }, { path: "features.a2aLoopbackServer", label: "localApiSurfaces.a2aLoopbackLabel" }, { path: "features.a2aRemoteRouting", label: "localApiSurfaces.a2aRemoteRoutingLabel" }, { path: "features.a2aRemoteReceiver", label: "localApiSurfaces.a2aRemoteReceiverLabel" }],
   "roles-agents": [{ path: "homeDocs.keepLatest", label: "rolesTab.keepLatestLabel" }],
   "diagnostics-telemetry": [{ path: "telemetry.level", label: "diagnosticsTab.telemetryLevelLabel" }],
