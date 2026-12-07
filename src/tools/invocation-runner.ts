@@ -1769,6 +1769,7 @@ async function runToolInvocationAttempt(
           ...(invocationCategory === "shell" ? { ...(shellSubject ? { ruleSubject: shellSubject } : {}), hostShellExecutionPlan: hostShellExecutionPlan ?? hostTerminalFloorPlan,
             shellEscalated: true,
             shellExecution: { runsSandboxed: hostShellExecutionPlan !== undefined && isConfinedHostShellExecution(hostShellExecutionPlan, disposableSubstrate),
+              ...(hostShellExecutionPlan !== undefined && disposableSubstrate === undefined ? { nativeToolLaunch: true as const } : {}),
               ...(isCanonicalBashTool(tool) && preparedShellInvocation !== undefined && !isWindowsContainerShell(hostShellExecutionPlan)
                 && invocationPermissionContext.disposableSubstrate === undefined && !brokeredHostShellRouteSelected()
                 ? { environmentSnapshot: preparedShellFacts(preparedShellInvocation).environment,

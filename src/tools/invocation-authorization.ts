@@ -414,6 +414,7 @@ export async function authorizeToolInvocation(
       ? {
           runsSandboxed: isConfinedHostShellExecution(hostShellExecutionPlan, invocationPermissionContext.disposableSubstrate)
             || invocationPermissionContext.disposableSubstrate !== undefined,
+          ...(invocationPermissionContext.disposableSubstrate === undefined ? { nativeToolLaunch: true as const } : {}),
           pathPolicyRelaxations: hostShellPathPolicyRelaxations ?? [],
           ...(shellDialect === "bash" && preparedShellInvocation !== undefined && !isWindowsContainerShell(hostShellExecutionPlan)
             && invocationPermissionContext.disposableSubstrate === undefined

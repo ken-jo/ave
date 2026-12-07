@@ -292,7 +292,7 @@ export interface PermissionCheckContext {
   projectRulesCwd?: string;
   // Host-only per-invocation route; a missing shell route is plain (no sandbox). pathPolicyRelaxations comes from the selected execution plan (executionPlanPathPolicyRelaxations); missing means none.
   disposableShellRoute?: boolean;
-  shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>>; allowedDirectories?: readonly string[] };
+  shellExecution?: { runsSandboxed: boolean; nativeToolLaunch?: true; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>>; allowedDirectories?: readonly string[] };
   // Conversation the invocation belongs to: selects its "This session" shell rules (`addSessionRule`).
   sessionId?: string;
   // Host-detected approval-store corruption is an admission failure, naming the file.
@@ -1995,7 +1995,8 @@ export class PermissionManager {
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
     const autonomous = turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
-    const headlessShellExecution = nativeShell && (context.headless === true || context.ownerUnattended === true || autonomous);
+    const headlessShellExecution = context.shellExecution?.nativeToolLaunch === true && nativeShell &&
+      (context.headless === true || context.ownerUnattended === true || autonomous);
     const headlessProjectEdit = context.fileWritePolicy !== undefined && category === "write" &&
       isProjectFileEdit({ name: toolName, source }) &&
       (context.headless === true || context.ownerUnattended === true || autonomous || unattended !== undefined);
