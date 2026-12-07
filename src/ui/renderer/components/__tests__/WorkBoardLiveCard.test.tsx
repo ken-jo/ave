@@ -248,6 +248,18 @@ describe("Work Board — depth", () => {
     }
   });
 
+  it("keeps a column the same well while a card is held over it: the drop ring follows the drop mark, nothing else", async () => {
+    const { api } = stubApi([item({ runStatus: "completed" })]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    await screen.findByTestId("work-board-card");
+    const column = screen.getByTestId("work-board-column-planned");
+    expect(classes(column)).toEqual(expect.arrayContaining(["data-drop-target:ring-2", "data-drop-target:ring-ring"]));
+    // At rest no ring is drawn and nothing is marked; the over state adds no ground, border or shadow of its own.
+    expect(column.hasAttribute("data-drop-target")).toBe(false);
+    expect(classes(column).filter((c) => c.startsWith("data-drop-target:")).sort()).toEqual(["data-drop-target:ring-2", "data-drop-target:ring-ring"]);
+    expect(classes(column).filter((c) => /^ring-/.test(c))).toEqual([]);
+  });
+
   it("draws a card as a plate: shadow only, no border, no overlay shadow", async () => {
     const { api } = stubApi([item({ status: "planned", status_resolved: "planned", runStatus: undefined, runId: undefined, runHistory: undefined })]);
     render(withApprovalSurface(<WorkBoardPanel api={api} />));

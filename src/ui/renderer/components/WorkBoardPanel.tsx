@@ -761,11 +761,12 @@ function BoardColumn({
   // section (see WorkBoardPanel), not to the list: a min-height on the inner list left the section free to shrink to its
   // header while the list was clipped below it.
   // A column holds cards and takes drops, so it is concave (docs/DESIGN.md, Depth): the soft well, a step darker than the
-  // main panel, with no border and no drop shadow. Its heading row is flat on the well's own ground.
+  // main panel, with no border and no drop shadow. Its heading row is flat on the well's own ground. Held over, it stays the
+  // same well: the only addition is the drop ring, keyed to the `data-drop-target` mark, and the card in flight floats on e1.
   return (
     <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined}
       data-depth="sink-soft" data-depth-role="lane"
-      className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
+      className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) data-drop-target:ring-2 data-drop-target:ring-ring" data-testid={testId}>
       <div className={`items-center justify-between px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
