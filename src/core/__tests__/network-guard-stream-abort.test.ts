@@ -14,7 +14,7 @@ describe("fetchPublicHttpResponse streamed body", () => {
     let written = 0;
     let closed: (() => void) | undefined;
     const connectionClosed = new Promise<void>((resolve) => { closed = resolve; });
-    server = createServer((_req, res) => {
+    const local = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       const timer = setInterval(() => {
         written += 1;
@@ -23,14 +23,17 @@ describe("fetchPublicHttpResponse streamed body", () => {
       }, 100);
       res.on("close", () => { clearInterval(timer); closed?.(); });
     });
-    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
+    server = local;
+    await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+    const { port } = local.address() as AddressInfo;
     const caller = new AbortController();
 
     const response = await fetchPublicHttpResponse(`http://127.0.0.1:${port}/v1/chat/completions`, {
       fetchImpl: fetch, allowLoopback: true, signal: caller.signal, timeoutMs: 30_000,
     });
-    const reader = response.body!.getReader();
+    const body = response.body;
+    if (!body) throw new Error("expected a streamed body");
+    const reader = body.getReader();
     await reader.read();
     caller.abort();
 
