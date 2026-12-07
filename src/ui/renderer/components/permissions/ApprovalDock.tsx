@@ -142,6 +142,7 @@ const MIN_LANE_ABOVE_CARD_REM = 10;
 const MIN_LANE_VISIBLE_REM = 4;
 /** Set on the scope while the lane must end above the card; FloatingRightLane reads it as its bottom inset. */
 const LANE_RESERVE_PROPERTY = "--approval-dock-lane-reserve";
+const DOCK_SELECTOR = testIdSelector(TEST_IDS.approvalDock);
 /** Each dock's lane reserve per scope: a routed board's dock and its conversation's dock can share one pane. */
 const laneReserveClaims = new WeakMap<HTMLElement, Map<object, number>>();
 
@@ -168,12 +169,14 @@ interface DockLayout {
   insets: { left: number; right: number } | null;
   /** Room, in px from the box's top, kept for a lane stacked above the card; 0 when no lane sits above it. */
   laneRoom: number;
+  /** Another dock in the scope paints over this one (same layer, later in the document), so this one takes no input. */
+  covered: boolean;
 }
 
-const NO_LAYOUT: DockLayout = { clearance: null, insets: null, laneRoom: 0 };
+const NO_LAYOUT: DockLayout = { clearance: null, insets: null, laneRoom: 0, covered: false };
 
 function sameLayout(a: DockLayout, b: DockLayout): boolean {
-  return a.clearance === b.clearance && a.laneRoom === b.laneRoom
+  return a.clearance === b.clearance && a.laneRoom === b.laneRoom && a.covered === b.covered
     && a.insets?.left === b.insets?.left && a.insets?.right === b.insets?.right;
 }
 
@@ -198,6 +201,7 @@ function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active
     const reserve = (px: number | null) => {
       if (scope) claimLaneReserve(scope, owner, px);
     };
+    const resizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => schedule());
     const measure = () => {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const gap = 0.5 * rem;
@@ -247,23 +251,31 @@ function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active
       } else {
         reserve(null);
       }
-      const next = { clearance, insets, laneRoom };
+      // Docks share one layer, so a later one in the document paints over an earlier one it overlaps (a routed board's dock
+      // under its conversation's). The covered one goes inert until it is revealed, so keys and Tab reach only the visible card.
+      const covered = scope !== null && rootRect.width > 0 && rootRect.height > 0
+        && [...scope.querySelectorAll<HTMLElement>(DOCK_SELECTOR)].some((other) => {
+          if (other === root || !(root.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+          resizes?.observe(other);
+          const rect = other.getBoundingClientRect();
+          return rect.left < rootRect.right && rect.right > rootRect.left && rect.top < rootRect.bottom && rect.bottom > rootRect.top;
+        });
+      const next = { clearance, insets, laneRoom, covered };
       setLayout((current) => (sameLayout(current, next) ? current : next));
     };
     measureRef.current = measure;
     measure();
     let frame = 0;
-    const schedule = () => {
+    function schedule() {
       if (frame !== 0) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         measure();
       });
-    };
+    }
     // Lane occupants come and go with host and extension requests anywhere in the scope.
     const mutations = scope ? new MutationObserver(schedule) : null;
     mutations?.observe(scope as HTMLElement, { childList: true, subtree: true });
-    const resizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
     resizes?.observe(box);
     resizes?.observe(root);
     if (composer) resizes?.observe(composer);
@@ -289,7 +301,8 @@ function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
 
 /** Another dock still pending in the scope keeps focus: the question and the composer stay behind it until it is answered. */
 function focusRemainingDock(scope: HTMLElement | null): boolean {
-  const dock = scope?.querySelector<HTMLElement>(testIdSelector(TEST_IDS.approvalDock));
+  const docks = [...(scope?.querySelectorAll<HTMLElement>(DOCK_SELECTOR) ?? [])];
+  const dock = docks.find((each) => !each.inert) ?? docks[0];
   if (!dock) return false;
   // A draft in progress under a stacked card keeps its caret, as when a card first arrives.
   if (focusIsFreeFor(dock) && !focusedTextField()) (dock.querySelector<HTMLElement>(APPROVAL_PANEL_SELECTOR) ?? dock).focus();
@@ -338,7 +351,7 @@ export function ApprovalDock({
   activeRequestIdRef.current = requestId;
   const rootRef = useRef<HTMLElement>(null);
   const { layout, stackedRef } = useDockLayout(rootRef, requestId !== null);
-  const { clearance, insets: laneInsets, laneRoom } = layout;
+  const { clearance, insets: laneInsets, laneRoom, covered } = layout;
   const stacked = clearance !== null;
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.
@@ -420,6 +433,13 @@ export function ApprovalDock({
     previousRequestIdRef.current = requestId;
   }, [dockHadFocusBeforeRender, focusApprovalCard, requestId]);
 
+  // A dock that another dock now covers hands its focus to the visible one rather than dropping it to the page.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!covered || !root?.contains(document.activeElement)) return;
+    focusRemainingDock(approvalScopeOf(root));
+  }, [covered]);
+
   // A card stacked above the composer leaves it visible and usable. One that covers it (a pane too short for both) obscures it,
   // leaving an active draft editable until its text field loses focus.
   useEffect(() => {
@@ -478,7 +498,7 @@ export function ApprovalDock({
     pattern?: string,
     extras?: ApprovalDecisionExtras,
   ) => {
-    if (interactionLocked || activeRequestIdRef.current !== request.id) return;
+    if (interactionLocked || covered || activeRequestIdRef.current !== request.id) return;
     if (extras === undefined) {
       void onDecide(choice, pattern);
     } else {
@@ -510,6 +530,9 @@ export function ApprovalDock({
       data-signal="approval"
       data-overlay-position="bottom"
       data-approval-request-id={request.id}
+      data-approval-covered={covered ? "" : undefined}
+      inert={covered}
+      aria-hidden={covered ? true : undefined}
       data-approval-tool-name={request.toolName}
       data-approval-args={canonicalStringify(request.args)}
       role="region"

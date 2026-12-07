@@ -694,6 +694,47 @@ describe("ApprovalDock", () => {
       expect(boardDock.contains(document.activeElement)).toBe(true);
     });
 
+    it("makes a dock that a later dock paints over inert until it is revealed, so only the visible card takes decisions", async () => {
+      const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === TEST_IDS.approvalDock ? new DOMRect(12, 300, 600, 200) : new DOMRect(0, 0, 0, 0);
+      });
+      try {
+        const decideBoard = vi.fn();
+        const tree = (chat: ApprovalRequest[]) => (
+          <main data-testid="pane" data-approval-scope>
+            <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={decideBoard} />
+            <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+          </main>
+        );
+        const { getAllByTestId, rerender } = render(tree([makeRequest({ id: "req-chat" })]));
+        const dockFor = (id: string) => getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === id) as HTMLElement;
+        const board = dockFor("req-board");
+        const chat = dockFor("req-chat");
+        await waitFor(() => expect(board).toHaveAttribute("inert"));
+        expect(board).toHaveAttribute("aria-hidden", "true");
+        expect(chat).not.toHaveAttribute("inert");
+        // Focus sits in the visible card; the covered card's buttons are out of the tab order and do not decide.
+        await waitFor(() => expect(chat.contains(document.activeElement)).toBe(true));
+        // jsdom's Tab ignores `inert`; a browser skips every control under it, so each of the covered card's buttons must sit there.
+        const boardButtons = [...board.querySelectorAll("button")];
+        expect(boardButtons.length).toBeGreaterThan(0);
+        for (const button of boardButtons) expect(button.closest("[inert]")).toBe(board);
+        // Even a button reached past the inert boundary (focus forced by script) takes no decision by Enter or click.
+        const user = userEvent.setup();
+        const boardApprove = board.querySelector(testIdSelector(TEST_IDS.approveButton)) as HTMLElement;
+        boardApprove.focus();
+        await user.keyboard("{Enter}");
+        fireEvent.click(boardApprove);
+        expect(decideBoard).not.toHaveBeenCalled();
+
+        rerender(tree([]));
+        await waitFor(() => expect(dockFor("req-board")).not.toHaveAttribute("inert"));
+        expect(dockFor("req-board")).not.toHaveAttribute("aria-hidden");
+      } finally {
+        rects.mockRestore();
+      }
+    });
+
     it("leaves a draft's caret alone when the user moved into the composer before the handoff frame", async () => {
       const tree = (chat: ApprovalRequest[]) => (
         <main data-testid="pane" data-approval-scope>
