@@ -52,10 +52,15 @@ const POWERSHELL_VALUE_PARAMETERS = new Set(["-LiteralPath", "-Pattern", "-PathT
 function quoteBashWord(word: string): string { return `'${word.replaceAll("'", "'\\''")}'`; }
 function quotePowerShellWord(word: string): string { return `'${word.replaceAll("'", "''")}'`; }
 
+function ownedBashArguments(args: readonly string[]): string[] {
+  return ["--noprofile", "--norc", "-c", args.map(quoteBashWord).join(" ")];
+}
+
 /** Any launch, exit, timeout, output-limit or parse failure is an unsupported version. */
-function probeGitVersion(executable: string, env: Record<string, string>): Promise<boolean> {
+function probeGitVersion(executable: string, env: Record<string, string>, bashExecutable?: string): Promise<boolean> {
   return new Promise<boolean>((resolveVersion, reject) => {
-    execFile(executable, ["--version"], {
+    execFile(bashExecutable ?? executable,
+      bashExecutable === undefined ? ["--version"] : ownedBashArguments([executable, "--version"]), {
       encoding: "utf8", cwd: dirname(executable), env,
       timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, maxBuffer: 4096,
     }, (error, stdout) => {
@@ -119,13 +124,29 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   // so an index refresh cannot touch repository files.
   const indexFile = index?.path ?? join(dirname(executable), ".ave-readonly-index");
   if (!index && !await isAbsent(indexFile) || signal?.aborted) return undefined;
+  const available = () => isHostGitWorkspaceAvailable(repository.workTree)
+    && (!windowsRoute || windowsRoute.git.stillCurrent() && windowsRoute.bash.stillCurrent());
+  const revalidateLaunch = windowsRoute ? async () => {
+    const [git, bash] = await Promise.all([windowsRoute.git.revalidate(), windowsRoute.bash.revalidate()]);
+    return git && bash && available();
+  } : undefined;
+  const assertExecutableCurrent = windowsRoute ? () => {
+    windowsRoute.bash.assertStillValid();
+    windowsRoute.git.assertStillValid();
+  } : undefined;
   const ownedEnvironment = windowsRoute ? WINDOWS_OWNED_READ_ENVIRONMENT : OWNED_READ_ENVIRONMENT;
-  // A Windows verdict belongs to one proof: a changed install proves and probes again.
-  const versionKey = windowsRoute ? windowsRoute.git.proof : executable;
+  // The Windows verdict belongs to both the interpreter and the Git installation proof.
+  const versionKey = windowsRoute ? JSON.stringify([windowsRoute.git.proof, windowsRoute.bash.proof]) : executable;
   let supported = gitVersions.get(versionKey);
+  if (supported === undefined && revalidateLaunch !== undefined) {
+    if (!await revalidateLaunch() || signal?.aborted || !available()) return undefined;
+    // Another preparation may have launched the probe while the worker was checking the installation.
+    supported = gitVersions.get(versionKey);
+  }
   if (supported === undefined) {
-    try { windowsRoute?.git.assertStillValid(); } catch { return undefined; }
-    supported = probeGitVersion(executable, windowsRoute ? ownedEnvironment : gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile));
+    try { assertExecutableCurrent?.(); } catch { return undefined; }
+    supported = probeGitVersion(executable,
+      windowsRoute ? ownedEnvironment : gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile), windowsRoute?.bash.executable);
     gitVersions.set(versionKey, supported);
   }
   if (!(await supported) || signal?.aborted) return undefined;
@@ -139,16 +160,6 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (index && (!statusFiles || !windowsRoute && !await statusHeadIsSupported(args =>
     runWorkspaceGitProbe(executable, [...repositoryArgs, ...args], cwd, prepareEnvironment({}), signal), signal))) return undefined;
   if (signal?.aborted) return undefined;
-  const available = () => isHostGitWorkspaceAvailable(repository.workTree)
-    && (!windowsRoute || windowsRoute.git.stillCurrent() && windowsRoute.bash.stillCurrent());
-  const revalidateLaunch = windowsRoute ? async () => {
-    const [git, bash] = await Promise.all([windowsRoute.git.revalidate(), windowsRoute.bash.revalidate()]);
-    return git && bash && available();
-  } : undefined;
-  const assertExecutableCurrent = windowsRoute ? () => {
-    windowsRoute.bash.assertStillValid();
-    windowsRoute.git.assertStillValid();
-  } : undefined;
   const resultRefusal = async () => {
     if ((await inspectGitRepositoryAsync(repository.workTree))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
     if (index && ((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint ||
@@ -171,8 +182,7 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
             || !await revalidateLaunch?.()
             || !authorized() || !available() || !matchesShellWorkingDirectoryIdentity(cwd, metadata.cwd)) return { stdout: "" };
           assertExecutableCurrent?.();
-          const script = [executable, ...repositoryArgs, ...globals, ...args].map(quoteBashWord).join(" ");
-          return runWorkspaceGitProbe(windowsRoute.bash.executable, ["--noprofile", "--norc", "-c", script],
+          return runWorkspaceGitProbe(windowsRoute.bash.executable, ownedBashArguments([executable, ...repositoryArgs, ...globals, ...args]),
             physicalCwd, prepareEnvironment({}), signal);
         }, signal);
         return supported && available() && authorized() && await resultRefusal() === undefined;

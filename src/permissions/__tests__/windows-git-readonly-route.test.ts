@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as nodeFs from "node:fs";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,17 +12,20 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
 import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
 import { isSupportedGitVersion } from "../rules/git-readonly-argv.js";
+import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
+import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
 import { completeVerifiedShellRepositoryProbe, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution } from "../verified-shell-command.js";
 
 // The DACL walk and its worker are covered by windows-installation-proof-client.test.ts; here the proof answers ready
 // for the real install so the owned recipe runs against the real Git for Windows.
 vi.mock("../rules/windows-installation-proof-client.js", () => ({
-  provenWindowsInstallation: async (candidates: readonly { executable: string }[]) => {
+  provenWindowsInstallation: vi.fn(async (candidates: readonly { executable: string }[]) => {
     const candidate = candidates[0];
     return candidate === undefined ? null : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`,
       stillCurrent: () => true, revalidate: async () => true, assertStillValid: () => undefined });
-  },
+  }),
 }));
+vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs", { spy: true });
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 withSourceHostResources();
@@ -119,6 +122,68 @@ async function launch(command: string): Promise<{ stdout: string; stderr: string
 }
 
 describe.runIf(process.platform === "win32")("Windows verified git read on the real Git for Windows", () => {
+  it("refuses a cold version launch after a dependency changes and probes again after a fresh walk", async () => {
+    const dependency = join(root, "bash-dependency.dll");
+    writeFileSync(dependency, "original");
+    let walk = 1;
+    let snapshot = "original";
+    let retired = false;
+    const lookup = vi.mocked(provenWindowsInstallation);
+    const defaultLookup = lookup.getMockImplementation();
+    const inspect = vi.mocked(inspectGitRepositoryAsync);
+    const defaultInspect = inspect.getMockImplementation();
+    if (!defaultLookup || !defaultInspect) throw new Error("Missing installation or repository fixture");
+    inspect.mockImplementationOnce(async (cwd) => {
+      writeFileSync(dependency, "changed after proof lookup");
+      return defaultInspect(cwd);
+    });
+    const versionLaunches = vi.mocked(execFile);
+    versionLaunches.mockClear();
+    const identity = { command: "git status", dialect: "bash" as const, cwd: repo };
+    const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
+
+    await lookup.withImplementation(async (candidates) => {
+      const image = await defaultLookup(candidates);
+      if (image?.executable !== BASH) return image;
+      const contents = readFileSync(dependency, "utf8");
+      if (retired || contents !== snapshot) {
+        walk++;
+        snapshot = contents;
+        retired = false;
+        return null;
+      }
+      const proofWalk = walk;
+      return { ...image, proof: `bash-dependency#${proofWalk}`,
+        stillCurrent: () => walk === proofWalk && !retired,
+        revalidate: async () => {
+          retired = readFileSync(dependency, "utf8") !== contents;
+          return !retired;
+        },
+      };
+    }, async () => {
+      const stale = await prepare();
+      expect(versionLaunches).not.toHaveBeenCalled();
+      expect(stale).toBeUndefined();
+      expect(await prepare()).toBeUndefined();
+      expect(walk).toBe(2);
+      expect(versionLaunches).not.toHaveBeenCalled();
+
+      expect(await prepare()).toBeDefined();
+      expect(versionLaunches).toHaveBeenCalledExactlyOnceWith(BASH,
+        ["--noprofile", "--norc", "-c", `'${GIT}' '--version'`],
+        expect.objectContaining({ env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" } }),
+        expect.any(Function));
+      expect(await prepare()).toBeDefined();
+      expect(versionLaunches).toHaveBeenCalledTimes(1);
+
+      writeFileSync(dependency, "changed after version verdict");
+      expect(await prepare()).toBeUndefined();
+      expect(walk).toBe(3);
+      expect(await prepare()).toBeDefined();
+      expect(versionLaunches).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("arms every canary for native Git under the same configuration", () => {
     const env = { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "home", ".config") };
     fixtureGit(["log", "-2"], env);
