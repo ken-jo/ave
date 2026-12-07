@@ -515,6 +515,29 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
+  it.skipIf(!PROVEN_WINDOWS_GIT).each(["ordinary host", "Git Bash fallback"] as const)(
+    "asks for the extended Git reads on the %s plan", async route => {
+      const harness = gitBashHarness();
+      try {
+        const init = spawnSync(WINDOWS_GIT, ["init", "-q", "-b", "main"], {
+          cwd: harness.project, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: testRoot },
+        });
+        expect(init.status, init.stderr).toBe(0);
+        stabilizeFixtureAncestorStats(harness.project);
+        onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
+        if (route === "ordinary host") explicitlySandboxOff("win32");
+        windowsGitFacts.proven = true;
+        const commands = ["git rev-parse --show-toplevel", "git branch --list", "git tag --list", "git remote -v"];
+        for (const command of commands) await harness.run("git-extended-read", command);
+        expect(harness.cards).toHaveLength(commands.length);
+        expect(harness.execute).not.toHaveBeenCalled();
+      } finally {
+        harness.dispose();
+        await cleanupTmpDir(join(harness.project, ".git"));
+      }
+    },
+  );
+
   it.skipIf(ORIGINAL_PLATFORM !== "win32")("holds a conversation allow for the same command text, dialect, cwd and route, in memory only", async () => {
     const harness = gitBashHarness();
     try {

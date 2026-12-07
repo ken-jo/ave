@@ -97,6 +97,7 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
     const launcher = await proveVerifiedLauncherArgv(argv);
     return signal?.aborted ? undefined : launcher ?? undefined;
   }
+  if (windows && argv[1] !== "log" && argv[1] !== "status" && argv[1] !== "diff" && argv[1] !== "show") return undefined;
   if (!supportsVerifiedHostGit() || windows && dialect !== "bash") return undefined;
   const windowsRoute = windows ? await provenWindowsGitRoute() : undefined;
   if (windows && !windowsRoute || signal?.aborted) return undefined;
