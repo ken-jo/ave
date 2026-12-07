@@ -103,6 +103,8 @@ import type { TerminalObservedCommand } from "../../shared/agent-observation.js"
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
 
@@ -493,6 +495,20 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       windowsGitFacts.localDrive = true;
       expect(harness.execute).toHaveBeenCalledTimes(reads.length);
       expect(existsSync(harness.permissionsFile)).toBe(false);
+
+      explicitlySandboxOff("win32");
+      const command = "git log --oneline -n 1";
+      const check = vi.spyOn(harness.manager, "checkDetailed");
+      const latestDecision = () => check.mock.results.at(-1)?.value;
+      expect((await harness.run("git-read-local", command))?.is_error).toBeUndefined();
+      expect(latestDecision()).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
+      await harness.run("git-read-away", command, { context: { ownerUnattended: true } });
+      expect(latestDecision()).toMatchObject({ decision: "ask" });
+      const session = "git-read-remote";
+      await harness.run(session, command, { context: {
+        remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), session),
+      } });
+      expect(latestDecision()).toMatchObject({ decision: "ask" });
     } finally {
       harness.dispose();
       await cleanupTmpDir(join(harness.project, ".git"));

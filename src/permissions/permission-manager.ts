@@ -2136,7 +2136,7 @@ export class PermissionManager {
     }
     const bound = ruleSubject?.cwd !== undefined && command !== undefined && !analysisLimited
       ? verifiedShellParsed(context.verifiedShellCommand, { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }) : undefined;
-    const verifiedHostRead = (ordinaryHost || gitBashVerifiedHost) && !headless && hostPlan && isCurrentIssuedHostShellExecutionPlan(hostPlan) &&
+    const hostReadProven = (ordinaryHost || gitBashVerifiedHost) && !headless && hostPlan && isCurrentIssuedHostShellExecutionPlan(hostPlan) &&
       ruleSubject?.cwd !== undefined && command !== undefined && !analysisLimited && hasVerifiedHostRead(context.verifiedShellCommand,
         { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }, hostPlan);
     const parsed = command !== undefined && ruleSubject?.dialect === "bash" && !analysisLimited
@@ -2343,15 +2343,16 @@ export class PermissionManager {
       route: { plan: context.hostShellExecutionPlan?.identity ?? null, sandboxed: shellExecution.runsSandboxed,
         substrate: context.disposableSubstrate?.authority ?? null, disposable: context.disposableShellRoute === true },
     })) : undefined;
-    const inProjectReadOnly = conversationEligible && (toolName === "bash"
+    const inApprovedProject = conversationEligible && insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
+    const verifiedHostRead = hostReadProven && (hostPlan?.platform !== "win32" || inApprovedProject);
+    const inProjectReadOnly = inApprovedProject && (toolName === "bash"
       ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed) &&
         isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {}) ||
         // A Windows git read proven on the proven Git Bash; execution keeps that handle (shell.verifiedHostRead).
         (gitBashVerifiedHost && verifiedHostRead === true)
       // `pwd` and `echo` are aliases a profile could redefine: only a pinned startup proves the built-in commands.
       : parsedPowerShell !== undefined && isPowerShellStartupPinned(context.hostShellExecutionPlan?.platform ?? process.platform, context.hostShellExecutionPlan) &&
-        isLiteralPowerShellPwdOrEcho(parsedPowerShell)) &&
-      insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
+        isLiteralPowerShellPwdOrEcho(parsedPowerShell));
     const request: PermissionDecisionRequest = {
       ...(shellConversationSubject === undefined ? {} : { shellConversationSubject,
         ...(context.sessionId !== undefined && this.holdsShellConversationGrant(context.sessionId, shellConversationSubject) ? { shellConversationGranted: true as const } : {}) }),
