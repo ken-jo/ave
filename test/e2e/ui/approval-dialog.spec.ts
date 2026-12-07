@@ -31,8 +31,11 @@ async function expectDockOverComposerContract(dock: Locator, composerDock: Locat
     if (!onTop) return 'decision covered';
     if (!stacked) return 'ok';
     if (dockRect.bottom > composerRect.top + 1) return 'card overlaps composer';
+    // The input bar's centre may sit under the composer's own question overlay; it must not sit under an approval card.
     const composerHit = document.elementFromPoint(composerRect.left + composerRect.width / 2, composerRect.top + composerRect.height / 2);
-    return composerHit !== null && composer.contains(composerHit) ? 'ok' : 'composer covered';
+    const placement = composer.closest<HTMLElement>('[data-composer-placement]');
+    if (composerHit === null || !(placement ?? composer).contains(composerHit)) return 'composer covered';
+    return composerHit.closest('[data-testid="approval-dock"]') === null ? 'ok' : 'composer covered by a card';
   }, placement === 'above-composer')).toBe('ok');
   return placement as 'above-composer' | 'over-composer';
 }
