@@ -456,6 +456,13 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     const fire = () => engine.runRoutine({ id: "linked", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
     loop.runTurn.mockResolvedValueOnce({ ...turn, allToolCallsRefused: true } as never);
     expect(await fire()).toMatchObject({ failureReason: "routine-tool-calls-blocked" });
+    loop.runTurn.mockImplementationOnce(async (_prompt: string, callbacks: TurnCallbacks) => {
+      callbacks.onToolEnd?.("write_file", "blocked", true, {
+        groupId: "routine-turn", toolUseId: "write", displayOrder: 0, hostDenial: "no-approver",
+      }, undefined, 0);
+      return { ...turn, allToolCallsRefused: true } as never;
+    });
+    expect(await fire()).toMatchObject({ failureReason: "routine-approval-needed" });
     loop.runTurn.mockResolvedValueOnce(turn as never);
     expect((await fire()).failureReason).toBeUndefined();
   });

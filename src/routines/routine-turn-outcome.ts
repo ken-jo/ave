@@ -1,7 +1,7 @@
 import type { TurnResult } from "../engine/turn/types.js";
 
 /** A fire whose every tool call the host refused did none of its work, whatever the model then said. */
-const ROUTINE_TOOL_CALLS_BLOCKED = "routine-tool-calls-blocked";
+export const ROUTINE_TOOL_CALLS_BLOCKED = "routine-tool-calls-blocked";
 
 export function routineToolsBlocked(result: TurnResult): string | undefined {
   return result.allToolCallsRefused === true ? ROUTINE_TOOL_CALLS_BLOCKED : undefined;
