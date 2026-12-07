@@ -38,6 +38,12 @@ export interface PermissionDecisionRequest {
   ruleAnalysisAsk?: string;
   askRuleSubject?: string;
   askRuleGranted?: true;
+  // An attended local shell outside every retained floor: the key its "Allow for this conversation" answer is remembered under.
+  shellConversationSubject?: string;
+  // This conversation already allowed the same command text, dialect, cwd and route.
+  shellConversationGranted?: true;
+  // A literal `pwd` or `echo` in an approved project root, outside every retained floor.
+  inProjectReadOnly?: true;
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
@@ -66,8 +72,11 @@ export function offersFloorSessionAllow(result: { readonly pipelineRequest?: Per
 // An exact saved rule passed the no-confinement floor; the reason names the rule.
 export const EXACT_HOST_RULE_REASON_CODE = "exact-host-rule";
 export const GIT_BASH_HOST_RULE_REASON_CODE = "git-bash-host-rule";
+export const SHELL_CONVERSATION_REASON_CODE = "shell-conversation-allow";
+export const IN_PROJECT_READ_ONLY_REASON_CODE = "in-project-read-only";
 
-const VERIFIED_HOST_READ_REASON_CODE = "verified-host-read";
+export const VERIFIED_HOST_READ_REASON_CODE = "verified-host-read";
+const VERIFIED_HOST_READ_REASON = "The native launch is a verified local read.";
 export const HEADLESS_HOST_RULE_REASON_CODE = "headless-host-saved-rule";
 export const HEADLESS_HOST_RULE_REQUIRED_CODE = "headless-host-rule-required";
 export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.";
@@ -82,6 +91,9 @@ export function isNoApproverDenial(reasonCode: string | undefined): boolean {
 export function isDirectRuleAsk(reasonCode: string | undefined): boolean {
   return reasonCode === "rule-ask";
 }
+
+const IN_PROJECT_READ_ONLY_REASON = "A proven read-only command in the project root only prints.";
+const SHELL_CONVERSATION_REASON = "You allowed this command for this conversation.";
 
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
 
@@ -137,6 +149,15 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       }
     }
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
+    if (request.floor.code === "sandbox-unavailable" && request.competingFloor === undefined && request.rules?.ask === undefined &&
+      request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration && !request.secretRead && request.automationPause === undefined) {
+      if (request.inProjectReadOnly) {
+        return request.shell?.verifiedHostRead
+          ? { outcome: "allow", reasonCode: VERIFIED_HOST_READ_REASON_CODE, reason: VERIFIED_HOST_READ_REASON }
+          : { outcome: "allow", reasonCode: IN_PROJECT_READ_ONLY_REASON_CODE, reason: IN_PROJECT_READ_ONLY_REASON };
+      }
+      if (request.shellConversationGranted) return { outcome: "allow", reasonCode: SHELL_CONVERSATION_REASON_CODE, reason: SHELL_CONVERSATION_REASON };
+    }
     if (request.floor.code === "sandbox-unavailable" && request.floorSessionEligible && request.rules?.exactHostRule !== undefined &&
       request.rules.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration) {
       const { floor: _floor, floorSessionEligible: _eligible, ...ordinary } = request;
@@ -220,8 +241,10 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       if (request.mode !== "strict") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
     }
     if (!request.headless && request.mode !== "allow" && shell?.ordinaryHost && shell.verifiedHostRead) {
-      return { outcome: "allow", reasonCode: VERIFIED_HOST_READ_REASON_CODE, reason: "The native launch is a verified local read." };
+      return { outcome: "allow", reasonCode: VERIFIED_HOST_READ_REASON_CODE, reason: VERIFIED_HOST_READ_REASON };
     }
+    if (!request.headless && request.inProjectReadOnly) return { outcome: "allow", reasonCode: IN_PROJECT_READ_ONLY_REASON_CODE, reason: IN_PROJECT_READ_ONLY_REASON };
+    if (!request.headless && request.shellConversationGranted) return { outcome: "allow", reasonCode: SHELL_CONVERSATION_REASON_CODE, reason: SHELL_CONVERSATION_REASON };
     return applyMode(request, "shell-approval", "This shell action requires approval.");
   }
   if (request.tool.kind === "network") return applyMode(request, "network-approval", "This network action requires approval.");

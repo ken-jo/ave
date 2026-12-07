@@ -94,6 +94,41 @@ describe("Windows Git Bash host decisions", () => {
   });
 });
 
+// Owner decision 2026-12-07 (reference level).
+describe("in-project read-only and conversation shell allows", () => {
+  const floor = { code: "sandbox-unavailable", reason: "This Bash interpreter needs local approval." } as const;
+  const host = { ...SAFE_SHELL, sandboxed: false, readOnlyProven: false };
+  const facts = [{ inProjectReadOnly: true }, { shellConversationGranted: true }] as const;
+
+  it("records the verified native read when Git passes the in-project host floor", () => {
+    const decision = decidePermission(request({ tool: SHELL, floor, inProjectReadOnly: true,
+      shell: { ...host, verifiedHostRead: true } }));
+    expect(decision).toMatchObject({ outcome: "allow", reasonCode: "verified-host-read" });
+  });
+
+  it.each(facts)("passes the sole sandbox-unavailable floor and the ordinary shell ask: %o", (fact) => {
+    const code = "inProjectReadOnly" in fact ? "in-project-read-only" : "shell-conversation-allow";
+    for (const mode of MODES) {
+      expect(decidePermission(request({ tool: SHELL, mode, floor, shell: host, ...fact }))).toMatchObject({ outcome: "allow", reasonCode: code });
+      expect(decidePermission(request({ tool: SHELL, mode, shell: host, ...fact }))).toMatchObject({ outcome: "allow", reasonCode: code });
+    }
+  });
+
+  it.each(facts)("keeps every retained floor and fresh-human decision: %o", (fact) => {
+    const check = (overrides: Partial<PermissionDecisionRequest>) => decidePermission(request({ tool: SHELL, floor, shell: host, ...fact, ...overrides }));
+    expect(check({ competingFloor: { code: "protected-path", reason: "Protected path." } }).outcome).toBe("ask-forced");
+    expect(check({ floor: { code: "other-principal", reason: "Tainted." } }).outcome).toBe("ask-forced");
+    expect(check({ floor: { code: "project-escape", reason: "Outside." } }).outcome).toBe("ask-forced");
+    expect(check({ rules: { deny: "Bash(pwd)" } }).outcome).toBe("deny");
+    expect(check({ rules: { ask: "Bash(pwd)" } }).outcome).toBe("ask-forced");
+    expect(check({ manualRerun: true }).outcome).toBe("ask-forced");
+    expect(check({ exfiltration: { reason: "Upload." } }).outcome).toBe("ask-forced");
+    expect(check({ secretRead: true }).outcome).toBe("ask-forced");
+    expect(check({ headless: true }).outcome).toBe("deny");
+    expect(decidePermission(request({ tool: SHELL, shell: host, headless: true, ...fact })).outcome).toBe("deny");
+  });
+});
+
 describe("permission decision mode matrix", () => {
   for (const row of ACTION_ROWS) {
     for (const [index, mode] of MODES.entries()) {

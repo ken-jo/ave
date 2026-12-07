@@ -35,8 +35,19 @@ const VERIFIED_GIT_INSTALLATIONS: Readonly<Partial<Record<NodeJS.Platform, reado
   ]),
 });
 
+/**
+ * Git for Windows images proven in the installation-proof worker. Only the Git Bash route runs them: the git
+ * image is launched by the proven bash with an owned environment. Other install locations ask.
+ */
+export const WINDOWS_VERIFIED_GIT_INSTALLATIONS = Object.freeze([
+  Object.freeze({ executable: String.raw`C:\Program Files\Git\ucrt64\bin\git.exe`, roots: Object.freeze([String.raw`C:\Program Files\Git\ucrt64`]) }),
+]);
+export const WINDOWS_VERIFIED_BASH_INSTALLATIONS = Object.freeze([
+  Object.freeze({ executable: String.raw`C:\Program Files\Git\usr\bin\bash.exe`, roots: Object.freeze([String.raw`C:\Program Files\Git\usr`]) }),
+]);
+
 export function supportsVerifiedHostGit(): boolean {
-  return VERIFIED_GIT_INSTALLATIONS[process.platform] !== undefined;
+  return process.platform === "win32" || VERIFIED_GIT_INSTALLATIONS[process.platform] !== undefined;
 }
 
 export function installerGitRoot(

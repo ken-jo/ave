@@ -206,3 +206,33 @@ it("keeps the plan host-only through the card and saved-rule validation", async 
     })).toMatchObject({ decision: "allow", reasonCode: "rule-allow" });
   } finally { controller.abort(); gate.disposeAll(); await pending; }
 });
+
+describe("in-project PowerShell pwd and echo (owner decision 2026-12-07)", () => {
+  beforeEach(() => setProcessPlatform("win32"));
+
+  function inProject(command: string, plan: HostShellExecutionPlan | undefined, cwd = project, extra: Record<string, unknown> = {}) {
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("strict");
+    return manager.checkDetailed("powershell", "builtin", "shell", null, {
+      sessionId: "in-project", approvedRoots: [project], ...extra,
+      ruleSubject: { kind: "shell", dialect: "powershell", command, cwd },
+      hostShellExecutionPlan: plan, shellExecution: { runsSandboxed: plan?.sandboxed ?? false, environmentSnapshot: {} },
+    }).pipelineRequest?.inProjectReadOnly;
+  }
+
+  it.each(["pwd", "Get-Location", "PWD", "echo hello world", "Write-Output 'quoted text'", "write-output a.b C:/x"])("marks a literal form on a pinned startup: %s", command => {
+    expect(inProject(command, MXC_PLAN)).toBe(true);
+  });
+
+  it.each(["pwd -LiteralPath x", "Get-Location -Stack", "echo $HOME", "echo $(whoami)", "echo hi > out.txt", "echo hi | Out-File x",
+    "echo -NoEnumerate hi", "echo \"hi\"", "echo @args", "echo `whoami`", "echo a,b", "echo hi; whoami", "& echo hi", ". pwd",
+    "Write-Host hi", "echo ‘hi’", "echo —x"])("asks for a lookalike: %s", command => {
+    expect(inProject(command, MXC_PLAN)).toBeUndefined();
+  });
+
+  it("needs a pinned startup, the project root and an untainted turn", () => {
+    expect(inProject("pwd", undefined)).toBeUndefined();
+    expect(inProject("pwd", MXC_PLAN, root)).toBeUndefined();
+    expect(inProject("pwd", MXC_PLAN, project, { trustOrigin: "agent-message" })).toBeUndefined();
+  });
+});

@@ -695,8 +695,9 @@ describe("host shells under an unverifiable Ave home boundary", () => {
 
     // A verified home: the grant was for the boot-privacy state, so the explicit host on the unavailable sandbox still shows its card.
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: HOME, sid: "S-1-5-21-1-2-3-1001" });
+    // A literal echo in the project runs without a card once home privacy is verified (owner decision 2026-12-07), so bash uses printf.
     const ordinary = cardGate("deny-once");
-    await sessionRun(dialect, "host", "boundary-leak")(pm, ordinary.gate, registry);
+    await sessionRun(dialect, "host", "boundary-leak", dialect.toolName === "bash" ? "printf boundary" : dialect.command)(pm, ordinary.gate, registry);
     expect(ordinary.cards()).toHaveLength(1);
     expect(defined(ordinary.cards()[0], "ordinary card").executionPlan).toMatchObject({ executionRequest: "host" });
     expect(execute).toHaveBeenCalledOnce();

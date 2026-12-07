@@ -57,6 +57,23 @@ describe("approval decision models", () => {
   });
 
   it.each([
+    ["Git Bash", { exactRule: null, gitBashPrefixRule: null, persistentAllowed: false, exactRuleUnavailable: "executable-unverified" }],
+    ["Git Bash with project saves", { exactRule: "GitBash(sort -r)", gitBashPrefixRule: "GitBashPrefix(sort -r)" }],
+    ["shell", { exactRule: null, persistentAllowed: false }],
+  ] as const)("a %s card the host lets allow for this conversation offers it first, with no rule to edit", (_name, overrides) => {
+    const model = shellDecisionModel(shell({ denyRule: null, denyAllowed: false, sessionAllowed: false, conversationAllowed: true, ...overrides }));
+    expect(model.options["allow-session"]).toMatchObject({ offered: true, rule: null, editing: null, labelKey: "toolApprovalDialog.decisionAllowConversation" });
+    expect(allowMenuChoices(model)[0]).toBe("allow-session");
+    expect(defaultAllowChoice(model)).toBe("allow-session");
+    expect(ruleSaveFor("allow-session", undefined)).toEqual({ action: "allow", scope: "session" });
+  });
+
+  it("a floor card keeps its own session waiver even when the host would offer a conversation allow", () => {
+    const model = shellDecisionModel(shell({ exactRule: null, sessionAllowed: true, persistentAllowed: false, floorSessionOnly: true, conversationAllowed: true }));
+    expect(model.options["allow-session"].labelKey).toBe("toolApprovalDialog.decisionAllowSession");
+  });
+
+  it.each([
     [undefined, "toolApprovalDialog.shellExactRuleUnavailable"],
     ["runtime-evaluation", "toolApprovalDialog.shellExactRuleRuntimeEvaluation"],
     ["executable-unverified", "toolApprovalDialog.gitBashExecutableUnverified"],

@@ -15,6 +15,8 @@ export const MAIN_ENTRY_POINTS = Object.freeze({
   "memory-map-worker": "src/main/memory-map/worker-main.ts",
   // Verified shell commands inspect repository evidence in this resident worker thread.
   "git-repository-inspection-worker": "src/permissions/rules/git-repository-inspection-worker-main.ts",
+  // Windows verified Git proves its installation DACLs in this worker thread, off the main thread.
+  "windows-installation-proof-worker": "src/permissions/rules/windows-installation-proof-worker-main.ts",
   "memory-map-child": "src/main/memory-map/inference-child-main.ts",
   "preview-document-child-main": "src/tools/preview-document-child-main.ts",
   // A full-page capture composes its tiles in this child, which ends with the capture.

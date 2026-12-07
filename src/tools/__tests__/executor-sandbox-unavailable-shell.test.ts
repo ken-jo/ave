@@ -151,6 +151,19 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  // Owner decision 2026-12-07: the card-free in-project pwd/echo never passes the forced card of a host fallback.
+  it.each(["pwd", "echo unavailable"].flatMap(command => [false, true].map(host => ({ command, host }))))(
+    "a literal $command (host $host) in the project still asks on the forced card", async ({ command, host }) => {
+      const bash = defined(DIALECTS.find(entry => entry.toolName === "bash"), "bash dialect");
+      const execute = vi.fn();
+      const denied = cardGate("deny-once");
+      const result = await run(bash, "unavailable-in-project", command, host)(manager("default", []), denied.gate, probe(bash.create, execute));
+      expect(denied.cards()).toHaveLength(1);
+      expect(defined(denied.cards()[0], "approval card").executionPlan).toMatchObject({ requiresExplicitUserApproval: true });
+      expect(execute).not.toHaveBeenCalled();
+      expect(result[0]?.is_error).toBe(true);
+    });
+
   it.each(bypasses)("a headless $dialect.toolName with $label is denied with no approver", async ({ dialect, mode, rules }) => {
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
