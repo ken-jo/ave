@@ -338,21 +338,29 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
   });
 
-  it.each(["multi_edit", "apply_patch"])("requires a W3 grant and clear targets for %s", (tool) => {
+  it.each(["multi_edit", "apply_patch"])("requires a W3 grant and clear targets for %s", async (tool) => {
     const path = (name: string) => {
       const target = join(directory, name);
       return { lexical: target, canonical: target, runtimePath: target, effect: "write" as const };
     };
     const targets = [path("notes.txt"), ...(tool === "apply_patch" ? [path("summary.txt")] : [])];
+    await manager.ensureProjectRulesLoaded(directory);
     const check = (paths: typeof targets, approvalSurface: "interactive" | "unavailable" = "unavailable") => manager.checkDetailed(tool, "builtin", "write", undefined, {
-      ownerUnattended: true, approvalSurface, paths, fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
+      ownerUnattended: true, approvalSurface, paths, projectRulesCwd: directory,
+      ruleSubject: {
+        kind: "edit", cwd: directory, paths: paths.map(path => path.lexical),
+        targets: paths.map(path => ({ filePath: path.lexical, canonicalPath: path.canonical })),
+      },
+      fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
     });
+    manager.setMode("strict");
+    expect(check(targets, "interactive")).toMatchObject({ decision: "ask", pipelineRequest: { headless: false } });
     manager.setMode("default");
+    expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+
+    await manager.addRulePersist({ action: "allow", pattern: "Edit(**)" }, { kind: "project", projectCwd: directory });
     expect(check(targets)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
     expect(check([...targets.slice(0, -1), path("AGENTS.md")])).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    manager.setMode("strict");
-    expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    expect(check(targets, "interactive")).toMatchObject({ decision: "ask", pipelineRequest: { headless: false } });
   });
 
   it.each(["absolute", "relative", "dot segment"])("checks contained shell operands against an approved %s directory alias", (spelling) => {

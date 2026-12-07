@@ -137,10 +137,14 @@ describe("checkpointed project file writes", () => {
       expect(await apply(approved)).toMatchObject({ is_error: true, hostRefused: true });
     });
 
-    it.each(["default", "auto", "allow"] as const)("%s writes and edits headless with a checkpoint", async (mode) => {
+    it.each(["default", "auto", "allow"] as const)("%s requires a grant for checkpointed headless writes and edits", async (mode) => {
       manager.setMode(mode);
       const path = join(project, "notes.txt");
       const review = vi.spyOn(manager, "dispatchReviewer");
+      expect(await write(path)).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+
+      await savedEdit();
       await turn(async () => {
         expect((await run("write_file", { path, content: "before" }, { permissionContext: context }))[0].is_error).toBeFalsy();
         await run("read_file", { path }, { permissionContext: context });
@@ -257,13 +261,19 @@ describe("checkpointed project file writes", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("recognizes configured project roots while preserving temp grant limits (headless=%s)", async (headless) => {
+  it.each([false, true])("applies attendance and grant requirements at configured project roots (headless=%s)", async (headless) => {
     const extra = join(root, "extra"); await mkdir(extra);
     const permissionContext = { trustOrigin: "user-keyboard" as const, headless, additionalDirectories: [root], projectDirectories: [extra] };
     await turn(async () => {
       const projectPath = join(extra, "file");
-      expect((await run("write_file", { path: projectPath, content: "ok" }, { permissionContext }))[0].is_error).toBeFalsy();
-      expect(await readFile(projectPath, "utf8")).toBe("ok");
+      const [projectWrite] = await run("write_file", { path: projectPath, content: "ok" }, { permissionContext });
+      if (headless) {
+        expect(projectWrite).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+        await expect(readFile(projectPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(projectWrite.is_error).toBeFalsy();
+        expect(await readFile(projectPath, "utf8")).toBe("ok");
+      }
       expect(requestAndWait).not.toHaveBeenCalled();
       const [result] = await run("write_file", { path: join(root, "temp-only"), content: "ok" }, { permissionContext });
       expect(result.is_error === true).toBe(headless);

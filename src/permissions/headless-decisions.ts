@@ -11,12 +11,10 @@ export function decideCheckpointedProjectWrite(request: PermissionDecisionReques
 
 export function decideHeadlessProjectWrite(request: PermissionDecisionRequest): PermissionPipelineDecision {
   const edit = request.fileWrite?.headlessEdit;
-  if (edit?.targetEligible && request.ruleAnalysisAsk === undefined && !request.exfiltration && !request.secretRead) {
+  if (edit?.targetEligible && edit.projectGrant !== undefined && request.ruleAnalysisAsk === undefined && !request.exfiltration && !request.secretRead) {
     const checkpointed = request.unattended === undefined ? decideCheckpointedProjectWrite(request) : undefined;
     if (checkpointed) return checkpointed;
-    if (edit.projectGrant !== undefined) {
-      return { outcome: "allow", reasonCode: "standing-project-write-grant", reason: edit.projectGrant };
-    }
+    return { outcome: "allow", reasonCode: "standing-project-write-grant", reason: edit.projectGrant };
   }
   return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }
