@@ -114,7 +114,7 @@ export function loadHookConfig(
 export function hashHookCommandFiles(
   command: readonly string[],
   configDir: string,
-  options?: { executable?: { target: string; digest: string } },
+  options?: { executable?: { target: string; digest: string }; operandDigests?: ReadonlyMap<string, string> },
 ): { hash: string; operandsHash?: string; files: string[]; errors: string[] } {
   return withLocalityDecision(() => {
     const hasher = createHash("sha256");
@@ -139,7 +139,7 @@ export function hashHookCommandFiles(
       if (nativeWindows && !executable && /^[a-z][a-z0-9+.-]+:\/\//iu.test(token)) return [];
       return [{ index, candidate: pathResolve(cwd, token), executable }];
     });
-    const executableDeferred = options !== undefined && options.executable === undefined;
+    const executableDeferred = options !== undefined && options.executable === undefined && options.operandDigests === undefined;
     const measuredOperands = executableDeferred ? operands.filter(operand => !operand.executable) : operands;
     const windowsPaths = nativeWindows ? admitWindowsLookupPaths(measuredOperands.map(operand => operand.candidate), "preview") : undefined;
     for (const { index, candidate, executable } of measuredOperands) {
@@ -156,9 +156,13 @@ export function hashHookCommandFiles(
         if (image !== undefined && trustAnchorKey(image.target) !== trustAnchorKey(target)) {
           throw new Error("Hook executable changed during evidence collection");
         }
-        const digest = image === undefined
+        const measuredDigest = image?.digest ?? options?.operandDigests?.get(target);
+        if (options?.operandDigests !== undefined && measuredDigest === undefined) {
+          throw new Error("Hook operand evidence is unavailable");
+        }
+        const digest = measuredDigest === undefined
           ? createHash("sha256").update(readFileSync(target)).digest()
-          : Buffer.from(image.digest, "hex");
+          : Buffer.from(measuredDigest, "hex");
         const anchor = `\0file:${index}\0${trustAnchorKey(candidate)}\0${trustAnchorKey(target)}\0`;
         hasher.update(anchor).update(digest);
         if (!executable) operandsHasher?.update(anchor).update(digest);

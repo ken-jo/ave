@@ -234,7 +234,7 @@ it("uses the ordinary consent path for a plugin hook with typed container absenc
   }
 });
 
-it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "script contents during an executable read", "PATH-resolved executable", "oversized PATH-resolved executable", "oversized explicit executable"])(
+it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "script contents during an executable read", "script growth during an executable read", "PATH-resolved executable", "oversized PATH-resolved executable", "oversized explicit executable"])(
   "asks again after a change to the hook's %s",
   async (change) => {
     const consent = await vi.importActual<typeof import("../../permissions/extension-start-consent.js")>("../../permissions/extension-start-consent.js");
@@ -245,7 +245,8 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
     writeFileSync(executable, "first image");
     const oversizedExplicit = change === "oversized explicit executable";
     const oversized = change === "oversized PATH-resolved executable" || oversizedExplicit;
-    const midReadEdit = change === "script contents during an executable read";
+    const midReadGrowth = change === "script growth during an executable read";
+    const midReadEdit = change === "script contents during an executable read" || midReadGrowth;
     const pathResolved = change === "PATH-resolved executable" || change === "oversized PATH-resolved executable" || midReadEdit;
     if (pathResolved) vi.stubEnv("PATH", home);
     vi.stubEnv("AVE_HOME", home);
@@ -298,13 +299,25 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
           await release.promise;
         });
         const pending = run(definition);
+        const wholeScriptRead = vi.fn();
         try {
           await Promise.race([reading.promise, pending.then(() => { throw new Error("Hook settled before the image read"); })]);
-          writeFileSync(script, "// changed during image read");
+          if (midReadGrowth) {
+            truncateSync(script, 256 * 1024 * 1024 + 1);
+            state.beforeSyncRead.mockImplementation(target => {
+              if (target === script) {
+                wholeScriptRead();
+                throw new Error("Operand recheck attempted a synchronous whole-file read");
+              }
+            });
+          } else {
+            writeFileSync(script, "// changed during image read");
+          }
         } finally {
           release.resolve();
         }
         expect(await pending).toMatchObject({ decision: "deny" });
+        expect(wholeScriptRead).not.toHaveBeenCalled();
       } else {
         expect(await run(definition)).toMatchObject({ decision: "deny" });
       }

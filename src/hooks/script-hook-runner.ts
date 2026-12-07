@@ -74,31 +74,24 @@ import { hostPlatform } from "../shared/platform.js";
 
 const log = createLogger("hook-runner");
 
-function executableFileState(stat: BigIntStats): string {
+function hookFileState(stat: BigIntStats): string {
   return [fileIdentityKey(stat), stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(":");
 }
 
-const MAX_HOOK_EXECUTABLE_EVIDENCE_BYTES = 256n * 1024n * 1024n;
+const MAX_HOOK_FILE_EVIDENCE_BYTES = 256n * 1024n * 1024n;
 
 interface HookExecutableEvidence { target: string; file: string; digest: string }
 
-async function hookExecutableEvidence(executable: string | null, signal?: AbortSignal): Promise<HookExecutableEvidence | undefined> {
-  if (executable === null || !isAbsolute(executable)) return undefined;
-  // An extensionless Windows spawn may select an image with a suffix.
-  if (process.platform === "win32" && extname(executable) === "") return undefined;
+async function readHookFileEvidence(target: string, signal?: AbortSignal, expectedFile?: string): Promise<{ file: string; digest: string } | undefined> {
   try {
-    const initialEvidence = withLocalityDecision(() => {
-      const route = admitLocalRoute(executable);
-      const target = localFs.realpathNative(route.verdict);
-      const initial = localFs.statBigint(route.verdict);
-      if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_EXECUTABLE_EVIDENCE_BYTES) return undefined;
-      return { target, file: executableFileState(initial), size: Number(initial.size) };
-    });
-    if (initialEvidence === undefined) return undefined;
-    const { target, file, size } = initialEvidence;
+    signal?.throwIfAborted();
     const handle = await openReadOnlyFile(target, { nonblocking: true });
     try {
-      if (executableFileState(await handle.stat({ bigint: true })) !== file) return undefined;
+      const initial = await handle.stat({ bigint: true });
+      if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_FILE_EVIDENCE_BYTES) return undefined;
+      const file = hookFileState(initial);
+      if (expectedFile !== undefined && file !== expectedFile) return undefined;
+      const size = Number(initial.size);
       const hash = createHash("sha256");
       const buffer = Buffer.allocUnsafe(64 * 1024);
       let offset = 0;
@@ -109,11 +102,32 @@ async function hookExecutableEvidence(executable: string | null, signal?: AbortS
         hash.update(buffer.subarray(0, bytesRead));
         offset += bytesRead;
       }
-      if (executableFileState(await handle.stat({ bigint: true })) !== file) return undefined;
-      return { target, file, digest: hash.digest("hex") };
+      if (hookFileState(await handle.stat({ bigint: true })) !== file) return undefined;
+      return { file, digest: hash.digest("hex") };
     } finally {
       await handle.close();
     }
+  } catch {
+    return undefined;
+  }
+}
+
+async function hookExecutableEvidence(executable: string | null, signal?: AbortSignal): Promise<HookExecutableEvidence | undefined> {
+  if (executable === null || !isAbsolute(executable)) return undefined;
+  // An extensionless Windows spawn may select an image with a suffix.
+  if (process.platform === "win32" && extname(executable) === "") return undefined;
+  try {
+    const initialEvidence = withLocalityDecision(() => {
+      const route = admitLocalRoute(executable);
+      const target = localFs.realpathNative(route.verdict);
+      const initial = localFs.statBigint(route.verdict);
+      if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_FILE_EVIDENCE_BYTES) return undefined;
+      return { target, file: hookFileState(initial) };
+    });
+    if (initialEvidence === undefined) return undefined;
+    const { target, file } = initialEvidence;
+    const evidence = await readHookFileEvidence(target, signal, file);
+    return evidence && { target, ...evidence };
   } catch {
     return undefined;
   }
@@ -123,7 +137,7 @@ function hookExecutableStillMatches(executable: string, evidence: HookExecutable
     return withLocalityDecision(() => {
       const route = admitLocalRoute(executable);
       return localFs.realpathNative(route.verdict) === evidence.target
-        && executableFileState(localFs.statBigint(route.verdict)) === evidence.file;
+        && hookFileState(localFs.statBigint(route.verdict)) === evidence.file;
     });
   } catch {
     return false;
@@ -486,9 +500,17 @@ export async function runOneHookScript(
               const initialFiles = hashHookCommandFiles(runnable.command, cwd, explicitImage ? {} : undefined);
               ordinaryExecutable = explicitCommand ? spawnCmd : findHostProgram(spawnCmd, spawnEnv);
               const executable = await hookExecutableEvidence(ordinaryExecutable, abortSignal);
+              const operandDigests = new Map<string, string>();
+              if (executable !== undefined && initialFiles.errors.length === 0) {
+                for (const target of initialFiles.files) {
+                  const evidence = await readHookFileEvidence(target, abortSignal);
+                  if (evidence === undefined) break;
+                  operandDigests.set(target, evidence.digest);
+                }
+              }
               abortSignal?.throwIfAborted();
-              const files = executable === undefined ? undefined
-                : hashHookCommandFiles(runnable.command, cwd, explicitImage ? { executable } : undefined);
+              const files = executable === undefined || operandDigests.size !== initialFiles.files.length ? undefined
+                : hashHookCommandFiles(runnable.command, cwd, { executable: explicitImage ? executable : undefined, operandDigests });
               const operandsMatch = explicitImage
                 ? files?.operandsHash !== undefined && files.operandsHash === initialFiles.operandsHash
                 : files?.hash === initialFiles.hash;
