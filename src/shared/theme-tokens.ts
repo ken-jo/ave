@@ -39,7 +39,7 @@ export type ThemeTokens = Record<ThemeTokenName, string>;
 export const THEME_SURFACE_NAMES = [
   "surface-sunken", "surface", "surface-raised", "surface-overlay",
   "border-subtle", "border-strong",
-  "canvas", "surface-main", "sink", "sink-soft", "raise-top", "raise-bottom", "primary-top",
+  "canvas", "surface-main", "sink", "sink-soft", "raise-top", "raise-bottom", "selection-plate", "primary-top",
   "shadow-ink", "depth-lip",
 ] as const;
 

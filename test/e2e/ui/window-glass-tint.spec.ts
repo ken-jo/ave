@@ -144,7 +144,7 @@ test('glass tint spans bare material to opaque and preserves opaque safety surfa
       const selectedRow = page.getByTestId('sidebar-row-session-e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee');
       await expect(selectedRow).toHaveAttribute('aria-selected', 'true');
       // The selection is the tree's convex plate (docs/DESIGN.md, Depth): the row itself is clear, and the plate under it is the
-      // raise gradient, two solved opaque grounds, on glass as everywhere. The title clears 4.5:1 on both of its stops.
+      // solved opaque `selection-plate` ground under the raise shadow, on glass as everywhere. The title clears 4.5:1 on it.
       await expect.poll(() => selectedRow.evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
       const plate = page.getByTestId('sidebar-tree').locator(':scope > [data-selection-plate]');
       await expect.poll(async () => {
@@ -163,9 +163,9 @@ test('glass tint spans bare material to opaque and preserves opaque safety surfa
             return getComputedStyle(probe).backgroundColor;
           };
           return {
-            image: getComputedStyle(under).backgroundImage,
+            fill: getComputedStyle(under).backgroundColor,
             visibility: getComputedStyle(under).visibility,
-            stops: [stop('--raise-top'), stop('--raise-bottom')],
+            stops: [stop('--selection-plate')],
             foreground: getComputedStyle(title).color,
           };
         } finally {
@@ -173,7 +173,7 @@ test('glass tint spans bare material to opaque and preserves opaque safety surfa
         }
       });
       expect(selectedCss.visibility).toBe('visible');
-      expect(selectedCss.image).toContain('linear-gradient');
+      expect(selectedCss.fill).toBe(selectedCss.stops[0]);
       const selectedColor = normalizeCssColor(selectedCss.foreground);
       expect(selectedColor[3]).toBe(1);
       const selectedForeground = relativeLuminance(selectedColor.slice(0, 3).map(channel => channel / 255) as [number, number, number]);

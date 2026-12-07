@@ -39,7 +39,8 @@ export const RailButton = forwardRef<HTMLButtonElement, RailButtonProps>(functio
       ].join(" ")}
       {...rest}
     >
-      <span className="relative flex h-4 w-4 items-center justify-center">{icon}{badge}</span>
+      {/* At least the 16px glyph box the badges pin to; a larger mark (the project initials) keeps its own size. */}
+      <span className="relative flex min-h-4 min-w-4 shrink-0 items-center justify-center">{icon}{badge}</span>
     </button>
   );
   return (
@@ -64,7 +65,7 @@ export interface RailProps {
 }
 
 /**
- * The 52px rail (case 01–03): the project dropdown, the launchers, the views, and search and settings. It stays whenever the
+ * The 46px rail (case 01–03): the project dropdown, the launchers, the views, and search and settings. It stays whenever the
  * sidebar is not hidden; collapsing the sidebar folds only the list beside it (case 21).
  */
 export function Rail({ project, launchers, views, footer, selectedId }: RailProps) {

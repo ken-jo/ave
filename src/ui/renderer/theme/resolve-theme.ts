@@ -227,6 +227,13 @@ const DEPTH_TARGET = {
 } as const;
 /** Neighbouring grounds stay this far apart (contrast ratio): a visible step, not a WCAG figure. */
 const DEPTH_SEPARATION = 1.06;
+
+/** Every text role a row can draw on the selection plate, the "needs you" signal included (it labels text too). */
+const PLATE_TEXT_ROLES = ["foreground", "muted-foreground", "destructive", "warning", "success", "info", "emphasis", "signal",
+  "action-view", "action-branch", "action-compact",
+  "file-add-fg", "file-delete-fg", "file-modify-fg", "file-session-fg", "file-reference-fg"] as const;
+/** Every graphic role a row can draw on the plate: lines, rings and chart marks. */
+const PLATE_GRAPHIC_ROLES = ["ui-line", "ring", "focus-ring", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5"] as const;
 const DEPTH_SCALE_STEP = 0.005;
 
 /**
@@ -464,6 +471,27 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
       if (contrastRatio(foreground, washed) < 4.5) throw new Error(`Unreadable diff text: ${scheme.id}/${state}`);
     }
   }
+  // The selection plate (SelectionPlate): the hover ground, `accent`, where it stands a step from both the plane it sits on
+  // and the glass rail's opaque fallback (`surface`); otherwise the nearest step from `accent` that does, toward the foreground first. The
+  // raise gradient cannot be the plate: in a light scheme its top is the plane itself. Like the depth grounds, the plate backs
+  // off for the colours already solved: it is not added to the surface set (that would re-solve danger and approval). It is
+  // solved last and checked against every role drawn on a ground: each text role, the signal included, at 4.5, and each
+  // graphic at 3. A scheme where no step keeps them all throws.
+  const solved = (name: string) => {
+    const color = colors[name];
+    if (color === undefined) throw new Error(`${scheme.id}/selection-plate: ${name} is not solved before the plate`);
+    return color;
+  };
+  const plateText = PLATE_TEXT_ROLES.map(solved);
+  const plateGraphics = PLATE_GRAPHIC_ROLES.map(solved);
+  const plateFits = (hex: string) => [surfaceHex.card, surfaceHex.surface].every((ground) => contrastRatio(hex, ground) >= DEPTH_SEPARATION)
+    && plateText.every((text) => contrastRatio(text, hex) >= 4.5) && plateGraphics.every((mark) => contrastRatio(mark, hex) >= 3);
+  let selectionPlate = surfaceHex.accent;
+  for (let dL = 0.005; !plateFits(selectionPlate) && dL <= 0.1; dL += 0.005) {
+    selectionPlate = [dark ? dL : -dL, dark ? -dL : dL].map((delta) => step(surfaceHex.accent, delta)).find(plateFits) ?? selectionPlate;
+  }
+  if (!plateFits(selectionPlate)) throw new Error(`${scheme.id}/selection-plate: no step from the card and the surface keeps the text and graphic roles`);
+  colors["selection-plate"] = selectionPlate;
   assertRoleSet(`derived tokens for ${scheme.id}`, [...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES], colors, isHex);
   return {
     id: scheme.id, shell: scheme.shell, terminal: palette,

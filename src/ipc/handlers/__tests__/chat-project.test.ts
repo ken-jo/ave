@@ -749,8 +749,77 @@ describe("authoritative sidebar projection", () => {
     expect(more.sidebar?.visibleSurfaceIds).toEqual(["new-surface", "zz-tied-surface"]);
     expect(more.sidebar?.hiddenRoots).toEqual({ "/default": 21 });
     const pinned = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, pinnedSessionIds: [root.id] } });
-    expect(pinned.sidebar?.rows.map((row) => row.id)).toEqual([root.id]);
+    // A pinned conversation has its own section above the recent ones, so it never takes one of the recent rows' places.
+    expect(pinned.sidebar?.rows.map((row) => row.id).sort()).toEqual([root.id, newest.id].sort());
     expect(pinned.sidebar?.visibleSurfaceIds).toEqual(["new-surface"]);
+    expect(pinned.sidebar?.hiddenRoots).toEqual({ "/default": 21 });
+  });
+
+  it("keeps the conversations and surfaces the window names outside the page", async () => {
+    const { deps, stop } = fixture();
+    stop();
+    const sidebar = { rootLimit: 2, expandedParentIds: [], defaultProjectRoot: "/default", surfaces: [
+      { id: "new-surface", projectRoot: "/default", modifiedAt: "2026-11-10T00:00:00.000Z" },
+      { id: "old-surface", projectRoot: "/default", modifiedAt: "2020-01-01T00:00:00.000Z" },
+    ] };
+    const paged = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar });
+    expect(paged.sidebar?.rows.map((row) => row.id)).not.toContain(root.id);
+    expect(paged.sidebar?.visibleSurfaceIds).toEqual(["new-surface"]);
+    // A conversation open in a pane and a terminal on screen, asking for attention or exited stay past the page, as the
+    // selected conversation does.
+    const kept = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, keptSessionIds: [root.id], keptSurfaceIds: ["old-surface"] } });
+    expect(kept.sidebar?.rows.map((row) => row.id)).toContain(root.id);
+    expect(kept.sidebar?.visibleSurfaceIds).toEqual(["new-surface", "old-surface"]);
+    expect(kept.sidebar?.hiddenRoots).toEqual({ "/default": (paged.sidebar?.hiddenRoots["/default"] ?? 0) - 2 });
+  });
+
+  describe("a kept conversation older than the listed page", () => {
+    const older = { families: ["main", "subagent"], limit: 2 };
+    const sidebar = { rootLimit: 1, expandedParentIds: [] };
+
+    it("is read by id, once, and takes no place among the hidden rows", async () => {
+      const { deps, stop } = fixture();
+      stop();
+      const read = vi.spyOn(deps.memoryManager.sessions, "getSessionListEntry");
+      const paged = await handleChatSessions(deps, { ...older, sidebar });
+      expect(paged.sidebar?.rows.map((row) => row.id)).toEqual([newest.id]);
+      expect(paged.sidebar?.hiddenRoots).toEqual({ "": 1 });
+      read.mockClear();
+      const kept = await handleChatSessions(deps, { ...older, sidebar: { ...sidebar, keptSessionIds: [root.id, root.id] } });
+      expect(kept.sidebar?.rows.map((row) => row.id)).toEqual([newest.id, root.id]);
+      expect(kept.sidebar?.hiddenRoots).toEqual({ "": 1 });
+      expect(read.mock.calls.filter(([id]) => id === root.id)).toHaveLength(1);
+    });
+
+    it("keeps to the requested families and project", async () => {
+      const { deps, stop } = fixture();
+      stop();
+      const subagentsOnly = await handleChatSessions(deps, { ...older, families: ["subagent"], sidebar: { ...sidebar, keptSessionIds: [root.id] } });
+      expect(subagentsOnly.sidebar?.rows.map((row) => row.id)).not.toContain(root.id);
+      const otherProject = await handleChatSessions(deps, { ...older, projectRoot: "/elsewhere", sidebar: { ...sidebar, keptSessionIds: [root.id] } });
+      expect(otherProject.sidebar?.rows.map((row) => row.id)).not.toContain(root.id);
+    });
+
+    it("skips an id that no longer names a conversation", async () => {
+      const { deps, stop, deleteParent } = fixture();
+      stop();
+      deleteParent();
+      const kept = await handleChatSessions(deps, { ...older, sidebar: { ...sidebar, keptSessionIds: [root.id] } });
+      expect(kept.sidebar?.rows.map((row) => row.id)).toEqual([newest.id]);
+    });
+  });
+
+  it("rejects kept lists holding entries that are not ids, and accepts their absence", async () => {
+    const { deps, stop } = fixture();
+    stop();
+    const sidebar = { rootLimit: 2, expandedParentIds: [] };
+    await expect(handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, keptSessionIds: [root.id, "not an id"] } }))
+      .rejects.toThrow("Invalid sidebar query");
+    await expect(handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, keptSurfaceIds: ["tab", 7 as unknown as string] } }))
+      .rejects.toThrow("Invalid sidebar query");
+    await expect(handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, keptSessionIds: "x" as unknown as string[] } }))
+      .rejects.toThrow("Invalid sidebar query");
+    expect((await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar })).sidebar?.rows).toHaveLength(2);
   });
 
   it("samples live activity after an awaited ancestor lookup", async () => {

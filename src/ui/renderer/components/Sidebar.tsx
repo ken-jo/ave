@@ -221,6 +221,8 @@ export interface SidebarProps {
    * the sidebar and a pane header cannot disagree about who is waiting.
    */
   pendingAnswerSessionIds?: ReadonlySet<string>;
+  /** Conversations open in a pane, focused or not. */
+  openSessionIds?: ReadonlySet<string>;
   /** A plugin or host request names no conversation and is waiting — the Plugins row carries the dot. */
   pluginRequestPending?: boolean;
   /** Cards waiting in the dedicated Suggestions conversation — the count its row carries. Derived from the window's card
@@ -769,6 +771,7 @@ export function Sidebar({
   onCloseSurface,
   onMoveSurface,
   pendingAnswerSessionIds,
+  openSessionIds,
   pluginRequestPending = false,
   suggestionsPendingCount = 0,
 }: SidebarProps) {
@@ -898,7 +901,8 @@ export function Sidebar({
   const listUnavailable = !selectedProject && !allProjects && projectListUnavailable;
   const launcher = (kind: SidebarLaunchKind, icon: ReactNode, testId: string) => {
     const label = launchLabel(kind);
-    const plus = allProjects ? null : <Plus className="absolute -right-1.5 -top-1.5 h-2.5 w-2.5 rounded-full bg-card" aria-hidden="true" />;
+    // No knock-out fill behind the plus: on glass the rail card is translucent, so any opaque disc shows as a white dot.
+    const plus = allProjects ? null : <Plus className="absolute -right-2 -top-2 h-2.5 w-2.5" aria-hidden="true" />;
     return (
       <ProjectPicker
         key={kind}
@@ -1056,10 +1060,9 @@ export function Sidebar({
         <ProjectMenu model={menuModel} open={menuFrom === "rail"} onOpenChange={menuOpenChange("rail")} side="right">
           <RailButton
             label={t("sidebar.railProjectButton", { project: shownName })}
-            icon={<ProjectMark project={selectedProject} name={shownName} size="md" />}
+            icon={<ProjectMark project={selectedProject} name={shownName} size="md" bare />}
             aria-haspopup="dialog"
             data-testid="sidebar-project-button"
-            className="h-10 w-10"
           />
         </ProjectMenu>
       )}
@@ -1242,7 +1245,7 @@ export function Sidebar({
               data-testid="sidebar-project-header"
               className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-body-sm font-semibold hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
-              <ProjectMark project={selectedProject} name={shownName} />
+              <ProjectMark project={selectedProject} name={shownName} bare />
               <span className="min-w-0 truncate">{shownName}</span>
               {selectedProject?.isDefault ? (
                 <span className="shrink-0 rounded border border-border px-1 text-tiny font-normal text-muted-foreground">{t("sidebar.defaultBadge")}</span>
@@ -1341,6 +1344,7 @@ export function Sidebar({
                   conversationActions={conversationActions}
                   projectActions={projectActions}
                   pendingAnswerSessionIds={pendingAnswerSessionIds}
+                  openSessionIds={openSessionIds}
                   suggestionsPendingCount={suggestionsPendingCount}
                 />
               </ErrorBoundary>

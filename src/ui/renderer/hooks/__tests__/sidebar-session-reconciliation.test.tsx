@@ -13,6 +13,7 @@ import { deferred } from "../../../../../test/renderer/helpers.js";
 import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
 import { SidebarPreviewProvider } from "../../components/SidebarPreview.js";
 import { ProjectTree, type ConversationRowActions } from "../../components/sidebar/ProjectTree.js";
+import { TREE_RECENT_LIMIT } from "../../components/sidebar/project-tree-model.js";
 import type { AveApi } from "../../types.js";
 import { useSessionList } from "../use-sessions.js";
 
@@ -84,7 +85,8 @@ it("keeps a main-projected running branch visible in selected-project and all-pr
         conversationSurfaceVisible conversationActions={conversationActions} onRemoveProject={vi.fn()} suggestionsPendingCount={0} />
     </SidebarPreviewProvider></TooltipProvider></I18nProvider>);
     try {
-      expect(rendered.container.querySelectorAll('[data-tree-key^="session:"]')).toHaveLength(unrelated.length + 2);
+      // A project's list shows its first recent rows; the running branch past them still shows. A group shows them all.
+      expect(rendered.container.querySelectorAll('[data-tree-key^="session:"]')).toHaveLength(selectedProject ? TREE_RECENT_LIMIT + 2 : unrelated.length + 2);
       expect([parent.id, child.id].filter((id) => rendered.queryByTestId(`sidebar-row-session-${id}`) !== null)).toEqual([parent.id, child.id]);
       expect(rendered.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
       expect(rendered.getByTestId(`sidebar-row-session-${child.id}`)).toHaveAttribute("data-responding", "true");
