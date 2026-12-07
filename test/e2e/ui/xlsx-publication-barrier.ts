@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { type BigIntStats, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 const PUBLICATION_BARRIER_PRELUDE = String.raw`"use strict";
 (() => {
@@ -34,6 +34,8 @@ export interface FixtureBuildIo {
   copy(source: string, target: string): void;
   link(target: string, path: string): void;
   write(path: string, bytes: Uint8Array): void;
+  lstat(path: string): BigIntStats | undefined;
+  unlink(path: string): void;
   remove(path: string): void;
 }
 
@@ -46,12 +48,9 @@ export const fileSystemIo: FixtureBuildIo = {
   // A junction needs no privilege on Windows; elsewhere the type is ignored.
   link: (target, path) => symlinkSync(target, path, "junction"),
   write: (path, bytes) => writeFileSync(path, bytes, { flag: "wx" }),
-  remove: (path) => {
-    // A recursive removal must not descend into the shared install, so the link goes first and on its own.
-    const link = join(path, DEPENDENCY_LINK);
-    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
-    rmSync(path, { recursive: true, force: true, maxRetries: 5 });
-  },
+  lstat: (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false }),
+  unlink: (path) => unlinkSync(path),
+  remove: (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5 }),
 };
 
 export interface FixtureDeadlines {
@@ -231,7 +230,8 @@ export function renderWorkbookCommand(platform: NodeJS.Platform, argv: readonly 
  * Copy the checkout's build into a disposable root that only one application instance runs, then install the
  * publication prelude there. The checkout's build is only read. Leftover roots stay in the checkout's ignored cache.
  */
-export function prepareWorkbookPublicationBuild(checkout: string, workspace: string, io: FixtureBuildIo = fileSystemIo) {
+export function prepareWorkbookPublicationBuild(checkoutPath: string, workspace: string, io: FixtureBuildIo = fileSystemIo) {
+  const checkout = resolve(checkoutPath);
   const sharedScripts = join(checkout, "dist", "skill-scripts");
   const manifest = JSON.parse(readFileSync(join(sharedScripts, "manifest.json"), "utf8")) as { version: number; scripts: Record<string, string> };
   const name = "edit-xlsx.cjs";
@@ -242,22 +242,44 @@ export function prepareWorkbookPublicationBuild(checkout: string, workspace: str
   // The host verifier's script name shape: a direct basename, so no copy can leave the disposable root.
   const invalid = Object.keys(manifest.scripts).find((entry) => !/^[a-z][a-z0-9-]*\.cjs$/.test(entry));
   if (invalid !== undefined) throw new Error(`Resource manifest names a script outside its directory: ${JSON.stringify(invalid)}`);
-  if (!existsSync(join(checkout, DEPENDENCY_LINK))) throw new Error("The checkout has no installed dependencies for its copy");
+  const dependencies = join(checkout, DEPENDENCY_LINK);
+  if (!statSync(dependencies, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error("The checkout has no installed dependencies directory for its copy");
+  }
   const script = Buffer.concat([Buffer.from(PUBLICATION_BARRIER_PRELUDE), producer]);
   const preparedManifest = Buffer.from(`${JSON.stringify({ ...manifest,
     scripts: { ...manifest.scripts, [name]: digest(script) } }, null, 2)}\n`);
   const outputs = join(checkout, ".cache");
   mkdirSync(outputs, { recursive: true });
   let root = mkdtempSync(join(outputs, "xlsx-publication-build-"));
+  const identity = lstatSync(root, { bigint: true });
+  if (!identity.isDirectory()) throw new Error(`Workbook build root is not a directory: ${root}`);
+  const verifyRoot = (path: string): boolean => {
+    const current = io.lstat(path);
+    if (!current) return false;
+    if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
+      throw new Error(`Workbook build root was replaced: ${path}`);
+    }
+    return true;
+  };
+  const removeBuild = (): void => {
+    if (!verifyRoot(root)) return;
+    // These path-based operations are separate. A concurrent rename after the root check can still redirect them.
+    const link = join(root, DEPENDENCY_LINK);
+    if (io.lstat(link)?.isSymbolicLink()) io.unlink(link);
+    io.remove(root);
+  };
   const scriptsDirectory = () => join(root, "dist", "skill-scripts");
   try {
-    root = io.canonical(root);
+    const canonicalRoot = io.canonical(root);
+    if (!verifyRoot(canonicalRoot)) throw new Error(`Workbook build root disappeared: ${canonicalRoot}`);
+    root = canonicalRoot;
     io.copy(join(checkout, "dist", "src"), join(root, "dist", "src"));
     io.copy(join(checkout, "resources"), join(root, "resources"));
     if (existsSync(join(checkout, "build"))) io.copy(join(checkout, "build"), join(root, "build"));
     // An unpackaged app finds the container shell SDK under its own root (mxcShellSupervisorLocation). Without it the
     // copy boots with the shell container unavailable, runs the edit on the host and never journals its cells.
-    io.link(join(checkout, DEPENDENCY_LINK), join(root, DEPENDENCY_LINK));
+    io.link(dependencies, join(root, DEPENDENCY_LINK));
     mkdirSync(scriptsDirectory());
     for (const entry of Object.keys(manifest.scripts)) {
       if (entry !== name) io.copy(join(sharedScripts, entry), join(scriptsDirectory(), entry));
@@ -265,7 +287,7 @@ export function prepareWorkbookPublicationBuild(checkout: string, workspace: str
     io.write(join(scriptsDirectory(), name), script);
     io.write(join(scriptsDirectory(), "manifest.json"), preparedManifest);
   } catch (error) {
-    try { io.remove(root); } catch { /* A leftover root is never consumed by another instance. */ }
+    try { removeBuild(); } catch { /* A leftover root is never consumed by another instance. */ }
     throw error;
   }
   const scriptPath = join(scriptsDirectory(), name);
@@ -274,7 +296,7 @@ export function prepareWorkbookPublicationBuild(checkout: string, workspace: str
   let disposed = false;
   const dispose = (): void => {
     if (disposed) return;
-    io.remove(root);
+    removeBuild();
     disposed = true;
   };
   const seededPaths: { path: string; remove: () => void | Promise<void> }[] = [];

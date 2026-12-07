@@ -1,11 +1,11 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import * as XLSX from "xlsx";
@@ -76,6 +76,7 @@ function leftoverBuilds(): string[] {
 
 function faultyIo(fault: (operation: keyof FixtureBuildIo, path: string) => boolean): FixtureBuildIo {
   return {
+    ...fileSystemIo,
     canonical: (path) => { if (fault("canonical", path)) throw new Error(`canonical fault ${path}`); return fileSystemIo.canonical(path); },
     copy: (source, target) => { if (fault("copy", target)) throw new Error(`copy fault ${target}`); fileSystemIo.copy(source, target); },
     link: (target, path) => { if (fault("link", path)) throw new Error(`link fault ${path}`); fileSystemIo.link(target, path); },
@@ -196,16 +197,79 @@ describe("workbook publication build", () => {
     expect(existsSync(join(malformed, ".cache"))).toBe(false);
   });
 
-  it("refuses a checkout without installed dependencies before any copy or write", () => {
-    const bare = join(root, "bare-checkout");
+  it.each(["missing", "regular file"])("refuses %s dependencies before allocating the build", (kind) => {
+    const bare = mkdtempSync(join(root, "bare-checkout-"));
     mkdirSync(join(bare, "dist", "skill-scripts"), { recursive: true });
     writeFileSync(join(bare, "dist", "skill-scripts", "edit-xlsx.cjs"), producerBytes);
     writeFileSync(join(bare, "dist", "skill-scripts", "manifest.json"), manifestBytes);
+    if (kind === "regular file") writeFileSync(join(bare, "node_modules"), "not a dependency directory");
     const calls: string[] = [];
     const record = faultyIo((operation, path) => { calls.push(`${operation} ${path}`); return false; });
     expect(() => prepareWorkbookPublicationBuild(bare, join(root, "workspace"), record)).toThrow("no installed dependencies");
     expect(calls).toEqual([]);
     expect(existsSync(join(bare, ".cache"))).toBe(false);
+  });
+
+  it("uses an absolute dependency link for a relative checkout with a linked install", () => {
+    const install = join(checkout, "node_modules");
+    const target = join(root, "shared-install");
+    renameSync(install, target);
+    // The repo and temp directories can be on different volumes.
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    try {
+      fileSystemIo.link(target, install);
+      const fixture = prepareWorkbookPublicationBuild(basename(checkout), join(root, "workspace"));
+      try {
+        const link = join(fixture.root, "node_modules");
+        expect(isAbsolute(readlinkSync(link))).toBe(true);
+        expect(realpathSync.native(link)).toBe(target);
+      } finally {
+        fixture.dispose();
+      }
+      expectSharedBuildUsable();
+    } finally {
+      cwd.mockRestore();
+      if (fileSystemIo.lstat(install)?.isSymbolicLink()) fileSystemIo.unlink(install);
+      renameSync(target, install);
+    }
+  });
+
+  it.each(["directory link", "different directory"])(
+    "refuses a build root replaced by a %s before inspecting its dependencies", (kind) => {
+      const parent = mkdtempSync(join(root, "replacement-"));
+      const lstat = vi.fn(fileSystemIo.lstat);
+      const unlink = vi.fn(fileSystemIo.unlink);
+      const remove = vi.fn(fileSystemIo.remove);
+      const fixture = prepareWorkbookPublicationBuild(checkout, parent, { ...fileSystemIo, lstat, unlink, remove });
+      const owned = join(parent, "owned-build");
+      const replacement = kind === "directory link" ? join(parent, "other-checkout") : fixture.root;
+      renameSync(fixture.root, owned);
+      mkdirSync(replacement);
+      const link = join(replacement, "node_modules");
+      fileSystemIo.link(join(checkout, "node_modules"), link);
+      if (kind === "directory link") fileSystemIo.link(replacement, fixture.root);
+      try {
+        lstat.mockClear();
+        expect(fixture.dispose).toThrow("Workbook build root was replaced");
+        expect(lstat.mock.calls).toEqual([[fixture.root]]);
+        expect(unlink).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        expect(fileSystemIo.lstat(link)?.isSymbolicLink()).toBe(true);
+        expectSharedBuildUsable();
+      } finally {
+        if (fileSystemIo.lstat(link)?.isSymbolicLink()) fileSystemIo.unlink(link);
+        if (kind === "directory link") fileSystemIo.unlink(fixture.root);
+        else fileSystemIo.remove(fixture.root);
+        renameSync(owned, fixture.root);
+        fixture.dispose();
+      }
+    });
+
+  it("removes a regular file with the shared remover", () => {
+    const file = join(root, "regular-file");
+    writeFileSync(file, "remove me");
+    fileSystemIo.remove(file);
+    expect(existsSync(file)).toBe(false);
   });
 
   it("leaves the shared build usable when launch, teardown or a worker fails", () => {
@@ -219,14 +283,16 @@ describe("workbook publication build", () => {
     expect(existsSync(launchedRoot)).toBe(false);
     expectSharedBuildUsable();
 
-    const torn = prepareWorkbookPublicationBuild(checkout, workspace, faultyIo((kind) => kind === "remove"));
+    let failRemoval = true;
+    const torn = prepareWorkbookPublicationBuild(checkout, workspace, faultyIo((kind) => kind === "remove" && failRemoval));
     expect(() => torn.dispose()).toThrow("remove fault");
     expectSharedBuildUsable();
-    fileSystemIo.remove(torn.root);
+    failRemoval = false;
+    torn.dispose();
 
     const abandoned = prepareWorkbookPublicationBuild(checkout, workspace);
     expectSharedBuildUsable();
-    fileSystemIo.remove(abandoned.root);
+    abandoned.dispose();
     expect(leftoverBuilds()).toEqual([]);
   });
 
@@ -325,7 +391,8 @@ describe("workbook publication build", () => {
       expect(String(settled.failures.at(-1))).toContain(
         `paths retained because the owned app did not close: ${[fixture.root, ...seeds, fixture.workspace].join(", ")}`);
       for (const path of [fixture.root, ...seeds]) expect(existsSync(path)).toBe(true);
-      for (const path of [fixture.root, ...seeds]) fileSystemIo.remove(path);
+      fixture.dispose();
+      for (const path of seeds) fileSystemIo.remove(path);
     });
 
     it("completes within its deadlines when a diagnostic and the close both stall", async () => {
@@ -347,7 +414,8 @@ describe("workbook publication build", () => {
         expect.stringContaining(`the owned app did not close: ${[fixture.root, ...seeds, fixture.workspace].join(", ")}`),
       ]);
       for (const path of [fixture.root, ...seeds]) expect(existsSync(path)).toBe(true);
-      for (const path of [fixture.root, ...seeds]) fileSystemIo.remove(path);
+      fixture.dispose();
+      for (const path of seeds) fileSystemIo.remove(path);
     });
 
     it("removes the copy, profile and home after a startup failure whose app closed", async () => {
@@ -382,7 +450,8 @@ describe("workbook publication build", () => {
       expect(String(settled.failures.at(-1))).toContain(
         `a child may exist without an owned app: ${[fixture.root, ...seeds, fixture.workspace].join(", ")}`);
       for (const path of [fixture.root, ...seeds]) expect(existsSync(path)).toBe(true);
-      for (const path of [fixture.root, ...seeds]) fileSystemIo.remove(path);
+      fixture.dispose();
+      for (const path of seeds) fileSystemIo.remove(path);
     });
 
     it("keeps every path after a startup timeout, then closes and reports the late arrival", async () => {
@@ -404,14 +473,16 @@ describe("workbook publication build", () => {
       expect(late.map(String)).toEqual([expect.stringContaining("arrived after its fixture was settled")]);
       expect(calls.close).toBe(1);
       expect(child.exitCode).toBe(0);
-      for (const path of [fixture.root, ...seeds]) fileSystemIo.remove(path);
+      fixture.dispose();
+      for (const path of seeds) fileSystemIo.remove(path);
     });
 
     it.each([
       ["succeeded", undefined],
       ["failed", (kind: keyof FixtureBuildIo) => kind === "remove"],
     ] as const)("closes and reports an arrival after removal %s", async (_name, fault) => {
-      const fixture = prepared(fault ? faultyIo(fault) : undefined);
+      let failRemoval = true;
+      const fixture = prepared(fault ? faultyIo((kind) => failRemoval && fault(kind)) : undefined);
       const settled = await fixture.settle(quick);
       expect(settled.closed).toBe(true);
       expect(settled.failures.map(String)).toEqual(fault ? [`Error: Workbook fixture path left at ${fixture.root}`] : []);
@@ -432,7 +503,8 @@ describe("workbook publication build", () => {
       expect(child.exitCode).toBe(0);
       expect(existsSync(fixture.root)).toBe(fault !== undefined);
       expectSharedBuildUsable();
-      fileSystemIo.remove(fixture.root);
+      failRemoval = false;
+      fixture.dispose();
     });
 
     it("closes an app that arrives during settle within that settle, then removes every path", async () => {
@@ -476,7 +548,8 @@ describe("workbook publication build", () => {
         expect.stringContaining("Workbook app pipe closure exceeded 200 ms"),
         expect.stringContaining(`the owned app did not close: ${[fixture.root, ...seeds, fixture.workspace].join(", ")}`),
       ]);
-      for (const path of [fixture.root, ...seeds]) fileSystemIo.remove(path);
+      fixture.dispose();
+      for (const path of seeds) fileSystemIo.remove(path);
     });
 
     it("trusts the launcher's close receipt for a close that came before registration", async () => {

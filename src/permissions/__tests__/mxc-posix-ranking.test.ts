@@ -7,6 +7,7 @@ import {
 } from "../mxc-posix.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyFloorRow, type PolicyGrantRow } from "../policy-model.js";
+import { buildSeatbeltShellProfile, rankSeatbeltPolicy } from "../seatbelt-profile.js";
 
 const lookups: PosixPolicyLookups = {
   home: "/users/example", foldsCase: false,
@@ -82,6 +83,19 @@ describe("POSIX container filesystem ranking", () => {
     expect(readable(macos.readonly)).toBe(false);
     expect(readable(rank(posixExecutableReadRoot(`${bundle}/Contents/MacOS/Electron`, "darwin")).readonly)).toBe(true);
     expect(readable(rank(`${bundle}/Contents`, deny(bundle, "user-deny")).readonly)).toBe(false);
+  });
+
+  it("renders read and write denies strictly inside the runtime bundle grant", () => {
+    const runtime = posixExecutableReadRoot("/work/Ave.app/Contents/MacOS/Ave", "darwin");
+    const blocked = `${runtime}/Frameworks/Private`;
+    const policy = model([deny(blocked, "user-deny")], read(runtime));
+    const grants = rankSeatbeltPolicy(policy, lookups);
+    const rules = buildSeatbeltShellProfile({ model: policy, grants, lookups, unixSocketRoots: [], proxyPort: 12345 }).split("\n");
+    const allowRule = rules.indexOf(`(allow file-read* (subpath "${runtime}"))`);
+    const denyRule = rules.findIndex((rule) => rule.startsWith("(deny ") && rule.includes(`(subpath "${blocked}")`)
+      && rule.includes(" file-read* ") && rule.includes(" file-write* "));
+    expect(allowRule).toBeGreaterThanOrEqual(0);
+    expect(denyRule).toBeGreaterThan(allowRule);
   });
 
   it("uses path segments and folds aliases only on a case-folding volume", () => {
