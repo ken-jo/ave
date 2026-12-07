@@ -211,7 +211,6 @@ export function useMessageQueue({
     const deliveryEpoch = ++queueDeliveryEpochRef.current;
     queueAutoInflightRef.current = true;
     const send = async () => {
-      let lastDeliveryAccepted = false;
       try {
         let reservation: ReturnType<MessageQueueStore["reservePending"]> = firstReservation;
         let first = true;
@@ -242,7 +241,6 @@ export function useMessageQueue({
             messageQueueStore.releaseReservation(reservationId);
           };
           queueDeliveryInflightRef.current.set(deliveryState.sendRequestId, accept);
-          lastDeliveryAccepted = false;
           try {
             const delivery = onAsk(text, interrupt ? intent : undefined, {
               ...(interrupt ? { injectHint: "interrupt" as const } : { injectHint: "queue" as const, inputOrigin: "queue-auto" as const }),
@@ -265,7 +263,6 @@ export function useMessageQueue({
             if (owedDrainRef.current?.epoch === deliveryTurnEpoch) owedDrainRef.current = null;
             return;
           }
-          lastDeliveryAccepted = true;
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
           // A completion received during this send owns the next drain and its scope.
@@ -279,7 +276,7 @@ export function useMessageQueue({
       } finally {
         if (queueDeliveryEpochRef.current === deliveryEpoch) {
           queueAutoInflightRef.current = false;
-          if (lastDeliveryAccepted) drainPendingQueue();
+          drainPendingQueue();
         }
       }
     };
