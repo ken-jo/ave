@@ -5,8 +5,9 @@ import { sendToWindow } from "../ipc/safe-send.js";
 import { emitEvent as emitHostEvent } from "../boot/types.js";
 import { CHANNELS } from "../contract/app-contract.js";
 import { parseGitMarketplaceUri, parsePluginAuthUri } from "./ave-protocol.js";
-import { getMainWindow, getMarketplaceLifetime, getServices, setPendingGitMarketplaceLink, setPendingAveUri } from "./app-state.js";
-import { activateInlineSettings } from "./app-menu.js";
+import { getMainWindow, getMarketplaceLifetime, getServices, releaseDeferredGitMarketplaceLink, setPendingGitMarketplaceLink, setPendingAveUri } from "./app-state.js";
+import { activateInlineSettings, activateInlineSettingsInWindow } from "./app-menu.js";
+import type { MainWindow } from "./main-window-host.js";
 
 const log = createLogger("ave");
 
@@ -17,9 +18,13 @@ export const aveDevLog = (msg: string, obj?: object) => {
   else log.info(msg);
 };
 
-export async function handleAveUri(url: string) {
-  aveDevLog("[ave] handleAveUri called", { url });
+export function presentDeferredMarketplaceLink(win: MainWindow): void {
+  if (getMarketplaceLifetime().signal.aborted || !releaseDeferredGitMarketplaceLink()) return;
+  activateInlineSettingsInWindow(win, "marketplace");
+  sendToWindow(win, CHANNELS.gitMarketplace.deepLink, null, log);
+}
 
+export async function handleAveUri(url: string, { deferMarketplacePresentation = false } = {}) {
   // Route generic plugin OAuth callback (`ave://plugin-auth/<pluginId>?code=<code>`) to a host event so the matching plugin can exchange the code.
   // Validation lives in parsePluginAuthUri — bad URIs silently drop (DoS / probing defense). Plain-text `code` MUST NOT be logged.
   const authParams = parsePluginAuthUri(url);
@@ -40,6 +45,10 @@ export async function handleAveUri(url: string) {
     // Once the app is shutting down a marketplace link is refused: nothing is held, opened or sent.
     if (getMarketplaceLifetime().signal.aborted) {
       log.info("[ave] handleAveUri: marketplace link ignored while the app shuts down");
+      return;
+    }
+    if (deferMarketplacePresentation) {
+      setPendingGitMarketplaceLink(gitLink, { deferredUntilFocus: true });
       return;
     }
     if (!getServices()) {

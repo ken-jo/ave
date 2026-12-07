@@ -173,12 +173,18 @@ export function setServices(value: AppServices | null): void {
 }
 
 // Hold deep links and boot-install notices until the Marketplace tab opens.
-let pendingGitMarketplaceLink: GitMarketplaceDeepLink | null = null;
-export function setPendingGitMarketplaceLink(value: GitMarketplaceDeepLink): void {
-  pendingGitMarketplaceLink = value;
+let pendingGitMarketplaceLink: { link: GitMarketplaceDeepLink; deferredUntilFocus: boolean } | null = null;
+export function setPendingGitMarketplaceLink(link: GitMarketplaceDeepLink, { deferredUntilFocus = false } = {}): void {
+  pendingGitMarketplaceLink = { link, deferredUntilFocus };
+}
+export function releaseDeferredGitMarketplaceLink(): boolean {
+  if (!pendingGitMarketplaceLink?.deferredUntilFocus) return false;
+  pendingGitMarketplaceLink.deferredUntilFocus = false;
+  return true;
 }
 export function takePendingGitMarketplaceLink(): GitMarketplaceDeepLink | null {
-  const link = pendingGitMarketplaceLink;
+  if (!pendingGitMarketplaceLink || pendingGitMarketplaceLink.deferredUntilFocus) return null;
+  const { link } = pendingGitMarketplaceLink;
   pendingGitMarketplaceLink = null;
   return link;
 }

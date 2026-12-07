@@ -31,6 +31,8 @@ const electronMock = vi.hoisted(() => {
     private readonly contents = {
       id: this.id * 100,
       isDestroyed: () => this.destroyed,
+      getURL: vi.fn(() => ""),
+      isLoading: vi.fn(() => false),
       setWindowOpenHandler: vi.fn(),
       focus: vi.fn(),
       setZoomLevel: vi.fn(),
@@ -61,6 +63,7 @@ const electronMock = vi.hoisted(() => {
     minimized = false;
     isMinimized() { return this.minimized; }
     isVisible() { return this.visible; }
+    readonly isFocused = vi.fn(() => false);
     isAlwaysOnTop() { return false; }
     lastClosePrevented = false;
     // What Electron does when nothing prevented `close`.
@@ -180,6 +183,8 @@ describe("main windows", () => {
     appState.setAppQuitRequested(false);
     appState.setTray({ setContextMenu: vi.fn() } as never);
     appState.setServices(null);
+    appState.releaseDeferredGitMarketplaceLink();
+    appState.takePendingGitMarketplaceLink();
     electronMock.savedAppearance = undefined;
     electronMock.themeListeners.clear();
     electronMock.app.quit.mockClear();
@@ -389,6 +394,32 @@ describe("main windows", () => {
     expect(appState.getMainWindow()).toBe(second);
     first.emit("focus");
     expect(appState.getMainWindow()).toBe(first);
+  });
+
+  it.each([false, true])("delivers a deferred marketplace request when the focused document is ready (loading=%s)", (loading) => {
+    const win = open();
+    const link = { action: "add", url: "https://example.com/catalog.git" } as const;
+    appState.setServices({} as never);
+    appState.setPendingGitMarketplaceLink(link, { deferredUntilFocus: true });
+    win.webContents.getURL.mockReturnValue(rendererIndexUrl());
+    win.webContents.isLoading.mockReturnValue(loading);
+    win.isFocused.mockReturnValue(true);
+    expect(appState.takePendingGitMarketplaceLink()).toBeNull();
+    win.emit("focus");
+    if (loading) {
+      expect(win.webContents.send).not.toHaveBeenCalled();
+      expect(appState.takePendingGitMarketplaceLink()).toBeNull();
+      win.webContents.isLoading.mockReturnValue(false);
+      for (const ready of win.contentsListeners.get("did-stop-loading") ?? []) ready();
+    }
+    expect(win.webContents.send.mock.calls).toEqual([
+      ["ave:view:activate", { viewKey: "settings", settingsTab: "marketplace" }],
+      ["marketplace:deep-link", null],
+    ]);
+    expect(appState.takePendingGitMarketplaceLink()).toEqual(link);
+    expect(win.show).not.toHaveBeenCalled();
+    expect(win.focus).not.toHaveBeenCalled();
+    expect(win.moveTop).not.toHaveBeenCalled();
   });
 
   it("closes a window for real while another is open, and hides only the last one to the tray", () => {

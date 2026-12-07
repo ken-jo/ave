@@ -38,8 +38,11 @@ any E2E test surface. The workspace CDP launcher sets it unless it is given
 `--foreground`. Only `1` is accepted; any other value, or the flag together with
 `AVE_NATIVE_FIXTURE_MODE=foreground`, stops a source run at boot. Packaged apps
 remove and ignore it. Builds older than this switch ignore it and still activate.
-When a background launch shares a profile with a running instance, the running
-instance leaves its windows as they are and skips any URI carried by the relaunch.
+When a background relaunch reaches a source-run primary, the primary leaves its
+windows as they are and dispatches plugin OAuth callbacks immediately. The latest
+marketplace request waits in app state for the next main-window focus (or for its
+app document to finish loading if it already received focus). A packaged primary
+handles the relaunch as usual regardless of the sender's background intent.
 
 The approval-dialog spec injects requests into the native window associated
 with the tested page; native visibility does not establish renderer readiness.

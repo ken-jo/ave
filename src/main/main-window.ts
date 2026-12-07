@@ -19,6 +19,7 @@ import { getCommonChromeOptions, getMainWindowGlassOptions, mainWindowGlassEnabl
 import { registerWindowEventListeners } from "./window-event-listeners.js";
 import type { InitialAppearanceResult, InitialGlassState } from "../shared/initial-appearance.js";
 import { CHANNELS } from "../contract/app-contract.js";
+import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { resolveAppIconPath } from "./app-icon.js";
@@ -179,7 +180,18 @@ export function createWindow(
   // Read now: a closed window's id is what its terminals are recorded under.
   const windowId = win.id;
   // Point-to-point sends (menu actions, dialogs) follow the window in use.
-  win.on("focus", () => markMainWindowFocused(win));
+  const presentMarketplaceOnFocus = (): void => {
+    if (getServices() && isRendererIndexUrl(win.webContents.getURL()) && !win.webContents.isLoading()) {
+      presentDeferredMarketplaceLink(win);
+    }
+  };
+  win.on("focus", () => {
+    markMainWindowFocused(win);
+    presentMarketplaceOnFocus();
+  });
+  win.webContents.on("did-stop-loading", () => {
+    if (win.isFocused()) presentMarketplaceOnFocus();
+  });
 
   // Register native state listeners on every new window instance; IPC’s live window lookup does not restore lost instance bindings.
   registerWindowEventListeners(win);

@@ -651,19 +651,14 @@ if (!gotSingleInstanceLock) {
   }
   app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
     if (bootLaunch === "headless") return;
-    // Deep-link handlers can open settings. A background secondary must leave the primary's windows alone.
-    if (typeof additionalData === "object" && additionalData !== null
-      && "backgroundWindows" in additionalData && additionalData.backgroundWindows === true) return;
-    // Redact `--user-data-dir=<absolute path>` before logging — the path
-    // contains the OS username and on shared/VDI/corp boxes that's PII that
-    // would otherwise land in screenshots, support bundles, and stdout
-    // capture tools.
-    const safeArgv = argv.map((a) =>
-      a.startsWith("--user-data-dir=") ? "--user-data-dir=<redacted>" : a,
-    );
-    aveDevLog("[ave] second-instance event fired", { argv: safeArgv });
+    const backgroundWindows = !app.isPackaged && typeof additionalData === "object" && additionalData !== null
+      && "backgroundWindows" in additionalData && additionalData.backgroundWindows === true;
     const url = findAveProtocolUri(argv);
-    aveDevLog("[ave] second-instance URL extracted", { url });
+    aveDevLog("[ave] second-instance event received", { hasUri: url !== null, backgroundWindows });
+    if (backgroundWindows) {
+      if (url) void handleAveUri(url, { deferMarketplacePresentation: true });
+      return;
+    }
     if (url) {
       // A deep link is addressed to the running app: handle it and surface
       // the window in use, as before.

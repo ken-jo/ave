@@ -6,6 +6,7 @@ import { getLocale, t } from "../i18n/index.js";
 import { getPluginViewLabel } from "../shared/plugin-view-label.js";
 import { normalizeSettingsTab } from "../shared/settings-tabs.js";
 import { getMainWindow, getServices } from "./app-state.js";
+import type { MainWindow } from "./main-window-host.js";
 import {
   requestNativeChromeRefresh,
   requestOpenNewMainWindow,
@@ -26,10 +27,13 @@ function activateView(viewKey: string) {
 
 // Restore or create the main window, then activate inline settings; defer IPC until did-finish-load if needed.
 export function activateInlineSettings(tabInput: unknown = "llm"): void {
-  const settingsTab = normalizeSettingsTab(tabInput);
   requestShowOrCreateMainWindow("settings-open");
-  const win = getMainWindow();
+  activateInlineSettingsInWindow(getMainWindow(), tabInput);
+}
+
+export function activateInlineSettingsInWindow(win: MainWindow | null, tabInput: unknown): void {
   if (!win || win.isDestroyed()) return;
+  const settingsTab = normalizeSettingsTab(tabInput);
   const send = () => {
     if (!win.isDestroyed()) {
       win.webContents.send(CHANNELS.view.activate, { viewKey: "settings", settingsTab });

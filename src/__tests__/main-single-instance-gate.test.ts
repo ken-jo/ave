@@ -1,5 +1,5 @@
 /** A process without the single-instance lock must quit before bootstrap. Inspect source to avoid entry-point side effects. */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -115,30 +115,6 @@ describe("main.ts — single-instance gate on app.whenReady", () => {
     expect(handler.slice(urlBranch, surfacePrimary)).toMatch(/handleAveUri\(url\)[\s\S]*showMainWindow\(mainWindow\)[\s\S]*return;/);
     // Only an explicit New Window action may open another window.
     expect(handler).not.toContain("openNewMainWindow(");
-  });
-
-  it.each([
-    [true, undefined], [true, "ave://marketplace/example"],
-    [false, undefined], [false, "ave://marketplace/example"],
-    [undefined, undefined], [undefined, "ave://marketplace/example"],
-  ])("handles a relaunch (background=%s, URI=%s) according to the launching process's intent", (backgroundWindows, url) => {
-    const start = source.indexOf('app.on("second-instance"');
-    const registration = source.slice(start, source.indexOf("\n  });", start) + "\n  });".length);
-    const mainWindow = {};
-    const app = { on: vi.fn<(event: string, handler: (...args: unknown[]) => void) => void>() };
-    const handleAveUri = vi.fn();
-    const showMainWindow = vi.fn();
-    const showOrCreatePrimaryMainWindow = vi.fn();
-    const run = new Function("app", "bootLaunch", "aveDevLog", "findAveProtocolUri", "handleAveUri",
-      "getMainWindow", "showMainWindow", "showOrCreatePrimaryMainWindow", registration);
-    run(app, "interactive", vi.fn(), (argv: string[]) => argv[0], handleAveUri,
-      () => mainWindow, showMainWindow, showOrCreatePrimaryMainWindow);
-    const additionalData = backgroundWindows === undefined ? {} : { backgroundWindows };
-    app.on.mock.calls[0]?.[1]({}, url ? [url] : [], "", additionalData);
-    expect(app.on).toHaveBeenCalledOnce();
-    expect(handleAveUri.mock.calls).toEqual(!backgroundWindows && url ? [[url]] : []);
-    expect(showMainWindow.mock.calls).toEqual(!backgroundWindows && url ? [[mainWindow]] : []);
-    expect(showOrCreatePrimaryMainWindow.mock.calls).toEqual(!backgroundWindows && !url ? [["second-instance"]] : []);
   });
 
   it("awaits browser policy inside main before bootstrap, and continues only for an installed refusal policy", () => {
