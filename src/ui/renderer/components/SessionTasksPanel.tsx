@@ -161,10 +161,12 @@ export function SessionTasksPanel({
             plan describes the SESSION's work, which is what that row is for.
             It used to be a full-width band above the composer, which floated
             over an empty toast reserve whenever there was nothing to notify. */}
+        {/* Progress is activity, the neutral working tone (docs/DESIGN.md, Status): never warning, which is approval risk.
+            Open, it takes the same muted tint as its hover. */}
         <button
           type="button"
-          className={`${chatSurface({ shape: "chip", elevation: "flat" })} inline-flex min-w-10 shrink items-center gap-1 px-1.5 tabular-nums text-warning hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-            open ? "bg-warning/(--opacity-subtle)" : ""
+          className={`${chatSurface({ shape: "chip", elevation: "flat" })} inline-flex min-w-10 shrink items-center gap-1 px-1.5 tabular-nums text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+            open ? "bg-muted" : ""
           }`}
           data-testid="session-tasks-panel"
           data-session-id={sessionId ?? ""}

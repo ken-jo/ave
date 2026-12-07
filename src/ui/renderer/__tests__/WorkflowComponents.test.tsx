@@ -329,6 +329,22 @@ describe("SessionTasksPanel", () => {
     expect(Array.from(pending?.querySelectorAll("span") ?? []).flatMap((span) => span.className.split(/\s+/))).not.toContain("text-foreground");
   });
 
+  it("draws the plan chip in the neutral working tone, closed and open, never the warning colour", async () => {
+    const api = fakeApi({
+      listSessionTasks: () => Promise.resolve([{ id: "t1", content: "step 1", status: "in_progress" }]),
+    });
+    const { container } = render(<SessionTasksPanel api={api} sessionId="session-tasks" />);
+    const chip = await screen.findByTestId("session-tasks-panel");
+    const tokens = () => chip.className.split(/\s+/);
+    expect(tokens()).toContain("text-foreground");
+    expect(tokens().filter((token) => token.includes("warning"))).toEqual([]);
+    expect(tokens()).not.toContain("bg-muted");
+    await openPanel(container);
+    expect(chip.getAttribute("aria-expanded")).toBe("true");
+    expect(tokens()).toContain("bg-muted");
+    expect(tokens().filter((token) => token.includes("warning"))).toEqual([]);
+  });
+
   it("numbers rows from 1 in list order, keeps completed rows listed and struck through, and counts completed/total on the chip", async () => {
     const api = fakeApi({
       listSessionTasks: () => Promise.resolve(completedAndPendingTasks()),
