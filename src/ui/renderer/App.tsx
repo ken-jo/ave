@@ -2559,6 +2559,7 @@ export function App() {
                 onOpenSideChat={(sideChatSessionId, originSessionId) =>
                   void openSideChat(sideChatSessionId, originSessionId)}
                 pendingAnswerSessionIds={new Set([...pendingAnswers.sessionIds, ...sessions.filter((row) => row.attention).map((row) => row.id)])}
+                openSessionIds={new Set(tileSessions.filter((tile) => !tile.paneHidden).map((tile) => tile.sessionId))}
                 suggestionsPendingCount={suggestionsPendingCount}
                 pluginRequestPending={pendingAnswers.unattributed.length > 0}
                 hasApiKey={effectiveLlmReady}

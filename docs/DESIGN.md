@@ -261,6 +261,7 @@ grounds. Each one joins the solver's surface set, so every text and graphic role
 | `surface-main` (the session panel) | a step between the plane and the canvas | the same |
 | `sink`, `sink-soft` | below the main panel | below the canvas |
 | `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
+| `selection-plate` | the selection plate's fill: `accent` where that is a step from the plane and the surface, else the nearest such step | the same |
 | `primary-top` → `primary` | the command button's gradient | the same |
 
 Each scheme is as deep as it allows. The target is the full depth: in light the canvas 0.055 and
@@ -286,6 +287,14 @@ keeps three things, all tested in `schemes.test.ts`:
 The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
 allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever
 loosened to make room for depth.
+
+The selection plate does not take that gradient. In a light scheme the convex top is the plane
+itself, so a plate drawn with it disappears into the card, and on the glass rail it reads as a white blob. The
+plate is filled with `selection-plate` under the raise shadow. That fill is `accent` (the hover ground) when it
+is at least 1.06:1 from both the plane and `surface`, the glass rail's opaque fallback. Otherwise it is the nearest
+step from `accent` that is, toward the foreground first. Like the depth grounds, it backs off for colours already
+solved. It is checked against the foreground, muted, status and control-line roles, and is not added to the surface
+set, which would re-solve danger and approval. A scheme with no such step throws.
 
 ### Shadows: eleven kinds, one ink
 
@@ -346,7 +355,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
 | `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
-| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`), and a segmented thumb |
+| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
 | `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |
@@ -449,20 +458,20 @@ The band start and the rendered pane-header content start are separate measureme
 the navigation card's trailing edge plus `CONTENT_TITLE_INSET` (12px): the pane cell's 4px half-gutter
 and the header's 8px inline padding. The pane card's 1px border puts its rendered content (the glyph,
 then the title) 1px further in. With the list expanded at its default width in a 1243px window, the
-band starts at 312px and the rendered header content starts at 313px on every platform.
+band starts at 302px and the rendered header content starts at 303px on every platform.
 
 With the sidebar collapsed or overlaid, the navigation-derived baseline before applying the
-platform floor is 72px. The rendered header content starts at 73px. Window controls set the band start separately:
+platform floor is 66px. The rendered header content starts at 67px. Window controls set the band start separately:
 
 | Platform | Band start | Rendered header content start |
 | --- | --- | --- |
-| macOS | 80px | 73px |
-| Linux | 136px | 73px |
-| Windows | 72px | 73px |
+| macOS | 80px | 67px |
+| Linux | 136px | 67px |
+| Windows | 66px | 67px |
 
 The macOS traffic lights end at 76px; the 80px band floor leaves their 4px gap. Its accepted offset
-from the rendered header content is therefore **80 − 73 = 7px**. Linux reserves 136px for its leading
-window buttons. Windows places its controls at the trailing edge and uses the 72px reference line.
+from the rendered header content is therefore **80 − 67 = 13px**. Linux reserves 136px for its leading
+window buttons. Windows places its controls at the trailing edge and uses the 66px reference line.
 Hidden navigation retains the platform's band floor: 80px, 136px and 12px respectively.
 The visible sidebar-to-pane gap remains 4px in both expanded and collapsed layouts.
 

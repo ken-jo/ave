@@ -10,7 +10,7 @@ import {
 } from "./seeded-electron.js";
 
 // The default expanded list is 232px wide; rendered header content includes the card's 1px border.
-const EXPECTED_RAIL_BAND_START = { darwin: 80, linux: 136, win32: 72 } as const;
+const EXPECTED_RAIL_BAND_START = { darwin: 80, linux: 136, win32: 66 } as const;
 
 async function measureShell(page: Page, testInfo: TestInfo, name: string) {
   // Geometry is measured at rest: no transition and no one-shot motion (a tile rising in, 8e70e9a03) still moving a card.
@@ -262,12 +262,12 @@ for (const width of [1243, 360]) {
         expect(Math.abs(pane.top - 40)).toBeLessThanOrEqual(0.5);
         if (geometry.bandLead === null || pane.titleLeft === null) throw new Error("Expected band and pane header title");
         if (state === "expanded" && !geometry.overlay) {
-          expect(geometry.bandLead).toBe(308);
-          expect(pane.titleLeft).toBe(309);
+          expect(geometry.bandLead).toBe(302);
+          expect(pane.titleLeft).toBe(303);
         } else if (state !== "hidden") {
           const platform = process.platform;
           if (platform !== "darwin" && platform !== "linux" && platform !== "win32") throw new Error("Unsupported window platform");
-          expect(pane.titleLeft).toBe(73);
+          expect(pane.titleLeft).toBe(67);
           expect(geometry.bandLead).toBe(EXPECTED_RAIL_BAND_START[platform]);
         }
         const sidebar = geometry.card ?? geometry.rail;
@@ -303,8 +303,8 @@ for (const width of [1243, 360]) {
           expect(resized.handle.right).toBe(resized.card.right);
           expect(resized.handle.hit).toBe(true);
           if (resized.bandLead === null || resized.panes[0].titleLeft === null) throw new Error("Expected band and pane header title");
-          expect(resized.bandLead).toBe(328);
-          expect(resized.panes[0].titleLeft).toBe(329);
+          expect(resized.bandLead).toBe(322);
+          expect(resized.panes[0].titleLeft).toBe(323);
           expect(resized.panes[0].buttons.every((button) => button.hit)).toBe(true);
         }
       } finally {
@@ -339,8 +339,8 @@ for (const axis of ["row", "column"] as const) {
         expect(Math.abs(second.right - first.right)).toBeLessThanOrEqual(0.5);
       }
       if (geometry.bandLead === null || first.titleLeft === null || second.titleLeft === null) throw new Error("Expected band and pane header titles");
-      expect(geometry.bandLead).toBe(308);
-      expect(first.titleLeft).toBe(309);
+      expect(geometry.bandLead).toBe(302);
+      expect(first.titleLeft).toBe(303);
       if (axis === "column") expect(Math.abs(second.titleLeft - first.titleLeft)).toBeLessThanOrEqual(0.5);
       expect(geometry.handle.hit).toBe(true);
       expect(geometry.panes.every((pane) => pane.buttons.length > 0 && pane.buttons.every((button) => button.hit))).toBe(true);

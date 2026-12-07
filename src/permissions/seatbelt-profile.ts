@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { escapeSeatbeltRegex, GIT_METADATA_RULES, inspectMacWriteRootNamedLinks, MAX_SEATBELT_STRING_BYTES, macWriteRootLinkedNameRules, macWriteRootNameRules, seatbeltQuotedString, seatbeltRegexArgument } from "./macos-sandbox-wrap.js";
-import { atOrUnder, canonicalPath, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
+import { atOrUnder, canonicalPath, pathCoverage, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { isPolicyFloorRow, isPolicyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 
 interface SuffixLookups {
@@ -361,7 +361,7 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   const { readwrite, readonly, denied, chainFolders, ungrantedDenies, carvedWrites } = grants;
   const subpath = (path: string) => pathFilter("subpath", path);
   const literal = (path: string) => pathFilter("literal", path);
-  const atOrBelow = (path: string, root: string) => atOrUnder(path, root, lookups.foldsCase);
+  const atOrBelow = pathCoverage(lookups.foldsCase);
 
   const rows = [...new Set([...readwrite, ...readonly])];
   const writable = new Set(readwrite);

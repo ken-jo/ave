@@ -638,10 +638,30 @@ export async function handleChatSessions(
       if (row?.family === "subagent" && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) running.push(row);
     }
   }
+  // A conversation the window keeps (open in a pane, waiting) may be older than the page: read it by id, as an expanded parent is.
+  for (const id of sidebar?.keptSessionIds ?? []) {
+    if (federated.some((row) => row.id === id) || expanded.some((row) => row.id === id)) continue;
+    const row = await sessionRowById(deps, id);
+    if (row && families.has(row.family) && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) expanded.push(row);
+  }
   const related = [...running, ...expanded, ...await sessionPageParents(deps, [...federated, ...running, ...expanded])];
   const rows = [...new Map([...federated, ...related].map((row) => [row.id, row])).values()];
   const projection = sidebar ? sidebarSessionRows(deps, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
   return { current: conversationLoop.getSessionId(), sessions: federated, related, ...(projection ? { sidebar: projection } : {}) };
+}
+
+const isSurfaceId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 256;
+
+/**
+ * The window's kept ids, bounded and deduplicated. The window builds them from ids it already holds, so a list that is not
+ * one, or holds an entry that is not an id, is a broken caller and fails. Absence (a caller that keeps nothing) is allowed.
+ */
+function keptIds(value: unknown, isId: (id: unknown) => id is string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Invalid sidebar query");
+  const ids = value.slice(0, SESSION_LIST_MAX_LIMIT);
+  if (!ids.every(isId)) throw new Error("Invalid sidebar query");
+  return [...new Set(ids)];
 }
 
 function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
@@ -656,6 +676,8 @@ function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
     rootLimits: query.rootLimits,
     expandedParentIds: [...new Set(query.expandedParentIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId))],
     selectedSessionId: isValidSessionId(query.selectedSessionId) ? query.selectedSessionId : undefined,
+    keptSessionIds: keptIds(query.keptSessionIds, isValidSessionId),
+    keptSurfaceIds: keptIds(query.keptSurfaceIds, isSurfaceId),
     pinnedSessionIds: Array.isArray(query.pinnedSessionIds) ? query.pinnedSessionIds.slice(0, SESSION_LIST_MAX_LIMIT).filter(isValidSessionId) : [],
     showArchived: query.showArchived === true,
     surfaces: Array.isArray(query.surfaces) ? query.surfaces.slice(0, SESSION_LIST_MAX_LIMIT).flatMap((surface) => {
@@ -725,6 +747,7 @@ function sidebarSessionRows(
   const active = new Map(activity.map((state) => [state.sessionId, state]));
   const retained = new Set(activity.filter((state) => state.running || state.attention).map((state) => state.sessionId));
   if (query.selectedSessionId) retained.add(query.selectedSessionId);
+  for (const id of query.keptSessionIds ?? []) retained.add(id);
   for (const id of retained) {
     const parent = parentOf.get(id);
     if (parent) retained.add(parent);
@@ -737,7 +760,7 @@ function sidebarSessionRows(
     }
     return true;
   };
-  const retainedSurfaces = new Set([...retainedRoots].map((id) => paneSurfaces.get(id)));
+  const retainedSurfaces = new Set([...[...retainedRoots].map((id) => paneSurfaces.get(id)), ...query.keptSurfaceIds ?? []]);
   const pinned = new Set(query.pinnedSessionIds);
   const roots = [
     ...rows.filter((row) => !parentOf.has(row.id) && !paneSurfaces.has(row.id) && isArchiveVisible(row.id))
@@ -752,6 +775,11 @@ function sidebarSessionRows(
     const key = query.projectRoots
       ? query.projectRoots.find((project) => projectRootEquals(root.projectRoot, project)) ?? query.defaultProjectRoot ?? ""
       : root.projectRoot ?? query.defaultProjectRoot ?? "";
+    // Pinned conversations have their own section above the recent ones, so they are always shown and take no place in the page.
+    if (root.pinned) {
+      visible.add(root.id);
+      continue;
+    }
     const count = counts.get(key) ?? 0;
     counts.set(key, count + 1);
     const requested = query.rootLimits && Object.hasOwn(query.rootLimits, key) ? query.rootLimits[key] : query.rootLimit;

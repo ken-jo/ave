@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
-import type { SessionIdNamespaceKind } from "../shared/dlp-safe-id.js";
+import type { SessionIdNamespaceKind } from "../shared/session-id.js";
 import { appendJsonlCapped } from "./capped-jsonl.js";
 
 // Append-only record of which managed memory backed which answer: prompt injection, memory_search results, memory_read.

@@ -135,6 +135,49 @@ function pathKey(path: string, foldsCase: boolean): string {
   return foldsCase ? path.normalize("NFC").toLowerCase() : path;
 }
 
+/** A path's comparison key: its spelling on a case-sensitive volume, its NFC lowercase on a case-folding one. */
+type PathKeys = (path: string) => string;
+const spellingKeys: PathKeys = path => path;
+
+/**
+ * The path keys for one ranking. A ranking compares the same few hundred paths millions of times, and NFC plus
+ * lowercase on every comparison cost seconds of CPU per holder start; here each path's key is computed once.
+ */
+function rankingPathKeys(foldsCase: boolean): PathKeys {
+  if (!foldsCase) return spellingKeys;
+  const keys = new Map<string, string>();
+  return (path) => {
+    let key = keys.get(path);
+    if (key === undefined) {
+      key = pathKey(path, true);
+      keys.set(path, key);
+    }
+    return key;
+  };
+}
+
+/**
+ * Whether some root in `roots` (a set of keys) is at or above `key`, as `keyAtOrUnder` decides, by looking up the key's
+ * own prefixes instead of testing every root: a root other than `/` covers `key` strictly exactly when it is the part of
+ * `key` before one of its separators. `strictly` leaves out a root equal to `key`.
+ */
+function keySetCovers(key: string, roots: ReadonlySet<string>, strictly: boolean): boolean {
+  if (roots.size === 0) return false;
+  if (!strictly && roots.has(key)) return true;
+  if (key !== "/" && key.startsWith("/") && roots.has("/")) return true;
+  for (let index = key.indexOf("/"); index !== -1; index = key.indexOf("/", index + 1)) {
+    if (roots.has(key.slice(0, index))) return true;
+  }
+  return false;
+}
+
+/** `atOrUnder` on keys already computed: equal, or `parent` followed by a separator is a prefix of `key`. */
+function keyAtOrUnder(key: string, parent: string): boolean {
+  if (key === parent) return true;
+  if (parent === "/") return key.startsWith("/");
+  return key.length > parent.length && key.charCodeAt(parent.length) === 0x2f && key.startsWith(parent);
+}
+
 /**
  * The folder a POSIX holder reads its executable's runtime from. On macOS an app bundle's executable loads its
  * frameworks and resources from beside `Contents/MacOS`, so the read is the bundle's `Contents`; otherwise it is the
@@ -149,9 +192,13 @@ export function posixExecutableReadRoot(executable: string, platform: NodeJS.Pla
 }
 
 export function atOrUnder(path: string, root: string, foldsCase: boolean): boolean {
-  const key = pathKey(path, foldsCase);
-  const parent = pathKey(root, foldsCase);
-  return key === parent || key.startsWith(parent === "/" ? parent : `${parent}/`);
+  return keyAtOrUnder(pathKey(path, foldsCase), pathKey(root, foldsCase));
+}
+
+/** `atOrUnder` for many comparisons over the same paths: each path's key is computed once for the returned function. */
+export function pathCoverage(foldsCase: boolean): (path: string, root: string) => boolean {
+  const keys = rankingPathKeys(foldsCase);
+  return (path, root) => keyAtOrUnder(keys(path), keys(root));
 }
 
 export function canonicalPath(path: string, literal: boolean, lookups: PosixPolicyLookups): string {
@@ -163,10 +210,42 @@ export function canonicalPath(path: string, literal: boolean, lookups: PosixPoli
   return posix.normalize(canonical).replace(/\/+$/u, "") || "/";
 }
 
-function nearestEnclosing(path: string, candidates: readonly string[], foldsCase: boolean): string | undefined {
+/** The keys at or above `key` that `keyAtOrUnder` admits: itself, `/` for an absolute key, and each part before a separator. */
+function coveringKeys(key: string): string[] {
+  const found = [key];
+  if (key !== "/" && key.startsWith("/")) found.push("/");
+  for (let index = key.indexOf("/"); index !== -1; index = key.indexOf("/", index + 1)) found.push(key.slice(0, index));
+  return found;
+}
+
+/**
+ * `nearestEnclosing` over a fixed candidate list, indexed once: a lookup lists the candidates whose key covers the path
+ * from the path's own prefixes, then applies the same rule in the same order, so it returns the same candidate.
+ */
+function enclosingFinder(candidates: readonly string[], keys: PathKeys): (path: string) => string | undefined {
+  const byKey = new Map<string, number[]>();
+  candidates.forEach((candidate, index) => {
+    const id = keys(candidate);
+    const indices = byKey.get(id);
+    if (indices === undefined) byKey.set(id, [index]);
+    else indices.push(index);
+  });
+  return (path) => {
+    const covering = [...new Set(coveringKeys(keys(path)))].flatMap(id => byKey.get(id) ?? []).sort((a, b) => a - b);
+    let nearest: string | undefined;
+    for (const index of covering) {
+      const candidate = candidates[index] as string;
+      if (nearest === undefined || candidate.length > nearest.length) nearest = candidate;
+    }
+    return nearest;
+  };
+}
+
+function nearestEnclosing(path: string, candidates: readonly string[], keys: PathKeys): string | undefined {
   let nearest: string | undefined;
+  const key = keys(path);
   for (const candidate of candidates) {
-    if ((nearest === undefined || candidate.length > nearest.length) && atOrUnder(path, candidate, foldsCase)) {
+    if ((nearest === undefined || candidate.length > nearest.length) && keyAtOrUnder(key, keys(candidate))) {
       nearest = candidate;
     }
   }
@@ -177,18 +256,36 @@ function assertDenyOutcomes(
   readDenies: readonly string[], writeFloor: readonly string[], result: MxcFilesystemGrants, foldsCase: boolean,
   nestedRule: NestedGrantRule = "deny-wins",
 ): void {
+  const keys = rankingPathKeys(foldsCase);
   const readGrants = [...result.readwrite, ...result.readonly];
   for (const [rows, grants, stamps] of [
     [readDenies, readGrants, result.denied],
     [writeFloor, result.readwrite, [...result.denied, ...result.readonly]],
   ]) {
+    const grantOf = enclosingFinder(grants, keys);
+    const stampOf = enclosingFinder(stamps, keys);
     for (const row of rows) {
-      const grant = nearestEnclosing(row, grants, foldsCase);
-      const stamp = nearestEnclosing(row, stamps, foldsCase);
+      const grant = grantOf(row);
+      const stamp = stampOf(row);
       if (grant !== undefined && (stamp === undefined
         || (nestedRule === "most-specific" && stamp.length < grant.length))) {
         throw new PosixContainerPolicyError("deny-without-outcome", `Container deny has no outcome: ${row}`);
       }
+    }
+  }
+}
+
+/**
+ * Deny wins: a grant strictly inside a deny the ranking keeps cannot be rendered, so it is refused, naming the first
+ * such deny in list order. Only a grant whose key has a kept deny among its prefixes is scanned for that deny.
+ */
+function assertNoGrantUnderDeny(grants: readonly string[], denied: readonly string[], key: PathKeys): void {
+  const deniedKeys = new Set(denied.map(key));
+  for (const grant of grants) {
+    if (!keySetCovers(key(grant), deniedKeys, true)) continue;
+    const deny = denied.find((path) => key(path) !== key(grant) && keyAtOrUnder(key(grant), key(path)));
+    if (deny !== undefined) {
+      throw new PosixContainerPolicyError("nested-grant-under-deny", `Container grant ${grant} is nested under deny ${deny}`);
     }
   }
 }
@@ -199,11 +296,10 @@ const BUBBLEWRAP_PRIVATE_MOUNTS = ["/proc", "/dev", "/run"] as const;
 
 function carveGrants(
   readwrite: readonly string[], readonly: readonly string[], readDenies: readonly string[],
-  writeFloor: readonly string[], lookups: PosixPolicyLookups,
+  writeFloor: readonly string[], lookups: PosixPolicyLookups, key: PathKeys,
   finalize: (grants: MxcFilesystemGrants) => MxcFilesystemGrants,
 ): Omit<PosixFilesystemGrants, "ungrantedDenies"> {
-  const key = (path: string) => pathKey(path, lookups.foldsCase);
-  const covers = (root: string, path: string) => atOrUnder(path, root, lookups.foldsCase);
+  const covers = (root: string, path: string) => keyAtOrUnder(key(path), key(root));
   const grants = [...readwrite, ...readonly];
   const chain = new Map<string, string>([["/", "/"]]);
   const carvedDenies = new Set<string>();
@@ -242,11 +338,12 @@ function carveGrants(
   for (const folder of chainFolders) {
     // A grant kept whole already opens its subtree, including the chain folders down to a deeper grant inside it.
     if (keptWhole.some(kept => covers(kept, folder))) continue;
-    const enclosing = nearestEnclosing(folder, grants, lookups.foldsCase);
+    const enclosing = nearestEnclosing(folder, grants, key);
     if (enclosing === undefined) continue;
     // A surviving grant reopens its subtree inside a carved deny. Denies inside that grant still apply.
     const activeDenies = readDenies.filter(deny => !covers(deny, enclosing));
     if (activeDenies.some(deny => covers(deny, folder))) continue;
+    const activeDenyKeys = new Set(activeDenies.map(key));
     const candidates = new Map<string, string>();
     try {
       const children = lookups.children(folder, remainingEntries + 1);
@@ -269,7 +366,7 @@ function carveGrants(
         const resolvedKey = key(resolved);
         if (!covers(enclosing, resolved) || !lookups.exists(resolved) || resolved === "/dev" || chain.has(resolvedKey)
           || grantKeys.has(resolvedKey) || emitted.has(resolvedKey)) continue;
-        if (activeDenies.some(deny => covers(deny, resolved))) continue;
+        if (keySetCovers(resolvedKey, activeDenyKeys, false)) continue;
         if (resolvedKey !== key(child)
           && (chainFolders.some(path => covers(resolved, path))
             || grants.some(path => covers(resolved, path) || covers(path, resolved)))) continue;
@@ -318,8 +415,8 @@ function rankRows(
   if (nestedRule === "most-specific" && rows.writeGrants.includes("/")) {
     throw new PosixContainerPolicyError("root-write-grant", "Container cannot grant write access to /");
   }
-  const key = (path: string) => pathKey(path, lookups.foldsCase);
-  const covers = (root: string, path: string) => atOrUnder(path, root, lookups.foldsCase);
+  const key = rankingPathKeys(lookups.foldsCase);
+  const covers = (root: string, path: string) => keyAtOrUnder(key(path), key(root));
   const strictlyCovers = (root: string, path: string) => key(root) !== key(path) && covers(root, path);
   const coveredBy = (path: string, roots: readonly string[]) => roots.some((root) => covers(root, path));
   const dedupe = (paths: readonly string[]) => {
@@ -346,7 +443,8 @@ function rankRows(
     && (!coveredBy(path, rows.protectedFloor) || coveredBy(path, rows.floorPierces))
     && lookups.exists(path);
   const writeFloorRows = [...rows.writeFloor, ...rows.protectedFloor];
-  const writeSurvives = (path: string) => !coveredBy(path, writeFloorRows);
+  const writeFloorKeys = new Set(writeFloorRows.map(key));
+  const writeSurvives = (path: string) => !keySetCovers(key(path), writeFloorKeys, false);
   const admittedWriteRoots = dedupe(rows.writeGrants);
   inspectWriteRoots?.(admittedWriteRoots);
   const writable = admittedWriteRoots.filter(readSurvives);
@@ -357,10 +455,11 @@ function rankRows(
   const finalize = (carved: MxcFilesystemGrants): MxcFilesystemGrants => {
     const { readwrite, readonly: requestedReadonly } = carved;
     const requestedGrants = [...readwrite, ...requestedReadonly];
-    const reachedDenies = carved.denied.filter((deny) => requestedGrants.some((grant) => strictlyCovers(grant, deny)));
+    const requestedKeys = new Set(requestedGrants.map(key));
+    const reachedDenies = carved.denied.filter((deny) => keySetCovers(key(deny), requestedKeys, true));
     const retainedDenies: string[] = [];
     for (const deny of reachedDenies.toSorted((a, b) => a.length - b.length)) {
-      const parent = nearestEnclosing(deny, retainedDenies, lookups.foldsCase);
+      const parent = nearestEnclosing(deny, retainedDenies, key);
       if (parent === undefined || (nestedRule === "most-specific" && requestedGrants.some(
         (grant) => strictlyCovers(parent, grant) && strictlyCovers(grant, deny),
       ))) {
@@ -370,28 +469,24 @@ function rankRows(
     const retained = new Set(retainedDenies);
     const denied = reachedDenies.filter((deny) => retained.has(deny));
 
-    if (nestedRule === "deny-wins") {
-      for (const grant of requestedGrants) {
-        const deny = denied.find((path) => strictlyCovers(path, grant));
-        if (deny !== undefined) {
-          throw new PosixContainerPolicyError("nested-grant-under-deny", `Container grant ${grant} is nested under deny ${deny}`);
-        }
-      }
-    }
+    if (nestedRule === "deny-wins") assertNoGrantUnderDeny(requestedGrants, denied, key);
 
-    const writeFloor = writeFloorRows.filter((path) => readwrite.some((grant) => strictlyCovers(grant, path)));
     const writableKeys = new Set(readwrite.map(key));
+    const writeFloor = writeFloorRows.filter((path) => keySetCovers(key(path), writableKeys, true));
+    const writableSpellings = new Set(readwrite);
     // Seatbelt renders nested read-only rows as write denies. An additive read
     // beneath an effective write grant needs no such row. Keep floor-demoted
     // grants and read exceptions whose covering write grant was carved away.
     const readOnlyGrants = nestedRule === "deny-wins" ? requestedReadonly.filter(path =>
-      !writeSurvives(path) || !readwrite.some(grant => atOrUnder(path, grant, false))) : requestedReadonly;
+      !writeSurvives(path) || !keySetCovers(path, writableSpellings, false)) : requestedReadonly;
+    const denyOf = enclosingFinder(denied, key);
+    const writeOf = enclosingFinder(readwrite, key);
     const readonly = dedupe([
       ...readOnlyGrants, ...writeFloor.filter((path) => {
-        const deny = nearestEnclosing(path, denied, lookups.foldsCase);
+        const deny = denyOf(path);
         if (deny === undefined) return true;
         if (nestedRule === "deny-wins") return false;
-        const write = nearestEnclosing(path, readwrite, lookups.foldsCase);
+        const write = writeOf(path);
         return write !== undefined && write.length > deny.length;
       }),
     ]).filter((path) => !writableKeys.has(key(path)));
@@ -399,7 +494,7 @@ function rankRows(
     return { readwrite, readonly, denied };
   };
   const result = nestedRule === "deny-wins"
-    ? carveGrants(writableGrants, readonlyGrants, readDenies, writeFloorRows, lookups, finalize)
+    ? carveGrants(writableGrants, readonlyGrants, readDenies, writeFloorRows, lookups, key, finalize)
     : { ...finalize({ readwrite: writableGrants, readonly: readonlyGrants, denied: readDenies }), chainFolders: [] };
   assertDenyOutcomes(readDenies, writeFloorRows, result, lookups.foldsCase, nestedRule);
   const deniedKeys = new Set(result.denied.map(key));
@@ -447,7 +542,7 @@ function applyBubblewrapRows(result: PosixFilesystemGrants, lookups: PosixPolicy
   for (const path of readwrite) {
     const parent = posix.dirname(path);
     if (parent === path) continue;
-    const enclosing = nearestEnclosing(parent, enclosingRows, false);
+    const enclosing = nearestEnclosing(parent, enclosingRows, spellingKeys);
     if (enclosing === undefined || !writeRows.has(enclosing)) continue;
     for (let folder = parent; folder !== enclosing; folder = posix.dirname(folder)) {
       if (lookups.directoryIdentity(folder) !== undefined) pins.add(folder);
@@ -458,7 +553,7 @@ function applyBubblewrapRows(result: PosixFilesystemGrants, lookups: PosixPolicy
     ...denied.map((path) => [path, true] as const),
   ]) {
     const parent = posix.dirname(path);
-    const enclosing = nearestEnclosing(parent, enclosingRows, false);
+    const enclosing = nearestEnclosing(parent, enclosingRows, spellingKeys);
     const exists = lookups.exists(path);
     if (exists) (isDenied ? projectedDenied : projectedReadonly).push(path);
     if (enclosing === undefined || !writeRows.has(enclosing)) continue;
@@ -509,7 +604,10 @@ export function rankPosixContainerRows(
   return backend === "bubblewrap" ? applyBubblewrapRows(result, lookups) : result;
 }
 
-export { assertDenyOutcomes as _assertPosixDenyOutcomesForTest, rankRows as _rankPosixContainerRowsForTest };
+export {
+  assertDenyOutcomes as _assertPosixDenyOutcomesForTest, assertNoGrantUnderDeny as _assertNoPosixGrantUnderDenyForTest, enclosingFinder as _enclosingFinderForTest, keySetCovers as _keySetCoversForTest,
+  rankingPathKeys as _rankingPathKeysForTest, rankRows as _rankPosixContainerRowsForTest,
+};
 
 /** Whether the volume holding `path` folds case, measured on the first ancestor name with a letter. */
 export function posixPathFoldsCase(path: string): boolean {

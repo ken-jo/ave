@@ -46,7 +46,7 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
         data-testid="notification-bell" aria-label={t("notificationCenter.label", { approvals, unread: counts.unread })}
         title={listFailed ? formatIpcError(approvalState.error, undefined) : t("notificationCenter.title")}>
         <Bell className="h-4 w-4" aria-hidden="true" />
-        {counts.total > 0 && <Badge aria-hidden="true" data-testid="notification-bell-count" className="pointer-events-none absolute -right-1 -top-1 h-3.5 min-w-3.5 justify-center p-0 text-tiny leading-none">{counts.total}</Badge>}
+        {counts.total > 0 && <Badge aria-hidden="true" data-testid="notification-bell-count" className="pointer-events-none absolute -right-1 top-0 h-3.5 min-w-3.5 justify-center p-0 text-tiny leading-none">{counts.total}</Badge>}
         {(counts.error || listFailed) && <span data-testid="notification-bell-error" aria-hidden="true" className="pointer-events-none absolute bottom-0 right-0 h-2 w-2 rounded-full bg-destructive" />}
       </Button>
     </PopoverTrigger>

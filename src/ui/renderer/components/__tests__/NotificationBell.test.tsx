@@ -213,6 +213,10 @@ describe("ApprovalsBell", () => {
     const { api } = stubApi({ ok: true, items: ITEMS, total: 2, projects: PROJECTS });
     render(<NotificationBell history={history} workApprovals={{ api, onOpenItem: vi.fn(), onOpenAll: vi.fn() }} />);
     await waitFor(() => expect(screen.getByTestId("notification-bell-count")).toHaveTextContent("3"));
+    // The control sits flush with the window's top edge on macOS (the band is shifted up by the native resize inset), so a
+    // count raised above the 28px control is cut off there: it starts at the control's top, over the bell's shoulder.
+    expect(screen.getByTestId("notification-bell-count")).toHaveClass("top-0");
+    expect(screen.getByTestId("notification-bell-count").className).not.toMatch(/(^|\s)-top-/);
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/2.*1/);
     expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
     expect(screen.queryByTestId("notification-center")).toBeNull();

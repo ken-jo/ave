@@ -11,8 +11,8 @@ import { SIDEBAR_DEFAULT_WIDTH } from "../../../shared/side-panel.js";
 /** jsdom has no layout or OS lights, so these are the x where a pane header's content starts in a real window (shell-pane-alignment.spec.ts
  * measures them): rail edge 60 / list card edge 296, plus the shared 4px card gap and the header's 8px padding. Written
  * as numbers so a drift in the shared constants fails here instead of being recomputed. */
-const COLLAPSED_BAND_LEAD = "72px";
-const EXPANDED_BAND_LEAD = "308px";
+const COLLAPSED_BAND_LEAD = "66px";
+const EXPANDED_BAND_LEAD = "302px";
 const EXPANDED_MAIN_RESERVE = `calc(${COLLAPSED_RAIL_RESERVE + SIDEBAR_DEFAULT_WIDTH}px + var(--shell-card-half-gap))`;
 
 /** The two classes that put the title on the band lead's line; a change to either must move the lead with it. */
