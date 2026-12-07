@@ -45,6 +45,12 @@ export class Reorder extends Component<{
   children: ReactNode;
   /** Changing it starts a new population, which does not animate. */
   scopeKey?: string;
+  /**
+   * Whether an item arriving now belongs to the population the list opened on and only reached it late (a restored
+   * surface whose store took it after first paint). An update that brings one in is part of that first population and
+   * does not animate, as a scope change does not. Asked once per arrival.
+   */
+  restoredArrival?: (id: string) => boolean;
   className?: string;
   as?: "div" | "ul" | "ol";
 }> {
@@ -79,7 +85,14 @@ export class Reorder extends Component<{
     this.seeded.clear();
     if (!root || !snapshot) return;
     const current = items(root);
-    if (previous.scopeKey !== this.props.scopeKey || !this.live) {
+    // Every arrival is asked, whatever happens below (each restored one is claimed once); any restored one keeps the whole
+    // update still.
+    const restored = this.props.restoredArrival;
+    const restoredCame = restored !== undefined && current.map((node) => {
+      const id = node.getAttribute(FLIP_ID);
+      return id !== null && !snapshot.items.has(id) && !seeded.has(id) && restored(id);
+    }).some(Boolean);
+    if (previous.scopeKey !== this.props.scopeKey || !this.live || restoredCame) {
       this.live = current.length > 0;
       return;
     }

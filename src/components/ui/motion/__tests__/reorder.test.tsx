@@ -285,3 +285,25 @@ describe("selection plate and leaving rows", () => {
     expect(plate.style.visibility).toBe("hidden");
   });
 });
+
+/** A list whose arrivals `restored` may claim as part of the population it opened on. */
+function Restoring({ ids, restored }: { ids: string[]; restored: (id: string) => boolean }) {
+  return (
+    <Reorder scopeKey="s" restoredArrival={restored}>
+      {ids.map((id) => <div key={id} {...flipItem(id)}>{id}</div>)}
+    </Reorder>
+  );
+}
+
+describe("restored arrivals", () => {
+  it("keeps an update still when it brings in a restored item, and animates the next arrival", () => {
+    const pending = new Set(["restored-1", "restored-2"]);
+    const restored = (id: string) => pending.delete(id);
+    const view = render(<Restoring ids={["a"]} restored={restored} />);
+    view.rerender(<Restoring ids={["restored-1", "restored-2", "a"]} restored={restored} />);
+    expect(waapi.calls).toEqual([]);
+    expect(pending.size).toBe(0);
+    view.rerender(<Restoring ids={["new", "restored-1", "restored-2", "a"]} restored={restored} />);
+    expect(waapi.calls.map((call) => call.target.textContent)).toEqual(expect.arrayContaining(["new", "a"]));
+  });
+});

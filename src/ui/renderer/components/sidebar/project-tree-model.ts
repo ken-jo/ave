@@ -20,8 +20,15 @@ export function sessionEntryKey(sessionId: string): string {
   return `session:${sessionId}`;
 }
 
+const SURFACE_KEY_PREFIX = "surface:";
+
 function surfaceEntryKey(tabId: string): string {
-  return `surface:${tabId}`;
+  return `${SURFACE_KEY_PREFIX}${tabId}`;
+}
+
+/** The tab id of a surface row's tree key, or null for any other row. */
+export function surfaceTabIdOfKey(key: string): string | null {
+  return key.startsWith(SURFACE_KEY_PREFIX) ? key.slice(SURFACE_KEY_PREFIX.length) : null;
 }
 
 function sessionTime(session: SessionSummary): number {

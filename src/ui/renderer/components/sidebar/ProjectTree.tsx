@@ -33,6 +33,7 @@ import {
   sessionBranchExpanded,
   GROUP_PAGE_SIZE,
   sessionEntryKey,
+  surfaceTabIdOfKey,
   TREE_PAGE_SIZE,
   treeEntries,
   type TreeBucket,
@@ -41,6 +42,7 @@ import {
 import { SurfaceRow, TREE_ROW_FOCUS_CLASS, treeRowTone, type TreeRowProps } from "./SurfaceRow.js";
 import { SelectionPlate, plateRow, useListPlate } from "./SelectionPlate.js";
 import { Reorder, flipItem } from "../../../../components/ui/motion/reorder.js";
+import { claimRestoredArrival } from "../../preview/main-layout-restore.js";
 import { continuationGuides, TreeIndentGuides, treeGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
 
 /** What assistive tech reads for each family's glyph. */
@@ -523,6 +525,12 @@ export interface ProjectTreeProps {
  * under time headers, or every project as a folding group. It is one `role="tree"` with a roving tabindex: Tab enters at
  * one row and leaves in one step, and the arrow keys, Home and End, Enter, ⌥Enter, F2 and the menu key work the rows.
  */
+/** A surface row arriving because the saved layout put it back, not because something opened it (claimed once). */
+function restoredSurfaceArrival(key: string): boolean {
+  const tabId = surfaceTabIdOfKey(key);
+  return tabId !== null && claimRestoredArrival(tabId);
+}
+
 export function ProjectTree({
   selectedProject,
   projects,
@@ -1372,9 +1380,10 @@ export function ProjectTree({
         <SelectionPlate ref={plateRef} />
         {/* Conversations and surfaces move to their new place when the list reorders (a chat that just answered rises to
             the top), arrivals rise in and leavers fade out (Motion row 7). The list the window opens on, a project switch
-            the pane bindings arriving and the first session list arriving are each a new population: restored lists stay
-            still. */}
-        <Reorder scopeKey={`${selectedProject?.projectRoot ?? "*"}|${bindingsLoaded ? "bound" : "unbound"}|${sessionsLoaded ? "loaded" : "loading"}`} className="space-y-0.5">
+            the pane bindings arriving and the first session list arriving are each a new population, and so is an update
+            that brings in a surface the saved layout put back (its pane's store takes it after first paint): restored lists
+            stay still. */}
+        <Reorder scopeKey={`${selectedProject?.projectRoot ?? "*"}|${bindingsLoaded ? "bound" : "unbound"}|${sessionsLoaded ? "loaded" : "loading"}`} restoredArrival={restoredSurfaceArrival} className="space-y-0.5">
           {renderLines(lines)}
         </Reorder>
       </div>

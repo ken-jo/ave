@@ -16,6 +16,7 @@ import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import type { BrowserTabControlState, SessionTabBindingsState } from "../../../../shared/browser-surface.js";
 import type { MainSurface } from "../../preview/main-surfaces.js";
+import { noteRestoredArrivals, resetMainLayoutRestoreForTest } from "../../preview/main-layout-restore.js";
 import type { AveApi } from "../../types.js";
 import { BROWSER_FAVICON_DATA_URL, browserControlFixture } from "../../../../__tests__/support/browser-control-fixture.js";
 import { registerBrowserTabHost } from "../../preview/agent-browser-bridge.js";
@@ -2744,6 +2745,35 @@ describe("Sidebar session list motion (Motion row 7)", () => {
       } finally {
         cleanup();
         restore();
+      }
+    });
+  });
+
+  it("keeps the restored list still when the saved layout's surfaces land after the sessions", () => {
+    withMotion(false, (waapi) => {
+      const root = "C:\\Users\\example\\workspace\\ave-project\\ave";
+      const sessions = [sessionRow({ id: "restored-1", title: "R1", modifiedAt: at(0) })];
+      const surface = (tabId: string, kind: string, ordinal: number) =>
+        ({ tabId, kind, ordinal, url: kind === "browser" ? "http://127.0.0.1:1/" : null, projectRoot: root }) as unknown as MainSurface;
+      const restoredSurfaces = [surface("browser:restored-1", "browser", 1), surface("terminal:restored-2", "terminal", 2)];
+      noteRestoredArrivals(restoredSurfaces.map((each) => each.tabId));
+      // The sessions are in; the pane holding the saved side tabs has not taken them yet.
+      const { rerenderSidebar, restore, queryByTestId } = renderSidebar({ sessions, mainSurfaces: [] });
+      try {
+        expect(queryByTestId("sidebar-session-restored-1")).not.toBeNull();
+        rerenderSidebar({ sessions, mainSurfaces: restoredSurfaces });
+        expect(queryByTestId("sidebar-surface-terminal:restored-2")).not.toBeNull();
+        const entered = waapi.calls.filter((call) => call.keyframes[0]?.transform === "translateY(8px)");
+        expect(entered.map((call) => call.target.getAttribute("data-testid"))).toEqual([]);
+        expect(moved(waapi.calls)).toEqual([]);
+        // A surface opened after the restore still rises in.
+        rerenderSidebar({ sessions, mainSurfaces: [...restoredSurfaces, surface("terminal:later-3", "terminal", 3)] });
+        expect(waapi.calls.some((call) => call.keyframes[0]?.transform === "translateY(8px)"
+          && call.target.getAttribute("data-testid") === "sidebar-surface-tree-terminal:later-3")).toBe(true);
+      } finally {
+        cleanup();
+        restore();
+        resetMainLayoutRestoreForTest();
       }
     });
   });
