@@ -254,6 +254,35 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     },
   );
 
+  it.runIf(process.platform === "win32").each(["persistent", "global"] as const)(
+    "reuses an existing %s write approval for its original request",
+    async (scope) => {
+      const cwd = dir.toLowerCase().replaceAll("\\", "/");
+      const input = { path: "existing.txt", content: "approved content" };
+      const tool = new WriteFileTool();
+      const trustOrigin = "llm-tool-arg";
+      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
+      if (approvalMemory.kind !== "key") throw new Error("Expected file-write memory");
+      const project = captureApprovalWorkingDirectory(cwd);
+      await recordApproval(tool.name, canonicalStringify(input), tool.source, {
+        scope, decision: "allow", nlJustification: null, verdictAtApproval: "high",
+        riskCeilingAtApproval: "medium", trustOrigin,
+        ...(scope === "persistent" ? { projectCwd: project.path, workingDirectoryIdentity: project.identity } : {}),
+        approvalCacheKey: {
+          key: approvalCacheKey,
+          memoryKey: `file-write-path:${canonicalStringify({ scope: approvalMemory.scope, executionPlan: null })}`,
+        },
+      });
+      __resetSessionStoreForTest();
+
+      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
+      expect(await lookupUserDecision(tool.name, canonicalStringify(input), tool.source, "user-keyboard", identity, cwd)).toBeNull();
+      const { cards, run } = harness([tool], () => "deny-once", { reviewer: false });
+      expect((await run(tool.name, input, trustOrigin, cwd)).is_error).toBeUndefined();
+      expect(cards).toHaveLength(0);
+    },
+  );
+
   /** The real web_fetch identity (keys + schema), with the network stubbed out. */
   function webFetch(execute = vi.fn(async () => ({ output: "ok", isError: false }))) {
     const real = createWebFetchTool(vi.fn() as unknown as typeof fetch);

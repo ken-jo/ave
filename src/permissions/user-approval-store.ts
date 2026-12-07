@@ -118,7 +118,7 @@ export function captureFileWriteApprovalDirectory(executionCwd: string): { path:
 export interface ApprovalCacheKeyIdentity {
   readonly key?: string;
   readonly memoryKey?: string;
-  /** Previous lexical file-write spelling, used only to preserve old denials. */
+  /** Original file-write spelling for saved decisions keyed before native binding. */
   readonly legacyFileWritePath?: string;
   /** Retains restrictive argument decisions written before this scope had a policy key. */
   readonly scopeKind?: "mcp-tool";
@@ -544,11 +544,14 @@ export async function lookupUserDecision(
       if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(scoped, sessionId));
     }
   };
+  const fileWriteSuffix = (path: string): string => `:${canonicalStringify({ scope: { kind: "path", path }, executionPlan: null })}`;
+  const priorFileWriteKey = fileWritePath === undefined ? undefined
+    : memoryEntryKey(toolName, source, trustOrigin, "file-write-path" + fileWriteSuffix(fileWritePath));
   const checkedSpellings = new Set<string>();
   const addFileWriteSpelling = (path: string): void => {
     if (checkedSpellings.has(path)) return;
     checkedSpellings.add(path);
-    const suffix = `:${canonicalStringify({ scope: { kind: "path", path }, executionPlan: null })}`;
+    const suffix = fileWriteSuffix(path);
     for (const prefix of ["file-write-path", toolName]) {
       addDenyKeys((directory) => memoryEntryKey(toolName, source, trustOrigin, prefix + suffix, directory));
     }
@@ -631,7 +634,18 @@ export async function lookupUserDecision(
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);
   const run = runKey === undefined ? undefined : sessionStore.get(runEntryKey(unscopedKey, runKey));
   if (run && run.scope === "run" && run.runKey === runKey && run.decision === "allow" && !run.revokedAt && hasValidRiskProvenance(run)) return run;
-  return legacy ?? global;
+  if (legacy) return legacy;
+  if (priorFileWriteKey !== undefined) {
+    // Only the original spelling can reuse an old allow. The additional spellings above are deny-only.
+    const project = priorDirectoryIdentity === undefined ? null
+      : readActive(scopeToWorkingDirectory(priorFileWriteKey, priorDirectoryIdentity));
+    if (project?.scope === "persistent" && typeof project.projectCwd === "string" && isAbsolute(project.projectCwd)
+        && captureFileWriteApprovalDirectory(project.projectCwd)?.identity === workingDirectoryIdentity) return project;
+    if (global) return global;
+    const everywhere = readActive(globalEntryKey(priorFileWriteKey));
+    if (everywhere?.scope === "global") return everywhere;
+  }
+  return global;
 }
 
 /** Exact human re-adjudication memory. Evidence is historical; reuse checks identity and revocation only. */
