@@ -92,6 +92,7 @@
       "src/observation/__tests__/libreoffice-document-reads.native.test.ts",
       "src/observation/__tests__/libreoffice-installed.native.test.ts",
       "src/tools/__tests__/preview-document-process.test.ts",
+      "src/tools/__tests__/windows-verified-git-composition.test.ts",
       "src/tools/__tests__/xlsx-edit-journal-open.test.ts",
       "src/tools/__tests__/xlsx-edit-skill.test.ts",
       "test/scripts/ave-home-guard-bundle.test.ts",
