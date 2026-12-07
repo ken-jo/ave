@@ -70,7 +70,7 @@ function windowsShellPathViolation(path: string, label: string, effect: PathEffe
   };
   // Refuse short-name-like components even if they exist; alias replacement can change identity before execution.
   // Device namespaces, streams, and trimmed components have no authority until exact identity is known.
-  const pathPrefix = missingRevision !== undefined && (ordinary === missingRevision || ordinary.endsWith("/" + missingRevision))
+  const pathPrefix = missingRevision !== undefined && (ordinary === missingRevision || ordinary.endsWith(`/${missingRevision}`))
     ? components.slice(0, -missingRevision.split("/").length) : components;
   if (namespaced || normalized !== ordinary || pathPrefix.some(part => /~\d+(?:\.|$)/.test(part))) return {
     kind: "invalid-path",

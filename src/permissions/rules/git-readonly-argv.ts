@@ -35,8 +35,7 @@ const REVISION_QUERIES = new Set([
   "--show-toplevel", "--show-prefix", "--git-dir", "--absolute-git-dir",
   "--is-inside-work-tree", "--is-bare-repository",
 ]);
-const DIFF_OUTPUTS = new Set(["--name-only", "--name-status", "--raw"]);
-const DIFF_STAT_OUTPUTS = new Set(["--stat", "--numstat", "--shortstat"]);
+const DIFF_OUTPUTS = new Set(["--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--raw"]);
 const ENVIRONMENT_SELECTORS = /^(?:GIT_.*|PAGER|MANPAGER|LESS|LV|LD_.*|DYLD_.*|_RLD.*|LDR_.*|LIBPATH|SHLIB_PATH|GCONV_PATH|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|BASH_FUNC_.*|CDPATH|IFS|NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|NODE_USE_ENV_PROXY|PYTHON.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|SSH_ASKPASS|SSH_ASKPASS_REQUIRE|SSH_AUTH_SOCK|SSLKEYLOGFILE)$/i;
 
 function isRevision(value: string): boolean {
@@ -53,7 +52,7 @@ function isRevisionRange(value: string): boolean {
 }
 
 function historyOperands(command: "log" | "show", args: readonly string[]) {
-  let revisionIndex: number | undefined;
+  let revision: { index: number; value: string } | undefined;
   let count: string | undefined;
   let oneline = false;
   let noPatch = false;
@@ -71,56 +70,62 @@ function historyOperands(command: "log" | "show", args: readonly string[]) {
       const value = arg.startsWith("--max-count=") ? arg.slice("--max-count=".length) : args[++index];
       if (value === undefined || !/^(?:0|[1-9][0-9]{0,5})$/.test(value)) return null;
       count = value;
-    } else if (revisionIndex === undefined && (isRevision(arg) || (command === "log" && isRevisionRange(arg)))) {
-      revisionIndex = index;
+    } else if (revision === undefined && (isRevision(arg) || (command === "log" && isRevisionRange(arg)))) {
+      revision = { index, value: arg };
     } else {
       return null;
     }
   }
-  return { revisionIndex, count, oneline, noPatch, stat };
+  return { revision, count, oneline, noPatch, stat };
 }
 
 function historyArguments(command: "log" | "show", args: readonly string[]): readonly string[] | null {
   const operands = historyOperands(command, args);
-  if (operands === null || (command === "show" && (!operands.noPatch || operands.stat))) return null;
-  const { revisionIndex, count, oneline } = operands;
-  return [command, ...DIFF_ARGUMENTS, "--no-show-signature", "--no-patch", "--no-use-mailmap",
+  if (operands === null) return null;
+  const { revision, count, oneline, noPatch, stat } = operands;
+  if (command === "show" && ((!noPatch && revision === undefined) || (noPatch && stat))) return null;
+  const output = command === "log" || noPatch ? "--no-patch" : stat ? "--stat" : "--patch";
+  return [command, ...DIFF_ARGUMENTS, "--no-show-signature", output, "--no-use-mailmap",
     "--no-notes", "--no-decorate", "--date=default", "--encoding=UTF-8",
     ...(oneline ? ["--format=oneline", "--abbrev-commit"] : ["--format=medium"]),
-    ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revisionIndex === undefined ? [] : [args[revisionIndex]!]), "--"];
+    ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revision === undefined ? [] : [revision.value]), "--"];
 }
 
 function differenceOperands(args: readonly string[]) {
   const outputs = new Set<string>();
-  const revisionIndices: number[] = [];
+  const revisions: { index: number; value: string }[] = [];
   let range = false;
   for (const [index, arg] of args.entries()) {
-    if ((DIFF_OUTPUTS.has(arg) || DIFF_STAT_OUTPUTS.has(arg)) && !outputs.has(arg)) {
+    if (DIFF_OUTPUTS.has(arg) && !outputs.has(arg)) {
       outputs.add(arg);
-    } else if (!range && isRevision(arg) && revisionIndices.length < 2) {
-      revisionIndices.push(index);
-    } else if (revisionIndices.length === 0 && isRevisionRange(arg)) {
-      revisionIndices.push(index);
+    } else if (!range && isRevision(arg) && revisions.length < 2) {
+      revisions.push({ index, value: arg });
+    } else if (revisions.length === 0 && isRevisionRange(arg)) {
+      revisions.push({ index, value: arg });
       range = true;
     } else {
       return null;
     }
   }
-  return { outputs, revisionIndices, range };
+  return { outputs, revisions, range };
 }
 
 function differenceArguments(args: readonly string[]): readonly string[] | null {
   const operands = differenceOperands(args);
   if (operands === null) return null;
-  const { outputs, revisionIndices } = operands;
+  const { outputs, revisions, range } = operands;
   // Index reads can update shared-index timestamps; worktree reads can run clean filters.
-  if (outputs.size !== 1 || ![...outputs].every(output => DIFF_OUTPUTS.has(output)) || revisionIndices.length !== 2) return null;
-  return ["diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, ...outputs, ...revisionIndices.map(index => args[index]!), "--"];
+  if (outputs.size === 0 || (!range && revisions.length !== 2)) return null;
+  if (outputs.has("--raw") && (range || outputs.size > 1)) return null;
+  // The range form needs native merge-base semantics for three-dot comparisons.
+  const command = range ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
+  return [...command, ...DIFF_ARGUMENTS, ...outputs, ...revisions.map(revision => revision.value), "--"];
 }
 
 function verifiedRevisionIndex(args: readonly string[]): number | undefined {
   const index = args[1] === "--quiet" ? 2 : 1;
-  return args[0] === "--verify" && args.length === index + 1 && isRevision(args[index]!) ? index : undefined;
+  const value = args[index];
+  return args[0] === "--verify" && args.length === index + 1 && value !== undefined && isRevision(value) ? index : undefined;
 }
 
 function revisionArguments(args: readonly string[]): readonly string[] | null {
@@ -135,11 +140,20 @@ export function gitRevisionOperandIndices(argv: readonly string[]): ReadonlySet<
   const args = argv.slice(2, separator === -1 ? undefined : separator);
   const command = argv[1];
   if (command === "diff") {
-    return new Set(differenceOperands(args)?.revisionIndices.map(index => index + 2));
+    return new Set(differenceOperands(args)?.revisions.map(revision => revision.index + 2));
   }
-  const index = command === "log" || command === "show" ? historyOperands(command, args)?.revisionIndex
+  const index = command === "log" || command === "show" ? historyOperands(command, args)?.revision?.index
     : command === "rev-parse" ? verifiedRevisionIndex(args) : undefined;
   return new Set(index === undefined ? [] : [index + 2]);
+}
+
+/** An embedded tilde is literal in a bare revision, even though generic rule words reject it. */
+export function literalGitRevisionArgv(argv: (string | undefined)[], bareWords: readonly (string | undefined)[]): (string | undefined)[] {
+  if (argv[0] !== "git" || !argv.includes(undefined)) return argv;
+  const recovered = argv.map((word, index) => word ?? bareWords[index]);
+  if (!recovered.every((word): word is string => word !== undefined) || readOnlyGitArguments(recovered, true) === null) return argv;
+  const revisions = gitRevisionOperandIndices(recovered);
+  return argv.every((word, index) => word !== undefined || revisions.has(index)) ? recovered : argv;
 }
 
 function branchArguments(args: readonly string[]): readonly string[] | null {

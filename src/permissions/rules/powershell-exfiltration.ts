@@ -1,4 +1,5 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
 import { literalWord } from "../../shared/shell-analysis.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralShellArgument, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
@@ -568,6 +569,13 @@ function commandArgv(command: PsCommand): (string | null)[] | null {
   return command.tokens.length === 0 ? null : command.tokens.map((token) => literalWordValue(token) ?? null);
 }
 
+function literalCommandArgv(command: PsCommand): (string | undefined)[] {
+  const argv = command.tokens.map(literalWordValue);
+  if (argv[0] !== "git" || !argv.includes(undefined)) return argv;
+  return literalGitRevisionArgv(argv, command.tokens.map(token =>
+    token.kind === "word" && !token.quoted && token.nested.length === 0 && token.reason === undefined && !token.adjacent ? token.raw : undefined));
+}
+
 function ruleArgv(command: PsCommand): (string | null)[] | null {
   if (command.tokens[0]?.kind !== "word" || command.tokens[0].quoted) return null;
   const argv = command.tokens.map((token) => literalWordValue(token) === undefined ? null : token.raw);
@@ -667,7 +675,7 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
       analysis.visits.stages += 1;
       analysis.visits.staticNodes += 1;
       analysis.visits.staticTokens += command.tokens.length;
-      const argv = command.tokens.map(literalWordValue);
+      const argv = literalCommandArgv(command);
       analysis.visits.staticArguments += Math.max(0, argv.length - 1);
       const statement = stageIndex === 0 ? controlStatement(command, switchBody) : undefined;
       for (const token of command.tokens) {
@@ -1078,8 +1086,8 @@ export function literalStandalonePowerShellArgv(parsed: ParsedPowerShellCommand)
   if (parsed.analysisLimited || parsed.syntax.pipelines?.length !== 1 || !pipeline || !stage ||
       pipeline.stages.length !== 1 || pipeline.assign.length || pipeline.compound || pipeline.container ||
       stage.tokens[0]?.kind !== "word" || stage.tokens[0].quoted) return undefined;
-  const argv = commandArgv(stage);
-  if (!argv?.every((value): value is string => value !== null)) return undefined;
+  const argv = literalCommandArgv(stage);
+  if (!argv.every((value): value is string => value !== undefined)) return undefined;
   // Match the complete source using literal token lengths, with whitespace as the only delimiter.
   let rest = parsed.command.trim();
   for (const token of stage.tokens) {

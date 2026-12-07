@@ -58,7 +58,7 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
       skip("The fixture volume did not generate an 8.3 alias");
       return;
     }
-    expect(findShellPathPolicyViolation("git log " + alias, root, root, [], true)).toMatchObject({ kind: "invalid-path" });
+    expect(findShellPathPolicyViolation(`git log ${alias}`, root, root, [], true)).toMatchObject({ kind: "invalid-path" });
   });
 
   it("keeps dynamic, sensitive and ordinary file operands on their existing checks", () => {

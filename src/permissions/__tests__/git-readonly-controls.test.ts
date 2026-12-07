@@ -569,12 +569,37 @@ describe("native repository read controls", () => {
     await expect(inspectGitStatusIndex(repository.gitDirectory)).resolves.toBeUndefined();
   }));
 
+  it.each(["diff.fixture.textconv", "diff.fixture.command", "diff.external"])(
+    "disables %s for patch and stat output", control((key) => {
+      const helper = script("attribute-driver", 'printf "executed\\n" > "$CONTROL_MARKER"\ncat "$1"');
+      writeFileSync(join(cwd, ".gitattributes"), "alpha.txt diff=fixture\n");
+      configure(key, helper.helper);
+      const env = { CONTROL_MARKER: helper.marker };
+      const nativeOpt = key === "diff.fixture.textconv" ? "--textconv" : "--ext-diff";
+      succeed(native(["show", nativeOpt, "HEAD"], env));
+      expect(existsSync(helper.marker)).toBe(true);
+      unlinkSync(helper.marker);
+
+      for (const [args, output] of [
+        [["show", "HEAD"], "+changed"],
+        [["show", "--stat", "HEAD"], "2 files changed"],
+        [["diff", "--stat", "HEAD~1", "HEAD"], "2 files changed"],
+        [["diff", "--stat", "HEAD~1..HEAD"], "2 files changed"],
+        [["diff", "--stat", "HEAD~1...HEAD"], "2 files changed"],
+      ] as const) {
+        expect(succeed(guarded(checked(args), env))).toContain(output);
+        expect(existsSync(helper.marker)).toBe(false);
+      }
+    }),
+  );
+
   it("rejects cached split-index writes and preserves timestamps for every admitted command family", control(() => {
     expect(readOnlyGitArguments(["git", "diff", "--cached", "--name-only"])).toBeNull();
     expect(readOnlyGitArguments(["git", "diff", "--staged", "--raw", "HEAD"])).toBeNull();
     const cases = [
       ["log", "-n", "1"], ["log", "--oneline", "--max-count=1"], ["show", "--no-patch", "HEAD"],
       ["diff", "HEAD~1", "HEAD", "--name-only"], ["diff", "HEAD~1", "HEAD", "--name-status"], ["diff", "HEAD~1", "HEAD", "--raw"],
+      ["show", "HEAD"], ["diff", "--stat", "HEAD~1", "HEAD"], ["diff", "--stat", "HEAD~1..HEAD"], ["diff", "--stat", "HEAD~1...HEAD"],
       ["rev-parse", "--show-toplevel"], ["rev-parse", "--show-prefix"], ["rev-parse", "--git-dir"], ["rev-parse", "--absolute-git-dir"],
       ["rev-parse", "--is-inside-work-tree"], ["rev-parse", "--is-bare-repository"], ["rev-parse", "--verify", "HEAD"],
       ["branch", "--list"], ["branch", "--list", "--all"], ["branch", "--list", "--remotes"],

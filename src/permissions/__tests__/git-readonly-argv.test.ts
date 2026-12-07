@@ -27,6 +27,27 @@ describe("closed repository read arguments", () => {
     expect(gitRevisionOperandIndices(["git", "log", "HEAD~1", "--", "HEAD~2"])).toEqual(new Set([2]));
     expect(gitRevisionOperandIndices(["git", "log", "--", "HEAD~1"])).toEqual(new Set());
   });
+  it.each(["--stat", "--numstat", "--shortstat", "--name-only", "--name-status"])(
+    "owns %s for a revision pair or range", (output) => {
+      for (const revisions of [["A", "B"], ["A..B"], ["A...B"]]) {
+        const command = revisions.length === 1 ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
+        expect(readOnlyGitArguments(["git", "diff", output, ...revisions]))
+          .toEqual([...GLOBAL_ARGUMENTS, ...command, ...DIFF_ARGUMENTS, output, ...revisions, "--"]);
+      }
+    },
+  );
+  it("preserves the requested commit comparison output options", () => {
+    const outputs = ["--stat", "--numstat", "--shortstat", "--name-status"];
+    expect(readOnlyGitArguments(["git", "diff", ...outputs, "A", "B"]))
+      .toEqual([...GLOBAL_ARGUMENTS, "diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, ...outputs, "A", "B", "--"]);
+  });
+  it.each([
+    { inputs: ["HEAD~1"], revision: "HEAD~1", output: "--patch" },
+    { inputs: ["--stat", "HEAD"], revision: "HEAD", output: "--stat" },
+  ])("owns show $inputs with output $output", ({ inputs, revision, output }) => {
+    expect(readOnlyGitArguments(["git", "show", ...inputs]))
+      .toEqual([...GLOBAL_ARGUMENTS, "show", ...HISTORY_ARGUMENTS.map(arg => arg === "--no-patch" ? output : arg), "--format=medium", revision, "--"]);
+  });
   it.each([
     { input: ["git", "log"], output: ["log", ...HISTORY_ARGUMENTS, "--format=medium", "--"] },
     { input: ["git", "log", "--oneline", "-n", "3", "main..HEAD"], output: ["log", ...HISTORY_ARGUMENTS, "--format=oneline", "--abbrev-commit", "--max-count=3", "main..HEAD", "--"] },
@@ -66,7 +87,11 @@ describe("closed repository read arguments", () => {
     ["git", "diff", "main..HEAD", "--raw"], ["git", "diff", "HEAD", "main", "--name-only", "--output=out"],
     ["git", "diff", "HEAD", "main", "--name-only", "--ext-diff"], ["git", "diff", "--cached", "--raw", "--textconv"],
     ["git", "diff", "HEAD", "main", "--raw", "-Osecret"], ["git", "diff", "HEAD", "main", "--raw", "--", "file"],
-    ["git", "show"], ["git", "show", "HEAD"], ["git", "show", "--no-patch", "HEAD:file"],
+    ["git", "diff", "--cached"], ["git", "diff", "--staged"],
+    ["git", "diff", "HEAD"], ["git", "diff", "--stat", "HEAD"], ["git", "diff", "--stat", "HEAD", "--", "src/x.ts"],
+    ["git", "diff", "--output=x", "A", "B"], ["git", "diff", "--stat", "A", "B", "--"],
+    ["git", "show"], ["git", "show", "--no-patch", "HEAD:file"], ["git", "show", "HEAD", "--"],
+    ["git", "show", "--output=x", "HEAD"], ["git", "show", "--ext-diff", "HEAD"], ["git", "show", "--textconv", "HEAD"],
     ["git", "show", "--no-patch", "HEAD", "--show-signature"], ["git", "log", "--format=%G?"],
     ["git", "log", "--pretty=custom"], ["git", "log", "--use-mailmap"], ["git", "log", "--notes"],
     ["git", "log", "--output=out"], ["git", "-c", "core.pager=x", "log"], ["git", "-c", "core.pager=x", "--no-pager", "log"], ["git", "log", "--walk-reflogs"], ["git", "log", "HEAD", "main"],
