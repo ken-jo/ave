@@ -14,10 +14,10 @@ let contentHeight = 32;
 const scrollHeight = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get");
 afterEach(() => scrollHeight.mockReset());
 
-function Field({ text }: { text: string }) {
+function Field({ text, placeholder }: { text: string; placeholder?: string }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   useTextareaGrow(ref, text);
-  return <textarea ref={ref} value={text} readOnly data-testid="field" />;
+  return <textarea ref={ref} value={text} placeholder={placeholder} readOnly data-testid="field" />;
 }
 
 describe("useTextareaGrow", () => {
@@ -92,5 +92,21 @@ describe("useTextareaGrow — only typing moves", () => {
     } finally {
       globalThis.ResizeObserver = original;
     }
+  });
+});
+
+describe("useTextareaGrow — the placeholder never sizes the field", () => {
+  it("keeps an empty field one line tall under a placeholder that wraps, so a busy turn's longer hint shifts nothing", () => {
+    // The browser counts a wrapping placeholder in `scrollHeight`; the field sizes to what was typed.
+    scrollHeight.mockImplementation(function (this: HTMLTextAreaElement) {
+      return this.value === "" && this.placeholder.length > 20 ? 49 : 32;
+    });
+    const { getByTestId, rerender } = render(<Field text="" placeholder="Will be added to the message queue (interrupt immediately)" />);
+    const field = getByTestId("field") as HTMLTextAreaElement;
+    expect(field.style.height).toBe("32px");
+    expect(field.placeholder).toBe("Will be added to the message queue (interrupt immediately)");
+    rerender(<Field text="sent" placeholder="Will be added to the message queue (interrupt immediately)" />);
+    rerender(<Field text="" placeholder="Will be added to the message queue (interrupt immediately)" />);
+    expect(field.style.height).toBe("32px");
   });
 });

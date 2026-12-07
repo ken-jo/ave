@@ -6,7 +6,8 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
  * Only typing moves (Motion row 13): when the new text came from an `input` event on the field, the height starts from
  * where it was, so the `.ave-composer-grow` transition runs from there. Every other change is set at once: the first
  * height (first paint never moves), a restored draft or a session switch (a switch does not animate), and a width change
- * that re-wraps the text. The field is measured collapsed to `auto` with its transition off, so measuring never animates.
+ * that re-wraps the text. The field is measured collapsed to `auto` with its transition off, so measuring never animates,
+ * and without its placeholder when empty, so the hint never sizes it.
  */
 export function useTextareaGrow(ref: RefObject<HTMLTextAreaElement | null>, text: string): void {
   const typed = useRef(false);
@@ -43,7 +44,12 @@ function sizeToContent(field: HTMLTextAreaElement, animate: boolean): void {
   const from = field.style.height;
   field.style.transition = "none";
   field.style.height = "auto";
+  // The browser counts a wrapping placeholder in `scrollHeight`; the field sizes to what was typed, so a longer hint
+  // (a busy turn's queue hint) never grows an empty field.
+  const placeholder = field.placeholder;
+  if (field.value === "" && placeholder) field.placeholder = "";
   const target = `${field.scrollHeight}px`;
+  if (field.placeholder !== placeholder) field.placeholder = placeholder;
   if (animate && from && from !== target) {
     // Put the old height back and commit it while the transition is off, then let the new one transition from it.
     field.style.height = from;
