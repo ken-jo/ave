@@ -2,7 +2,8 @@ import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderApp } from "../../../../test/renderer/render-app.js";
-import { clearQueueStoreHandle, deferred, getQueueStore, submitChatMessage } from "../../../../test/renderer/helpers.js";
+import { approvalRequest, clearQueueStoreHandle, deferred, getQueueStore, submitChatMessage } from "../../../../test/renderer/helpers.js";
+import { MOCK_DEFAULT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 
 describe("ChatView message queue (enqueue while streaming → drains after)", () => {
@@ -50,6 +51,44 @@ describe("ChatView message queue (enqueue while streaming → drains after)", ()
       pendingSend.resolve({ ok: true });
       await Promise.resolve();
     });
+  });
+
+  it("keeps holding a queued row while a view covers the conversation, and delivers it once the child's approval settles", async () => {
+    const pendingSend = deferred<{ ok: true }>();
+    const { container, api, emitChatStream, emitApproval, emitApprovalSettled, emitViewActivate, emitAgentSpawnEvent } = await renderApp({
+      hasApiKey: true,
+      aveEnv: { isDev: true, isE2E: true },
+    });
+    const docks = () => container.querySelectorAll('[data-testid="approval-dock"]').length;
+    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    await submitChatMessage(container, "첫 질문");
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getQueueStore()).toBeDefined());
+    await submitChatMessage(container, "대기 중 추가 요청");
+    await waitFor(() => expect(getQueueStore()?.size()).toBe(1));
+
+    // A background child this conversation spawned parks on an approval; it outlives the parent's turn.
+    await act(async () => {
+      emitAgentSpawnEvent({ spawnId: "held-child", type: "start", taskState: "TASK_STATE_SUBMITTED", title: "Child",
+        parentSessionId: MOCK_DEFAULT_SESSION_ID, childSessionId: "sub-held-child" });
+    });
+    await act(async () => { emitApproval(approvalRequest({ id: "req-child", sessionId: "sub-held-child" })); });
+    await waitFor(() => expect(docks()).toBe(1));
+    await act(async () => { emitChatStream({ type: "done" }); });
+    // Settings covers the conversation, so the card moves to the pane's settle slot; the approval is still live.
+    await act(async () => { emitViewActivate("settings"); });
+    await waitFor(() => expect(container.querySelector('[data-testid="chat-surface"]')?.getAttribute("data-visible")).toBe("false"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(docks()).toBe(1);
+    expect(api.chatSend).toHaveBeenCalledTimes(1);
+    expect(getQueueStore()?.size()).toBe(1);
+
+    await act(async () => { emitApprovalSettled("req-child"); });
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(2));
+    expect(api.chatSend.mock.calls[1][0]).toContain("대기 중 추가 요청");
+    expect(api.chatSend.mock.calls[1][2]).toBe("queue-auto");
+
+    await act(async () => { pendingSend.resolve({ ok: true }); await Promise.resolve(); });
   });
 
   it("retains a refused queue-auto row without restoring it into the composer or duplicating a pending drain", async () => {

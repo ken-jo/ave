@@ -1147,6 +1147,7 @@ export function ChatGroupSession({
         onResolveAskQuestion={dismissAskQuestion}
         approvalSentenceInterceptSubmit={env.approvalSentenceInterceptSubmit}
         pendingApprovals={pendingApprovals}
+        queueHeld={ownedApprovals.length > 0}
         sideChatPendingAnswer={sideChatPendingAnswer}
         sideChatWorking={sideChat?.streaming ?? false}
         plugins={env.plugins}
