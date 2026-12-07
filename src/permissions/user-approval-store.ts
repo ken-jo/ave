@@ -136,11 +136,12 @@ export function approvalCacheKeyIdentity(
       throw new Error("Tool approval memory identity does not match its scope");
     }
   }
+  const fileWriteKey = (path: string): string =>
+    FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path }, executionPlan: null });
   const fileWritePath = process.platform === "win32" && memory.scope.kind === "path"
-    && memory.key.startsWith(FILE_WRITE_MEMORY_PREFIX) ? memory.scope.path : undefined;
+    && memory.key === fileWriteKey(memory.scope.path) ? memory.scope.path : undefined;
   const driveVariantKey = (path: string | undefined): string | undefined =>
-    path === undefined || path === fileWritePath ? undefined
-      : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path }, executionPlan: null });
+    path === undefined || path === fileWritePath ? undefined : fileWriteKey(path);
   const canonicalMemoryKey = driveVariantKey(fileWritePath === undefined ? undefined : uppercaseDriveLetter(fileWritePath));
   const lowercaseDriveMemoryKey = driveVariantKey(fileWritePath?.replace(/^[A-Z]:(?=[/\\])/u, (drive) => drive.toLowerCase()));
   return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
@@ -469,22 +470,22 @@ export async function lookupUserDecision(
   const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey, workingDirectoryIdentity);
   // Rows that may only ever restrict this lookup, never allow it: - the unscoped key: existing unscoped denials retain their original scope and precedence; no legacy allow is migrated or widened. - for a target-wide identity, the rows the same invocation has under the args(+policy key) formula. An exact deny saved before the tool opted in keeps blocking; an old allow (identical-input only) is ignored.
   const denyOnlyKeys = new Set<string>();
+  const memoryKeyVariants = [approvalCacheKey?.canonicalMemoryKey, approvalCacheKey?.lowercaseDriveMemoryKey]
+    .filter((memoryKey): memoryKey is string => memoryKey !== undefined);
   const unscopedKey = entryKey(toolName, args, source, trustOrigin, approvalCacheKey);
   if (unscopedKey !== key) denyOnlyKeys.add(unscopedKey);
   if (approvalCacheKey?.memoryKey !== undefined) {
     // Old per-tool path denies remain restrictive; old allows never widen to the shared identity.
-    if (source === "builtin" && approvalCacheKey.memoryKey.startsWith("file-write-path:")
+    if (source === "builtin" && approvalCacheKey.memoryKey.startsWith(FILE_WRITE_MEMORY_PREFIX)
       && FILE_WRITE_TOOLS.includes(toolName)) {
-      const legacyMemoryKey = toolName + approvalCacheKey.memoryKey.slice("file-write-path".length);
-      const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
-      denyOnlyKeys.add(legacyUnscopedKey);
-      denyOnlyKeys.add(globalEntryKey(legacyUnscopedKey));
-      if (workingDirectoryIdentity !== undefined) {
-        const legacyProjectKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey, workingDirectoryIdentity);
+      for (const memoryKey of [approvalCacheKey.memoryKey, ...memoryKeyVariants]) {
+        const legacyMemoryKey = toolName + ":" + memoryKey.slice(FILE_WRITE_MEMORY_PREFIX.length);
+        const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
+        const legacyProjectKey = scopeToWorkingDirectory(legacyUnscopedKey, workingDirectoryIdentity);
+        denyOnlyKeys.add(legacyUnscopedKey);
+        denyOnlyKeys.add(globalEntryKey(legacyUnscopedKey));
         denyOnlyKeys.add(legacyProjectKey);
         if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(legacyProjectKey, sessionId));
-      } else if (sessionId !== undefined) {
-        denyOnlyKeys.add(conversationEntryKey(legacyUnscopedKey, sessionId));
       }
     }
     // Server tools had no policy key before per-tool scopes. Keep those exact
@@ -508,11 +509,11 @@ export async function lookupUserDecision(
   const globalKey = globalEntryKey(unscopedKey);
   // Probe the original spelling first, then the canonical and legacy spellings.
   const savedKeys = [key, globalKey];
-  for (const memoryKey of [approvalCacheKey?.canonicalMemoryKey, approvalCacheKey?.lowercaseDriveMemoryKey]) {
-    if (memoryKey === undefined) continue;
+  for (const memoryKey of memoryKeyVariants) {
     const variantUnscopedKey = entryKey(toolName, args, source, trustOrigin, { ...approvalCacheKey, memoryKey });
     const variantKey = scopeToWorkingDirectory(variantUnscopedKey, workingDirectoryIdentity);
     if (variantUnscopedKey !== variantKey) denyOnlyKeys.add(variantUnscopedKey);
+    if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(variantKey, sessionId));
     savedKeys.push(variantKey, globalEntryKey(variantUnscopedKey));
   }
   const keys = [...denyOnlyKeys, ...savedKeys];

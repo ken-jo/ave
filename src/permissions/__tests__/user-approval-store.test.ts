@@ -733,6 +733,29 @@ describe("shared builtin file-write path memory", () => {
     },
   );
 
+  it.runIf(process.platform === "win32").each(["persistent", "global"] as const)(
+    "honors a lowercase-drive per-tool deny against a shared allow at %s scope",
+    async (scope) => {
+      const path = join(TEST_HOME, "Note.txt").replace(/^[a-z]:/u, drive => drive.toUpperCase());
+      const lowerPath = path.replace(/^[A-Z]:/u, drive => drive.toLowerCase());
+      const approval = {
+        ...allow, scope, sessionId: undefined,
+        ...(scope === "persistent" ? { workingDirectoryIdentity: captureApprovalWorkingDirectory(TEST_HOME).identity } : {}),
+      };
+      await recordApproval("edit_file", '{"oldText":"a"}', "builtin", {
+        ...approval, decision: "deny", approvalCacheKey: pathMemory(lowerPath, "edit_file"),
+      });
+      const { memoryKey } = pathMemory(lowerPath);
+      await recordApproval("write_file", '{"content":"b"}', "builtin", {
+        ...approval, approvalCacheKey: { memoryKey },
+      });
+      __resetSessionStoreForTest();
+
+      const hit = await lookupUserDecision("edit_file", '{"oldText":"b"}', "builtin", "user-keyboard", pathMemory(path), TEST_HOME, SESSION);
+      expect(hit).toMatchObject({ scope, decision: "deny", toolName: "edit_file" });
+    },
+  );
+
   it.each(["session", "persistent", "global"] as const)("preserves old per-tool path denies at %s scope", async (scope) => {
     const path = join(TEST_HOME, "target.txt");
     await recordApproval("edit_file", '{}', "builtin", {
