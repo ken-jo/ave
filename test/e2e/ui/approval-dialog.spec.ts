@@ -312,6 +312,23 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(dock).toBeVisible();
   await expect(panel).toHaveAttribute('data-approval-request-id', 'approval-dock-e2e');
   await composerTextarea.fill('');
+  // A queued row is held too: its Send now stays disabled while the card waits, and a forced click sends nothing.
+  await mainWindow.waitForFunction(
+    () => typeof (window as unknown as { __ave_message_queue_store__?: { add?: unknown } })
+      .__ave_message_queue_store__?.add === "function",
+  );
+  await mainWindow.evaluate(() => {
+    (window as unknown as { __ave_message_queue_store__: { add: (text: string) => void } })
+      .__ave_message_queue_store__.add('queued while the card waits');
+  });
+  const queuedRow = composerDock.getByTestId('message-queue-row');
+  const sendNow = queuedRow.getByTestId('message-queue-row-send-now-button');
+  await expect(queuedRow).toHaveCount(1);
+  await expect(composerDock.getByTestId('message-queue-held-by-approval')).toBeVisible();
+  await expect(sendNow).toBeDisabled();
+  await sendNow.dispatchEvent('click');
+  await expect(queuedRow).toHaveCount(1);
+  await expect(userMessages).toHaveCount(userMessagesBefore);
   await panel.focus();
   await expect(panel).toBeFocused();
 
@@ -359,6 +376,12 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(firstQuestionChoice).toBeFocused();
   await expect(composerDock).not.toHaveAttribute('inert', '');
   await expect(composerDock).not.toHaveAttribute('aria-hidden', 'true');
+  // The decision releases the hold: the row is still queued and Send now is live again.
+  await expect(queuedRow).toHaveCount(1);
+  await expect(sendNow).toBeEnabled();
+  await expect(composerDock.getByTestId('message-queue-held-by-approval')).toHaveCount(0);
+  await queuedRow.getByTestId('message-queue-row-remove-button').click();
+  await expect(queuedRow).toHaveCount(0);
 
   await withPageWindow(app, mainWindow,(win, sid) => {
     win.webContents.send('ave:approval:request', {
@@ -542,27 +565,40 @@ test('an ask that names no conversation is a lane card that covers no composer',
   await expect(lane).toHaveCount(0);
 });
 
-test('a short split pane keeps the covering dock and a lane approval apart, every decision on top', async ({
+
+test('a short split pane keeps a lane approval above a covering shell dock whose footer scrolls, every decision on top', async ({
   app,
   mainWindow,
 }) => {
   const sessionId = await currentSessionId(mainWindow);
-  // Split into two rows while the window has room, then shrink it so each row sits at the pane height floor:
-  // too short to stack the card above its composer.
-  await setWindowSize(app, 1200, 760, mainWindow);
-  await mainWindow.getByTestId('pane-split').first().click();
-  await mainWindow.getByTestId('pane-split-column').click();
-  await expect(mainWindow.getByTestId('pane')).toHaveCount(2);
-  await setWindowSize(app, 1200, 620, mainWindow);
+  // A canvas under SINGLE_TILE_ENTER_WIDTH shows one tile at a time, and a 1200px window with the sidebar open sits right at
+  // it, so work at 1440. Stack two rows while the window has room, split the top row in two so its pane is too narrow to
+  // seat a lane card beside the dock, then shrink the window so each row sits at the pane height floor.
+  await setWindowSize(app, 1440, 860, mainWindow);
+  const skipTour = mainWindow.getByTestId('spotlight-tour:skip');
+  if (await skipTour.isVisible()) await skipTour.click();
+  const panes = liveByTestId(mainWindow, 'pane');
+  await liveByTestId(mainWindow, 'pane-split').first().click();
+  await liveByTestId(mainWindow, 'pane-split-column').click();
+  await expect(panes).toHaveCount(2);
+  await panes.first().getByTestId('pane-split').click();
+  await liveByTestId(mainWindow, 'pane-split-row').click();
+  await expect(panes).toHaveCount(3);
+  await setWindowSize(app, 1440, 612, mainWindow);
 
-  await withPageWindow(app, mainWindow, (win, sid) => {
+  // A shell ask with a long project root wraps its scope footer over several lines.
+  const projectRoot = `/workspace/${'very-long-workspace-folder-name-that-wraps/'.repeat(6)}repo`;
+  await withPageWindow(app, mainWindow, (win, input) => {
     win.webContents.send('ave:approval:request', {
-      id: 'approval-dock-short-pane-e2e', sessionId: sid, category: 'tool', kind: 'tool',
-      toolName: 'read_file', toolCategory: 'read', source: 'builtin', trustOrigin: 'user-keyboard',
-      args: { path: 'C:\\workspace\\approval-dock-short-pane-e2e.txt' },
-      reason: 'short pane dock fixture', createdAt: Date.now(), requireExplicit: false,
+      id: 'approval-dock-short-pane-e2e', sessionId: input.sid, category: 'tool', kind: 'tool',
+      toolName: 'bash', toolCategory: 'shell', source: 'builtin', trustOrigin: 'user-keyboard',
+      args: { command: 'ls -l sub' }, reason: 'short pane dock fixture', createdAt: Date.now(), requireExplicit: false,
+      shellRule: {
+        dialect: 'bash', exactRule: 'Bash(ls -l sub)', denyRule: 'Bash(ls -l sub)', denyAllowed: true,
+        projectCwd: input.root, projectRoot: input.root, sessionAllowed: true, persistentAllowed: true,
+      },
     });
-  }, sessionId);
+  }, { sid: sessionId, root: projectRoot });
   const dock = mainWindow.getByTestId(TEST_IDS.approvalDock);
   await expect(dock).toBeVisible();
   const pane = mainWindow.getByTestId('pane').filter({ has: dock });
@@ -575,7 +611,7 @@ test('a short split pane keeps the covering dock and a lane approval apart, ever
     win.webContents.send('ave:approval:request', {
       id: 'approval-lane-short-pane-e2e', category: 'tool', kind: 'tool',
       toolName: 'read_file', toolCategory: 'read', source: 'builtin', trustOrigin: 'user-keyboard',
-      args: { path: 'C:\\workspace\\approval-lane-short-pane-e2e.txt' },
+      args: { path: '/workspace/approval-lane-short-pane-e2e.txt' },
       reason: 'short pane lane fixture', createdAt: Date.now(), requireExplicit: false,
     });
   });
@@ -583,28 +619,51 @@ test('a short split pane keeps the covering dock and a lane approval apart, ever
   await expect(laneCard).toBeVisible();
   await expect(dock).toHaveAttribute('data-approval-dock-placement', 'over-composer');
   await expect(composerDock).toHaveAttribute('inert', '');
-  // The two never overlap, and each card's decisions come into reach by scrolling that card alone.
-  await expect.poll(() => mainWindow.evaluate((ids) => {
+
+  // The lane sits wholly above the dock, the dock's footer needs scrolling, and the command still reads in the evidence box
+  // before anything scrolls.
+  await expect.poll(() => mainWindow.evaluate(() => {
     const dockRoot = document.querySelector<HTMLElement>('[data-testid="approval-dock"]');
     const lane = document.querySelector<HTMLElement>('[data-testid="approval-lane-card"]');
-    if (!dockRoot || !lane) return 'missing card';
+    const body = dockRoot?.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
+    const command = body?.querySelector<HTMLElement>('[data-testid="approval-action-primary"]');
+    if (!dockRoot || !lane || !body || !command) return 'missing element';
     const dockRect = dockRoot.getBoundingClientRect();
     const laneRect = lane.getBoundingClientRect();
-    const overlaps = laneRect.bottom > dockRect.top && laneRect.top < dockRect.bottom
-      && laneRect.right > dockRect.left && laneRect.left < dockRect.right;
-    if (overlaps) return 'lane overlaps dock';
-    for (const card of [dockRoot, lane]) {
-      for (const id of ids) {
-        const button = card.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-        if (!button) return `missing ${id}`;
-        button.scrollIntoView({ block: 'nearest' });
-        const rect = button.getBoundingClientRect();
-        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        if (hit === null || !(hit === button || button.contains(hit))) return `${card.dataset.testid} ${id} covered`;
-      }
+    if (laneRect.bottom > dockRect.top + 1) return `lane bottom ${laneRect.bottom} below dock top ${dockRect.top}`;
+    if (dockRoot.scrollHeight <= dockRoot.clientHeight + 1) return 'dock footer fits without scrolling';
+    if (body.clientHeight < 64) return `evidence viewport ${body.clientHeight}px`;
+    const bodyRect = body.getBoundingClientRect();
+    const commandRect = command.getBoundingClientRect();
+    const visibleTop = Math.max(bodyRect.top, dockRect.top);
+    const visibleBottom = Math.min(bodyRect.bottom, dockRect.bottom);
+    if (commandRect.top < visibleTop - 1 || commandRect.bottom > visibleBottom + 1) return 'command clipped';
+    const hit = document.elementFromPoint(commandRect.left + Math.min(commandRect.width, 8) / 2, commandRect.top + commandRect.height / 2);
+    return hit !== null && command.contains(hit) ? 'ok' : 'command covered';
+  })).toBe('ok');
+
+  // Each card's decisions come into reach by wheeling over that card alone; past the evidence's end the wheel carries on to
+  // the card's own scroll.
+  for (const card of [dock, laneCard]) {
+    const box = await card.boundingBox();
+    if (box === null) throw new Error('approval card has no box');
+    for (const id of DECISION_BUTTON_IDS) {
+      const button = card.getByTestId(id);
+      await expect(button).toHaveCount(1);
+      await expect.poll(async () => {
+        const onTop = await button.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return hit !== null && (hit === element || element.contains(hit));
+        });
+        if (!onTop) {
+          await mainWindow.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          await mainWindow.mouse.wheel(0, 60);
+        }
+        return onTop;
+      }).toBe(true);
     }
-    return 'ok';
-  }, DECISION_BUTTON_IDS)).toBe('ok');
+  }
 
   await laneCard.getByTestId(TEST_IDS.denyButton).click();
   await expect(laneCard).toHaveCount(0);
