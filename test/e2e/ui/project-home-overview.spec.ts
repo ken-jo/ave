@@ -561,6 +561,20 @@ test("the project home shows where to start, the recent chats, what needs you, w
   await expect(page.getByTestId(`sidebar-session-${chatId}`)).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("composer-textarea").first()).toHaveValue("하던 일을 이어서 하자.");
 
+  // A draft the user left in that chat is theirs: the start keeps it as it is and puts the caret there. The draft is written,
+  // then parked by starting another chat in the same tile, and restored when the start reopens the chat.
+  const composer = page.getByTestId("composer-textarea").first();
+  await composer.fill("내가 쓰던 초안: 환불 지연 재현 절차");
+  await page.getByTestId("sidebar-project-home").click();
+  await page.getByTestId("project-home").getByTestId("project-home-new-chat").click();
+  await expect(page.getByTestId(`sidebar-session-${chatId}`)).not.toHaveAttribute("aria-current", "page");
+  await expect(composer).toHaveValue("");
+  await page.getByTestId("sidebar-project-home").click();
+  await page.getByTestId("project-home").locator("[data-testid='home-start-chip'][data-chip='latest-chat']").click();
+  await expect(page.getByTestId(`sidebar-session-${chatId}`)).toHaveAttribute("aria-current", "page");
+  await expect(composer).toHaveValue("내가 쓰던 초안: 환불 지연 재현 절차");
+  await expect(composer).toBeFocused();
+
   writeFileSync(join(out, "project-home.json"), `${JSON.stringify(measured, null, 2)}\n`);
   console.log(`[project-home] ${JSON.stringify(measured)}`);
 });

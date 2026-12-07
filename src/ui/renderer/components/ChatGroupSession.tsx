@@ -4,7 +4,7 @@ import type { RewindMode } from "../../../shared/code-rewind.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { isComposerDraftEmpty, parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
+import { isComposerDraftEmpty, offerComposerText as offerComposerTextTo, parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import type { ResolvedOutputTokenLimit, RouteInputModalities } from "../../../shared/context-budget.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
 import { GalleryVerticalEnd, PanelRightClose, PanelRightOpen } from "lucide-react";
@@ -974,6 +974,15 @@ export function ChatGroupSession({
     turnEnd.dropSettled(unanswered.map((req) => req.id));
   }), [api]);
 
+  // The project home's continue-chat start offers text here; a draft the user left is never replaced (offerComposerText).
+  const [composerFocusRequest, setComposerFocusRequest] = useState(0);
+  const offerComposerText = useCallback((text: string) => {
+    const offered = offerComposerTextTo(composerDraftRef.current, text);
+    if (offered.filled) setComposerDraft(offered.draft);
+    setComposerFocusRequest((count) => count + 1);
+    return offered.filled;
+  }, [composerDraftRef, setComposerDraft]);
+
   useRegisterChatGroupSession(registry, chatGroupId, {
     entries, streaming, hidden, paneHidden,
     askQuestions, resolveAskQuestion: dismissAskQuestion,
@@ -986,6 +995,7 @@ export function ChatGroupSession({
     currentSessionProject,
     loadSession: async (sessionId: string) => (await handleLoadSessionAndRefresh(sessionId)) !== false,
     prefillComposer: setQuestion,
+    offerComposerText,
     stageAppMessage,
     appendSystemEntry,
     startNewChat,
@@ -1069,6 +1079,7 @@ export function ChatGroupSession({
     onOpenRoutine: env.onOpenRoutine,
     memoryFix: memoryFix?.sessionId === currentSessionId ? memoryFix.memory : null,
     onDismissMemoryFix: dismissMemoryFix,
+    composerFocusRequest,
     ...env.search,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     llmContextWindow: env.llmContextWindow, llmInputLimit: env.llmInputLimit,
@@ -1091,7 +1102,7 @@ export function ChatGroupSession({
     llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
   }), [
     entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
-    question, composerDraft, currentSessionId, hidden, env, memoryFix, dismissMemoryFix,
+    question, composerDraft, currentSessionId, hidden, env, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
     attachments, costEstimate, costBadgeClass,

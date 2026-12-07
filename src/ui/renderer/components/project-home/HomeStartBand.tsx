@@ -38,8 +38,8 @@ function startChipText(chip: StartChip, t: Translate, now: number): { prompt: st
 /**
  * The home's start band: an input that opens a new chat in the project with what was typed in its composer (the same new-chat
  * path as 새 대화; nothing is sent until the user sends it there), and the recommended starts under it. A chip fills the input
- * and never sends, except the latest-chat chip: it reopens that chat with a draft in its own composer, since a new chat would
- * know nothing of it. With no chips the band is the input alone.
+ * and never sends, except the latest-chat chip: it reopens that chat and offers a draft to its own composer (a new chat would know
+ * nothing of it); a draft the user left there is kept as it is. With no chips the band is the input alone.
  */
 export function HomeStartBand({ chips, inDefaultProject, now, onStart, onContinueChat }: {
   chips: readonly StartChip[];

@@ -68,6 +68,8 @@ export interface ChatContextValue {
   /** The memory this conversation was opened to fix ("Ave 에게 고치기"), shown above the composer until sent. */
   memoryFix: MemoryFixTarget | null;
   onDismissMemoryFix: () => void;
+  /** Bumped when something outside the composer asks for the caret there (an offered draft); the composer focuses on each bump. */
+  composerFocusRequest?: number;
 
   searchOpen: boolean;
   searchQuery: string;

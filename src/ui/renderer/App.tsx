@@ -376,8 +376,8 @@ export function App() {
 
   const [pendingSessionDrop, setPendingSessionDrop] =
     useState<{ chatGroupId: string; sessionId: string } | null>(null);
-  // Text for a reopened conversation's composer (the home's latest-chat start), put there once a tile holds that conversation: a
-  // tile restores the conversation's own parked draft as it switches, so text written before then would be replaced.
+  // Text offered to a reopened conversation's composer (the home's latest-chat start), once a tile holds that conversation: the
+  // tile restores the conversation's own parked draft as it switches, and an offer never replaces a draft the user left.
   const [pendingComposerText, setPendingComposerText] = useState<{ sessionId: string; text: string } | null>(null);
   // New Chat with an opening draft beside a busy tile: started in the adopted tile once it publishes its handle.
   const [pendingNewChatOpening, setPendingNewChatOpening] = useState<{
@@ -505,7 +505,7 @@ export function App() {
     const holder = tileHoldingSession(tileSessions, pendingComposerText.sessionId);
     const tile = holder && chatGroupSessions.read(holder.chatGroupId);
     if (!tile) return;
-    tile.prefillComposer(pendingComposerText.text);
+    tile.offerComposerText(pendingComposerText.text);
     setPendingComposerText(null);
   }, [pendingComposerText, tileSessions, chatGroupSessions]);
 

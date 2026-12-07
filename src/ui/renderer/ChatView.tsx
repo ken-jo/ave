@@ -185,7 +185,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   const {
     entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
-    hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix,
+    hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = 0,
     searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget, autoCompactEnabled,
     tpmLimit, tpmPct,
@@ -473,6 +473,13 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     const frame = requestAnimationFrame(() => composerRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [memoryFix]);
+  // Text offered from outside the composer (the project home's continue-chat start) puts the caret here, whether it landed or
+  // the user's own draft was kept.
+  useEffect(() => {
+    if (composerFocusRequest === 0) return;
+    const frame = requestAnimationFrame(() => composerRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [composerFocusRequest]);
 
   // Single-click reuses an ephemeral preview; double-click pins a durable tab.
   const routeActivity = useCallback((target: string, web: boolean, mode: "ephemeral" | "pinned") => {
