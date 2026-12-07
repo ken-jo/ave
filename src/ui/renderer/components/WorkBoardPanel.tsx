@@ -182,16 +182,18 @@ const PRIORITY_FULL_LABEL: Record<WorkItemPriority, string> = {
 
 const PRIORITY_OPTIONS: WorkItemPriority[] = ["high", "medium", "low"];
 
+/** The priority badge is flat (docs/DESIGN.md, Depth): a tint or nothing, never an edge, except P1, whose danger lives in its
+ * own 1px edge and label in the destructive colour (a tint under the label would take it below 4.5:1). */
+const PRIORITY_CHIP_TONE: Record<WorkItemPriority, string> = {
+  high: "border-destructive text-destructive",
+  medium: "border-transparent bg-muted text-foreground",
+  low: "border-transparent text-muted-foreground",
+};
+
 function PriorityChip({ priority }: { priority: WorkItemPriority }) {
-  const cls =
-    priority === "high"
-      ? "border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) text-destructive"
-      : priority === "medium"
-        ? "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary"
-        : "text-muted-foreground";
   return (
     <span
-      className={`inline-flex items-center rounded px-1.5 py-0.5 text-tiny font-semibold leading-none border ${cls}`}
+      className={`inline-flex items-center rounded px-1.5 py-0.5 text-tiny font-semibold leading-none border ${PRIORITY_CHIP_TONE[priority]}`}
       title={t(`workBoard.${PRIORITY_FULL_LABEL[priority]}`)}
     >
       {t(`workBoard.${PRIORITY_CHIP_LABEL[priority]}`)}
@@ -326,7 +328,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
   const awaiting = phase === "awaiting_approval";
   const tone = awaiting
     ? "border-transparent bg-signal-wash text-foreground"
-    : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
+    : "border-transparent bg-muted text-foreground";
   return (
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border ${tone}`}
@@ -405,7 +407,7 @@ function LiveRunChip({
     ? "border-border bg-muted text-muted-foreground"
     : needsYou
     ? "border-transparent bg-signal-wash text-foreground"
-    : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
+    : "border-transparent bg-muted text-foreground";
   return (
     <span
       className={`inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border ${tone}`}
@@ -533,8 +535,9 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <PriorityChip priority={item.priority} />
+            {/* The grip is a ghost pressable: flat at rest, raised on hover, sunk only while held; a locked grip stays flat. */}
             <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("workBoard.dragCard", { title: item.title })}
-              disabled={dragLocked} onClick={(event) => event.stopPropagation()} className="cursor-grab rounded p-1 text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default" data-testid="work-board-drag-handle">
+              disabled={dragLocked} onClick={(event) => event.stopPropagation()} className={`${dragLocked ? "" : "ave-press ave-press-ghost "}cursor-grab rounded p-1 text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default`} data-testid="work-board-drag-handle">
               <GripVertical className="h-3 w-3" />
             </button>
             <button type="button" onClick={(event) => { event.stopPropagation(); onOpenDetail(item.id); }} className={`min-w-0 line-clamp-1 text-left text-body-sm font-semibold leading-snug ${isCompleted ? "text-muted-foreground line-through" : "text-foreground"}`}>
@@ -553,7 +556,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
                 data-testid="work-board-live-row"
               >
                 {overdue && (
-                  <Badge variant="outline" className="shrink-0 border-destructive/(--opacity-half) text-destructive">
+                  <Badge variant="outline" className="shrink-0 border-destructive text-destructive">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
@@ -586,13 +589,13 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
               )}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {overdue && (
-                  <Badge variant="outline" className="border-destructive/(--opacity-half) text-destructive">
+                  <Badge variant="outline" className="border-destructive text-destructive">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
                 <span className="text-dense text-muted-foreground">{formatDue(item.due_at)}</span>
                 {runMissing ? (
-                  <Badge variant="outline" className="border-destructive/(--opacity-half) text-destructive" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
+                  <Badge variant="outline" className="border-destructive text-destructive" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
                     {t("workBoard.runRecordNotFound")}
                   </Badge>
                 ) : <RunIndicator run={run} item={item} />}
@@ -2375,7 +2378,7 @@ export function WorkBoardPanel({
               {t("workBoard.openSchedule")}
             </Button>
           )}
-          <Badge variant="outline" className="whitespace-nowrap" title={t("workBoard.panelTitle")} data-testid="work-board-item-count">
+          <Badge variant="secondary" className="whitespace-nowrap" title={t("workBoard.panelTitle")} data-testid="work-board-item-count">
             {t("workBoard.itemCount", { count: items.length })}
           </Badge>
         </div>

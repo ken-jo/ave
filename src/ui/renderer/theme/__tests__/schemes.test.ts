@@ -420,6 +420,17 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `overdue edge against ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
       }
     });
+    it(`${scheme.id} keeps the work board's flat badges readable on a card and on its column`, () => {
+      // The P2 badge and the running chip are muted tints with foreground words; P1, overdue and a lost run record carry
+      // their danger in a 1px destructive edge and label with no tint; the count and schedule badges are the secondary tint.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens.muted)), "foreground on the muted tint").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(tokens["muted-foreground"]), rgbHex(tokens.card)), "P3 on a card").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      expect(contrastRatio(rgbHex(tokens["secondary-foreground"]), rgbHex(tokens.secondary)), "secondary badge").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      for (const [ground, colour] of [["card", tokens.card], ["sink-soft", surfaces["sink-soft"]]] as const) {
+        expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `danger badge label on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+    });
     it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
       const { surfaces } = resolveTheme(scheme);
       expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")

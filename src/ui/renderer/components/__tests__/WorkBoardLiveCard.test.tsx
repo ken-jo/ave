@@ -279,6 +279,52 @@ describe("Work Board — depth", () => {
     expect(card.className).not.toContain("signal-halo");
   });
 
+  it("keeps the card's badges flat: a tint or nothing, P1's danger in its own edge, running in the working tone", async () => {
+    const idle = { status: "planned" as const, status_resolved: "planned" as const, runStatus: undefined, runId: undefined, runHistory: undefined };
+    const { api } = stubApi([
+      item({ ...idle, id: 1, title: "High", priority: "high" }),
+      item({ ...idle, id: 2, title: "Medium", priority: "medium" }),
+      item({ ...idle, id: 3, title: "Low", priority: "low" }),
+      item({ id: 4, title: "Running", priority: "low" }),
+    ]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    const chipOf = async (title: string) => {
+      const card = (await screen.findAllByTestId("work-board-card")).find((el) => el.textContent?.includes(title));
+      if (!card) throw new Error(`no card ${title}`);
+      return card.querySelector("span.rounded") as HTMLElement;
+    };
+    expect(classes(await chipOf("High"))).toEqual(expect.arrayContaining(["border-destructive", "text-destructive"]));
+    expect(classes(await chipOf("Medium"))).toEqual(expect.arrayContaining(["border-transparent", "bg-muted", "text-foreground"]));
+    expect(classes(await chipOf("Low"))).toEqual(expect.arrayContaining(["border-transparent", "text-muted-foreground"]));
+    for (const title of ["High", "Medium", "Low"]) expect((await chipOf(title)).className, title).not.toMatch(/primary|shadow/);
+    const running = await screen.findByTestId("work-board-live-chip");
+    expect(classes(running)).toEqual(expect.arrayContaining(["border-transparent", "bg-muted", "text-foreground"]));
+    expect(running.className).not.toMatch(/primary|warning/);
+    expect(classes(screen.getByTestId("work-board-item-count"))).toContain("bg-secondary");
+  });
+
+  it("draws the card's actions as ghost pressables, none recessed at rest, and a locked grip flat", async () => {
+    const { api } = stubApi([
+      item({ id: 1, title: "Idle", status: "planned", status_resolved: "planned", runStatus: undefined, runId: undefined, runHistory: undefined }),
+      item({ id: 4, title: "Running" }),
+    ]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    await screen.findByTestId("work-board-live-chip");
+    const grip = (title: string) => {
+      const found = screen.getAllByTestId("work-board-card").find((el) => el.textContent?.includes(title))?.querySelector<HTMLElement>("[data-testid='work-board-drag-handle']");
+      if (!found) throw new Error(`no grip on ${title}`);
+      return found;
+    };
+    expect(classes(grip("Idle"))).toEqual(expect.arrayContaining(["ave-press", "ave-press-ghost", "focus-visible:outline-ring"]));
+    expect(grip("Idle").className).not.toMatch(/(?:^|\s)ring-|focus-visible:ring/);
+    expect(classes(grip("Running"))).not.toContain("ave-press");
+    for (const card of screen.getAllByTestId("work-board-card")) {
+      for (const button of Array.from(card.querySelectorAll("button"))) {
+        expect(button.getAttribute("data-depth") ?? "", button.textContent ?? "").not.toMatch(/^sink/);
+      }
+    }
+  });
+
   it("marks an overdue card with the 1px destructive edge, not a tinted ground", async () => {
     const { api } = stubApi([item({ status: "planned", status_resolved: "overdue", runStatus: undefined, runId: undefined, runHistory: undefined })]);
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
