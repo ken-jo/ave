@@ -20,8 +20,9 @@ import { registerWorkApprovalsHandlers } from "../work-approvals.js";
 // frame with a consumed keyboard gesture. The renderer names hashes and ids; it never mints the run source.
 import { beforeEach, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, resolve, sep, win32 } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
 import * as namespace from "../../../main/storage/feature-namespace.js";
 import { autoStageOf, stageOf } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
@@ -44,6 +45,11 @@ const ipc = vi.hoisted(() => {
 vi.mock("electron", () => {
   const electron = { ipcMain: { handle: ipc.handle }, shell: { openPath: vi.fn(async () => "") } };
   return { ...electron, default: electron };
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
 });
 
 vi.mock("../../gated.js", () => {
@@ -275,6 +281,53 @@ it("creates and runs a card whose project the renderer spells other than the reg
   } finally {
     projectSettings.mockRestore();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "win32")("creates and runs only in the verified directory of an authorized UNC project", async () => {
+  const { event, engine, create } = setup();
+  const root = "\\\\fixture-host\\share\\Project";
+  const differentCase = root.toLowerCase();
+  const otherShare = "\\\\fixture-host\\other\\Project";
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings").mockReturnValue({
+    ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] },
+  });
+  const { statSync } = await vi.importActual<typeof fs>("node:fs");
+  const realpathNative = fs.realpathSync.native;
+  const realpath = vi.spyOn(fs.realpathSync, "native").mockImplementation((path, options) => {
+    const spelling = win32.normalize(String(path)).replace(/\\$/u, "");
+    if (spelling.startsWith("\\\\fixture-host\\")) return spelling;
+    return realpathNative(path, options);
+  });
+  const stat = vi.mocked(fs.statSync).mockImplementation((path, options) => {
+    const spelling = win32.normalize(String(path)).replace(/\\$/u, "");
+    if (spelling.startsWith("\\\\fixture-host\\")) {
+      return { isDirectory: () => true, dev: 1n, ino: spelling === root ? 7n : 8n } as fs.BigIntStats;
+    }
+    return statSync(path, options);
+  });
+  try {
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: root };
+    for (const projectRoot of [differentCase, otherShare]) {
+      await expect(decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot })).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+    }
+    await expect(decide(WORK_BOARD.add, event, { ...input, projectRoot: otherShare }, { ...TUPLE, projectRoot: otherShare }))
+      .resolves.toEqual({ status: "invalid", reason: "project root is not authorized" });
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+    await expect(decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot: `${root.replaceAll("\\", "/")}/` }))
+      .resolves.toMatchObject({ status: "created", itemId: 7 });
+    const registered = resolveAuthorizedWorkspaceProject(root).project?.projectRoot;
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot: registered }));
+    expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
+      templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot: registered },
+      approvalSurface: event.sender,
+    });
+  } finally {
+    stat.mockReset();
+    realpath.mockRestore();
+    projectSettings.mockRestore();
   }
 });
 

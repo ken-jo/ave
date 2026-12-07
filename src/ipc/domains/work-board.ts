@@ -48,9 +48,10 @@ import type {
 } from "../../main/work-board-store.js";
 import { resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
 import { nativeProjectRootEquals } from "../../shared/project-identity.js";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
-import { isLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
+import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, sameShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
+import { isLocalityFailure, windowsSharePath, withLocalityDecision } from "../../shared/local-path-io.js";
 import { isWorkloadBrokerActive } from "../../workload/runtime.js";
 
 const log = createLogger("work-board-ipc");
@@ -93,6 +94,19 @@ function normalizeCreateInputProject(input: WorkItemCreateInput):
   };
 }
 
+function shareDirectoryIdentity(path: string) {
+  try {
+    const realpath = realpathSync.native(path);
+    const physical = statSync(realpath, { bigint: true });
+    const requested = statSync(path, { bigint: true });
+    if (!physical.isDirectory() || !requested.isDirectory() || physical.ino === 0n
+      || physical.dev !== requested.dev || physical.ino !== requested.ino || realpathSync.native(path) !== realpath) return undefined;
+    return { realpath, dev: physical.dev, ino: physical.ino };
+  } catch {
+    return undefined;
+  }
+}
+
 function createAndRunProjectMatches(root: string, inputRoot: string, launchRoot: string): boolean {
   // The broker binds a guest path. Host filesystem evidence applies only to host projects.
   if (isWorkloadBrokerActive()) {
@@ -102,6 +116,19 @@ function createAndRunProjectMatches(root: string, inputRoot: string, launchRoot:
   if (!isAbsolute(root) || !isAbsolute(inputRoot) || !isAbsolute(launchRoot)) return false;
   try {
     return withLocalityDecision(() => {
+      const share = process.platform === "win32" ? windowsSharePath(root) : undefined;
+      if (share !== undefined) {
+        const inputShare = windowsSharePath(inputRoot);
+        const launchShare = windowsSharePath(launchRoot);
+        // Only the authorized share root may be probed during project binding.
+        if (inputShare === undefined || launchShare === undefined
+          || !nativeProjectRootEquals(inputShare, share, true) || !nativeProjectRootEquals(launchShare, share, true)) return false;
+        const identity = shareDirectoryIdentity(share);
+        const inputIdentity = shareDirectoryIdentity(inputShare);
+        const launchIdentity = shareDirectoryIdentity(launchShare);
+        return identity !== undefined && inputIdentity !== undefined && launchIdentity !== undefined
+          && sameShellWorkingDirectoryIdentity(inputIdentity, identity) && sameShellWorkingDirectoryIdentity(launchIdentity, identity);
+      }
       const identity = captureShellWorkingDirectoryIdentity(root);
       return identity !== undefined &&
         matchesShellWorkingDirectoryIdentity(inputRoot, identity) &&
