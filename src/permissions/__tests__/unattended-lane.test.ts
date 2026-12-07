@@ -178,14 +178,23 @@ describe("unattended permission decisions", () => {
     }
   });
 
-  it("uses the mode for an enveloped checkpointed write and requires a saved project grant in Strict", () => {
-    const getGrant = vi.fn(() => "*");
-    for (const mode of ["strict", "default", "auto", "allow"] as const) {
-      expect(decidePermission({
-        ...write, fileWrite: { ...requiredValue(write.fileWrite), headlessEdit: { targetEligible: true } }, mode, rules: { get allow() { return getGrant(); }, get remembered() { return getGrant(); }, get floorSession() { return getGrant(); } },
-      }).outcome).toBe(mode === "strict" ? "deny" : "allow");
-    }
-    expect(getGrant).not.toHaveBeenCalled();
+  it.each(["strict", "default", "auto", "allow"] as const)("requires standing project authority for a scheduled checkpointed write in %s", mode => {
+    const getAmbientGrant = vi.fn(() => "*");
+    const request: PermissionDecisionRequest = {
+      ...write, mode,
+      rules: {
+        get allow() { return getAmbientGrant(); },
+        get remembered() { return getAmbientGrant(); },
+        get floorSession() { return getAmbientGrant(); },
+      },
+    };
+    expect(decidePermission({
+      ...request, fileWrite: { ...requiredValue(write.fileWrite), headlessEdit: { targetEligible: true } },
+    })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+    expect(decidePermission(request)).toMatchObject({
+      outcome: "allow", reasonCode: "standing-project-write-grant", requiresCodeCheckpoint: true,
+    });
+    expect(getAmbientGrant).not.toHaveBeenCalled();
   });
 
   it("never asks across generated combinations of permission signals", () => {

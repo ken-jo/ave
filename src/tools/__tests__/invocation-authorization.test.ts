@@ -240,7 +240,7 @@ it("routes the sealed edit-subject check through the unattended lane", async () 
 });
 
 it.each([
-  { path: "report.txt", mode: "default", granted: false, denial: undefined },
+  { path: "report.txt", mode: "default", granted: false, denial: "no-approver" },
   { path: "report.txt", mode: "strict", granted: true, denial: undefined },
   { path: "report.txt", mode: "strict", granted: false, denial: "no-approver" },
   { path: "draft.txt", mode: "default", granted: true, denial: "outside-envelope" },

@@ -155,7 +155,7 @@ describe("stage workspace binding", () => {
     expect(await floors(STAGE, join(own, ".ave", "permissions.json"))).toEqual(FLOORED);
   });
 
-  it("applies the scheduled write envelope inside the bound stage and keeps the Ave-home floor outside it", () => {
+  it("checks standing authority inside the scheduled write envelope and keeps the Ave-home floor outside the bound stage", () => {
     manager.setUnattendedToolEffectResolver({ effectOf: () => "safe" });
     registerUnattendedStage(STAGE, {
       runKey: "run", stageId: "s1", workspaceRoot: own, isolation: { proven: true },
@@ -167,7 +167,7 @@ describe("stage workspace binding", () => {
       fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
     });
     try {
-      expect(check(join(own, "notes.txt"))).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+      expect(check(join(own, "notes.txt"))).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
       expect(check(join(own, "draft.txt"))).toMatchObject({ decision: "deny", reasonCode: "outside-envelope" });
       expect(check(join(sibling, "notes.txt"))).toMatchObject({ decision: "deny", reasonCode: "forbidden-unattended" });
       expect(check(join(own, ".ave", "notes.txt"))).toMatchObject({ decision: "deny", reasonCode: "forbidden-unattended" });

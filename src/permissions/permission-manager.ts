@@ -2336,7 +2336,7 @@ export class PermissionManager {
           savedHostProof = { cwdIdentity, persistedPolicyVersions: Object.freeze([this.userRulesVersion, projectPolicyVersion]) };
         }
       }
-      if ((this.mode === "strict" || context.fileWritePolicy?.checkpointAvailable !== true) &&
+      if ((unattended || this.mode === "strict" || context.fileWritePolicy?.checkpointAvailable !== true) &&
           headlessEditTargetEligible && insideGrantScope && !floor && !secretRead && !exfiltration && rules.ask === undefined &&
           scopedSubject?.kind === "edit" && scopedSubject.targets !== undefined && projectRuleState?.ok) {
         if (context.fileWritePolicy?.projectApprovalGeneration !== undefined) {
