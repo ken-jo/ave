@@ -887,30 +887,35 @@ describe("queue guide reply after turn completion", () => {
     expect(f.onAsk).toHaveBeenCalledTimes(1);
   });
   it.each([
-    ["accepted", "none"],
-    ["refused", "none"],
-    ["failed", "none"],
-    ["accepted", "release before reply"],
-    ["accepted", "reply before release"],
-  ] as const)("drains the latest completed turn after an older %s guide reply (%s)", async (outcome, hold) => {
+    ["accepted", "none", "row behind"],
+    ["refused", "none", "row behind"],
+    ["failed", "none", "row behind"],
+    ["accepted", "release before reply", "row behind"],
+    ["accepted", "reply before release", "row behind"],
+    ["accepted", "none", "sole row"],
+    ["refused", "none", "sole row"],
+    ["failed", "none", "sole row"],
+    ["refused", "hold after done", "sole row"],
+  ] as const)("resumes the latest completed turn's drain after an older %s guide reply (%s, %s)", async (outcome, hold, queue) => {
     const f = makeDeferredQueueGuide();
     const store = f.result.current.messageQueueStore;
     act(() => { store.remove(store.getPending()[1].id); });
     f.emit({ type: "tool_end", streamId: 1 });
-    act(() => { store.add("second"); });
+    const hasRowBehind = queue === "row behind";
+    if (hasRowBehind) act(() => { store.add("second"); });
     f.emit({ type: "done", streamId: 1 });
 
     const idle = { sessionId: "queue-session", streaming: false };
     f.rerender({ ...idle, question: "ordinary send" });
     act(() => f.result.current.handleComposerSend({ inputOrigin: "user-keyboard", token: "" }));
     f.emit({ type: "user_message", streamId: 2 });
-    f.rerender({ ...idle, streaming: true, blocked: hold !== "none" });
+    f.rerender({ ...idle, streaming: true, blocked: hold === "release before reply" || hold === "reply before release" });
     await act(async () => { f.emit({ type: "done", streamId: 2 }); });
     f.rerender({ ...idle, blocked: hold !== "none" });
     if (hold === "release before reply") f.rerender(idle);
     expect(f.onAsk).toHaveBeenCalledOnce();
     expect(f.onAsk.mock.calls[0][0]).toBe("ordinary send");
-    expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
+    expect(store.getPending().map((item) => item.text)).toEqual(hasRowBehind ? ["second"] : []);
 
     if (outcome === "accepted") {
       await f.accept();
@@ -922,16 +927,22 @@ describe("queue guide reply after turn completion", () => {
         await f.pending.promise.catch(() => {});
       });
     }
-    if (hold === "reply before release") {
+    if (hold === "reply before release" || hold === "hold after done") {
       expect(f.onAsk).toHaveBeenCalledOnce();
-      expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
+      expect(store.getPending().map((item) => item.text)).toEqual(hasRowBehind ? ["second"] : ["first"]);
       await act(async () => { f.rerender(idle); });
     }
     expect(f.inject).toHaveBeenCalledOnce();
     expect(f.inject.mock.calls[0][0]).toBe("first");
-    expect(f.onAsk).toHaveBeenCalledTimes(2);
-    if (outcome === "accepted") expect(f.onAsk.mock.calls[1][0]).toBe("second");
-    else expect(f.onAsk.mock.calls[1][0]).toContain("- first\n- second");
+    if (outcome === "accepted" && !hasRowBehind) {
+      expect(f.onAsk).toHaveBeenCalledOnce();
+    } else {
+      expect(f.onAsk).toHaveBeenCalledTimes(2);
+      expect(f.onAsk.mock.calls[1][2]).toEqual(expect.objectContaining({ inputOrigin: "queue-auto" }));
+      if (outcome === "accepted") expect(f.onAsk.mock.calls[1][0]).toBe("second");
+      else if (hasRowBehind) expect(f.onAsk.mock.calls[1][0]).toContain("- first\n- second");
+      else expect(f.onAsk.mock.calls[1][0]).toBe("first");
+    }
     expect(store.getItems()).toEqual([]);
   });
 

@@ -136,7 +136,7 @@ export function useMessageQueue({
   // leaves its drain owed; the hold's release pays it.
   const chatSubmitBlockedRef = useRef(chatSubmitBlocked);
   chatSubmitBlockedRef.current = chatSubmitBlocked;
-  const heldDrainRef = useRef(false);
+  const heldDrainRef = useRef<"all" | "guide-batch" | null>(null);
 
   const startQueueTurn = useCallback(() => {
     turnEpochRef.current += 1;
@@ -176,7 +176,7 @@ export function useMessageQueue({
   );
   const resetQueue = useCallback(() => {
     messageQueueStore.clear();
-    heldDrainRef.current = false;
+    heldDrainRef.current = null;
     queueDeliveryEpochRef.current += 1;
     queueAutoInflightRef.current = false;
     queueDeliveryInflightRef.current.clear();
@@ -198,12 +198,15 @@ export function useMessageQueue({
   } = {}) {
     // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
     if (!intent && chatSubmitBlockedRef.current) {
-      heldDrainRef.current = true;
+      heldDrainRef.current = "all";
       return;
     }
     if (!intent && (queueAutoInflightRef.current || guideFlushInflightRef.current)) {
-      // Rows outside an in-flight guide batch stay owed the drain; the guide's completion runs it.
-      if (guideFlushInflightRef.current && messageQueueStore.getPending().length > 0) heldDrainRef.current = true;
+      if (guideFlushInflightRef.current) {
+        // Rows already pending are owed delivery too. A reserved batch may only become pending at settlement.
+        if (messageQueueStore.getPending().length > 0) heldDrainRef.current = "all";
+        else heldDrainRef.current ??= "guide-batch";
+      }
       return;
     }
     const reserveGroup = () => {
@@ -269,7 +272,7 @@ export function useMessageQueue({
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
           if (chatSubmitBlockedRef.current) {
-            heldDrainRef.current = true;
+            heldDrainRef.current = "all";
             return;
           }
           reservation = reserveGroup();
@@ -336,9 +339,9 @@ export function useMessageQueue({
             queueMicrotask(() => {
               if (turnEpochRef.current !== completedTurnEpoch || completedTurnEpochRef.current !== completedTurnEpoch) return;
               const owed = heldDrainRef.current;
-              if (completedTurnEpoch !== turnEpoch && (!owed || chatSubmitBlockedRef.current)) return;
-              heldDrainRef.current = false;
-              drainPendingQueue({ deferSend: false, ...(accepted && !owed ? { itemIds: batchIds } : {}) });
+              heldDrainRef.current = null;
+              if (completedTurnEpoch !== turnEpoch && (!owed || (accepted && owed === "guide-batch"))) return;
+              drainPendingQueue({ deferSend: false, ...(accepted && owed !== "all" ? { itemIds: batchIds } : {}) });
             });
           } else if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
             queueMicrotask(() => flushQueueViaGuide(batchIds));
@@ -359,7 +362,7 @@ export function useMessageQueue({
         return;
       }
       if (ev.type === "user_message") {
-        heldDrainRef.current = false;
+        heldDrainRef.current = null;
         startQueueTurn();
         return;
       }
@@ -412,8 +415,8 @@ export function useMessageQueue({
   }, [subscribeStream, flushQueueViaGuide, messageQueueStore, drainPendingQueue, startQueueTurn, isCurrentTurnEvent, resetQueue]);
 
   useEffect(() => {
-    if (chatSubmitBlocked || !heldDrainRef.current) return;
-    heldDrainRef.current = false;
+    if (chatSubmitBlocked || heldDrainRef.current !== "all") return;
+    heldDrainRef.current = null;
     drainPendingQueue();
   }, [chatSubmitBlocked, drainPendingQueue]);
 
