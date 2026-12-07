@@ -40,8 +40,8 @@ const DEV_STORE_KEY: Record<ComposerSurface, "__ave_message_queue_store__" | "__
 
 /** Rows an owed drain may send: every pending row, or only a guide batch that was reserved when its turn ended. */
 type DrainScope = "all" | ReadonlySet<string>;
-/** `normal` is a payment main also makes; `early` pays a newer turn's debt at an older guide's reply; `retry` is the one
- * replay of a refused early payment; `explicit` is Send Now, Esc or Cmd-Enter. */
+/** `normal` pays a debt when its blocker clears; `early` pays a newer turn's debt at an older guide's reply; `retry` is the
+ * one replay of a refused early payment; `explicit` is Send Now, Esc or Cmd-Enter. */
 type DrainAttemptKind = "normal" | "early" | "retry" | "explicit";
 type DrainResume =
   | { phase: "idle" }
@@ -197,7 +197,7 @@ export function useMessageQueue({
       start({
         kind,
         ...(state.scope === "all" ? {} : { itemIds: state.scope }),
-        // Only an attempt main would not make returns its debt on refusal, so a refresh cannot loop on a refused send.
+        // Only an early payment returns its debt on refusal, and only once, so a refresh cannot loop on a refused send.
         resume: kind === "early" ? { phase: "released", gen: state.gen, scope: state.scope } : IDLE,
       });
     }
@@ -458,6 +458,7 @@ export function useMessageQueue({
         if (state.phase === "in-flight") {
           state.admitted = true;
           state.resume = IDLE;
+          state.after = "none";
         } else {
           drainRef.current = IDLE;
         }
