@@ -499,7 +499,7 @@ export function ToolApprovalContent({
   actionTitleVisible?: boolean;
   /** Let a very narrow floating approval scroll as one card when its footer cannot fit. */
   narrowLaneScroll?: boolean;
-  /** The body shrinks to MIN 3rem with the footer pinned; below that the card stops shrinking and its scrolling container
+  /** The body shrinks first with the footer pinned; once it is gone the card stops shrinking and its scrolling container
    * (the dock or lane card) scrolls it whole, so the decision buttons stay reachable at any height. */
   scrollWhenShort?: boolean;
   pendingCount?: number;
@@ -1071,7 +1071,7 @@ export function ToolApprovalContent({
       onKeyDown={handlePanelKeyDown}
     >
       <div className={`flex ${scrollWhenShort ? "" : "min-h-0 "}min-w-0 flex-1 flex-col`} data-testid="tool-approval-card">
-        <section className={`${scrollWhenShort ? "min-h-12" : "min-h-0"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
+        <section className={`min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
           <div className="space-y-2">
             {actionTitleVisible ? <h3 className="break-words text-body-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
             {action.primary ? <pre className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}

@@ -81,7 +81,6 @@ describe("ApprovalDock", () => {
     // At any width a lane height shorter than the header and footer scrolls the card whole instead of clipping its buttons.
     expect(approval.classList.contains("overflow-y-auto")).toBe(true);
     expect(panel.classList.contains("min-h-0")).toBe(false);
-    expect(body.classList.contains("min-h-12")).toBe(true);
     expect(panel.classList.contains("@max-[14rem]:flex-none")).toBe(true);
     expect(body.classList.contains("@max-[14rem]:overscroll-auto")).toBe(true);
     expect(actions.classList.contains("@max-[14rem]:grid-cols-1")).toBe(true);
@@ -814,7 +813,7 @@ describe("ApprovalDock", () => {
       // A footer taller than the floor scrolls the card whole rather than clipping its buttons.
       expect(dock.className).toContain("overflow-y-auto");
       expect(getByTestId("tool-approval-panel").className).not.toContain("min-h-0");
-      expect(getByTestId("tool-approval-card").querySelector(":scope > section")!.className).toContain("min-h-12");
+      expect(getByTestId("tool-approval-card").className).not.toContain("min-h-0");
     } finally {
       rects.mockRestore();
     }
