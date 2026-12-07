@@ -328,6 +328,22 @@ describe("permission manager pipeline integration", () => {
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, context)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
   });
 
+  it.each(["multi_edit", "apply_patch"])("requires a W3 grant and clear targets for %s", (tool) => {
+    const path = (name: string) => {
+      const target = join(directory, name);
+      return { lexical: target, canonical: target, runtimePath: target, effect: "write" as const };
+    };
+    const targets = [path("notes.txt"), ...(tool === "apply_patch" ? [path("summary.txt")] : [])];
+    const check = (paths: typeof targets) => manager.checkDetailed(tool, "builtin", "write", undefined, {
+      headless: true, paths, fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
+    });
+    manager.setMode("default");
+    expect(check(targets)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+    expect(check([...targets.slice(0, -1), path("AGENTS.md")])).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    manager.setMode("strict");
+    expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+  });
+
   it("asks once for outside writes and accepts the invocation folder approval", () => {
     manager.setMode("default");
     const context: PermissionCheckContext = { fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false } };

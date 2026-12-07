@@ -111,7 +111,8 @@ function applyMode(request: PermissionDecisionRequest, reasonCode: string, reaso
 }
 
 export function isProjectFileEdit(tool: Pick<PermissionDecisionRequest["tool"], "name" | "source">): boolean {
-  return tool.source === "builtin" && (tool.name === "write_file" || tool.name === "edit_file");
+  return tool.source === "builtin" && (tool.name === "write_file" || tool.name === "edit_file" ||
+    tool.name === "multi_edit" || tool.name === "apply_patch");
 }
 
 /** Applies the ordered stages in docs/architecture/permission-decision-tree.md. */

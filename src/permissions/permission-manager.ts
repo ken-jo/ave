@@ -2000,7 +2000,7 @@ export class PermissionManager {
       turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = ownerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
-    const headlessProjectEdit = context.fileWritePolicy !== undefined && category === "write" &&
+    const headlessProjectEdit = category === "write" &&
       isProjectFileEdit({ name: toolName, source }) && (ownerRun || unattended !== undefined);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
       autonomousHost || headlessShellExecution || headlessProjectEdit;
@@ -2357,7 +2357,8 @@ export class PermissionManager {
       ...(pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
-      ...(context.fileWritePolicy ? { fileWrite: { ...context.fileWritePolicy, checkpointAvailable: context.fileWritePolicy.checkpointAvailable === true,
+      ...(context.fileWritePolicy || headlessProjectEdit ? { fileWrite: { ...context.fileWritePolicy,
+        insideProject: context.fileWritePolicy?.insideProject === true, checkpointAvailable: context.fileWritePolicy?.checkpointAvailable === true,
         ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant } } : {}) } } : {}),
       ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
