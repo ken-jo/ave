@@ -2106,6 +2106,7 @@ export function App() {
     /** Routed views retain the conversation tile's focus, split and maximize controls; close returns to the conversation. */
     const asTile = {
       focused: chatGroups.focusedId === paneId,
+      amongSeveral: chatGroups.showsSeveral,
       onFocus: () => chatGroups.focus(paneId),
       lane: paneLane(paneId),
       // Routed frames retain the conversation's pending-answer cards in their settle slot.
@@ -2857,6 +2858,7 @@ export function App() {
                                           />
                                         }
                                         focused={chatGroups.focusedId === group.id}
+                                        amongSeveral={chatGroups.showsSeveral}
                                         enterId={group.id}
                                         onFocus={() => chatGroups.focus(group.id)}
                                         onSessionDrop={(sessionId, target) =>
