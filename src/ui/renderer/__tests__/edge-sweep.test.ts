@@ -152,6 +152,16 @@ describe("no full-foreground edge outside focus", () => {
     expect(frame, "composer frame wrapper").toMatch(/"pt-9" : "pt-1"/);
   });
 
+  it("structural dividers: a header rule or a status row's edge draws on the stepped divider, not the bare border", () => {
+    // The 10% base border can vanish on a plane (1.001:1 on solarized-dark), so a line that carries structure uses
+    // `border-divider`, which the resolver steps to 1.1:1 against the plane, the main panel and the window.
+    const header = readRepoFile("src/ui/renderer/components/TurnChangeDetail.tsx").split("\n")
+      .find((line) => line.includes("<header ")) ?? "";
+    expect(header, "turn change header").toMatch(/\bborder-b border-divider\b/);
+    expect(readRepoFile("src/ui/renderer/components/PtyTerminalView.tsx"), "terminal status rows").not.toMatch(/\bborder-b border-border\b/);
+    expect(readRepoFile("src/styles.css")).toMatch(/--color-divider: hsl\(var\(--divider\)\);/);
+  });
+
   it("terminal: status rows and command rows carry their meaning in a label, not a 4px side bar", () => {
     for (const file of ["src/ui/renderer/components/TerminalObservationContent.tsx", "src/ui/renderer/components/PtyTerminalView.tsx"]) {
       expect(readRepoFile(file), file).not.toMatch(/border-l-4/);

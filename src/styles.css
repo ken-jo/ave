@@ -99,6 +99,9 @@
   --text-body: var(--type-size-16);
   --text-body--line-height: calc(24 / 16);
   --color-border: hsl(var(--border));
+  /* A line that carries structure (a header rule, a status row's edge): the base border, stepped per scheme where a
+     plane, the main panel or the window sits too close to it. */
+  --color-divider: hsl(var(--divider));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
   /*
@@ -929,6 +932,7 @@
     --code-bg: 0.0000 0.0000% 97.6471%;
     --code-fg: 210.0000 28.5714% 5.4902%;
     --code-border: 240.0000 2.0408% 90.3922%;
+    --divider: 240.0000 2.0408% 90.3922%;
     --chart-1: 212.4402 92.0705% 44.5098%;
     --chart-2: 137.5610 70.6897% 22.7451%;
     --chart-3: 183.5821 100.0000% 26.2745%;

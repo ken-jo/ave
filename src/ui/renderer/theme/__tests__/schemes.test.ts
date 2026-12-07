@@ -55,7 +55,7 @@ const ROLE_CLASS = {
   "file-reference-bg": "ink", "file-selection-bg": "ink",
   // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
   "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
-  border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative",
+  border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative", divider: "decorative",
   "border-subtle": "decorative", "border-strong": "decorative", "scrollbar-thumb": "decorative", "scrollbar-track": "decorative",
   overlay: "decorative",
   // The one shadow ink and the bevel highlight are drawn only at low alpha inside the depth recipes.
@@ -331,6 +331,16 @@ describe("curated color schemes", () => {
       const { surfaces } = resolveTheme(scheme);
       expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")
         .toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+    });
+    it(`${scheme.id} keeps a structural divider visible on the plane, the main panel and the window`, () => {
+      // `divider` is the base border stepped per scheme where a plane or the main panel sits too close to it (the 10%
+      // base step alone is 1.001:1 on solarized-dark's plane).
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const divider = (tokens as Record<string, string | undefined>).divider;
+      expect(divider, "divider is resolved").toBeDefined();
+      for (const [ground, triple] of [["card", tokens.card], ["surface-main", surfaces["surface-main"]], ["background", tokens.background]]) {
+        expect(contrastRatio(rgbHex(divider ?? ""), rgbHex(triple)), `divider on ${ground}`).toBeGreaterThanOrEqual(1.1);
+      }
     });
     it(`${scheme.id} keeps banner text readable on its tint ground and the critical tint apart from the canvas`, () => {
       // `.ave-banner-*` (src/styles.css): the status colour at --opacity-subtle (10%) over the popover, mixed in sRGB.

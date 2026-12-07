@@ -21,7 +21,7 @@ export const THEME_TOKEN_NAMES = [
   "selection-bg", "selection-fg",
   "scrollbar-thumb", "scrollbar-track",
   "kbd-bg", "kbd-border",
-  "code-bg", "code-fg", "code-border",
+  "code-bg", "code-fg", "code-border", "divider",
   "chart-1", "chart-2", "chart-3", "chart-4", "chart-5",
   "action-view", "action-branch", "action-compact",
   "file-add-fg", "file-add-bg",

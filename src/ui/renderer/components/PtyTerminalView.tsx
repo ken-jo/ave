@@ -260,7 +260,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
   // Who controls the terminal, with the way to take it back. Drawn over the output, and again (under `prefix`) at the top of a work panel
   // that floats over this terminal: the controls a running agent command promises stay on screen whatever covers the output.
   const controlStrip = (prefix: "terminal" | "pane-chat-terminal"): ReactNode => control?.mode === "agent" ? (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-warning/(--opacity-subtle) px-2 py-1 text-micro" data-testid={`${prefix}-agent-control`} role="status">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-divider bg-warning/(--opacity-subtle) px-2 py-1 text-micro" data-testid={`${prefix}-agent-control`} role="status">
       <span className="min-w-0 flex-1 truncate font-medium" title={control.command}>
         {t(control.typed ? "ptyTerminal.agentRunning" : "ptyTerminal.agentTyping", { command: control.command ?? "" })}
       </span>
@@ -269,7 +269,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
       <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-muted" data-testid={`${prefix}-stop-agent`} onClick={() => changeControl("stop")}>{t("ptyTerminal.stop")}</button>
     </div>
   ) : control?.mode === "taken-over" && purpose === "workspace" ? (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1 text-micro" data-testid={`${prefix}-user-control`} role="status">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-divider px-2 py-1 text-micro" data-testid={`${prefix}-user-control`} role="status">
       <span className="min-w-0 flex-1">{t("ptyTerminal.takenOver")}</span>
       <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-muted" data-testid={`${prefix}-hand-back`} onClick={() => changeControl("hand-back")}>{t("ptyTerminal.handBack")}</button>
     </div>
@@ -289,7 +289,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
       {controlStrip("terminal")}
       {controlMirrorSlot ? createPortal(controlStrip("pane-chat-terminal"), controlMirrorSlot) : null}
       {ended ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1 text-micro" data-testid="terminal-ended" role="status">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-divider px-2 py-1 text-micro" data-testid="terminal-ended" role="status">
           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium" data-testid="terminal-ended-chip">{t("ptyTerminal.endedChip")}</span>
           <span className="min-w-0 flex-1 text-muted-foreground">{ended.kind === "exited" ? t("ptyTerminal.endedExit", { code: ended.code }) : t("ptyTerminal.endedNotStarted")}</span>
           <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-muted" data-testid="terminal-restart"
@@ -297,16 +297,16 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
           {onCloseTab ? <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-muted" data-testid="terminal-close-tab" onClick={onCloseTab}>{t("ptyTerminal.closeTab")}</button> : null}
         </div>
       ) : null}
-      {inputNotice ? <p className="shrink-0 border-b border-border px-2 py-1 text-micro text-destructive" data-testid="terminal-input-notice" role="alert">
+      {inputNotice ? <p className="shrink-0 border-b border-divider px-2 py-1 text-micro text-destructive" data-testid="terminal-input-notice" role="alert">
         {t(inputNotice === "too-large" ? "ptyTerminal.inputTooLarge" : "ptyTerminal.inputNotDelivered")}
       </p> : null}
-      {controlNotice ? <p className="shrink-0 border-b border-border px-2 py-1 text-micro text-destructive" data-testid="terminal-control-notice" role="alert">{controlNotice}</p> : null}
-      {session?.integrationUnavailableReason ? <p className="shrink-0 border-b border-border px-2 py-1 text-micro text-muted-foreground" data-testid="terminal-integration-unavailable">
+      {controlNotice ? <p className="shrink-0 border-b border-divider px-2 py-1 text-micro text-destructive" data-testid="terminal-control-notice" role="alert">{controlNotice}</p> : null}
+      {session?.integrationUnavailableReason ? <p className="shrink-0 border-b border-divider px-2 py-1 text-micro text-muted-foreground" data-testid="terminal-integration-unavailable">
         {t(INTEGRATION_UNAVAILABLE_KEYS[session.integrationUnavailableReason])}
       </p> : null}
       {/* Warnings are xterm decorations on their command's row; only the review side panel overlays this area, so the
           xterm host stays its only in-flow child and no rows are taken. */}
-      {menuNotice ? <p className="shrink-0 border-b border-border px-2 py-1 text-micro text-destructive" data-testid="terminal-menu-notice" role="alert">{menuNotice}</p> : null}
+      {menuNotice ? <p className="shrink-0 border-b border-divider px-2 py-1 text-micro text-destructive" data-testid="terminal-menu-notice" role="alert">{menuNotice}</p> : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the menu is asked for on the terminal inside (pointer, or the menu key on its focused input); this wrapper only receives that event as it bubbles. */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="terminal-output-area" onContextMenu={onContextMenu}>
         <div ref={hostRef} className="relative min-h-0 flex-1 overflow-hidden p-1" data-testid="terminal-xterm-host" />
