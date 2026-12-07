@@ -137,6 +137,7 @@ export function useMessageQueue({
   const chatSubmitBlockedRef = useRef(chatSubmitBlocked);
   chatSubmitBlockedRef.current = chatSubmitBlocked;
   const heldDrainRef = useRef(false);
+  const resumedDrainRef = useRef<{ deliveryEpoch: number; retry?: () => void } | null>(null);
 
   const startQueueTurn = useCallback(() => {
     turnEpochRef.current += 1;
@@ -177,6 +178,7 @@ export function useMessageQueue({
   const resetQueue = useCallback(() => {
     messageQueueStore.clear();
     heldDrainRef.current = false;
+    resumedDrainRef.current = null;
     queueDeliveryEpochRef.current += 1;
     queueAutoInflightRef.current = false;
     queueDeliveryInflightRef.current.clear();
@@ -190,12 +192,12 @@ export function useMessageQueue({
 
   useEffect(() => { resetQueue(); }, [currentSessionId, resetQueue]);
 
-  const drainPendingQueue = useCallback(function drainPendingQueue({ deferSend = true, itemIds, intent, composerItemId, restoreHeldDrainOnRefusal = false }: {
+  const drainPendingQueue = useCallback(function drainPendingQueue({ deferSend = true, itemIds, intent, composerItemId, resumeHeldDrain = false }: {
     deferSend?: boolean;
     itemIds?: ReadonlySet<string>;
     intent?: UserKeyboardIntentSnapshot;
     composerItemId?: string;
-    restoreHeldDrainOnRefusal?: boolean;
+    resumeHeldDrain?: boolean;
   } = {}) {
     // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
     if (!intent && chatSubmitBlockedRef.current) {
@@ -215,6 +217,8 @@ export function useMessageQueue({
     const firstReservation = reserveGroup();
     if (!firstReservation) return;
     const deliveryEpoch = ++queueDeliveryEpochRef.current;
+    const resumedDrain: NonNullable<typeof resumedDrainRef.current> | null = resumeHeldDrain ? { deliveryEpoch } : null;
+    if (resumedDrain) resumedDrainRef.current = resumedDrain;
     queueAutoInflightRef.current = true;
     const send = async () => {
       let lastDeliveryAccepted = false;
@@ -225,7 +229,6 @@ export function useMessageQueue({
           const group = reservation.items;
           const reservationId = reservation.id;
           startQueueTurn();
-          const sendTurnEpoch = turnEpochRef.current;
           const appSource = queueAppSource(group);
           const composerItem = group.find((item) => item.id === composerItemId);
           const queued = group.filter((item) => item !== composerItem);
@@ -240,6 +243,10 @@ export function useMessageQueue({
             if (deliveryState.disposition !== "pending") return;
             deliveryState.disposition = "accepted";
             deliveryState.accepted = true;
+            if (resumedDrain && resumedDrainRef.current === resumedDrain && queueDeliveryEpochRef.current === deliveryEpoch) {
+              resumedDrainRef.current = null;
+              heldDrainRef.current = false;
+            }
             messageQueueStore.commitReservation(reservationId);
           };
           const refuse = () => {
@@ -266,12 +273,7 @@ export function useMessageQueue({
             // An adapter that returned without a disposition did not prove delivery.
             refuse();
           }
-          if (deliveryState.disposition !== "accepted") {
-            if (restoreHeldDrainOnRefusal && first && queueDeliveryEpochRef.current === deliveryEpoch && turnEpochRef.current === sendTurnEpoch) {
-              heldDrainRef.current = true;
-            }
-            return;
-          }
+          if (deliveryState.disposition !== "accepted") return;
           lastDeliveryAccepted = true;
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
@@ -282,8 +284,11 @@ export function useMessageQueue({
           reservation = reserveGroup();
         }
       } finally {
+        const stillResuming = resumedDrain !== null && resumedDrainRef.current === resumedDrain;
+        if (stillResuming) resumedDrainRef.current = null;
         if (queueDeliveryEpochRef.current === deliveryEpoch) {
           queueAutoInflightRef.current = false;
+          if (stillResuming) resumedDrain.retry?.();
           if (intent && lastDeliveryAccepted && completedTurnEpochRef.current === turnEpochRef.current) drainPendingQueue();
         }
       }
@@ -343,11 +348,12 @@ export function useMessageQueue({
             queueMicrotask(() => {
               if (turnEpochRef.current !== completedTurnEpoch || completedTurnEpochRef.current !== completedTurnEpoch) return;
               const owed = heldDrainRef.current;
-              if (completedTurnEpoch !== turnEpoch && (!owed || chatSubmitBlockedRef.current)) return;
-              heldDrainRef.current = false;
+              const resumeHeldDrain = completedTurnEpoch !== turnEpoch;
+              if (resumeHeldDrain && (!owed || chatSubmitBlockedRef.current)) return;
+              if (!resumeHeldDrain) heldDrainRef.current = false;
               drainPendingQueue({
                 deferSend: false,
-                restoreHeldDrainOnRefusal: completedTurnEpoch !== turnEpoch,
+                resumeHeldDrain,
                 ...(accepted && !owed ? { itemIds: batchIds } : {}),
               });
             });
@@ -371,6 +377,7 @@ export function useMessageQueue({
       }
       if (ev.type === "user_message") {
         heldDrainRef.current = false;
+        resumedDrainRef.current = null;
         startQueueTurn();
         return;
       }
@@ -424,8 +431,18 @@ export function useMessageQueue({
 
   useEffect(() => {
     if (chatSubmitBlocked || !heldDrainRef.current) return;
-    heldDrainRef.current = false;
-    drainPendingQueue();
+    const drainHeldQueue = () => {
+      if (chatSubmitBlockedRef.current || !heldDrainRef.current) return;
+      heldDrainRef.current = false;
+      drainPendingQueue();
+    };
+    const resumedDrain = resumedDrainRef.current;
+    if (resumedDrain?.deliveryEpoch === queueDeliveryEpochRef.current) {
+      // Replay this trigger after a refusal, using the callback from this render.
+      resumedDrain.retry = drainHeldQueue;
+      return;
+    }
+    drainHeldQueue();
   }, [chatSubmitBlocked, drainPendingQueue]);
 
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves

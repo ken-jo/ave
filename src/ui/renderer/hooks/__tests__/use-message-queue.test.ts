@@ -980,6 +980,53 @@ describe("queue guide reply after turn completion", () => {
     expect(ask).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["refused", false],
+    ["rejected", false],
+    ["rejected", true],
+    ["accepted", false],
+  ] as const)("handles a callback refresh during a resumed send that is %s (approval held: %s)", async (outcome, blocked) => {
+    const f = makeDeferredQueueGuide();
+    const store = f.result.current.messageQueueStore;
+    act(() => { store.remove(store.getPending()[1].id); });
+    f.emit({ type: "tool_end", streamId: 1 });
+    f.emit({ type: "done", streamId: 1 });
+
+    const idle = { sessionId: "queue-session", streaming: false };
+    f.rerender({ ...idle, question: "ordinary send" });
+    act(() => f.result.current.handleComposerSend({ inputOrigin: "user-keyboard", token: "" }));
+    f.emit({ type: "user_message", streamId: 2 });
+    f.rerender({ ...idle, streaming: true });
+    act(() => { store.add("second"); });
+    await act(async () => { f.emit({ type: "done", streamId: 2 }); });
+    f.rerender(idle);
+
+    const settlement = deferred<void>();
+    f.onAsk.mockImplementationOnce(async (_text, _intent, opts) => {
+      await settlement.promise;
+      if (outcome === "rejected") throw new Error("send unavailable");
+      if (outcome === "accepted") opts?.onAccepted?.();
+      else opts?.onRefused?.();
+    });
+    await f.accept();
+    expect(f.onAsk.mock.calls.map(([text]) => text)).toEqual(["ordinary send", "second"]);
+
+    f.emit({ type: "guidance_injected", text: f.inject.mock.calls[0][0], streamId: 1 });
+    const ask = vi.fn<UseMessageQueueParams["onAsk"]>((_text, _intent, opts) => { opts?.onAccepted?.(); });
+    await act(async () => { f.rerender({ ...idle, streaming: true, ask }); });
+    expect(ask).not.toHaveBeenCalled();
+    if (blocked) await act(async () => { f.rerender({ ...idle, ask, blocked }); });
+    await act(async () => { settlement.resolve(); });
+    if (blocked) {
+      expect(ask).not.toHaveBeenCalled();
+      expect(store.getPending().map(({ text }) => text)).toEqual(["second"]);
+      await act(async () => { f.rerender({ ...idle, ask }); });
+    }
+    expect(ask.mock.calls.map(([text]) => text)).toEqual(outcome === "accepted" ? [] : ["second"]);
+    expect(f.onAsk).toHaveBeenCalledTimes(2);
+    expect(store.getItems()).toEqual([]);
+  });
+
   it("does not drain a replacement session until that session's own guide reply arrives", async () => {
     const f = makeDeferredQueueGuide();
     f.emit({ type: "tool_end" });
