@@ -38,6 +38,8 @@ const ROLE_CLASS = {
   "surface-sunken": "ground", surface: "ground", "surface-raised": "ground", "surface-overlay": "ground",
   // Depth grounds (docs/DESIGN.md, Depth): every one is in the solver's surface set, so all text clears it.
   canvas: "ground", "surface-main": "ground", sink: "ground", "sink-soft": "ground", "raise-top": "ground", "raise-bottom": "ground",
+  // A button held on the window ground (the title band) is drawn on this.
+  "canvas-sink": "ground",
   "selection-plate": "ground",
   foreground: "text", "card-foreground": "text", "popover-foreground": "text", "muted-foreground": "text",
   "message-user-fg": "text", "code-fg": "text", "link-fg": "text", "secondary-foreground": "text", "accent-foreground": "text",
@@ -54,8 +56,8 @@ const ROLE_CLASS = {
   "file-reference-bg": "ink", "file-selection-bg": "ink",
   // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
   "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
-  border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative",
-  "border-subtle": "decorative", "border-strong": "decorative", "scrollbar-thumb": "decorative", "scrollbar-track": "decorative",
+  border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative", divider: "decorative",
+  "border-subtle": "decorative", "border-strong": "decorative",
   overlay: "decorative",
   // The one shadow ink and the bevel highlight are drawn only at low alpha inside the depth recipes.
   "shadow-ink": "decorative", "depth-lip": "decorative",
@@ -74,8 +76,15 @@ const INK_PAIRS = [
 /** Decorative pairs that must still be told apart from their ground. */
 const DECORATIVE_PAIRS = [
   ["border", "background"], ["input", "background"], ["kbd-border", "kbd-bg"], ["code-border", "code-bg"],
-  ["border-subtle", "background"], ["border-strong", "background"], ["scrollbar-thumb", "scrollbar-track"],
+  ["border-subtle", "background"], ["border-strong", "background"],
 ] as const satisfies readonly (readonly [RoleName, RoleName])[];
+/** The scrollbar thumb's alpha over the foreground, read from the one rule that draws it, and the floor it is held to. */
+const SCROLLBAR_THUMB_ALPHA = (() => {
+  const match = /\*\s*\{\s*scrollbar-color:\s*hsl\(var\(--foreground\) \/ ([0-9.]+)\) transparent;\s*\}/.exec(readRepoFile("src/styles.css"));
+  if (!match) throw new Error("styles.css must draw scrollbars with `scrollbar-color: hsl(var(--foreground) / <alpha>) transparent`");
+  return Number(match[1]);
+})();
+const SCROLLBAR_THUMB_FLOOR = 1.6;
 /**
  * Neighbouring depth grounds must stay apart, or the steps collapse into one flat colour in some scheme. A measured
  * minimum for a visible step, not a WCAG figure.
@@ -214,6 +223,30 @@ describe("curated color schemes", () => {
         }
       }
     });
+    it(`${scheme.id} keeps the scrollbar thumb visible on every ground it can stand on, opaque or glass`, () => {
+      // The track is clear, so the thumb (the foreground at the alpha styles.css gives it) is drawn over whatever ground
+      // its scroller has: any opaque ground role, or the glass tint at any cover over any material grey. 1.6:1 is the
+      // floor for a visible bar: a non-text mark a user looks for, held well above the 1.1:1 of a decorative line.
+      const thumbAlpha = SCROLLBAR_THUMB_ALPHA;
+      const theme = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...theme.tokens, ...theme.surfaces };
+      const channels = (hex: string) => [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
+      const toHex = (rgb: number[]) => `#${rgb.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
+      const over = (top: number[], alpha: number, under: number[]) => top.map((c, i) => c * alpha + (under[i] ?? Number.NaN) * (1 - alpha));
+      const foreground = channels(rgbHex(all.foreground));
+      const grounds = (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground")
+        .map((name) => [name, channels(rgbHex(all[name]))] as const);
+      const tint = channels(rgbHex(all.surface));
+      const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
+      for (let cover = 0; cover <= 100; cover += 5) {
+        for (let material = minimumMaterial; material <= maximumMaterial; material++) {
+          grounds.push([`glass ${cover}% over grey ${material}` as RoleName, over(tint, cover / 100, [material, material, material])]);
+        }
+      }
+      for (const [name, ground] of grounds) {
+        expect(contrastRatio(toHex(over(foreground, thumbAlpha, ground)), toHex(ground)), `thumb on ${name}`).toBeGreaterThanOrEqual(SCROLLBAR_THUMB_FLOOR);
+      }
+    });
     it(`${scheme.id} keeps muted text readable on every text surface`, () => {
       const theme = resolveTheme(scheme);
       const muted = rgbHex(theme.tokens["muted-foreground"]);
@@ -334,6 +367,34 @@ describe("curated color schemes", () => {
         expect(all["selection-plate"]).toBe(all.accent);
       }
     });
+    it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
+      const { surfaces } = resolveTheme(scheme);
+      expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")
+        .toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+    });
+    it(`${scheme.id} keeps a structural divider visible on the plane, the main panel and the window`, () => {
+      // `divider` is the base border stepped per scheme where a plane or the main panel sits too close to it (the 10%
+      // base step alone is 1.001:1 on solarized-dark's plane).
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const divider = (tokens as Record<string, string | undefined>).divider;
+      expect(divider, "divider is resolved").toBeDefined();
+      for (const [ground, triple] of [["card", tokens.card], ["surface-main", surfaces["surface-main"]], ["background", tokens.background]]) {
+        expect(contrastRatio(rgbHex(divider ?? ""), rgbHex(triple)), `divider on ${ground}`).toBeGreaterThanOrEqual(1.1);
+      }
+    });
+    it(`${scheme.id} keeps banner text readable on its tint ground and the critical tint apart from the canvas`, () => {
+      // `.ave-banner-*` (src/styles.css): the status colour at --opacity-subtle (10%) over the popover, mixed in sRGB.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const popover = rgbHex(tokens.popover), text = rgbHex(tokens["popover-foreground"]);
+      for (const status of ["info", "warning", "destructive"] as const) {
+        const tint = over(rgbHex(tokens[status]), popover, 0.1);
+        expect(contrastRatio(text, tint), `text on the ${status} banner`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      const critical = over(rgbHex(tokens.destructive), popover, 0.1);
+      for (const ground of ["canvas", "surface-main"] as const) {
+        expect(contrastRatio(critical, rgbHex(surfaces[ground])), `critical banner apart from ${ground}`).toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      }
+    });
     it(`${scheme.id} leaves danger and approval exactly as they were`, () => {
       const { tokens, glassStatus } = resolveTheme(scheme);
       const keys = ["destructive", "destructive-foreground", "warning", "warning-foreground"] as const;
@@ -415,6 +476,33 @@ describe("curated color schemes", () => {
       const before = contrastRatio(hairline, background);
       const edge = over(rgbHex(surfaces["shadow-ink"]), background, alpha);
       expect(contrastRatio(edge, rgbHex(tokens.card)), scheme.id).toBeGreaterThanOrEqual(before);
+    }
+  });
+  it("draws the base border and the input edge at the 10% step of foreground over background", () => {
+    // An 18% step read as a drawn line wherever a plain `border` sat on a plane; the base border is the quiet edge.
+    for (const scheme of SCHEMES) {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      for (const role of ["border", "input"] as const) {
+        expect(tokens[role], `${scheme.id}/${role}`).toBe(surfaces["border-subtle"]);
+      }
+    }
+  });
+  it("draws the user bubble's edge in the plane's edge ink, never the full foreground, in the stylesheet and for plugins", () => {
+    // Owner card 2026-12-07 (option A): the bubble is a shadow-only plate. The border alias and the plugin name stay, and
+    // take the plane's 1px edge (ink at the plane edge alpha); the muted alias is the muted text colour.
+    const css = readRepoFile("src/styles.css");
+    expect(css).toMatch(/--message-user-border:\s*var\(--depth-edge-ink\) \/ var\(--depth-a-edge\);/);
+    expect(css).toMatch(/--message-user-muted:\s*var\(--muted-foreground\);/);
+    // The light recipe block declares the edge alpha first, the dark shell override second.
+    const [lightAlpha, darkAlpha] = [...css.matchAll(/--depth-a-edge:\s*([\d.]+);/g)].map((match) => Number(match[1]));
+    expect(lightAlpha).toBeGreaterThan(0);
+    expect(darkAlpha).toBeGreaterThan(0);
+    for (const scheme of SCHEMES) {
+      const theme = resolveTheme(scheme);
+      const ink = theme.surfaces[scheme.shell === "dark" ? "depth-lip" : "shadow-ink"].split(" ").join(", ");
+      const plugin = schemeToHostTokens(theme);
+      expect(plugin["--ave-message-user-border"], scheme.id).toBe(`hsla(${ink}, ${scheme.shell === "dark" ? darkAlpha : lightAlpha})`);
+      expect(plugin["--ave-message-user-muted"], scheme.id).toBe(plugin["--ave-fg-muted"]);
     }
   });
   it("paints the glass tint and its opaque fallbacks with the same surface", () => {

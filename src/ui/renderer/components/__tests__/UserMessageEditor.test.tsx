@@ -25,21 +25,24 @@ describe("UserMessageEditor frame", () => {
     const bubble = container.firstElementChild as HTMLElement;
     const textarea = screen.getByRole("textbox");
 
-    expect(bubble.className).toMatch(/(?:^|\s)border(?:\s|$)/);
-    expect(bubble.className).toContain("border-message-user-border");
+    // The bubble is a shadow-only plate (owner card 2026-12-07, option A): the plane's edge, no drawn outline.
+    expect(bubble.className).toContain("shadow-(--depth-plane)");
+    expect(bubble.className).not.toMatch(/(?:^|\s)border(?:-|\s|$)/);
 
     // The inner control contributes no border WIDTH (tailwind-merge keeps the inert `border-input` colour, which paints
     // nothing at zero width) and no second focus ring.
     expect(textarea.className).toContain("border-0");
     expect(textarea.className).not.toMatch(/(?:^|\s)border(?:\s|$)/);
-    expect(textarea.className).toContain("focus-visible:ring-0");
+    expect(textarea.className).toContain("focus-visible:outline-none");
     expect(textarea.className).toContain("bg-transparent");
   });
 
   it("moves the focus affordance to the bubble so focus is still visible", () => {
     const { container } = renderEditor();
     const bubble = container.firstElementChild as HTMLElement;
-    expect(bubble.className).toContain("focus-within:ring-1");
-    expect(bubble.className).toContain("focus-within:border-message-user-action");
+    // The 2px foreground outline, the one focus look; no ring and no edge colour change.
+    expect(bubble.className).toContain("focus-within:outline-2");
+    expect(bubble.className).toContain("focus-within:outline-ring");
+    expect(bubble.className).not.toMatch(/ring-|focus-within:border/);
   });
 });

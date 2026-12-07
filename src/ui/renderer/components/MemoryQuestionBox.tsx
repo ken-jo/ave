@@ -49,7 +49,7 @@ export function MemoryQuestionBox({ api, snapshot, scope, filters, onMatches, on
     } catch { if (current === generation.current) setError('graph-unavailable'); }
     finally { if (current === generation.current) setAsking(false); }
   };
-  return <section aria-label={t('memoryMap.ask')} className="pointer-events-auto flex max-h-full flex-col gap-2 rounded-lg border bg-background p-3 shadow-e1">
+  return <section aria-label={t('memoryMap.ask')} className="pointer-events-auto flex max-h-full flex-col gap-2 rounded-lg border border-transparent bg-background p-3 shadow-[var(--elevation-floating)]">
     <form className="flex items-center gap-2" onSubmit={event => void handleSubmit(event)}>
       <Input aria-label={t('memoryMap.ask')} placeholder={t('memoryMap.ask')} value={question} maxLength={4000} onChange={event => setQuestion(event.target.value)} className="min-w-0 flex-1 text-body-sm" />
       <Button type="submit" size="sm" disabled={!question.trim()}>{t('memoryMap.askButton')}</Button>

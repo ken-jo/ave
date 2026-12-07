@@ -98,7 +98,6 @@ vi.mock("electron", () => ({
   Tray: class {},
 }));
 vi.mock("../main-window-host.js", () => ({
-  refreshMainWindowUiLayout: vi.fn(),
   createMainWindowHost: (options: Record<string, unknown>, webPreferences: unknown) => new electronMock.FakeBrowserWindow({ ...options, webPreferences: { contextIsolation: true, nodeIntegration: false, ...(webPreferences as object) } }),
   closeMainWindowUi: (window: InstanceType<typeof electronMock.FakeBrowserWindow>) => { window.destroyed = true; window.emit("closed"); },
 }));
@@ -254,7 +253,7 @@ describe("main windows", () => {
     expect(window.setBackgroundColor).not.toHaveBeenCalled();
   });
 
-  it("paints the native strip with the current ground during reduced transparency and restores its material", async () => {
+  it("paints the native ground under the transparent UI during reduced transparency and restores its material", async () => {
     const realPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
     const { emitEvent } = await import("../../boot/types.js");

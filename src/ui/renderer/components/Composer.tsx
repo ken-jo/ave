@@ -1,5 +1,6 @@
 import type { AveAttachApi } from "../types.js";
 import { chatSurface } from "./chat-surface.js";
+import { useTextareaGrow } from "../hooks/use-textarea-grow.js";
 import {
   forwardRef,
   useCallback,
@@ -244,6 +245,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 ) {
   const { t } = useTranslation();
   const taRef = useRef<HTMLTextAreaElement | null>(null);
+  useTextareaGrow(taRef, text);
   const imagesEnabledRef = useRef(imagesEnabled);
   imagesEnabledRef.current = imagesEnabled;
   const imageAttachmentLimitsRef = useRef(imageAttachmentLimits);
@@ -983,6 +985,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           data-testid={TEST_IDS.composerTextarea}
           data-skill-memory-source="chat"
           data-composer-surface={surface}
+          // The well around it is the recess; the field inside it is not a second one.
+          data-depth={undefined}
+          data-depth-role={undefined}
           // SpotlightTour anchor. The first-boot tour pins step 1 + step 4 to
           // the MAIN textarea, so the attribute MUST remain stable there and
           // must not appear on the side chat's field. If it moves, update
@@ -1019,7 +1024,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           }}
           placeholder={placeholder ?? fallbackPlaceholder}
           className={
-            "min-w-0 min-h-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 shadow-none rounded-none px-4 py-2 text-body-sm text-input-bar-foreground caret-input-bar-action placeholder:text-body-sm placeholder:text-input-bar-placeholder " +
+            // The well draws the focus outline; the field inside it does not draw a second one. It grows with its text
+            // (Motion row 13): `ave-composer-grow` eases the height the grow hook sets.
+            "ave-composer-grow min-w-0 min-h-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent focus-visible:outline-none shadow-none rounded-none px-4 py-2 text-body-sm text-input-bar-foreground caret-input-bar-action placeholder:text-body-sm placeholder:text-input-bar-placeholder " +
             TEXTAREA_MAX_HEIGHT_CLASS[surface]
           }
           rows={1}
@@ -1067,8 +1074,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 });
 
 /**
- * The input box every composer sits in: the raised card whose edge is an
- * inset hairline, whose focus ring follows the field inside it, and whose
+ * The input box every composer sits in: the one recessed well (docs/DESIGN.md,
+ * Depth), whose 2px foreground outline follows focus inside it, and whose
  * `input-bar-*` tokens the borderless textarea inherits. The main dock and the
  * side chat both draw this frame around `<Composer>` plus their action row —
  * it lives here so the two cannot drift into different chrome.
@@ -1077,7 +1084,9 @@ export function ComposerFrame({ children }: { children: React.ReactNode }): Reac
   return (
     <div
       data-testid="composer-frame"
-      className={`${chatSurface()} relative z-10 overflow-hidden text-input-bar-foreground focus-within:border-input-bar-focus focus-within:ring-1 focus-within:ring-input-bar-focus`}
+      data-depth="sink"
+      data-depth-role="composer"
+      className={`${chatSurface({ elevation: "well" })} relative z-10 overflow-hidden text-input-bar-foreground focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring`}
     >
       {children}
     </div>

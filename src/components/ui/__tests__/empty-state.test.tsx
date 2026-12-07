@@ -43,10 +43,10 @@ describe("EmptyState", () => {
     );
     const primary = screen.getByTestId("primary");
     const link = screen.getByTestId("link");
-    expect(primary.className).toContain("bg-primary");
+    expect(primary.className).toContain("ave-press-primary");
     expect(link.className).toContain("underline-offset-4");
-    expect(link.className).not.toContain("bg-primary");
-    expect(screen.getAllByRole("button").filter((button) => button.className.includes("bg-primary"))).toHaveLength(1);
+    expect(link.className).not.toContain("ave-press");
+    expect(screen.getAllByRole("button").filter((button) => button.className.includes("ave-press-primary"))).toHaveLength(1);
     fireEvent.click(primary);
     fireEvent.click(link);
     expect(add).toHaveBeenCalledOnce();

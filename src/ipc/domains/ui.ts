@@ -1,5 +1,5 @@
 import { mainWindowForContents } from "../../main/app-state.js";
-import { mainWindowFromNativeWindow, mainWindowUiOrigin } from "../../main/main-window-host.js";
+import { mainWindowFromNativeWindow } from "../../main/main-window-host.js";
 import { BrowserWindow, Menu, ipcMain, type BaseWindow, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import {
   NATIVE_CONTEXT_MENU_COMMANDS,
@@ -170,13 +170,11 @@ function hostWindowForUiEvent(event: IpcMainInvokeEvent): BaseWindow | null {
   return window;
 }
 
+// macOS places a main window's menu in native window points, so zoomed renderer pixels are scaled first.
 function menuPosition(event: IpcMainInvokeEvent, window: BaseWindow, x: number, y: number): { x: number; y: number } {
-  if (process.platform !== "darwin") return { x: Math.round(x), y: Math.round(y) };
-  const mainWindow = mainWindowFromNativeWindow(window);
-  if (!mainWindow) return { x: Math.round(x), y: Math.round(y) };
+  if (process.platform !== "darwin" || !mainWindowFromNativeWindow(window)) return { x: Math.round(x), y: Math.round(y) };
   const zoom = event.sender.getZoomFactor();
-  const origin = mainWindowUiOrigin(mainWindow);
-  return { x: Math.round(x * zoom) + origin.x, y: Math.round(y * zoom) + origin.y };
+  return { x: Math.round(x * zoom), y: Math.round(y * zoom) };
 }
 
 function sendNativeAction(event: IpcMainInvokeEvent, action: NativeContextMenuAction): void {

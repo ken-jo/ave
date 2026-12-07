@@ -10,6 +10,7 @@ import type { AveApi } from "../../types.js";
 import { ENTRY_SUBJECT, importActionLabel, importFailureText } from "./labels.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { McpRuntimeSummary } from "./McpRuntimeSummary.js";
+import { SELECTED_ROW_RAISE } from "../../components/sidebar/SelectionPlate.js";
 
 type Mode = "git" | "mcp" | "server-json" | "import";
 
@@ -86,7 +87,7 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
   return (
     <div className="space-y-3" data-testid="git-marketplace:direct">
       <p className="text-micro text-muted-foreground">{t("gitMarketplace.direct.description")}</p>
-      <div role="tablist" className="flex flex-wrap gap-1 border-b">
+      <div role="tablist" className="flex flex-wrap gap-1 border-b pb-1">
         {tabs.map((tab) => (
           <button
             key={tab.mode}
@@ -98,7 +99,7 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
               setFailure(null);
               setDone(null);
             }}
-            className={cn("-mb-px border-b-2 px-3 py-1.5 text-body-sm", mode === tab.mode ? "border-primary font-medium" : "border-transparent text-muted-foreground hover:text-foreground")}
+            className={cn("rounded-md px-3 py-1 text-body-sm", mode === tab.mode ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
             data-testid={`git-marketplace:direct:tab:${tab.mode}`}
           >
             {tab.label}

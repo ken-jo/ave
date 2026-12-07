@@ -24,7 +24,6 @@ const {
   popupMock,
   menuTemplates,
   mainWindowForContentsMock,
-  uiOriginMock,
   windows,
   independentGuestMock,
   guestWindowIdMock,
@@ -39,7 +38,6 @@ const {
   popupMock: vi.fn(),
   menuTemplates: [] as unknown[],
   mainWindowForContentsMock: vi.fn(),
-  uiOriginMock: vi.fn(),
   windows: [] as unknown[],
   independentGuestMock: vi.fn(),
   guestWindowIdMock: vi.fn(),
@@ -56,7 +54,6 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("../app-state.js", () => ({ getMainWindows: () => windows, mainWindowForContents: mainWindowForContentsMock }));
-vi.mock("../main-window-host.js", () => ({ mainWindowUiOrigin: uiOriginMock }));
 vi.mock("../browser/browser-tab-registry.js", () => ({ browserTabRegistry: {
   isIndependentGuest: independentGuestMock, guestWindowId: guestWindowIdMock,
   allowsNativeContextMenu: allowsNativeContextMenuMock, isPopupGuest: popupGuestMock,
@@ -107,7 +104,6 @@ describe("installNativeEditContextMenu", () => {
     });
     fromWebContentsMock.mockReturnValue(null);
     mainWindowForContentsMock.mockReturnValue(null);
-    uiOriginMock.mockReturnValue({ x: 0, y: 0 });
     independentGuestMock.mockReturnValue(false);
     guestWindowIdMock.mockReturnValue(7);
     allowsNativeContextMenuMock.mockReturnValue(true);
@@ -183,13 +179,12 @@ describe("installNativeEditContextMenu", () => {
     expect(popupMock).not.toHaveBeenCalled();
   });
 
-  it("adds the main UI origin to native event coordinates without scaling", () => {
+  it("places the main UI menu at native event coordinates without offset or scaling", () => {
     const owner = { id: 7 };
     mainWindowForContentsMock.mockReturnValue(owner);
-    uiOriginMock.mockReturnValue({ x: 4, y: 4 });
     const { contents, handler } = install();
     handler({ preventDefault: vi.fn() }, params({ isEditable: true, x: 41, y: 59 }));
-    expect(popupMock).toHaveBeenCalledExactlyOnceWith({ window: owner, x: 45, y: 63 });
+    expect(popupMock).toHaveBeenCalledExactlyOnceWith({ window: owner, x: 41, y: 59 });
     expect(fromWebContentsMock).not.toHaveBeenCalled();
     expect(contents.getZoomFactor).not.toHaveBeenCalled();
   });

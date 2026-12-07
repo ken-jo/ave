@@ -387,7 +387,9 @@ export function ChatComposerDock({
         {/* The frame contains the draft and its single action row.
             The shared surface paints the edge as an inset hairline so
             the dock's overflow handling cannot clip the composer edge. */}
-        <div className={`relative mx-3 mb-2 ${hasApiKey === false || (emptyConversation && onNewChatForProject) ? "pt-9" : ""}`}>
+        {/* The column clips (`overflow-x-hidden` makes its y `auto`), so the frame keeps its focus outline's reach
+            (2px plus a 2px offset) inside it on every side: `mx-3` and `mb-2` at the sides and bottom, `pt-1` on top. */}
+        <div className={`relative mx-3 mb-2 ${hasApiKey === false || (emptyConversation && onNewChatForProject) ? "pt-9" : "pt-1"}`}>
           {/* Empty-state project selector — attached directly above the
               composer card, in the reserved strip it shares with the no-key
               chip. Offered only while the conversation is empty: a project is

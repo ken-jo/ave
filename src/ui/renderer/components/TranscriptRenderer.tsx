@@ -303,7 +303,11 @@ export function TranscriptRenderer({
     const ringClassFor = (entryIdx: number) => {
       const isMatch = searchMatchSet?.has(entryIdx) ?? false;
       const isCurrentMatch = searchOpen && searchMatches?.[searchIdx] === entryIdx;
-      return isCurrentMatch ? "ring-2 ring-primary" : isMatch ? "ring-1 ring-primary/(--opacity-medium)" : "";
+      // A match is a primary tint laid over the entry's own ground (a background-image layer, so a bubble keeps its fill),
+      // stronger on the current match; never a drawn ring.
+      return isCurrentMatch
+        ? "bg-linear-to-b from-primary/(--opacity-light) to-primary/(--opacity-light)"
+        : isMatch ? "bg-linear-to-b from-primary/(--opacity-subtle) to-primary/(--opacity-subtle)" : "";
     };
     const ringCls = ringClassFor(idx);
 
@@ -328,7 +332,7 @@ export function TranscriptRenderer({
           >
             <div
               data-testid="subagent-report-bubble"
-              className={`min-w-0 overflow-hidden rounded-lg border border-primary/(--opacity-medium) bg-muted/(--opacity-subtle) px-3.5 py-2.5 text-body-sm text-foreground shadow-e1 ${ringCls}`}
+              className={`min-w-0 overflow-hidden rounded-lg bg-muted/(--opacity-subtle) px-3.5 py-2.5 text-body-sm text-foreground shadow-(--depth-plane) ${ringCls}`}
             >
               <div
                 data-testid="subagent-report-label"
@@ -387,7 +391,7 @@ export function TranscriptRenderer({
           >
             <div
               data-testid="user-message-bubble"
-              className={`min-w-0 overflow-hidden rounded-lg border border-message-user-border bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-e1 ${ringCls}`}
+              className={`min-w-0 overflow-hidden rounded-lg bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-(--depth-plane) ${ringCls}`}
             >
               {/* Sender is implicit. Metadata stays above the selectable body. */}
               {entry.origin ? (
@@ -910,7 +914,7 @@ function renderUserMessageText(text: string, searchHighlight: string, onPreviewT
     const label = fileMentionReferenceLabel(reference);
     parts.push(
       <button key={`reference-${start}`} type="button"
-        className="inline rounded border border-message-user-border bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 align-baseline font-mono text-micro hover:bg-message-user-muted/(--opacity-medium) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline rounded bg-message-user-muted/(--opacity-soft) px-1.5 py-0.5 align-baseline font-mono text-micro hover:bg-message-user-muted/(--opacity-muted) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         title={reference.turnId}
         onClick={() => onPreviewTarget(fileMentionPreviewTarget(reference))}>
         {plain(label)}
@@ -998,7 +1002,7 @@ function AskUserAnswerBubble({
   if (entry.dismissed) {
     return (
       <div
-        className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-micro text-muted-foreground shadow-e1"
+        className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-micro text-muted-foreground shadow-(--depth-plane)"
         data-testid="ask-user-answer-bubble"
       >
         <div className="text-dense text-muted-foreground/(--opacity-intense)">{t("chatView.askAnswerSkippedLabel")}</div>
@@ -1009,7 +1013,7 @@ function AskUserAnswerBubble({
 
   return (
     <div
-      className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border border-border/(--opacity-strong) border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-micro text-card-foreground shadow-e1"
+      className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-micro text-card-foreground shadow-(--depth-plane)"
       data-testid="ask-user-answer-bubble"
     >
       <div className="mb-1 text-dense text-muted-foreground">

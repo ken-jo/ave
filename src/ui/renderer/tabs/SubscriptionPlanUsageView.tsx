@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { SubscriptionPlanUsage } from "../../../shared/subscription-plan-usage.js";
+import { Progress } from "../../../components/ui/progress.js";
 
 const WINDOW_LABEL_KEYS: Readonly<Record<string, string>> = Object.freeze({
   five_hour: "subscriptionPlanUsage.fiveHour",
@@ -55,7 +56,7 @@ export function SubscriptionPlanUsageView({ usage }: { usage?: SubscriptionPlanU
               ) : null}
             </div>
             {window.usedPercent !== undefined ? (
-              <progress className="block h-1.5 w-full accent-primary" max={100} value={window.usedPercent} aria-label={label} />
+              <Progress max={100} value={window.usedPercent} aria-label={label} />
             ) : null}
             <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-muted-foreground">
               {window.resetsAt !== undefined ? (

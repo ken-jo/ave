@@ -13,6 +13,7 @@ import { MemoryMapCanvas } from './MemoryMapCanvas.js';
 import { MemoryQuestionBox } from './MemoryQuestionBox.js';
 import { reduceView, selectBuildView } from './memory-build-view-win32.js';
 import { MEMORY_SOURCE_TOKENS } from './memory-graph-renderer.js';
+import { Progress } from "../../../components/ui/progress.js";
 
 const CARD_PAGE_SIZE = 24;
 const BUILD_STATUS_REFRESH_MS = 1500;
@@ -232,7 +233,7 @@ function MemoryBuildScope(props: ViewProps & { scope?: MemoryMapScope }) {
             : state === 'empty' && snapshot?.status === 'ready' ? 'memoryMap.noMemories' : `memoryMap.state.${state}`)}</p>}
           {error && state === 'failed' && <p role="alert" className="text-micro text-destructive">{t(MEMORY_MAP_ERROR_KEYS[error])}</p>}
           {(state === 'unconfigured' || state === 'unavailable') && <Button size="sm" onClick={onOpenEmbeddingSettings}>{t('memoryMap.openSettings')}</Button>}
-          {activeId && <><p className="text-micro">{shownProgress ? t(`memoryMap.phase.${shownProgress.phase}`, { completed: shownProgress.completed, total: shownProgress.total }) : snapshot?.status === 'building' ? t('memoryMap.phase.embedding', { completed: snapshot.coverage.embedded, total: snapshot.coverage.eligible }) : t('memoryMap.preparing')}</p>{shownProgress && <progress aria-label={t('memoryMap.state.building')} value={shownProgress.completed} max={Math.max(1, shownProgress.total)} />}<Button size="sm" variant="outline" disabled={cancelPending.has(activeId)} onClick={() => void handleCancel(activeId)}>{t('memoryMap.cancelBuild')}</Button></>}
+          {activeId && <><p className="text-micro">{shownProgress ? t(`memoryMap.phase.${shownProgress.phase}`, { completed: shownProgress.completed, total: shownProgress.total }) : snapshot?.status === 'building' ? t('memoryMap.phase.embedding', { completed: snapshot.coverage.embedded, total: snapshot.coverage.eligible }) : t('memoryMap.preparing')}</p>{shownProgress && <Progress aria-label={t('memoryMap.state.building')} value={shownProgress.completed} max={Math.max(1, shownProgress.total)} />}<Button size="sm" variant="outline" disabled={cancelPending.has(activeId)} onClick={() => void handleCancel(activeId)}>{t('memoryMap.cancelBuild')}</Button></>}
           {['failed', 'stale', 'empty'].includes(state) && <Button size="sm" disabled={disableBuild} onClick={() => void handleBuild()}>{t(state === 'failed' ? 'memoryMap.retry' : 'memoryMap.rebuild')}</Button>}
         </div>}
         {selectedPoint && state === 'ready' && <aside aria-label={t('memoryMap.detail')} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); handleClose(); } }} className="absolute inset-y-0 right-0 z-10 w-full max-w-sm space-y-4 overflow-auto border-l bg-background p-4 shadow-e3">

@@ -242,7 +242,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
         </> : null}
       </div>
       {!error ? <ol className="mt-1 max-h-44 overflow-y-auto" data-testid="terminal-observation-commands">
-        {commands.map((command) => <li key={command.id} className={cn("min-w-0 border-b border-l-4 pl-2 last:border-b-0", command.sandbox.mode === "unconfined" ? "border-l-primary" : "border-l-agent")}>
+        {commands.map((command) => <li key={command.id} className="min-w-0 border-b last:border-b-0">
           <span className={cn("mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium", command.sandbox.mode === "unconfined" ? "bg-primary/(--opacity-subtle) text-primary" : "bg-agent/(--opacity-subtle) text-agent")}
             title={command.route ? commandRouteBackendDetail(command.route, t) : undefined}
             data-testid={command.sandbox.mode === "unconfined" ? "terminal-approved-host-identity" : "terminal-isolated-identity"}>

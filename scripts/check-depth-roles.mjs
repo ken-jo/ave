@@ -26,6 +26,10 @@ const ROLE_MAP = {
     [`${UI}/select.tsx`]: "input",
     [`${UI}/switch.tsx`]: "value-track",
     [`${UI}/slider.tsx`]: "value-track",
+    [`${UI}/segmented.tsx`]: "value-track",
+    [`${UI}/progress.tsx`]: "value-track",
+    // The plugin preparation bar, a determinate track.
+    "src/ui/renderer/tabs/PluginConfigTab.tsx": "value-track",
     [`${RENDERER}/chat-surface.ts`]: "composer",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",
@@ -37,12 +41,17 @@ const ROLE_MAP = {
   raise: {
     [`${UI}/button.tsx`]: "pressable",
     [`${UI}/switch.tsx`]: "pressable",
+    [`${UI}/slider.tsx`]: "pressable",
     // The rail's, the sidebar's and the tree's one selection plate; their rows stay flat.
     [`${RENDERER}/sidebar/SelectionPlate.tsx`]: "selected",
+    // The segmented control's thumb: the same sliding plate, on its value track.
+    [`${UI}/segmented.tsx`]: "selected",
     "src/styles.css": "pressable",
   },
   primary: {
     [`${UI}/button.tsx`]: "pressable",
+    // The press utility's command variant, `.ave-press-primary`.
+    "src/styles.css": "pressable",
   },
   "signal-halo": {
     [`${RENDERER}/chat-surface.ts`]: "decision",
@@ -74,13 +83,13 @@ const PRESS_ONLY = { file: `${UI}/button.tsx`, token: "sink" };
 const TOKEN_SOURCE = "src/styles.css";
 // Outside its token blocks, the token source draws raise and sink only for the press-depth utility: raise on `.ave-press`
 // (and its ghost's hover), sink only while it is held. Its other mapped tokens (the window ground) follow ROLE_MAP alone.
-const PRESS_UTILITY = { raise: /\.ave-press\b/, sink: /\.ave-press\b[^,{]*:active\b/ };
+const PRESS_UTILITY = { raise: /\.ave-press\b/, sink: /\.ave-press\b[^,{]*:active\b/, primary: /\.ave-press-primary\b/ };
 
 // Every gated name and the ROLE_MAP key it belongs to; `ink` has no key and is read only by the token source.
 const NAMES = {
   "depth-sink-soft": "sink-soft", "depth-sink": "sink", "depth-raise": "raise", "depth-primary": "primary",
   "depth-frost-edge": "frost-edge", "signal-halo": "signal-halo", "signal-dot-ring": "signal",
-  "sink-soft": "sink-soft", sink: "sink", "raise-top": "raise", "raise-bottom": "raise", "selection-plate": "raise",
+  "sink-soft": "sink-soft", "canvas-sink": "sink", sink: "sink", "raise-top": "raise", "raise-bottom": "raise", "selection-plate": "raise",
   "surface-main": "surface-main", canvas: "canvas",
   "glass-signal-foreground": "signal", "glass-signal-fill": "signal", "glass-signal": "signal",
   "signal-foreground": "signal", "signal-fill": "signal", "signal-wash": "signal", signal: "signal",
@@ -315,7 +324,8 @@ for (const p of files) {
         continue;
       }
       if (rel === TOKEN_SOURCE && PRESS_UTILITY[token] && !PRESS_UTILITY[token].test(preludes[i]?.[m.index] ?? "")) {
-        violations.push(`${at}  ${m.text} in ${rel} is only the press-depth utility (\`.ave-press\`${token === "sink" ? " while held" : ""})`);
+        const where = token === "primary" ? "`.ave-press-primary`" : `\`.ave-press\`${token === "sink" ? " while held" : ""}`;
+        violations.push(`${at}  ${m.text} in ${rel} is only the press-depth utility (${where})`);
       }
       if (rel === PRESS_ONLY.file && token === PRESS_ONLY.token && !pressVariant(classTokenAt(line, m.index))) {
         violations.push(`${at}  ${m.text} in ${rel} is only the momentary press: use it under \`active:\``);

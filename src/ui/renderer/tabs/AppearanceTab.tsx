@@ -4,6 +4,7 @@ import { requirePersistedResult } from "../hooks/use-settings-persistence.js";
 import type { AppSettings } from "../types.js";
 import { useAppSettingsControls, useSettingsDocumentRead, useSettingsEditor } from "../context/SettingsEditorContext.js";
 import { Button } from "#components/ui/button";
+import { Segmented } from "#components/ui/segmented";
 import { ZoomControls } from "../components/ZoomControls.js";
 import { HOST_FONT_STACK } from "../../../shared/host-font-stack.js";
 import { useTheme } from "../theme/index.js";
@@ -20,6 +21,7 @@ import {
 import { useInstalledContent } from "../installed-content.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FONT_SIZE_SCALE_DEFAULT, isValidFontFamilyOverride, type FontSizeScale } from "../../../shared/appearance-font.js";
+import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
 
 function handleRadioGroupKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
   const directions = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as const;
@@ -293,32 +295,16 @@ function LanguageSection() {
       description={t("settings.appearance.language.description")}
     >
       {(localeError ?? error) !== null && <p role="alert" className="text-body-sm text-destructive">{localeError ?? error}</p>}
-      <div role="radiogroup" data-setting-id="appearance.language" onKeyDown={handleRadioGroupKeyDown} aria-label={t("settings.appearance.language.title")} className="flex flex-wrap gap-2">
-        {visibleLocales.map((code) => {
-          const selected = locale === code;
-          return (
-            <button
-              key={code}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              data-testid={`language-option-${code}`}
-              onClick={() => {
-                if (!selected) {
-                  void save(() => setLocale(code));
-                }
-              }}
-              className={`rounded-md border px-3 py-2 text-body-sm transition-colors ${
-                selected
-                  ? "border-primary bg-primary/(--opacity-subtle) text-foreground"
-                  : "border-border text-muted-foreground hover:bg-muted"
-              }`}
-            >
-              <span>{localeInfo(code)?.nativeName ?? code}</span>
-            </button>
-          );
-        })}
-      </div>
+      <Segmented
+        data-setting-id="appearance.language"
+        aria-label={t("settings.appearance.language.title")}
+        wrap
+        value={locale}
+        onValueChange={(code) => { void save(() => setLocale(code)); }}
+        options={visibleLocales.map((code) => ({
+          value: code, label: localeInfo(code)?.nativeName ?? code, testId: `language-option-${code}`,
+        }))}
+      />
     </SettingsSection>
   );
 }
@@ -355,16 +341,15 @@ export function AppearanceTab() {
         title={t("appearanceTab.schemeTitle")}
         description={t("appearanceTab.schemeDescription")}
       >
-        <div role="radiogroup" data-setting-id="appearance.mode" onKeyDown={handleRadioGroupKeyDown} aria-label={t("appearanceTab.mode")} className="flex gap-2">
-          {(["system", "dark", "light"] as const).map((value) => (
-            <button key={value} type="button" role="radio" aria-checked={mode === value} tabIndex={mode === value ? 0 : -1}
-              data-testid={`appearance-mode-${value}`}
-              className={`rounded-md border px-4 py-2 text-body-sm ${mode === value ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}
-              onClick={() => { void saveChoice(() => setMode(value)); }}>
-              {t(`appearanceTab.mode.${value}`)}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          data-setting-id="appearance.mode"
+          aria-label={t("appearanceTab.mode")}
+          value={mode}
+          onValueChange={(value) => { void saveChoice(() => setMode(value)); }}
+          options={(["system", "dark", "light"] as const).map((value) => ({
+            value, label: t(`appearanceTab.mode.${value}`), testId: `appearance-mode-${value}`,
+          }))}
+        />
         {(["dark", "light"] as const).filter((shell) => mode === "system" || mode === shell).map((shell) => (
           <div key={shell} data-setting-row={shell === "dark" ? "appearance.darkScheme" : "appearance.lightScheme"} className="space-y-2">
             <h3 className="text-body-sm font-medium">{t(`appearanceTab.scheme.${shell}`)}</h3>
@@ -373,7 +358,8 @@ export function AppearanceTab() {
                 const selected = scheme.id === (shell === "dark" ? darkScheme : lightScheme);
                 return <button key={scheme.id} type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1}
                   data-scheme-id={scheme.id}
-                  className={`flex min-w-0 items-center gap-2 rounded-lg border p-2 text-left ${selected ? "border-primary ring-1 ring-primary" : "border-border"}`}
+                  data-depth={selected ? "raise" : undefined} data-depth-role={selected ? "selected" : undefined}
+              className={`flex min-w-0 items-center gap-2 rounded-lg border p-2 text-left ${selected ? `border-transparent ${SELECTED_ROW_RAISE}` : "border-border"}`}
                   onClick={() => { void saveChoice(() => setScheme(shell, scheme.id)); }}>
                   <span aria-hidden="true" className="flex h-12 w-16 shrink-0 flex-col justify-center gap-2 rounded px-2"
                     style={{ background: scheme.terminal.background, color: scheme.terminal.foreground }}>
@@ -431,7 +417,7 @@ export function AppearanceTab() {
                   onClick={() => setFamily(opt.stack)}
                   className={`rounded-full border px-3 py-1 text-micro transition-colors ${
                     checked
-                      ? "border-primary bg-primary text-primary-foreground"
+                      ? `border-transparent ${SELECTED_ROW_RAISE} text-foreground`
                       : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
                   }`}
                 >
@@ -452,38 +438,23 @@ export function AppearanceTab() {
         {/* 폰트 크기 */}
         <div className="space-y-2" data-setting-row="appearance.font.sizeScale">
           <label className="text-dense text-muted-foreground">{t("appearanceTab.fontSizeLabel")}</label>
-          <div
-            role="radiogroup"
-            onKeyDown={handleRadioGroupKeyDown}
+          <Segmented
             aria-label={t("appearanceTab.fontSizeRadioGroupLabel")}
             data-testid="font-size-scale"
             data-setting-id="appearance.font.sizeScale"
-            className="grid grid-cols-4 overflow-hidden rounded-md border border-border"
-          >
-            {FONT_SIZE_OPTIONS.map((opt) => {
-              const checked = sizeScale === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={checked}
-                  tabIndex={checked ? 0 : -1}
-                  data-value={String(opt.value)}
-                  onClick={() => setSizeScale(opt.value)}
-                  className={`min-w-0 border-r border-border px-1 py-2 text-body-sm last:border-r-0 transition-colors ${
-                    checked
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
-                  }`}
-                >
-                  <span className="block whitespace-nowrap">{t(opt.label)}</span>
-                  <span className="block whitespace-nowrap text-dense">{Math.round(opt.value * 16)}px</span>
-                  {opt.value === FONT_SIZE_SCALE_DEFAULT && <span className="block text-dense">{t("appearanceTab.fontSizeDefault")}</span>}
-                </button>
-              );
-            })}
-          </div>
+            fill
+            optionClassName="h-auto flex-col gap-0 px-1 py-2"
+            value={String(sizeScale)}
+            onValueChange={(value) => setSizeScale(Number(value) as FontSizeScale)}
+            options={FONT_SIZE_OPTIONS.map((opt) => ({
+              value: String(opt.value),
+              label: <>
+                <span className="block whitespace-nowrap">{t(opt.label)}</span>
+                <span className="block whitespace-nowrap text-dense">{Math.round(opt.value * 16)}px</span>
+                {opt.value === FONT_SIZE_SCALE_DEFAULT && <span className="block text-dense">{t("appearanceTab.fontSizeDefault")}</span>}
+              </>,
+            }))}
+          />
         </div>
         </fieldset>
       </SettingsSection>
@@ -638,7 +609,7 @@ function TerminalFontSection({ font, failed, updateFont }: ReturnType<typeof use
           <button key={preset.value} type="button" role="radio"
           aria-checked={activePreset === preset.value} tabIndex={activePreset === preset.value || (activePreset === "custom" && index === 0) ? 0 : -1}
           style={{ fontFamily: preset.stack }} onClick={() => updateFont({ family: preset.stack })}
-          className={activePreset === preset.value ? "rounded-full border border-primary bg-primary px-3 py-1 text-micro transition-colors text-primary-foreground" : "rounded-full border border-border px-3 py-1 text-micro transition-colors text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"}>
+          className={activePreset === preset.value ? `rounded-full border border-transparent ${SELECTED_ROW_RAISE} px-3 py-1 text-micro text-foreground` : "rounded-full border border-border px-3 py-1 text-micro transition-colors text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"}>
           {t(preset.label)}
         </button>))}
       </div>

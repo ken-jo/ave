@@ -29,6 +29,8 @@ const TRANSITION_PROPERTIES = new Set([
  */
 const LAYOUT_TRANSITION_EXCEPTIONS = new Set([
   "src/styles.css|.ave-anim-expand|max-height",
+  // The composer field grows with its text (Motion row 13).
+  "src/styles.css|.ave-composer-grow|height",
 ]);
 
 /** Loops whose literal timing stands (each is a "working now" indicator with its own reduced-motion stop). */

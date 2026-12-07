@@ -43,12 +43,12 @@ export function Calendar({
         // `relative` so right/top resolve to the calendar's outer edges.
         nav: "absolute right-2 top-2 flex items-center gap-1",
         button_previous: cn(
-          buttonVariants({ variant: "outline" }),
-          "h-7 w-7 rounded-full border-border bg-muted/30 p-0 opacity-80 hover:bg-accent hover:opacity-100",
+          buttonVariants({ variant: "ghost" }),
+          "h-7 w-7 rounded-full p-0 opacity-80 hover:bg-accent hover:opacity-100",
         ),
         button_next: cn(
-          buttonVariants({ variant: "outline" }),
-          "h-7 w-7 rounded-full border-border bg-muted/30 p-0 opacity-80 hover:bg-accent hover:opacity-100",
+          buttonVariants({ variant: "ghost" }),
+          "h-7 w-7 rounded-full p-0 opacity-80 hover:bg-accent hover:opacity-100",
         ),
         month_grid: "w-full border-collapse",
         weekdays: "flex",

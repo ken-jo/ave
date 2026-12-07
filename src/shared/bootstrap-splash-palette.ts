@@ -1,0 +1,7 @@
+// Shared by the main-process splash document and the tests that measure it, without the splash module's main-process
+// imports.
+
+/** The wordmark and working dots, per shell. The splash test holds them to 3:1 on the glass panel. */
+export const SPLASH_BRAND = { light: "#ef0b4c", dark: "#ff5b8f" } as const;
+/** The least cover the splash's glass panel gets, whatever the user's tint: its text and brand marks are measured on it. */
+export const SPLASH_GLASS_TINT_FLOOR = 0.85;

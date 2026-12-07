@@ -11,7 +11,6 @@ const {
   getURLMock,
   fromWebContentsMock,
   composedWindowMock,
-  uiOriginMock,
   menuTemplates,
 } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -21,7 +20,6 @@ const {
   getURLMock: vi.fn(() => "file:///app/index.html"),
   fromWebContentsMock: vi.fn(),
   composedWindowMock: vi.fn(),
-  uiOriginMock: vi.fn(),
   menuTemplates: [] as unknown[],
 }));
 
@@ -43,7 +41,6 @@ vi.mock("electron", () => ({
 }));
 vi.mock("../../../main/main-window-host.js", () => ({
   mainWindowFromNativeWindow: composedWindowMock,
-  mainWindowUiOrigin: uiOriginMock,
 }));
 
 function invoke(channel: string, ...args: unknown[]): unknown {
@@ -73,7 +70,6 @@ async function setup() {
   menuTemplates.length = 0;
   fromWebContentsMock.mockReturnValue({ isDestroyed: vi.fn(() => false) });
   composedWindowMock.mockReturnValue(null);
-  uiOriginMock.mockReturnValue({ x: 4, y: 4 });
   const { registerUiHandlers } = await import("../ui.js");
   registerUiHandlers({
     getMainWindow: vi.fn(),
@@ -108,7 +104,7 @@ describe("ui IPC handlers", () => {
     await setup();
   });
 
-  it("scales renderer menu coordinates before adding the composed UI origin", () => {
+  it("scales zoomed renderer menu coordinates into native window points on macOS", () => {
     vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
     const window = { isDestroyed: () => false };
     fromWebContentsMock.mockReturnValue(window);
@@ -117,10 +113,9 @@ describe("ui IPC handlers", () => {
     expect(invoke(UI.nativeContextMenu, event, {
       requestId: "position", x: 10.4, y: 20.6, kind: "message", commands: ["message.copy"],
     })).toEqual({ ok: true });
-    expect(popupMock).toHaveBeenLastCalledWith({ window, x: 20, y: 35 });
-    uiOriginMock.mockReturnValue({ x: 0, y: 0 });
+    expect(popupMock).toHaveBeenLastCalledWith({ window, x: 16, y: 31 });
     expect(invoke(UI.dynamicMenu, event, {
-      requestId: "fullscreen-position", x: 12.4, y: 30.6,
+      requestId: "dynamic-position", x: 12.4, y: 30.6,
       sections: [{ items: [{ id: "copy", label: "Copy" }] }],
     })).toEqual({ ok: true });
     expect(popupMock).toHaveBeenLastCalledWith(expect.objectContaining({ window, x: 19, y: 46 }));
@@ -142,7 +137,6 @@ describe("ui IPC handlers", () => {
     })).toEqual({ ok: true });
     expect(popupMock).toHaveBeenLastCalledWith(expect.objectContaining({ window, x: 12, y: 31 }));
     expect(event.sender.getZoomFactor).not.toHaveBeenCalled();
-    expect(uiOriginMock).not.toHaveBeenCalled();
   });
 
   it("keeps ordinary window menu coordinates in their existing units", () => {
@@ -152,7 +146,6 @@ describe("ui IPC handlers", () => {
     })).toEqual({ ok: true });
     expect(popupMock).toHaveBeenLastCalledWith(expect.objectContaining({ x: 10, y: 21 }));
     expect(event.sender.getZoomFactor).not.toHaveBeenCalled();
-    expect(uiOriginMock).not.toHaveBeenCalled();
   });
 
   it("builds generic native commands in canonical order and emits typed click actions", () => {

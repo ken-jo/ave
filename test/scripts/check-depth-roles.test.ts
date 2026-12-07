@@ -14,7 +14,7 @@ const roots: string[] = [];
 /** The gate's ROLE_MAP files: each must exist, so every fixture tree carries them (empty unless a test fills one). */
 const MAPPED_FILES = [
   "src/components/ui/input.tsx", "src/components/ui/textarea.tsx", "src/components/ui/native-select.tsx",
-  "src/components/ui/select.tsx", "src/components/ui/switch.tsx", "src/components/ui/slider.tsx",
+  "src/components/ui/select.tsx", "src/components/ui/switch.tsx", "src/components/ui/slider.tsx", "src/components/ui/segmented.tsx", "src/components/ui/progress.tsx", "src/ui/renderer/tabs/PluginConfigTab.tsx",
   "src/components/ui/button.tsx", "src/ui/renderer/components/chat-surface.ts", "src/ui/renderer/components/WorkBoardPanel.tsx",
   "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx", "src/ui/renderer/components/sidebar/SelectionPlate.tsx",
   "src/ui/renderer/components/PaneFrame.tsx", "src/ui/renderer/App.tsx", "src/ui/renderer/components/CustomTitleBar.tsx",
@@ -53,6 +53,7 @@ describe("check-depth-roles", () => {
       ].join("\n"),
       "src/ui/renderer/components/WorkBoardPanel.tsx": `const lane = "bg-sink-soft shadow-(--depth-sink-soft)"; const needs = "shadow-[var(--depth-plane),var(--signal-halo)]";\n`,
       "src/ui/renderer/components/sidebar/SelectionPlate.tsx": `const plate = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
+      "src/components/ui/segmented.tsx": `const track = "bg-sink shadow-(--depth-sink)"; const thumb = "from-raise-top to-raise-bottom shadow-(--depth-raise)";\n`,
       "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)";\n`,
       "src/ui/renderer/App.tsx": `const main = "bg-canvas";\n`,
       "src/ui/renderer/components/CustomTitleBar.tsx": `const band = "bg-canvas";\n`,
@@ -225,6 +226,8 @@ describe("check-depth-roles", () => {
         ".ave-press-ghost:hover { --tw-shadow: var(--depth-raise); }",
         ".ave-press { --tw-shadow: var(--depth-sink); }",
         ".toolbar { --tw-shadow: var(--depth-raise); }",
+        ".ave-press-primary { --tw-shadow: var(--depth-primary); }",
+        ".banner { --tw-shadow: var(--depth-primary); }",
         "",
       ].join("\n"),
     });
@@ -232,7 +235,24 @@ describe("check-depth-roles", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("src/styles.css:4  --depth-sink in src/styles.css is only the press-depth utility (`.ave-press` while held)");
     expect(result.stderr).toContain("src/styles.css:5  --depth-raise in src/styles.css is only the press-depth utility (`.ave-press`)");
-    for (const line of [1, 2, 3]) expect(result.stderr).not.toContain(`src/styles.css:${line} `);
+    expect(result.stderr).toContain("src/styles.css:7  --depth-primary in src/styles.css is only the press-depth utility (`.ave-press-primary`)");
+    for (const line of [1, 2, 3, 6]) expect(result.stderr).not.toContain(`src/styles.css:${line} `);
+  });
+
+  it("keeps the canvas's pressed ground to the held press on the canvas", () => {
+    const root = createRoot({
+      "src/styles.css": [
+        "[data-press-ground=\"canvas\"] .ave-press:not(.ave-press-primary):active:not(:disabled) { --plate-top: hsl(var(--canvas-sink)); }",
+        ".title-band { background: hsl(var(--canvas-sink)); }",
+        "",
+      ].join("\n"),
+      "src/ui/renderer/components/ChatView.tsx": `const a = "bg-canvas-sink";\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/styles.css:2  --canvas-sink in src/styles.css is only the press-depth utility (`.ave-press` while held)");
+    expect(result.stderr).toContain("src/ui/renderer/components/ChatView.tsx:1");
+    expect(result.stderr).not.toContain("src/styles.css:1 ");
   });
 
   it("reads no name in comments, test ids or unrelated words that only end in a token name", () => {
