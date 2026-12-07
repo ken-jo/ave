@@ -317,9 +317,11 @@ test.describe("motion foundations", () => {
 
   test("a raised button sinks while held and springs back; the segmented thumb slides; the composer grows with its text", async () => {
     const page = await launch();
+    const app = context?.app;
+    if (!app) throw new Error("app not launched");
     const measure = async (motion: boolean) => {
       // Press: the held button takes the sink and moves half a pixel down; released, it settles back to the raise.
-      await sendRendererEvent(context!.app, page, "ave:view:activate", { viewKey: "settings", settingsTab: "appearance" });
+      await sendRendererEvent(app, page, "ave:view:activate", { viewKey: "settings", settingsTab: "appearance" });
       const track = page.locator("[role='radiogroup'][data-setting-id='appearance.mode']");
       await track.waitFor();
       await expectSettles(page);
@@ -347,9 +349,9 @@ test.describe("motion foundations", () => {
       await target.click();
       await expect(target).toHaveAttribute("aria-checked", "true");
       await expectSettles(page);
-      const [plateBox, optionBox] = [await rect(plate), await rect(target)];
-      expect(Math.abs(plateBox[0]! - optionBox[0]!)).toBeLessThanOrEqual(1);
-      expect(Math.abs(plateBox[2]! - optionBox[2]!)).toBeLessThanOrEqual(1);
+      const [[plateX = 0, , plateW = 0], [optionX = 0, , optionW = 0]] = [await rect(plate), await rect(target)];
+      expect(Math.abs(plateX - optionX)).toBeLessThanOrEqual(1);
+      expect(Math.abs(plateW - optionW)).toBeLessThanOrEqual(1);
       await track.locator(`[role='radio'][data-value='${from}']`).click();
       await expectSettles(page);
 
@@ -365,12 +367,13 @@ test.describe("motion foundations", () => {
       await field.fill("one\ntwo\nthree\nfour");
       await expectSettles(page);
       const [fieldAfter, frameAfter] = [await rect(field), await rect(frame)];
-      expect(fieldAfter[3]!).toBeGreaterThan(fieldBefore[3]! + 30);
-      expect(frameAfter[3]! - frameBefore[3]!).toBeCloseTo(fieldAfter[3]! - fieldBefore[3]!, 0);
+      const height = (box: number[]) => box[3] ?? 0;
+      expect(height(fieldAfter)).toBeGreaterThan(height(fieldBefore) + 30);
+      expect(height(frameAfter) - height(frameBefore)).toBeCloseTo(height(fieldAfter) - height(fieldBefore), 0);
       await field.fill("");
       await expectSettles(page);
       expect(await rect(field)).toEqual(fieldBefore);
-      return { motion, field: fieldAfter[3], frame: frameAfter[3] };
+      return { motion, field: height(fieldAfter), frame: height(frameAfter) };
     };
     const moving = await measure(true);
     await page.emulateMedia({ reducedMotion: "reduce" });

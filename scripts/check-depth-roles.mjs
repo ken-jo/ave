@@ -29,7 +29,7 @@ const ROLE_MAP = {
     [`${UI}/segmented.tsx`]: "value-track",
     [`${UI}/progress.tsx`]: "value-track",
     // The plugin preparation bar, a determinate track.
-    ["src/ui/renderer/tabs/PluginConfigTab.tsx"]: "value-track",
+    "src/ui/renderer/tabs/PluginConfigTab.tsx": "value-track",
     [`${RENDERER}/chat-surface.ts`]: "composer",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",

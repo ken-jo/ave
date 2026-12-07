@@ -84,6 +84,7 @@ export function Segmented<V extends string>({
       {options.map((option) => {
         const checked = option.value === value;
         return (
+          // biome-ignore lint/a11y/useSemanticElements: button radios carry the roving focus, the arrow keys and the plate.
           <button
             key={option.value}
             type="button"

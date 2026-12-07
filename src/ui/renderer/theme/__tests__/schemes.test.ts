@@ -429,8 +429,7 @@ describe("curated color schemes", () => {
     expect(darkAlpha).toBeGreaterThan(0);
     for (const scheme of SCHEMES) {
       const theme = resolveTheme(scheme);
-      const all: Record<string, string> = { ...theme.tokens, ...theme.surfaces };
-      const ink = all[scheme.shell === "dark" ? "depth-lip" : "shadow-ink"]!.split(" ").join(", ");
+      const ink = theme.surfaces[scheme.shell === "dark" ? "depth-lip" : "shadow-ink"].split(" ").join(", ");
       const plugin = schemeToHostTokens(theme);
       expect(plugin["--ave-message-user-border"], scheme.id).toBe(`hsla(${ink}, ${scheme.shell === "dark" ? darkAlpha : lightAlpha})`);
       expect(plugin["--ave-message-user-muted"], scheme.id).toBe(plugin["--ave-fg-muted"]);

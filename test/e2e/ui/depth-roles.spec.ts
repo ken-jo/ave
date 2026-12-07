@@ -96,7 +96,7 @@ function census(page: Page) {
     for (const el of Array.from(document.querySelectorAll("kbd, [data-testid='status-bar'] .rounded-full, [data-testid='session-goal-panel'], [data-testid='permission-mode-badge']"))) {
       if (!visible(el)) continue;
       const shadow = layers(getComputedStyle(el).boxShadow);
-      if (shadow.length > 1 || (shadow.length === 1 && !lip.test(shadow[0]!))) c.push(`${name(el)} ${shadow.join(" | ")}`);
+      if (shadow.length > 1 || (shadow.length === 1 && !lip.test(shadow[0] ?? ""))) c.push(`${name(el)} ${shadow.join(" | ")}`);
     }
     const pane = document.querySelector("[data-testid='pane']");
     const e = pane?.getAttribute("data-depth")?.startsWith("sink") ? ["pane is a recess"] : [];
@@ -107,18 +107,22 @@ function census(page: Page) {
 /** Every drawn edge of an element (its borders and 1px spread rings) that reads within 1.5:1 of the foreground. */
 function foregroundEdges(page: Page, selector: string) {
   return page.locator(selector).first().evaluate((el) => {
-    const probe = document.createElement("canvas").getContext("2d")!;
+    const probe = document.createElement("canvas").getContext("2d");
+    if (!probe) throw new Error("no 2d canvas");
     const rgba = (color: string): [number, number, number, number] => {
       probe.fillStyle = "#000"; probe.fillStyle = color;
       const value = probe.fillStyle;
       if (value.startsWith("#")) return [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16)).concat(1) as [number, number, number, number];
-      const parts = value.match(/[\d.]+/g)!.map(Number);
-      return [parts[0]!, parts[1]!, parts[2]!, parts[3] ?? 1];
+      const [r = 0, g = 0, b = 0, a = 1] = (value.match(/[\d.]+/g) ?? []).map(Number);
+      return [r, g, b, a];
     };
-    const lum = ([r, g, b]: number[]) => [r!, g!, b!].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
-      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i]!, 0);
-    const ratio = (x: number[], y: number[]) => { const [hi, lo] = [lum(x), lum(y)].sort((p, q) => q - p); return (hi! + 0.05) / (lo! + 0.05); };
-    const over = (top: number[], ground: number[]) => top.slice(0, 3).map((v, i) => v * top[3]! + ground[i]! * (1 - top[3]!));
+    const channel = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    const lum = ([r = 0, g = 0, b = 0]: number[]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    const ratio = (x: number[], y: number[]) => (Math.max(lum(x), lum(y)) + 0.05) / (Math.min(lum(x), lum(y)) + 0.05);
+    const over = (top: number[], ground: number[]) => {
+      const alpha = top[3] ?? 1;
+      return [0, 1, 2].map((i) => (top[i] ?? 0) * alpha + (ground[i] ?? 0) * (1 - alpha));
+    };
     const groundOf = (node: Element | null): number[] => {
       for (let cur = node; cur; cur = cur.parentElement) {
         const bg = rgba(getComputedStyle(cur).backgroundColor);
@@ -138,7 +142,7 @@ function foregroundEdges(page: Page, selector: string) {
     for (const layer of cs.boxShadow.split(/,(?![^(]*\))/)) {
       const color = /(?:rgba?|hsla?|color)\([^)]*\)/.exec(layer)?.[0];
       const lengths = layer.replace(color ?? "", "").match(/-?[\d.]+px/g)?.map(parseFloat) ?? [];
-      if (!color || lengths.length < 4 || lengths[2] !== 0 || lengths[3]! < 1) continue;
+      if (!color || lengths.length < 4 || lengths[2] !== 0 || (lengths[3] ?? 0) < 1) continue;
       const edge = over(rgba(color), ground);
       if (ratio(edge, fg) < 1.5) found.push(`ring ${layer.trim()} ${ratio(edge, fg).toFixed(2)}`);
     }

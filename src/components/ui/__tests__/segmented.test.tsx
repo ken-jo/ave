@@ -87,7 +87,8 @@ describe("Segmented", () => {
     );
     const [a, b] = screen.getAllByRole("radio");
     expect(b).toBeDisabled();
-    fireEvent.keyDown(a!, { key: "ArrowRight" });
+    if (!a) throw new Error("no first option");
+    fireEvent.keyDown(a, { key: "ArrowRight" });
     expect(onChange).toHaveBeenLastCalledWith("c");
   });
 });

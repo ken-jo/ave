@@ -36,7 +36,7 @@ const SWEPT: Record<string, string[]> = {
 const FOREGROUND_EDGE = /^(?:border(?:-[trblxy])?-(?:primary|foreground|ring)(?:\/\S*)?|ring(?:-\d)?|ring-(?:primary|foreground|ring)(?:\/\S*)?)$/;
 
 /** Every class token on a line that draws a foreground edge outside focus. */
-export function foregroundEdges(source: string): string[] {
+function foregroundEdges(source: string): string[] {
   const found: string[] = [];
   source.split("\n").forEach((line, index) => {
     if (/^\s*(?:\/\/|\*)/.test(line)) return;
