@@ -1484,6 +1484,7 @@ export async function executeAuthorizedToolInvocation(
     // plugin may catch that thrown denial, but it cannot clear this outer
     // invocation state or turn the missing approval UI into a retryable result.
     authorizationRequired = effectAuthorizationRequired;
+    if (effectNoApprover) meta.hostDenial = "no-approver";
     content = effectAuthorizationRequired
       ? "Authorization required: this plugin effect requires explicit approval, "
       + "but this host has no approval surface. The turn has stopped and will not retry automatically."
