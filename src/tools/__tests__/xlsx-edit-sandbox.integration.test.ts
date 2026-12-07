@@ -65,7 +65,11 @@ describe("native governed XLSX command", () => {
     const windowsBuild = windows ? realpathSync.native(mkdtempSync(join(tmpdir(), "ave-xlsx-pinned-build-"))) : undefined;
     // A resource root other than the checkout's carries the platform's pinned container launcher and helper.
     const platformBinaries = windows
-      ? [join("mxc", process.arch, "wxc-exec.exe"), join("windows-path-kind", process.arch, "ave-path-kind.exe")]
+      ? [
+        join("mxc", process.arch, "wxc-exec.exe"),
+        join("windows-path-kind", process.arch, "ave-path-kind.exe"),
+        join("windows-job", process.arch, "ave-job.exe"),
+      ]
       : linux ? [join("mxc", process.arch, "lxc-exec"), join("linux-shell-seccomp", process.arch, "apply-seccomp")] : [];
     const stagePlatformResources = (resourcePath: string) => {
       for (const binary of platformBinaries) {

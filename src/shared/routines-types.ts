@@ -100,6 +100,8 @@ export interface RoutineRecord {
   scope?: RoutineScope;
   createdAt: string;
   lastFiredAt?: string;
+  /** Whether the current one-shot slot fired at or after its wall-clock due time. */
+  oneShotSlotConsumed?: boolean;
   /** Settled fires, including connected-chat turns without a dedicated session. Older records have no history. */
   runs?: RoutineRun[];
   /** Latest scheduled occurrence skipped: every named plugin was absent, or the connected chat was busy with another turn. */

@@ -532,9 +532,10 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     expect(result.executionPlan).toMatchObject({ fallbackReason: "disabled-for-conversation", requestedSandbox: true });
   });
 
-  it("denies a headless ordinary ask without running the command", async () => {
-    const { result, cards, execute } = await run({ ...common, rules: [], headless: true });
+  it("denies a headless conversation host command without a saved rule", async () => {
+    const { result, cards, execute, onToolEnd } = await run({ ...common, rules: [], headless: true });
     expect(result.content).toMatch(/do not retry/i);
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("bash", result.content, true, expect.objectContaining({ hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE }), undefined, expect.any(Number));
     expect(cards).toHaveLength(0);
     expect(execute).not.toHaveBeenCalled();
   });

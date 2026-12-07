@@ -14,7 +14,7 @@ it("retains the existing confined-read, attended host and general headless rows"
     "| sandbox escalation / host shell (sandbox off, or isolation turned off for this conversation on macOS and Linux) / explicit host request on a host whose backend is ready | " +
     "ask (prefix rule savable) | ask (prefix rule savable) | reviewer | allow (unless 질문†) | " +
     "Ordinary host-shell asks may save a prefix rule. A saved host rule that exactly matches the command passes an ordinary explicit host request. " +
-    "The Q1 Windows Git Bash plan uses the No-confinement floor instead, with eligible project exact or token-prefix rules and an attendance check before rule evaluation. |",
+    "The Q1 Windows Git Bash plan uses the No-confinement floor instead, with eligible project exact or token-prefix rules. See the No-confinement floor for headless eligibility. |",
   );
   const headlessRow = lines.find(line => line.startsWith("| headless (no human), "));
   expect(headlessRow).toBe(
@@ -22,4 +22,24 @@ it("retains the existing confined-read, attended host and general headless rows"
     'A headless denial names its cause and what the user can do, one reason code per cause, and "do not retry" appears only on the no-approver and unattended denials. ' +
     "Not yet implemented: today headless denials from the egress relay and from tool results use their own wording |",
   );
+});
+
+it("documents the saved-rule and attended read-only paths through the Windows Git Bash floor", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  const lines = tree.split("\n");
+  const headless = lines.find(line => line.startsWith("| headless ordinary host shell"));
+  expect(headless).toContain("only a saved exact or literal token-prefix project rule with live launch evidence can pass");
+
+  const floor = lines.find(line => line.startsWith("- **No-confinement floor"));
+  expect(floor).toContain("physical working directory and executable identity and hash checks");
+  expect(floor).toContain("an otherwise eligible headless command denies and reports the saved-rule requirement");
+  expect(floor).toContain("Deny takes precedence and an ask rule still requires an attended answer");
+
+  const attended = lines.find(line => line.includes("**In-project read-only shells and the conversation allow"));
+  expect(attended).toContain("a local attended turn (not headless, unattended, remote or owner-unattended)");
+  expect(attended).toContain("on this floor only the Git Bash host plan qualifies");
+
+  const verifiedRead = lines.find(line => line.startsWith("| verified ordinary host read"));
+  expect(verifiedRead).toContain("both Git for Windows installation proofs (worker; pending asks)");
+  expect(verifiedRead).toContain("it passes the no-confinement floor as an in-project read-only allow");
 });

@@ -113,6 +113,7 @@ import {
   caseFoldForMatch,
   protectedControlEntryFor,
 } from "./sensitive-paths.js";
+import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
@@ -1989,8 +1990,8 @@ export class PermissionManager {
     const unattended = registeredUnattendedStageOf(context.sessionId);
     const gitBashHost = category === "shell" && source === "builtin" && toolName === "bash" &&
       context.disposableSubstrate === undefined && isGitBashHostPlan(context.hostShellExecutionPlan);
-    if (gitBashHost && (context.headless || context.ownerUnattended || unattended ||
-        turnExtensionPolicyContext.getStore()?.unattendedStage === true || context.approvalSurface === "unavailable" ||
+    if (gitBashHost && (context.ownerUnattended || unattended ||
+        turnExtensionPolicyContext.getStore()?.unattendedStage === true ||
         context.remoteControllerAuthority !== undefined || context.trustOrigin === "tailnet-surface" || context.trustOrigin === "platform-bridge")) {
       return this.pipelineResult({
         tool: { name: toolName, source, kind: category },
@@ -2002,7 +2003,6 @@ export class PermissionManager {
     }
     // Wins over every other stage, headless and session grants included: no approval may run this shell.
     let admissionDenial = isHomePrivacyHelperUnavailablePlan(context.hostShellExecutionPlan) ? HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL : context.admissionDenial;
-    let floor = context.floor;
     // Raised after the other floors are known (it still wins over them, as before): only a sandbox-unavailable floor with nothing behind it may offer "This session".
     const sandboxUnavailableAsk = (gitBashHost || !isGitBashHostPlan(context.hostShellExecutionPlan)) && requiresUnsandboxedShellAsk(context.hostShellExecutionPlan);
     let exfiltration = context.exfiltration;
@@ -2028,6 +2028,10 @@ export class PermissionManager {
       !context.disposableShellRoute && !context.shellExecution?.runsSandboxed && isVerifiedGitBashReadPlan(hostPlan);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
       ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+    let floor = context.floor;
+    if (gitBashHost && headless && context.trustOrigin === "agent-message") {
+      floor ??= { code: "other-principal", reason: "This action requires the user's approval." };
+    }
     const hostCwd = gitBashHost || hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {
@@ -2167,6 +2171,8 @@ export class PermissionManager {
     const unknownProtectedWrite = shellPaths?.unknownProtectedWrite ?? powerShellPaths?.unknownProtectedWrite;
     if (unknownProtectedWrite) floor ??= { code: "protected-path", reason: unknownProtectedWrite };
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
+    const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
+    const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];
     for (const found of [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])]) {
       const evidence = withoutOwnStageFloor(found);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
@@ -2175,7 +2181,10 @@ export class PermissionManager {
         : [projectRulesCwd ?? ruleSubject?.cwd ?? process.cwd()];
       const criticalDelete = evidence.deleteIntent ? criticalDeleteTargetFor(evidence, deleteRoots, { inspectHostFiles: !brokerGuestRoute }) : undefined;
       if (criticalDelete) floor ??= { code: "critical-delete", reason: criticalDelete };
-      if (evidence.projectEscape) floor ??= { code: "project-escape", reason: "The shell target escapes the project boundary." };
+      if (evidence.projectEscape || (headlessGitBashFloor && analysisCwd !== undefined &&
+        !validateSandboxPath(evidence.runtimePath ?? evidence.canonical, analysisCwd, shellAllowedDirectories).allowed)) {
+        floor ??= { code: "project-escape", reason: "The shell target escapes the project boundary." };
+      }
       if (evidence.protectedControl) floor ??= { code: "protected-path", reason: evidence.protectedControl };
       secretRead ||= evidence.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
@@ -2242,6 +2251,7 @@ export class PermissionManager {
         const savedRuleScopes = shellRuleScopes.slice(0, 2);
         const exact = exactShellRuleFor(ruleSubject.dialect, command, ruleSubject.cwd, context.verifiedShellCommand, context.hostShellExecutionPlan);
         const gitBashExecutable = gitBashHost && exact !== null && !shellSignals?.sensitive &&
+          (!headlessGitBashFloor || shellPaths?.unproven === null) &&
           projectRuleState?.ok === true && projectRules.some(rule => rule.gitBashExecutable !== undefined) &&
           shellExecution.environmentSnapshot !== undefined && shellExecution.allowedDirectories !== undefined
           ? resolveGitBashExecutable({ command, cwd: exactRuleCwdIdentity.realpath, projectRoot: projectRuleState.projectRoot,
@@ -2376,6 +2386,8 @@ export class PermissionManager {
             ? [command] : undefined,
       } : {}),
       headless, ownerAway: context.ownerUnattended,
+      ...(gitBashHost && context.headless === true && exactRulePassesUnsandboxedShellAsk(hostPlan)
+        ? { headlessGitBashHost: true as const } : {}),
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
         lexical, canonical, effect, ...(runtimePath === undefined ? {} : { runtimePath }),
       })),

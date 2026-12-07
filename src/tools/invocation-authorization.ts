@@ -800,8 +800,9 @@ export async function authorizeToolInvocation(
       }
       const msg = permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? permissionResult.reason
         : t("be_executor.permBlockDeny", { name: toolUse.name, source, trust, reason: permissionResult.reason });
-      return finishAuthorizationRefusal(msg, permissionResult, permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE
-        ? { endMeta: { ...meta, hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE } } : undefined);
+      const hostDenial = permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? HEADLESS_HOST_RULE_REQUIRED_CODE
+        : isNoApproverDenial(permissionResult.reasonCode) ? "no-approver" : undefined;
+      return finishAuthorizationRefusal(msg, permissionResult, hostDenial ? { endMeta: { ...meta, hostDenial } } : undefined);
     }
     if (unattendedReview || permissionResult.decision === "ask" && !rationaleResumeContext?.prepared) {
       if (invocationPermissionContext.headless === true || permissionResult.reviewer?.route === "headless") {
@@ -817,7 +818,7 @@ export async function authorizeToolInvocation(
             source,
             reason: headlessDeny.reason,
           });
-          return finishAuthorizationRefusal(msg, headlessDeny);
+          return finishAuthorizationRefusal(msg, headlessDeny, { endMeta: { ...meta, hostDenial: "no-approver" } });
         }
         const reviewerResult = await dispatchReviewerForHeadlessImpl(
           services.permissionManager,
@@ -854,7 +855,8 @@ export async function authorizeToolInvocation(
               invocationPermissionContext.approvalSurface === "unavailable") {
             return returnAuthorizationRequired(reviewerResult.permissionResult);
           }
-          return finishAuthorizationRefusal(reviewerResult.message, reviewerResult.permissionResult);
+          return finishAuthorizationRefusal(reviewerResult.message, reviewerResult.permissionResult,
+            isNoApproverDenial(reviewerResult.permissionResult.reasonCode) ? { endMeta: { ...meta, hostDenial: "no-approver" } } : undefined);
         }
       }
     }

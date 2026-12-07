@@ -9,7 +9,8 @@ import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { WORK_BOARD } from "../../../../shared/ipc-channels.js";
 import { workBoardDecisionProps } from "../../../../shared/work-board-decision-intent.js";
-import type { ProjectIdentity } from "../../../../shared/project-identity.js";
+import { nativeProjectRootEquals, type ProjectIdentity } from "../../../../shared/project-identity.js";
+import { reasonText } from "../../hooks/use-work-board-run.js";
 import type { WorkItemResolved } from "../../../../shared/work-board-types.js";
 import type { TemplateVersion, WorkflowTemplate, WorkflowTemplateConfirmResult, WorkflowTemplateDraftInput, WorkflowTemplateRecord } from "../../../../shared/workflow-template-types.js";
 import type { AveApi } from "../../types.js";
@@ -18,6 +19,10 @@ import { WorkflowUnattendedMark } from "./WorkflowUnattendedMark.js";
 import { emptyWorkflowDraft } from "./WorkflowTemplateEditor.js";
 import { WorkflowTemplateDetails } from "./workflow-template-details.js";
 import { stageDisplayName, WorkflowStageGraph } from "./workflow-template-graph.js";
+
+function projectRootEquals(left: string | undefined, right: string | undefined): boolean {
+  return nativeProjectRootEquals(left, right, window.navigator.platform === "Win32");
+}
 
 const WORKFLOW_EXAMPLES = {
   builtin: [["plan"], ["run"]],
@@ -126,7 +131,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
   const version = record?.versions.find(entry => entry.version === selectedVersion);
   const current = record?.versions.find(entry => entry.version === record.template.currentVersion);
   const loading = selectedId ? !record && !error : !templates && !listError;
-  const list = templates?.filter(template => !project || template.scope.kind === "all" || template.scope.projectRoot === project.projectRoot);
+  const list = templates?.filter(template => !project || template.scope.kind === "all" || projectRootEquals(template.scope.projectRoot, project.projectRoot));
 
   function leaveDetails() {
     if (existingItem) {
@@ -294,15 +299,15 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
 }) {
   const { t } = useTranslation();
   const scope = template.scope;
-  const options = scope.kind === "project" ? projects.filter(entry => entry.projectRoot === scope.projectRoot) : projects;
-  const [root, setRoot] = useState(project && options.some(entry => entry.projectRoot === project.projectRoot) ? project.projectRoot : options[0]?.projectRoot ?? "");
+  const options = scope.kind === "project" ? projects.filter(entry => projectRootEquals(entry.projectRoot, scope.projectRoot)) : projects;
+  const [root, setRoot] = useState(options.find(entry => projectRootEquals(entry.projectRoot, project?.projectRoot))?.projectRoot ?? options[0]?.projectRoot ?? "");
   const chosen = options.find(entry => entry.projectRoot === root);
   const [title, setTitle] = useState(existingItem?.title ?? "");
   const [detail, setDetail] = useState("");
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const [error, setError] = useState<string>();
-  const eligible = existingItem ? scope.kind === "all" || scope.projectRoot === existingItem.projectRoot : chosen !== undefined;
+  const eligible = existingItem ? scope.kind === "all" || projectRootEquals(scope.projectRoot, existingItem.projectRoot) : chosen !== undefined;
 
   const projectRoot = existingItem ? existingItem.projectRoot : chosen?.projectRoot;
   const launch = { templateId: version.templateId, version: version.version, graphHash: version.graphHash, projectRoot };
@@ -329,12 +334,15 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
     try {
       const result = await api.addWorkBoardItem(createInput, launch);
       if ("status" in result && result.status === "created") {
-        if (result.item.projectRoot !== chosen.projectRoot || result.item.templateId !== template.id) {
-          setError("workflowTemplates.runFailed");
+        if (!projectRootEquals(result.item.projectRoot, chosen.projectRoot) || result.item.templateId !== template.id) {
+          setError(t("workflowTemplates.runFailed"));
         } else onLaunch(result.item, version);
-      } else setError("reason" in result && result.reason === "user-gesture-required" ? "reasonCodes.user-gesture-required" : "workBoard.errorAddFailed");
+      } else {
+        const reason = reasonText("reason" in result ? result.reason : "error" in result ? result.error : undefined);
+        setError(reason ? t("workflowTemplates.addFailedWithReason", { reason }) : t("workBoard.errorAddFailed"));
+      }
     } catch {
-      setError("workflowTemplates.runFailed");
+      setError(t("workflowTemplates.runFailed"));
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -368,7 +376,7 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
         </fieldset>
       )}
       {!eligible && <p role="status" className="text-body-sm text-muted-foreground">{t("workflowTemplates.projectMismatch")}</p>}
-      {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
+      {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
       <div className="flex justify-end">
         <Button type="submit" disabled={!eligible || sending || !title.trim()}>
           {t(existingItem ? "workflowTemplates.startRun" : "workflowTemplates.createAndRun")}

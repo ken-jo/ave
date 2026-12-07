@@ -19,8 +19,11 @@ import { registerWorkApprovalsHandlers } from "../work-approvals.js";
 // A stage gate, a join decision, a stage retry and the start of a template run are work approvals: a sender-validated board-window main
 // frame with a consumed keyboard gesture. The renderer names hashes and ids; it never mints the run source.
 import { beforeEach, expect, it, vi } from "vitest";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import * as fsPromises from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve, sep, win32 } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
 import * as namespace from "../../../main/storage/feature-namespace.js";
 import { autoStageOf, stageOf } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
@@ -43,6 +46,11 @@ const ipc = vi.hoisted(() => {
 vi.mock("electron", () => {
   const electron = { ipcMain: { handle: ipc.handle }, shell: { openPath: vi.fn(async () => "") } };
   return { ...electron, default: electron };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof fsPromises>();
+  return { ...actual, realpath: vi.fn(actual.realpath), stat: vi.fn(actual.stat) };
 });
 
 vi.mock("../../gated.js", () => {
@@ -206,6 +214,33 @@ it("starts a template run only from a gesture and the tuple the card showed, and
   expect(engine.runItem).toHaveBeenCalledWith(7, { templateSource: { kind: "local-create-and-run", pin: TUPLE }, approvalSurface: event.sender });
 });
 
+it("creates and runs in the managed workspace named through a directory alias", async () => {
+  const { event, engine, create } = setup();
+  const originalCwd = process.cwd();
+  const dir = mkdtempSync(join(tmpdir(), "ave-work-board-alias-"));
+  const workspace = join(dir, "workspace");
+  const alias = join(dir, "alias");
+  mkdirSync(workspace);
+  symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
+  try {
+    process.chdir(workspace);
+    const projectRoot = defaultWorkspaceProject().projectRoot;
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: alias };
+    const launch = { ...TUPLE, projectRoot: alias };
+    await expect(decide(WORK_BOARD.add, event, input, launch)).resolves.toMatchObject({ status: "created", itemId: 7 });
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot }));
+    expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
+      templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot },
+      approvalSurface: event.sender,
+    });
+  } finally {
+    process.chdir(originalCwd);
+    unlinkSync(alias);
+    rmdirSync(workspace);
+    rmdirSync(dir);
+  }
+});
+
 it("creates and runs only the new item described by the native launch receipt", async () => {
   const { event, engine, create } = setup();
   const projectRoot = defaultWorkspaceProject().projectRoot;
@@ -221,6 +256,181 @@ it("creates and runs only the new item described by the native launch receipt", 
     templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot },
     approvalSurface: event.sender,
   });
+});
+
+it.each([false, 0])("refuses a malformed create-and-run project root (%s)", async (projectRoot) => {
+  const { event, engine, create } = setup();
+  const input = { title: "Review", templateId: TUPLE.templateId, projectRoot };
+  const launch = { ...TUPLE, projectRoot: defaultWorkspaceProject().projectRoot };
+  await expect(handler(WORK_BOARD.add)(event, input, launch)).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+  expect(create).not.toHaveBeenCalled();
+  expect(engine.runItem).not.toHaveBeenCalled();
+});
+
+it("creates and runs a card whose project the renderer spells other than the registry, in the registry's spelling", async () => {
+  const { event, engine, create } = setup();
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings");
+  const dir = mkdtempSync(join(tmpdir(), "wb-root-"));
+  try {
+    const root = join(dir, "Proj");
+    mkdirSync(root);
+    projectSettings.mockReturnValue({ ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] } });
+    const registered = resolveAuthorizedWorkspaceProject(root).project?.projectRoot;
+    if (!registered) throw new Error("the project was not registered");
+    // The native picker's spelling with a trailing separator: the same project, never the registry's bytes.
+    const spelled = process.platform === "win32" ? `${root.toLowerCase().replaceAll(sep, "/")}/` : `${root}${sep}`;
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: spelled };
+    const launch = { ...TUPLE, projectRoot: spelled };
+    await expect(decide(WORK_BOARD.add, event, input, launch)).resolves.toMatchObject({ status: "created", item: { projectRoot: registered } });
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot: registered }));
+    expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
+      templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot: registered },
+      approvalSurface: event.sender,
+    });
+  } finally {
+    projectSettings.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "win32")("creates and runs only in the verified directory of an authorized UNC project", async () => {
+  const { event, engine, create } = setup();
+  const root = "\\\\fixture-host\\share\\Project";
+  const differentCase = root.toLowerCase();
+  const otherShare = "\\\\fixture-host\\other\\Project";
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings").mockReturnValue({
+    ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] },
+  });
+  const actual = await vi.importActual<typeof fsPromises>("node:fs/promises");
+  const shareSpelling = (path: fs.PathLike) => win32.normalize(String(path)).replace(/\\$/u, "");
+  const isFixtureShare = (path: fs.PathLike) => shareSpelling(path).startsWith("\\\\fixture-host\\");
+  const probes = vi.fn<(path: fs.PathLike) => void>();
+  const realpathNative = fs.realpathSync.native;
+  const syncRealpath = vi.spyOn(fs.realpathSync, "native").mockImplementation((path, options) => {
+    if (isFixtureShare(path)) {
+      probes(path);
+      throw new Error("Expected an asynchronous share probe");
+    }
+    return realpathNative(path, options);
+  });
+  const lookupStarted = deferred<void>();
+  const lookup = deferred<boolean>();
+  const realpath = vi.mocked(fsPromises.realpath).mockImplementation(async (path, options) => {
+    if (!isFixtureShare(path)) return actual.realpath(path, options);
+    probes(path);
+    lookupStarted.resolve();
+    if (!(await lookup.promise)) throw new Error("Share unavailable");
+    return shareSpelling(path);
+  });
+  const stat = vi.mocked(fsPromises.stat).mockImplementation(async (path, options) => {
+    if (!isFixtureShare(path)) return actual.stat(path, options);
+    probes(path);
+    return { isDirectory: () => true, dev: 1n, ino: shareSpelling(path) === root ? 7n : 8n } as fs.BigIntStats;
+  });
+  try {
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: root };
+    const launch = { ...TUPLE, projectRoot: root };
+    const add = handler(WORK_BOARD.add);
+    const gestureRequired = { status: "invalid", reason: "user-gesture-required" };
+    await expect(add(event, input, launch)).resolves.toEqual(gestureRequired);
+    const wrongReceipt = await captureWorkBoardTestGesture(handler, event, WORK_BOARD.add, { ...input, title: "Changed" }, launch);
+    await expect(add(event, input, launch, wrongReceipt)).resolves.toEqual(gestureRequired);
+    expect(probes).not.toHaveBeenCalled();
+
+    const pending = decide(WORK_BOARD.add, event, input, launch);
+    expect(await Promise.race([lookupStarted.promise, pending])).toBeUndefined();
+    probes.mockClear();
+    await expect(add(event, input, launch)).resolves.toEqual(gestureRequired);
+    expect(probes).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+    lookup.resolve(false);
+    await expect(pending).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+
+    realpath.mockImplementation(async (path, options) =>
+      isFixtureShare(path) ? shareSpelling(path) : actual.realpath(path, options));
+    for (const projectRoot of [differentCase, otherShare]) {
+      await expect(decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot })).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+    }
+    await expect(decide(WORK_BOARD.add, event, { ...input, projectRoot: otherShare }, { ...TUPLE, projectRoot: otherShare }))
+      .resolves.toEqual({ status: "invalid", reason: "project root is not authorized" });
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+    await expect(decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot: `${root.replaceAll("\\", "/")}/` }))
+      .resolves.toMatchObject({ status: "created", itemId: 7 });
+    const registered = resolveAuthorizedWorkspaceProject(root).project?.projectRoot;
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot: registered }));
+    expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
+      templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot: registered },
+      approvalSurface: event.sender,
+    });
+  } finally {
+    lookup.resolve(false);
+    stat.mockReset();
+    realpath.mockReset();
+    syncRealpath.mockRestore();
+    projectSettings.mockRestore();
+  }
+});
+
+it.runIf(process.platform === "win32")("refuses create and run when the project is removed during the share lookup", async () => {
+  const { event, engine, create } = setup();
+  const root = "\\\\fixture-host\\share\\Project";
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings").mockReturnValue({
+    ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] },
+  });
+  const lookupStarted = deferred<void>();
+  const lookup = deferred<void>();
+  const realpath = vi.mocked(fsPromises.realpath).mockImplementation(async () => {
+    lookupStarted.resolve();
+    await lookup.promise;
+    return root;
+  });
+  const stat = vi.mocked(fsPromises.stat).mockResolvedValue({
+    isDirectory: () => true, dev: 1n, ino: 7n,
+  } as fs.BigIntStats);
+  try {
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: root };
+    const pending = decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot: root });
+    await expect(Promise.race([lookupStarted.promise, pending])).resolves.toBeUndefined();
+    projectSettings.mockReturnValue({
+      ...settings, permissions: { ...settings.permissions, additionalDirectories: [] },
+    });
+    lookup.resolve();
+    const result = await pending;
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: "invalid", reason: "project root is not authorized" });
+  } finally {
+    lookup.resolve();
+    stat.mockReset();
+    realpath.mockReset();
+    projectSettings.mockRestore();
+  }
+});
+
+it.skipIf(process.platform === "win32").each(["case", "separator"])("refuses a launch naming a distinct POSIX root (%s)", async (difference) => {
+  const { event, engine, create } = setup();
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings");
+  const dir = mkdtempSync(join(tmpdir(), "wb-root-"));
+  try {
+    const root = join(dir, "team", "repo");
+    const other = difference === "case" ? join(dir, "Team", "repo") : join(dir, "team\\repo");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    projectSettings.mockReturnValue({ ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] } });
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: root };
+    await expect(decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot: other })).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+  } finally {
+    projectSettings.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("records the exact typed detail only with a live native add gesture", async () => {

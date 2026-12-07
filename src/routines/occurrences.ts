@@ -1,7 +1,7 @@
 // Future occurrences of schedule items for the schedule panel's day, week and month grids. Expansion reuses the scheduler's own
 // next-fire arithmetic (advanceRepeatAt, the cron evaluator) so the grid never draws a time the scheduler would not fire.
 import type { RoutineOccurrence, RoutineRecord } from "../shared/routines-types.js";
-import { advanceRepeatAt, isMissedWhilePaused } from "./schedule-advance.js";
+import { advanceRepeatAt, isMissedWhilePaused, isOneShotSlotConsumed } from "./schedule-advance.js";
 import { parseCronExpression, nextCronFire } from "./cron-evaluator.js";
 
 /** A one-minute interval over a month would otherwise produce tens of thousands of chips. */
@@ -53,8 +53,7 @@ function expand(record: RoutineRecord, start: number, end: number, now: number):
     return times;
   }
   if (!schedule.at) return times;
-  // A one-shot already fired is not due again; the scheduler's rule.
-  if ((!repeat || repeat.kind === "none") && record.lastFiredAt) return times;
+  if (isOneShotSlotConsumed(record)) return times;
   let at = Date.parse(schedule.at);
   if (!Number.isFinite(at)) return times;
   // A next fire already past is due on the next scheduler pass: it runs once now, then the series continues after now.

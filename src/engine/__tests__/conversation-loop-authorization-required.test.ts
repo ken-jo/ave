@@ -1,3 +1,4 @@
+import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
@@ -274,7 +275,11 @@ describe("ConversationLoop authorization-required terminal", () => {
     expect(result.text).toBe("completed normally");
   });
 
-  it.each([false, true])("keeps a host-issued effect terminal when plugin code catches the blocked mutation (saved ask: %s)", async (savedAsk) => {
+  it.each([
+    { savedAsk: false, unattended: false },
+    { savedAsk: true, unattended: false },
+    { savedAsk: false, unattended: true },
+  ])("reports a host effect refusal even when plugin code catches it ($savedAsk, $unattended)", async ({ savedAsk, unattended }) => {
     const requestAndWait = vi.fn();
     const approvalGate = { requestAndWait } as never;
     let mutationReached = false;
@@ -339,6 +344,7 @@ describe("ConversationLoop authorization-required terminal", () => {
       permissionManager,
       approvalGate,
       approvalSurface: "unavailable",
+      headless: unattended,
       pluginRuntime: {
         listPluginIds: () => ["effect-probe-plugin"],
         isPluginEnabled: () => true,
@@ -348,16 +354,25 @@ describe("ConversationLoop authorization-required terminal", () => {
     }));
     (loop as unknown as { provider: LLMProvider | null }).provider = provider;
 
+    const onToolEnd = vi.fn();
     const result = await loop.runTurn(
       "run the plugin effect probe",
-      {},
+      { onToolEnd },
       undefined,
-      { ...userKeyboardTurn() },
+      { ...userKeyboardTurn(), ...(unattended ? { unattendedAuthority: issueUnattendedTurnAuthority() } : {}) },
     );
 
     expect(pluginCaughtDenial).toBe(true);
     expect(mutationReached).toBe(false);
     expect(requestAndWait).not.toHaveBeenCalled();
+    if (unattended) {
+      expect(result.stopReason).toBe("end_turn");
+      expect(onToolEnd).toHaveBeenCalledExactlyOnceWith(
+        "plugin_effect_probe", NO_APPROVER_MESSAGE, true,
+        expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number),
+      );
+      return;
+    }
     expect(providerCalls).toBe(1);
     expect(result).toMatchObject({
       stopReason: "authorization-required",

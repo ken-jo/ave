@@ -75,9 +75,10 @@ describe("permission manager pipeline integration", () => {
           confines: { filesystem: true, process: true, network: true } },
         bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
       });
-      const check = () => manager.checkDetailed("bash", "builtin", "shell", undefined, {
+      const check = (invocation = command, headless = false) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
         projectRulesCwd: cwd, hostShellExecutionPlan: plan,
-        ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
+        headless,
+        ruleSubject: { kind: "shell", dialect: "bash", command: invocation, cwd },
         shellExecution: { runsSandboxed: false, environmentSnapshot: environment, allowedDirectories },
       });
       const scopes = new ProjectRuleScopes(directory);
@@ -94,6 +95,15 @@ describe("permission manager pipeline integration", () => {
       await manager.addRulePersist({ ...rule, gitBashExecutable: proof.executable }, { kind: "project", projectCwd: cwd });
       expect(check()).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
       expect(gitBashExecutableCurrent(proof)).toBe(true);
+
+      if (pattern === "GitBashPrefix(sort -r)") {
+        const outside = join(directory, "outside.txt").replaceAll("\\", "/");
+        writeFileSync(outside, "fixture");
+        writeFileSync(join(cwd, "inside.txt"), "fixture");
+        expect(check("sort -r ./inside.txt", true)).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
+        expect(check("sort -r ../outside.txt", true)).toMatchObject({ decision: "deny" });
+        expect(check(`sort -r '${outside}'`, true)).toMatchObject({ decision: "deny" });
+      }
 
       const checkWithReplacement = (checkCurrent: () => unknown) => withLocalityDecision(() => {
         const executable = join(bin, "sort.exe");
