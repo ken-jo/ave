@@ -121,6 +121,7 @@ async function run(input: {
   mockOutput?: string;
   mockContainedOutput?: string;
   headless?: boolean;
+  detached?: boolean;
 }) {
   arrangeSubstrate(input.substrate);
   const pm = input.pm ?? new PermissionManager(join(dir, "permissions.json"));
@@ -163,7 +164,7 @@ async function run(input: {
     if (input.onCard) input.onCard(pm, gate, request, answer);
     else answer(input.answer);
   });
-  const nativeWebContents = { isDestroyed: () => false, send };
+  const nativeWebContents = { isDestroyed: () => input.detached === true, send };
   gate = new ApprovalGate(nativeWebContents as never);
   const executor = new ToolExecutor(registry, input.hookRunner, pm, undefined, gate);
   const toolInput = {
@@ -388,6 +389,53 @@ describe("requested sandbox unavailable", () => {
 });
 
 describe("sandbox off (user's choice)", () => {
+  const routineHost = {
+    substrate: "sandbox-off", command: "printf conversation", rules: [],
+    executionMode: "default", answer: "deny-once",
+  } as const;
+  const policy = { allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true } as const;
+
+  it.each([
+    { command: routineHost.command, mode: "strict", reasonCode: "shell-approval", forceModal: false },
+    { command: "printf changed > .git/config", mode: "allow", reasonCode: "protected-path", forceModal: true },
+  ] as const)("asks a live routine recipient for $reasonCode", async ({ command, mode, reasonCode, forceModal }) => {
+    const { decision, cards, execute } = await turnExtensionPolicyContext.run(policy, () =>
+      run({ ...routineHost, command, mode }));
+
+    expect(decision).toMatchObject({ decision: "ask", reasonCode });
+    expect(decision?.forceModal === true).toBe(forceModal);
+    expect(cards).toHaveLength(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["allow", "auto"] as const)("requires a saved rule for detached routine host commands in %s mode", async mode => {
+    const denied = await turnExtensionPolicyContext.run(policy, () => run({ ...routineHost, detached: true, mode }));
+
+    expect(denied.result.executionPlan?.fallbackReason).toBe("disabled-by-setting");
+    expect(denied.decision).toMatchObject({ decision: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE });
+    expect(denied.result).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+    expect(denied.onToolEnd).toHaveBeenCalledExactlyOnceWith(
+      "bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true,
+      expect.objectContaining({ hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE }), undefined, expect.any(Number),
+    );
+    expect(denied.cards).toHaveLength(0);
+    expect(denied.review).not.toHaveBeenCalled();
+    expect(denied.execute).not.toHaveBeenCalled();
+
+    const pm = new PermissionManager(join(dir, "saved-rules.json"));
+    pm.setMode(mode);
+    await pm.addRulePersist({ pattern: `Bash(${routineHost.command})`, action: "allow" }, { kind: "user" });
+    const allowed = await turnExtensionPolicyContext.run(policy, () => run({ ...routineHost, detached: true, pm }));
+
+    expect(allowed.result.executionPlan?.fallbackReason).toBe("disabled-by-setting");
+    expect(allowed.decision).toMatchObject({ decision: "allow", reasonCode: "headless-host-saved-rule" });
+    expect(allowed.cards).toHaveLength(0);
+    expect(allowed.review).not.toHaveBeenCalled();
+    expect(allowed.execute).toHaveBeenCalledOnce();
+    expect(allowed.result.is_error).toBeUndefined();
+    expect(allowed.result.content).toBe("conversation");
+  });
+
   it("runs under a matching allow rule, unchanged", async () => {
     const { result, cards, execute } = await run({
       substrate: "sandbox-off", rules: [{ pattern: "Bash(printf off-ran)", action: "allow" }], command: "printf off-ran",
@@ -538,35 +586,6 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("bash", result.content, true, expect.objectContaining({ hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE }), undefined, expect.any(Number));
     expect(cards).toHaveLength(0);
     expect(execute).not.toHaveBeenCalled();
-  });
-
-  it.each(["allow", "auto"] as const)("requires a saved rule for autonomous host commands in %s mode", async mode => {
-    const policy = { allowExternalHooks: true, autonomousHostCommands: true } as const;
-    const denied = await turnExtensionPolicyContext.run(policy, () => run({ ...common, mode }));
-
-    expect(denied.result.executionPlan?.fallbackReason).toBe("disabled-for-conversation");
-    expect(denied.decision).toMatchObject({ decision: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE });
-    expect(denied.result).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
-    expect(denied.onToolEnd).toHaveBeenCalledExactlyOnceWith(
-      "bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true,
-      expect.objectContaining({ hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE }), undefined, expect.any(Number),
-    );
-    expect(denied.cards).toHaveLength(0);
-    expect(denied.review).not.toHaveBeenCalled();
-    expect(denied.execute).not.toHaveBeenCalled();
-
-    const pm = new PermissionManager(join(dir, "saved-rules.json"));
-    pm.setMode(mode);
-    await pm.addRulePersist({ pattern: `Bash(${common.command})`, action: "allow" }, { kind: "user" });
-    const allowed = await turnExtensionPolicyContext.run(policy, () => run({ ...common, pm }));
-
-    expect(allowed.result.executionPlan?.fallbackReason).toBe("disabled-for-conversation");
-    expect(allowed.decision).toMatchObject({ decision: "allow", reasonCode: "headless-host-saved-rule" });
-    expect(allowed.cards).toHaveLength(0);
-    expect(allowed.review).not.toHaveBeenCalled();
-    expect(allowed.execute).toHaveBeenCalledOnce();
-    expect(allowed.result.is_error).toBeUndefined();
-    expect(allowed.result.content).toBe("conversation");
   });
 
   it("keeps a deny ahead of the host route and mode", async () => {

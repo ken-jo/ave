@@ -2040,14 +2040,13 @@ export class PermissionManager {
     // Windows Git Bash host route: a host-proven read may still skip the sandbox-unavailable card (see inProjectReadOnly).
     const gitBashVerifiedHost = gitBashHost && requestedRuleSubject?.dialect === "bash" && requestedRuleSubject.hostTerminal === undefined &&
       !context.disposableShellRoute && !context.shellExecution?.runsSandboxed && isVerifiedGitBashReadPlan(hostPlan);
-    const autonomousHost = ordinaryHost && turnPolicy?.autonomousHostCommands === true;
     const ownerAwayTurn = context.ownerUnattended === true || turnPolicy?.withholdSessionAuthority === true;
     const headlessOwnerRun = context.headless === true || approvalUnavailable && ownerAwayTurn;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
     const headlessProjectEdit = category === "write" &&
       isProjectFileEdit({ name: toolName, source }) && (headlessOwnerRun || unattended !== undefined);
-    const headless = approvalUnavailable || autonomousHost || headlessShellExecution || headlessProjectEdit;
+    const headless = approvalUnavailable || headlessShellExecution || headlessProjectEdit;
     let floor = context.floor;
     if (gitBashHost && headless && context.trustOrigin === "agent-message") {
       floor ??= { code: "other-principal", reason: "This action requires the user's approval." };

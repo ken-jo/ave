@@ -8,7 +8,7 @@ export interface TurnExtensionPolicy {
   readonly allowExternalHooks: boolean;
   /** Host-owned unattended turn state, preserved across lifecycle callbacks. */
   readonly headless?: boolean;
-  /** A host-scheduled turn cannot use a visible conversation as a shell approver. */
+  /** Host-scheduled hooks on the ordinary host shell route require saved authority. */
   readonly autonomousHostCommands?: true;
   /** Host-minted interim policy for a stage started by a schedule. */
   readonly unattendedStage?: true;
