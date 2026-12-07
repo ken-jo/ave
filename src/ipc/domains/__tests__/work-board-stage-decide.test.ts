@@ -257,6 +257,15 @@ it("creates and runs only the new item described by the native launch receipt", 
   });
 });
 
+it.each([false, 0])("refuses a malformed create-and-run project root (%s)", async (projectRoot) => {
+  const { event, engine, create } = setup();
+  const input = { title: "Review", templateId: TUPLE.templateId, projectRoot };
+  const launch = { ...TUPLE, projectRoot: defaultWorkspaceProject().projectRoot };
+  await expect(handler(WORK_BOARD.add)(event, input, launch)).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+  expect(create).not.toHaveBeenCalled();
+  expect(engine.runItem).not.toHaveBeenCalled();
+});
+
 it("creates and runs a card whose project the renderer spells other than the registry, in the registry's spelling", async () => {
   const { event, engine, create } = setup();
   const settings = permissionSettings.readPermissionSettings();

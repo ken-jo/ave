@@ -355,6 +355,10 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
   handle(WORK_BOARD.add, async (e, input: WorkItemCreateInput, launch?: unknown, intent?: unknown, skillOwnerInput?: unknown) => {
     if (!admitHostRendererSender(e, WORK_BOARD.add)) return UNAUTHORIZED_FRAME;
     if (!workBoardStore) return NO_STORE;
+    const inputRoot = input?.projectRoot;
+    if (launch !== undefined && inputRoot !== undefined && typeof inputRoot !== "string") {
+      return { status: "invalid", reason: "invalid-input" };
+    }
     const normalized = normalizeCreateInputProject(input);
     if (!normalized.ok) return normalized.result;
     let source: RunAuthoritySource | undefined;
@@ -367,7 +371,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
       // Check both supplied spellings against the bound root before spending the launch receipt.
       const root = normalized.input.projectRoot;
       if (!tuple || tuple.pin.templateId !== input.templateId || root === undefined || tuple.projectRoot === undefined
-        || !createAndRunProjectMatches(root, input.projectRoot ?? root, tuple.projectRoot)) {
+        || !createAndRunProjectMatches(root, inputRoot ?? root, tuple.projectRoot)) {
         return { status: "invalid", reason: "invalid-input" };
       }
       if (!spendDecisionIntent(e, WORK_BOARD.add, input, launch, intent)) return { status: "invalid", reason: "user-gesture-required" };
