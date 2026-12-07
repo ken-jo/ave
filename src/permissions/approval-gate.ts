@@ -1475,6 +1475,8 @@ export class ApprovalGate {
       this.settlementsOnRecovery.delete(target);
       target.off("responsive", recover);
       target.off("destroyed", detach);
+      target.off("render-process-gone", detach);
+      target.off("did-navigate", detach);
     };
     const recover = (): void => {
       detach();
@@ -1484,6 +1486,8 @@ export class ApprovalGate {
     this.settlementsOnRecovery.set(target, settlements);
     target.once("responsive", recover);
     target.once("destroyed", detach);
+    target.once("render-process-gone", detach);
+    target.once("did-navigate", detach);
   }
 
   private hasLiveRenderer(surface: WebContents | null | undefined): surface is WebContents {

@@ -134,7 +134,12 @@ describe("registered approval surface resolution", () => {
     }
   });
 
-  it("clears a formerly attached project recipient's card only after it responds again", async () => {
+  it.each([
+    { lifecycle: "same document", processGone: false, reloaded: false },
+    { lifecycle: "renderer exit", processGone: true, reloaded: false },
+    { lifecycle: "renderer exit and reload", processGone: true, reloaded: true },
+    { lifecycle: "reload", processGone: false, reloaded: true },
+  ])("settles a hung former project recipient on recovery only in the same document ($lifecycle)", async ({ processGone, reloaded }) => {
     vi.useFakeTimers();
     const first = surfaceFixture();
     const second = surfaceFixture();
@@ -168,8 +173,15 @@ describe("registered approval surface resolution", () => {
       expect(first.contents.send).not.toHaveBeenCalled();
       expect(second.contents.send).toHaveBeenCalledWith(IPC_APPROVAL_SETTLED, { requestId: id });
 
+      if (processGone) first.contents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+      if (reloaded) first.contents.emit("did-navigate", {}, "file:///index.html", -1, "");
       first.contents.emit("responsive");
-      expect(first.contents.send).toHaveBeenCalledExactlyOnceWith(IPC_APPROVAL_SETTLED, { requestId: id });
+      first.contents.emit("responsive");
+      if (processGone || reloaded) {
+        expect(first.contents.send).not.toHaveBeenCalled();
+      } else {
+        expect(first.contents.send).toHaveBeenCalledExactlyOnceWith(IPC_APPROVAL_SETTLED, { requestId: id });
+      }
       expect(gate.listPendingRendererRequests(first.contents)).toEqual([]);
     } finally {
       stopTracking();
