@@ -8,10 +8,6 @@ import { aveHome } from "../shared/ave-home.js";
 import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import { matchesMcpToolApprovalMemory, mcpToolApprovalCacheKey, isMcpToolApprovalScope } from "../shared/mcp-tool-approval.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { projectRootKey } from "../shared/project-identity.js";
-import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
-import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
-import { isRecord } from "../shared/is-record.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import type {
   ApprovalMemory,
@@ -113,7 +109,6 @@ export interface ApprovalCacheKeyIdentity {
   readonly key?: string;
   readonly memoryKey?: string;
   readonly canonicalMemoryKey?: string;
-  readonly fileWritePath?: string;
   /** Retains restrictive argument decisions written before this scope had a policy key. */
   readonly scopeKind?: "mcp-tool";
 }
@@ -146,7 +141,6 @@ export function approvalCacheKeyIdentity(
   const canonicalMemoryKey = canonicalPath === undefined || canonicalPath === fileWritePath ? undefined
     : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: canonicalPath }, executionPlan: null });
   return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
-    ...(fileWritePath === undefined ? {} : { fileWritePath }),
     ...(canonicalMemoryKey === undefined ? {} : { canonicalMemoryKey }),
     ...(memory.scope.kind === "mcp-tool" ? { scopeKind: "mcp-tool" as const } : {}),
   });
@@ -455,69 +449,6 @@ async function recordRunApproval(
   approvalGeneration += 1;
 }
 
-function patchPolicyPaths(entry: UserApprovalEntry): string[] | undefined {
-  const key = entry.approvalCacheKey;
-  const prefix = "apply_patch:";
-  if (typeof key !== "string" || !key.startsWith(prefix)
-    || (entry.toolName !== undefined && entry.toolName !== "apply_patch")) return undefined;
-  try {
-    const policy: unknown = JSON.parse(key.slice(prefix.length));
-    if (!isRecord(policy) || policy.operation !== "apply_patch" || Object.keys(policy).length !== 2
-      || !Array.isArray(policy.paths) || policy.paths.length === 0) return undefined;
-    return policy.paths.every((path): path is string =>
-      typeof path === "string" && !path.includes("\0") && isAbsolute(path) && resolve(path) === path)
-      ? policy.paths : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function patchAndWriteHaveDistinctFileIdentities(left: string, right: string): boolean {
-  if (left === right) return false;
-  try {
-    return withLocalityDecision(() => {
-      const identify = (path: string) => {
-        const native = resolvePhysicalFilesystemPath(path, "", Number.POSITIVE_INFINITY);
-        return localFs.statBigint(admitLocalRoute(native).verdict);
-      };
-      const a = identify(left);
-      const b = identify(right);
-      return a.isFile() && b.isFile() && a.ino !== 0n && b.ino !== 0n && (a.dev !== b.dev || a.ino !== b.ino);
-    });
-  } catch (error) {
-    rethrowLocalityFailure(error);
-    return false;
-  }
-}
-
-function patchCouldTouchFile(paths: readonly string[], target: string, targetKey: string | undefined): boolean {
-  if (targetKey === undefined) return true;
-  const couldMatch = (path: string) => !patchAndWriteHaveDistinctFileIdentities(path, target);
-  if (paths.some(path => projectRootKey(path) === targetKey && couldMatch(path))) return true;
-  try {
-    const nativeKey = projectRootKey(resolvePhysicalFilesystemPath(target, "", Number.POSITIVE_INFINITY));
-    return nativeKey === undefined || paths.some(path =>
-      projectRootKey(resolvePhysicalFilesystemPath(path, "", Number.POSITIVE_INFINITY)) === nativeKey && couldMatch(path));
-  } catch {
-    // An unproved path can only prevent reuse.
-    return true;
-  }
-}
-
-function isPotentialFileWriteDeny(
-  entry: UserApprovalEntry,
-  toolName: string,
-  trustOrigin: string | undefined,
-  sessionId: string | undefined,
-): boolean {
-  return entry?.decision === "deny" && !entry.revokedAt
-    && (entry.source === undefined || entry.source === "builtin")
-    && (entry.toolName === undefined || FILE_WRITE_TOOLS.includes(entry.toolName))
-    && (entry.rememberBy !== "args" || entry.toolName === undefined || entry.toolName === toolName)
-    && (entry.trustOrigin === undefined || entry.trustOrigin === trustOrigin)
-    && (entry.sessionId === undefined || entry.sessionId === sessionId);
-}
-
 // Look up an active (non-revoked) approval for the given triple. Fast path: checks the in-memory session store first. For persistent-scoped entries that survived a restart, falls through to the disk file. Returns null when no approval is found or the approval is revoked.
 export async function lookupUserDecision(
   toolName: string,
@@ -572,18 +503,16 @@ export async function lookupUserDecision(
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);
   const globalKey = globalEntryKey(unscopedKey);
   const canonicalIdentity = canonicalWriteIdentity(approvalCacheKey);
-  const savedKeys = [];
+  // Keep the original project and global rows ahead of the drive-letter fallback.
+  const savedKeys = [key, globalKey];
   if (canonicalIdentity !== approvalCacheKey) {
     const canonicalUnscopedKey = entryKey(toolName, args, source, trustOrigin, canonicalIdentity);
     const canonicalKey = scopeToWorkingDirectory(canonicalUnscopedKey, workingDirectoryIdentity);
     if (canonicalUnscopedKey !== canonicalKey) denyOnlyKeys.add(canonicalUnscopedKey);
     savedKeys.push(canonicalKey, globalEntryKey(canonicalUnscopedKey));
   }
-  savedKeys.push(key, globalKey);
   const keys = [...denyOnlyKeys, ...savedKeys];
-  const fileWritePath = source === "builtin" && FILE_WRITE_TOOLS.includes(toolName) ? approvalCacheKey?.fileWritePath : undefined;
-  const file = fileWritePath !== undefined || keys.some((candidate) => !sessionStore.has(candidate))
-    ? await readApprovalsFile() : undefined;
+  const file = keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
     const entry = sessionStore.get(candidate) ?? file?.approvals[candidate];
     if (!entry || entry.revokedAt) return null;
@@ -597,31 +526,13 @@ export async function lookupUserDecision(
     const restrictive = readActive(candidate);
     if (restrictive?.decision === "deny") return restrictive;
   }
-  // A deny at any scope beats every allow. Among allows the narrower one answers (conversation, then project, then global); since all of them allow,
-  // the order only decides which row the hit reports.
+  // Check saved denies for both spellings before selecting the row that supplies the allow's risk evidence.
   const saved = savedKeys.map(readActive);
   for (const entry of saved) {
     if (entry?.decision === "deny") return entry;
   }
   const conversation = sessionKey === undefined ? undefined : sessionStore.get(sessionKey);
   const withheld = sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
-
-  // A remembered patch deny can overlap this write without sharing its key.
-  if (fileWritePath !== undefined) {
-    const targetKey = projectRootKey(fileWritePath);
-    const candidates = [
-      ...sessionStore.values(),
-      ...Object.entries(file?.approvals ?? {}).filter(([candidate]) => !sessionStore.has(candidate)).map(([, entry]) => entry),
-    ];
-    if (candidates.some((candidate) => {
-      if (!isPotentialFileWriteDeny(candidate, toolName, trustOrigin, sessionId)) return false;
-      const paths = patchPolicyPaths(candidate);
-      return paths !== undefined && patchCouldTouchFile(paths, fileWritePath, targetKey);
-    })) {
-      return conversation?.decision === "deny" && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
-        ? conversation : null;
-    }
-  }
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
     && (withheld ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
