@@ -245,6 +245,19 @@ Rules that follow from it:
    inside a recess.
 6. **The signal is a colour layer, not a depth.** It rides on a plane or a convex item that needs
    you. It never replaces the focus outline and never looks like one.
+7. **No full-foreground edge at rest.** `primary` and `ring` are the foreground in every shipped
+   scheme, so a resting `border-primary` or a `ring-*` outside focus is a hard line around a card.
+   A selection is the raise plate, a match or a status a tint, a meaning a label (not a side bar),
+   and the focus the 2px outline. A drawn edge is the base hairline (`border`, the 10% step) and
+   only where no shadow already draws one; a floating surface's edge is `--elevation-floating`'s
+   inset hairline. Drag and drop targets and danger keep their colour.
+   `src/ui/renderer/__tests__/edge-sweep.test.ts` holds each swept file to it.
+8. **The user's bubble is a plate.** Its own fill on `--depth-plane`; `--message-user-border` is the
+   plane's edge ink, never the foreground. A keycap is flat: its ground and a faint lip
+   (`--kbd-lip`), no side border.
+9. **A value track picks a value in place; a tab list swaps a panel.** Value pickers are the
+   `Segmented` track (concave, with the raised thumb); navigation tabs stay tabs, and their open
+   tab is the raise plate, never an underline.
 
 **The main session panel is not recessed.** It is flat on `surface-main` with a light inner edge
 (`--depth-frost-edge`), between the plane and the canvas.
