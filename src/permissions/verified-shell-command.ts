@@ -46,7 +46,9 @@ const OWNED_READ_ENVIRONMENT = Object.freeze({ PATH: "/usr/bin:/bin", LANG: "C",
 // Git Bash passes argv to the native git image unconverted, exactly as the grammar proved it.
 const WINDOWS_OWNED_READ_ENVIRONMENT = Object.freeze({ ...OWNED_READ_ENVIRONMENT, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" });
 const STATIC_READ_PROOF = Object.freeze({ kind: "static-complete", changesState: false } as const);
-const GIT_METADATA_TARGET = Object.freeze([{ path: ".git", access: "metadata", depth: Infinity }] as const);
+const GIT_METADATA_TARGET = Object.freeze([{ path: ".git", access: "metadata", depth: Infinity, acceptFile: true }] as const);
+const GIT_COMMON_METADATA_TARGET = Object.freeze([{ path: ".", access: "metadata", depth: Infinity }] as const);
+const VERIFIED_WORKTREE_COMMANDS = new Set(["status", "log", "show", "diff"]);
 const POWERSHELL_VALUE_PARAMETERS = new Set(["-LiteralPath", "-Pattern", "-PathType", "-TotalCount", "-Tail"]);
 
 function quoteBashWord(word: string): string { return `'${word.replaceAll("'", "'\\''")}'`; }
@@ -109,6 +111,13 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (legacyArgs === null && !metadata || signal?.aborted || !isHostGitWorkspaceAvailable(cwd)) return undefined;
   const repository = await inspectGitRepositoryAsync(cwd);
   if (signal?.aborted || repository === null) return undefined;
+  const commonDirectory = repository.commonDirectory;
+  const hasWorktreeAdministration = commonDirectory !== undefined || repository.hasWorktreeAdministration === true;
+  if (hasWorktreeAdministration && (!metadata || !hostRead || !VERIFIED_WORKTREE_COMMANDS.has(argv[1]!))) return undefined;
+  const inspectCommon = () => commonDirectory === undefined ? undefined
+    : inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal);
+  const commonMetadata = await inspectCommon();
+  if (commonDirectory !== undefined && !commonMetadata || signal?.aborted) return undefined;
   const executable = windowsRoute ? windowsRoute.git.executable : await resolveHostGit("verified");
   if (signal?.aborted || executable === null) return undefined;
   // Git appends hook names to the hooks path, and "/dev/null/<hook>" names a creatable folder on the Windows drive root.
@@ -124,6 +133,7 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const indexFile = index?.path ?? join(dirname(executable), ".ave-readonly-index");
   if (!index && !await isAbsent(indexFile) || signal?.aborted) return undefined;
   const available = () => isHostGitWorkspaceAvailable(repository.workTree)
+    && (commonDirectory === undefined || isHostGitWorkspaceAvailable(commonDirectory))
     && (!windowsRoute || windowsRoute.git.stillCurrent() && windowsRoute.bash.stillCurrent());
   const revalidateLaunch = windowsRoute ? async () => {
     const [git, bash] = await Promise.all([windowsRoute.git.revalidate(), windowsRoute.bash.revalidate()]);
@@ -164,7 +174,8 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
     runWorkspaceGitProbe(executable, [...repositoryArgs, ...args], cwd, prepareEnvironment({}), signal), signal))) return undefined;
   if (signal?.aborted) return undefined;
   const resultRefusal = async () => {
-    if ((await inspectGitRepositoryAsync(repository.workTree))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
+    if ((await inspectGitRepositoryAsync(cwd))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
+    if (commonMetadata && (await inspectCommon())?.fingerprint !== commonMetadata.fingerprint) return REPOSITORY_RESULT_REFUSAL;
     if (index && ((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint ||
       (await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, undefined, true))?.fingerprint !== statusFiles?.fingerprint)) return VERIFIED_READ_REFUSAL;
     return undefined;
@@ -173,7 +184,7 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
     executable,
     args: Object.freeze([...repositoryArgs, ...readArgs]),
     environment: Object.freeze(prepareEnvironment({})), prepareEnvironment,
-    ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null,
+    ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null || hasWorktreeAdministration,
       ...(windowsRoute ? { bashExecutable: windowsRoute.bash.executable } : {}) }) } : {}),
     available, revalidateLaunch, assertExecutableCurrent, resultRefusal,
     ...(index && windowsRoute && hooksPath && metadata ? {

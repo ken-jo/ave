@@ -189,7 +189,7 @@ export function gitReadOnlyGlobalArguments(hooksPath: string): readonly string[]
 /** Repository identity is supplied only by the host's metadata inspection. */
 export function gitReadOnlyEnvironment(
   base: Readonly<Record<string, string>>,
-  repository: { readonly gitDirectory: string; readonly workTree: string; readonly referenceBackend: "files" },
+  repository: { readonly gitDirectory: string; readonly commonDirectory?: string; readonly workTree: string; readonly referenceBackend: "files" },
   indexFile: string,
 ): Record<string, string> {
   const environment: Record<string, string> = {};
@@ -198,6 +198,7 @@ export function gitReadOnlyEnvironment(
   }
   return Object.assign(environment, {
     GIT_DIR: repository.gitDirectory,
+    ...(repository.commonDirectory === undefined ? {} : { GIT_COMMON_DIR: repository.commonDirectory }),
     GIT_WORK_TREE: repository.workTree,
     GIT_CEILING_DIRECTORIES: repository.workTree,
     GIT_DISCOVERY_ACROSS_FILESYSTEM: "0",

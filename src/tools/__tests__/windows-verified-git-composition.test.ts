@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -124,7 +124,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           const [result] = await executor.executeAll([{ id: `git-read-${++nextId}`, name,
             input: { command, ...(cwd === undefined ? {} : { cwd }) } }], {
             sessionId: SESSION_ID, executionCwd: approvedProject,
-            permissionContext: userPermissionContext({ trustOrigin: "llm-tool-arg", additionalDirectories: [approvedProject], ...context }),
+            permissionContext: userPermissionContext({ trustOrigin: "llm-tool-arg", additionalDirectories: [approvedProject, ...(cwd === undefined ? [] : [cwd])], ...context }),
           });
           return result;
         };
@@ -154,19 +154,30 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           expect(verdict, detail).toMatchObject(expectedVerdict);
         }
         if (!elevated) {
-          for (const [command, output] of [
-            ["git status", "On branch main"], ["git log -n 3", "first"],
-            ["git show --no-patch HEAD", "second"], [`git diff --name-status ${firstCommit} HEAD`, "M\ta.txt"],
-          ] as const) {
-            check.mockClear();
-            const result = await run(command);
-            expect(check.mock.results.map(({ value }) => [value?.decision, value?.reasonCode]), `${command}: ${String(result?.content)}`)
-              .toContainEqual(["allow", "verified-host-read"]);
-            expect(result?.is_error, `${command}: ${String(result?.content)}`).toBeUndefined();
-            expect(result?.content, command).toContain(output);
-          }
+          const linked = join(root, "linked");
+          const moved = join(root, "moved-checkout");
+          fixtureGit("worktree", "add", "-qb", "linked-branch", linked, "HEAD");
+          const assertVerifiedReads = async (branch: string, cwd?: string) => {
+            for (const [command, output] of [
+              ["git status", `On branch ${branch}`], ["git log -n 3", "first"],
+              ["git show --no-patch HEAD", "second"], [`git diff --name-status ${firstCommit} HEAD`, "M\ta.txt"],
+            ] as const) {
+              check.mockClear();
+              const result = await run(command, { cwd });
+              expect(check.mock.results.map(({ value }) => [value?.decision, value?.reasonCode]), `${command}: ${String(result?.content)}`)
+                .toContainEqual(["allow", "verified-host-read"]);
+              expect(result?.is_error, `${command}: ${String(result?.content)}`).toBeUndefined();
+              expect(result?.content, command).toContain(output);
+            }
+          };
+          renameSync(linked, moved);
+          await assertVerifiedReads("main");
+          renameSync(moved, linked);
+          await assertVerifiedReads("linked-branch", linked);
+          fixtureGit("worktree", "remove", linked);
+          await assertVerifiedReads("main");
           expect(permissionLog.events.filter(event => event.event === "permission_decision" && event.decision === "allow"))
-            .toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
+            .toEqual(Array.from({ length: 12 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
         }
         expect(cards).toHaveLength(1);
         expect(readFileSync(join(project, ".git", "index"))).toEqual(index);
