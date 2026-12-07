@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
+import { maskSensitiveData } from "../../../shared/dlp.js";
 import * as hostWorkspaceGate from "../../../shared/host-workspace-gate.js";
 import type { StageInputDecl } from "../../../shared/workflow-template-types.js";
 import { type NameReader, plainFolderIgnore, projectFoldsCase } from "../folder-ignore.js";
@@ -112,6 +113,18 @@ afterEach(async () => {
 });
 
 describe("folder stage workspaces", () => {
+  it("keeps a generated stage path intact in tool output while masking credential-shaped text", async () => {
+    const root = join(base, "proj");
+    mkdirSync(root);
+    const cwd = await stageRoot(await start(root), "s1");
+    const result = `Wrote ${join(cwd, "report.txt")}`;
+    expect(maskSensitiveData(result)).toEqual({ masked: result, detections: [] });
+
+    const token = "proj-1234abcd";
+    expect(maskSensitiveData(`${token}\n${join(base, token, "report.txt")}`).masked)
+      .toBe(`[REDACTED:TOKEN]\n${join(base, "[REDACTED:TOKEN]", "report.txt")}`);
+  });
+
   it("copies nothing from a project while its workspace gate refuses", async () => {
     const handle = await start(project);
     const gate = vi.spyOn(hostWorkspaceGate, "isHostWorkspaceConsumable").mockReturnValue(false);

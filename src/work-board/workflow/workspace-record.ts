@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { UUID_PATTERN } from "../../shared/uuid.js";
 import { isStageId } from "../template-graph.js";
 import { type FolderId, isFolderId, type NodeId, realDirId } from "./owned-fs.js";
-import { ADMIN_MARK, JOIN_DIR, RUN_MARK, runBranch, runRootOf, stageDirName } from "./workspace-layout.js";
+import { ADMIN_MARK, JOIN_DIR, legacyRunRootOf, RUN_MARK, runBranch, runRootOf, stageDirName } from "./workspace-layout.js";
 
 export interface OutputFile { path: string; sha256: string; size: number }
 
@@ -180,8 +180,10 @@ export function vetRecordPath(kind: RecordPathKind | "worktree", text: string, a
  */
 export function recordFits(home: string, run: { path: string; id: NodeId; self: FolderId }, file: WorkspaceRecord): boolean {
   if (file.self !== run.self) return false;
-  const root = file.project?.root;
-  if (!samePath(run.path, runRootOf(home, root === undefined ? undefined : process.platform === "win32" ? root.toLowerCase() : root, file.itemId, file.runId))) return false;
+  const projectRoot = file.project?.root;
+  const root = process.platform === "win32" ? projectRoot?.toLowerCase() : projectRoot;
+  if (!samePath(run.path, runRootOf(home, root, file.itemId, file.runId)) &&
+      (root === undefined || !samePath(run.path, legacyRunRootOf(home, root, file.itemId, file.runId)))) return false;
   if (file.kind === "git") {
     if (file.branch !== runBranch(file.runId) || !OBJECT_ID.test(file.baseCommit ?? "")) return false;
     if (!file.refs.every(ref => ref.name === `refs/heads/${file.branch}` && (ref.oid === undefined || ref.oid === file.baseCommit))) return false;

@@ -23,13 +23,7 @@ export const isIgnoreFolder = (name: string): boolean => name === "_ignore" || n
 
 const sha256 = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
 
-/** `<name≤24, [a-z0-9-]>-<8 hex of sha256(canonical root)>`, or `board-<itemId>` with no project. */
-function projectSlug(canonicalRoot: string | undefined, itemId: number): string {
-  if (canonicalRoot === undefined) return `board-${itemId}`;
-  const root = canonicalRoot.replace(/\\/g, "/").replace(/\/+$/u, "");
-  const name = basename(root).toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24).replace(/-+$/u, "") || "project";
-  return `${name}-${sha256(root).slice(0, 8)}`;
-}
+const projectPathKey = (root: string): string => root.replace(/\\/g, "/").replace(/\/+$/u, "");
 
 /** 12 characters of `[a-z0-9]`; the run id itself never enters a path or a branch name. */
 const branchSlug = (runId: string): string => sha256(runId).slice(0, 12);
@@ -50,5 +44,14 @@ export function runBranch(runId: string): string {
 }
 
 export function runRootOf(aveHome: string, canonicalProjectRoot: string | undefined, itemId: number, runId: string): string {
-  return join(aveHome, WORKTREES_DIR, projectSlug(canonicalProjectRoot, itemId), runSlug(itemId, runId));
+  // A project name can look like a credential when paired with a hash. Keep names out of physical stage paths.
+  const project = canonicalProjectRoot === undefined ? `board-${itemId}` : `workspace-${sha256(projectPathKey(canonicalProjectRoot)).slice(0, 16)}`;
+  return join(aveHome, WORKTREES_DIR, project, runSlug(itemId, runId));
+}
+
+/** The exact former path, used when recognizing workspaces that are already on disk. */
+export function legacyRunRootOf(aveHome: string, canonicalProjectRoot: string, itemId: number, runId: string): string {
+  const root = projectPathKey(canonicalProjectRoot);
+  const name = basename(root).toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24).replace(/-+$/u, "") || "project";
+  return join(aveHome, WORKTREES_DIR, `${name}-${sha256(root).slice(0, 8)}`, runSlug(itemId, runId));
 }
