@@ -240,11 +240,14 @@ it("routes the sealed edit-subject check through the unattended lane", async () 
 });
 
 it.each([
-  { path: "report.txt", allowed: true },
-  { path: "draft.txt", allowed: false },
-])("reports only terminal denials for a proven stage edit of $path", async ({ path, allowed }) => {
+  { path: "report.txt", granted: true, denial: undefined },
+  { path: "report.txt", granted: false, denial: "no-approver" },
+  { path: "draft.txt", granted: true, denial: "outside-envelope" },
+])("reports only terminal denials for a proven stage edit of $path (granted=$granted)", async ({ path, granted, denial }) => {
   vi.stubEnv("AVE_HOME", join(directory, "state"));
   const manager = new PermissionManager(join(directory, "permissions.json"));
+  if (granted) await manager.addRulePersist({ action: "allow", pattern: "Edit(**)" }, { kind: "project", projectCwd: directory });
+  const allowed = denial === undefined;
   const check = vi.spyOn(manager, "checkDetailed");
   const registry = new ToolRegistry();
   const tool = new WriteFileTool();
@@ -274,7 +277,7 @@ it.each([
       expect(onDenied).not.toHaveBeenCalled();
     } else {
       expect(onDenied).toHaveBeenCalledExactlyOnceWith({
-        sessionId, code: "outside-envelope",
+        sessionId, code: denial,
         call: { toolName: tool.name, source: "builtin", inputSummary: expect.stringContaining(path) },
       });
     }

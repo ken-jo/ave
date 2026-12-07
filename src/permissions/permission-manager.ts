@@ -1995,7 +1995,7 @@ export class PermissionManager {
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
     const autonomous = turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
-    const headlessShellExecution = context.shellExecution?.nativeToolLaunch === true && nativeShell &&
+    const headlessShellExecution = context.shellExecution?.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute &&
       (context.headless === true || context.ownerUnattended === true || autonomous);
     const headlessProjectEdit = context.fileWritePolicy !== undefined && category === "write" &&
       isProjectFileEdit({ name: toolName, source }) &&
