@@ -213,7 +213,7 @@ describe("picker prompts while an approval holds the turn", () => {
         toolCategory: "shell", args: { command: "Remove-Item ./scratch" }, createdAt: Date.now() }));
     });
     await screen.findByTestId("approval-conversation");
-    const trigger = container.querySelector<HTMLElement>(testIdSelector(TEST_IDS.slashPickerTrigger))!;
+    const trigger = container.querySelector(testIdSelector(TEST_IDS.slashPickerTrigger)) as HTMLElement;
     await act(async () => { fireEvent.click(trigger); });
     await waitFor(() => expect(() => chooseDynamicMenuItem(`plugin-prompt:${prompt.id}`)).not.toThrow());
     await act(async () => { await Promise.resolve(); });

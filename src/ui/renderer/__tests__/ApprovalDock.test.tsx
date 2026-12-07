@@ -685,11 +685,11 @@ describe("ApprovalDock", () => {
         </main>
       );
       const { getAllByTestId, rerender } = render(tree([makeRequest({ id: "req-chat" })]));
-      const chatDock = getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat")!;
+      const chatDock = getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat") as HTMLElement;
       await waitFor(() => expect(chatDock.contains(document.activeElement)).toBe(true));
       rerender(tree([]));
       await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
-      const boardDock = getAllByTestId(TEST_IDS.approvalDock)[0]!;
+      const boardDock = getAllByTestId(TEST_IDS.approvalDock)[0] as HTMLElement;
       expect(boardDock.dataset.approvalRequestId).toBe("req-board");
       expect(boardDock.contains(document.activeElement)).toBe(true);
     });
