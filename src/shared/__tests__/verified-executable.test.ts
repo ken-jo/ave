@@ -440,6 +440,20 @@ describe("verified native installations", () => {
     expect(() => verified?.assertStillValid?.()).toThrow("Verified executable changed before spawn");
   });
 
+  it("returns the uncached walk's image key, and none under an ancestor others can rewrite", async () => {
+    windowsFixture();
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
+    const inspections = nativeFacts.read.mock.calls.length;
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).not.toBeNull();
+    expect(nativeFacts.read.mock.calls.length).toBeGreaterThan(inspections);
+    const normal = nativeFacts.read.getMockImplementation()!;
+    nativeFacts.read.mockImplementation((paths: readonly string[]) => normal(paths).map((row: { canonical: string; dacl: { aces: unknown[] } }) =>
+      row.canonical === "C:\\Tools" ? { ...row, dacl: { ...row.dacl, aces: [...row.dacl.aces, { type: 0, flags: 0, mask: 0x40, sid: USER }] } } : row));
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+    expect(proveWindowsInstallationIdentity("relative.exe", [WINDOWS_ROOT])).toBeNull();
+  });
+
   it.each(["write", "reparse", "owner"])("refuses unsafe additional native root evidence: %s", async failure => {
     windowsFixture();
     const normal = nativeFacts.read.getMockImplementation()!;
