@@ -3,6 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rm, mkdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 // Point AVE_HOME at an isolated temp dir so tests don't touch ~/.ave
 const TEST_HOME = join(tmpdir(), `ave-test-ua-${randomBytes(4).toString("hex")}`);
