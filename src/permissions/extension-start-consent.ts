@@ -416,7 +416,7 @@ function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | "stored-
     if (outcome === "no" || outcome === "denied") {
       entry.state = "declined";
       notifyOnce(entry, "declined");
-      const store = outcome === "no" ? asker?.declinedStarts : undefined;
+      const store = outcome === "no" && entry.kind !== "plugin-hook" ? asker?.declinedStarts : undefined;
       if (store === undefined) asked.resolve("denied");
       else void store.remember(entry).then(() => asked.resolve("denied"));
     } else {
@@ -435,7 +435,9 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
       if (queued.length === 0) return;
       const batch: Asked[] = [];
       const store = asker?.declinedStarts;
-      const declined = store === undefined ? undefined : await Promise.all(queued.map(({ entry }) => store.has(entry)));
+      const declined = store !== undefined && queued.some(({ entry }) => entry.kind !== "plugin-hook")
+        ? await Promise.all(queued.map(({ entry }) => entry.kind === "plugin-hook" ? undefined : store.has(entry)))
+        : undefined;
       for (const [index, asked] of queued.entries()) {
         // What changed while this start waited behind an open card is read again before it is shown.
         if (removals.get(asked.entry.key) !== asked.removal || asked.session.abortSignal?.aborted) settleAsked(asked, "cancelled");

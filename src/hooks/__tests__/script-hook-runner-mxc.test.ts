@@ -2,7 +2,7 @@
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdirSync, mkdtempSync, realpathSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,8 +16,6 @@ import { registerMxcReleaseGateRefusal } from "../../permissions/windows-extensi
 import { deferred } from "../../__tests__/support/deferred.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { createExtensionStartDeclineStore } from "../../permissions/extension-start-declines.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const state = vi.hoisted(() => ({
@@ -29,40 +27,7 @@ const state = vi.hoisted(() => ({
   shellPlan: undefined as unknown,
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
-  beforeImageRead: vi.fn<() => Promise<void>>(),
-  beforeSyncRead: vi.fn<(target: unknown) => void>(),
-  beforeEvidenceOpen: vi.fn<(target: string) => void>(),
 }));
-
-vi.mock("node:fs", async (original) => {
-  const actual = await original<typeof import("node:fs")>();
-  return {
-    ...actual,
-    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
-      state.beforeSyncRead(args[0]);
-      return Reflect.apply(actual.readFileSync, undefined, args);
-    },
-  };
-});
-
-vi.mock("../../shared/ave-home-authority.js", async (original) => {
-  const actual = await original<typeof import("../../shared/ave-home-authority.js")>();
-  return {
-    ...actual,
-    openReadOnlyFile: async (...args: Parameters<typeof actual.openReadOnlyFile>) => {
-      state.beforeEvidenceOpen(args[0]);
-      const handle = await actual.openReadOnlyFile(...args);
-      if (state.beforeImageRead.getMockImplementation() !== undefined) {
-        const read = handle.read;
-        vi.spyOn(handle, "read").mockImplementationOnce(async (...readArgs) => {
-          await state.beforeImageRead();
-          return Reflect.apply(read, handle, readArgs);
-        });
-      }
-      return handle;
-    },
-  };
-});
 
 vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
   const actual = await original<typeof import("../../permissions/windows-extension-launch.js")>();
@@ -74,7 +39,7 @@ vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
         : actual.startWindowsExtension(input, adapter),
   };
 });
-const askExtensionStart = vi.hoisted(() => vi.fn<typeof import("../../permissions/extension-start-consent.js").requestExtensionStartConsent>(async () => "denied"));
+const askExtensionStart = vi.hoisted(() => vi.fn(async () => "denied" as const));
 vi.mock("../../permissions/extension-start-consent.js", async (original) => ({
   ...await original<typeof import("../../permissions/extension-start-consent.js")>(),
   requestExtensionStartConsent: askExtensionStart,
@@ -235,120 +200,6 @@ it("uses the ordinary consent path for a plugin hook with typed container absenc
     capabilityState.__resetWindowsSandboxSubstrateForTest();
   }
 });
-
-it.runIf(REAL_PLATFORM === "win32").each(["script only", "data operand", "declared environment", "inherited environment", "script contents", "script contents during an executable read", "PATH-resolved executable", "oversized PATH-resolved executable", "oversized explicit executable"])(
-  "handles hook decline reuse for %s",
-  async (change) => {
-    const consent = await vi.importActual<typeof import("../../permissions/extension-start-consent.js")>("../../permissions/extension-start-consent.js");
-    const home = mkdtempSync(join(fixtureRoot, "declines-"));
-    const script = join(home, "hook.cjs");
-    const executable = join(home, "hook-runtime.exe");
-    writeFileSync(script, "// original");
-    writeFileSync(executable, "first image");
-    const oversizedExplicit = change === "oversized explicit executable";
-    const oversized = change === "oversized PATH-resolved executable" || oversizedExplicit;
-    const midReadEdit = change === "script contents during an executable read";
-    const pathResolved = change === "PATH-resolved executable" || change === "oversized PATH-resolved executable" || midReadEdit;
-    if (pathResolved) vi.stubEnv("PATH", home);
-    vi.stubEnv("AVE_HOME", home);
-    vi.stubEnv("LANG", "en_US");
-    capabilityState.setWindowsSandboxSubstrate(windowsSubstrateFor({
-      shellRequested: false, workerRequested: true, windowsBuild: null,
-      mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
-    }, "none"));
-    state.selected = false;
-    state.startAllowed.mockImplementation(() => { throw new consent.ExtensionStartConsentRequiredError("no-backend"); });
-    const ask = vi.fn<NonNullable<Parameters<typeof consent.setExtensionStartAsker>[0]>["ask"]>(
-      async (starts) => new Map(starts.map(({ key }) => [key, "no"])),
-    );
-    const boot = () => {
-      consent.__resetExtensionStartsForTest();
-      consent.setExtensionStartAsker({ ask, notify: vi.fn(), declinedStarts: createExtensionStartDeclineStore() });
-      askExtensionStart.mockImplementation(consent.requestExtensionStartConsent);
-    };
-    const command = pathResolved ? "hook-runtime" : executable;
-    const data = join(home, "input.json");
-    const hasData = change === "data operand";
-    if (hasData) writeFileSync(data, "{}");
-    const hook = { ...pluginHook(hasData ? [command, script, data] : [command, script]),
-      fileDependencies: hasData ? [script, data] : [script] };
-    const dataOpens = vi.fn();
-    const trackDataOpen = (target: unknown) => {
-      if (target === data) dataOpens();
-    };
-    if (hasData) {
-      state.beforeSyncRead.mockImplementation(trackDataOpen);
-      state.beforeEvidenceOpen.mockImplementation(trackDataOpen);
-    }
-    const run = (definition: RunnableHook) => turnExtensionPolicyContext.run({ allowExternalHooks: true },
-      () => runOneHookScript(definition, PAYLOAD, { cwd: projectDir }));
-    try {
-      boot();
-      expect(await run(hook)).toMatchObject({ decision: "deny" });
-      expect(ask).toHaveBeenCalledTimes(1);
-      boot();
-      expect(await run(hook)).toMatchObject({ decision: "deny" });
-      if (hasData) {
-        expect.soft(ask).toHaveBeenCalledTimes(2);
-        expect(dataOpens).not.toHaveBeenCalled();
-        return;
-      }
-      expect(ask).toHaveBeenCalledTimes(1);
-      if (change === "script only") return;
-      boot();
-      if (change === "inherited environment") vi.stubEnv("LANG", "ko_KR");
-      if (change === "script contents") writeFileSync(script, "// revised!");
-      if (change === "PATH-resolved executable") writeFileSync(executable, "other image");
-      if (oversized) truncateSync(executable, 256 * 1024 * 1024 + 1);
-      const wholeImageRead = vi.fn();
-      if (oversizedExplicit) {
-        state.beforeSyncRead.mockImplementation(target => {
-          if (target === executable) {
-            wholeImageRead();
-            throw new Error("Executable evidence attempted a synchronous whole-image read");
-          }
-        });
-      }
-      const definition = change === "declared environment" ? { ...hook, env: { HOOK_LEVEL: "normal" } } : hook;
-      if (midReadEdit) {
-        const reading = deferred<void>();
-        const release = deferred<void>();
-        state.beforeImageRead.mockImplementation(async () => {
-          reading.resolve();
-          await release.promise;
-        });
-        const pending = run(definition);
-        try {
-          await Promise.race([reading.promise, pending.then(() => { throw new Error("Hook settled before the image read"); })]);
-          writeFileSync(script, "// changed during image read");
-        } finally {
-          release.resolve();
-        }
-        expect(await pending).toMatchObject({ decision: "deny" });
-      } else {
-        expect(await run(definition)).toMatchObject({ decision: "deny" });
-      }
-      expect(ask).toHaveBeenCalledTimes(2);
-      if (oversized) {
-        boot();
-        expect(await run(hook)).toMatchObject({ decision: "deny" });
-        expect(ask).toHaveBeenCalledTimes(3);
-        expect(wholeImageRead).not.toHaveBeenCalled();
-      }
-      expect(state.holderSpawn).not.toHaveBeenCalled();
-      expect(state.plainSpawn).not.toHaveBeenCalled();
-    } finally {
-      state.beforeImageRead.mockReset();
-      state.beforeSyncRead.mockReset();
-      state.beforeEvidenceOpen.mockReset();
-      consent.__resetExtensionStartsForTest();
-      askExtensionStart.mockReset();
-      askExtensionStart.mockResolvedValue("denied");
-      capabilityState.__resetWindowsSandboxSubstrateForTest();
-      vi.unstubAllEnvs();
-    }
-  },
-);
 
 describe("plugin hook under a selected container backend", () => {
   it("runs as its own holder: JSON in on native stdin, decision JSON out, generation read, data write", async () => {

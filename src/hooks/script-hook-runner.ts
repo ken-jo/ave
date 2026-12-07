@@ -3,13 +3,12 @@
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { startWindowsExtension } from "../permissions/windows-extension-launch.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
-import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
+import { withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
-import { bindAveHomeAuthority, openReadOnlyFile } from "../shared/ave-home-authority.js";
-import { createHash, randomUUID } from "node:crypto";
+import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { findHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
+import { resolveHostProgram } from "../shared/host-program-path.js";
 import { t } from "../i18n/index.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -44,7 +43,6 @@ import { defaultHooksDir, type DiscoveredHook } from "./hook-discovery.js";
 import type { PluginHookOwner } from "./hook-registry.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { fileIdentityKey } from "../lib/file-identity.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { hookEventName, hookJsonInput } from "./hook-contract.js";
 import { isRecord } from "../shared/is-record.js";
@@ -52,8 +50,8 @@ import { MAX_HOOK_CONTEXT_CHARS } from "./script-hook-types.js";
 import { runHttpHook, type HttpHookDefinition, type HttpHookRuntime } from "./http-hook-runner.js";
 import type { HookCommandAuthorizer } from "./hook-command-policy.js";
 import { containerHolderStopMs, MAX_TIMER_DELAY_MS } from "../shared/tool-timeout-policy.js";
-import { dirname, extname, isAbsolute, resolve } from "node:path";
-import { realpathSync, statSync, type BigIntStats } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { realpathSync, statSync } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
@@ -72,89 +70,6 @@ import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from ".
 import { hostPlatform } from "../shared/platform.js";
 
 const log = createLogger("hook-runner");
-
-function hookFileState(stat: BigIntStats): string {
-  return [fileIdentityKey(stat), stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(":");
-}
-
-const MAX_HOOK_FILE_EVIDENCE_BYTES = 256n * 1024n * 1024n;
-
-interface BoundHookFile { target: string; file: string }
-
-async function readHookFileEvidence(path: string, bound: BoundHookFile, signal?: AbortSignal) {
-  try {
-    signal?.throwIfAborted();
-    if (!hookFileStillMatches(path, bound)) return undefined;
-    const handle = await openReadOnlyFile(path, { nonblocking: true });
-    try {
-      const initial = await handle.stat({ bigint: true });
-      if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_FILE_EVIDENCE_BYTES) return undefined;
-      const file = hookFileState(initial);
-      if (file !== bound.file) return undefined;
-      const size = Number(initial.size);
-      const hash = createHash("sha256");
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      let offset = 0;
-      while (offset < size) {
-        signal?.throwIfAborted();
-        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
-        if (bytesRead === 0) return undefined;
-        hash.update(buffer.subarray(0, bytesRead));
-        offset += bytesRead;
-      }
-      if (hookFileState(await handle.stat({ bigint: true })) !== file) return undefined;
-      return { ...bound, digest: hash.digest("hex") };
-    } finally {
-      await handle.close();
-    }
-  } catch {
-    return undefined;
-  }
-}
-
-function bindHookFile(path: string): BoundHookFile | undefined {
-  try {
-    return withLocalityDecision(() => {
-      const route = admitLocalRoute(path);
-      const target = localFs.realpathNative(route.verdict);
-      const stat = localFs.statBigint(route.verdict);
-      if (!stat.isFile() || stat.ino === 0n || stat.size > MAX_HOOK_FILE_EVIDENCE_BYTES) return undefined;
-      return { target, file: hookFileState(stat) };
-    });
-  } catch {
-    return undefined;
-  }
-}
-
-function hookFileStillMatches(path: string, bound: BoundHookFile): boolean {
-  const current = bindHookFile(path);
-  return current?.target === bound.target && current.file === bound.file;
-}
-
-async function hookDeclineEvidence(
-  executable: string | null,
-  script: string | undefined,
-  dependencies: readonly string[],
-  cwd: string,
-  signal?: AbortSignal,
-) {
-  // Extensionless Windows launches can select a different image.
-  if (executable === null || !isAbsolute(executable) || extname(executable) === "" || script === undefined) return undefined;
-
-  const boundExecutable = bindHookFile(executable);
-  const boundScript = bindHookFile(script);
-  if (!boundExecutable || !boundScript) return undefined;
-  const scriptKey = caseFoldForMatch(boundScript.target);
-  const executableKey = caseFoldForMatch(boundExecutable.target);
-  const dependencyKeys = dependencies.map(file => caseFoldForMatch(resolve(cwd, file)));
-  if (!dependencyKeys.includes(scriptKey) || dependencyKeys.some(file => file !== scriptKey && file !== executableKey)) return undefined;
-
-  const image = await readHookFileEvidence(executable, boundExecutable, signal);
-  if (!image) return undefined;
-  const scriptEvidence = await readHookFileEvidence(script, boundScript, signal);
-  if (!scriptEvidence || !hookFileStillMatches(executable, boundExecutable) || !hookFileStillMatches(script, boundScript)) return undefined;
-  return { executable: image, script: scriptEvidence };
-}
 
 export interface RunOneHookOptions {
   // Defaults to DEFAULT_HOOK_TIMEOUT_MS.
@@ -390,8 +305,7 @@ export async function runOneHookScript(
   let spawnArgs: string[];
   let spawnEnv: NodeJS.ProcessEnv;
   let shellFlavor: string | undefined;
-  const legacyScript = !confinement && isLegacyShellScript(runnable.command);
-  if (legacyScript) {
+  if (!confinement && isLegacyShellScript(runnable.command)) {
     let shell;
     try {
       shell = resolveShell();
@@ -480,7 +394,6 @@ export async function runOneHookScript(
     return attempt ? attempt.stop(stop) : stop();
   };
   let ordinaryExtensionStart: ExtensionStartPresentation | undefined;
-  let ordinaryExecutable: string | null = null;
   try {
     const hookInvocation = { sessionId: payload.sessionId, environmentConfiguration: buildSafeChildEnv({ ...runnable.env, ...pluginEnv }) };
     const ordinaryResult = await startWindowsExtension(extensionPluginId && attempt ? {
@@ -506,22 +419,8 @@ export async function runOneHookScript(
               if (!isExtensionStartConsentRequired(error)) throw error;
               // Nothing confines this hook: its own session is asked for this one run.
               const key = pluginHookStartKey(extensionPluginId, runnable.id);
-              const owner = runnable.pluginOwner;
-              const explicitCommand = /[\\/]/u.test(spawnCmd);
-              ordinaryExecutable = explicitCommand ? spawnCmd : findHostProgram(spawnCmd, spawnEnv);
-              // An extra argument can name another file. Only the single script form is eligible.
-              const scriptArgument = legacyScript ? runnable.command[0] : spawnArgs.length === 1 ? spawnArgs[0] : undefined;
-              const script = scriptArgument && !scriptArgument.startsWith("-")
-                && /\.(?:[cm]?js|sh|py|ps1|rb|pl|lua)$/iu.test(scriptArgument)
-                ? resolve(cwd, scriptArgument) : undefined;
-              const files = await hookDeclineEvidence(ordinaryExecutable, script, runnable.fileDependencies ?? [], cwd, abortSignal);
-              abortSignal?.throwIfAborted();
-              const identity = extensionStartIdentity({
-                pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd,
-                spawnEnv, declaredEnv: runnable.env ?? {},
-                owner: owner && { generationId: owner.generationId, pluginVersion: owner.pluginVersion, fingerprint: owner.fingerprint },
-                files: files ?? randomUUID(),
-              });
+              // The command this run spawns is what the person answers for.
+              const identity = extensionStartIdentity({ pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd });
               const authority = await requestExtensionStartConsent({ key, identity, kind: "plugin-hook",
                 label: `${extensionPluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
               if (typeof authority === "string") return deny(`sandbox unavailable: ${error.message} [approval=${authority}]`);
@@ -635,7 +534,7 @@ export async function runOneHookScript(
   }
 
   const startHook = (onSpawn?: (child: ChildProcess) => void): ChildProcess => {
-    const executable = ordinaryExecutable ?? (/[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv));
+    const executable = /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
     admitHook?.();
     const create = () => {
       if (!userHook && isPosixExtensionConfinementForcedAtBoot()) assertExtensionStartAllowed();
