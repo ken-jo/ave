@@ -155,6 +155,77 @@ describe.skipIf(process.platform !== "win32")("native policy pipe EOF", () => {
       finally { rmSync(root, { recursive: true, force: true }); }
     }
   });
+  it.for([1, 2])("refuses native policy read %i when its release proof is lost after authorization", async (refusedRead, context) => {
+    vi.restoreAllMocks();
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    requireMxcPolicyPipeHelper(context.skip);
+    const root = mkdtempSync(join(tmpdir(), "mxc-release-withdrawal-"));
+    const pipe = PIPE.slice(0, -32) + randomBytes(16).toString("hex");
+    const controller = new AbortController();
+    const payload = "policy-for-reader";
+    const refusal = new Error("Policy release proof withdrawn");
+    const assertStillValid = vi.fn();
+    const helperClosed = vi.fn();
+    let authorizations = 0;
+    let releaseProved = true;
+    const spawn = childProcess.spawn;
+    vi.spyOn(childProcess, "spawn").mockImplementation((...args: Parameters<typeof spawn>) => {
+      const server = spawn(...args);
+      const stdin = server.stdin;
+      if (!stdin || !Array.isArray(args[1]) || args[1][0] !== "--mxc-policy") return server;
+      server.once("close", helperClosed);
+      const write = stdin.write.bind(stdin);
+      vi.spyOn(stdin, "write").mockImplementation((chunk, callback) => {
+        const accepted = write(chunk, callback);
+        if (Buffer.isBuffer(chunk) && chunk.length === 1 && chunk[0] === 1 && ++authorizations === refusedRead) {
+          releaseProved = false;
+        }
+        return accepted;
+      });
+      return server;
+    });
+    let transport: Awaited<ReturnType<typeof openMxcPolicyPipe>> | undefined;
+    let child: childProcess.ChildProcess | undefined;
+    try {
+      const owned = await openMxcPolicyPipe(Buffer.from(payload), pipe, {
+        root, signal: controller.signal, assertStillValid,
+        assertBeforeRelease: () => { if (!releaseProved) throw refusal; },
+      });
+      transport = owned;
+      expect(readdirSync(root)).toHaveLength(1);
+      const done = new Promise<string>((resolveResult) => {
+        child = childProcess.execFile(process.execPath, ["-e", `
+          const fs = require("node:fs");
+          for (let read = 0; read < 2; read++) {
+            const fd = fs.openSync(process.argv[1], "r");
+            try {
+              const bytes = Buffer.alloc(32);
+              for (;;) {
+                const count = fs.readSync(fd, bytes, 0, bytes.length, null);
+                if (!count) break;
+                fs.writeSync(1, bytes.subarray(0, count));
+              }
+            } finally { fs.closeSync(fd); }
+          }
+        `, pipe], {
+          windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.mxcRequestTransportMs,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        }, (_error, stdout) => resolveResult(stdout));
+        owned.bindChild(child);
+      });
+      expect(await done).toBe(refusedRead === 1 ? "" : payload);
+      expect(authorizations).toBe(refusedRead);
+      expect(controller.signal.aborted).toBe(false);
+      expect(assertStillValid).toHaveBeenCalled();
+      await expect(owned.release()).rejects.toBe(refusal);
+      expect(helperClosed).toHaveBeenCalledOnce();
+      expect(readdirSync(root)).toEqual([]);
+    } finally {
+      child?.kill();
+      try { await transport?.release().catch(() => {}); }
+      finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  });
 });
 describe.skipIf(process.platform !== "win32")("native held policy delivery", () => {
   const payload = "reader-policy-".repeat(12_000);
