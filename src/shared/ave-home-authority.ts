@@ -53,9 +53,10 @@ export function openNonblockingReadOnlyFileSync(path: string): number {
   return openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
 }
 
-export function openReadOnlyFile(path: string) {
+export function openReadOnlyFile(path: string, options?: { nonblocking: true }) {
   const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW ?? 0;
-  return open(path, constants.O_RDONLY | noFollow);
+  const nonblocking = options?.nonblocking ? constants.O_NONBLOCK ?? 0 : 0;
+  return open(path, constants.O_RDONLY | noFollow | nonblocking);
 }
 
 export interface AveHomeMoveRoots {

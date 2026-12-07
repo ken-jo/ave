@@ -5,7 +5,7 @@ import { startWindowsExtension } from "../permissions/windows-extension-launch.j
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
-import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, openReadOnlyFile } from "../shared/ave-home-authority.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
@@ -54,8 +54,7 @@ import { hashHookCommandFiles } from "./hook-config-trust.js";
 import type { HookCommandAuthorizer } from "./hook-command-policy.js";
 import { containerHolderStopMs, MAX_TIMER_DELAY_MS } from "../shared/tool-timeout-policy.js";
 import { dirname, extname, isAbsolute, resolve } from "node:path";
-import { closeSync, constants, fstatSync, read, realpathSync, statSync, type BigIntStats } from "node:fs";
-import { promisify } from "node:util";
+import { realpathSync, statSync, type BigIntStats } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
@@ -80,36 +79,35 @@ function executableFileState(stat: BigIntStats): string {
 }
 
 const MAX_HOOK_EXECUTABLE_EVIDENCE_BYTES = 256n * 1024n * 1024n;
-const readExecutableChunk = promisify(read);
 
 async function hookExecutableEvidence(executable: string | null, signal?: AbortSignal): Promise<{ target: string; file: string; digest: string } | undefined> {
   if (executable === null || !isAbsolute(executable)) return undefined;
   // An extensionless Windows spawn may select an image with a suffix.
   if (process.platform === "win32" && extname(executable) === "") return undefined;
   try {
-    const opened = withLocalityDecision(() => {
+    const initialEvidence = withLocalityDecision(() => {
       const route = admitLocalRoute(executable);
       const target = localFs.realpathNative(route.verdict);
-      const initial = statSync(target, { bigint: true });
+      const initial = localFs.statBigint(route.verdict);
       if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_EXECUTABLE_EVIDENCE_BYTES) return undefined;
-      const fd = localFs.open(route.verdict, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-      return { fd, target, file: executableFileState(initial), size: Number(initial.size) };
+      return { target, file: executableFileState(initial), size: Number(initial.size) };
     });
-    if (opened === undefined) return undefined;
-    const { fd, target, file, size } = opened;
+    if (initialEvidence === undefined) return undefined;
+    const { target, file, size } = initialEvidence;
+    const handle = await openReadOnlyFile(target, { nonblocking: true });
     try {
-      if (executableFileState(fstatSync(fd, { bigint: true })) !== file) return undefined;
+      if (executableFileState(await handle.stat({ bigint: true })) !== file) return undefined;
       const hash = createHash("sha256");
       const buffer = Buffer.allocUnsafe(64 * 1024);
       let offset = 0;
       while (offset < size) {
         signal?.throwIfAborted();
-        const { bytesRead } = await readExecutableChunk(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
         if (bytesRead === 0) return undefined;
         hash.update(buffer.subarray(0, bytesRead));
         offset += bytesRead;
       }
-      if (executableFileState(fstatSync(fd, { bigint: true })) !== file) return undefined;
+      if (executableFileState(await handle.stat({ bigint: true })) !== file) return undefined;
       // Locality decisions are synchronous, so re-admit the pathname after reading the descriptor.
       const matches = withLocalityDecision(() => {
         const route = admitLocalRoute(executable);
@@ -118,7 +116,7 @@ async function hookExecutableEvidence(executable: string | null, signal?: AbortS
       });
       return matches ? { target, file, digest: hash.digest("hex") } : undefined;
     } finally {
-      closeSync(fd);
+      await handle.close();
     }
   } catch {
     return undefined;
