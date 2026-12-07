@@ -226,3 +226,25 @@ describe("Work Board — compact running card", () => {
     expect(screen.getByTestId("work-board-run")).toBeTruthy();
   });
 });
+
+/** The board's depth (docs/DESIGN.md, Depth): the columns are wells, the cards plates on them. */
+describe("Work Board — depth", () => {
+  afterEach(() => cleanup());
+  const classes = (el: Element) => el.className.split(/\s+/);
+
+  it("draws every column as the soft well, marked for the census, with no border or drop shadow", async () => {
+    const { api } = stubApi([item({ runStatus: "completed" })]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    await screen.findByTestId("work-board-card");
+    for (const id of ["planned", "in-progress", "review", "completed"]) {
+      const column = screen.getByTestId(`work-board-column-${id}`);
+      expect(column.getAttribute("data-depth"), id).toBe("sink-soft");
+      expect(column.getAttribute("data-depth-role"), id).toBe("lane");
+      expect(classes(column), id).toEqual(expect.arrayContaining(["bg-sink-soft", "shadow-(--depth-sink-soft)"]));
+      expect(column.className, id).not.toMatch(/(?:^|\s)border(?:-|\s|$)|shadow-e\d/);
+      // The heading row is flat on the well: no strip, no rule.
+      const heading = column.querySelector("h3")?.parentElement;
+      expect(heading?.className, id).not.toMatch(/\bborder|\bbg-/);
+    }
+  });
+});

@@ -742,9 +742,13 @@ function BoardColumn({
   // The list takes whatever height the section is given and scrolls. Its floor belongs to the grid that sizes the
   // section (see WorkBoardPanel), not to the list: a min-height on the inner list left the section free to shrink to its
   // header while the list was clipped below it.
+  // A column holds cards and takes drops, so it is concave (docs/DESIGN.md, Depth): the soft well, a step darker than the
+  // main panel, with no border and no drop shadow. Its heading row is flat on the well's own ground.
   return (
-    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined} className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border bg-muted/(--opacity-light) shadow-e1 ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
-      <div className={`items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
+    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined}
+      data-depth="sink-soft" data-depth-role="lane"
+      className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
+      <div className={`items-center justify-between px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
           className="flex h-5 min-w-[20px] items-center justify-center whitespace-nowrap rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground"
