@@ -330,15 +330,15 @@ export function useMessageQueue({
         messageQueueStore.settleReservation(reservation.id);
         if (guideFlushInflightRef.current === handoff) {
           guideFlushInflightRef.current = null;
-          if (completedTurnEpochRef.current === turnEpoch) {
-            // A done frame may have arrived while these rows were reserved. Retry its drain only if no newer turn owns the surface;
-            // a drain owed to rows outside this batch covers every pending row.
+          const completedTurnEpoch = completedTurnEpochRef.current;
+          if (completedTurnEpoch === turnEpoch || (heldDrainRef.current && completedTurnEpoch === turnEpochRef.current)) {
+            // The guide can also block the drain of a newer turn that finished before its reply arrived.
             queueMicrotask(() => {
-              if (turnEpochRef.current === turnEpoch && completedTurnEpochRef.current === turnEpoch) {
-                const owed = heldDrainRef.current;
-                heldDrainRef.current = false;
-                drainPendingQueue({ deferSend: false, ...(accepted && !owed ? { itemIds: batchIds } : {}) });
-              }
+              if (turnEpochRef.current !== completedTurnEpoch || completedTurnEpochRef.current !== completedTurnEpoch) return;
+              const owed = heldDrainRef.current;
+              if (completedTurnEpoch !== turnEpoch && (!owed || chatSubmitBlockedRef.current)) return;
+              heldDrainRef.current = false;
+              drainPendingQueue({ deferSend: false, ...(accepted && !owed ? { itemIds: batchIds } : {}) });
             });
           } else if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
             queueMicrotask(() => flushQueueViaGuide(batchIds));

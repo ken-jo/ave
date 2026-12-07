@@ -597,10 +597,10 @@ function makeDeferredQueueGuide(surface: ComposerSurface = "main", isCurrentTurn
     emit = handler;
     return () => {};
   };
-  type Props = { sessionId: string; streaming?: boolean; blocked?: boolean };
-  const { result, rerender } = renderHook(({ sessionId, streaming = true, blocked = false }: Props) => useMessageQueue({
+  type Props = { sessionId: string; streaming?: boolean; blocked?: boolean; question?: string };
+  const { result, rerender } = renderHook(({ sessionId, streaming = true, blocked = false, question = "" }: Props) => useMessageQueue({
     surface, subscribeStream, composerRef: { current: null },
-    currentSessionId: sessionId, question: "", attachments: [], streaming,
+    currentSessionId: sessionId, question, attachments: [], streaming,
     setQuestion: () => {}, setAttachments: () => {}, onAsk, guide, onAbort: vi.fn(), isCurrentTurnEvent,
     chatSubmitBlocked: blocked,
   }), { initialProps: { sessionId: "queue-session" } as Props });
@@ -886,19 +886,76 @@ describe("queue guide reply after turn completion", () => {
     await act(async () => { f.emit({ type: "done", streamId: 2 }); });
     expect(f.onAsk).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    ["accepted", "none"],
+    ["refused", "none"],
+    ["failed", "none"],
+    ["accepted", "release before reply"],
+    ["accepted", "reply before release"],
+  ] as const)("drains the latest completed turn after an older %s guide reply (%s)", async (outcome, hold) => {
+    const f = makeDeferredQueueGuide();
+    const store = f.result.current.messageQueueStore;
+    act(() => { store.remove(store.getPending()[1].id); });
+    f.emit({ type: "tool_end", streamId: 1 });
+    act(() => { store.add("second"); });
+    f.emit({ type: "done", streamId: 1 });
 
-  it("does not drain a replacement session after an old turn completes", async () => {
+    const idle = { sessionId: "queue-session", streaming: false };
+    f.rerender({ ...idle, question: "ordinary send" });
+    act(() => f.result.current.handleComposerSend({ inputOrigin: "user-keyboard", token: "" }));
+    f.emit({ type: "user_message", streamId: 2 });
+    f.rerender({ ...idle, streaming: true, blocked: hold !== "none" });
+    await act(async () => { f.emit({ type: "done", streamId: 2 }); });
+    f.rerender({ ...idle, blocked: hold !== "none" });
+    if (hold === "release before reply") f.rerender(idle);
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk.mock.calls[0][0]).toBe("ordinary send");
+    expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
+
+    if (outcome === "accepted") {
+      await f.accept();
+      f.emit({ type: "guidance_injected", text: f.inject.mock.calls[0][0], streamId: 1 });
+    } else {
+      await act(async () => {
+        if (outcome === "refused") f.pending.resolve({ ok: false, error: "no-active-turn" });
+        else f.pending.reject(new Error("unavailable"));
+        await f.pending.promise.catch(() => {});
+      });
+    }
+    if (hold === "reply before release") {
+      expect(f.onAsk).toHaveBeenCalledOnce();
+      expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
+      await act(async () => { f.rerender(idle); });
+    }
+    expect(f.inject).toHaveBeenCalledOnce();
+    expect(f.inject.mock.calls[0][0]).toBe("first");
+    expect(f.onAsk).toHaveBeenCalledTimes(2);
+    if (outcome === "accepted") expect(f.onAsk.mock.calls[1][0]).toBe("second");
+    else expect(f.onAsk.mock.calls[1][0]).toContain("- first\n- second");
+    expect(store.getItems()).toEqual([]);
+  });
+
+  it("does not drain a replacement session until that session's own guide reply arrives", async () => {
     const f = makeDeferredQueueGuide();
     f.emit({ type: "tool_end" });
     f.emit({ type: "done" });
+    const replacement = deferred<{ ok: true }>();
+    f.inject.mockImplementationOnce(() => replacement.promise);
     act(() => f.rerender({ sessionId: "replacement-session" }));
-    act(() => f.result.current.messageQueueStore.add("replacement"));
+    const store = f.result.current.messageQueueStore;
+    act(() => { store.add("replacement guide"); });
+    f.emit({ type: "tool_end" });
+    act(() => { store.add("replacement queued"); });
+    await act(async () => { f.emit({ type: "done" }); });
     await act(async () => {
       f.pending.resolve({ ok: false, error: "no-active-turn" });
       await f.pending.promise;
     });
     expect(f.onAsk).not.toHaveBeenCalled();
-    expect(f.result.current.messageQueueStore.getPending().map((item) => item.text)).toEqual(["replacement"]);
+    expect(store.getPending().map((item) => item.text)).toEqual(["replacement queued"]);
+    await act(async () => { replacement.resolve({ ok: true }); await replacement.promise; });
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk.mock.calls[0][0]).toBe("replacement queued");
   });
 });
 
