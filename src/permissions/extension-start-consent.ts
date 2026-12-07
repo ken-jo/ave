@@ -7,6 +7,7 @@ import { errorMessage } from "../shared/error-message.js";
 import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "../shared/permissions-events.js";
 import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
+import type { ExtensionStartDeclineStore } from "./extension-start-declines.js";
 import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
 import type { TrustedHostCause } from "./windows-extension-launch.js";
 
@@ -159,6 +160,7 @@ interface ExtensionStartCardSession {
 type ExtensionStartAnswers = ReadonlyMap<string, ExtensionStartChoice>;
 
 export interface ExtensionStartAsker {
+  readonly declinedStarts?: ExtensionStartDeclineStore;
   /** One card for every start waiting in one session. */
   ask(starts: readonly PendingExtensionStart[], session: ExtensionStartCardSession): Promise<ExtensionStartAnswers | ApprovalFailureKind>;
   /** One install-hint notice per start and reason. */
@@ -388,7 +390,7 @@ function cardAbortSignal(batch: readonly Asked[]): AbortSignal | undefined {
 }
 
 /** Applies one start's answer in the tick the card was answered, so a removal or an edit after it still finds the consent to burn. */
-function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | ApprovalFailureKind): void {
+function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | "stored-decline" | ApprovalFailureKind): void {
   const { entry } = asked;
   asking.delete(entry.key);
   entry.state = "pending";
@@ -397,6 +399,9 @@ function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | Approval
     asked.resolve(undefined);
   } else if (outcome === "confined") {
     asked.resolve("confined");
+  } else if (outcome === "stored-decline") {
+    entry.state = "declined";
+    asked.resolve("denied");
   } else if (outcome === "yes") {
     const authority = mintAuthority(entry, asked.session.abortSignal);
     if (asked.waiting) {
@@ -408,7 +413,9 @@ function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | Approval
     if (outcome === "no" || outcome === "denied") {
       entry.state = "declined";
       notifyOnce(entry, "declined");
-      asked.resolve("denied");
+      const store = outcome === "no" ? asker?.declinedStarts : undefined;
+      if (store === undefined) asked.resolve("denied");
+      else void store.remember(entry).then(() => asked.resolve("denied"));
     } else {
       notifyOnce(entry, "unattended", outcome);
       asked.resolve(outcome);
@@ -424,7 +431,9 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
       const queued = waitingForCard.splice(0);
       if (queued.length === 0) return;
       const batch: Asked[] = [];
-      for (const asked of queued) {
+      const store = asker?.declinedStarts;
+      const declined = store === undefined ? undefined : await Promise.all(queued.map(({ entry }) => store.has(entry)));
+      for (const [index, asked] of queued.entries()) {
         // What changed while this start waited behind an open card is read again before it is shown.
         if (removals.get(asked.entry.key) !== asked.removal || asked.session.abortSignal?.aborted) settleAsked(asked, "cancelled");
         else if (asker === undefined) settleAsked(asked, "unavailable");
@@ -432,6 +441,8 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
           const now = asked.waiting ? asked.entry.recheck?.() : undefined;
           if (now === "confined") settleAsked(asked, "confined");
           else if (now === "refused") { asking.delete(asked.entry.key); asked.entry.state = "pending"; asked.resolve(undefined); }
+          else if (declined?.[index] === "unavailable") settleAsked(asked, "unavailable");
+          else if (declined?.[index] === true) settleAsked(asked, "stored-decline");
           else batch.push(asked);
         }
       }

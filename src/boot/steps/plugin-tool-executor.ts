@@ -40,6 +40,7 @@ import type { PluginOperationIdentityProvider } from "../../tools/invocation-ser
 import { isPluginRuntimeDetachedOperationError } from "../../plugins/runtime/detached-operation.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import type { HostPluginAuthLifecycle } from "../../tools/executor-contract.js";
+import { createExtensionStartDeclineStore } from "../../permissions/extension-start-declines.js";
 import { setExtensionStartAsker, type ExtensionStartAsker, type PendingExtensionStart } from "../../permissions/extension-start-consent.js";
 import { createExtensionStartAsker } from "../../permissions/extension-start-asker.js";
 import { t } from "../../i18n/index.js";
@@ -75,6 +76,7 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
   const { approvalGate } = ctx;
   return createExtensionStartAsker({
     approvalGate,
+    declinedStarts: createExtensionStartDeclineStore(),
     reason: (starts) => {
       const [only] = starts;
       // Several starts: each row of the card names its own cause, the expired container check among them.
