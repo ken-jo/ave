@@ -227,7 +227,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   it.each([
     { scenario: "proven contained read", available: true, command: "Get-Location", rule: undefined, attended: "runs", headless: "runs" },
     { scenario: "unproven confinement", available: false, command: "Get-Location", rule: undefined, attended: "cards", headless: "denies" },
-    { scenario: "explicit ask", available: true, command: "Get-Location", rule: "powershell", attended: "cards", headless: "denies" },
+    { scenario: "explicit ask", available: true, command: "Get-Location", rule: "ask", attended: "cards", headless: "denies" },
+    { scenario: "explicit deny", available: true, command: "Get-Location", rule: "deny", attended: "denies", headless: "denies" },
+    { scenario: "unproven command", available: true, command: "& $selectedCommand", rule: undefined, attended: "cards", headless: "denies" },
     { scenario: "protected target", available: true, command: "Set-Content -LiteralPath .git/config -Value fixture", rule: undefined, attended: "cards", headless: "denies" },
   ] as const)("keeps the chat decision for $scenario when there is no approver", async ({ available, command, rule, attended, headless }) => {
     partialWindowsSandbox();
@@ -235,8 +237,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc, windowsBuild: null }, "proxy-only"),
       available ? mxcShellCapability() : undefined);
     const manager = new PermissionManager(join(testRoot, "permissions.json"));
-    manager.setMode("default");
-    if (rule) manager.setRules([{ pattern: rule, action: "ask" }]);
+    manager.setMode("strict");
+    if (rule) manager.setRules([{ pattern: "powershell", action: rule }]);
+    const check = vi.spyOn(manager, "checkDetailed");
     const tool = new PowerShellTool();
     const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
     const registry = new ToolRegistry();
@@ -250,16 +253,23 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         send.mockClear();
         hasRecipient.mockReturnValue(origin !== "detached routine");
         const run = () => executor.executeAll([{ id: origin, name: tool.name, input: { command } }], {
-          sessionId: "contained-shell", executionCwd: testRoot, permissionContext: permissionContext({ headless: origin === "headless" }),
+          sessionId: "contained-shell", executionCwd: testRoot, permissionContext: permissionContext({
+            headless: origin === "headless", ...(origin === "detached routine" ? { trustOrigin: "plugin-emitted" } : {}),
+          }),
         });
         const [result] = await (origin.endsWith("routine")
           ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
-        const expectation = origin === "chat" || origin === "live routine" ? attended : headless;
+        const expectation = origin === "chat" ? attended
+          : origin === "live routine" ? attended === "runs" ? "cards" : attended
+          : headless;
         expect(result?.is_error === true, result?.content).toBe(expectation !== "runs");
         expect(execute).toHaveBeenCalledTimes(expectation === "runs" ? 1 : 0);
         expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(expectation === "cards" ? 1 : 0);
         if (expectation === "runs") expect(execute.mock.calls[0]?.[1].hostShellExecutionPlan).toMatchObject({ sandboxed: true, substrate: "mxc" });
-        if (expectation === "denies") expect(result?.content).toContain(NO_APPROVER_MESSAGE);
+        if (expectation === "runs" && (origin === "headless" || origin === "detached routine")) {
+          expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "read-only-shell" });
+        }
+        if (expectation === "denies" && rule !== "deny") expect(result?.content).toContain(NO_APPROVER_MESSAGE);
       }
     } finally {
       gate.disposeAll();

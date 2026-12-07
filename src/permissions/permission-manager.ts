@@ -84,6 +84,7 @@ import {
 } from "./sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
+  isConfinedHostShellExecution,
   isOrdinaryHostShellPlan,
   requiresUnsandboxedShellAsk,
   exactRulePassesUnsandboxedShellAsk,
@@ -2374,7 +2375,6 @@ export class PermissionManager {
       const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
       return isDestructiveShellArgv(argv) || noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null;
     })));
-    const readOnlyProven = context.shellReadOnlyProven ?? (command !== undefined && !analysisLimited && !ruleProofLimited && isReadOnlyCommand(command, parsed, ruleSubject?.kind === "shell" ? ruleSubject.dialect : "bash"));
     const unattendedPowerShell = unattended && parsedPowerShell && !analysisLimited && !ruleProofLimited
       ? powerShellRuleShape(parsedPowerShell) : undefined;
     // Meta is host dispatch metadata; normalize its authenticated contract to an effect kind.
@@ -2423,14 +2423,23 @@ export class PermissionManager {
     })) : undefined;
     const inApprovedProject = conversationEligible && insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
     const verifiedHostRead = hostReadProven && (hostPlan?.platform !== "win32" || inApprovedProject);
+    // PowerShell aliases can be redefined by a profile. The literal proof requires pinned startup.
+    const pinnedPowerShellRead = parsedPowerShell !== undefined &&
+      isPowerShellStartupPinned(hostPlan?.platform ?? process.platform, hostPlan) && isLiteralPowerShellPwdOrEcho(parsedPowerShell);
     const inProjectReadOnly = inApprovedProject && (toolName === "bash"
       ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed) &&
         isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {}) ||
         // A Windows git read proven on the proven Git Bash; execution keeps that handle (shell.verifiedHostRead).
         (gitBashVerifiedHost && verifiedHostRead === true)
-      // `pwd` and `echo` are aliases a profile could redefine: only a pinned startup proves the built-in commands.
-      : parsedPowerShell !== undefined && isPowerShellStartupPinned(context.hostShellExecutionPlan?.platform ?? process.platform, context.hostShellExecutionPlan) &&
-        isLiteralPowerShellPwdOrEcho(parsedPowerShell));
+      : pinnedPowerShellRead);
+    const headlessPinnedRead = this.mode === "strict" && headlessShellExecution && toolName === "powershell" &&
+      requestedRuleSubject?.hostTerminal === undefined && requestedRuleSubject?.dialect === "powershell" &&
+      requestedRuleSubject.cwd !== undefined && conversationCwd !== undefined && containedShellRoot !== undefined &&
+      !headlessTargetBlocked && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) && pinnedPowerShellRead &&
+      insideApprovedRoot(requestedRuleSubject.cwd, context.approvedRoots ?? []) &&
+      insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
+    const readOnlyProven = context.shellReadOnlyProven ?? (headlessPinnedRead ||
+      (command !== undefined && !analysisLimited && !ruleProofLimited && isReadOnlyCommand(command, parsed, ruleSubject?.kind === "shell" ? ruleSubject.dialect : "bash")));
     const request: PermissionDecisionRequest = {
       ...(shellConversationSubject === undefined ? {} : { shellConversationSubject,
         ...(context.sessionId !== undefined && this.holdsShellConversationGrant(context.sessionId, shellConversationSubject) ? { shellConversationGranted: true as const } : {}) }),
