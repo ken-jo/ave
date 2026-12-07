@@ -11,7 +11,8 @@ import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededEl
 
 const ACTIVE = 'e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee';
 const recentId = (n: number) => `e3000000-0000-4000-8000-00000000000${n}`;
-const REST_BUTTONS = ['sidebar-project-button', 'sidebar-new-chat', 'sidebar-web', 'sidebar-terminal', 'sidebar-folder', 'sidebar-search'];
+// The rail's buttons, and the card header whose house sits on the same card.
+const REST_BUTTONS = ['sidebar-project-button', 'sidebar-new-chat', 'sidebar-web', 'sidebar-terminal', 'sidebar-folder', 'sidebar-search', 'sidebar-project-header'];
 const CONFIGS = [
   { mode: 'light', scheme: 'github-light', glass: true },
   { mode: 'light', scheme: 'github-light', glass: false },

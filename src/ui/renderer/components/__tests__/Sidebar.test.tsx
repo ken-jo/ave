@@ -1374,11 +1374,11 @@ describe("Sidebar rail", () => {
     restore();
   });
 
-  it("paints no fill inside a rail button at rest: the house and the launchers' plus show the rail card itself", () => {
+  it("paints no fill inside a rail button or the card header's house at rest: they show the card itself", () => {
     const home: ProjectIdentity = { projectRoot: "/home/example/.ave/workspace", projectName: "workspace", isDefault: true };
     const { getByTestId, restore } = renderSidebar({ projectSelection: { kind: "root", root: home.projectRoot }, selectedProject: home });
     try {
-      for (const id of ["sidebar-project-button", "sidebar-new-chat", "sidebar-web", "sidebar-terminal", "sidebar-folder", "sidebar-search"]) {
+      for (const id of ["sidebar-project-button", "sidebar-new-chat", "sidebar-web", "sidebar-terminal", "sidebar-folder", "sidebar-search", "sidebar-project-header"]) {
         const button = getByTestId(id);
         // On glass the rail card is translucent, so no opaque fill can match it: a knock-out or tile reads as a white blob.
         const painted = [button, ...button.querySelectorAll("*")]
@@ -1386,6 +1386,19 @@ describe("Sidebar rail", () => {
           .filter((name) => /(^|\s)(bg-(?!transparent)|from-)/.test(name.replace(/(^|\s)(hover|focus-visible|active|disabled):\S+/g, "")));
         expect(painted, id).toEqual([]);
       }
+      // The header's house keeps its size without the tile.
+      expect(getByTestId("sidebar-project-header").querySelector("svg")?.getAttribute("class")).toContain("h-3.5 w-3.5");
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the initials tile in the card header for a named project", () => {
+    const named: ProjectIdentity = { projectRoot: "/projects/named", projectName: "Named App" };
+    const { getByTestId, restore } = renderSidebar({ projectSelection: { kind: "root", root: named.projectRoot }, selectedProject: named, projects: [named] });
+    try {
+      const tile = [...getByTestId("sidebar-project-header").querySelectorAll("span")].find((span) => span.className.includes("bg-foreground"));
+      expect(tile?.textContent).toMatch(/^na$/i);
     } finally {
       restore();
     }
