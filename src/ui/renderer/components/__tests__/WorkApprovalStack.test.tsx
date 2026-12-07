@@ -276,9 +276,11 @@ describe("Work Board — narrow width", () => {
   });
 
   it("switches to tabs below 900px and opens 확인 필요 first while it has items", async () => {
-    let callback: ResizeObserverCallback | null = null;
+    // Every observer hears the resize: the board's width observer and the scope track's plate.
+    const callbacks: ResizeObserverCallback[] = [];
+    const callback = (entries: ResizeObserverEntry[], observer: ResizeObserver) => { for (const cb of callbacks) cb(entries, observer); };
     vi.stubGlobal("ResizeObserver", class {
-      constructor(cb: ResizeObserverCallback) { callback = cb; }
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
       observe() {}
       disconnect() {}
     });
@@ -306,9 +308,11 @@ describe("Work Board — narrow width", () => {
   });
 
   it("counts the tab and opens it when the panel turns narrow before the first list response", async () => {
-    let callback: ResizeObserverCallback | null = null;
+    // Every observer hears the resize: the board's width observer and the scope track's plate.
+    const callbacks: ResizeObserverCallback[] = [];
+    const callback = (entries: ResizeObserverEntry[], observer: ResizeObserver) => { for (const cb of callbacks) cb(entries, observer); };
     vi.stubGlobal("ResizeObserver", class {
-      constructor(cb: ResizeObserverCallback) { callback = cb; }
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
       observe() {}
       disconnect() {}
     });
@@ -328,9 +332,11 @@ describe("Work Board — narrow width", () => {
   });
 
   it("orders the tabs [개요 | 확인 필요 N]", async () => {
-    let callback: ResizeObserverCallback | null = null;
+    // Every observer hears the resize: the board's width observer and the scope track's plate.
+    const callbacks: ResizeObserverCallback[] = [];
+    const callback = (entries: ResizeObserverEntry[], observer: ResizeObserver) => { for (const cb of callbacks) cb(entries, observer); };
     vi.stubGlobal("ResizeObserver", class {
-      constructor(cb: ResizeObserverCallback) { callback = cb; }
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
       observe() {}
       disconnect() {}
     });
@@ -343,9 +349,11 @@ describe("Work Board — narrow width", () => {
   });
 
   it("stores no tab choice for a focus request in the wide layout, so a later shrink with nothing to review opens overview", async () => {
-    let callback: ResizeObserverCallback | null = null;
+    // Every observer hears the resize: the board's width observer and the scope track's plate.
+    const callbacks: ResizeObserverCallback[] = [];
+    const callback = (entries: ResizeObserverEntry[], observer: ResizeObserver) => { for (const cb of callbacks) cb(entries, observer); };
     vi.stubGlobal("ResizeObserver", class {
-      constructor(cb: ResizeObserverCallback) { callback = cb; }
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
       observe() {}
       disconnect() {}
     });
@@ -365,9 +373,11 @@ describe("Work Board — narrow width", () => {
   });
 
   it("switches to 확인 필요 for a popover focus request made while the overview tab is open", async () => {
-    let callback: ResizeObserverCallback | null = null;
+    // Every observer hears the resize: the board's width observer and the scope track's plate.
+    const callbacks: ResizeObserverCallback[] = [];
+    const callback = (entries: ResizeObserverEntry[], observer: ResizeObserver) => { for (const cb of callbacks) cb(entries, observer); };
     vi.stubGlobal("ResizeObserver", class {
-      constructor(cb: ResizeObserverCallback) { callback = cb; }
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
       observe() {}
       disconnect() {}
     });
