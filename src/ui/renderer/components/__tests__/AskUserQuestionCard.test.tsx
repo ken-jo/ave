@@ -733,3 +733,12 @@ describe("AskUserQuestionCard — 4-question pagination", () => {
     );
   });
 });
+
+describe("AskUserQuestionCard — focus", () => {
+  it("gives the card itself the standard focus ring, never a tint of the primary", () => {
+    const { getByTestId } = renderQuestion(askUserQuestionApi(), makeRequest(), vi.fn());
+    const card = getByTestId("ask-user-question-card").className.split(/\s+/);
+    expect(card).toEqual(expect.arrayContaining(["focus-visible:ring-2", "focus-visible:ring-ring"]));
+    expect(card.filter((token) => token.startsWith("focus-visible:ring-primary"))).toEqual([]);
+  });
+});
