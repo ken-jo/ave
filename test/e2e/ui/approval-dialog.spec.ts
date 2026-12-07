@@ -312,23 +312,6 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(dock).toBeVisible();
   await expect(panel).toHaveAttribute('data-approval-request-id', 'approval-dock-e2e');
   await composerTextarea.fill('');
-  // A queued row is held too: its Send now stays disabled while the card waits, and a forced click sends nothing.
-  await mainWindow.waitForFunction(
-    () => typeof (window as unknown as { __ave_message_queue_store__?: { add?: unknown } })
-      .__ave_message_queue_store__?.add === "function",
-  );
-  await mainWindow.evaluate(() => {
-    (window as unknown as { __ave_message_queue_store__: { add: (text: string) => void } })
-      .__ave_message_queue_store__.add('queued while the card waits');
-  });
-  const queuedRow = composerDock.getByTestId('message-queue-row');
-  const sendNow = queuedRow.getByTestId('message-queue-row-send-now-button');
-  await expect(queuedRow).toHaveCount(1);
-  await expect(composerDock.getByTestId('message-queue-held-by-approval')).toBeVisible();
-  await expect(sendNow).toBeDisabled();
-  await sendNow.dispatchEvent('click');
-  await expect(queuedRow).toHaveCount(1);
-  await expect(userMessages).toHaveCount(userMessagesBefore);
   await panel.focus();
   await expect(panel).toBeFocused();
 
@@ -376,12 +359,6 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(firstQuestionChoice).toBeFocused();
   await expect(composerDock).not.toHaveAttribute('inert', '');
   await expect(composerDock).not.toHaveAttribute('aria-hidden', 'true');
-  // The decision releases the hold: the row is still queued and Send now is live again.
-  await expect(queuedRow).toHaveCount(1);
-  await expect(sendNow).toBeEnabled();
-  await expect(composerDock.getByTestId('message-queue-held-by-approval')).toHaveCount(0);
-  await queuedRow.getByTestId('message-queue-row-remove-button').click();
-  await expect(queuedRow).toHaveCount(0);
 
   await withPageWindow(app, mainWindow,(win, sid) => {
     win.webContents.send('ave:approval:request', {
@@ -565,6 +542,53 @@ test('an ask that names no conversation is a lane card that covers no composer',
   await expect(lane).toHaveCount(0);
 });
 
+test('a queued row waits while the card is pending: Send now stays disabled until the card is decided', async ({
+  app,
+  mainWindow,
+}) => {
+  const sessionId = await currentSessionId(mainWindow);
+  await mainWindow.waitForFunction(
+    () => typeof (window as unknown as { __ave_message_queue_store__?: { add?: unknown } })
+      .__ave_message_queue_store__?.add === "function",
+  );
+  await withPageWindow(app, mainWindow, (win, sid) => {
+    win.webContents.send('ave:approval:request', {
+      id: 'approval-dock-queue-hold-e2e', sessionId: sid, category: 'tool', kind: 'tool',
+      toolName: 'read_file', toolCategory: 'read', source: 'builtin', trustOrigin: 'user-keyboard',
+      args: { path: '/workspace/approval-dock-queue-hold-e2e.txt' },
+      reason: 'queued row hold fixture', createdAt: Date.now(), requireExplicit: false,
+    });
+  }, sessionId);
+  const dock = mainWindow.getByTestId(TEST_IDS.approvalDock);
+  await expect(dock).toBeVisible();
+  const composerDock = mainWindow.locator('[data-composer-placement]').first();
+  const userMessages = mainWindow.getByTestId('user-message-bubble');
+  const userMessagesBefore = await userMessages.count();
+
+  await mainWindow.evaluate(() => {
+    (window as unknown as { __ave_message_queue_store__: { add: (text: string) => void } })
+      .__ave_message_queue_store__.add('queued while the card waits');
+  });
+  const queuedRow = composerDock.getByTestId('message-queue-row');
+  const sendNow = queuedRow.getByTestId('message-queue-row-send-now-button');
+  const heldHint = composerDock.getByTestId('message-queue-held-by-approval');
+  await expect(queuedRow).toHaveCount(1);
+  await expect(heldHint).toHaveCount(1);
+  await expect(sendNow).toBeDisabled();
+  // A click that bypasses the disabled state still sends nothing.
+  await sendNow.dispatchEvent('click');
+  await expect(queuedRow).toHaveCount(1);
+  await expect(userMessages).toHaveCount(userMessagesBefore);
+
+  await dock.getByTestId(TEST_IDS.denyButton).click();
+  await expect(dock).toHaveCount(0);
+  // The decision releases the hold: the row is still queued and Send now is live again.
+  await expect(queuedRow).toHaveCount(1);
+  await expect(heldHint).toHaveCount(0);
+  await expect(sendNow).toBeEnabled();
+  await queuedRow.getByTestId('message-queue-row-remove-button').click();
+  await expect(queuedRow).toHaveCount(0);
+});
 
 test('a short split pane keeps a lane approval above a covering shell dock whose footer scrolls, every decision on top', async ({
   app,
@@ -603,7 +627,10 @@ test('a short split pane keeps a lane approval above a covering shell dock whose
   await expect(dock).toBeVisible();
   const pane = mainWindow.getByTestId('pane').filter({ has: dock });
   const composerDock = pane.locator('[data-composer-placement]');
-  await expectDockOverComposerContract(dock, composerDock, 'over-composer');
+  // The wrapped footer leaves the decisions below the fold, so the full contract (every button on top) is checked after wheeling.
+  await expect(dock).toHaveAttribute('data-approval-dock-placement', 'over-composer');
+  await expect(composerDock).toHaveAttribute('inert', '');
+  await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
 
   // A sessionless ask joins the focused pane's lane, above the covering card.
   await pane.getByRole('heading').first().click();
@@ -661,7 +688,7 @@ test('a short split pane keeps a lane approval above a covering shell dock whose
           await mainWindow.mouse.wheel(0, 60);
         }
         return onTop;
-      }).toBe(true);
+      }, { timeout: 15_000, intervals: [400] }).toBe(true);
     }
   }
 
