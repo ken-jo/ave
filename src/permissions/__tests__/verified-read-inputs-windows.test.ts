@@ -8,6 +8,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { setWindowsDriveTypeForTest, WINDOWS_DRIVE_FIXED } from "../../shared/windows-drive-type.js";
+import * as admittedObligation from "../admitted-obligation.js";
 import { inspectVerifiedReadInputs, type VerifiedReadPath } from "../rules/verified-read-inputs.js";
 
 // The suite setup answers every drive as local; these cases need the classifier with injected drive facts.
@@ -56,6 +57,35 @@ describe.runIf(process.platform === "win32")("Windows verified read locality", (
     driveFacts(String.raw`\Device\HarddiskVolume3`, WINDOWS_DRIVE_FIXED);
     const lowerDrive = project.replace(/^[A-Z](?=:)/u, letter => letter.toLowerCase());
     expect(await inspectVerifiedReadInputs(lowerDrive, METADATA)).toMatchObject({ cwd: { realpath: project } });
+  });
+
+  it("proves in-project metadata without resolving an unused extra root", async () => {
+    const projectDrive = project.slice(0, 2).toUpperCase();
+    const otherDrive = projectDrive === "X:" ? "Y:" : "X:";
+    setWindowsDriveQueryForTest(drive => {
+      if (drive.toUpperCase() !== projectDrive) throw new Error("unused drive query failed");
+      return String.raw`\Device\HarddiskVolume3`;
+    });
+    setWindowsDriveTypeForTest(() => WINDOWS_DRIVE_FIXED);
+    const canRead = (paths: readonly VerifiedReadPath[]) =>
+      canReadVerifiedShellPaths(paths, project, [otherDrive + "\\Other"], true);
+    expect(await inspectVerifiedReadInputs(project, METADATA, canRead)).toBeDefined();
+  });
+
+  it.each(["partial", "unavailable"] as const)("gives no proof when the containment batch is %s", async batch => {
+    driveFacts(String.raw`\Device\HarddiskVolume3`, WINDOWS_DRIVE_FIXED);
+    const admit = admittedObligation.admitWindowsLookupPaths;
+    const query = vi.spyOn(admittedObligation, "admitWindowsLookupPaths").mockImplementation((paths, purpose) => {
+      if (paths.length < 2) return admit(paths, purpose);
+      return batch === "partial" ? admit(paths.slice(0, -1), purpose) : new Map();
+    });
+    try {
+      const canRead = (paths: readonly VerifiedReadPath[]) => canReadVerifiedShellPaths(paths, project, [], true);
+      expect(await inspectVerifiedReadInputs(project, METADATA, canRead)).toBeUndefined();
+      expect(query).toHaveBeenCalled();
+    } finally {
+      query.mockRestore();
+    }
   });
 
   it.each([false, true])("checks hundreds of Git metadata entries within the inspection budget (read fence %s)", async fenced => {

@@ -7,7 +7,7 @@ import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
 import { commandLeaf, effectiveShellWords, namesCommandPath, stripCommandPath } from "../shared/shell-effective-command.js";
 import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
-import { pinSandboxLookups, validateSandboxPath } from "../sandbox/path-validator.js";
+import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -160,16 +160,14 @@ export function canReadVerifiedShellPaths(
   blockReadsOutsideWorkingDirectories: boolean,
 ): boolean {
   return withLocalityDecision(() => {
-    const confined: VerifiedReadPath[] = [];
+    const confined: string[] = [];
     for (const path of paths) {
       const { lexical, physical } = path;
       const admission = checkResolvedShellPathAdmission(physical, lexical, "read", name => name === lexical ? physical : name);
       if (admission) return false;
-      if (admission === undefined && pathEffectIsConfined("read", blockReadsOutsideWorkingDirectories)) confined.push(path);
+      if (admission === undefined && pathEffectIsConfined("read", blockReadsOutsideWorkingDirectories)) confined.push(physical);
     }
-    if (confined.length === 0) return true;
-    pinSandboxLookups([...confined.map(({ physical }) => physical), sandboxRoot, ...extraAllowedDirectories]);
-    return confined.every(({ physical, lexical }) => checkShellPathBoundary(physical, lexical, sandboxRoot, extraAllowedDirectories) === null);
+    return validateSandboxPaths(confined, sandboxRoot, extraAllowedDirectories);
   });
 }
 
