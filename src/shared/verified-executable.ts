@@ -215,7 +215,8 @@ function verifyWindowsInstallation(candidate: string, roots: readonly string[]):
  * under its roots and every ancestor are protected, else null. Workers run it off the main thread
  * (windows-installation-proof-client.ts); candidates and roots are host-owned constants.
  */
-export function proveWindowsInstallationIdentity(candidate: string, roots: readonly string[]): string | null {
+export function proveWindowsInstallationIdentity(candidate: string, roots: readonly string[],
+  observeEntry?: (path: string, facts: WindowsDaclFacts) => void): string | null {
   if (!hasValidInstallationRoots(candidate, roots, "win32")) return null;
   try {
     const parents = roots.flatMap(root => ancestors(win32.dirname(root), win32.dirname));
@@ -223,6 +224,11 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
       const batch = parents.slice(offset, offset + 16);
       const rows = readWindowsDacls(batch);
       if (rows.length !== batch.length || !rows.every((row) => protectedWindowsEntry(row, true) && row.directory)) return null;
+      for (const [index, row] of rows.entries()) {
+        const path = batch[index];
+        if (path === undefined) return null;
+        observeEntry?.(path, row);
+      }
     }
     const pending = roots.map(path => ({ path, depth: 0 }));
     let inspected = 0;
@@ -237,6 +243,7 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
       for (let index = 0; index < batch.length; index += 1) {
         const { path, depth } = batch[index]!;
         const row = rows[index]!;
+        observeEntry?.(path, row);
         if (path.toLowerCase() === candidate.toLowerCase()) {
           if (row.directory) return null;
           executableIdentity = windowsObjectKey(row);
@@ -251,7 +258,7 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
 }
 
 /** A proven image, re-pinned before each spawn against the object key its proof observed. */
-export function windowsVerifiedExecutable(candidate: string, executableIdentity: string): VerifiedExecutable {
+export function windowsVerifiedExecutable(candidate: string, executableIdentity: string): VerifiedExecutable & { readonly assertStillValid: () => void } {
   return Object.freeze({ executable: candidate, assertStillValid: () => {
     const current = pinWindowsPaths([candidate])[0];
     if (current?.exists !== true || current.directory || admitWindowsReparse(current) !== true

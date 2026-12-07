@@ -19,16 +19,19 @@ export interface WindowsInstallation {
 
 /** A proven image plus the token of the proof it came from: a new proof always has a new token. */
 export interface ProvenWindowsInstallation extends VerifiedExecutable {
+  readonly assertStillValid: () => void;
   readonly proof: string;
-  /** Synchronous re-check at use: false once the image, its directory or a root changed since the proof. */
+  /** Cheap synchronous gate after the worker checked the full snapshot. */
   readonly stillCurrent: () => boolean;
+  /** Checks the worker's complete installation snapshot before a native use. */
+  readonly revalidate: () => Promise<boolean>;
 }
 
 export type WindowsInstallationProofRefusal = "worker-unavailable" | "worker-entry-missing" | "worker-failed" | "malformed-reply" | "timeout";
 
 type ProofEntry =
   | { readonly fingerprint: string; readonly state: "pending"; readonly id: number }
-  | { readonly fingerprint: string; readonly state: "ready"; readonly identity: string; readonly elapsedMs: number }
+  | { readonly fingerprint: string; readonly state: "ready"; readonly id: number; readonly identity: string; readonly elapsedMs: number }
   | { readonly fingerprint: string; readonly state: "refused"; readonly elapsedMs: number };
 
 interface PendingProof {
@@ -45,8 +48,7 @@ let lastRefusal: WindowsInstallationProofRefusal | undefined;
 let missingEntry: string | undefined;
 
 /**
- * Identity and change times of the image, its directory and each root. Any change, such as an upgrade or a replaced
- * tree, gives a new fingerprint and so a new proof. A missing or non-ordinary entry has none.
+ * Quick rejection for transport and use-time identity checks. Only the worker's full snapshot can validate the verdict.
  */
 function fingerprintPaths(installation: WindowsInstallation): string[] {
   return [installation.executable, dirname(installation.executable), ...installation.roots];
@@ -128,7 +130,7 @@ function residentWorker(): Worker {
   return worker;
 }
 
-function requestProof(installation: WindowsInstallation): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
+function requestProof(installation: WindowsInstallation, validationOf?: number): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
   const id = nextRequestId++;
   if (missingEntry !== undefined && missingEntry === workerEntry()) {
     lastRefusal = "worker-entry-missing";
@@ -150,7 +152,7 @@ function requestProof(installation: WindowsInstallation): { id: number; reply: P
     pending.set(id, { worker, timer, settle });
     worker.ref();
     try {
-      worker.postMessage({ id, executable: installation.executable, roots: [...installation.roots] });
+      worker.postMessage({ id, executable: installation.executable, roots: [...installation.roots], validationOf });
     } catch {
       retire(worker, "worker-failed");
     }
@@ -172,14 +174,14 @@ function startProof(key: string, installation: WindowsInstallation, fingerprint:
     if (proofs.get(key) !== entry) return;
     proofs.set(key, result.identity === null
       ? { fingerprint, state: "refused", elapsedMs: result.elapsedMs }
-      : { fingerprint, state: "ready", identity: result.identity, elapsedMs: result.elapsedMs });
+      : { fingerprint, state: "ready", id, identity: result.identity, elapsedMs: result.elapsedMs });
   });
 }
 
 /**
  * The first candidate whose installation is proven protected, without blocking the event loop. The DACL walk runs in a
- * worker; until it reports, and after any refusal, no candidate is proven and the caller keeps its card. A changed
- * image, image directory or root starts a new proof. Nothing is persisted: each process proves again.
+ * worker; until it reports, and after any refusal, no candidate is proven and the caller keeps its card. The worker
+ * checks the NTFS identity and change time of every object the walk trusted before reusing the verdict.
  */
 export async function provenWindowsInstallation(candidates: readonly WindowsInstallation[]): Promise<ProvenWindowsInstallation | null> {
   for (const candidate of candidates) {
@@ -192,9 +194,21 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
       continue;
     }
     if (entry.state === "ready") {
+      const stillCurrent = () => proofs.get(key) === entry && installationFingerprintSync(candidate) === fingerprint;
+      const revalidate = async () => {
+        if (!stillCurrent()) return false;
+        const result = await requestProof(candidate, entry.id).reply;
+        if (result?.identity === entry.identity && stillCurrent()) return true;
+        if (proofs.get(key) === entry) proofs.delete(key);
+        return false;
+      };
+      if (!await revalidate()) {
+        if (!proofs.has(key)) startProof(key, candidate, fingerprint);
+        continue;
+      }
       return Object.freeze({
-        ...windowsVerifiedExecutable(candidate.executable, entry.identity), proof: `${fingerprint}#${entry.identity}`,
-        stillCurrent: () => installationFingerprintSync(candidate) === fingerprint && proofs.get(key) === entry,
+        ...windowsVerifiedExecutable(candidate.executable, entry.identity), proof: `${fingerprint}#${entry.id}#${entry.identity}`,
+        stillCurrent, revalidate,
       });
     }
   }

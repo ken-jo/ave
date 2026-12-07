@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildMainBoundaryBundle, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import type { HostResources } from "../../main/host-resources.js";
@@ -37,7 +37,7 @@ function standInWorker(behaviour: string): string {
   return directory;
 }
 
-const READY = `globalThis.count = (globalThis.count ?? 0) + 1;
+const READY = `if (request.validationOf === undefined) globalThis.count = (globalThis.count ?? 0) + 1;
   parentPort.postMessage({ id: request.id, identity: "volume:file-" + globalThis.count, elapsedMs: 7 });`;
 
 async function settled(): Promise<void> {
@@ -66,10 +66,11 @@ describe("Windows installation proof", () => {
     expect(client.windowsInstallationProofState(installation)?.state).toBe("pending");
     await settled();
     const proven = await client.provenWindowsInstallation([installation]);
-    expect(proven).toEqual({ executable: installation.executable, assertStillValid: expect.any(Function), stillCurrent: expect.any(Function), proof: expect.stringMatching(/#volume:file-1$/u) });
+    expect(proven).toEqual({ executable: installation.executable, assertStillValid: expect.any(Function), stillCurrent: expect.any(Function),
+      revalidate: expect.any(Function), proof: expect.stringMatching(/#volume:file-1$/u) });
     expect(proven?.stillCurrent()).toBe(true);
     expect(client.windowsInstallationProofState(installation)).toEqual({ state: "ready", elapsedMs: 7 });
-    // A settled proof is reused without another walk.
+    // A settled proof's evidence is revalidated without another DACL walk.
     expect((await client.provenWindowsInstallation([installation]))?.proof).toBe(proven?.proof);
   });
 
@@ -92,6 +93,31 @@ describe("Windows installation proof", () => {
     writeFileSync(join(installation.roots[0] ?? "", "planted.dll"), "new root entry");
     expect(second?.stillCurrent()).toBe(false);
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
+  });
+
+  it("revokes the proof when an existing dependency changes below the sampled paths", async () => {
+    const dependencyDir = join(dirname(dirname(installation.executable)), "lib");
+    mkdirSync(dependencyDir);
+    const dependency = join(dependencyDir, "dependency.dll");
+    writeFileSync(dependency, "original");
+    paths.mainDir = standInWorker(`
+      const { lstatSync } = require("node:fs");
+      const stamp = lstatSync(${JSON.stringify(dependency)}, { bigint: true }).ctimeNs;
+      const identity = request.validationOf === undefined
+        ? (globalThis.stamp = stamp, "volume:file-" + (globalThis.count = (globalThis.count ?? 0) + 1))
+        : stamp === globalThis.stamp ? "volume:file-" + globalThis.count : null;
+      parentPort.postMessage({ id: request.id, identity, elapsedMs: 7 });
+    `);
+    expect(await client.provenWindowsInstallation([installation])).toBeNull();
+    await settled();
+    const first = await client.provenWindowsInstallation([installation]);
+    expect(first?.stillCurrent()).toBe(true);
+    writeFileSync(dependency, "changed");
+    expect(await first?.revalidate()).toBe(false);
+    expect(await client.provenWindowsInstallation([installation])).toBeNull();
+    expect(first?.stillCurrent()).toBe(false);
+    await settled();
+    expect((await client.provenWindowsInstallation([installation]))?.proof).toMatch(/#volume:file-2$/u);
   });
 
   it("keeps a refusal for the same installation and proves nothing for a missing image", async () => {

@@ -124,7 +124,8 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const versionKey = windowsRoute ? windowsRoute.git.proof : executable;
   let supported = gitVersions.get(versionKey);
   if (supported === undefined) {
-    supported = probeGitVersion(executable, gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile));
+    try { windowsRoute?.git.assertStillValid(); } catch { return undefined; }
+    supported = probeGitVersion(executable, windowsRoute ? ownedEnvironment : gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile));
     gitVersions.set(versionKey, supported);
   }
   if (!(await supported) || signal?.aborted) return undefined;
@@ -140,6 +141,14 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (signal?.aborted) return undefined;
   const available = () => isHostGitWorkspaceAvailable(repository.workTree)
     && (!windowsRoute || windowsRoute.git.stillCurrent() && windowsRoute.bash.stillCurrent());
+  const revalidateLaunch = windowsRoute ? async () => {
+    const [git, bash] = await Promise.all([windowsRoute.git.revalidate(), windowsRoute.bash.revalidate()]);
+    return git && bash && available();
+  } : undefined;
+  const assertExecutableCurrent = windowsRoute ? () => {
+    windowsRoute.bash.assertStillValid();
+    windowsRoute.git.assertStillValid();
+  } : undefined;
   const resultRefusal = async () => {
     if ((await inspectGitRepositoryAsync(repository.workTree))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
     if (index && ((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint ||
@@ -152,14 +161,16 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
     environment: Object.freeze(prepareEnvironment({})), prepareEnvironment,
     ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null,
       ...(windowsRoute ? { bashExecutable: windowsRoute.bash.executable } : {}) }) } : {}),
-    available, resultRefusal,
+    available, revalidateLaunch, assertExecutableCurrent, resultRefusal,
     ...(index && windowsRoute && hooksPath && metadata ? {
       repositoryProbe: async (authorized: () => boolean) => {
         const physicalCwd = metadata.cwd.realpath;
         const globals = gitReadOnlyGlobalArguments(hooksPath);
         const supported = await statusHeadIsSupported(async args => {
           if (signal?.aborted || !await isAbsent(hooksPath) || await resultRefusal() !== undefined
+            || !await revalidateLaunch?.()
             || !authorized() || !available() || !matchesShellWorkingDirectoryIdentity(cwd, metadata.cwd)) return { stdout: "" };
+          assertExecutableCurrent?.();
           const script = [executable, ...repositoryArgs, ...globals, ...args].map(quoteBashWord).join(" ");
           return runWorkspaceGitProbe(windowsRoute.bash.executable, ["--noprofile", "--norc", "-c", script],
             physicalCwd, prepareEnvironment({}), signal);
@@ -338,6 +349,14 @@ export function verifiedShellExecution(handle: VerifiedShellCommand | undefined,
     command: state.plan.powerShellScript ?? ((identity.dialect === "powershell" ? "& " : "") + [state.plan.executable, ...state.plan.args].map(quote).join(" ")) });
 }
 
+export function assertVerifiedShellExecutableCurrent(handle: VerifiedShellCommand, identity: VerifiedShellIdentity): void {
+  const state = stateFor(handle, identity);
+  if (state === undefined || (state.plan.repositoryProbe !== undefined && repositoryProbeResults.get(handle) !== true)) {
+    throw new Error("Verified shell command is no longer available for this invocation");
+  }
+  state.plan.assertExecutableCurrent?.();
+}
+
 export function verifiedShellEnvironment(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, base: Readonly<Record<string, string>>): Record<string, string> {
   const state = stateFor(handle, identity);
   if (state === undefined) {
@@ -367,4 +386,11 @@ export async function verifiedShellResultRefusal(handle: VerifiedShellCommand | 
     const state = stateFor(handle, identity);
     return state === undefined ? issued.get(handle)?.plan.hostRead ? VERIFIED_READ_REFUSAL : REPOSITORY_RESULT_REFUSAL : await state.plan.resultRefusal?.();
   } catch { return issued.get(handle)?.plan.hostRead ? VERIFIED_READ_REFUSAL : REPOSITORY_RESULT_REFUSAL; }
+}
+
+export async function verifiedShellLaunchRefusal(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Promise<string | undefined> {
+  const refusal = await verifiedShellResultRefusal(handle, identity);
+  if (refusal !== undefined || handle === undefined) return refusal;
+  const revalidate = issued.get(handle)?.plan.revalidateLaunch;
+  return revalidate !== undefined && !await revalidate() ? VERIFIED_READ_REFUSAL : undefined;
 }

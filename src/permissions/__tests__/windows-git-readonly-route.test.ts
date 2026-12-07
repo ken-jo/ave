@@ -19,7 +19,8 @@ import { completeVerifiedShellRepositoryProbe, prepareVerifiedShellCommand, veri
 vi.mock("../rules/windows-installation-proof-client.js", () => ({
   provenWindowsInstallation: async (candidates: readonly { executable: string }[]) => {
     const candidate = candidates[0];
-    return candidate === undefined ? null : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`, stillCurrent: () => true });
+    return candidate === undefined ? null : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`,
+      stillCurrent: () => true, revalidate: async () => true, assertStillValid: () => undefined });
   },
 }));
 vi.mock("node:fs", { spy: true });

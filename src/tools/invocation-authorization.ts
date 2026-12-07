@@ -528,7 +528,7 @@ export async function authorizeToolInvocation(
     }
     if (permissionResult.decision === "allow" && permissionResult.pipelineRequest?.shell?.verifiedHostRead) {
       const probed = await completeVerifiedShellRepositoryProbe(verifiedShellCommand, () => {
-        if (abortSignal.aborted) return false;
+        if (abortSignal?.aborted) return false;
         const current = checkCurrentPermission();
         return current.decision === "allow" && current.pipelineRequest?.shell?.verifiedHostRead === true;
       });

@@ -10,7 +10,10 @@ vi.mock("../../permissions/rules/windows-installation-proof-client.js", () => ({
   provenWindowsInstallation: async (candidates: readonly { executable: string }[]) => {
     const candidate = candidates[0];
     return !windowsGitFacts.proven || candidate === undefined ? null
-      : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`, stillCurrent: () => windowsGitFacts.current });
+      : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`, stillCurrent: () => windowsGitFacts.current,
+        revalidate: async () => windowsGitFacts.current, assertStillValid: () => {
+          if (!windowsGitFacts.current) throw new Error("Verified executable changed before spawn");
+        } });
   },
 }));
 vi.mock("../../shared/windows-drive-locality.js", () => ({
