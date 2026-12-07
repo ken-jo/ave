@@ -6,6 +6,7 @@ import { withApprovalSurface } from "../../../../../test/renderer/helpers.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
+import { DECISION_PLATE } from "../chat-surface.js";
 import type { AveApi } from "../../types.js";
 import type {
   RunProgressEventPayload,
@@ -282,7 +283,7 @@ describe("Work Board — depth", () => {
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
     const card = await screen.findByTestId("work-board-card");
     await vi.waitFor(() => expect(card.getAttribute("data-signal")).toBe("approval"));
-    expect(classes(card)).toContain("shadow-[var(--depth-plane),var(--signal-halo)]");
+    expect(classes(card)).toContain(DECISION_PLATE);
     // The card and its chip read one predicate.
     expect(within(card).getByTestId("work-board-live-chip").getAttribute("data-signal")).toBe("approval");
     await emit({ itemId: 4, phase: "executing", turn: 3, text: "Approved, writing the test" });

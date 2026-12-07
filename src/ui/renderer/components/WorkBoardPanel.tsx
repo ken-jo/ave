@@ -24,6 +24,7 @@ import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Segmented } from "../../../components/ui/segmented.js";
+import { DECISION_PLATE } from "./chat-surface.js";
 import { Textarea } from "../../../components/ui/textarea.js";
 import {
   Dialog,
@@ -525,7 +526,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
       // with the signal halo, a glow with no ring edge, so the focus outline stays the only line around it. Overdue is danger:
       // a 1px destructive edge, the field's invalid mark, beside the overdue badge.
       className={`w-full rounded-lg p-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-        isCompleted ? "bg-transparent shadow-(--depth-hairline)" : needsYou ? "bg-card shadow-[var(--depth-plane),var(--signal-halo)]" : "bg-card shadow-(--depth-plane)"
+        isCompleted ? "bg-transparent shadow-(--depth-hairline)" : needsYou ? `bg-card ${DECISION_PLATE}` : "bg-card shadow-(--depth-plane)"
       } ${overdue ? "outline outline-destructive" : ""}`}
       data-signal={needsYou ? "approval" : undefined}
       data-testid="work-board-card"
@@ -1050,7 +1051,7 @@ function PlanDecisionPanel({ api, item, onDecided }: { api: AveApi; item: WorkIt
   return (
     // The plan waits on the user's decision: the one decision, the plate with the signal halo (docs/DESIGN.md, Signal), as on
     // the board card it came from, not a foreground frame.
-    <section className="space-y-2 rounded-md bg-card p-2.5 shadow-[var(--depth-plane),var(--signal-halo)]" data-signal="approval" data-testid="work-board-plan-decision">
+    <section className={`space-y-2 rounded-md bg-card p-2.5 ${DECISION_PLATE}`} data-signal="approval" data-testid="work-board-plan-decision">
       <div className="flex items-baseline justify-between gap-2">
         <h4 className="text-micro font-semibold">{t("workBoard.planDecisionHeading")}</h4>
         {approval.revision > 0 && (

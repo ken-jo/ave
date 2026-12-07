@@ -1,6 +1,13 @@
 import { cva } from "class-variance-authority";
 
 /**
+ * The decision plate (docs/DESIGN.md, Depth role `decision`): the one item that needs the user now, a plane with the signal
+ * halo drawn after it, so it keeps the plane's one drop and has no ring edge. Every decision surface uses this one string:
+ * the conversation's signal card, the approval stack's head, the board's waiting card and its plan decision.
+ */
+export const DECISION_PLATE = "shadow-[var(--depth-plane),var(--signal-halo)]";
+
+/**
  * Shared frame for the composer, its notices, and conversation decisions. A raised surface is a plane (docs/DESIGN.md,
  * Depth): shadow only, its edge in the plane's own 1px, with the border slot kept transparent so a focus colour (the
  * composer's `focus-within:border-*`) still has somewhere to land and nothing shifts. A flat surface draws the base
@@ -26,7 +33,7 @@ export const chatSurface = cva(
         floating: "border-transparent bg-input-bar shadow-[var(--elevation-floating)]",
         flat: "bg-input-bar shadow-none",
         well: "border-transparent bg-sink shadow-(--depth-sink)",
-        signal: "border-transparent bg-input-bar shadow-[var(--depth-plane),var(--signal-halo)]",
+        signal: `border-transparent bg-input-bar ${DECISION_PLATE}`,
       },
     },
     compoundVariants: [

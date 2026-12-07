@@ -29,6 +29,7 @@ import { formatIpcError } from "../../format-ipc-error.js";
 import { errorMessage } from "../../../../shared/error-message.js";
 import { BRIEFING_PROPOSAL_SOURCE_ID } from "../../../../shared/work-board-types.js";
 import { useWorkApprovals, type WorkApprovalsRequest } from "../../hooks/use-work-approvals.js";
+import { DECISION_PLATE } from "../chat-surface.js";
 
 /** Show kind filter chips once the list is long enough that scanning by kind helps. */
 const FILTER_CHIPS_FROM = 6;
@@ -468,7 +469,7 @@ function HeadCard({
       data-signal="approval"
       aria-label={item.title}
       className={cn(
-        "rounded-lg bg-card p-3 shadow-[var(--depth-plane),var(--signal-halo)] outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        `rounded-lg bg-card p-3 ${DECISION_PLATE} outline-none focus-visible:ring-2 focus-visible:ring-ring`,
         item.kind === "routine-attention" && "border-l-4 border-l-destructive",
       )}
     >
