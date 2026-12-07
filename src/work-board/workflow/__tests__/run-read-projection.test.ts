@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { autoStageOf, stageOf } from "./stage-fixtures.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 import { savedWorkflowStageActivity } from "../run-read-projection.js";
@@ -87,6 +87,13 @@ it("names the schedule and fire behind a scheduled run, and nothing behind a run
     const row = await h.item(started.itemId);
     const [listed] = await h.engine.projectTemplateRuns([row]);
     expect(listed.workflowRunPins).toEqual([expect.objectContaining({ runId: row.runId, schedule: { routineId: "nightly", firedAt: source.firedAt } })]);
+    expect(listed.scheduledRunIds).toEqual([row.runId]);
+    // The attachment gone: the run is no longer projected, but the row still says a schedule started it.
+    const getAttachment = vi.spyOn(h.templates, "getAttachment").mockResolvedValue(null);
+    const [orphan] = await h.engine.projectTemplateRuns([row]);
+    expect(orphan.workflowRunPins).toBeUndefined();
+    expect(orphan.scheduledRunIds).toEqual([row.runId]);
+    getAttachment.mockRestore();
     const local = await h.addItem(version);
     const ownRun = h.start(local, h.local(version));
     (await h.untilLive(1, local))[0].finish();
@@ -94,6 +101,7 @@ it("names the schedule and fire behind a scheduled run, and nothing behind a run
     const [own] = await h.engine.projectTemplateRuns([await h.item(local)]);
     expect(own.workflowRunPins).toHaveLength(1);
     expect(own.workflowRunPins?.[0]).not.toHaveProperty("schedule");
+    expect(own.scheduledRunIds).toBeUndefined();
   });
 });
 

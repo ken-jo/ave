@@ -975,11 +975,11 @@ export function ChatGroupSession({
   }), [api]);
 
   // The project home's continue-chat start offers text here; a draft the user left is never replaced (offerComposerText).
-  const [composerFocusRequest, setComposerFocusRequest] = useState(0);
+  const [composerFocusRequest, setComposerFocusRequest] = useState<object | null>(null);
   const offerComposerText = useCallback((text: string) => {
     const offered = offerComposerTextTo(composerDraftRef.current, text);
     if (offered.filled) setComposerDraft(offered.draft);
-    setComposerFocusRequest((count) => count + 1);
+    setComposerFocusRequest({});
     return offered.filled;
   }, [composerDraftRef, setComposerDraft]);
 

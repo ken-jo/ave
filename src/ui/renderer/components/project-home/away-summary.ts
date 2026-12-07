@@ -21,7 +21,7 @@ export interface AwaySummary {
   partial: boolean;
 }
 
-type AwayItem = Pick<WorkItemResolved, "runId" | "runStatus" | "runUpdatedAt" | "runHistory" | "workflowRunPins" | "templateRunState">;
+type AwayItem = Pick<WorkItemResolved, "runId" | "runStatus" | "runUpdatedAt" | "runHistory" | "workflowRunPins" | "scheduledRunIds" | "templateRunState">;
 
 /**
  * When a routine run ended: its recorded start plus its duration where the run kept them, else when it fired. A run without
@@ -56,6 +56,7 @@ export function awaySummary(input: {
   const scheduledRuns = new Set<string>();
   const parkedFires = new Set<string>();
   for (const item of input.items) {
+    for (const runId of item.scheduledRunIds ?? []) scheduledRuns.add(runId);
     for (const pin of item.workflowRunPins ?? []) {
       if (pin.schedule === undefined) continue;
       scheduledRuns.add(pin.runId);

@@ -1,3 +1,4 @@
+import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { conversationDeleteError } from "./utils/conversation-delete-error.js";
@@ -378,7 +379,8 @@ export function App() {
     useState<{ chatGroupId: string; sessionId: string } | null>(null);
   // Text offered to a reopened conversation's composer (the home's latest-chat start), once a tile holds that conversation: the
   // tile restores the conversation's own parked draft as it switches, and an offer never replaces a draft the user left.
-  const [pendingComposerText, setPendingComposerText] = useState<{ sessionId: string; text: string } | null>(null);
+  // Dropped once the tiles change without that conversation (settleComposerOffer), so it never reaches a later visit.
+  const [pendingComposerText, setPendingComposerText] = useState<PendingComposerOffer | null>(null);
   // New Chat with an opening draft beside a busy tile: started in the adopted tile once it publishes its handle.
   const [pendingNewChatOpening, setPendingNewChatOpening] = useState<{
     chatGroupId: string;
@@ -500,12 +502,17 @@ export function App() {
     return chatGroupSessions.subscribe(chatGroupId, () => { deliver(); });
   }, [pendingSessionDrop, chatGroupSessions]);
 
+  const tileSessionsRef = useRef(tileSessions);
+  tileSessionsRef.current = tileSessions;
   useEffect(() => {
     if (!pendingComposerText) return;
-    const holder = tileHoldingSession(tileSessions, pendingComposerText.sessionId);
-    const tile = holder && chatGroupSessions.read(holder.chatGroupId);
-    if (!tile) return;
-    tile.offerComposerText(pendingComposerText.text);
+    const settled = settleComposerOffer(pendingComposerText, tileSessions);
+    if (settled.kind === "wait") return;
+    if (settled.kind === "offer") {
+      const tile = chatGroupSessions.read(settled.chatGroupId);
+      if (!tile) return;
+      tile.offerComposerText(pendingComposerText.text);
+    }
     setPendingComposerText(null);
   }, [pendingComposerText, tileSessions, chatGroupSessions]);
 
@@ -2303,8 +2310,11 @@ export function App() {
           onContinueChat={(sessionId, draft) => {
             void (async () => {
               const loaded = await handleLoadSessionAndRefresh(sessionId);
-              if (loaded === false) return;
-              setPendingComposerText({ sessionId, text: draft });
+              if (loaded === false) {
+                setPendingComposerText(null);
+                return;
+              }
+              setPendingComposerText(pendingComposerOffer(sessionId, draft, tileSessionsRef.current));
               closePane();
             })();
           }}

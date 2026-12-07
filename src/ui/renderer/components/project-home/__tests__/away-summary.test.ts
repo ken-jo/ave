@@ -14,7 +14,7 @@ const fire = (routineId: string, firedAt: string, outcome: "done" | "failed" | "
       : outcome === "skipped" ? { routineId, firedAt, status: "skipped", reason: { code: "chat-busy" } }
         : { routineId, firedAt, status: "done" };
 
-type Item = Pick<WorkItemResolved, "runId" | "runStatus" | "runUpdatedAt" | "runHistory" | "workflowRunPins" | "templateRunState">;
+type Item = Pick<WorkItemResolved, "runId" | "runStatus" | "runUpdatedAt" | "runHistory" | "workflowRunPins" | "scheduledRunIds" | "templateRunState">;
 
 describe("awaySummary", () => {
   it("counts the routine fires since the home was left by how each reads: done, broke, or stopped for the user", () => {
@@ -65,6 +65,13 @@ describe("awaySummary", () => {
     ];
     const routines = [{ id: "nightly", runs: [fire("nightly", at(10), "done"), fire("nightly", at(12), "done")] }];
     expect(awaySummary({ since: SINCE, until: NOW, routines, items })).toEqual({ since: SINCE, completed: 2, failed: 0, needsYou: 1, partial: false });
+  });
+
+  it("keeps a scheduled run out of the work count when its attachment is gone and only the row's provenance names it", () => {
+    const items: Item[] = [{ runId: "w9", runStatus: "completed", runUpdatedAt: at(10, 20), scheduledRunIds: ["w9"],
+      runHistory: [{ runId: "w9", startedAt: at(10), endedAt: at(10, 20), status: "completed" }] }];
+    const routines = [{ id: "nightly", runs: [fire("nightly", at(10), "done")] }];
+    expect(awaySummary({ since: SINCE, until: NOW, routines, items })).toMatchObject({ completed: 1, failed: 0, needsYou: 0 });
   });
 
   it("places a routine run at its end where the run kept it, and counts nothing after the visit began", () => {

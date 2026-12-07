@@ -127,6 +127,9 @@ export interface WorkItemResolved extends WorkItem {
   /** Renderer projections from the host-owned run record, never persisted on the row. */
   runPin?: TemplateVersionPin;
   workflowRunPins?: WorkflowRunPinView[];
+  /** The runs of this row a schedule started (their run records say so), even one whose attachment is gone. A count over both the
+   * schedule's runs and the row's history reads this to count such a fire once. */
+  scheduledRunIds?: string[];
   pendingWorkflowDecisions?: PendingWorkflowDecision[];
   workflowRun?: WorkflowRunView;
   delegatedSessions?: { parentSessionId: string; childSessionId: string; title: string }[];
