@@ -13,7 +13,7 @@ import { markCodeCheckpointUnavailable, restoreCodeCheckpoint, trackCodeCheckpoi
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { approvalCacheKeyFor, approvalIdentityFor, ARGS_APPROVAL_MEMORY } from "../pipeline/display-mask.js";
-import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, revokeApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import type { ExecuteOptions } from "../executor-contract.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 
@@ -81,6 +81,38 @@ describe("checkpointed project file writes", () => {
       expect(review).not.toHaveBeenCalled();
       expect(await readFile(path, "utf8")).toBe("headless write");
       expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("applies only the exact path set covered by a live project approval and clear targets", async () => {
+      manager.setMode("strict");
+      const tool = new ApplyPatchTool();
+      const patch = (...paths: string[]) => ({
+        patch: ["*** Begin Patch", ...paths.map(path => `*** Add File: ${path}\n+updated`), "*** End Patch"].join("\n"),
+      });
+      const rememberPatch = async (input: { patch: string }) => {
+        const identity = await approvalIdentityFor(tool, input, project, undefined, sessionId);
+        const key = approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory);
+        await recordApproval(tool.name, canonicalStringify(input), "builtin", {
+          scope: "persistent", projectCwd: project, trustOrigin: context.trustOrigin,
+          workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
+          approvalCacheKey: key, verdictAtApproval: "high", nlJustification: null,
+        });
+        return key;
+      };
+      const apply = async (input: { patch: string }) => (await run(tool.name, input, { permissionContext: context }))[0];
+      const approved = patch("notes.txt", "summary.txt");
+      const key = await rememberPatch(approved);
+      const accepted = await apply(patch("summary.txt", "notes.txt"));
+      expect(accepted.is_error, String(accepted.content)).toBeFalsy();
+      for (const path of ["notes.txt", "summary.txt"]) {
+        expect(await readFile(join(project, path), "utf8")).toBe("updated\n");
+      }
+      expect(await apply(patch("notes.txt", "other.txt"))).toMatchObject({ is_error: true, hostRefused: true });
+      const protectedPatch = patch("notes.txt", "AGENTS.md");
+      await rememberPatch(protectedPatch);
+      expect(await apply(protectedPatch)).toMatchObject({ is_error: true, hostRefused: true });
+      await revokeApproval(tool.name, canonicalStringify(approved), "builtin", context.trustOrigin, key, project);
+      expect(await apply(approved)).toMatchObject({ is_error: true, hostRefused: true });
     });
 
     it.each(["default", "auto", "allow"] as const)("%s writes and edits headless with a checkpoint", async (mode) => {

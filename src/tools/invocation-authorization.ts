@@ -438,17 +438,26 @@ export async function authorizeToolInvocation(
     const fileWritePolicy = context.fileWritePolicy;
     let projectApprovalGeneration: string | undefined;
     let projectApprovalDenial: PermissionDecisionRequest["admissionDenial"];
+    const approvalMemory = invocationPermissionContext.approvalMemory;
+    const approvalScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
     if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
         (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
           turnExtensionPolicyContext.getStore()?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
-        invocationPermissionContext.approvalMemory?.kind === "key" &&
-        invocationPermissionContext.approvalMemory.scope.kind === "path") {
+        (approvalScope?.kind === "path" || approvalScope?.kind === "paths" && tool.name === "apply_patch")) {
       try {
         const generation = getUserApprovalGeneration();
         const stored = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, invocationPermissionContext.trustOrigin,
-          approvalCacheKeyIdentity(approvalCacheKey, invocationPermissionContext.approvalMemory), executionCwd, sessionId, true);
+          approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, sessionId, true);
         if (stored?.decision === "deny") projectApprovalDenial = { code: "rule-deny", reason: "Tool decision for this target denied in permission settings." };
-        else if (stored?.scope === "persistent") projectApprovalGeneration = generation;
+        else if (stored?.scope === "persistent") {
+          if (approvalScope.kind === "path") projectApprovalGeneration = generation;
+          else {
+            const targets = new Set(scopedRuleSubject.targets?.map(target => target.filePath));
+            if (targets.size > 0 && targets.size === approvalScope.paths.length && approvalScope.paths.every(path => targets.has(path))) {
+              projectApprovalGeneration = generation;
+            }
+          }
+        }
       } catch {
         projectApprovalDenial = { code: "policy-unreadable", reason: "The stored permission decisions could not be read." };
       }

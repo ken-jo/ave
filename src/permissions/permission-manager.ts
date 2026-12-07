@@ -2061,7 +2061,8 @@ export class PermissionManager {
             canonical: createProjectMembership(root, () => root),
           }))) : [];
     const isApprovedShellOperand = (path: string, spelling: "lexical" | "canonical"): boolean =>
-      insideShellProject?.(path) === true || additionalShellProjects.some(project => project[spelling](path));
+      insideShellProject?.(path) === true || additionalShellProjects.some(project =>
+        project.canonical(path) || (spelling === "lexical" && project.lexical(path)));
     let headlessTargetBlocked = insideShellProject !== undefined && containedShellRoot !== undefined && ruleSubject?.cwd !== undefined &&
       (!insideShellProject(ruleSubject.cwd) || !insideShellProject(resolveShellFilesystemPath(ruleSubject.cwd, containedShellRoot)));
     const activeBrokerGuest = isActiveBrokerGuestSubstrate(context.disposableSubstrate);
@@ -2305,7 +2306,7 @@ export class PermissionManager {
           headlessEditTargetEligible && insideGrantScope && !floor && !secretRead && !exfiltration && rules.ask === undefined &&
           scopedSubject?.kind === "edit" && scopedSubject.targets !== undefined && projectRuleState?.ok) {
         if (context.fileWritePolicy?.projectApprovalGeneration !== undefined) {
-          standingProjectGrant = "A saved project approval covers this file.";
+          standingProjectGrant = "A saved project approval covers the requested targets.";
           standingApprovalGeneration = context.fileWritePolicy.projectApprovalGeneration;
         } else if (projectRulesCwd !== undefined) {
           const version = this.projectRuleScopes.policyVersionFor(projectRulesCwd);

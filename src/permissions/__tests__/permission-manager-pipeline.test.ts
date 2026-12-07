@@ -354,11 +354,11 @@ describe("permission manager pipeline integration", () => {
     }
     const alias = join(directory, "approved-alias");
     const otherAlias = join(directory, "other-alias");
-    const escape = join(approved, "escape");
+    const outsideLink = join(approved, "escape");
     const linkType = process.platform === "win32" ? "junction" : "dir";
     symlinkSync(approved, alias, linkType);
     symlinkSync(approved, otherAlias, linkType);
-    symlinkSync(outside, escape, linkType);
+    symlinkSync(outside, outsideLink, linkType);
     const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
       headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [alias],
       ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
