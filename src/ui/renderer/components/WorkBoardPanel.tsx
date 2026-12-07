@@ -374,6 +374,24 @@ function liveChipLabel(phase: RunPhase | undefined): string | null {
 
 /** The run waits on the user: its plan, one of its tool calls, or its review. A run being stopped asks nothing any more. The
  * card's halo and its chip's signal pill both read this, so they cannot disagree. */
+/**
+ * A card's depth (docs/DESIGN.md, Depth). A card is a plate on its column's well: shadow only, no border. A done card is
+ * settled, so it is flat, the well showing through inside its hairline. The card whose run waits on the user is the one
+ * decision, the decision plate, whatever its column: needing you wins over done, so a completed card with a waiting run is
+ * not flat. Overdue (drawn by the caller) is a 1px destructive edge beside the overdue badge.
+ */
+const CARD_DEPTH = {
+  done: "bg-transparent shadow-(--depth-hairline)",
+  plate: "bg-card shadow-(--depth-plane)",
+  decision: `bg-card ${DECISION_PLATE}`,
+} as const;
+
+function cardDepth(needsYou: boolean, isCompleted: boolean): string {
+  if (needsYou) return CARD_DEPTH.decision;
+  if (isCompleted) return CARD_DEPTH.done;
+  return CARD_DEPTH.plate;
+}
+
 function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, reviewPending: boolean): boolean {
   return !run.stopping && (toolApprovalPending || reviewPending || run.phase === "awaiting_approval");
 }
@@ -521,13 +539,9 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      // A card is a plate on its column's well (docs/DESIGN.md, Depth): shadow only, no border. A done card is settled, so it is
-      // flat, the well showing through inside its hairline. The card whose run waits on the user is the one decision: the plate
-      // with the signal halo, a glow with no ring edge, so the focus outline stays the only line around it. Overdue is danger:
-      // a 1px destructive edge, the field's invalid mark, beside the overdue badge.
-      className={`w-full rounded-lg p-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-        isCompleted ? "bg-transparent shadow-(--depth-hairline)" : needsYou ? `bg-card ${DECISION_PLATE}` : "bg-card shadow-(--depth-plane)"
-      } ${overdue ? "outline outline-destructive" : ""}`}
+      className={`w-full rounded-lg p-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${cardDepth(needsYou, isCompleted)} ${
+        overdue ? "outline outline-destructive" : ""
+      }`}
       data-signal={needsYou ? "approval" : undefined}
       data-testid="work-board-card"
       onClick={() => onOpenDetail(item.id)}

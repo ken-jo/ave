@@ -12,6 +12,7 @@ import { TEST_IDS } from "../../../../shared/test-ids.js";
 import type { RunProgressEventPayload, WorkItemResolved } from "../../../../shared/work-board-types.js";
 import type { TemplateVersion, WorkflowTemplate, WorkflowTemplateDraftInput } from "../../../../shared/workflow-template-types.js";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
+import { DECISION_PLATE } from "../chat-surface.js";
 import { WorkflowDecisionCard } from "../work-board/WorkflowDecisionCard.js";
 import { WorkflowStageEvidence } from "../work-board/WorkflowRunEvidence.js";
 import type { ApprovalRequest, AveApi } from "../../types.js";
@@ -392,11 +393,17 @@ it("shows the tool approval chip for a pending output of the current run with th
   const output = approvalRequest({ toolName: "send", sessionId: `workflow-output:${item.id}:${item.runId}:invocation` }) as unknown as ApprovalRequest;
   setQueue([{ ...output, sessionId: `workflow-output:${item.id}:old-run:invocation` }]);
   expect(chip).toHaveAttribute("data-state", "executing");
+  const card = screen.getByTestId("work-board-card");
+  expect(card).not.toHaveClass(DECISION_PLATE);
   setQueue([output]);
   expect(chip).toHaveAttribute("data-state", "tool-approval");
   expect(chip).toHaveTextContent(t("workBoard.liveChipToolApproval"));
+  // The pending output arm of the needs-you predicate: the card is the decision plate while the output waits.
+  expect(card).toHaveClass(DECISION_PLATE);
+  expect(card).toHaveAttribute("data-signal", "approval");
   setQueue([]);
   expect(chip).toHaveAttribute("data-state", "executing");
+  expect(card).not.toHaveClass(DECISION_PLATE);
 });
 
 it("the gate card of a push to an https remote shows the help text, and the card of a push to an ssh remote does not", () => {
@@ -585,4 +592,8 @@ it("shows the review waiting chip when a template run parks at a human gate", as
   expect(chip).toHaveAttribute("data-signal", "approval");
   expect(chip).toHaveTextContent(t("workBoard.liveChipAwaitingReview"));
   expect(chip).not.toHaveTextContent(t("workBoard.liveChipExecuting"));
+  // The review arm of the needs-you predicate: the card is the decision plate.
+  const card = screen.getByTestId("work-board-card");
+  expect(card).toHaveClass(DECISION_PLATE);
+  expect(card).toHaveAttribute("data-signal", "approval");
 });

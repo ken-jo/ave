@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
 import { pendingAnswers } from "../chat-group-session-registry.js";
+import { DECISION_PLATE } from "../chat-surface.js";
 import type { AveApi, ApprovalRequest } from "../../types.js";
 import type { RunProgressEventPayload, WorkItemResolved } from "../../../../shared/work-board-types.js";
 import { TEST_IDS, testIdSelector } from "../../../../shared/test-ids.js";
@@ -122,6 +123,10 @@ describe("Work Board — a run's tool approval (owner decision B)", () => {
     const chip = screen.getByTestId("work-board-live-chip");
     expect(chip.dataset.state).toBe("tool-approval");
     expect(chip.textContent).toContain(t("workBoard.liveChipToolApproval"));
+    // The card itself is the decision plate: the tool approval arm of the one needs-you predicate.
+    const boardCard = screen.getByTestId("work-board-card");
+    expect(boardCard.getAttribute("data-signal")).toBe("approval");
+    expect(boardCard.className.split(/\s+/)).toContain(DECISION_PLATE);
     fireEvent.click(screen.getByTestId("work-board-approve-in-chat"));
 
     const panel = await screen.findByTestId("live-step-panel");
@@ -277,6 +282,18 @@ describe("Work Board — live step panel", () => {
     expect((within(panel).getByTestId("live-step-steer-input") as HTMLTextAreaElement).disabled).toBe(true);
     expect((within(panel).getByTestId("live-step-stop") as HTMLButtonElement).disabled).toBe(true);
     expect(within(panel).getByTestId("live-step-composer-note").textContent).toBe(t("workBoard.liveStopPlanningNote"));
+  });
+
+  it("takes the halo off a card that waits on a tool approval once its run is stopping", async () => {
+    const { emit } = await mountBoard({ surface: "chat" }, [childApproval()]);
+    await emit({ itemId: 4, phase: "executing", runSessionId: CHILD });
+    const boardCard = screen.getByTestId("work-board-card");
+    expect(boardCard.className.split(/\s+/)).toContain(DECISION_PLATE);
+    const panel = await openSteps();
+    await act(async () => { fireEvent.click(within(panel).getByTestId("live-step-stop")); });
+    expect(screen.getByTestId("work-board-live-chip").dataset.state).toBe("stopping");
+    expect(boardCard.getAttribute("data-signal")).toBeNull();
+    expect(boardCard.className).not.toContain("signal-halo");
   });
 
   it("stops without asking: stopping until the run settles, then 중지됨, never the error style", async () => {

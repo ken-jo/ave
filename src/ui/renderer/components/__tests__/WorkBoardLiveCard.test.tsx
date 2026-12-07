@@ -292,6 +292,16 @@ describe("Work Board — depth", () => {
     expect(card.className).not.toContain("signal-halo");
   });
 
+  it("puts a done card whose run waits on the user on the decision plate: needing you wins over done", async () => {
+    const { api } = stubApi([item({ status: "completed", status_resolved: "completed", runStatus: "awaiting_approval" })], TRANSCRIPT.slice(0, 1));
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    const card = await screen.findByTestId("work-board-card");
+    await vi.waitFor(() => expect(card.getAttribute("data-signal")).toBe("approval"));
+    expect(classes(card)).toEqual(expect.arrayContaining(["bg-card", DECISION_PLATE]));
+    expect(card.className).not.toMatch(/bg-transparent|depth-hairline/);
+  });
+
+
   it("keeps the card's badges flat: a tint or nothing, P1's danger in its own edge, running in the working tone", async () => {
     const idle = { status: "planned" as const, status_resolved: "planned" as const, runStatus: undefined, runId: undefined, runHistory: undefined };
     const { api } = stubApi([
