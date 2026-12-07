@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
@@ -37,11 +38,10 @@ let repo: string;
 let canaries: string;
 let hostileBase: Record<string, string>;
 
-const forward = (path: string) => path.replaceAll("\\", "/");
 function canary(name: string): string {
   const script = join(root, "bin", name);
-  writeFileSync(script, `#!/bin/sh\necho hit > '${forward(join(canaries, name))}'\n`);
-  return forward(script);
+  writeFileSync(script, `#!/bin/sh\necho hit > '${hostFilesystemPath(join(canaries, name))}'\n`);
+  return hostFilesystemPath(script);
 }
 function fixtureGit(args: readonly string[], env: Record<string, string> = {}): string {
   const result = spawnSync(GIT, args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: join(root, "home"), ...env } });
@@ -83,10 +83,10 @@ beforeEach(({ skip }) => {
   for (const [key, value] of Object.entries({
     "core.fsmonitor": canary("fsmonitor"), "core.pager": canary("pager"), "pager.log": canary("pager-log"), "pager.status": canary("pager-status"),
     "diff.external": canary("external-diff"), "diff.evil.textconv": canary("textconv"), "gpg.program": canary("gpg"),
-    "log.showSignature": "true", "core.hooksPath": forward(join(root, "hooks")), "core.untrackedCache": "true",
+    "log.showSignature": "true", "core.hooksPath": hostFilesystemPath(join(root, "hooks")), "core.untrackedCache": "true",
   })) fixtureGit(["config", key, value]);
   for (const hook of ["post-index-change", "reference-transaction", "post-checkout", "pre-auto-gc"]) {
-    writeFileSync(join(root, "hooks", hook), `#!/bin/sh\necho hit > '${forward(join(canaries, `hook-${hook}`))}'\n`);
+    writeFileSync(join(root, "hooks", hook), `#!/bin/sh\necho hit > '${hostFilesystemPath(join(canaries, `hook-${hook}`))}'\n`);
   }
   // Global, XDG and system configuration the host environment would point at.
   writeFileSync(join(root, "home", ".gitconfig"), `[core]\n\tpager = ${canary("global-pager")}\n[probe]\n\tglobal = yes\n`);
@@ -147,9 +147,9 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     const run = await launch("git log --oneline -n 1");
     expect(run.status, run.stderr).toBe(0);
     // Same image, owned argv and environment, asking Git where its settings come from.
-    const origins = spawnSync(BASH, ["--noprofile", "--norc", "-c", `'${GIT}' --git-dir='${forward(join(repo, ".git"))}' config list --show-origin`],
+    const origins = spawnSync(BASH, ["--noprofile", "--norc", "-c", `'${GIT}' --git-dir='${hostFilesystemPath(join(repo, ".git"))}' config list --show-origin`],
       { cwd: repo, encoding: "utf8", env: run.env }).stdout.split("\n").filter(Boolean).map(line => line.split("\t")[0]);
-    expect(new Set(origins)).toEqual(new Set([`file:${forward(join(repo, ".git", "config"))}`]));
+    expect(new Set(origins)).toEqual(new Set([`file:${hostFilesystemPath(join(repo, ".git", "config"))}`]));
     expect(fired()).toEqual([]);
   });
 });
