@@ -2,6 +2,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { useChromiumRuntime } from "../../__tests__/support/chromium-runtime.js";
 import type { Cookie } from "electron";
+import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 
 useChromiumRuntime();
 
@@ -85,6 +86,7 @@ class FakeBrowserWindow extends FakeEmitter {
   private _destroyed = false;
 
   public setMenu = vi.fn();
+  public showInactive = vi.fn();
   public setTitleBarOverlay = vi.fn();
   public isDestroyed = vi.fn(() => this._destroyed);
   public getBounds = vi.fn(() => ({ x: 0, y: 0, width: 1024, height: 768 }));
@@ -206,6 +208,35 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  _resetForTest();
+});
+
+it.each([true, false])("sets activation for both auth developer tools targets (background=%s)", async (background) => {
+  setIsPackaged(false);
+  vi.stubEnv("AVE_E2E", undefined);
+  vi.stubEnv("AVE_BACKGROUND_WINDOWS", background ? "1" : undefined);
+  vi.stubEnv("AVE_DEV_CONSOLE", "1");
+  const result = openAuthWindow(makeParentWindow() as unknown as import("electron").BrowserWindow, {
+    url: "https://sso.example.com/login",
+    completionUrlPatterns: [COMPLETION_PATTERN],
+    cookieHosts: [COOKIE_HOST],
+  }).catch(() => undefined);
+  await flushAsync(1);
+  const window = currentFakeWindow;
+  try {
+    const shortcut = { key: "F12", type: "keyDown" };
+    window.webContents.emit("before-input-event", {}, shortcut);
+    expect(window.webContents.openDevTools).toHaveBeenCalledExactlyOnceWith({ mode: "detach", activate: !background });
+    const guest = new FakeWebContents("https://sso.example.com/login");
+    window.webContents.emit("did-attach-webview", {}, guest);
+    window.webContents.emit("before-input-event", {}, shortcut);
+    expect(guest.openDevTools).toHaveBeenCalledExactlyOnceWith({ mode: "detach", activate: !background });
+    expect(window.webContents.openDevTools).toHaveBeenCalledOnce();
+  } finally {
+    window.close();
+    await result;
+  }
 });
 
 // Suspend cookies.get so close races with collection; the partition grace path must win without rejecting.

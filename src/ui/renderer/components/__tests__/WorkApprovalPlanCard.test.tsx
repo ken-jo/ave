@@ -209,6 +209,9 @@ describe("확인 필요 — the plan card", () => {
     fireEvent.click(await screen.findByTestId("work-approval-plan-request-changes"));
     const note = screen.getByTestId("work-approval-plan-note");
     expect(note.getAttribute("aria-invalid")).toBe("true");
+    // The missing note is drawn: the textarea's own invalid outline, not a colour-only border with no width.
+    expect(note.className.split(/\s+/)).toEqual(expect.arrayContaining(["aria-invalid:outline", "aria-invalid:outline-destructive"]));
+    expect(note.className).not.toMatch(/(?:^|\s)border-destructive(?:\s|$)/);
     expect(document.activeElement).toBe(note);
     expect(screen.getByTestId("work-approval-plan-decision-error").textContent).toContain("무엇을 고칠지");
     expect(decideWorkPlan).not.toHaveBeenCalled();

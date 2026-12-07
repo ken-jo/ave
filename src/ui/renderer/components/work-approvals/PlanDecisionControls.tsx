@@ -236,7 +236,6 @@ export function PlanDecisionControls({ api, itemId, runId, planHash, stale, onDe
         placeholder={t("workBoard.planDecisionNotePlaceholder")}
         aria-label={t("workBoard.planDecisionNoteLabel")}
         aria-invalid={noteMissing ? true : undefined}
-        className={noteMissing ? "border-destructive" : undefined}
         disabled={busy}
         rows={2}
         data-testid={`${p}-note`}

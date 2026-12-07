@@ -264,8 +264,8 @@ describe("InputActionBar (unified bar)", () => {
     expect(send.disabled).toBe(true);
     // A disabled SOLID primary is a near-black disc at 50% opacity; the grey blob this redesign is replacing.
     // With nothing to send the control goes quiet instead, matching the outline treatment of the leading cluster.
-    expect(send.className).toContain("bg-input-bar-subtle");
-    expect(send.className).not.toContain("bg-primary");
+    expect(send.className).toContain("text-input-bar-action");
+    expect(send.className).not.toContain("ave-press-primary");
   });
 
   it("goes quiet for a runtime block too, not just for an empty draft", () => {
@@ -278,7 +278,8 @@ describe("InputActionBar (unified bar)", () => {
     });
     const send = getByTestId("composer-send-button") as HTMLButtonElement;
     expect(send.disabled).toBe(true);
-    expect(send.className).toContain("bg-input-bar-subtle");
+    expect(send.className).toContain("text-input-bar-action");
+    expect(send.className).not.toContain("ave-press-primary");
   });
 
   it("busy with an empty draft turns the one button into stop", () => {
@@ -295,7 +296,7 @@ describe("InputActionBar (unified bar)", () => {
     const stop = getByTestId("composer-cancel-button") as HTMLButtonElement;
     // Stop stays clickable even though sending is blocked by the empty draft, and it is solid; it is the one thing the user can act on right now.
     expect(stop.disabled).toBe(false);
-    expect(stop.className).toContain("bg-primary");
+    expect(stop.className).toContain("ave-press-primary");
     fireEvent.click(stop);
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onSend).not.toHaveBeenCalled();

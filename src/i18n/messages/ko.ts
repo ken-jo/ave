@@ -5513,7 +5513,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   // settingsContent
   "settingsContent.search": "설정 검색",
   "settingsContent.searchEmpty": "일치하는 설정이 없습니다",
-  "settingsContent.searchCount": "설정 {count}개 검색됨",
   "settingsContent.tabStartup": "시작",
   "settingsContent.tabShortcuts": "키보드 단축키",
   "settingsContent.groupConnections": "연결",

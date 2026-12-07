@@ -4,7 +4,7 @@ import type { SafeThemePayload } from "../shared/host-theme-replay.js";
 import { app, ipcMain, nativeTheme, screen, shell, type IpcMainEvent, type WebContents } from "electron";
 import { createMainWindowHost, closeMainWindowUi, type MainWindow } from "./main-window-host.js";
 import { zoomLevelToZoomFactor } from "../shared/app-zoom.js";
-import { isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { bindAppWindowZoom } from "./app-zoom.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -19,6 +19,7 @@ import { getCommonChromeOptions, getMainWindowGlassOptions, mainWindowGlassEnabl
 import { registerWindowEventListeners } from "./window-event-listeners.js";
 import type { InitialAppearanceResult, InitialGlassState } from "../shared/initial-appearance.js";
 import { CHANNELS } from "../contract/app-contract.js";
+import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { resolveAppIconPath } from "./app-icon.js";
@@ -76,7 +77,7 @@ function readCurrentAppearance() {
   return normalizeAppearance(stored);
 }
 
-// Initial glass availability is stable for each document. Native gaps also follow live reduced-transparency changes;
+// Initial glass availability is stable for each document. The native ground also follows live reduced-transparency changes;
 // a window created opaque stays opaque until a new window is opened.
 const glassStates = new WeakMap<WebContents, InitialGlassState>();
 
@@ -139,8 +140,8 @@ export function createWindow(
     ...initialMainWindowBounds(),
     minWidth: MAIN_WINDOW_MIN_WIDTH,
     minHeight: MAIN_WINDOW_MIN_HEIGHT,
-    show: !isBackgroundE2eRuntime(),
-    focusable: !isBackgroundE2eRuntime(),
+    show: !isBackgroundWindowRuntime(),
+    focusable: !isBackgroundWindowRuntime(),
     icon: resolveAppIconPath(),
     title: app.name,
     autoHideMenuBar: false,
@@ -155,7 +156,8 @@ export function createWindow(
   glassStates.set(win.webContents, glass ? "on" : glassMaterial === null ? "unsupported" : "reduced");
   registerMainWindow(win, nextMainWindowRole());
   bindAppWindowZoom(win);
-  // Native gaps use the same resolved ground as the app document; the UI view stays transparent.
+  // The native ground matches the app document: the UI view is transparent, so it shows before first paint and while a
+  // live resize outruns the document.
   let ground = resolveAppearanceScheme(appearance, nativeTheme.shouldUseDarkColors).terminal.background;
   let reduced = false;
   const unsubscribeTheme = onEvent("host.theme.changed", (payload) => {
@@ -167,7 +169,7 @@ export function createWindow(
   const syncTransparency = (): void => {
     if (win.isDestroyed() || reduced === nativeTheme.prefersReducedTransparency) return;
     reduced = nativeTheme.prefersReducedTransparency;
-    // The uncovered strip shares the document's opaque ground when the native material is disabled.
+    // With the native material disabled, the ground under the transparent UI view is the document's opaque ground.
     win.setVibrancy(reduced ? null : "under-window");
     win.setBackgroundColor(reduced ? ground : "#00000000");
   };
@@ -179,7 +181,18 @@ export function createWindow(
   // Read now: a closed window's id is what its terminals are recorded under.
   const windowId = win.id;
   // Point-to-point sends (menu actions, dialogs) follow the window in use.
-  win.on("focus", () => markMainWindowFocused(win));
+  const presentMarketplaceOnFocus = (): void => {
+    if (getServices() && isRendererIndexUrl(win.webContents.getURL()) && !win.webContents.isLoading()) {
+      presentDeferredMarketplaceLink(win);
+    }
+  };
+  win.on("focus", () => {
+    markMainWindowFocused(win);
+    presentMarketplaceOnFocus();
+  });
+  win.webContents.on("did-stop-loading", () => {
+    if (win.isFocused()) presentMarketplaceOnFocus();
+  });
 
   // Register native state listeners on every new window instance; IPC’s live window lookup does not restore lost instance bindings.
   registerWindowEventListeners(win);
@@ -322,7 +335,7 @@ export async function loadMainInterface(win: MainWindow, reason: string) {
 export function showMainWindow(win: MainWindow): void {
   if (win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
-  if (isBackgroundE2eRuntime()) {
+  if (isBackgroundWindowRuntime()) {
     win.showInactive();
     return;
   }

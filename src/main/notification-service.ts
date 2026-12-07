@@ -1,6 +1,6 @@
 import { logPermissionEvent } from "../lib/permission-log.js";
 import type { MainWindow } from "./main-window-host.js";
-import { isBackgroundE2eRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
 // Host lifecycle events enter window notification history; unfocused events additionally use OS delivery. Requests use their cards in-app.
 // Audit metadata only, never body text; test mode and pre-ready calls have no side effects.
 import type { ActivationArguments, WebContents } from "electron";
@@ -369,7 +369,7 @@ export class NotificationService {
       if (!win || win.isDestroyed()) return;
       if (win.isMinimized()) win.restore();
       showWindowForRuntime(win);
-      if (!isBackgroundE2eRuntime()) win.focus();
+      if (!isBackgroundWindowRuntime()) win.focus();
       if (payload) {
         win.webContents.send(IPC_NOTIFICATION_CLICKED, payload);
       }

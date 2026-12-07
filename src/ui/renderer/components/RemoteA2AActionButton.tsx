@@ -242,7 +242,7 @@ export function RemoteA2AActionButton() {
             <span className="relative flex h-2 w-5 items-center" aria-hidden="true">
               <span className="h-1.5 w-1.5 rounded-full bg-primary" />
               <span className="h-px flex-1 bg-primary/(--opacity-half)" />
-              <span className="h-1.5 w-1.5 rounded-full border border-primary bg-background" />
+              <span className="h-1.5 w-1.5 rounded-full bg-primary/(--opacity-medium)" />
             </span>
             {t("remoteA2aActionButton.panelTitle")}
           </div>

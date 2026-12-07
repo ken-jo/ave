@@ -4,6 +4,7 @@ import { closeInlineSettings, forceWideMainWindow, openInlineSettings } from './
 import { TEST_IDS } from '../../../src/shared/test-ids.js';
 import type { AveApi } from '../../../src/ui/renderer/types.js';
 import { DEFAULT_LLM_VENDOR } from '../../../src/shared/llm-vendor-defaults.js';
+import { CHANNELS } from '../../../src/contract/app-contract.js';
 
 test.use({ seedLlmProvider: 'copilot', seedLocale: 'en' });
 
@@ -37,6 +38,12 @@ test.describe('a profile that also saved a model for the fallback vendor', () =>
 });
 
 test('a retired profile stays blocked until an explicit model choice', async ({ app, mainWindow }) => {
+  // Every vendor holds a fixture key, so the model chooser would ask each endpoint for its list over the network and
+  // render whatever answers. Refusing the remote lists keeps the choices to the bundled catalog.
+  await app.evaluate(({ ipcMain }, channel) => {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, () => ({ ok: false, error: 'model-list-fetch-failed', message: 'No remote catalog in this fixture' }));
+  }, CHANNELS.settings.listLlmModels);
   await forceWideMainWindow(app, mainWindow);
   const notice = mainWindow.getByTestId('retired-provider-notice');
   await expect(notice).toBeVisible();
@@ -49,7 +56,8 @@ test('a retired profile stays blocked until an explicit model choice', async ({ 
   await mainWindow.screenshot({ path: test.info().outputPath('retired-provider-notice.png') });
 
   await openInlineSettings(app, mainWindow, 'chat');
-  const autoCompact = mainWindow.locator('[data-settings-section="chat-optimization"]').getByRole('checkbox').first();
+  const autoCompact = mainWindow.locator('[data-settings-section="chat-optimization"]')
+    .getByRole('switch', { name: 'Enable Auto-Compact', exact: true });
   await expect(autoCompact).toBeChecked();
   await autoCompact.click();
   await expect.poll(async () => {

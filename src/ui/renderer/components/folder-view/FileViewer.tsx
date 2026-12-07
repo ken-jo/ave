@@ -3,8 +3,8 @@
 import { forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Code, Copy, ExternalLink, FileText, FolderOpen, Link2, MessageSquarePlus, Minus, Pencil, Plus, Save, Scan, SquarePen, Undo2 } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
+import { Segmented } from "../../../../components/ui/segmented.js";
 import { useLoadingReveal } from "../../../../components/ui/loader.js";
-import { cn } from "../../../../lib/utils.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { formatBytes } from "../../../../lib/turn-summary-format.js";
 import { useCopyFlash } from "../../hooks/use-copy-flash.js";
@@ -260,15 +260,15 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
       onSelect: () => { setNotice(null); void open.run(entry.path); }, labelled: true });
   }
   const markdownSwitch = isMarkdown ? (
-    <div role="group" aria-label={t("folderView.markdownMode")} className="flex rounded-md border p-0.5">
-      {([false, true] as const).map((source) => (
-        <button key={String(source)} type="button" aria-pressed={markdownSource === source} data-testid={`folder-markdown-${source ? "source" : "view"}`}
-          onClick={() => { clearNotices(); setMarkdownSource(source); }}
-          className={cn("rounded px-2 py-0.5 text-dense", markdownSource === source ? "bg-muted font-medium" : "text-muted-foreground")}>
-          {t(source ? "folderView.markdownSource" : "folderView.markdownView")}
-        </button>
-      ))}
-    </div>
+    <Segmented
+      aria-label={t("folderView.markdownMode")}
+      size="sm"
+      value={markdownSource ? "source" : "view"}
+      onValueChange={(value) => { clearNotices(); setMarkdownSource(value === "source"); }}
+      options={(["view", "source"] as const).map((value) => ({
+        value, label: t(value === "source" ? "folderView.markdownSource" : "folderView.markdownView"), testId: `folder-markdown-${value}`,
+      }))}
+    />
   ) : null;
   const body = loadingPhase === "waiting" ? (
     <div aria-busy="true" className="min-h-0 flex-1" />

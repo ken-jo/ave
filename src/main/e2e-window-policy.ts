@@ -1,15 +1,32 @@
+import { writeSync } from "node:fs";
 import { app } from "electron";
-import { beginFocusEmulation, isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { assertBackgroundWindowRequest, beginFocusEmulation, isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { isAppQuitRequested } from "./app-quit-intent.js";
 
 /**
- * Install once before readiness in each test app entrypoint. Foreground fixtures use their own window presentation.
+ * Install once before readiness in each test app entrypoint and in the app's early boot, where AVE_BACKGROUND_WINDOWS=1 gives a source-run probe
+ * launch the same presentation. Foreground fixtures use their own window presentation.
  * macOS may hand activation to an accessory app whose window is ordered front when another app quits or deactivates, so
  * the owner's keystrokes would land in a test window. A prohibited app cannot be activated by anyone; its windows still
  * render, report visible, and take page input through the protocol.
  */
 export function configureE2eWindowPolicy(): void {
-  if (app.isPackaged || !isBackgroundE2eRuntime()) return;
+  if (app.isPackaged) return;
+  try {
+    assertBackgroundWindowRequest();
+  } catch (error) {
+    // A thrown boot error opens a modal dialog that activates the app; the caller asked for the background, so refuse it there instead.
+    if (process.platform === "darwin") app.setActivationPolicy("prohibited");
+    try {
+      writeSync(2, `${error instanceof Error ? error.message : error}\n`);
+    } catch {
+      // Stderr may be closed or unwritable during startup.
+    } finally {
+      app.exit(1);
+    }
+    return;
+  }
+  if (!isBackgroundWindowRuntime()) return;
   if (process.platform === "darwin") app.setActivationPolicy("prohibited");
   app.on("browser-window-created", (_event, window) => {
     window.setFocusable(false);

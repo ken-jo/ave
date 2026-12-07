@@ -2194,7 +2194,7 @@ describe("ChatView", () => {
       const card = container.querySelector('[data-testid="ask-user-question-card"]');
       expect(overlay).not.toBeNull();
       expect(overlay?.className).not.toContain("pb-3");
-      expect(card).toHaveClass("rounded-xl", "border-input-bar-border", "bg-input-bar");
+      expect(card).toHaveClass("rounded-xl", "border-transparent", "bg-input-bar");
     });
   });
 
@@ -2771,7 +2771,9 @@ describe("ChatView", () => {
     const finalBody = assistantBodies.find((el) => el.textContent?.includes("최종 답변")) as HTMLElement | undefined;
     const finalRingWrapper = finalBody?.parentElement?.parentElement;
 
-    expect(finalRingWrapper?.className).toContain("ring-1 ring-primary/(--opacity-medium)");
+    // A match is a tint laid over the entry's own ground (a background-image layer), never a drawn ring.
+    expect(finalRingWrapper?.className).toContain("bg-linear-to-b from-primary/(--opacity-subtle) to-primary/(--opacity-subtle)");
+    expect(finalRingWrapper?.className).not.toMatch(/(?:^|\s)ring-/);
   });
 
 });

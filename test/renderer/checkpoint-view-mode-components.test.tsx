@@ -40,7 +40,7 @@ describe("CheckpointDivider", () => {
     expect(getByTestId("checkpoint-actions").parentElement).toBe(unit);
     expect(unit.textContent).not.toMatch(/📦|📖|↩/u);
     for (const id of ["ck-btn-view", "ck-btn-fork"]) {
-      expect(getByTestId(id)).toHaveClass("bg-secondary", "text-secondary-foreground", "focus-visible:ring-ring");
+      expect(getByTestId(id)).toHaveClass("ave-press", "text-secondary-foreground", "focus-visible:outline-ring");
       expect(getByTestId(id)).not.toHaveClass("border");
     }
     expect(getByTestId("ck-btn-view")).toHaveAttribute("aria-label", t("checkpointDivider.viewAriaLabel", { num: 2 }));

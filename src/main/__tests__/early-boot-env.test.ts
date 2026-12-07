@@ -286,10 +286,12 @@ describe("launch identity for the release-gate loader", () => {
   ] as const)("carries %s past the packaged scrub", async (_label, env, ineligible) => {
     vi.stubEnv("AVE_E2E", undefined);
     vi.stubEnv("AVE_RESOURCES_DIR", undefined);
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     runEarlyBootEnv();
     expect(process.env.NODE_ENV).toBe("production");
     expect(process.env.AVE_E2E).toBeUndefined();
+    expect(process.env.AVE_BACKGROUND_WINDOWS).toBeUndefined();
     expect(await verdict()).toBe(ineligible);
   });
 

@@ -5511,7 +5511,6 @@ export const en = {
   // settingsContent
   "settingsContent.search": "Search settings",
   "settingsContent.searchEmpty": "No matching settings",
-  "settingsContent.searchCount": "{count} settings found",
   "settingsContent.tabStartup": "Startup",
   "settingsContent.tabShortcuts": "Keyboard shortcuts",
   "settingsContent.groupConnections": "Connections",

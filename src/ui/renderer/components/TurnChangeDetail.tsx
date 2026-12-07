@@ -34,7 +34,7 @@ export function TurnChangeDetail({ file, turnId, onReference, onFileReference, o
   const operation = file.operation;
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden" data-testid="turn-change-detail">
-      <header className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2.5">
+      <header className="flex min-w-0 flex-wrap items-center gap-2 border-b border-divider px-3 py-2.5">
         <button type="button" disabled={!onFileReference} onClick={() => onFileReference?.(file.path)}
           aria-label={t("fileEditDiff.fileReferenceAria", { path: file.path })}
           className="min-w-0 flex-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">

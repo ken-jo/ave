@@ -380,7 +380,9 @@ describe("conversation-owned inline terminal commands", () => {
     await emit(snapshot(1, [command(), command({ id: "host", toolUseId: "host-tool", command: "approved-host-command", sandbox: { mode: "unconfined", detail: "approved host execution" } })]));
     expect(screen.getByTestId("terminal-isolated-identity").textContent).toBe("에이전트 (격리)");
     expect(screen.getByTestId("terminal-approved-host-identity").textContent).toBe("에이전트 (승인된 호스트 명령)");
-    expect(screen.getByTestId("terminal-isolated-identity").closest("li")!.className).toContain("border-l-agent");
-    expect(screen.getByTestId("terminal-approved-host-identity").closest("li")!.className).toContain("border-l-primary");
+    // The domain is carried by the labelled chip in its own colour, not a 4px side bar on the row.
+    expect(screen.getByTestId("terminal-isolated-identity").className).toContain("text-agent");
+    expect(screen.getByTestId("terminal-approved-host-identity").className).toContain("text-primary");
+    expect(screen.getByTestId("terminal-isolated-identity").closest("li")!.className).not.toContain("border-l-");
   });
 });

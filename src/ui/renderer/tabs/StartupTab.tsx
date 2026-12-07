@@ -350,7 +350,7 @@ export function StartupTab() {
               className={[
                 "flex h-9 w-full min-w-0 items-center rounded-md border px-3 text-body-sm sm:w-auto sm:min-w-[220px]",
                 capturing
-                  ? "border-primary ring-2 ring-primary/(--opacity-medium) text-foreground"
+                  ? "border-input bg-accent text-accent-foreground"
                   : "border-input text-muted-foreground",
               ].join(" ")}
             >

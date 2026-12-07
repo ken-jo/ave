@@ -185,7 +185,7 @@ describe("PaneFrame", () => {
     expect(screen.queryByTestId("pane-maximize-pending-answer")).toBeNull();
   });
 
-  it("is the flat main panel with the frost edge, and firms that inner 1px on focus without changing its size", () => {
+  it("is the flat main panel with the frost edge, and firms that inner 1px on focus among several panes without changing its size", () => {
     const view = render(pane());
     const frame = () => view.container.querySelector('[data-testid="pane"]')!;
     const classes = () => frame().className.split(/\s+/);
@@ -195,11 +195,30 @@ describe("PaneFrame", () => {
     expect(frame().className).not.toContain("inset-ring");
     expect(frame().getAttribute("data-focused")).toBeNull();
 
-    // Focused: a faint accent on an inner 1px drawn as a shadow — never the heavy half-strength primary.
+    // Focused but shown alone: there is no other pane to tell it from, so it keeps the frost edge only.
     view.rerender(pane({ focused: true }));
+    expect(frame().className).not.toContain("inset-ring");
+    expect(frame().getAttribute("data-focused")).toBe("true");
+
+    // Focused among several: a faint accent on an inner 1px drawn as a shadow — never the heavy half-strength primary.
+    view.rerender(pane({ focused: true, amongSeveral: true }));
     expect(classes()).toEqual(expect.arrayContaining(["inset-ring", "inset-ring-primary/(--opacity-soft)", "shadow-(--depth-frost-edge)"]));
     expect(frame().className).not.toContain("--opacity-half");
     expect(frame().getAttribute("data-focused")).toBe("true");
+
+    // Not focused among several: no ring.
+    view.rerender(pane({ amongSeveral: true }));
+    expect(frame().className).not.toContain("inset-ring");
+  });
+
+  it("rings attention on a pane shown alone as well as among several", () => {
+    for (const amongSeveral of [false, true]) {
+      const view = render(pane({ attention: "build done", amongSeveral }));
+      const frame = view.container.querySelector('[data-testid="pane"]');
+      if (!frame) throw new Error("Expected pane frame");
+      expect(frame.className.split(/\s+/)).toEqual(expect.arrayContaining(["inset-ring", "inset-ring-primary", "ring-2"]));
+      view.unmount();
+    }
   });
 
   it("rises in a tile that opens after the layout is live, and keeps the restored tiles still", () => {
@@ -1065,6 +1084,7 @@ describe("useChatGroups ceilings", () => {
     expect(result.current.groups.map((group) => group.id)).toEqual(["main", "group-2"]);
     expect(result.current.closable).toBe(false);
     expect(result.current.canMaximize).toBe(false);
+    expect(result.current.showsSeveral).toBe(false);
     expect(result.current.canSplit).toBe(false);
     view.resizeCanvas(963);
     expect(drawn(result.current.groups)).toEqual(["group-2"]);
@@ -1093,11 +1113,15 @@ describe("useChatGroups ceilings", () => {
   it("shows one tile alone on maximize and gives the others back on restore, closing nothing", () => {
     const { result } = renderCanvasGroups();
     expect(result.current.canMaximize).toBe(false);
+    expect(result.current.showsSeveral).toBe(false);
     act(() => result.current.dropOnEdge("main", "right"));
     expect(result.current.canMaximize).toBe(true);
+    expect(result.current.showsSeveral).toBe(true);
 
     act(() => result.current.toggleMaximize("group-2"));
     expect(result.current.maximizedId).toBe("group-2");
+    // Maximized, the view shows one tile: there is nothing for a focus ring to tell apart.
+    expect(result.current.showsSeveral).toBe(false);
     expect(drawn(result.current.groups)).toEqual(["group-2"]);
     expect(result.current.gutters).toEqual([]);
     // Still two tiles, both mounted: the view changed, not the workspace.

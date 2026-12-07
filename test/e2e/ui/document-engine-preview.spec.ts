@@ -56,7 +56,8 @@ test("optional engine absence keeps document outlines and an explicit installati
     // platform; elsewhere the absent engine is named (documentEngineImportSupported).
     await expect(preview.getByTestId("chat-side-panel-file-error")).toContainText(copy(documentEngineImportSupported(process.platform)
       ? "documentEngine.previewUnavailable" : "documentEngine.previewPlatformUnsupported"));
-    await openInlineSettings(ctx.app, ctx.page, "chat");
+    // Document support lives under system information (settings tab "about").
+    await openInlineSettings(ctx.app, ctx.page, "about");
     const installation = ctx.page.getByTestId("document-engine-install");
     await installation.scrollIntoViewIfNeeded();
     await expect(installation).toContainText(copy("documentEngine.title"));

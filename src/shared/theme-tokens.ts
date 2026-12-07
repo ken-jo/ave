@@ -19,9 +19,8 @@ export const THEME_TOKEN_NAMES = [
   "overlay",
   "focus-ring", "link-fg",
   "selection-bg", "selection-fg",
-  "scrollbar-thumb", "scrollbar-track",
   "kbd-bg", "kbd-border",
-  "code-bg", "code-fg", "code-border",
+  "code-bg", "code-fg", "code-border", "divider",
   "chart-1", "chart-2", "chart-3", "chart-4", "chart-5",
   "action-view", "action-branch", "action-compact",
   "file-add-fg", "file-add-bg",
@@ -39,7 +38,7 @@ export type ThemeTokens = Record<ThemeTokenName, string>;
 export const THEME_SURFACE_NAMES = [
   "surface-sunken", "surface", "surface-raised", "surface-overlay",
   "border-subtle", "border-strong",
-  "canvas", "surface-main", "sink", "sink-soft", "raise-top", "raise-bottom", "selection-plate", "primary-top",
+  "canvas", "surface-main", "canvas-sink", "sink", "sink-soft", "raise-top", "raise-bottom", "selection-plate", "primary-top",
   "shadow-ink", "depth-lip",
 ] as const;
 

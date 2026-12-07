@@ -10,7 +10,8 @@ import { isMxcConfinedChildLive, spawnMxcConfinedChild, type MxcConfinedChildSpa
 import { assertMxcHolderStaging, type MxcExtensionFilesystemOwnership } from "../../permissions/mxc-filesystem-ownership.js";
 import { mxcStagingParent } from "../../permissions/mxc-runtime-root.js";
 import { parseMxcHolderCommand } from "../../permissions/mxc-holder-command.js";
-import { atOrUnder, posixExecutableReadRoot } from "../../permissions/mxc-posix.js";
+import { atOrUnder } from "../../permissions/mxc-posix.js";
+import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
 import { registerMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { isWindowsPathAtOrUnder } from "../../permissions/mxc-windows.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";

@@ -20,7 +20,8 @@ import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChil
 import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
-import { atOrUnder, posixExecutableReadRoot } from "../permissions/mxc-posix.js";
+import { atOrUnder } from "../permissions/mxc-posix.js";
+import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
 import { planWindowsExtensionHolder } from "../permissions/mxc-extension-readiness.js";
 import { isWindowsPathAtOrUnder } from "../permissions/mxc-windows.js";
 import { measurePosixExecutableIdentity, posixHolderPaths, seatbeltHolderEnvironment, seatbeltHolderProcess } from "../permissions/holder-admission-darwin.js";
