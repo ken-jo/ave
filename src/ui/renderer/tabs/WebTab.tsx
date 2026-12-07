@@ -11,6 +11,7 @@ import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js"
 import { useSettingsPersistence } from "../hooks/use-settings-persistence.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { ADDRESS_SEARCH_ENGINE_IDS, DEFAULT_ADDRESS_SEARCH_ENGINE, isAddressSearchEngine, type AddressSearchEngine } from "../../../shared/browser-address.js";
+import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
 
 /** ─── webView preferredFlow options (relocated from AppearanceTab — it is browsing behavior, so it belongs on the Web /
  * Browsing tab) ─────────── */
@@ -268,7 +269,7 @@ export function WebTab(props: WebTabProps) {
               <label key={id} data-value={id} data-checked={checked ? "true" : "false"}
                 className={`cursor-pointer rounded-full border px-3 py-1 text-micro transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${
                   checked
-                    ? "border-primary bg-primary text-primary-foreground"
+                    ? `border-transparent ${SELECTED_ROW_RAISE} text-foreground`
                     : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
                 }`}
               >

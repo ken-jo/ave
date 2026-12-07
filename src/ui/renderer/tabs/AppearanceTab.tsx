@@ -416,7 +416,7 @@ export function AppearanceTab() {
                   onClick={() => setFamily(opt.stack)}
                   className={`rounded-full border px-3 py-1 text-micro transition-colors ${
                     checked
-                      ? "border-primary bg-primary text-primary-foreground"
+                      ? `border-transparent ${SELECTED_ROW_RAISE} text-foreground`
                       : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
                   }`}
                 >
@@ -608,7 +608,7 @@ function TerminalFontSection({ font, failed, updateFont }: ReturnType<typeof use
           <button key={preset.value} type="button" role="radio"
           aria-checked={activePreset === preset.value} tabIndex={activePreset === preset.value || (activePreset === "custom" && index === 0) ? 0 : -1}
           style={{ fontFamily: preset.stack }} onClick={() => updateFont({ family: preset.stack })}
-          className={activePreset === preset.value ? "rounded-full border border-primary bg-primary px-3 py-1 text-micro transition-colors text-primary-foreground" : "rounded-full border border-border px-3 py-1 text-micro transition-colors text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"}>
+          className={activePreset === preset.value ? `rounded-full border border-transparent ${SELECTED_ROW_RAISE} px-3 py-1 text-micro text-foreground` : "rounded-full border border-border px-3 py-1 text-micro transition-colors text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"}>
           {t(preset.label)}
         </button>))}
       </div>

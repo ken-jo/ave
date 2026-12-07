@@ -591,7 +591,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                     type="button"
                     aria-pressed={sourceId === id}
                     onClick={() => setSourceId(id)}
-                    className={cn("rounded-full border px-2.5 py-0.5 text-micro", sourceId === id ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
+                    className={cn("rounded-full border px-2.5 py-0.5 text-micro", sourceId === id ? `border-transparent ${SELECTED_ROW_RAISE} text-foreground` : "text-muted-foreground hover:text-foreground")}
                   >
                     {source === null ? t("gitMarketplace.allSources") : source.origin === "official" ? originLabel(t, "official") : source.label}
                   </button>

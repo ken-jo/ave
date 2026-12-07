@@ -56,6 +56,12 @@ function foregroundEdges(source: string): string[] {
 const UNDERLINE_TABS = ["src/ui/renderer/tabs/git-marketplace/GitMarketplaceTab.tsx", "src/ui/renderer/tabs/git-marketplace/DirectInstallView.tsx"];
 
 describe("no full-foreground edge outside focus", () => {
+  it("settings: a chosen chip is the raise plate, not a filled primary (foreground) chip", () => {
+    for (const file of [...(SWEPT.settings ?? []), ...(SWEPT.marketplace ?? []), "src/ui/renderer/tabs/WebTab.tsx", "src/ui/renderer/tabs/TerminalBehaviorFields.tsx"]) {
+      expect(readRepoFile(file), file).not.toMatch(/border-primary bg-primary/);
+    }
+  });
+
   it("banners: a floating notice stands on the floating shadow and its hairline, not a drawn outline; danger keeps its edge", () => {
     const retired = readRepoFile("src/ui/renderer/components/RetiredProviderNotice.tsx");
     expect(retired).not.toMatch(/border-(?:warning|info)\//);
