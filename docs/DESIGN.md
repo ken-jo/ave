@@ -703,8 +703,9 @@ in the work panel, and a run row in the work board's live panel. Text labels nex
 square (a sub-agent's "Waiting", a run's phase chip) stay, in the same tone as the badge.
 
 Not drawn as the slot: action buttons that lead to a hidden card (maximize, work-panel
-toggle) carry the bare pending-answer dot; a terminal tab's unread notice is the
-primary dot (`TerminalAttentionDot`), which is read state; the app's own status is a
+toggle) carry the bare pending-answer dot; a terminal that asked for the user carries the
+signal dot on its tab (`TerminalAttentionDot`), the signal notice on its sidebar row and the
+halo with a worded pill on its pane; the app's own status is a
 toolbar pill; an agent controlling a browser tab (the tab's `Bot` mark and the control
 badge) is activity, drawn in the neutral working tone, never warning; spinners inside the transcript (tool groups, reasoning) are content, not
 session status. No conversation-level producer exists yet for blocked or a
