@@ -1,7 +1,7 @@
 import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { BoardDragSurface, useBoardMove, useBoardDropTarget } from "./work-board/BoardDragSurface.js";
-import { BoardStageTab } from "./work-board/BoardStageTab.js";
+import { BoardStageTabs, type BoardStageKey } from "./work-board/BoardStageTab.js";
 import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
 import { BoardMoveDialog } from "./work-board/BoardMoveDialog.js";
 import type { WorkBoardStage } from "../../../shared/work-board-lifecycle.js";
@@ -2168,7 +2168,7 @@ export function WorkBoardPanel({
   }), [onStart, onComplete, onReopen, onRun, clearRun, onOpenDetail, onOpenWorkflowRun, showSteps, stepsOpen, stepsItemId, toolApprovals, pendingOutputItemIds, approvalSurface]);
 
   // Below the narrow panel width the overview's columns become status tabs and the step panel docks below the board.
-  const [statusTab, setStatusTab] = useState<"planned" | "in-progress" | "review" | "completed">("in-progress");
+  const [statusTab, setStatusTab] = useState<BoardStageKey>("in-progress");
   // The board's share of a narrow pane; the docked panel takes the rest and needs room for its run list, log and composer.
   const [dockPercent, setDockPercent] = useState(40);
 
@@ -2323,16 +2323,8 @@ export function WorkBoardPanel({
 
   const columns = narrow ? (
     <div className="flex min-h-[20rem] flex-1 flex-col gap-2" data-testid="work-board-columns" data-layout="tabs">
-      <div role="tablist" aria-label={t("workBoard.panelTitle")} data-testid="work-board-status-tabs" className="flex shrink-0 gap-1">
-        {([
-          ["planned", t("workBoard.columnPlanned"), planned.length],
-          ["in-progress", t("workBoard.columnInProgress"), inProgress.length],
-          ["review", t("workBoard.columnReview"), review.length],
-          ["completed", t("workBoard.columnCompleted"), completed.length],
-        ] as const).map(([key, , count]) => (
-          <BoardStageTab key={key} stage={key === "in-progress" ? "in_progress" : key} selected={statusTab === key} count={count} onSelect={() => setStatusTab(key)} />
-        ))}
-      </div>
+      <BoardStageTabs value={statusTab} onValueChange={setStatusTab}
+        counts={{ planned: planned.length, "in-progress": inProgress.length, review: review.length, completed: completed.length }} />
       <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
         {statusTab === "planned" && renderColumn(t("workBoard.columnPlanned"), planned, t("workBoard.emptyPlanned"), "work-board-column-planned", plannedSchedule, true)}
         {statusTab === "in-progress" && renderColumn(t("workBoard.columnInProgress"), inProgress, t("workBoard.emptyInProgress"), "work-board-column-in-progress", runningSchedule, true)}

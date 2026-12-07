@@ -257,7 +257,9 @@ Rules that follow from it:
    (`--kbd-lip`), no side border.
 9. **A value track picks a value in place; a tab list swaps a panel.** Value pickers are the
    `Segmented` track (concave, with the raised thumb); navigation tabs stay tabs, and their open
-   tab is the raise plate, never an underline.
+   tab is the raise plate, never an underline. A few tabs in a track of their own (a narrow
+   board's stage tabs) are the same `Segmented` track in its tab semantics (`semantics="tabs"`):
+   still a tab list with tabs, the open one on the thumb.
 
 **The main session panel is not recessed.** It is flat on `surface-main` with a light inner edge
 (`--depth-frost-edge`), between the plane and the canvas.
@@ -371,7 +373,7 @@ Adding a file to the gate needs its role row here in the same change.
 |---|---|---|---|
 | `input` | concave | `sink` | text inputs, textareas, native selects, the select trigger, the live run's steer field |
 | `composer` | concave | `sink` | the chat composer well |
-| `value-track` | concave | `sink` | segmented, toggle, slider and progress tracks |
+| `value-track` | concave | `sink` | segmented (also in tab semantics), toggle, slider and progress tracks |
 | `run-track` | concave | `sink` | run-value tracks (the recent-runs strip) |
 | `board-column` | concave | `sink-soft` | work board columns, which are drop zones |
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |

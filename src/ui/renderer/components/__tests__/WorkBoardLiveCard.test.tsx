@@ -337,7 +337,7 @@ describe("Work Board — depth", () => {
     }
   });
 
-  it("stands the open stage tab of a narrow board on the raised plate, the others flat, and keeps them tabs and drop targets", async () => {
+  it("draws a narrow board's stage tabs as the segmented track in tab semantics, and keeps every tab a drop target", async () => {
     const callbacks: ResizeObserverCallback[] = [];
     vi.stubGlobal("ResizeObserver", class {
       constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
@@ -349,21 +349,25 @@ describe("Work Board — depth", () => {
       render(withApprovalSurface(<WorkBoardPanel api={api} />));
       await screen.findByTestId("work-board-card");
       await act(async () => { for (const cb of callbacks) cb([{ contentRect: { width: 640 } } as ResizeObserverEntry], {} as ResizeObserver); });
-      const tabs = within(screen.getByTestId("work-board-status-tabs")).getAllByRole("tab");
+      const list = screen.getByTestId("work-board-status-tabs");
+      // The segmented track in its tab semantics: a sunken track with one raised plate (owner decision on #876).
+      expect(list.getAttribute("role")).toBe("tablist");
+      expect(list.getAttribute("data-depth")).toBe("sink");
+      expect(list.querySelector("[data-selection-plate]")?.getAttribute("data-depth")).toBe("raise");
+      const tabs = within(list).getAllByRole("tab");
       expect(tabs.length).toBe(4);
-      const open = tabs.filter((tab) => tab.getAttribute("aria-selected") === "true");
-      expect(open.length).toBe(1);
+      expect(tabs.filter((tab) => tab.getAttribute("aria-selected") === "true").length).toBe(1);
       for (const tab of tabs) {
-        const chosen = tab.getAttribute("aria-selected") === "true";
-        expect(classes(tab).includes("shadow-(--depth-raise)"), tab.textContent ?? "").toBe(chosen);
         expect(classes(tab), tab.textContent ?? "").toEqual(expect.arrayContaining(["data-drop-target:ring-2", "data-drop-target:ring-ring"]));
-        expect(tab.className).not.toMatch(/(?:^|\s)ring-|border-b-2/);
+        expect(tab.className).not.toMatch(/(?:^|\s)(?:ring-|shadow|border)/);
         expect(tab.hasAttribute("data-drop-enabled")).toBe(true);
+        expect(tab.getAttribute("data-board-stage")).not.toBeNull();
       }
       const closed = tabs.find((tab) => tab.getAttribute("aria-selected") !== "true");
       if (!closed) throw new Error("no closed tab");
       fireEvent.click(closed);
-      expect(within(screen.getByTestId("work-board-status-tabs")).getAllByRole("tab").filter((tab) => classes(tab).includes("shadow-(--depth-raise)")).length).toBe(1);
+      expect(closed.getAttribute("aria-selected")).toBe("true");
+      expect(within(list).getAllByRole("tab").filter((tab) => tab.getAttribute("aria-selected") === "true")).toEqual([closed]);
     } finally {
       vi.unstubAllGlobals();
     }

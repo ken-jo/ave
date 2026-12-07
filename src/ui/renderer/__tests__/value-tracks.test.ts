@@ -1,7 +1,8 @@
 /**
  * Value pickers are one primitive (docs/DESIGN.md, Depth: segmented and other value tracks). Each control below picks a
  * value in place, so it is a `Segmented` track with a raised thumb, not a row of outline and filled buttons with its own
- * keyboard code. Controls that swap a panel (they own a `tabpanel`) stay tab lists and are not listed here.
+ * keyboard code. Controls that swap a panel (they own a `tabpanel`) stay tab lists and are not listed here; a narrow board's
+ * stage tabs are the same track in its tab semantics (`semantics="tabs"`), pinned with the board's own tests.
  */
 import { describe, expect, it } from "vitest";
 import { readRepoFile } from "../../../__tests__/test-helpers.js";

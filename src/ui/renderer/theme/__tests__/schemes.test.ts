@@ -444,12 +444,19 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `danger badge label on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
       }
     });
-    it(`${scheme.id} sets a narrow board's open stage tab apart from the main panel it sits on`, () => {
-      // BoardStageTab: the open tab is the selection plate on the main panel; its words are the foreground.
+    it(`${scheme.id} sets a narrow board's stage tab track apart from the main panel, and its open tab apart from the track`, () => {
+      // BoardStageTabs: the segmented track in tab semantics (owner decision on #876). The track is the sink on the main panel;
+      // the open tab stands on the raise plate (its gradient from raise-top to raise-bottom) in that track; its words are the
+      // foreground, the others the muted foreground on the track.
       const { tokens, surfaces } = resolveTheme(scheme);
-      const plate = rgbHex(surfaces["selection-plate"]);
-      expect(contrastRatio(plate, rgbHex(surfaces["surface-main"])), "open tab apart from the main panel").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
-      expect(contrastRatio(rgbHex(tokens.foreground), plate), "open tab words").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      const track = rgbHex(surfaces.sink);
+      expect(contrastRatio(track, rgbHex(surfaces["surface-main"])), "tab track apart from the main panel").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      for (const stop of ["raise-top", "raise-bottom"] as const) {
+        const plate = rgbHex(surfaces[stop]);
+        expect(contrastRatio(plate, track), `open tab plate (${stop}) apart from the track`).toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+        expect(contrastRatio(rgbHex(tokens.foreground), plate), `open tab words on ${stop}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      expect(contrastRatio(rgbHex(tokens["muted-foreground"]), track), "closed tab words on the track").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
     });
     it(`${scheme.id} keeps the live run's steer bubble and steer field readable and their marks visible`, () => {
       // LiveRunPanel: a sent steer is the user bubble's plate (its words, the muted status and a dropped steer's danger); the
