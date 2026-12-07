@@ -334,14 +334,15 @@ describe("permission manager pipeline integration", () => {
       return { lexical: target, canonical: target, runtimePath: target, effect: "write" as const };
     };
     const targets = [path("notes.txt"), ...(tool === "apply_patch" ? [path("summary.txt")] : [])];
-    const check = (paths: typeof targets) => manager.checkDetailed(tool, "builtin", "write", undefined, {
-      headless: true, paths, fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
+    const check = (paths: typeof targets, approvalSurface: "interactive" | "unavailable" = "unavailable") => manager.checkDetailed(tool, "builtin", "write", undefined, {
+      ownerUnattended: true, approvalSurface, paths, fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
     });
     manager.setMode("default");
     expect(check(targets)).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
     expect(check([...targets.slice(0, -1), path("AGENTS.md")])).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     manager.setMode("strict");
     expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(check(targets, "interactive")).toMatchObject({ decision: "ask", pipelineRequest: { headless: false } });
   });
 
   it.each(["absolute", "relative", "dot segment"])("checks contained shell operands against an approved %s directory alias", (spelling) => {
@@ -363,11 +364,12 @@ describe("permission manager pipeline integration", () => {
     symlinkSync(outside, outsideLink, linkType);
     const configuredAlias = spelling === "relative" ? `./${relative(process.cwd(), alias)}` : spelling === "dot segment" ? `${fixture}/./approved-alias` : alias;
     const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
-      headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [configuredAlias],
+      ownerUnattended: true, approvalSurface: headless ? "unavailable" : "interactive",
+      nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [configuredAlias],
       ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
       shellExecution: { runsSandboxed: true, environmentSnapshot: {} },
     });
-    expect(check(alias, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(alias, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell", pipelineRequest: { headless: false } });
     expect(check(alias, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
     expect(check(approved, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
     expect(check(otherAlias, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });

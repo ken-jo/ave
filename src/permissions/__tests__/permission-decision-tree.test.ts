@@ -29,7 +29,7 @@ it("records both unattended decisions and retains every other table row", () => 
   const rows = tree.split("\n").filter(line => line.startsWith("|"));
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("1f01dc32ce2b02d153a8848a2029e831e4c68432e9a1d376c8eca146b7949220");
+    .toBe("965695b8c0231d7b08e32445b351f64aedd80e3c7ad3334f1791292e8cd4316a");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });

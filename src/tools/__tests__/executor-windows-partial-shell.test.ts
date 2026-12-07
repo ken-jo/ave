@@ -550,6 +550,13 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(latestDecision()).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
       await harness.run("git-read-away", command, { context: { ownerUnattended: true } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
+      const cardsBeforeHeadless = harness.cards.length;
+      expect((await harness.run("git-read-away-headless", command, { context: {
+        ownerUnattended: true, approvalSurface: "unavailable",
+      } }))?.is_error).toBe(true);
+      expect(latestDecision()).toMatchObject({ decision: "deny", reasonCode: "headless-host-rule-required" });
+      expect(harness.cards).toHaveLength(cardsBeforeHeadless);
+      expect(harness.execute).toHaveBeenCalledTimes(reads.length + 1);
       const session = "git-read-remote";
       await harness.run(session, command, { context: {
         remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), session),

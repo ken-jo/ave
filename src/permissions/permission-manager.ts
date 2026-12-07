@@ -2039,14 +2039,14 @@ export class PermissionManager {
     const gitBashVerifiedHost = gitBashHost && requestedRuleSubject?.dialect === "bash" && requestedRuleSubject.hostTerminal === undefined &&
       !context.disposableShellRoute && !context.shellExecution?.runsSandboxed && isVerifiedGitBashReadPlan(hostPlan);
     const autonomousHost = ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
-    const ownerRun = context.headless === true || context.ownerUnattended === true ||
+    const approvalUnavailable = context.headless === true || context.approvalSurface === "unavailable";
+    const headlessOwnerRun = context.headless === true || context.ownerUnattended === true && approvalUnavailable ||
       turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
-    const headlessShellExecution = ownerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
+    const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
     const headlessProjectEdit = category === "write" &&
-      isProjectFileEdit({ name: toolName, source }) && (ownerRun || unattended !== undefined);
-    const headless = context.headless === true || context.approvalSurface === "unavailable" ||
-      autonomousHost || headlessShellExecution || headlessProjectEdit;
+      isProjectFileEdit({ name: toolName, source }) && (headlessOwnerRun || unattended !== undefined);
+    const headless = approvalUnavailable || autonomousHost || headlessShellExecution || headlessProjectEdit;
     const hostCwd = gitBashHost || hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {

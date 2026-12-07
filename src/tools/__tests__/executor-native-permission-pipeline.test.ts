@@ -1105,7 +1105,7 @@ describe("native invocation permission evidence", () => {
   it.each([
     { scope: "session", change: "none" }, { scope: "always", change: "none" },
     { scope: "session", change: "unrelated-folder" }, { scope: "session", change: "deny-rule" },
-    { scope: "session", change: "protected-target" }, { scope: "session", change: "unattended-owner" },
+    { scope: "session", change: "protected-target" }, { scope: "session", change: "owner-away-no-approver" },
   ] as const)("checks the exact outside write after native $scope folder approval with $change", async ({ scope, change }) => {
     manager.setMode("auto");
     const classify = vi.fn(() => ({ level: "high" as const, reason: "The outside write needs consent" }));
@@ -1138,10 +1138,12 @@ describe("native invocation permission evidence", () => {
     }, denyDirectory: async () => { throw new Error("No directory removal was requested"); } };
     const realExecutor = new ToolExecutor(registry, hookRunner, manager, undefined, gate, hooks, undefined, () => lifecycle);
     const execute = vi.spyOn(writeTool, "execute");
-    const options = { sessionId, executionCwd: project, permissionContext: { trustOrigin: "llm-tool-arg" as const, ownerUnattended: change === "unattended-owner", additionalDirectories: [], getAdditionalDirectories: () => directories,
+    const options = { sessionId, executionCwd: project, permissionContext: { trustOrigin: "llm-tool-arg" as const,
+      ...(change === "owner-away-no-approver" ? { ownerUnattended: true, approvalSurface: "unavailable" as const } : {}),
+      additionalDirectories: [], getAdditionalDirectories: () => directories,
       onSessionDirectoryGrant: (directory: string) => { directories = [...new Set([...directories, directory])]; } } };
     const initial = await realExecutor.executeConversationBatch([{ id: "outside-folder-resume", name: "write_file", input: { path, content: "approved exact effect" } }], { ...options, rationaleRuntime: coordinator });
-    if (change === "unattended-owner") {
+    if (change === "owner-away-no-approver") {
       expect(initial.outcome).not.toBe("rationale-required");
       expect(classify).not.toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();
