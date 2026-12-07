@@ -1,0 +1,60 @@
+// @vitest-environment jsdom
+/**
+ * The depth roles the primitives own (docs/DESIGN.md, Depth): what the user types into is a recess, and its focus is the
+ * 2px foreground outline, drawn at once. The ring utilities are gone from these primitives: a ring rides the same
+ * box-shadow as the depth, so it would compete with the recess and could ride a transition.
+ */
+import "../../../../test/renderer/setup.js";
+import { render } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { Input } from "../input.js";
+import { Textarea } from "../textarea.js";
+import { NativeSelect } from "../native-select.js";
+import { Select, SelectTrigger, SelectValue } from "../select.js";
+
+const classes = (element: Element | null | undefined) => (element?.getAttribute("class") ?? "").split(/\s+/);
+
+/** The owner's focus: a 2px outline in the ring colour (the foreground), offset from the edge, with no ring and no fade. */
+function expectOutlineFocus(cls: string[]) {
+  for (const token of ["focus-visible:outline-2", "focus-visible:outline-offset-2", "focus-visible:outline-ring"]) expect(cls).toContain(token);
+  expect(cls.filter((token) => /ring/.test(token) && token !== "focus-visible:outline-ring")).toEqual([]);
+  expect(cls).not.toContain("focus-visible:outline-none");
+  expect(cls.filter((token) => /^transition(?:-colors|-all)?$/.test(token))).toEqual([]);
+}
+
+/** A recess: the sink ground and shadow, no drawn border, and the census marks. */
+function expectSink(element: Element | null | undefined, role: string) {
+  const cls = classes(element);
+  expect(cls).toContain("bg-sink");
+  expect(cls).toContain("shadow-(--depth-sink)");
+  expect(cls.filter((token) => /^(?:[a-z-]+:)*border(?:-|$)/.test(token) && !/^border-0$/.test(token))).toEqual([]);
+  expect(element?.getAttribute("data-depth")).toBe("sink");
+  expect(element?.getAttribute("data-depth-role")).toBe(role);
+  expectOutlineFocus(cls);
+}
+
+describe("input primitives are recessed", () => {
+  it("draws the text input, the textarea, the native select and the select trigger as a sink with an outline focus", () => {
+    const { container } = render(
+      <div>
+        <Input aria-label="name" />
+        <Textarea aria-label="notes" />
+        <NativeSelect aria-label="sound"><option>a</option></NativeSelect>
+        <Select><SelectTrigger aria-label="model"><SelectValue placeholder="pick" /></SelectTrigger></Select>
+      </div>,
+    );
+    expectSink(container.querySelector("input"), "input");
+    expectSink(container.querySelector("textarea"), "input");
+    expectSink(container.querySelector("select"), "input");
+    expectSink(container.querySelector("[data-slot='select-trigger']"), "input");
+  });
+
+  it("lets a field that sits inside another recess drop its own, so there is never a recess in a recess", () => {
+    const { container } = render(<Textarea aria-label="inner" className="border-0 bg-transparent shadow-none" data-depth={undefined} data-depth-role={undefined} />);
+    const area = container.querySelector("textarea");
+    expect(classes(area)).toContain("shadow-none");
+    expect(classes(area)).not.toContain("shadow-(--depth-sink)");
+    expect(classes(area)).not.toContain("bg-sink");
+    expect(area?.hasAttribute("data-depth")).toBe(false);
+  });
+});

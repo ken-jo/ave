@@ -317,10 +317,13 @@ instead of cutting. `schemes.test.ts` asserts the shared layout.
 
 Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)` or
 `shadow-depth-*`) or a cva variant that uses them, never through a raw CSS `box-shadow` on a
-focusable element. Tailwind composes `ring-*` and `shadow-*` into one `box-shadow`, so
-`focus-visible:ring-2 ring-ring` stays a 2px foreground ring on top of any depth, and a raw element
-keeps the global 2px focus outline. A raw `box-shadow: var(--depth-*)` would silently replace the
-ring.
+focusable element. A raw `box-shadow: var(--depth-*)` would silently replace any ring.
+
+The focus indicator of a depth primitive (the fields, the select trigger, buttons, toggles,
+slider thumbs, segmented options) and of the composer well is the outline, not a ring:
+`focus-visible:outline-2 outline-offset-2 outline-ring`, a 2px foreground line drawn at once.
+The outline never sits in a `transition-property`, so it cannot fade in or ride a press, and it
+leaves the box-shadow to the depth alone. A raw element keeps the global 2px focus outline.
 
 ### Depth roles
 

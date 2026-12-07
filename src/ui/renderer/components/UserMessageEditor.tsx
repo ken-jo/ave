@@ -28,6 +28,8 @@ export function UserMessageEditor({
       <Textarea
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
+        data-depth={undefined}
+        data-depth-role={undefined}
         className="min-h-[60px] resize-none border-0 bg-transparent p-0 text-body-sm text-message-user-foreground shadow-none placeholder:text-message-user-muted focus-visible:ring-0 focus-visible:ring-offset-0"
         autoFocus
       />
