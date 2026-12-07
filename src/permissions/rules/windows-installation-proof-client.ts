@@ -2,6 +2,7 @@ import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
+import { logPermissionEvent, permissionLogDigestId } from "../../lib/permission-log.js";
 import { getHostResources } from "../../main/host-resources.js";
 import { mainDir } from "../../main/main-paths.js";
 import { windowsVerifiedExecutable, type VerifiedExecutable } from "../../shared/verified-executable.js";
@@ -86,6 +87,7 @@ function refuse(id: number, reason: WindowsInstallationProofRefusal): void {
   if (request === undefined) return;
   release(id, request);
   lastRefusal = reason;
+  logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: reason }, "warn");
   request.settle(null);
 }
 
@@ -132,8 +134,11 @@ function residentWorker(): Worker {
 
 function requestProof(installation: WindowsInstallation, validationOf?: number): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
   const id = nextRequestId++;
+  const candidateId = permissionLogDigestId(JSON.stringify([installation.executable, installation.roots]));
+  logPermissionEvent("windows_installation_proof", { phase: "start", proofRequestId: id, candidateId, validationOf });
   if (missingEntry !== undefined && missingEntry === workerEntry()) {
     lastRefusal = "worker-entry-missing";
+    logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: lastRefusal }, "warn");
     return { id, reply: Promise.resolve(null) };
   }
   let worker: Worker;
@@ -141,6 +146,7 @@ function requestProof(installation: WindowsInstallation, validationOf?: number):
     worker = residentWorker();
   } catch {
     lastRefusal = "worker-unavailable";
+    logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: lastRefusal }, "warn");
     return { id, reply: Promise.resolve(null) };
   }
   const reply = new Promise<{ identity: string | null; elapsedMs: number } | null>((settle) => {
@@ -160,21 +166,35 @@ function requestProof(installation: WindowsInstallation, validationOf?: number):
   return { id, reply };
 }
 
+function logProofVerdict(id: number, elapsedMs: number, reasonCode?: string): void {
+  logPermissionEvent("windows_installation_proof", {
+    phase: reasonCode === undefined ? "settle" : "failure", proofRequestId: id, elapsedMs, reasonCode,
+  }, reasonCode === undefined ? "info" : "warn");
+}
+
 function startProof(key: string, installation: WindowsInstallation, fingerprint: string): void {
   const { id, reply } = requestProof(installation);
   proofs.set(key, { fingerprint, state: "pending", id });
   void reply.then(async (result) => {
     const entry = proofs.get(key);
-    if (entry?.state !== "pending" || entry.id !== id) return;
+    if (entry?.state !== "pending" || entry.id !== id) {
+      if (result !== null) logProofVerdict(id, result.elapsedMs, "superseded");
+      return;
+    }
     // A transport failure is no verdict: the next request starts a new proof.
     if (result === null || await installationFingerprint(installation) !== fingerprint) {
       if (proofs.get(key) === entry) proofs.delete(key);
+      if (result !== null) logProofVerdict(id, result.elapsedMs, "fingerprint-changed");
       return;
     }
-    if (proofs.get(key) !== entry) return;
+    if (proofs.get(key) !== entry) {
+      logProofVerdict(id, result.elapsedMs, "superseded");
+      return;
+    }
     proofs.set(key, result.identity === null
       ? { fingerprint, state: "refused", elapsedMs: result.elapsedMs }
       : { fingerprint, state: "ready", id, identity: result.identity, elapsedMs: result.elapsedMs });
+    logProofVerdict(id, result.elapsedMs, result.identity === null ? "installation-refused" : undefined);
   });
 }
 
@@ -197,8 +217,13 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
       const stillCurrent = () => proofs.get(key) === entry && installationFingerprintSync(candidate) === fingerprint;
       const revalidate = async () => {
         if (!stillCurrent()) return false;
-        const result = await requestProof(candidate, entry.id).reply;
-        if (result?.identity === entry.identity && stillCurrent()) return true;
+        const { id, reply } = requestProof(candidate, entry.id);
+        const result = await reply;
+        if (result?.identity === entry.identity && stillCurrent()) {
+          logProofVerdict(id, result.elapsedMs);
+          return true;
+        }
+        if (result !== null) logProofVerdict(id, result.elapsedMs, "validation-refused");
         if (proofs.get(key) === entry) proofs.delete(key);
         return false;
       };

@@ -649,9 +649,10 @@ describe("shared builtin file-write path memory", () => {
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, second, SESSION)).toBeNull();
   });
 
-  it.runIf(process.platform === "win32")("prefers the original project approval and its risk evidence", async () => {
-    const path = join(TEST_HOME, "Note.txt").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
-    const identity = pathMemory(path);
+  it.runIf(process.platform === "win32")("prefers the project approval and its risk evidence across drive spellings", async () => {
+    const path = join(TEST_HOME, "Note.txt").replace(/^[a-z]:/u, drive => drive.toUpperCase());
+    const lowerPath = path.replace(/^[A-Z]:/u, drive => drive.toLowerCase());
+    const identity = pathMemory(lowerPath);
     if (identity.memoryKey === undefined) throw new Error("Fixture write identity is unavailable");
     const originalArgs = '{"content":"project approval"}';
     await recordApproval("write_file", originalArgs, "builtin", {
@@ -665,9 +666,40 @@ describe("shared builtin file-write path memory", () => {
       verdictAtApproval: "medium",
     });
     __resetSessionStoreForTest();
-    const hit = await lookupUserDecision("write_file", originalArgs, "builtin", "user-keyboard", identity, TEST_HOME, SESSION);
-    expect(hit).toMatchObject({ scope: "persistent", verdictAtApproval: "medium", riskCeilingAtApproval: "low" });
-    expect(hit && isExactArgsDecision(hit, originalArgs, "write_file")).toBe(true);
+    for (const spelling of [lowerPath, path]) {
+      const hit = await lookupUserDecision("write_file", originalArgs, "builtin", "user-keyboard", pathMemory(spelling), TEST_HOME, SESSION);
+      expect(hit).toMatchObject({ scope: "persistent", verdictAtApproval: "medium", riskCeilingAtApproval: "low" });
+      expect(hit && isExactArgsDecision(hit, originalArgs, "write_file")).toBe(true);
+    }
+  });
+
+  it.runIf(process.platform === "win32").each([
+    ["persistent", "allow"], ["global", "allow"],
+    ["persistent", "deny"], ["global", "deny"],
+  ] as const)("honors a lowercase-drive %s %s for an uppercase-drive request", async (scope, decision) => {
+    const home = TEST_HOME.replace(/^[a-z]:/u, drive => drive.toUpperCase());
+    const path = join(home, "Note.txt");
+    const { memoryKey } = pathMemory(path.replace(/^[A-Z]:/u, drive => drive.toLowerCase()));
+    const approval = {
+      ...allow, scope, sessionId: undefined,
+      ...(scope === "persistent" ? { workingDirectoryIdentity: captureApprovalWorkingDirectory(home).identity } : {}),
+    };
+    const savedArgs = '{"content":"lowercase drive approval"}';
+    await recordApproval("write_file", savedArgs, "builtin", {
+      ...approval, decision, approvalCacheKey: { memoryKey },
+    });
+    const requestArgs = '{"content":"new write"}';
+    const identity = pathMemory(path);
+    if (decision === "deny") {
+      await recordApproval("write_file", requestArgs, "builtin", { ...approval, approvalCacheKey: identity });
+    }
+    __resetSessionStoreForTest();
+
+    const hit = await lookupUserDecision("write_file", requestArgs, "builtin", "user-keyboard", identity, home, SESSION);
+    expect(hit).toMatchObject({ scope, decision });
+    expect(hit && isExactArgsDecision(hit, savedArgs, "write_file")).toBe(true);
+    const caseDistinctIdentity = pathMemory(join(home, "note.txt"));
+    expect(await lookupUserDecision("write_file", requestArgs, "builtin", "user-keyboard", caseDistinctIdentity, home, SESSION)).toBeNull();
   });
 
   it.runIf(process.platform === "win32").each(["case-distinct", "unresolvable"] as const)(
@@ -701,6 +733,29 @@ describe("shared builtin file-write path memory", () => {
       __resetSessionStoreForTest();
       const hit = await lookupUserDecision("write_file", '{}', "builtin", "user-keyboard", writeMemory, TEST_HOME, SESSION);
       expect(hit).toMatchObject({ scope: "persistent", decision: "allow" });
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["persistent", "global"] as const)(
+    "honors a lowercase-drive per-tool deny against a shared allow at %s scope",
+    async (scope) => {
+      const path = join(TEST_HOME, "Note.txt").replace(/^[a-z]:/u, drive => drive.toUpperCase());
+      const lowerPath = path.replace(/^[A-Z]:/u, drive => drive.toLowerCase());
+      const approval = {
+        ...allow, scope, sessionId: undefined,
+        ...(scope === "persistent" ? { workingDirectoryIdentity: captureApprovalWorkingDirectory(TEST_HOME).identity } : {}),
+      };
+      await recordApproval("edit_file", '{"oldText":"a"}', "builtin", {
+        ...approval, decision: "deny", approvalCacheKey: pathMemory(lowerPath, "edit_file"),
+      });
+      const { memoryKey } = pathMemory(lowerPath);
+      await recordApproval("write_file", '{"content":"b"}', "builtin", {
+        ...approval, approvalCacheKey: { memoryKey },
+      });
+      __resetSessionStoreForTest();
+
+      const hit = await lookupUserDecision("edit_file", '{"oldText":"b"}', "builtin", "user-keyboard", pathMemory(path), TEST_HOME, SESSION);
+      expect(hit).toMatchObject({ scope, decision: "deny", toolName: "edit_file" });
     },
   );
 

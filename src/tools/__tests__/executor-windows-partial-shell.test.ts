@@ -5,12 +5,12 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => ({ ...(await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()) }));
 vi.mock("../../permissions/sandbox-process-home.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedSandboxProcessHome(await original()));
 // Windows git reads: the installation proofs answer as the case sets them (the worker walk has its own suite), and drive facts are injected.
-const windowsGitFacts = vi.hoisted(() => ({ proven: false, current: true, localDrive: true }));
+const windowsGitFacts = vi.hoisted(() => ({ proven: false, current: true, localDrive: true, proofScope: "" }));
 vi.mock("../../permissions/rules/windows-installation-proof-client.js", () => ({
   provenWindowsInstallation: async (candidates: readonly { executable: string }[]) => {
     const candidate = candidates[0];
     return !windowsGitFacts.proven || candidate === undefined ? null
-      : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`, stillCurrent: () => windowsGitFacts.current,
+      : Object.freeze({ executable: candidate.executable, proof: `test#${windowsGitFacts.proofScope}#${candidate.executable}`, stillCurrent: () => windowsGitFacts.current,
         revalidate: async () => windowsGitFacts.current, assertStillValid: () => {
           if (!windowsGitFacts.current) throw new Error("Verified executable changed before spawn");
         } });
@@ -213,7 +213,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   afterEach(() => {
     _resetAveHomePrivacyForTest();
-    Object.assign(windowsGitFacts, { proven: false, current: true, localDrive: true });
+    Object.assign(windowsGitFacts, { proven: false, current: true, localDrive: true, proofScope: "" });
     setWindowsDriveTypeForTest();
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
@@ -751,6 +751,48 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
     } finally {
+      harness.dispose();
+      await cleanupTmpDir(join(harness.project, ".git"));
+    }
+  });
+
+  it.skipIf(!PROVEN_WINDOWS_GIT).each([
+    { firstVersion: new Error("Version probe timed out"), secondDecision: "allow", secondReason: "verified-host-read", probeCount: 2 },
+    { firstVersion: "git version 2.55.0.windows.1\n", secondDecision: "ask", secondReason: "sandbox-unavailable", probeCount: 1 },
+  ] as const)("decides $secondDecision on the next verified read after probing $firstVersion", async ({
+    firstVersion, secondDecision, secondReason, probeCount,
+  }) => {
+    const harness = gitBashHarness();
+    const actualExecFile = childProcess.execFile;
+    let versionProbes = 0;
+    const probe = vi.spyOn(childProcess, "execFile").mockImplementation(((...args: Parameters<typeof actualExecFile>) => {
+      const [executable, argv] = args;
+      if (executable !== WINDOWS_BASH || !Array.isArray(argv) || !argv[3]?.endsWith("'--version'")) return actualExecFile(...args);
+      const callback = args.at(-1) as (error: Error | null, stdout: string, stderr: string) => void;
+      const reply = ++versionProbes === 1 ? firstVersion : "git version 2.56.1.windows.1\n";
+      setImmediate(() => typeof reply === "string" ? callback(null, reply, "") : callback(reply, "", ""));
+      return {} as childProcess.ChildProcess;
+    }) as typeof actualExecFile);
+    try {
+      const init = spawnSync(WINDOWS_GIT, ["init", "-q", "-b", "main", "--template="], {
+        cwd: harness.project, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: testRoot },
+      });
+      expect(init.status, init.stderr).toBe(0);
+      stabilizeFixtureAncestorStats(harness.project);
+      onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
+      Object.assign(windowsGitFacts, { proven: true, proofScope: harness.project });
+      const check = vi.spyOn(harness.manager, "checkDetailed");
+      const run = () => harness.run("git-version-probe", "git log --oneline -n 1");
+      await run();
+      expect(check.mock.results.at(-1)?.value).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+      expect(harness.cards).toHaveLength(1);
+      expect(versionProbes).toBe(1);
+      await run();
+      expect(check.mock.results.at(-1)?.value).toMatchObject({ decision: secondDecision, reasonCode: secondReason });
+      expect(harness.cards).toHaveLength(secondDecision === "allow" ? 1 : 2);
+      expect(versionProbes).toBe(probeCount);
+    } finally {
+      probe.mockRestore();
       harness.dispose();
       await cleanupTmpDir(join(harness.project, ".git"));
     }

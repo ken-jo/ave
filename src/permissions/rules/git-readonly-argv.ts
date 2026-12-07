@@ -227,12 +227,17 @@ export const GIT_VERSION_FLOOR = Object.freeze({ major: 2, minor: 54 });
 const WINDOWS_GIT_VERSION = Object.freeze({ major: 2, minor: 56 });
 
 export function isSupportedGitVersion(output: string, platform: NodeJS.Platform = process.platform): boolean {
+  return gitVersionSupport(output, platform) === true;
+}
+
+/** Undefined means the reply did not identify a version on this platform. */
+export function gitVersionSupport(output: string, platform: NodeJS.Platform = process.platform): boolean | undefined {
   if (platform === "win32") {
     const match = /^git version (0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.windows\.([1-9][0-9]{0,3})(?:\r?\n)?$/.exec(output);
-    return match !== null && match[0] === output
-      && Number(match[1]) === WINDOWS_GIT_VERSION.major && Number(match[2]) === WINDOWS_GIT_VERSION.minor;
+    if (match === null || match[0] !== output) return undefined;
+    return Number(match[1]) === WINDOWS_GIT_VERSION.major && Number(match[2]) === WINDOWS_GIT_VERSION.minor;
   }
   const match = /^git version (0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})(?:\r?\n)?$/.exec(output);
-  if (match === null || match[0] !== output) return false;
+  if (match === null || match[0] !== output) return undefined;
   return Number(match[1]) === GIT_VERSION_FLOOR.major && Number(match[2]) >= GIT_VERSION_FLOOR.minor;
 }

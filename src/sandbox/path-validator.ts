@@ -10,7 +10,7 @@ import {
   windowsSharePath, withLocalityDecision,
 } from "../shared/local-path-io.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
-import { admitWindowsLookupPaths, windowsObligationsApply } from "../permissions/admitted-obligation.js";
+import { type AdmittedObligation, admitWindowsLookupPaths, windowsObligationsApply } from "../permissions/admitted-obligation.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import {
   basename,
@@ -34,7 +34,10 @@ export function validateSandboxPath(
   extraAllowed: string[] = [],
 ): SandboxValidationResult {
   try {
-    return withLocalityDecision(() => validateInDecision(path, cwd, extraAllowed));
+    return withLocalityDecision(() => {
+      const authorities = shareAuthorities(cwd, extraAllowed);
+      return validateInDecision(path, cwd, extraAllowed, () => authorities);
+    });
   } catch (error) {
     // Resolution failures, disappearing entries, and process-backed links cannot authorize access.
     if (error instanceof PathResolutionError) {
@@ -44,17 +47,22 @@ export function validateSandboxPath(
   }
 }
 
-function validateInDecision(path: string, cwd: string, extraAllowed: readonly string[]): SandboxValidationResult {
-  const authorities = shareAuthorities(cwd, extraAllowed);
-  const resolved = canonicalizeInDecision(path, authorities);
-  const resolvedCwd = canonicalizeInDecision(cwd, authorities);
+function validateInDecision(
+  path: string,
+  cwd: string,
+  extraAllowed: readonly string[],
+  authorities: () => readonly string[],
+  pinned?: ReadonlyMap<string, AdmittedObligation>,
+): SandboxValidationResult {
+  const resolved = canonicalizeInDecision(path, authorities, pinned);
+  const resolvedCwd = canonicalizeInDecision(cwd, authorities, pinned);
 
   if (isWithin(resolvedCwd, resolved)) {
     return { allowed: true, reason: "" };
   }
 
   for (const allowed of extraAllowed) {
-    const resolvedAllowed = canonicalizeInDecision(expandLeadingTilde(allowed), authorities);
+    const resolvedAllowed = canonicalizeInDecision(expandLeadingTilde(allowed), authorities, pinned);
     if (isWithin(resolvedAllowed, resolved)) {
       return { allowed: true, reason: "" };
     }
@@ -166,22 +174,45 @@ export function pinSandboxLookups(paths: readonly string[]): void {
   admitWindowsLookupPaths(local, "preview");
 }
 
+/** Prove the required operand and cwd lookups together. Extra roots are resolved in boundary order when reached. */
+export function validateSandboxPaths(paths: readonly string[], cwd: string, extraAllowed: readonly string[]): boolean {
+  if (paths.length === 0) return true;
+  try {
+    return withLocalityDecision(() => {
+      const local = windowsObligationsApply()
+        ? [...paths, cwd].map(path => pathResolve(expandLeadingTilde(path))).filter(path => windowsSharePath(path) === undefined)
+        : [];
+      const pinned = local.length === 0 ? undefined : admitWindowsLookupPaths(local, "preview");
+      if (pinned !== undefined && local.some(path => !pinned.has(path))) return false;
+      const authorities = () => shareAuthorities(cwd, extraAllowed);
+      return paths.every(path => validateInDecision(path, cwd, extraAllowed, authorities, pinned).allowed);
+    });
+  } catch (error) {
+    if (error instanceof PathResolutionError) return false;
+    throw error;
+  }
+}
+
 /** How one spelling may be looked up: following its names, or inspecting its own entry. */
 interface Lookups {
   follow(path: string): LocalPathVerdict;
   entry(path: string): LocalPathVerdict;
 }
 
-function canonicalizeInDecision(path: string, authorities: readonly string[]): string {
+function canonicalizeInDecision(
+  path: string,
+  authorities: () => readonly string[],
+  pinned?: ReadonlyMap<string, AdmittedObligation>,
+): string {
   const absolute = pathResolve(expandLeadingTilde(path));
   if (windowsObligationsApply()) {
     const share = windowsSharePath(absolute);
     if (share !== undefined) {
-      const resolved = resolveAuthorizedShare(share, authorities);
+      const resolved = resolveAuthorizedShare(share, authorities());
       if (resolved === undefined) throw new PathResolutionError("cannot resolve sandbox path (outside its share authority)");
       return resolved;
     }
-    const local = admitWindowsLookupPaths([absolute], "preview").get(absolute);
+    const local = pinned?.get(absolute) ?? admitWindowsLookupPaths([absolute], "preview").get(absolute);
     if (local === undefined) throw new PathResolutionError("cannot prove a local sandbox path");
     return local.target;
   }

@@ -14,12 +14,12 @@ import { literalShellWord, parseShellFloorCommand } from "./rules/shell-exfiltra
 import { literalStandalonePowerShellArgv, parsePowerShellCommand, type ParsedPowerShellCommand } from "./rules/powershell-exfiltration.js";
 import type { ParsedShellCommand } from "./rules/shell-prefix-policy.js";
 import { bindVerifiedArgvProof } from "./rules/verified-argv-authority.js";
-import { gitReadOnlyEnvironment, gitReadOnlyGlobalArguments, isSupportedGitVersion, readOnlyGitArguments } from "./rules/git-readonly-argv.js";
+import { gitReadOnlyEnvironment, gitReadOnlyGlobalArguments, gitVersionSupport, readOnlyGitArguments } from "./rules/git-readonly-argv.js";
 import { inspectGitRepositoryAsync } from "./rules/git-repository-inspection-client.js";
 import { provenWindowsInstallation, type ProvenWindowsInstallation } from "./rules/windows-installation-proof-client.js";
 import { inspectGitStatusIndex } from "./rules/git-status-inputs.js";
 import { localReadArguments, localUtilityCandidates, powerShellReadArguments, powerShellReadName, type VerifiedReadTarget } from "./rules/verified-local-read-argv.js";
-import { inspectVerifiedReadInputs, type VerifyReadPath } from "./rules/verified-read-inputs.js";
+import { inspectVerifiedReadInputs, type VerifyReadPaths } from "./rules/verified-read-inputs.js";
 import { proveVerifiedLauncherArgv } from "./rules/verified-launcher-argv.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { encodedPowerShellExecutionReason } from "./rules/powershell-encoded-command.js";
@@ -35,11 +35,11 @@ interface VerifiedState {
   readonly plan: VerifiedNativePlan;
   readonly executionPlan?: HostShellExecutionPlan;
 }
-interface HostReadOptions { readonly canRead: VerifyReadPath }
+interface HostReadOptions { readonly canRead: VerifyReadPaths }
 
 const issued = new WeakMap<VerifiedShellCommand, VerifiedState>();
 const repositoryProbeResults = new WeakMap<VerifiedShellCommand, boolean>();
-const gitVersions = new Map<string, Promise<boolean>>();
+const gitVersions = new Map<string, Promise<boolean | undefined>>();
 const REPOSITORY_RESULT_REFUSAL = "Read-only Git output discarded: repository metadata changed during execution.";
 const VERIFIED_READ_REFUSAL = "Verified read refused: the inspected inputs changed.";
 const OWNED_READ_ENVIRONMENT = Object.freeze({ PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" });
@@ -56,17 +56,16 @@ function ownedBashArguments(args: readonly string[]): string[] {
   return ["--noprofile", "--norc", "-c", args.map(quoteBashWord).join(" ")];
 }
 
-/** Any launch, exit, timeout, output-limit or parse failure is an unsupported version. */
-function probeGitVersion(executable: string, env: Record<string, string>, bashExecutable?: string): Promise<boolean> {
-  return new Promise<boolean>((resolveVersion, reject) => {
+function probeGitVersion(executable: string, env: Record<string, string>, bashExecutable?: string): Promise<boolean | undefined> {
+  return new Promise<boolean | undefined>((resolveVersion) => {
     execFile(bashExecutable ?? executable,
       bashExecutable === undefined ? ["--version"] : ownedBashArguments([executable, "--version"]), {
       encoding: "utf8", cwd: dirname(executable), env,
       timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, maxBuffer: 4096,
     }, (error, stdout) => {
-      try { resolveVersion(error === null && isSupportedGitVersion(stdout)); } catch (parseError) { reject(parseError); }
+      resolveVersion(error === null ? gitVersionSupport(stdout) : undefined);
     });
-  }).catch(() => false);
+  }).catch(() => undefined);
 }
 
 async function statusHeadIsSupported(run: (args: readonly string[]) => ReturnType<typeof runWorkspaceGitProbe>, signal?: AbortSignal): Promise<boolean> {
@@ -146,7 +145,11 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (supported === undefined) {
     try { assertExecutableCurrent?.(); } catch { return undefined; }
     supported = probeGitVersion(executable,
-      windowsRoute ? ownedEnvironment : gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile), windowsRoute?.bash.executable);
+      windowsRoute ? ownedEnvironment : gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile), windowsRoute?.bash.executable)
+      .then(verdict => {
+        if (verdict === undefined) gitVersions.delete(versionKey);
+        return verdict;
+      });
     gitVersions.set(versionKey, supported);
   }
   if (!(await supported) || signal?.aborted) return undefined;

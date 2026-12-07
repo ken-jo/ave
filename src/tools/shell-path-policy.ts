@@ -7,7 +7,8 @@ import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
 import { commandLeaf, effectiveShellWords, namesCommandPath, stripCommandPath } from "../shared/shell-effective-command.js";
 import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
-import { pinSandboxLookups, validateSandboxPath } from "../sandbox/path-validator.js";
+import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
+import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
@@ -103,6 +104,19 @@ export function findResolvedShellPathViolation(
   blockReadsOutsideWorkingDirectories: boolean,
   canonicalize: (path: string) => string = canonicalizePathForMatch,
 ): ShellPathPolicyViolation | null {
+  const admission = checkResolvedShellPathAdmission(absolute, label, effect, canonicalize);
+  if (admission !== undefined) return admission;
+  if (!pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) return null;
+  return checkShellPathBoundary(absolute, label, sandboxRoot, extraAllowedDirectories);
+}
+
+// A null result admits an exempt read; undefined leaves containment to the caller.
+function checkResolvedShellPathAdmission(
+  absolute: string,
+  label: string,
+  effect: PathEffect,
+  canonicalize: (path: string) => string,
+): ShellPathPolicyViolation | null | undefined {
   const nativeViolation = windowsShellPathViolation(absolute, label, effect, canonicalize);
   if (nativeViolation) return nativeViolation;
   const canonicalPath = caseFoldForMatch(canonicalize(absolute));
@@ -117,7 +131,15 @@ export function findResolvedShellPathViolation(
   }
   if (effect === "read" && isConfiguredSessionReadPath(canonicalPath)) return null;
   if (effect === "read" && isHostScriptReadPath(absolute)) return null;
-  if (!pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) return null;
+  return undefined;
+}
+
+function checkShellPathBoundary(
+  absolute: string,
+  label: string,
+  sandboxRoot: string,
+  extraAllowedDirectories: readonly string[],
+): ShellPathPolicyViolation | null {
   const check = validateSandboxPath(absolute, sandboxRoot, [...extraAllowedDirectories]);
   if (!check.allowed) {
     return {
@@ -128,6 +150,25 @@ export function findResolvedShellPathViolation(
     };
   }
   return null;
+}
+
+/** Judge a traversal batch with fresh locality facts and only pin operands that need confinement. */
+export function canReadVerifiedShellPaths(
+  paths: readonly VerifiedReadPath[],
+  sandboxRoot: string,
+  extraAllowedDirectories: readonly string[],
+  blockReadsOutsideWorkingDirectories: boolean,
+): boolean {
+  return withLocalityDecision(() => {
+    const confined: string[] = [];
+    for (const path of paths) {
+      const { lexical, physical } = path;
+      const admission = checkResolvedShellPathAdmission(physical, lexical, "read", name => name === lexical ? physical : name);
+      if (admission) return false;
+      if (admission === undefined && pathEffectIsConfined("read", blockReadsOutsideWorkingDirectories)) confined.push(physical);
+    }
+    return validateSandboxPaths(confined, sandboxRoot, extraAllowedDirectories);
+  });
 }
 
 // Recursive refusal must offer an equivalent scoped alternative or name missing capability without silently narrowing the request.

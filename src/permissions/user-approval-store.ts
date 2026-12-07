@@ -137,14 +137,14 @@ export function approvalCacheKeyIdentity(
       throw new Error("Tool approval memory identity does not match its scope");
     }
   }
+  const fileWriteKey = (path: string): string =>
+    FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path }, executionPlan: null });
   const fileWritePath = process.platform === "win32" && memory.scope.kind === "path"
-    && memory.key.startsWith(FILE_WRITE_MEMORY_PREFIX) ? memory.scope.path : undefined;
-  const canonicalPath = fileWritePath === undefined ? undefined : uppercaseDriveLetter(fileWritePath);
-  const canonicalMemoryKey = canonicalPath === undefined || canonicalPath === fileWritePath ? undefined
-    : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: canonicalPath }, executionPlan: null });
-  const lowercasePath = fileWritePath?.replace(/^[A-Z]:(?=[/\\])/u, (drive) => drive.toLowerCase());
-  const lowercaseDriveMemoryKey = lowercasePath === undefined || lowercasePath === fileWritePath ? undefined
-    : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: lowercasePath }, executionPlan: null });
+    && memory.key === fileWriteKey(memory.scope.path) ? memory.scope.path : undefined;
+  const driveVariantKey = (path: string | undefined): string | undefined =>
+    path === undefined || path === fileWritePath ? undefined : fileWriteKey(path);
+  const canonicalMemoryKey = driveVariantKey(fileWritePath === undefined ? undefined : uppercaseDriveLetter(fileWritePath));
+  const lowercaseDriveMemoryKey = driveVariantKey(fileWritePath?.replace(/^[A-Z]:(?=[/\\])/u, (drive) => drive.toLowerCase()));
   return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
     ...(canonicalMemoryKey === undefined ? {} : { canonicalMemoryKey }),
     ...(lowercaseDriveMemoryKey === undefined ? {} : { lowercaseDriveMemoryKey }),
@@ -472,22 +472,24 @@ export async function lookupUserDecision(
   const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey, workingDirectoryIdentity);
   // Rows that may only ever restrict this lookup, never allow it: - the unscoped key: existing unscoped denials retain their original scope and precedence; no legacy allow is migrated or widened. - for a target-wide identity, the rows the same invocation has under the args(+policy key) formula. An exact deny saved before the tool opted in keeps blocking; an old allow (identical-input only) is ignored.
   const denyOnlyKeys = new Set<string>();
+  const legacyFileWriteMemoryKey = (memoryKey: string): string =>
+    `${toolName}:${memoryKey.slice(FILE_WRITE_MEMORY_PREFIX.length)}`;
+  const memoryKeyVariants = [approvalCacheKey?.canonicalMemoryKey, approvalCacheKey?.lowercaseDriveMemoryKey]
+    .filter((memoryKey): memoryKey is string => memoryKey !== undefined);
   const unscopedKey = entryKey(toolName, args, source, trustOrigin, approvalCacheKey);
   if (unscopedKey !== key) denyOnlyKeys.add(unscopedKey);
   if (approvalCacheKey?.memoryKey !== undefined) {
     // Old per-tool path denies remain restrictive; old allows never widen to the shared identity.
-    if (source === "builtin" && approvalCacheKey.memoryKey.startsWith("file-write-path:")
+    if (source === "builtin" && approvalCacheKey.memoryKey.startsWith(FILE_WRITE_MEMORY_PREFIX)
       && FILE_WRITE_TOOLS.includes(toolName)) {
-      const legacyMemoryKey = toolName + approvalCacheKey.memoryKey.slice("file-write-path".length);
-      const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
-      denyOnlyKeys.add(legacyUnscopedKey);
-      denyOnlyKeys.add(globalEntryKey(legacyUnscopedKey));
-      if (workingDirectoryIdentity !== undefined) {
-        const legacyProjectKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey, workingDirectoryIdentity);
+      for (const memoryKey of [approvalCacheKey.memoryKey, ...memoryKeyVariants]) {
+        const legacyMemoryKey = legacyFileWriteMemoryKey(memoryKey);
+        const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
+        const legacyProjectKey = scopeToWorkingDirectory(legacyUnscopedKey, workingDirectoryIdentity);
+        denyOnlyKeys.add(legacyUnscopedKey);
+        denyOnlyKeys.add(globalEntryKey(legacyUnscopedKey));
         denyOnlyKeys.add(legacyProjectKey);
         if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(legacyProjectKey, sessionId));
-      } else if (sessionId !== undefined) {
-        denyOnlyKeys.add(conversationEntryKey(legacyUnscopedKey, sessionId));
       }
     }
     // Server tools had no policy key before per-tool scopes. Keep those exact
@@ -509,30 +511,22 @@ export async function lookupUserDecision(
   }
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);
   const globalKey = globalEntryKey(unscopedKey);
-  const canonicalIdentity = canonicalWriteIdentity(approvalCacheKey);
-  // Keep the original project and global rows ahead of the drive-letter fallback.
-  const savedKeys = [key, globalKey];
-  if (canonicalIdentity !== approvalCacheKey) {
-    const canonicalUnscopedKey = entryKey(toolName, args, source, trustOrigin, canonicalIdentity);
-    const canonicalKey = scopeToWorkingDirectory(canonicalUnscopedKey, workingDirectoryIdentity);
-    if (canonicalUnscopedKey !== canonicalKey) denyOnlyKeys.add(canonicalUnscopedKey);
-    savedKeys.push(canonicalKey, globalEntryKey(canonicalUnscopedKey));
+  // Preserve project precedence across drive spellings, preferring the original spelling within each scope.
+  const savedProjectKeys = [key];
+  const savedGlobalKeys = [globalKey];
+  for (const memoryKey of memoryKeyVariants) {
+    const variantUnscopedKey = entryKey(toolName, args, source, trustOrigin, { ...approvalCacheKey, memoryKey });
+    const variantKey = scopeToWorkingDirectory(variantUnscopedKey, workingDirectoryIdentity);
+    if (variantUnscopedKey !== variantKey) denyOnlyKeys.add(variantUnscopedKey);
+    if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(variantKey, sessionId));
+    savedProjectKeys.push(variantKey);
+    savedGlobalKeys.push(globalEntryKey(variantUnscopedKey));
   }
+  const savedKeys = [...savedProjectKeys, ...savedGlobalKeys];
   const projectWriteMemoryKey = projectAllowOnly && source === "builtin" &&
     workingDirectoryIdentity !== undefined && isProjectFileEdit({ name: toolName, source })
     ? approvalCacheKey?.memoryKey : undefined;
-  const lowercaseDriveMemoryKey = projectWriteMemoryKey === undefined ? undefined : approvalCacheKey?.lowercaseDriveMemoryKey;
-  const lowercaseProjectKey = lowercaseDriveMemoryKey === undefined ? undefined
-    : memoryEntryKey(toolName, source, trustOrigin, lowercaseDriveMemoryKey, workingDirectoryIdentity);
-  const alternateDriveMemoryKey = projectWriteMemoryKey === undefined ? undefined
-    : approvalCacheKey?.canonicalMemoryKey ?? lowercaseDriveMemoryKey;
-  const legacyProjectWriteKey = (memoryKey: string, origin: string | undefined): string =>
-    memoryEntryKey(toolName, source, origin, toolName + memoryKey.slice("file-write-path".length), workingDirectoryIdentity);
-  if (alternateDriveMemoryKey !== undefined) {
-    denyOnlyKeys.add(legacyProjectWriteKey(alternateDriveMemoryKey, trustOrigin));
-  }
   const keys = [...denyOnlyKeys, ...savedKeys];
-  if (lowercaseProjectKey !== undefined) keys.push(lowercaseProjectKey);
   const scanRoutineProject = projectAllowOnly === "routine-project" && projectWriteMemoryKey !== undefined;
   const file = scanRoutineProject || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
@@ -548,34 +542,33 @@ export async function lookupUserDecision(
     const restrictive = readActive(candidate);
     if (restrictive?.decision === "deny") return restrictive;
   }
-  // Check saved denies for both spellings before selecting the row that supplies the allow's risk evidence.
-  const saved = savedKeys.map(readActive);
+  // Check saved denies across spellings before selecting the row that supplies the allow's risk evidence.
+  const savedProjects = savedProjectKeys.map(readActive);
+  const saved = [...savedProjects, ...savedGlobalKeys.map(readActive)];
   for (const entry of saved) {
     if (entry?.decision === "deny") return entry;
   }
-  const lowercaseProject = lowercaseProjectKey === undefined ? null : readActive(lowercaseProjectKey);
-  if (lowercaseProject?.scope === "persistent" && lowercaseProject.decision === "deny") return lowercaseProject;
   const conversation = sessionKey === undefined ? undefined : sessionStore.get(sessionKey);
   const withheld = sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
     && (withheld || projectAllowOnly ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
   if (projectAllowOnly) {
-    const [rawProject, , canonicalProject] = saved;
-    const projectApproval = [rawProject, canonicalProject, lowercaseProject].find((entry) => entry?.scope === "persistent") ?? null;
-    if (!scanRoutineProject || file === undefined) return projectApproval;
+    const projectApproval = savedProjects.find((entry) => entry?.scope === "persistent") ?? null;
+    if (projectWriteMemoryKey === undefined || !scanRoutineProject || file === undefined) return projectApproval;
     // Check the project-scoped target key using the origin recorded when the owner approved it.
-    const routineMemoryKeys = [projectWriteMemoryKey, approvalCacheKey?.canonicalMemoryKey, lowercaseDriveMemoryKey];
+    const routineMemoryKeys = [projectWriteMemoryKey, ...memoryKeyVariants];
     let routineApproval: UserApprovalEntry | null = null;
     for (const [candidate, entry] of Object.entries(file.approvals)) {
       if (entry.scope !== "persistent" ||
-          !routineMemoryKeys.some((memoryKey) => memoryKey !== undefined &&
+          !routineMemoryKeys.some((memoryKey) =>
             candidate === memoryEntryKey(toolName, source, entry.trustOrigin, memoryKey, workingDirectoryIdentity))) continue;
       const active = readActive(candidate);
       if (active?.scope !== "persistent") continue;
       if (active.decision === "deny") return null;
-      if (alternateDriveMemoryKey !== undefined && routineMemoryKeys.some((memoryKey) =>
-        memoryKey !== undefined && readActive(legacyProjectWriteKey(memoryKey, entry.trustOrigin))?.decision === "deny")) return null;
+      if (memoryKeyVariants.length > 0 && routineMemoryKeys.some((memoryKey) =>
+        readActive(memoryEntryKey(toolName, source, entry.trustOrigin, legacyFileWriteMemoryKey(memoryKey), workingDirectoryIdentity))
+          ?.decision === "deny")) return null;
       routineApproval ??= active;
     }
     return projectApproval ?? routineApproval;

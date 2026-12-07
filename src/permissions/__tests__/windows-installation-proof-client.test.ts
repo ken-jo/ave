@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { buildMainBoundaryBundle, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import type { HostResources } from "../../main/host-resources.js";
 
@@ -15,6 +16,7 @@ let builtWorkerDir: string;
 let root: string;
 let installation: { executable: string; roots: string[] };
 let client: Client;
+const permissionEvents = trackPermissionEvents();
 
 beforeAll(async () => {
   mkdirSync(join(repositoryRoot(), ".cache"), { recursive: true });
@@ -141,6 +143,11 @@ describe("Windows installation proof", () => {
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
     await vi.waitFor(() => expect(client.windowsInstallationProofState(installation)).toBeUndefined());
     expect(client.lastWindowsInstallationProofRefusal()).toBe(reason);
+    const events = permissionEvents().filter(event => event.event === "windows_installation_proof");
+    expect(events).toEqual([
+      expect.objectContaining({ phase: "start", proofRequestId: expect.any(Number) }),
+      expect.objectContaining({ phase: "failure", proofRequestId: events[0]?.proofRequestId, reasonCode: reason }),
+    ]);
     paths.mainDir = standInWorker(READY);
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
     await settled();
