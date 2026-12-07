@@ -3,6 +3,7 @@ import { chatSurface } from "./chat-surface.js";
 import { useSyncExternalStore, useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { ChevronDown, ChevronRight, MessageSquarePlus, ArrowUp, ArrowDown, Check, X, Pencil } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
+import { Input } from "../../../components/ui/input.js";
 import { isQueueItemPending, type MessageQueueStore, type MessageQueueItem } from "../state/message-queue-store.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { errorMessage } from "../../../shared/error-message.js";
@@ -270,7 +271,7 @@ function MessageQueueRow({
         {item.selected ? <Check className="h-3 w-3" strokeWidth={3} /> : null}
       </button>
       {editing ? (
-        <input
+        <Input
           ref={inputRef}
           type="text"
           value={draft}
@@ -286,7 +287,7 @@ function MessageQueueRow({
             }
           }}
           data-testid="message-queue-row-edit"
-          className="min-w-0 flex-1 rounded border border-input-bar-border bg-background px-1.5 py-0.5 text-micro text-foreground focus:outline-none focus:ring-1 focus:ring-input-bar-focus"
+          className="h-auto w-auto min-w-0 flex-1 rounded px-1.5 py-0.5 text-micro text-foreground"
           maxLength={8000}
           aria-label={t("messageQueuePanel.editInputAriaLabel")}
         />
