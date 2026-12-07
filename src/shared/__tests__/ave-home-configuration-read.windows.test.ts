@@ -1,10 +1,11 @@
 import { configureHostResources } from "../../main/host-resources.js";
 import * as pathKind from "../../main/windows-path-kind-launcher.js";
-import * as childProcess from "node:child_process";
+import childProcess from "node:child_process";
 import * as fs from "node:fs";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
@@ -16,12 +17,21 @@ import { pinWindowsPaths, readWindowsDacls, windowsObjectKey } from "../windows-
 import * as windowsNative from "../windows-native-host.js";
 import { addAllowedDirectoryPersist, readJudgeStoredModels, writePermissionSettings } from "../../permissions/permission-settings-store.js";
 
+const CHILD_PROCESS_METHODS = ["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"] as const;
+
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, exec: vi.fn(actual.exec), execSync: vi.fn(actual.execSync), execFile: vi.fn(actual.execFile),
-    execFileSync: vi.fn(actual.execFileSync), spawn: vi.fn(actual.spawn), spawnSync: vi.fn(actual.spawnSync), fork: vi.fn(actual.fork) };
+beforeEach(() => {
+  // Helper modules loaded before this suite can already hold the real built-in exports.
+  const spies = CHILD_PROCESS_METHODS.map(name => {
+    const original = childProcess[name];
+    return vi.spyOn(childProcess, name).mockImplementation(original);
+  });
+  syncBuiltinESMExports();
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+    syncBuiltinESMExports();
+  };
 });
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -45,7 +55,7 @@ function fixture(): { home: string; path: string } {
 }
 
 function expectOnlyNativePins(): void {
-  for (const name of ["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"] as const) {
+  for (const name of CHILD_PROCESS_METHODS) {
     if (name !== "execFileSync") expect(childProcess[name], name).not.toHaveBeenCalled();
   }
   for (const [executable, args] of vi.mocked(childProcess.execFileSync).mock.calls) {
@@ -55,7 +65,7 @@ function expectOnlyNativePins(): void {
 }
 
 function expectNoChildProcesses(): void {
-  for (const name of ["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"] as const) {
+  for (const name of CHILD_PROCESS_METHODS) {
     expect(childProcess[name], name).not.toHaveBeenCalled();
   }
 }
@@ -93,6 +103,7 @@ it.each(["--pin", "--dacl"])("revalidates through an edited configuration helper
   try {
     if (mode === "--pin") expect(pinWindowsPaths([path])).toMatchObject([{ fileSystemName: "ReFS" }]);
     else expect(readWindowsDacls([path])).toMatchObject([{ fileSystemName: "ReFS", dacl: { aces: [{ sid: owner, account: "bob" }] } }]);
+    expect(execute).toHaveBeenCalledExactlyOnceWith("ave-path-kind.exe", [mode, path], expect.any(Object));
   } finally {
     execute.mockImplementation(original);
     helper.mockRestore();
