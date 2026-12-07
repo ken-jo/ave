@@ -458,21 +458,14 @@ async function followRedirects(
   for (let hop = 0; ; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    // Forward aborts from the caller-supplied signal so callers can cancel long-running requests (e.g., transport.close()). The per-hop timer still fires independently.
-    let externalAbortListener: (() => void) | null = null;
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort();
-      } else {
-        externalAbortListener = () => controller.abort();
-        externalSignal.addEventListener("abort", externalAbortListener, { once: true });
-      }
-    }
+    // The caller's signal stays bound to the response body after the headers arrive, so cancelling a streamed
+    // reply closes the connection. The per-hop timer covers only the wait for headers.
+    const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
     try {
       const response = await send(currentUrl, {
         ...restInit,
         redirect: "manual",
-        signal: controller.signal,
+        signal,
       });
       // Not a redirect → final response
       if (response.status < 300 || response.status >= 400) {
@@ -488,9 +481,6 @@ async function followRedirects(
       currentUrl = new URL(location, currentUrl).toString();
     } finally {
       clearTimeout(timer);
-      if (externalAbortListener && externalSignal) {
-        externalSignal.removeEventListener("abort", externalAbortListener);
-      }
     }
   }
 }
