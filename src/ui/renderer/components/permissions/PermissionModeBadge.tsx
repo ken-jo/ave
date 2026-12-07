@@ -43,7 +43,7 @@ const MODE_COLOR_CLASSES: Record<ExecutionModeDisplay, string> = {
   strict: "border-destructive text-destructive",
   auto: "border-warning text-warning",
   allow: "border-success text-success",
-  unknown: "border-muted-foreground text-muted-foreground",
+  unknown: "border-border text-muted-foreground",
 };
 
 export function PermissionModeBadge({

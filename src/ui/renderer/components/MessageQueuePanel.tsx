@@ -262,7 +262,7 @@ function MessageQueueRow({
           "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors motion-reduce:transition-none " +
           (item.selected
             ? "border-info bg-info text-info-foreground"
-            : "border-muted-foreground hover:border-info")
+            : "border-border-strong hover:border-info")
         }
         aria-label={item.selected ? t("messageQueuePanel.deselectAriaLabel") : t("messageQueuePanel.selectAriaLabel")}
         aria-pressed={item.selected}

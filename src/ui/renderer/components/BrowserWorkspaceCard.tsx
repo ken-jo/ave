@@ -5,6 +5,7 @@ import type { BrowserPreview, BrowserWorkspaceApi, BrowserWorkspaceTab } from ".
 import { browserPreviewScheduler } from "../hooks/browser-preview-scheduler.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { subscribeWebSurfaces, webSurfaceFavicon } from "../preview/web-surfaces.js";
+import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
 
 export function BrowserWorkspaceCard({ api, tab, visible, mode, active = false, onOpen, onClose }: {
   api: BrowserWorkspaceApi;
@@ -48,7 +49,7 @@ export function BrowserWorkspaceCard({ api, tab, visible, mode, active = false, 
     <span className="block truncate text-muted-foreground">{tab.url}</span>
     <span className="block text-muted-foreground">{mode}</span>
   </>;
-  return <li ref={ref} className={`relative min-w-0 rounded border ${active ? "border-primary bg-accent" : ""}`} data-tab-id={tab.tabId} data-active={active}>
+  return <li ref={ref} className={`relative min-w-0 rounded border ${active ? `border-transparent ${SELECTED_ROW_RAISE}` : ""}`} data-tab-id={tab.tabId} data-active={active}>
     {onOpen ? <button type="button" className="block w-full min-w-0 p-2 text-left" aria-label={title} aria-pressed={active} onClick={onOpen}>{content}</button>
       : <div className="p-2">{content}</div>}
     {onClose && <button type="button" className="absolute right-1 top-1 rounded p-1 hover:bg-accent" aria-label={t("chatPreviewRail.closeTab")} title={t("chatPreviewRail.closeTab")} onClick={onClose}><X aria-hidden="true" className="size-3.5" /></button>}

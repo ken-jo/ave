@@ -23,6 +23,14 @@ const SWEPT: Record<string, string[]> = {
     "src/ui/renderer/tabs/git-marketplace/GitMarketplaceTab.tsx",
     "src/ui/renderer/tabs/git-marketplace/DirectInstallView.tsx",
   ],
+  chat: [
+    "src/ui/renderer/components/ToolGroupCard.tsx",
+    "src/ui/renderer/components/permissions/PermissionModeBadge.tsx",
+    "src/ui/renderer/components/MemorySearchPanel.tsx",
+    "src/ui/renderer/components/WorkspaceStatsSection.tsx",
+    "src/ui/renderer/components/RemoteA2AActionButton.tsx",
+    "src/ui/renderer/components/BrowserWorkspaceCard.tsx",
+  ],
 };
 
 const FOREGROUND_EDGE = /^(?:border(?:-[trblxy])?-(?:primary|foreground|ring)(?:\/\S*)?|ring(?:-\d)?|ring-(?:primary|foreground|ring)(?:\/\S*)?)$/;
@@ -48,6 +56,18 @@ export function foregroundEdges(source: string): string[] {
 const UNDERLINE_TABS = ["src/ui/renderer/tabs/git-marketplace/GitMarketplaceTab.tsx", "src/ui/renderer/tabs/git-marketplace/DirectInstallView.tsx"];
 
 describe("no full-foreground edge outside focus", () => {
+  it("chat: chips and status marks draw no near-foreground line at rest; a danger mark keeps its colour", () => {
+    // The unknown permission mode and the queue's unchecked box drew `muted-foreground`, a near-foreground line.
+    const badge = readRepoFile("src/ui/renderer/components/permissions/PermissionModeBadge.tsx");
+    expect(badge).toMatch(/strict: "border-destructive text-destructive"/);
+    expect(badge).not.toMatch(/border-muted-foreground/);
+    expect(readRepoFile("src/ui/renderer/components/MessageQueuePanel.tsx")).not.toMatch(/border-muted-foreground/);
+    // A selected card or scope is the raised plate.
+    for (const file of ["src/ui/renderer/components/MemorySearchPanel.tsx", "src/ui/renderer/components/BrowserWorkspaceCard.tsx"]) {
+      expect(readRepoFile(file), file).toContain("SELECTED_ROW_RAISE");
+    }
+  });
+
   for (const file of UNDERLINE_TABS) {
     it(`marketplace: ${file} marks the open tab with the plate, not an underline`, () => {
       const source = readRepoFile(file);
