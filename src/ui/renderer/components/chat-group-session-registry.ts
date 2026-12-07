@@ -376,6 +376,13 @@ export function pendingAnswers(input: PendingAnswerInput): PendingAnswers {
   for (const request of input.approvals) {
     if (request.sessionId === undefined || !parksConversationTurn(request)) {
       unattributed.push(request);
+      // A consent that parks no turn still keeps its conversation's row marked until it is answered; with no extension
+      // entries in the sidebar, the row is the only lasting mark. Its pane is not, since no turn there waits.
+      if (request.sessionId !== undefined) {
+        const row = tileOwningSession(input.tiles, request.sessionId)?.sessionId
+          ?? (listed.has(request.sessionId) ? request.sessionId : undefined);
+        if (row !== undefined) sessionIds.add(row);
+      }
       continue;
     }
     const claimed = input.isClaimed(request.sessionId);

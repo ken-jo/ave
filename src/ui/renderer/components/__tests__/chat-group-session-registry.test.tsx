@@ -512,11 +512,12 @@ describe("pendingAnswers", () => {
     expect(pendingAnswers({ ...empty, tiles: [tile("main", "s-main")], approvals: [paneChat] }).unattributed).toEqual([paneChat]);
   });
 
-  it("puts an extension-start consent on the lane though its turn's tile holds and claims the session; no row is marked", () => {
+  it("puts an extension-start consent on the lane though its turn's tile holds and claims the session; its row stays marked", () => {
     const consent = approval("a1", { sessionId: "s-main", kind: "extension-start", toolName: "extension_start" });
     const result = pendingAnswers({ ...empty, tiles: [tile("main", "s-main")], approvals: [consent], isClaimed: () => true });
     expect(result.unattributed).toEqual([consent]);
-    expect(result.sessionIds.size).toBe(0);
+    expect([...result.sessionIds]).toEqual(["s-main"]);
+    expect(result.hiddenPaneIds.size).toBe(0);
     expect(parksConversationTurn(consent)).toBe(false);
     expect(parksConversationTurn(approval("a2", { sessionId: "s-main" }))).toBe(true);
   });
