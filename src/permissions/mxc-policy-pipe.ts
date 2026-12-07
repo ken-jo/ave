@@ -86,6 +86,9 @@ interface MxcPolicyAdmission {
   root: string;
   signal: AbortSignal;
   assertStillValid: () => void;
+  assertBeforeSetup?: () => void;
+  // Runs with assertStillValid only where policy bytes are written: nothing earlier releases the policy to the reader.
+  assertBeforeRelease?: () => void;
   held?: boolean;
 }
 
@@ -107,10 +110,23 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
     admission?.assertStillValid();
     admission?.signal.throwIfAborted();
   };
-  const gate = admission ? commitUnderAdmission(assertLive, () => createMxcReleaseGate(admission.root)) : undefined;
+  const assertRelease = () => {
+    assertLive();
+    if (admission?.assertBeforeRelease !== undefined) {
+      admission.assertBeforeRelease();
+      // Authority can expire during synchronous seal verification.
+      assertLive();
+    }
+  };
+  const assertSetup = () => {
+    assertLive();
+    admission?.assertBeforeSetup?.();
+    admission?.signal.throwIfAborted();
+  };
+  const gate = admission ? commitUnderAdmission(assertSetup, () => createMxcReleaseGate(admission.root)) : undefined;
   let server: childProcess.ChildProcessWithoutNullStreams;
   try {
-    server = withWindowsPathKindHelper(helper => commitUnderAdmission(assertLive, () => childProcess.spawn(helper,
+    server = withWindowsPathKindHelper(helper => commitUnderAdmission(assertSetup, () => childProcess.spawn(helper,
       [held ? "--mxc-policy-held-v1" : "--mxc-policy", pipe, String(TOOL_TIMEOUT_POLICY.mxcRequestTransportMs), ...(gate ? [gate.path, "--authorize"] : [])], {
         cwd: dirname(helper), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"],
       })));
@@ -221,7 +237,7 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
             const offer = /^deliver ([1-9a-f][0-9a-f]{0,15}) ([1-9][0-9]{0,19})\n$/u.exec(line);
             if (!awaitingDelivery || !offer || server.pid === undefined) throw invalidResponse();
             writePolicyUnderAdmission(frame.subarray(header.length), gate.path, server.pid, boundReaderPid,
-              BigInt(`0x${offer[1]}`), BigInt(offer[2]), assertLive);
+              BigInt(`0x${offer[1]}`), BigInt(offer[2]), assertRelease);
             awaitingDelivery = false;
             server.stdin.write(Buffer.from([2]));
           } catch (error) { fail(error); return; }

@@ -1,7 +1,7 @@
 import { approvalPresentationDenial } from "../../permissions/approval-presentation.js";
 import { showNativeMessage } from "../desktop-approval-presentation.js";
 import { shortcutPlatformOf } from "../../shared/shortcuts.js";
-import { isBackgroundE2eRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
+import { isBackgroundWindowRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
 import { clipboard, Menu, session, shell, type BrowserWindow, type MenuItemConstructorOptions, type WebContents } from "electron";
 import type { ObservedDownload } from "./browser-download-staging.js";
 import { t } from "../../i18n/index.js";
@@ -188,7 +188,7 @@ function focusPopup(window: BrowserWindow): Promise<boolean> {
   if (window.isDestroyed()) return Promise.resolve(false);
   const contents = window.webContents;
   if (contents.isDestroyed()) return Promise.resolve(false);
-  if (isBackgroundE2eRuntime()) {
+  if (isBackgroundWindowRuntime()) {
     if (window.isMinimized()) window.restore();
     window.showInactive();
     return whenFocusEmulated(contents);

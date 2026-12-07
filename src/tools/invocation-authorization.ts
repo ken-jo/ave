@@ -93,6 +93,7 @@ import type { PluginOperationPrincipal } from "../permissions/plugin-operation-g
 import { errorMessage } from "../shared/error-message.js";
 import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
+import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
 import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
 
 const log = createLogger("executor");
@@ -499,6 +500,7 @@ export async function authorizeToolInvocation(
             ...(sessionId !== undefined ? { sessionId } : {}),
             ...(scopedRuleSubject ? { ruleSubject: scopedRuleSubject } : {}),
             ...(projectRulesCwd !== undefined ? { projectRulesCwd } : {}),
+            approvedRoots: [executionCwd],
           },
         )
       : {
@@ -554,6 +556,14 @@ export async function authorizeToolInvocation(
       : checkCurrentPermission();
     if (!permissionResult) {
       throw new Error("Permission evaluation returned no result");
+    }
+    if (permissionResult.decision === "allow" && permissionResult.pipelineRequest?.shell?.verifiedHostRead) {
+      const probed = await completeVerifiedShellRepositoryProbe(verifiedShellCommand, () => {
+        if (abortSignal?.aborted) return false;
+        const current = checkCurrentPermission();
+        return current.decision === "allow" && current.pipelineRequest?.shell?.verifiedHostRead === true;
+      });
+      if (probed !== undefined) permissionResult = checkCurrentPermission();
     }
     // Retain the host-issued rule receipt where one exists. Other central
     // allows receive an exact live-action policy permit below.
@@ -1025,6 +1035,9 @@ export async function authorizeToolInvocation(
                   ? { floorSessionAllowed: true as const, floorSessionPolicyEpoch: approvalPolicyEpoch } : {}),
               }
             : {}),
+          ...(approvalPolicyEpoch !== undefined && permissionResult.pipelineRequest?.shellConversationSubject !== undefined &&
+              permissionResult.pipelineRequest.shellConversationGranted !== true && !context.hostTerminalReapproval
+            ? { shellConversationSubject: permissionResult.pipelineRequest.shellConversationSubject, shellConversationPolicyEpoch: approvalPolicyEpoch } : {}),
           ...(hostShellExecutionPermitBinding === undefined || !hostShellRequiresExplicitApproval ? {} : { hostShellExecutionPermitBinding }),
           ...(isGitBashHostPlan(hostShellExecutionPermitBinding?.plan) && exactRulePassesUnsandboxedShellAsk(hostShellExecutionPermitBinding?.plan) &&
               permissionResult.pipelineRequest?.floor?.code === "sandbox-unavailable" && !permissionResult.pipelineRequest.competingFloor &&

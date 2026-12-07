@@ -1,0 +1,57 @@
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
+import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
+  getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import * as policyHome from "../../shared/policy-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { PowerShellTool } from "../shell-tools.js";
+
+const TEXT = "한글 café";
+const NAME = "é한.txt";
+
+describe.runIf(process.platform === "win32")("MXC PowerShell output encoding", () => {
+  it("keeps non-ASCII command text, file names and output intact", {
+    timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs,
+  }, async (testContext) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-utf8-")));
+    const project = join(base, "project");
+    mkdirSync(project);
+    try {
+      const started = await requireMxcCapability(testContext.skip);
+      vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
+      establishMxcRuntimeRoot();
+      establishMxcSandboxHomesParent();
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
+        mxc: { state: "available" }, windowsBuild: started.windowsBuild });
+      setWindowsSandboxSubstrate(substrate, mxcShellCapability());
+      setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+      setShellSandboxRequestedAtBoot(true);
+      const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
+      expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
+      const command = `Write-Output '${TEXT}'; New-Item -ItemType File -Name '${NAME}' | Out-Null; Get-ChildItem -Name`;
+      const result = await new PowerShellTool().execute({ command, timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000 }, context);
+      expect(result.metadata?.sandboxed, result.output).toBe(true);
+      expect(result.isError, result.output).toBe(false);
+      // The parser and the command both saw the name as written, and the container wrote its output as UTF-8.
+      expect(readdirSync(project)).toEqual([NAME]);
+      expect(result.output.split(/\r?\n/u).filter(Boolean)).toEqual([TEXT, NAME]);
+    } finally {
+      vi.restoreAllMocks();
+      await resetOsSandbox();
+      __resetActiveSandboxCapabilityForTest();
+      __resetSandboxRequestedAtBootForTest();
+      __resetWindowsSandboxSubstrateForTest();
+      await cleanupTmpDir(base);
+    }
+  });
+});

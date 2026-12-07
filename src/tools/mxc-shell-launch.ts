@@ -97,7 +97,7 @@ export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFl
 }
 
 export type MxcShellPreparationStage = "sandbox-prep" | "egress-prep" | "inline-policy-ready" | "policy-pipe-ready";
-export type MxcParserPreparationStage = MxcShellPreparationStage | "launcher-verified" | "seal-verified" | "seal-verified-at-activation";
+export type MxcParserPreparationStage = MxcShellPreparationStage | "launcher-verified" | "dispatch-verified" | "seal-verified-at-activation";
 
 export interface PrepareMxcShellLaunchInput {
   /** The invocation's egress token (`egress-invocations.ts`): the identity its listener stamps. */
@@ -150,6 +150,9 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   if (capability === undefined) throw new Error("Container shell route is unavailable");
   // Before anything is allocated: a runtime root that was not proved private refuses every container start.
   const runtimeRoot = requireMxcContainerStartRoot();
+  const assertRuntimeRoot = (): void => {
+    if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
+  };
   const token = input.egressToken;
   const isRouteCurrent = (): boolean => detectMxcShellCapability() === capability;
   const egress = openShellEgressAdmission({ token, lifecycle, isRouteCurrent, releaseOnRevoke: true });
@@ -180,7 +183,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   };
   // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
   const { observation: { grants }, seal } = sealTargetObservation(() => {
-    if (requireMxcContainerStartRoot() !== runtimeRoot) throw new Error("Container runtime root changed before spawn");
+    assertRuntimeRoot();
     const insideBoundary = (path: string): boolean => aveHomeReadBoundaryCovering(path) !== undefined;
     // The container runtime root is closed to reads and writes alike: a grant inside it would outrank its deny. Only this invocation's own HOME is granted there, and the deny is restated so it holds beneath a granted ancestor.
     const privateRoots = appOwnedSandboxPrivateRoots();
@@ -231,9 +234,11 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       grantFacts,
     };
   }, JSON.stringify);
-  const assertDispatch = (): void => withLocalityDecision(() => {
+  // The seal is observed again only where the policy reaches the container: at activation and at each pipe write.
+  // Steps before those release nothing, so they keep the cheap checks.
+  const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
     assertAdmission();
-    seal.verify();
+    if (sealed) seal.verify();
     input.assertCommand?.();
     if (getHostWxcExecIdentity() !== launcherIdentity) throw new Error("Contained shell launcher changed before spawn");
   });
@@ -241,8 +246,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   markTiming?.("sandbox-prep");
   const listener = await egress.openProxy();
   markTiming?.("egress-prep");
-  assertDispatch();
-  input.markParserTiming?.("seal-verified");
+  assertDispatch(false);
+  input.markParserTiming?.("dispatch-verified");
   const systemRoot = windowsSystemRoot();
   const env = containerShellEnvironment(input.env);
   if (!Object.keys(env).some((key) => key.toUpperCase() === "SYSTEMROOT")) env["SYSTEMROOT"] = systemRoot;
@@ -257,10 +262,12 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const transport = await openMxcRequestTransport(request, wxcExec, {
     root: runtimeRoot, signal: lifecycle.signal,
     held: input.directoryHeld === true,
+    assertBeforeSetup: assertRuntimeRoot,
     assertStillValid: () => withLocalityDecision(() => {
-      assertDispatch();
+      assertDispatch(false);
       if (egress.active) input.assertDelivery?.();
     }),
+    assertBeforeRelease: () => withLocalityDecision(() => seal.verify()),
   });
   lifecycle.defer(() => transport.release());
   assertAdmission();
@@ -293,7 +300,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {
       const assertStillValid = (): void => {
-        assertDispatch();
+        assertDispatch(true);
         assertSpawnDirectory?.();
       };
       if (claim === undefined) withLocalityDecision(assertStillValid);

@@ -9,7 +9,7 @@ import { CONTENT_ASSET_CUSTOM_SCHEME } from "./content-asset-protocol.js";
 import { scrubPackagedProcessEnv } from "./packaged-env-scrub.js";
 import { captureLaunchIdentity } from "./launch-identity.js";
 import { configureE2eWindowPolicy } from "./e2e-window-policy.js";
-import { isBackgroundE2eRuntime } from "./e2e-window-presentation.js";
+import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { applyAppUserAgentFallback } from "./browser-user-agent.js";
 import { resolveAppIconPath } from "./app-icon.js";
 import {
@@ -53,7 +53,7 @@ function removeStaleDevToastShortcut(): void {
 }
 
 export function applyRuntimeAppIcon() {
-  if (isBackgroundE2eRuntime()) return;
+  if (isBackgroundWindowRuntime()) return;
   const iconPath = resolveAppIconPath();
   if (iconPath && process.platform === "darwin" && app.dock) {
     app.dock.setIcon(iconPath);

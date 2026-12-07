@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isHostGitWorkspaceAvailable } from "../shared/host-git.js";
-import { resolveHostGit, supportsVerifiedHostGit } from "../shared/host-git-executable.js";
+import { resolveHostGit, supportsVerifiedHostGit, WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../shared/host-git-executable.js";
 import { runWorkspaceGitProbe } from "../shared/host-git-probe.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { resolveVerifiedExecutableAsync } from "../shared/verified-executable.js";
@@ -14,8 +14,9 @@ import { literalShellWord, parseShellFloorCommand } from "./rules/shell-exfiltra
 import { literalStandalonePowerShellArgv, parsePowerShellCommand, type ParsedPowerShellCommand } from "./rules/powershell-exfiltration.js";
 import type { ParsedShellCommand } from "./rules/shell-prefix-policy.js";
 import { bindVerifiedArgvProof } from "./rules/verified-argv-authority.js";
-import { gitReadOnlyEnvironment, isSupportedGitVersion, readOnlyGitArguments } from "./rules/git-readonly-argv.js";
+import { gitReadOnlyEnvironment, gitReadOnlyGlobalArguments, isSupportedGitVersion, readOnlyGitArguments } from "./rules/git-readonly-argv.js";
 import { inspectGitRepositoryAsync } from "./rules/git-repository-inspection-client.js";
+import { provenWindowsInstallation, type ProvenWindowsInstallation } from "./rules/windows-installation-proof-client.js";
 import { inspectGitStatusIndex } from "./rules/git-status-inputs.js";
 import { localReadArguments, localUtilityCandidates, powerShellReadArguments, powerShellReadName, type VerifiedReadTarget } from "./rules/verified-local-read-argv.js";
 import { inspectVerifiedReadInputs, type VerifyReadPath } from "./rules/verified-read-inputs.js";
@@ -37,10 +38,13 @@ interface VerifiedState {
 interface HostReadOptions { readonly canRead: VerifyReadPath }
 
 const issued = new WeakMap<VerifiedShellCommand, VerifiedState>();
+const repositoryProbeResults = new WeakMap<VerifiedShellCommand, boolean>();
 const gitVersions = new Map<string, Promise<boolean>>();
 const REPOSITORY_RESULT_REFUSAL = "Read-only Git output discarded: repository metadata changed during execution.";
 const VERIFIED_READ_REFUSAL = "Verified read refused: the inspected inputs changed.";
 const OWNED_READ_ENVIRONMENT = Object.freeze({ PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" });
+// Git Bash passes argv to the native git image unconverted, exactly as the grammar proved it.
+const WINDOWS_OWNED_READ_ENVIRONMENT = Object.freeze({ ...OWNED_READ_ENVIRONMENT, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" });
 const STATIC_READ_PROOF = Object.freeze({ kind: "static-complete", changesState: false } as const);
 const GIT_METADATA_TARGET = Object.freeze([{ path: ".git", access: "metadata", depth: Infinity }] as const);
 const POWERSHELL_VALUE_PARAMETERS = new Set(["-LiteralPath", "-Pattern", "-PathType", "-TotalCount", "-Tail"]);
@@ -48,10 +52,15 @@ const POWERSHELL_VALUE_PARAMETERS = new Set(["-LiteralPath", "-Pattern", "-PathT
 function quoteBashWord(word: string): string { return `'${word.replaceAll("'", "'\\''")}'`; }
 function quotePowerShellWord(word: string): string { return `'${word.replaceAll("'", "''")}'`; }
 
+function ownedBashArguments(args: readonly string[]): string[] {
+  return ["--noprofile", "--norc", "-c", args.map(quoteBashWord).join(" ")];
+}
+
 /** Any launch, exit, timeout, output-limit or parse failure is an unsupported version. */
-function probeGitVersion(executable: string, env: Record<string, string>): Promise<boolean> {
+function probeGitVersion(executable: string, env: Record<string, string>, bashExecutable?: string): Promise<boolean> {
   return new Promise<boolean>((resolveVersion, reject) => {
-    execFile(executable, ["--version"], {
+    execFile(bashExecutable ?? executable,
+      bashExecutable === undefined ? ["--version"] : ownedBashArguments([executable, "--version"]), {
       encoding: "utf8", cwd: dirname(executable), env,
       timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, maxBuffer: 4096,
     }, (error, stdout) => {
@@ -60,8 +69,7 @@ function probeGitVersion(executable: string, env: Record<string, string>): Promi
   }).catch(() => false);
 }
 
-async function statusHeadIsSupported(executable: string, cwd: string, args: readonly string[], env: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
-  const run = (arguments_: readonly string[]) => runWorkspaceGitProbe(executable, [...args, ...arguments_], cwd, env, signal);
+async function statusHeadIsSupported(run: (args: readonly string[]) => ReturnType<typeof runWorkspaceGitProbe>, signal?: AbortSignal): Promise<boolean> {
   const revision = await run(["rev-parse", "--verify", "--quiet", "HEAD"]);
   if (revision.exitCode === 1) return !signal?.aborted;
   if (revision.exitCode !== 0 || !/^[a-f0-9]{40}\n$/u.test(revision.stdout)) return false;
@@ -70,22 +78,44 @@ async function statusHeadIsSupported(executable: string, cwd: string, args: read
     tree.stdout.slice(0, -1).split("\0").every(entry => /^(?:100644|100755|120000) blob [a-f0-9]{40}\t[^\0]+$/u.test(entry))));
 }
 
+/** A name inside a protected install that must stay absent, so Git reading it finds nothing. */
+async function isAbsent(path: string): Promise<boolean> {
+  try { await lstat(path); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+}
+
+/** Both Git for Windows images, proven in the worker; pending or refused proofs leave the card. */
+async function provenWindowsGitRoute(): Promise<{ git: ProvenWindowsInstallation; bash: ProvenWindowsInstallation } | undefined> {
+  const [git, bash] = await Promise.all([
+    provenWindowsInstallation(WINDOWS_VERIFIED_GIT_INSTALLATIONS), provenWindowsInstallation(WINDOWS_VERIFIED_BASH_INSTALLATIONS),
+  ]);
+  return git && bash ? { git, bash } : undefined;
+}
+
 /** A cancelled preparation issues no plan; the caller observes the same signal. */
-async function proveNative(argv: readonly string[], cwd: string, signal: AbortSignal | undefined, hostRead?: HostReadOptions): Promise<VerifiedNativePlan | undefined> {
+async function proveNative(argv: readonly string[], cwd: string, signal: AbortSignal | undefined, hostRead: HostReadOptions | undefined, dialect: VerifiedShellIdentity["dialect"]): Promise<VerifiedNativePlan | undefined> {
   if (encodedPowerShellExecutionReason(argv) !== null) return undefined;
-  const legacyArgs = readOnlyGitArguments(argv);
+  // Windows runs a proven read only for the host decision, through the proven Git Bash.
+  const windows = process.platform === "win32";
+  const legacyArgs = windows ? null : readOnlyGitArguments(argv);
   const args = legacyArgs ?? (hostRead && readOnlyGitArguments(argv, true));
   if (!args) {
     const launcher = await proveVerifiedLauncherArgv(argv);
     return signal?.aborted ? undefined : launcher ?? undefined;
   }
-  if (!supportsVerifiedHostGit()) return undefined;
+  if (windows && argv[1] !== "log" && argv[1] !== "status" && argv[1] !== "diff" && argv[1] !== "show") return undefined;
+  if (!supportsVerifiedHostGit() || windows && dialect !== "bash") return undefined;
+  const windowsRoute = windows ? await provenWindowsGitRoute() : undefined;
+  if (windows && !windowsRoute || signal?.aborted) return undefined;
   const metadata = hostRead && await inspectVerifiedReadInputs(cwd, GIT_METADATA_TARGET, hostRead.canRead, signal);
   if (legacyArgs === null && !metadata || signal?.aborted || !isHostGitWorkspaceAvailable(cwd)) return undefined;
   const repository = await inspectGitRepositoryAsync(cwd);
   if (signal?.aborted || repository === null) return undefined;
-  const executable = await resolveHostGit("verified");
+  const executable = windowsRoute ? windowsRoute.git.executable : await resolveHostGit("verified");
   if (signal?.aborted || executable === null) return undefined;
+  // Git appends hook names to the hooks path, and "/dev/null/<hook>" names a creatable folder on the Windows drive root.
+  const hooksPath = windowsRoute && join(dirname(executable), ".ave-readonly-hooks");
+  const readArgs = hooksPath ? readOnlyGitArguments(argv, true, hooksPath) : args;
+  if (!readArgs || hooksPath && !await isAbsent(hooksPath)) return undefined;
   const isStatus = argv[1] === "status";
   if (isStatus && repository.statusSupported !== true || argv[1] === "remote" && repository.remoteListingSupported !== true) return undefined;
   const index = isStatus ? await inspectGitStatusIndex(repository.gitDirectory) : undefined;
@@ -93,44 +123,77 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   // Revision-only plumbing also loads an index. Supply a protected absent name
   // so an index refresh cannot touch repository files.
   const indexFile = index?.path ?? join(dirname(executable), ".ave-readonly-index");
-  if (!index) {
-    try { await lstat(indexFile); return undefined; } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
-    }
+  if (!index && !await isAbsent(indexFile) || signal?.aborted) return undefined;
+  const available = () => isHostGitWorkspaceAvailable(repository.workTree)
+    && (!windowsRoute || windowsRoute.git.stillCurrent() && windowsRoute.bash.stillCurrent());
+  const revalidateLaunch = windowsRoute ? async () => {
+    const [git, bash] = await Promise.all([windowsRoute.git.revalidate(), windowsRoute.bash.revalidate()]);
+    return git && bash && available();
+  } : undefined;
+  const assertExecutableCurrent = windowsRoute ? () => {
+    windowsRoute.bash.assertStillValid();
+    windowsRoute.git.assertStillValid();
+  } : undefined;
+  const ownedEnvironment = windowsRoute ? WINDOWS_OWNED_READ_ENVIRONMENT : OWNED_READ_ENVIRONMENT;
+  // The Windows verdict belongs to both the interpreter and the Git installation proof.
+  const versionKey = windowsRoute ? JSON.stringify([windowsRoute.git.proof, windowsRoute.bash.proof]) : executable;
+  let supported = gitVersions.get(versionKey);
+  if (supported === undefined && revalidateLaunch !== undefined) {
+    if (!await revalidateLaunch() || signal?.aborted || !available()) return undefined;
+    // Another preparation may have launched the probe while the worker was checking the installation.
+    supported = gitVersions.get(versionKey);
   }
-  if (signal?.aborted) return undefined;
-  let supported = gitVersions.get(executable);
   if (supported === undefined) {
-    supported = probeGitVersion(executable, gitReadOnlyEnvironment(OWNED_READ_ENVIRONMENT, repository, indexFile));
-    gitVersions.set(executable, supported);
+    try { assertExecutableCurrent?.(); } catch { return undefined; }
+    supported = probeGitVersion(executable,
+      windowsRoute ? ownedEnvironment : gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile), windowsRoute?.bash.executable);
+    gitVersions.set(versionKey, supported);
   }
   if (!(await supported) || signal?.aborted) return undefined;
   const repositoryArgs = [`--git-dir=${repository.gitDirectory}`, `--work-tree=${repository.workTree}`];
   const prepareEnvironment = (base: Readonly<Record<string, string>>): Record<string, string> =>
-    gitReadOnlyEnvironment(legacyArgs === null ? OWNED_READ_ENVIRONMENT : base, repository, indexFile);
+    gitReadOnlyEnvironment(legacyArgs === null ? ownedEnvironment : base, repository, indexFile);
   const statusTargets: readonly VerifiedReadTarget[] = index === undefined ? [] : [
     { path: ".", access: "content", depth: Infinity }, ...index.targets,
   ];
   const statusFiles = index && await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, signal, true);
-  if (index && (!statusFiles || !await statusHeadIsSupported(executable, cwd, repositoryArgs, prepareEnvironment({}), signal))) return undefined;
+  if (index && (!statusFiles || !windowsRoute && !await statusHeadIsSupported(args =>
+    runWorkspaceGitProbe(executable, [...repositoryArgs, ...args], cwd, prepareEnvironment({}), signal), signal))) return undefined;
   if (signal?.aborted) return undefined;
+  const resultRefusal = async () => {
+    if ((await inspectGitRepositoryAsync(repository.workTree))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
+    if (index && ((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint ||
+      (await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, undefined, true))?.fingerprint !== statusFiles?.fingerprint)) return VERIFIED_READ_REFUSAL;
+    return undefined;
+  };
   return Object.freeze({
     executable,
-    args: Object.freeze([...repositoryArgs, ...args]),
+    args: Object.freeze([...repositoryArgs, ...readArgs]),
     environment: Object.freeze(prepareEnvironment({})), prepareEnvironment,
-    ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null }) } : {}),
-    available: () => isHostGitWorkspaceAvailable(repository.workTree),
-    resultRefusal: async () => {
-      if ((await inspectGitRepositoryAsync(repository.workTree))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
-      if (index && ((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint ||
-        (await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, undefined, true))?.fingerprint !== statusFiles?.fingerprint)) return VERIFIED_READ_REFUSAL;
-      return undefined;
-    },
+    ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null,
+      ...(windowsRoute ? { bashExecutable: windowsRoute.bash.executable } : {}) }) } : {}),
+    available, revalidateLaunch, assertExecutableCurrent, resultRefusal,
+    ...(index && windowsRoute && hooksPath && metadata ? {
+      repositoryProbe: async (authorized: () => boolean) => {
+        const physicalCwd = metadata.cwd.realpath;
+        const globals = gitReadOnlyGlobalArguments(hooksPath);
+        const supported = await statusHeadIsSupported(async args => {
+          if (signal?.aborted || !await isAbsent(hooksPath) || await resultRefusal() !== undefined
+            || !await revalidateLaunch?.()
+            || !authorized() || !available() || !matchesShellWorkingDirectoryIdentity(cwd, metadata.cwd)) return { stdout: "" };
+          assertExecutableCurrent?.();
+          return runWorkspaceGitProbe(windowsRoute.bash.executable, ownedBashArguments([executable, ...repositoryArgs, ...globals, ...args]),
+            physicalCwd, prepareEnvironment({}), signal);
+        }, signal);
+        return supported && available() && authorized() && await resultRefusal() === undefined;
+      },
+    } : {}),
     proof: STATIC_READ_PROOF,
   });
 }
 
 async function verifiedBashExecutable(): Promise<string | undefined> {
+  if (process.platform === "win32") return (await provenWindowsInstallation(WINDOWS_VERIFIED_BASH_INSTALLATIONS))?.executable;
   const executable = process.platform === "darwin" ? "/bin/bash" : process.platform === "linux" ? "/usr/bin/bash" : undefined;
   if (!executable) return undefined;
   return (await resolveVerifiedExecutableAsync([{ executable, installationRoots: [executable] }]))?.executable;
@@ -209,11 +272,11 @@ export async function prepareVerifiedShellCommand(identity: VerifiedShellIdentit
     const argv = command.words.map(literalShellWord);
     if (!literalArgv(argv)) return undefined;
     const readOptions = command.source.raw.trim() === identity.command.trim() ? hostRead : undefined;
-    plan = legacy ? await proveNative(argv, identity.cwd, signal, readOptions)
+    plan = legacy ? await proveNative(argv, identity.cwd, signal, readOptions, "bash")
       : readOptions && await proveLocalRead(argv, identity, readOptions, signal);
     if (plan === undefined) return undefined;
     if (legacy && plan.hostRead) {
-      const bashExecutable = await verifiedBashExecutable();
+      const bashExecutable = plan.hostRead.bashExecutable ?? await verifiedBashExecutable();
       if (plan.hostRead.onlyForHostDecision && !bashExecutable) return undefined;
       plan = Object.freeze({ ...plan, hostRead: bashExecutable ? Object.freeze({ ...plan.hostRead, bashExecutable }) : undefined });
     }
@@ -236,7 +299,7 @@ export async function prepareVerifiedShellCommand(identity: VerifiedShellIdentit
     const plans = new Map<string, VerifiedNativePlan | undefined>();
     for (const argv of requested) {
       const key = JSON.stringify(argv);
-      if (!plans.has(key)) plans.set(key, await proveNative(argv, identity.cwd, signal, readOptions));
+      if (!plans.has(key)) plans.set(key, await proveNative(argv, identity.cwd, signal, readOptions, "powershell"));
       if (signal?.aborted) return undefined;
     }
     parsed = parsePowerShellCommand(identity.command, (argv) => {
@@ -262,7 +325,20 @@ function stateFor(handle: VerifiedShellCommand | undefined, identity: VerifiedSh
 
 export function hasVerifiedHostRead(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, executionPlan: HostShellExecutionPlan): boolean {
   const state = stateFor(handle, identity);
-  return state?.executionPlan === executionPlan && state.plan.hostRead !== undefined;
+  return state?.executionPlan === executionPlan && state.plan.hostRead !== undefined
+    && (handle === undefined || repositoryProbeResults.get(handle) !== false);
+}
+
+/** A preliminary verified-read decision may authorize a probe, but a pending probe cannot authorize a launch. */
+export async function completeVerifiedShellRepositoryProbe(handle: VerifiedShellCommand | undefined, authorized: () => boolean): Promise<boolean | undefined> {
+  if (handle === undefined) return undefined;
+  const probe = issued.get(handle)?.plan.repositoryProbe;
+  if (probe === undefined) return undefined;
+  const previous = repositoryProbeResults.get(handle);
+  if (previous !== undefined) return previous;
+  const passed = authorized() && await probe(authorized).catch(() => false);
+  repositoryProbeResults.set(handle, passed);
+  return passed;
 }
 
 export function requiresVerifiedHostReadDecision(handle: VerifiedShellCommand | undefined): boolean {
@@ -275,12 +351,20 @@ export function verifiedShellParsed(handle: VerifiedShellCommand | undefined, id
 
 export function verifiedShellExecution(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Readonly<{ command: string; executable: string; powerShellExecutable?: string; bashExecutable?: string }> | undefined {
   const state = stateFor(handle, identity);
-  if (state === undefined) return undefined;
+  if (state === undefined || (state.plan.repositoryProbe !== undefined && handle !== undefined && repositoryProbeResults.get(handle) !== true)) return undefined;
   const quote = identity.dialect === "bash" ? quoteBashWord : quotePowerShellWord;
   return Object.freeze({ executable: state.plan.executable,
     ...(state.plan.powerShellScript === undefined ? {} : { powerShellExecutable: state.plan.executable }),
     ...(state.plan.hostRead?.bashExecutable === undefined ? {} : { bashExecutable: state.plan.hostRead.bashExecutable }),
     command: state.plan.powerShellScript ?? ((identity.dialect === "powershell" ? "& " : "") + [state.plan.executable, ...state.plan.args].map(quote).join(" ")) });
+}
+
+export function assertVerifiedShellExecutableCurrent(handle: VerifiedShellCommand, identity: VerifiedShellIdentity): void {
+  const state = stateFor(handle, identity);
+  if (state === undefined || (state.plan.repositoryProbe !== undefined && repositoryProbeResults.get(handle) !== true)) {
+    throw new Error("Verified shell command is no longer available for this invocation");
+  }
+  state.plan.assertExecutableCurrent?.();
 }
 
 export function verifiedShellEnvironment(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, base: Readonly<Record<string, string>>): Record<string, string> {
@@ -312,4 +396,11 @@ export async function verifiedShellResultRefusal(handle: VerifiedShellCommand | 
     const state = stateFor(handle, identity);
     return state === undefined ? issued.get(handle)?.plan.hostRead ? VERIFIED_READ_REFUSAL : REPOSITORY_RESULT_REFUSAL : await state.plan.resultRefusal?.();
   } catch { return issued.get(handle)?.plan.hostRead ? VERIFIED_READ_REFUSAL : REPOSITORY_RESULT_REFUSAL; }
+}
+
+export async function verifiedShellLaunchRefusal(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Promise<string | undefined> {
+  const refusal = await verifiedShellResultRefusal(handle, identity);
+  if (refusal !== undefined || handle === undefined) return refusal;
+  const revalidate = issued.get(handle)?.plan.revalidateLaunch;
+  return revalidate !== undefined && !await revalidate() ? VERIFIED_READ_REFUSAL : undefined;
 }

@@ -86,6 +86,8 @@ describe("MessageQueuePanel keyboard navigation", () => {
     expect(screen.getByTestId("message-queue-row-move-up")).toBeDisabled();
     fireEvent.click(screen.getByTestId("message-queue-row-edit-button"));
     const input = screen.getByTestId("message-queue-row-edit");
+    // The edit field is an input, so it is the recessed input primitive (docs/DESIGN.md, Depth), not a bordered box.
+    expect(input.getAttribute("data-depth")).toBe("sink");
     fireEvent.keyDown(input, { key: "ArrowUp", altKey: true });
     expect(store.getItems().map((item) => item.text)).toEqual(["first queued message", "second queued message"]);
   });

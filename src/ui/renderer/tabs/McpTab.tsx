@@ -811,18 +811,18 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         </Button>}
                         {status === "connected" && (
                           <Button
-                            variant="outline"
+                            variant="caution"
                             size="sm"
-                            className="h-6 text-micro px-2 text-warning border-warning/(--opacity-medium)"
+                            className="h-6 text-micro px-2"
                             onClick={() => void handleKill(id)}
                           >
                             {t("mcpTab.killButton")}
                           </Button>
                         )}
                         {!cfg?.bundled && <Button
-                          variant="outline"
+                          variant="danger"
                           size="sm"
-                          className="h-6 text-micro px-2 text-destructive border-destructive/(--opacity-medium)"
+                          className="h-6 text-micro px-2"
                           disabled={loading || removingId !== null}
                           onClick={() => void handleRemove(id)}
                         >

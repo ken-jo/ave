@@ -159,6 +159,7 @@
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
     | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
     | Expand / collapse (`.ave-anim-expand`) | named exception: `max-height` with an opacity fade | `slow` | `standard` |
+    | Composer grow (`.ave-composer-grow`) | named exception: the field's `height` follows its text, up to its cap; the first height is set at once | `fast` | `standard` |
     | Focus ring | never animated | `instant` | — |
 
   - Rules:
@@ -182,14 +183,14 @@
     - No expression: no scale above 1.06, no rotation but the loader, no confetti, bursts or shared-element screen
       transitions.
     - Layout properties do not animate. A width or height change happens in one step and the content moves; the
-      expand/collapse rule is the one named exception. Motion is `transform` and `opacity`, with box-shadow and the
+      expand/collapse rule and the composer grow are the two named exceptions. Motion is `transform` and `opacity`, with box-shadow and the
       plate ground only on the one element being pressed or selected.
     - `prefers-reduced-motion` is authoritative: every token but the loop period collapses (durations to 1ms so
       exits still end, curves to linear, stagger to 0), every loop stops in its own rule with a static cue, and the
       layout is the same.
   - Gates: `scripts/check-motion-tokens.mjs` fails `bun run build` on a literal or off-scale duration, a delay that is
     not the stagger step, a stock or arbitrary curve, the broad `transition`/`transition-all`, a transition of a layout
-    property outside the named exception, a spring on an effect, literal timings in stylesheets and served `<style>`
+    property outside the named exceptions, a spring on an effect, literal timings in stylesheets and served `<style>`
     blocks, and literal options beside `.animate()`. `loader.test.tsx` pins the reduced-motion collapse, the first-paint
     gate on every mount enter, the loop allowlist, and still signal marks. This motion system supersedes the earlier
     plan to keep motion at fades only (plan Q4, PR3 step 5).
@@ -244,6 +245,19 @@ Rules that follow from it:
    inside a recess.
 6. **The signal is a colour layer, not a depth.** It rides on a plane or a convex item that needs
    you. It never replaces the focus outline and never looks like one.
+7. **No full-foreground edge at rest.** `primary` and `ring` are the foreground in every shipped
+   scheme, so a resting `border-primary` or a `ring-*` outside focus is a hard line around a card.
+   A selection is the raise plate, a match or a status a tint, a meaning a label (not a side bar),
+   and the focus the 2px outline. A drawn edge is the base hairline (`border`, the 10% step) and
+   only where no shadow already draws one; a floating surface's edge is `--elevation-floating`'s
+   inset hairline. Drag and drop targets and danger keep their colour.
+   `src/ui/renderer/__tests__/edge-sweep.test.ts` holds each swept file to it.
+8. **The user's bubble is a plate.** Its own fill on `--depth-plane`; `--message-user-border` is the
+   plane's edge ink, never the foreground. A keycap is flat: its ground and a faint lip
+   (`--kbd-lip`), no side border.
+9. **A value track picks a value in place; a tab list swaps a panel.** Value pickers are the
+   `Segmented` track (concave, with the raised thumb); navigation tabs stay tabs, and their open
+   tab is the raise plate, never an underline.
 
 **The main session panel is not recessed.** It is flat on `surface-main` with a light inner edge
 (`--depth-frost-edge`), between the plane and the canvas.
@@ -260,6 +274,7 @@ grounds. Each one joins the solver's surface set, so every text and graphic role
 | `canvas` (the window ground) | a step below the main panel | the scheme background (lowered below it where the steps need room) |
 | `surface-main` (the session panel) | a step between the plane and the canvas | the same |
 | `sink`, `sink-soft` | below the main panel | below the canvas |
+| `canvas-sink` (a press held on the canvas) | a step above the canvas | a step below the canvas, or above it where black leaves no step |
 | `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
 | `selection-plate` | the selection plate's fill: `accent` where that is a step from the plane and the surface, else the nearest such step | the same |
 | `primary-top` → `primary` | the command button's gradient | the same |
@@ -281,8 +296,11 @@ keeps three things, all tested in `schemes.test.ts`:
   ground or a darker light ground would. A recess that starts too close to the main panel steps deeper, so where a
   scheme has little room `sink-soft` can land on `sink`. The recesses are guaranteed a step from the main panel only,
   not from the canvas: a dark scheme whose canvas sits near black has no step left under it (github-dark's canvas is
-  1.059:1 from black), and nothing draws a recess on the canvas. A press or an input placed on the canvas takes a ground
-  that is guaranteed against it (the main panel or the plane), never the sink.
+  1.059:1 from black), and nothing draws a recess on the canvas. An input placed on the canvas takes a ground that is
+  guaranteed against it (the main panel or the plane), never the sink. A button held on the canvas (the title band,
+  marked `data-press-ground="canvas"`) takes `canvas-sink`, solved last: a step below the canvas where that keeps
+  danger and approval and black leaves room, otherwise a step above it. Every light scheme and github-dark step up,
+  the other dark schemes down; it is at least 1.06:1 from the canvas in every scheme.
 
 The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
 allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever
@@ -326,10 +344,13 @@ instead of cutting. `schemes.test.ts` asserts the shared layout.
 
 Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)` or
 `shadow-depth-*`) or a cva variant that uses them, never through a raw CSS `box-shadow` on a
-focusable element. Tailwind composes `ring-*` and `shadow-*` into one `box-shadow`, so
-`focus-visible:ring-2 ring-ring` stays a 2px foreground ring on top of any depth, and a raw element
-keeps the global 2px focus outline. A raw `box-shadow: var(--depth-*)` would silently replace the
-ring.
+focusable element. A raw `box-shadow: var(--depth-*)` would silently replace any ring.
+
+The focus indicator of a depth primitive (the fields, the select trigger, buttons, toggles,
+slider thumbs, segmented options) and of the composer well is the outline, not a ring:
+`focus-visible:outline-2 outline-offset-2 outline-ring`, a 2px foreground line drawn at once.
+The outline never sits in a `transition-property`, so it cannot fade in or ride a press, and it
+leaves the box-shadow to the depth alone. A raw element keeps the global 2px focus outline.
 
 ### Depth roles
 
@@ -354,7 +375,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `board-column` | concave | `sink-soft` | work board columns, which are drop zones |
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
-| `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
+| `pressable` | convex | `raise`, `primary` | buttons, toggle thumbs and slider thumbs; `primary` for the one command |
 | `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |

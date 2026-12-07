@@ -1709,8 +1709,10 @@ export function powerShellMxcCommandLine(systemRoot: string, command: string, cw
     "}",
     "} } catch { [System.Console]::Error.WriteLine('Shell working directory could not be established'); exit 1 };\n",
   ].join(" ");
+  // The container console starts on the OEM code page; the host reads its output, and native commands its pipes, as UTF-8.
+  const utf8Console = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n";
   // Encode the entire script so its text cannot change how the command line splits.
-  const encoded = Buffer.from(establishDirectory + command, "utf16le").toString("base64");
+  const encoded = Buffer.from(utf8Console + establishDirectory + command, "utf16le").toString("base64");
   return `"${win32SystemBinary("WindowsPowerShell/v1.0/powershell", { SystemRoot: systemRoot })}" ${WIN32_POWERSHELL_STARTUP_ARGS.join(" ")} -EncodedCommand ${encoded}`;
 }
 

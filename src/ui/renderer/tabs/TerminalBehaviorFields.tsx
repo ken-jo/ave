@@ -13,6 +13,7 @@ import { requirePersistedResult } from "../hooks/use-settings-persistence.js";
 import { useNotifySaved } from "../context/SavedToastContext.js";
 import { useTheme } from "../theme/index.js";
 import { useTranslation } from "../../../i18n/react.js";
+import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
 
 const CURSOR_LABELS: Record<TerminalCursorStyle, string> = {
   block: "appearanceTab.terminalCursorBlock",
@@ -74,7 +75,7 @@ export function TerminalBehaviorFields() {
           <div className="flex flex-wrap gap-2" data-testid="terminal-cursor-styles">
             {TERMINAL_CURSOR_STYLES.map((style) => (
               <label key={style} className={shown.cursorStyle === style
-                ? "cursor-pointer rounded-full border border-primary bg-primary px-3 py-1 text-micro text-primary-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring"
+                ? `cursor-pointer rounded-full border border-transparent ${SELECTED_ROW_RAISE} px-3 py-1 text-micro text-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring`
                 : "cursor-pointer rounded-full border border-border px-3 py-1 text-micro text-muted-foreground hover:text-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring"}>
                 <input type="radio" name="terminal-cursor-style" className="sr-only" value={style} checked={shown.cursorStyle === style} onChange={() => update({ cursorStyle: style })} />
                 {t(CURSOR_LABELS[style])}

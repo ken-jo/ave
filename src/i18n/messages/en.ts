@@ -5508,7 +5508,6 @@ export const en = {
   // settingsContent
   "settingsContent.search": "Search settings",
   "settingsContent.searchEmpty": "No matching settings",
-  "settingsContent.searchCount": "{count} settings found",
   "settingsContent.tabStartup": "Startup",
   "settingsContent.tabShortcuts": "Keyboard shortcuts",
   "settingsContent.groupConnections": "Connections",
@@ -6416,6 +6415,9 @@ export const en = {
   "commandRoute.approvalReason.git-bash-host": "The shell cannot start in the container, so each run asks for local approval unless a saved rule matches. Rules are saved here only for commands Ave can check ahead of time whose program has a verified NTFS file identity.",
   "commandRoute.authorization.approved-once": "Approved for this command",
   "commandRoute.authorization.saved-project-rule": "Matched a saved project rule",
+  "commandRoute.authorization.conversation-allow": "Allowed for this conversation",
+  "commandRoute.authorization.verified-host-read": "Verified local read",
+  "commandRoute.authorization.in-project-read-only": "Prints only, in the project",
   "commandRoute.reason.no-confinement": "Confinement unavailable",
   "commandRoute.reason.platform-unsupported": "Unsupported platform",
   "commandRoute.reason.denied": "Refused before execution",

@@ -12,12 +12,15 @@ const COLOR_TOKEN_SOURCES = {
   "--ave-success": "success", "--ave-success-fg": "success-foreground",
   "--ave-border": "border", "--ave-ring": "ring",
   "--ave-message-user-bg": "message-user-bg", "--ave-message-user-fg": "message-user-fg",
-  "--ave-message-user-border": "message-user-fg", "--ave-message-user-muted": "message-user-fg",
+  "--ave-message-user-muted": "muted-foreground",
   "--ave-message-user-action": "message-user-fg", "--ave-message-user-emphasis": "message-user-fg",
   "--ave-input-bar-bg": "input-bar-bg", "--ave-input-bar-fg": "foreground",
-  "--ave-input-bar-border": "ui-line", "--ave-input-bar-focus": "ring",
+  "--ave-input-bar-border": "border", "--ave-input-bar-focus": "ring",
   "--ave-input-bar-subtle": "muted", "--ave-input-bar-action": "foreground",
 } as const satisfies Partial<Record<AveTokenName, keyof ResolvedTheme["tokens"]>>;
+
+/** The plane's 1px edge alpha per shell: `--depth-a-edge` in src/styles.css (light recipes, dark shell override). */
+const PLANE_EDGE_ALPHA = { light: 0.1, dark: 0.06 } as const;
 
 const STATIC_TOKEN_SOURCES = {
   "--ave-radius-xs": "--shape-radius-xs", "--ave-radius-sm": "--shape-radius-sm", "--ave-radius": "--radius",
@@ -45,6 +48,9 @@ export function schemeToHostTokens(theme: ResolvedTheme): Record<string, string>
   const tokens = {
     ...colors,
     ...Object.fromEntries(Object.entries(STATIC_TOKEN_SOURCES).map(([target, source]) => [target, STATIC_DESIGN_TOKENS[source]])),
+    // The user bubble is a shadow-only plate (docs/DESIGN.md, Depth): its edge alias is the plane's 1px edge, the depth
+    // ink at the plane edge alpha (`--depth-a-edge` in src/styles.css), never the full foreground.
+    "--ave-message-user-border": `hsla(${theme.surfaces[theme.shell === "dark" ? "depth-lip" : "shadow-ink"].split(" ").join(", ")}, ${PLANE_EDGE_ALPHA[theme.shell]})`,
     "--ave-input-bar-placeholder": `hsla(${theme.tokens.foreground.split(" ").join(", ")}, 0.82)`,
     "--ave-primary-bg-subtle": mix(colors["--ave-primary"]!, colors["--ave-surface"]!, subtle),
     "--ave-primary-bg-strong": mix(colors["--ave-primary"]!, colors["--ave-surface"]!, theme.shell === "light" ? 28 : 32),

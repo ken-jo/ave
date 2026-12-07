@@ -218,7 +218,7 @@ function PluginPreparationStatusPanel({ plugin }: { plugin: PluginCardSummary })
           <div className="shrink-0 font-mono text-dense text-warning tabular-nums">{progressPct}%</div>
         )}
       </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-warning/(--opacity-light)">
+      <div data-depth="sink" data-depth-role="track" className="h-1.5 w-full overflow-hidden rounded-full bg-sink shadow-(--depth-sink)">
         {/* A determinate fill scales from the track's start (a transform, not a width); the unknown amount is the working
             pulse, the one loop a running task may show. */}
         <div
@@ -1464,9 +1464,9 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                               onChange={(e) => handleUpdateValue(entry.key, e.target.value)}
                             />
                             <Button
-                              variant="outline"
+                              variant="danger"
                               size="sm"
-                              className="h-7 text-micro px-2 text-destructive border-destructive/(--opacity-medium)"
+                              className="h-7 text-micro px-2"
                               onClick={() => handleRemoveEntry(entry.key)}
                             >
                               {t("pluginConfigTab.deleteButton")}

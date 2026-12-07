@@ -6,6 +6,7 @@ import { DEFAULT_LOCAL_INFERENCE_WITHOUT_SANDBOX, MEMORY_EMBEDDING_CONSENT_VERSI
 import { isLocalInferenceRefusal, type LocalInferenceRefusal, MEMORY_MAP_ERROR_KEYS } from "../../../shared/memory-map-errors.js";
 import type { MemoryModelStatus } from "../../../shared/memory-model.js";
 import { SettingsControlActions, useSettingsControl, useSettingsControls } from "../context/SettingsEditorContext.js";
+import { Progress } from "../../../components/ui/progress.js";
 
 const LOCAL_INFERENCE_SETTING = 'memoryEmbedding.localInferenceWithoutSandbox';
 
@@ -186,7 +187,7 @@ export function MemoryEmbeddingsSection({ api }: { api: MemoryMapApi }) {
     <p role="status" className="text-micro">{localRuntimeRefusal
       ? t(MEMORY_MAP_ERROR_KEYS[localRuntimeRefusal])
       : <>{t(status ? `memoryEmbeddings.${status.status}` : "memoryEmbeddings.loading")}{status?.status === "ready" && revision ? ` · ${revision}` : ""}</>}</p>
-    {downloading && <div className="space-y-1 text-micro"><progress aria-label={t("memoryEmbeddings.downloading")} value={status.receivedBytes} max={Math.max(1, status.totalBytes)} className="w-full"/><p>{t("memoryEmbeddings.bytes", { received: status.receivedBytes.toLocaleString(), total: status.totalBytes.toLocaleString() })}</p></div>}
+    {downloading && <div className="space-y-1 text-micro"><Progress aria-label={t("memoryEmbeddings.downloading")} value={status.receivedBytes} max={Math.max(1, status.totalBytes)} /><p>{t("memoryEmbeddings.bytes", { received: status.receivedBytes.toLocaleString(), total: status.totalBytes.toLocaleString() })}</p></div>}
     {error && <p role="alert" className="text-micro text-destructive">{t(`memoryMap.error.${error}`)}</p>}
     {!localRuntimeRefusal && <p className="text-micro text-muted-foreground">{t("memoryEmbeddings.downloadNotice")}</p>}
     <div className="flex flex-wrap gap-2">

@@ -3,6 +3,7 @@ import { SessionIndexingSection } from "./components/SessionIndexingSection.js";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../i18n/react.js";
 import { Button } from "../../components/ui/button.js";
+import { Input } from "../../components/ui/input.js";
 import { Tabs, VerticalTabsList, TabsTrigger, TabsContent } from "../../components/ui/tabs.js";
 import {
   Brain,
@@ -369,11 +370,11 @@ export function SettingsContent({
     <div ref={setRootElement} className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <style>{"::highlight(ave-settings-match) { background: var(--accent); color: var(--accent-foreground); }"}</style>
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-2">
-      <input data-settings-transient="settings-query" ref={searchInputRef} type="search" value={searchQuery}
+      <Input data-settings-transient="settings-query" ref={searchInputRef} type="search" value={searchQuery}
         onChange={(event) => { setSearchQuery(event.target.value); setMobileDepth("detail"); }}
         onKeyDown={(event) => { if ((event.key === "ArrowDown" || event.key === "Enter") && filterActive) { event.preventDefault(); focusFirstMatch(); } }}
         aria-label={t("settingsContent.search")} placeholder={t("settingsContent.search")}
-        className="min-w-32 flex-1 rounded-md border border-input bg-background px-2 py-1.5 text-body-sm" />
+        className="h-auto w-auto min-w-32 flex-1 px-2 py-1.5" />
       <Button type="button" size="sm" variant={modifiedOnly ? "default" : "outline"} aria-pressed={modifiedOnly}
         onClick={() => { setModifiedOnly(!modifiedOnly); setMobileDepth("detail"); }}>{t("settingsEditor.modifiedOnly")}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => { setEditorActionFailed(false); void api.openSettingsFile().then((result) => { if (!result.ok) setEditorActionFailed(true); }).catch(() => setEditorActionFailed(true)); }}>{t("settingsEditor.openFile")}</Button>

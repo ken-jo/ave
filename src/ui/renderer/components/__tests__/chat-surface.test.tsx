@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Card } from "../../../../components/ui/card.js";
 import { chatSurface } from "../chat-surface.js";
+import { ComposerFrame } from "../Composer.js";
 
 const classes = (value: string) => value.split(/\s+/).filter(Boolean);
 
@@ -14,10 +17,37 @@ describe("shell surfaces are shadow-only planes", () => {
     expect(raised.join(" ")).not.toContain("elevation-raised");
   });
 
-  it("keeps the drawn edge on flat and floating surfaces, in both edge weights", () => {
-    expect(classes(chatSurface({ elevation: "floating" }))).toEqual(expect.arrayContaining(["border-input-bar-border", "shadow-[var(--elevation-floating)]"]));
+  it("draws a flat surface's edge as the base hairline, and leaves a floating one to its shadow's own hairline", () => {
+    // Exaggerated-edge sweep (T4): the `ui-line` edge read as a drawn line on every notice and chip.
+    expect(classes(chatSurface({ elevation: "flat" }))).toEqual(expect.arrayContaining(["border-border", "shadow-none"]));
     expect(classes(chatSurface({ elevation: "flat", edge: "quiet" }))).toEqual(expect.arrayContaining(["border-border-subtle", "shadow-none"]));
-    expect(classes(chatSurface({ elevation: "flat" }))).not.toContain("border-transparent");
+    // `--elevation-floating` already ends in an inset hairline; a drawn border on top doubled it.
+    expect(classes(chatSurface({ elevation: "floating" }))).toEqual(expect.arrayContaining(["border-transparent", "shadow-[var(--elevation-floating)]"]));
+    for (const elevation of ["raised", "floating", "flat", "well"] as const) {
+      expect(classes(chatSurface({ elevation })), elevation).not.toContain("border-input-bar-border");
+    }
+    const css = readFileSync(join(__dirname, "../../../../styles.css"), "utf8");
+    expect(css).toMatch(/--input-bar-border:\s*var\(--border\);/);
+  });
+
+  it("draws the composer well as the one recess, on the sink ground, with no colour transition the outline could ride", () => {
+    const well = classes(chatSurface({ elevation: "well" }));
+    expect(well).toEqual(expect.arrayContaining(["border-transparent", "bg-sink", "shadow-(--depth-sink)"]));
+    expect(well).not.toContain("bg-input-bar");
+    expect(well.filter((token) => /^transition(?:-colors|-all)?$/.test(token))).toEqual([]);
+    for (const elevation of ["raised", "floating", "flat"] as const) {
+      expect(classes(chatSurface({ elevation })), elevation).toContain("bg-input-bar");
+      expect(classes(chatSurface({ elevation })), elevation).not.toContain("bg-sink");
+    }
+  });
+
+  it("frames the composer as the well, with the 2px foreground outline while focus is inside it", () => {
+    const frame = render(<ComposerFrame><textarea /></ComposerFrame>).getByTestId("composer-frame");
+    const cls = classes(frame.className);
+    expect(cls).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "focus-within:outline-2", "focus-within:outline-offset-2", "focus-within:outline-ring"]));
+    expect(cls.filter((token) => /ring-|border-input-bar-focus/.test(token))).toEqual([]);
+    expect(frame.getAttribute("data-depth")).toBe("sink");
+    expect(frame.getAttribute("data-depth-role")).toBe("composer");
   });
 
   it("gives the card primitive no border, only the plane", () => {

@@ -1697,7 +1697,7 @@ describe("ChatSidePanel", () => {
     const sessionFilter = screen.getByTestId("chat-side-panel-file-filter-session");
     expect(sessionFilter).not.toBeDisabled();
     expect(sessionFilter).toHaveTextContent("0");
-    expect(screen.getByTestId("chat-side-panel-file-filter-all")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("chat-side-panel-file-filter-all")).toHaveAttribute("aria-checked", "true");
     fireEvent.click(sessionFilter);
     expect(screen.getByTestId("chat-preview-search")).toBeVisible();
     await screen.findByRole("tree");
@@ -1714,14 +1714,14 @@ describe("ChatSidePanel", () => {
     expect(screen.getByRole("tree")).toHaveTextContent("report.md");
   });
 
-  it("file tab keeps filters compact with pressed-state semantics", () => {
+  it("file tab keeps filters compact as one radio group", () => {
     renderPanel(<HarnessPanel api={api()} sessionId="s" targets={[]} files={[]} initialSelectedId={null} />);
     fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("file-browser")));
     const all = screen.getByTestId("chat-side-panel-file-filter-all");
     expect(all).toHaveClass("h-7");
     fireEvent.click(screen.getByTestId("chat-side-panel-file-filter-changed"));
-    expect(all).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-pressed", "true");
+    expect(all).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-checked", "true");
   });
 
   it("file tab search filters directory and session rows in the same tree", async () => {
@@ -2862,7 +2862,7 @@ describe("ChatSidePanel", () => {
     fireEvent.change(search, { target: { value: "missing" } });
     result.rerender(<FileBrowserWorkspace {...props} revealRequest={{ token: 1, path: "alpha/a1.md" }} />);
     await waitFor(() => expect(search).toHaveValue(""));
-    expect(screen.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("chat-side-panel-file-filter-changed")).toHaveAttribute("aria-checked", "true");
     const selected = await within(screen.getByRole("tree")).findByText("a1.md");
     expect(selected.closest('[role="treeitem"]')).toHaveAttribute("aria-selected", "true");
     fireEvent.change(search, { target: { value: "follow-up" } });

@@ -229,9 +229,9 @@ export function TurnControlButton({
       title={turnControlLabel}
       aria-label={turnControlLabel}
       className={
-        "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 transition-transform duration-(--motion-fast) ease-standard active:scale-90 focus-visible:ring-input-bar-focus motion-reduce:transition-none motion-reduce:active:scale-100 " +
+        "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 " +
         (turnControlInert
-          ? "border-input-bar-border bg-input-bar-subtle text-input-bar-action"
+          ? "text-input-bar-action"
           : "")
       }
     >
@@ -273,7 +273,7 @@ export function AttachButton({
       onClick={() => void onAttach()}
       disabled={disabled}
       data-testid="iab-attach-button"
-      className="h-[26px] w-[26px] shrink-0 border-input-bar-border bg-input-bar-subtle p-0 text-input-bar-action transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-action/(--opacity-subtle) hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+      className="h-[26px] w-[26px] shrink-0 p-0 text-input-bar-action hover:text-input-bar-action"
       title={label}
       aria-label={label}
     >
@@ -1023,7 +1023,7 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
               size="icon"
               data-testid="composer-shortcuts-button"
               aria-label={label}
-              className="h-[26px] w-[26px] shrink-0 text-input-bar-action transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+              className="h-[26px] w-[26px] shrink-0 text-input-bar-action hover:bg-input-bar-subtle hover:text-input-bar-action"
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </Button>

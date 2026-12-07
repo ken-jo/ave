@@ -248,7 +248,7 @@ export function UnifiedSearchPanel({
             placeholder={t("unifiedSearchPanel.searchPlaceholder")}
             aria-label={t("unifiedSearchPanel.searchAriaLabel")}
             data-testid="unified-search-input"
-            className="h-8 min-w-0 flex-1 bg-background text-body-sm"
+            className="h-8 min-w-0 flex-1 text-body-sm"
             autoFocus={open}
           />
           <span className="shrink-0 rounded-md bg-muted px-2 py-1 text-dense text-muted-foreground">

@@ -27,6 +27,7 @@ import { getApi } from "../api-client.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { rendererShortcutPlatform, setShortcutCaptureActive, useShortcutSettings } from "../hooks/use-shortcuts.js";
 import { isIpcErrorResult } from "../types.js";
+import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
 
 type ShortcutFilter = "all" | "modified" | "conflicts";
 const FILTERS: readonly ShortcutFilter[] = ["all", "modified", "conflicts"];
@@ -233,7 +234,7 @@ export function ShortcutsTab() {
                 data-testid={`shortcuts:filter-${id}`}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-micro",
-                  filter === id ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                  filter === id ? `border-transparent ${SELECTED_ROW_RAISE} text-foreground` : "text-muted-foreground hover:text-foreground",
                 )}
               >
                 {t(`shortcutsTab.filter.${id}`)}
@@ -301,7 +302,7 @@ export function ShortcutsTab() {
                             onBlur={() => { if (recording) setRecordingId(null); }}
                             className={cn(
                               "flex min-h-7 shrink-0 items-center rounded-md border px-1.5 py-0.5",
-                              recording ? "border-primary ring-2 ring-primary/(--opacity-medium)" : "border-transparent hover:border-border",
+                              recording ? "border-transparent bg-accent text-accent-foreground" : "border-transparent hover:border-border",
                             )}
                           >
                             {recording ? <span className="px-1 text-micro text-foreground">{t("shortcutsTab.recording")}</span> : keys}

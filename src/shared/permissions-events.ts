@@ -136,7 +136,7 @@ export interface ApprovalRuleSave {
   readonly pattern?: string;
 }
 
-export type ShellExactRuleUnavailable = "one-shot" | "runtime-evaluation" | "executable-unverified" | "shell-builtin";
+export type ShellExactRuleUnavailable = "one-shot" | "runtime-evaluation" | "compound" | "executable-unverified" | "shell-builtin";
 
 /** A shell card's rule context (bash and PowerShell, Plan B and explicit host included). Each save stores `exactRule` (allow) or `denyRule` (Always deny) unless the person edits it; the host derives both from the live command and never takes them from the renderer. */
 export interface ShellRuleApproval {
@@ -163,6 +163,8 @@ export interface ShellRuleApproval {
   sessionAllowed: boolean;
   /** The sandbox-unavailable floor card: "Allow for session" lets this conversation's later shell commands and hooks run without the sandbox while it is unavailable (no rule text), and nothing else is remembered. */
   floorSessionOnly?: true;
+  /** "Allow for this conversation" is offered: this exact command text, dialect, cwd and route run without a card for the rest of this conversation. Memory only, saves no rule, never inherited. */
+  conversationAllowed?: true;
   /** "Always allow in this project" and "Always allow everywhere" are offered. */
   persistentAllowed: boolean;
 }

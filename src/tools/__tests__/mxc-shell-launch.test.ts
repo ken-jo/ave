@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 as winPath } from "node:path";
@@ -9,6 +10,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { configureHostResources } from "../../main/host-resources.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import * as helperPath from "../../main/windows-path-kind-launcher.js";
 import { t } from "../../i18n/index.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
 import { deferWatchedReceipt, isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
@@ -211,6 +213,7 @@ import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js"
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
+import * as releaseGate from "../../permissions/mxc-release-gate.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
@@ -252,6 +255,11 @@ function relay(port = 9): void {
     admission?.adopt(h.closeRelay);
     return { port, proxyAuthorization: "Basic eA==", registerPort: h.registerPort, recordRefusal: h.recordRefusal, close: h.closeRelay };
   });
+}
+
+function thrownBy(effect: () => unknown): unknown {
+  try { effect(); } catch (error) { return error; }
+  throw new Error("expected a refusal");
 }
 
 function decodeRequest(argv: readonly string[]): Record<string, any> {
@@ -399,7 +407,7 @@ describe("prepareMxcShellLaunch", () => {
     try {
       const launch = await prepareMxcShellLaunch({ ...INPUT, filesystem: { ...INPUT.filesystem, denyWrite: [denied] } }, lifecycle);
       launch.activate();
-      expect(starts).toHaveLength(3);
+      expect(starts).toHaveLength(2);
       const ends = [...starts.slice(1), { pins: pin.mock.calls.length, queries: query.mock.calls.length }];
       const endAt = (index: number) => { const end = ends[index]; if (!end) throw new Error("missing observation end"); return end; };
       for (const [index, { pins }] of starts.entries()) {
@@ -408,14 +416,15 @@ describe("prepareMxcShellLaunch", () => {
         for (const [paths] of batches) expect(paths).toEqual(expect.arrayContaining([WS, denied]));
       }
       expect(starts.map(({ queries }, index) => query.mock.calls.slice(queries, endAt(index).queries)
-        .filter(([drive]) => drive === "C:").length)).toEqual([1, 1, 1]);
+        .filter(([drive]) => drive === "C:").length)).toEqual([1, 1]);
     } finally {
       h.observe = undefined;
       await lifecycle.dispose();
     }
   });
 
-  it.runIf(process.platform === "win32").each([2, 3])("refuses admission when the helper fails at seal observation %i", async (observation) => {
+  it.runIf(process.platform === "win32")("refuses admission when the helper fails at the activation seal observation", async () => {
+    const observation = 2;
     relay();
     const pin = vi.spyOn(windowsPathFacts, "pinWindowsPaths");
     let checks = 0;
@@ -427,12 +436,8 @@ describe("prepareMxcShellLaunch", () => {
     const lifecycle = createContainedShellLifecycle();
     try {
       const filesystem = { ...INPUT.filesystem, denyWrite: [winPath.join(WS, "control")] };
-      const preparing = prepareMxcShellLaunch({ ...INPUT, filesystem }, lifecycle);
-      if (observation === 2) await expect(preparing).rejects.toThrow(ObligationRefusedError);
-      else {
-        const launch = await preparing;
-        expect(() => launch.activate()).toThrow(ObligationRefusedError);
-      }
+      const launch = await prepareMxcShellLaunch({ ...INPUT, filesystem }, lifecycle);
+      expect(() => launch.activate()).toThrow(ObligationRefusedError);
       expect(checks).toBe(observation);
       expect(h.openRelay.mock.calls[0]?.[1].acceptsConnections()).toBe(false);
     } finally {
@@ -448,7 +453,7 @@ describe("prepareMxcShellLaunch", () => {
     try {
       const launch = await prepareMxcShellLaunch({ ...INPUT, markParserTiming }, lifecycle);
       expect(markParserTiming.mock.calls.flat()).toEqual([
-        "launcher-verified", "sandbox-prep", "egress-prep", "seal-verified", "inline-policy-ready",
+        "launcher-verified", "sandbox-prep", "egress-prep", "dispatch-verified", "inline-policy-ready",
       ]);
       launch.activate();
       expect(markParserTiming).toHaveBeenLastCalledWith("seal-verified-at-activation");
@@ -457,7 +462,7 @@ describe("prepareMxcShellLaunch", () => {
     }
   });
 
-  it("refuses a working directory the runtime root came to cover during the launch's waits", async () => {
+  it("refuses at activation a working directory the runtime root came to cover during the launch's waits", async () => {
     h.openRelay.mockImplementationOnce(async (_token: string, admission?: { adopt(close: () => Promise<void>): void }) => {
       admission?.adopt(h.closeRelay);
       h.privateRoots.mockReturnValue([WS]);
@@ -465,7 +470,8 @@ describe("prepareMxcShellLaunch", () => {
     });
     const lifecycle = createContainedShellLifecycle();
     try {
-      await expect(prepareMxcShellLaunch(INPUT, lifecycle)).rejects.toThrow(/inside the sandbox runtime root/);
+      const launch = await prepareMxcShellLaunch(INPUT, lifecycle);
+      expect(() => launch.activate()).toThrow(/inside the sandbox runtime root/);
     } finally {
       h.privateRoots.mockReturnValue([]);
       await lifecycle.dispose();
@@ -777,7 +783,7 @@ describe("prepareMxcShellLaunch", () => {
       }
     });
 
-    it("checks the write roots again after the listener opens, so a folder swapped into a backend's state then is refused", async () => {
+    it("checks the write roots again at activation, so a folder swapped into a backend's state after the first check is refused", async () => {
       const fixture = mkdtempSync(winPath.join(tmpdir(), "shell-state-swap-"));
       const state = winPath.join(runtimeRoot(), "runs", "swap-target");
       const swapped = winPath.join(fixture, "out");
@@ -792,8 +798,8 @@ describe("prepareMxcShellLaunch", () => {
       });
       const lifecycle = createContainedShellLifecycle();
       try {
-        await expect(prepareMxcShellLaunch({ ...INPUT, filesystem: { ...INPUT.filesystem, allowWrite: [WS, swapped] } }, lifecycle))
-          .rejects.toMatchObject({ code: "confinement-state-write-grant", path: swapped, reason: "container-runtime" });
+        const launch = await prepareMxcShellLaunch({ ...INPUT, filesystem: { ...INPUT.filesystem, allowWrite: [WS, swapped] } }, lifecycle);
+        expect(thrownBy(() => launch.activate())).toMatchObject({ code: "confinement-state-write-grant", path: swapped, reason: "container-runtime" });
       } finally {
         expect(await lifecycle.dispose()).toEqual([]);
         rmdirSync(swapped);
@@ -833,13 +839,14 @@ describe("prepareMxcShellLaunch", () => {
       const launch = async (allowWrite: string[]) => {
         const lifecycle = createContainedShellLifecycle();
         try {
-          return decodeRequest((await prepareMxcShellLaunch({ ...INPUT, sandboxHome: own,
-            filesystem: { ...INPUT.filesystem, allowWrite } }, lifecycle)).argv).filesystem.readwritePaths;
+          const prepared = await prepareMxcShellLaunch({ ...INPUT, sandboxHome: own, filesystem: { ...INPUT.filesystem, allowWrite } }, lifecycle);
+          prepared.activate();
+          return decodeRequest(prepared.argv).filesystem.readwritePaths;
         } finally {
           expect(await lifecycle.dispose()).toEqual([]);
         }
       };
-      // Runs `change` while the launch waits for its relay, after the first state check.
+      // Runs `change` while the launch waits for its relay, after the first state check; activation observes it.
       const duringPreparation = (change: () => void): void => {
         const open = h.openRelay.getMockImplementation();
         h.openRelay.mockImplementationOnce(async (...args: unknown[]) => { change(); return open?.(...args); });
@@ -1116,6 +1123,78 @@ describe("prepareMxcShellLaunch", () => {
       expect(() => delivery?.assertStillValid?.()).toThrow();
       expect(release).not.toHaveBeenCalled();
     } finally { exited.resolve(); await lifecycle.dispose(); }
+  });
+
+  it.skipIf(process.platform !== "win32")("creates no policy release marker or helper after listener setup loses the runtime root proof", async () => {
+    const root = mkdtempSync(join(tmpdir(), "shell-policy-root-"));
+    const lifecycle = createContainedShellLifecycle();
+    const refusal = new Error("Runtime root proof lost");
+    const marker = vi.spyOn(releaseGate, "createMxcReleaseGate");
+    vi.spyOn(helperPath, "withWindowsPathKindHelper").mockImplementation(launch => launch("ave-path-kind.exe"));
+    const spawn = vi.spyOn(childProcess, "spawn").mockImplementation(() => { throw new Error("Unexpected policy helper start"); });
+    let proved = true;
+    relay();
+    const open = h.openRelay.getMockImplementation();
+    if (open === undefined) throw new Error("Missing relay fixture");
+    h.openRelay.mockImplementation(async (...args) => {
+      const listener = await open(...args);
+      proved = false;
+      return listener;
+    });
+    try {
+      await h.startRoot.withImplementation(() => {
+        if (!proved) throw refusal;
+        return root;
+      }, async () => {
+        const result = await prepareMxcShellLaunch({ ...INPUT, commandLine: "x".repeat(25_000) }, lifecycle)
+          .catch((error: unknown) => error);
+        expect(marker).not.toHaveBeenCalled();
+        expect(spawn).not.toHaveBeenCalled();
+        expect(readdirSync(root)).toEqual([]);
+        expect(result).toMatchObject({ cause: refusal });
+      });
+    } finally {
+      await lifecycle.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("observes the seal four times for a piped launch: preparation, activation and each policy write", async () => {
+    const lifecycle = createContainedShellLifecycle();
+    const exited = deferred<void>();
+    let delivery: { assertStillValid: () => void; assertBeforeRelease?: () => void } | undefined;
+    const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockImplementation(async (...args) => {
+      delivery = (args as unknown[])[2] as typeof delivery;
+      // Release gate and helper spawn.
+      delivery?.assertStillValid();
+      delivery?.assertStillValid();
+      return { bindChild: () => {}, release: async () => {} };
+    });
+    let observations = 0;
+    h.observe = (check) => { if (check === "home") observations += 1; };
+    relay();
+    try {
+      const launch = await prepareMxcShellLaunch({ ...INPUT, commandLine: "x".repeat(25_000) }, lifecycle);
+      expect(pipe).toHaveBeenCalledOnce();
+      expect(observations).toBe(1);
+      launch.activate();
+      lifecycle.jobStarted(exited.promise);
+      expect(observations).toBe(2);
+      if (delivery === undefined) throw new Error("missing policy admission");
+      // Reader bind, then authorize and write for each of the two deliveries, then the helper's end of stream.
+      delivery.assertStillValid();
+      for (let write = 0; write < 2; write += 1) {
+        delivery.assertStillValid();
+        delivery.assertStillValid();
+        delivery.assertBeforeRelease?.();
+      }
+      delivery.assertStillValid();
+      expect(observations).toBe(4);
+    } finally {
+      h.observe = undefined;
+      exited.resolve();
+      await lifecycle.dispose();
+    }
   });
 
   it.runIf(process.platform === "win32")("pins individually valid long policy paths across the native command-line limit", async () => {

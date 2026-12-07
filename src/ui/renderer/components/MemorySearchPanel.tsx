@@ -15,6 +15,7 @@ import { formatRelativeTime, type RelativeTimeLabels } from "../../../shared/for
 import { shortSessionId } from "../../../shared/session-lookup.js";
 import { sessionDisplayTitle } from "../../../shared/suggestions-session.js";
 import type { MemoryKind, MemorySourceKind } from "../../../memory/memory-manager.js";
+import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
 
 const KIND_FILTERS = ["preference", "constraint", "fact", "goal", "reference", "note"] as const satisfies readonly MemoryKind[];
 const SOURCE_FILTERS = ["user", "assistant", "import", "capture", "unknown"] as const satisfies readonly (MemorySourceKind | "unknown")[];
@@ -50,7 +51,7 @@ function NoteRow({ note, selected, summary, onSelect }: {
     ? t("memorySearchPanel.learnedIn", { title: origin.title || shortSessionId(origin.sessionId) })
     : origin?.status === "unavailable" ? t("memorySearchPanel.originUnavailable") : note.excerpt;
   return <button type="button" aria-pressed={selected} onClick={onSelect}
-    className={`w-full min-w-0 rounded-lg border p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? "border-primary bg-accent" : "bg-background hover:bg-muted"} ${idle ? "border-dashed text-muted-foreground" : ""}`}>
+    className={`w-full min-w-0 rounded-lg border p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? `border-transparent ${SELECTED_ROW_RAISE}` : "bg-background hover:bg-muted"} ${idle ? "border-dashed text-muted-foreground" : ""}`}>
     <div className="flex min-w-0 items-start gap-2">
       {(summary?.kind ?? note.kind) && <span className="shrink-0 rounded border px-1 text-tiny text-muted-foreground">{t(`memorySearchPanel.kind.${summary?.kind ?? note.kind!}`)}</span>}
       <div className="min-w-0 flex-1">
@@ -347,11 +348,11 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
         ) : null}
         {summaries?.ok && (summaries.incomplete || summaries.limited) && <p role="status" className="text-micro text-muted-foreground">{t("memorySearchPanel.useIncomplete")}</p>}
         {summaries?.ok && <section className="grid grid-cols-2 gap-2 @[700px]:grid-cols-3" aria-label={t("memorySearchPanel.scopes")}>
-          <button type="button" aria-pressed={scope !== "global"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "global" ? "border-primary" : ""}`} onClick={() => { setScope(scope === "project" ? "all" : "project"); setSelectedKey(null); }}>
+          <button type="button" aria-pressed={scope !== "global"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "global" ? `border-transparent ${SELECTED_ROW_RAISE}` : ""}`} onClick={() => { setScope(scope === "project" ? "all" : "project"); setSelectedKey(null); }}>
             <span className="flex justify-between gap-2 text-micro font-semibold"><span className="truncate">{project?.projectName ?? t("memorySearchPanel.currentProject")}</span><span>{summaries.scopeCounts.project}</span></span>
             <span className="mt-1 block text-tiny text-muted-foreground">{t("memorySearchPanel.projectScopeDescription")}</span>
           </button>
-          <button type="button" aria-pressed={scope !== "project"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "project" ? "border-primary" : ""}`} onClick={() => { setScope(scope === "global" ? "all" : "global"); setSelectedKey(null); }}>
+          <button type="button" aria-pressed={scope !== "project"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "project" ? `border-transparent ${SELECTED_ROW_RAISE}` : ""}`} onClick={() => { setScope(scope === "global" ? "all" : "global"); setSelectedKey(null); }}>
             <span className="flex justify-between gap-2 text-micro font-semibold"><span>{t("memorySearchPanel.global")}</span><span>{summaries.scopeCounts.global}</span></span>
             <span className="mt-1 block text-tiny text-muted-foreground">{t("memorySearchPanel.globalScopeDescription")}</span>
           </button>

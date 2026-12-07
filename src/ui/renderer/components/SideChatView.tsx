@@ -603,7 +603,7 @@ function SideChatSession({
           type="button"
           size="sm"
           variant="secondary"
-          className="absolute bottom-3 right-3 z-20 h-7 rounded-full bg-card/(--opacity-solid) px-2.5 text-dense shadow-(--depth-plane) backdrop-blur"
+          className="absolute bottom-3 right-3 z-20 h-7 rounded-full px-2.5 text-dense shadow-(--depth-plane)"
           onClick={() => scrollChatToBottom("smooth")}
           data-testid="side-chat-jump-to-bottom"
         >

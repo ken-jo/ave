@@ -5510,7 +5510,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   // settingsContent
   "settingsContent.search": "설정 검색",
   "settingsContent.searchEmpty": "일치하는 설정이 없습니다",
-  "settingsContent.searchCount": "설정 {count}개 검색됨",
   "settingsContent.tabStartup": "시작",
   "settingsContent.tabShortcuts": "키보드 단축키",
   "settingsContent.groupConnections": "연결",
@@ -6418,6 +6417,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "commandRoute.approvalReason.git-bash-host": "컨테이너에서 셸을 시작할 수 없어, 저장된 규칙과 일치하지 않으면 실행할 때마다 로컬 승인이 필요합니다. 여기서는 Ave가 미리 확인할 수 있고 프로그램의 NTFS 파일 식별 정보가 확인된 명령만 규칙으로 저장합니다.",
   "commandRoute.authorization.approved-once": "이 명령에 한해 승인됨",
   "commandRoute.authorization.saved-project-rule": "저장된 프로젝트 규칙과 일치",
+  "commandRoute.authorization.conversation-allow": "이 대화 동안 허용됨",
+  "commandRoute.authorization.verified-host-read": "검증된 로컬 읽기",
+  "commandRoute.authorization.in-project-read-only": "프로젝트 안에서 출력만 함",
   "commandRoute.reason.no-confinement": "격리 사용 불가",
   "commandRoute.reason.platform-unsupported": "지원하지 않는 플랫폼",
   "commandRoute.reason.denied": "실행 전 거부됨",

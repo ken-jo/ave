@@ -31,6 +31,19 @@ packaged executables are untouched; foreground fixtures use the original runtime
 Keyboard input goes through the page input channel; embedded guest pointer input
 must target the guest directly instead of relying on native host focus routing.
 
+Source-run probe launches outside the test harness use the same window
+presentation with `AVE_BACKGROUND_WINDOWS=1`: the `prohibited` activation
+policy, inactive non-focusable windows and document focus emulation, without
+any E2E test surface. The workspace CDP launcher sets it unless it is given
+`--foreground`. Only `1` is accepted; any other value, or the flag together with
+`AVE_NATIVE_FIXTURE_MODE=foreground`, stops a source run at boot. Packaged apps
+remove and ignore it. Builds older than this switch ignore it and still activate.
+When a background relaunch reaches a source-run primary, the primary leaves its
+windows as they are and dispatches plugin OAuth callbacks immediately. The latest
+marketplace request waits in app state for the next main-window focus (or for its
+app document to finish loading if it already received focus). A packaged primary
+handles the relaunch as usual regardless of the sender's background intent.
+
 The approval-dialog spec injects requests into the native window associated
 with the tested page; native visibility does not establish renderer readiness.
 
@@ -118,17 +131,16 @@ helper through `sendRendererEvent`. Native visibility and window-list
 order do not establish the intended recipient. Stream injection also requires
 the page explicitly, preserving its existing chat-group envelope.
 
-`setWindowSize` requests native content dimensions. The main UI can occupy an
-inset child view, so the helper checks the raw renderer viewport against that
-view's actual native dimensions and records both in resize diagnostics. It does
-not infer the native strip from the renderer's CSS. `readWindowGeometry` exposes
-the tested page owner's native content bounds, matching UI view bounds and zoom
-for assertions that cross between renderer and native coordinates.
-The shell alignment spec checks the child view's actual native bounds, then
-reports card positions in window-content coordinates using that view's origin.
-Its hit tests and pointer input retain renderer viewport coordinates. The
-background suite checks frame geometry and drag regions; native resize cursors
-still require a real pointer check.
+`setWindowSize` requests native content dimensions and waits until the
+renderer viewport matches them; resize diagnostics record the native content,
+the UI child view's bounds and the renderer viewport. The main UI view fills
+the whole content area, so renderer coordinates are window-content
+coordinates at zoom factor 1. `readWindowGeometry` exposes the tested page
+owner's native content bounds, matching UI view bounds and zoom for assertions
+that cross between renderer and native coordinates. The shell alignment spec
+checks that the UI view covers the content area exactly. The background suite
+checks frame geometry and drag regions; native resize cursors still require a
+real pointer check.
 
 Forced seeded-fixture termination targets the owned process group on POSIX and
 waits for runtime pipes to close. On Windows, native tree termination requires

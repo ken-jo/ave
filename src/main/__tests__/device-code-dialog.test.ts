@@ -65,7 +65,7 @@ vi.mock("electron", () => ({
   })) },
 }));
 vi.mock("../e2e-window-presentation.js", () => ({
-  isBackgroundE2eRuntime: () => state.background,
+  isBackgroundWindowRuntime: () => state.background,
   showWindowForRuntime: (window: DialogWindow) => state.background ? window.showInactive() : window.show(),
 }));
 

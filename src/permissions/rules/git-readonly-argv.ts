@@ -157,7 +157,7 @@ function tagArguments(args: readonly string[]): readonly string[] | null {
  * The caller must bind a checked installation and absolute inspected repository
  * roots, then execute with the matching owned environment.
  */
-export function readOnlyGitArguments(argv: readonly string[], extended = false): readonly string[] | null {
+export function readOnlyGitArguments(argv: readonly string[], extended = false, hooksPath: string = GIT_NULL_PATH): readonly string[] | null {
   if (argv[0] !== "git" || argv.length < 2 || argv.length > 2_000) return null;
   let length = 0;
   for (const arg of argv) {
@@ -177,7 +177,13 @@ export function readOnlyGitArguments(argv: readonly string[], extended = false):
     case "remote": result = extended && args.length === 1 && args[0] === "-v" ? ["remote", "-v"] : null; break;
     default: return null;
   }
-  return result === null ? null : Object.freeze([...GLOBAL_ARGUMENTS, ...result]);
+  if (result === null) return null;
+  return Object.freeze([...gitReadOnlyGlobalArguments(hooksPath), ...result]);
+}
+
+export function gitReadOnlyGlobalArguments(hooksPath: string): readonly string[] {
+  return hooksPath === GIT_NULL_PATH ? GLOBAL_ARGUMENTS
+    : GLOBAL_ARGUMENTS.map(arg => arg === `core.hooksPath=${GIT_NULL_PATH}` ? `core.hooksPath=${hooksPath}` : arg);
 }
 
 /** Repository identity is supplied only by the host's metadata inspection. */
@@ -217,8 +223,15 @@ export function gitReadOnlyEnvironment(
 
 /** The oldest native engine whose behavior the owned controls were proven against. */
 export const GIT_VERSION_FLOOR = Object.freeze({ major: 2, minor: 54 });
+/** The Git for Windows release line the owned controls were proven against; other lines ask. */
+const WINDOWS_GIT_VERSION = Object.freeze({ major: 2, minor: 56 });
 
-export function isSupportedGitVersion(output: string): boolean {
+export function isSupportedGitVersion(output: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === "win32") {
+    const match = /^git version (0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.windows\.([1-9][0-9]{0,3})(?:\r?\n)?$/.exec(output);
+    return match !== null && match[0] === output
+      && Number(match[1]) === WINDOWS_GIT_VERSION.major && Number(match[2]) === WINDOWS_GIT_VERSION.minor;
+  }
   const match = /^git version (0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})(?:\r?\n)?$/.exec(output);
   if (match === null || match[0] !== output) return false;
   return Number(match[1]) === GIT_VERSION_FLOOR.major && Number(match[2]) >= GIT_VERSION_FLOOR.minor;

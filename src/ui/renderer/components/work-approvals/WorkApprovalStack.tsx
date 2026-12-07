@@ -5,6 +5,7 @@ import { WorkflowDecisionCard, workflowDecisionKey } from "../work-board/Workflo
 // queued plan is expanded into the card before it can be decided. Stage tool approvals that waited for a project use its queue.
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader } from "../../../../components/ui/loader.js";
+import { Segmented } from "../../../../components/ui/segmented.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { CheckSquare } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
@@ -874,26 +875,16 @@ export function WorkApprovalStack({
             ? t("workApprovals.headerAllProjects", { count: totalCount })
             : t("workApprovals.headerScope", { project: projectCount + parkedToolCount, shared: sharedCount })}
         </span>
-        <div role="group" aria-label={t("workApprovals.modeLabel")} className="flex gap-1">
-          <Button
-            size="sm"
-            variant={allProjects ? "outline" : "default"}
-            aria-pressed={!allProjects}
-            onClick={() => switchMode(false)}
-            data-testid="work-approvals-mode-project"
-          >
-            {t("workApprovals.modeProject")}
-          </Button>
-          <Button
-            size="sm"
-            variant={allProjects ? "default" : "outline"}
-            aria-pressed={allProjects}
-            onClick={() => switchMode(true)}
-            data-testid="work-approvals-mode-all"
-          >
-            {t("workApprovals.modeAllProjects")}
-          </Button>
-        </div>
+        <Segmented
+          aria-label={t("workApprovals.modeLabel")}
+          size="sm"
+          value={allProjects ? "all" : "project"}
+          onValueChange={(value) => switchMode(value === "all")}
+          options={[
+            { value: "project", label: t("workApprovals.modeProject"), testId: "work-approvals-mode-project" },
+            { value: "all", label: t("workApprovals.modeAllProjects"), testId: "work-approvals-mode-all" },
+          ]}
+        />
         <span className="text-micro text-muted-foreground">{t("workApprovals.orderArrival")}</span>
       </header>
 

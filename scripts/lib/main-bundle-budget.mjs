@@ -22,6 +22,8 @@ export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
   "browser-capture-stitch-child.js",
   // Resident worker thread for verified-shell repository evidence (git-repository-inspection-client.ts).
   "git-repository-inspection-worker.js",
+  // Windows installation DACL proof worker (windows-installation-proof-client.ts).
+  "windows-installation-proof-worker.js",
   "mxc-extension-supervisor.js",
   "mxc-shell-supervisor.js",
   "mxc-packaged-probe.js",

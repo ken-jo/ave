@@ -191,6 +191,7 @@ type SwitchAppearance = {
   thumbHeight: number;
   thumbOffsetX: number;
   thumbBackgroundColor: string;
+  thumbBackgroundImage: string;
   thumbOpacity: number;
 };
 
@@ -220,6 +221,7 @@ async function readSwitchAppearanceViaCdp(
             thumbHeight: 0,
             thumbOffsetX: 0,
             thumbBackgroundColor: '',
+            thumbBackgroundImage: '',
             thumbOpacity: 0,
           };
         }
@@ -236,6 +238,7 @@ async function readSwitchAppearanceViaCdp(
           thumbHeight: thumbRect.height,
           thumbOffsetX: thumbRect.left - controlRect.left,
           thumbBackgroundColor: thumbStyle.backgroundColor,
+          thumbBackgroundImage: thumbStyle.backgroundImage,
           thumbOpacity: Number(thumbStyle.opacity),
         };
       })()`,
@@ -332,7 +335,9 @@ test('Settings stay horizontally contained on every narrow tab (CDP)', async ({ 
       expect(before!.opacity, `${label}: startup track opacity`).toBeGreaterThan(0);
       expect(before!.thumbWidth, `${label}: startup thumb width`).toBeGreaterThan(8);
       expect(before!.thumbHeight, `${label}: startup thumb height`).toBeGreaterThan(8);
-      expect(before!.thumbBackgroundColor, `${label}: startup thumb must be painted`).not.toBe('rgba(0, 0, 0, 0)');
+      // The thumb is the raised plate: its paint is a gradient image, or a fill.
+      expect(before!.thumbBackgroundColor !== 'rgba(0, 0, 0, 0)' || (before?.thumbBackgroundImage ?? '').includes('gradient'),
+        `${label}: startup thumb must be painted`).toBe(true);
       expect(before!.thumbOpacity, `${label}: startup thumb opacity`).toBeGreaterThan(0);
 
       await startupSwitch.click();

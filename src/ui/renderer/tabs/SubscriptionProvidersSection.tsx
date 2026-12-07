@@ -662,7 +662,7 @@ export function SignInMethodChoice({
           return (
             <div
               key={method}
-              className="flex items-center gap-2 rounded-md border px-3 py-2 has-[[data-state=checked]]:border-primary"
+              className="flex items-center gap-2 rounded-md border px-3 py-2"
             >
               <RadioGroupItem
                 value={method}
