@@ -117,6 +117,19 @@ describe("no full-foreground edge outside focus", () => {
     expect(readRepoFile("src/ui/renderer/components/work-approvals/PlanDecisionControls.tsx")).not.toMatch(/"border-destructive"/);
   });
 
+  it("a plate button names no background, border colour, focus ring or transition the plate would hide or override", () => {
+    // The plate paints its gradient over `bg-*`, has no border width, focuses with the outline and owns its own transition.
+    const dead = [
+      // The send/stop, attach and shortcuts buttons (the plain text buttons beside them keep their own ring and fade).
+      ["src/ui/renderer/components/InputActionBar.tsx", /border-input-bar-border|active:scale-90|h-\[26px\] w-\[26px\][^"]*(?:transition-|focus-visible:ring-)/],
+      ["src/ui/renderer/components/SlashPicker.tsx", /shrink-0 bg-input-bar p-0/],
+      ["src/ui/renderer/ChatView.tsx", /bg-card\/\(--opacity-solid\)[^"]*backdrop-blur/],
+      ["src/ui/renderer/components/SideChatView.tsx", /bg-card\/\(--opacity-solid\)[^"]*backdrop-blur/],
+      ["src/components/ui/calendar.tsx", /border-border bg-muted\/30/],
+    ] as const;
+    for (const [file, pattern] of dead) expect(readRepoFile(file), file).not.toMatch(pattern);
+  });
+
   it("popups: the mention menu, the slash menu and the terminal find bar float on the floating shadow, with no drawn border", () => {
     for (const [file, testId] of [
       ["src/ui/renderer/components/ResourceMentionMenu.tsx", "resource-mention-menu"],
