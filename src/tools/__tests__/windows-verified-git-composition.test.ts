@@ -46,7 +46,7 @@ const bash = WINDOWS_VERIFIED_BASH_INSTALLATIONS.find(({ executable }) => exists
 const SESSION_ID = "verified-git-composition";
 
 it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined)(
-  "asks cold, then executes verified Git reads after both installation proofs settle",
+  "asks cold, then executes verified Git reads from a lowercase-drive project after both proofs settle",
   { timeout: 390_000 },
   async () => {
     if (!git || !bash) throw new Error("Missing installed images");
@@ -76,6 +76,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
       mkdirSync(home);
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home, sid: "S-1-5-21-1" });
       const project = join(root, "project");
+      const approvedProject = project.replace(/^[A-Z](?=:)/u, letter => letter.toLowerCase());
       mkdirSync(project);
       const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
       const fixtureGit = (...args: string[]) => {
@@ -120,8 +121,8 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           const { name = "bash", cwd, context } = options;
           const [result] = await executor.executeAll([{ id: `git-read-${++nextId}`, name,
             input: { command, ...(cwd === undefined ? {} : { cwd }) } }], {
-            sessionId: SESSION_ID, executionCwd: project,
-            permissionContext: userPermissionContext({ trustOrigin: "llm-tool-arg", ...context }),
+            sessionId: SESSION_ID, executionCwd: approvedProject,
+            permissionContext: userPermissionContext({ trustOrigin: "llm-tool-arg", additionalDirectories: [approvedProject], ...context }),
           });
           return result;
         };

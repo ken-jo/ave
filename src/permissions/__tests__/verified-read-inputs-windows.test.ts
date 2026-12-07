@@ -51,6 +51,12 @@ describe.runIf(process.platform === "win32")("Windows verified read locality", (
     expect(inputs?.fingerprint).toMatch(/^[a-f0-9]{64}$/u);
   });
 
+  it("proves a project when its drive letter is lowercase", async () => {
+    driveFacts(String.raw`\Device\HarddiskVolume3`, WINDOWS_DRIVE_FIXED);
+    const lowerDrive = project.replace(/^[A-Z](?=:)/u, letter => letter.toLowerCase());
+    expect(await inspectVerifiedReadInputs(lowerDrive, METADATA)).toMatchObject({ cwd: { realpath: project } });
+  });
+
   it.each([
     ["a redirector share", String.raw`\Device\Mup\;Z:0000000000012345\server\share`, 4],
     ["a UNC mapping", String.raw`\??\UNC\server\share`, 4],

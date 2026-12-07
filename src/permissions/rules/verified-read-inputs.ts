@@ -117,6 +117,10 @@ function pathComponents(path: string): { root: string; pieces: string[] } {
   return { root: path.slice(0, 3), pieces: path.slice(3).split(/[\\/]/u).filter(Boolean) };
 }
 
+function normalizeDriveLetter(path: string): string {
+  return path.replace(/^[a-z](?=:\\)/u, letter => letter.toUpperCase());
+}
+
 /** A link target as a path to resolve: Windows targets must name a drive path, never a share, volume or device. */
 function linkDestination(link: string, parent: string): string {
   if (process.platform !== "win32") return isAbsolute(link) ? link : `${parent}/${link}`;
@@ -197,7 +201,8 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     if (!allowed(resolve(cwd), directory.physical)) return undefined;
     // Windows execution pins its cwd by volume serial and file id; the proof names the same directory in that form.
     const pinned = process.platform === "win32" ? captureShellWorkingDirectoryIdentity(directory.physical) : undefined;
-    if (process.platform === "win32" && (pinned?.realpath !== directory.physical || pinned.ino !== directory.stat.ino)) return undefined;
+    if (process.platform === "win32" && (!pinned || normalizeDriveLetter(pinned.realpath) !== normalizeDriveLetter(directory.physical)
+      || pinned.ino !== directory.stat.ino)) return undefined;
     const identity = pinned ?? { realpath: directory.physical, dev: directory.stat.dev, ino: directory.stat.ino };
     let entries = 0;
     const walk = async (path: string, entry: ReadEntry, target: VerifiedReadTarget, depth: number, device: bigint | undefined): Promise<void> => {
