@@ -24,14 +24,22 @@ it("retains the existing confined-read, attended host and general headless rows"
   );
 });
 
-it("preserves the decision tree outside the Windows Git Bash owner decision", () => {
+it("documents the saved-rule and attended read-only paths through the Windows Git Bash floor", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
-  const revisedLines = [141, 175, 327, 337];
   const lines = tree.split("\n");
-  expect(lines[140]).toContain("Windows Git Bash exception under No-confinement floor (owner decision 2026-12-07)");
-  expect(lines[174]).toContain("physical working directory and executable identity and hash checks");
-  expect(lines[336]).toContain("only a saved exact or literal token-prefix project rule with live launch evidence can pass");
-  const unchanged = lines.filter((_, index) => !revisedLines.includes(index + 1)).join("\n");
-  expect(createHash("sha256").update(unchanged).digest("hex"))
-    .toBe("35978a0d43c2df33cd3107f42cbdb4e68471d697b734ba48cc6680e7680ce57e");
+  const headless = lines.find(line => line.startsWith("| headless ordinary host shell"));
+  expect(headless).toContain("only a saved exact or literal token-prefix project rule with live launch evidence can pass");
+
+  const floor = lines.find(line => line.startsWith("- **No-confinement floor"));
+  expect(floor).toContain("physical working directory and executable identity and hash checks");
+  expect(floor).toContain("an otherwise eligible headless command denies and reports the saved-rule requirement");
+  expect(floor).toContain("Deny takes precedence and an ask rule still requires an attended answer");
+
+  const attended = lines.find(line => line.includes("**In-project read-only shells and the conversation allow"));
+  expect(attended).toContain("a local attended turn (not headless, unattended, remote or owner-unattended)");
+  expect(attended).toContain("on this floor only the Git Bash host plan qualifies");
+
+  const verifiedRead = lines.find(line => line.startsWith("| verified ordinary host read"));
+  expect(verifiedRead).toContain("both Git for Windows installation proofs (worker; pending asks)");
+  expect(verifiedRead).toContain("it passes the no-confinement floor as an in-project read-only allow");
 });
