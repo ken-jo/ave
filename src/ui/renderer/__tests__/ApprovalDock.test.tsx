@@ -1387,4 +1387,8 @@ describe("unattributed panel approval labels", () => {
     expect(unattributedRequestLabel({}, t)).toBe("호스트 요청");
     expect(unattributedRequestLabel({ sessionId: "closed-chat" }, t)).toBe("어느 타일에도 열려 있지 않은 대화");
   });
+  it("names an extension-start consent as a start no turn waits on, though it carries the turn's session", () => {
+    expect(unattributedRequestLabel({ kind: "extension-start", sessionId: "open-chat" }, t))
+      .toBe("확장 기능 시작 · 대화 턴은 이 답을 기다리지 않습니다");
+  });
 });

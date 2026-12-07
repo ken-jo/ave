@@ -919,6 +919,17 @@ describe("SideChatView — the cards its own turn parks", () => {
     );
   });
 
+  it("leaves an extension-start consent for its session to the lane: no dock, no held queue", async () => {
+    const { api } = makeAskApi();
+    const surface = approvalSurfaceStub();
+    surface.queue = [approvalRequest({ id: "req-side-start", sessionId: "side-9", kind: "extension-start", toolName: "extension_start" }) as unknown as ApprovalRequest];
+    renderSurface(api, surface);
+    await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
+    const view = within(screen.getByTestId("side-chat-view"));
+    expect(view.queryByTestId(TEST_IDS.approvalDock)).toBeNull();
+    expect(view.queryByTestId("approval-waiting-band")).toBeNull();
+  });
+
   it("stacks its approval over its question — the approval stays the topmost decision", async () => {
     const { api, ask } = makeAskApi();
     const surface = approvalSurfaceStub();

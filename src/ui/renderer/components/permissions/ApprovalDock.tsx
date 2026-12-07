@@ -479,9 +479,10 @@ export function ApprovalLaneCard({
 
 /** Name the originating plugin, distinguishing panels from session-bound requests. */
 export function unattributedRequestLabel(
-  request: Pick<ApprovalRequest, "sessionId" | "sourcePluginId">,
+  request: Pick<ApprovalRequest, "sessionId" | "sourcePluginId" | "kind">,
   t: (key: string, params?: Record<string, string | number>) => string,
 ): string {
+  if (request.kind === "extension-start") return t("approvalAttribution.extensionStart");
   if (request.sourcePluginId !== undefined) {
     return request.sessionId === undefined
       ? t("approvalAttribution.pluginRequest", { plugin: request.sourcePluginId })

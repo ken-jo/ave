@@ -19,6 +19,7 @@ import { ChatView } from "../ChatView.js";
 import { defaultProjectFromProjects, findWorkspaceProject, projectIdentityFromPayload } from "../../../shared/project-identity.js";
 import { chatGroupApi } from "./PaneFrame.js";
 import {
+  parksConversationTurn,
   sessionOwnedBy,
   tileDrawsSession,
   useRegisterChatGroupSession,
@@ -890,7 +891,7 @@ export function ChatGroupSession({
   // predicate above uses: those are written at commit, one render later.
   const ownedApprovals = useMemo(
     () => approvals.queue.filter((req) =>
-      req.sessionId !== undefined
+      req.sessionId !== undefined && parksConversationTurn(req)
         && sessionOwnedBy(currentSessionId, ownedChildSessionIds, req.sessionId)),
     [approvals.queue, currentSessionId, ownedChildSessionIds],
   );

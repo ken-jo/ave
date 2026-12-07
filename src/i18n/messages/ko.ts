@@ -608,6 +608,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "approvalAttribution.unattributed": "대화 없음 (호스트 요청)",
   "approvalAttribution.headlessSession": "어느 타일에도 열려 있지 않은 대화",
   "approvalAttribution.hostRequest": "호스트 요청",
+  "approvalAttribution.extensionStart": "확장 기능 시작 · 대화 턴은 이 답을 기다리지 않습니다",
   "approvalAttribution.pluginRequest": "익스텐션 패널 요청 · {plugin}",
   "approvalAttribution.paneConversation": "현재 화면 뒤에 있는 대화의 요청: {title}",
   "approvalAttribution.returnToConversation": "대화로 돌아가기",
