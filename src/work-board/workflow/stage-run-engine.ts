@@ -250,6 +250,7 @@ interface RunState {
   endingOnDenials: Set<string>;
   sealOutcomes: Map<string, Promise<boolean>>;
   sealsPending: number;
+  lastBroadcastAttention: WorkItemResolved["templateRunState"];
   integrating: Set<string>;
 }
 
@@ -402,7 +403,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       itemId, runId, ref: { itemId, runId, runKey: runKeyOf(itemId, runId), ...(projectRoot !== undefined ? { projectRoot } : {}) }, projectRoot, chain: Promise.resolve(), writes: Promise.resolve(), busy: 0, pendingStages: new Map(), waiters: new Set(),
       stopping: false, rowGone: false, removedAs: "item-removed", lost: false, faulted: null, refused: null, live: new Map(), due: new Set(), starting: new Set(), interruptAsked: new Set(),
       revoked: new Set(), results: new Map(), held: [], heldAgain: false, draining: false, boardUnread: false, parked,
-      endingOnDenials: new Set(), sealOutcomes: new Map(), sealsPending: 0, integrating: new Set(),
+      endingOnDenials: new Set(), sealOutcomes: new Map(), sealsPending: 0, lastBroadcastAttention: "running", integrating: new Set(),
       effectsPending: 0, workspaceTails: new Map(), gateRetries: new Map(), gateTail: Promise.resolve(),
     };
     runs.set(itemId, state);
@@ -1103,7 +1104,9 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
             ? { breaker: deps.readBreaker?.(stage.childSessionId) } : {}),
       });
     }
-    if ((shown || joinChanged || (record.stageJoins ?? []).some(join => join.status === "conflict")) && deps.itemChanged && claimReplay(replay?.notifications, "item-changed")) notifyItemChanged(state.itemId);
+    if ((shown || joinChanged || (record.stageJoins ?? []).some(join => join.status === "conflict")) && deps.itemChanged && claimReplay(replay?.notifications, "item-changed")) {
+      notifyRunChanged(state, projectRunAttention(state, record));
+    }
     observeFire(state);
     const work = dispatchEffects(state, record, graph, effects, replay);
     if (decision) decision.effects = work;
@@ -1162,7 +1165,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       state.sealsPending -= 1;
       if (state.sealsPending !== 0) return;
       detach(() => enqueue(state, () => runs.get(state.itemId) === state
-        ? reportRetryableRun(state, state.committed?.record ?? record, true)
+        ? reportRetryableRun(state, state.committed?.record ?? record)
         : Promise.resolve()).catch(() => undefined));
     });
     state.sealOutcomes.set(key, seal);
@@ -1820,15 +1823,24 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     return record.stageRuns.filter(stage => stage.status === "failed");
   }
 
-  async function reportRetryableRun(state: RunState, record: RunRecord, sealFinished = false): Promise<void> {
+  function projectRunAttention(state: RunState, record: RunRecord): WorkItemResolved["templateRunState"] {
+    if (isAwaitingStageReview(record)) return "awaiting_review";
+    const refusals = failedStagesNeedingAttention(state, record).map(stage => stageRetryRefusal(state, stage));
+    if (refusals.includes(null)) return "awaiting_retry";
+    return refusals.includes("attempts_exhausted") ? "attempts_exhausted" : "running";
+  }
+
+  function notifyRunChanged(state: RunState, attention: WorkItemResolved["templateRunState"]): void {
+    state.lastBroadcastAttention = attention;
+    notifyItemChanged(state.itemId);
+  }
+
+  async function reportRetryableRun(state: RunState, record: RunRecord): Promise<void> {
     const authority = runAuthority(state.ref);
     if (authority.aborted) return;
     let recorded = false;
-    let exhausted = false;
     for (const stage of failedStagesNeedingAttention(state, record)) {
-      const refusal = stageRetryRefusal(state, stage);
-      exhausted ||= refusal === "attempts_exhausted";
-      if (refusal !== null) continue;
+      if (stageRetryRefusal(state, stage) !== null) continue;
       const added = await store.recordWorkflowRetry(record.itemId, record.runId, stage.stageId, stage.attempt)
         .catch((error: unknown) => {
           log.warn("workflow retry activity not recorded (id=%d): %s", record.itemId, errorMessage(error));
@@ -1836,10 +1848,10 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         });
       recorded ||= added;
     }
-    if (recorded && !authority.aborted) {
-      emit({ itemId: record.itemId, phase: "executing", reasonCode: "stage-retry-needed" });
-    }
-    if (!authority.aborted && (recorded || (sealFinished && exhausted))) notifyItemChanged(record.itemId);
+    if (authority.aborted) return;
+    if (recorded) emit({ itemId: record.itemId, phase: "executing", reasonCode: "stage-retry-needed" });
+    const attention = projectRunAttention(state, record);
+    if (recorded || attention !== state.lastBroadcastAttention) notifyRunChanged(state, attention);
   }
 
   async function readScheduledOutcome(record: RunRecord): Promise<ScheduledRunOutcome | null> {
@@ -2431,8 +2443,11 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       active.push(record.runId);
       const state = await stateFor(record);
       emit({ itemId: item.id, phase: "executing", message: "resumed" });
-      notifyItemChanged(item.id);
-      if (!state) continue;
+      if (!state) {
+        notifyItemChanged(item.id);
+        continue;
+      }
+      notifyRunChanged(state, projectRunAttention(state, record));
       for (const held of heldBefore) {
         if (held.kind !== "stop_requested") log.info("held stage run event dropped (id=%d, event=%s): superseded by the restart reconcile", item.id, held.kind);
       }
@@ -2691,11 +2706,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         clean.runHistory = clean.runHistory.map(entry => entry.runId === run.runId && entry.endedAt === undefined
           ? { ...entry, status: "executing" } : entry);
       }
-      const retryRefusals = failedStagesNeedingAttention(state, run).map(stage => stageRetryRefusal(state, stage));
-      const templateRunState = isAwaitingStageReview(run) ? "awaiting_review"
-        : retryRefusals.includes(null) ? "awaiting_retry"
-        : retryRefusals.includes("attempts_exhausted") ? "attempts_exhausted" : "running";
-      return { ...clean, runStatus: "executing", templateRunState };
+      return { ...clean, runStatus: "executing", templateRunState: projectRunAttention(state, run) };
     }));
   }
 

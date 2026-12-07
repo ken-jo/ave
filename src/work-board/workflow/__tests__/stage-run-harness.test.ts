@@ -1,5 +1,5 @@
 import { expect, it, type MockInstance, vi } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -8,7 +8,9 @@ import { WorkBoardStore } from "../../../main/work-board-store.js";
 import { boardRunState } from "../run-state.js";
 import { autoStageOf, stageOf } from "./stage-fixtures.js";
 import { MAX_STAGE_ATTEMPTS, workBoardOriginSessionId } from "../../../shared/work-board-types.js";
-import type { StageWorkspaceProvider } from "../stage-workspace.js";
+import type { RunRef, StageWorkspaceProvider } from "../stage-workspace.js";
+import { createStageWorkspaceProvider } from "../stage-workspaces.js";
+import { gitFixture } from "./stage-git-fixture.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 
 it("reports an all-refused workflow attempt once, preserves it over restart, and waits for an explicit retry", async () => {
@@ -145,6 +147,85 @@ it("reports retry attention after the parallel sibling finishes sealing", async 
     for (const child of h.live()) child.finish();
     await h.drainRunWork();
     await h.cleanup();
+  }
+});
+
+it.each(["folder", "git"] as const)("refreshes retry attention after replaying a %s seal without a commit", async kind => {
+  const sealing = deferred<void>();
+  const release = deferred<void>();
+  const itemChanged = vi.fn();
+  const fixture = kind === "git" ? gitFixture() : undefined;
+  const projectRoot = fixture && realpathSync(fixture.repo);
+  let replaying = false;
+  let sealedRun: RunRef | undefined;
+  const provider = createStageWorkspaceProvider({ git: fixture?.git });
+  try {
+    const h = await stageRunHarness({
+      observeRunWork: true,
+      workflow: { itemChanged },
+      wiring: () => ({ workspace: {
+        ...provider,
+        seal: async (run, stageId) => {
+          sealedRun = run;
+          if (replaying) {
+            sealing.resolve();
+            await release.promise;
+          }
+          const result = await provider.seal(run, stageId);
+          expect(result).toEqual({ ok: true });
+          return result;
+        },
+      } }),
+    });
+    const home = join(h.dir, "home");
+    mkdirSync(home);
+    vi.stubEnv("AVE_HOME", home);
+    await h.runThenEnd(async () => {
+      try {
+        const version = await h.confirm([stageOf("a"), autoStageOf("b")], {
+          scope: projectRoot ? { kind: "project", projectRoot } : { kind: "all" },
+        });
+        const id = await h.addItem(version, projectRoot);
+        const started = h.start(id, h.local(version, projectRoot));
+        const children = await h.untilLive(2, id);
+        const linked = await h.until(id, current => current.stageRuns.some(stage => stage.stageId === "a" && stage.childSessionId !== undefined));
+        const sessionId = linked.stageRuns.find(stage => stage.stageId === "a")?.childSessionId;
+        const child = children.find(candidate => candidate.sessionId === sessionId);
+        if (!child) throw new Error("Expected stage a to be linked");
+        child.finish({ ok: false });
+        await h.untilStage(id, "a", "failed");
+        for (const sibling of h.live()) sibling.finish();
+        await started;
+        await h.drainRunWork();
+        const item = await h.item(id);
+        expect(item.record?.runWorkspace?.kind).toBe(kind);
+        expect(await h.engine.projectTemplateRuns([item])).toMatchObject([{ templateRunState: "awaiting_retry" }]);
+
+        replaying = true;
+        const adoption = h.makeEngine().adoptParkedTemplateRuns();
+        await sealing.promise;
+        await adoption;
+        expect(await h.engine.projectTemplateRuns([await h.item(id)])).toMatchObject([{ templateRunState: "running" }]);
+        itemChanged.mockClear();
+        release.resolve();
+        await h.drainRunWork();
+
+        expect(await h.engine.projectTemplateRuns([await h.item(id)])).toMatchObject([{ templateRunState: "awaiting_retry" }]);
+        const activity = readFileSync(join(dirname(h.boardPath), "activity.jsonl"), "utf8")
+          .split("\n").filter(line => line.includes('"kind":"run-needs-attention"')).map(line => JSON.parse(line));
+        expect(activity).toEqual([expect.objectContaining({ itemId: id, runId: item.runId, stageId: "a", attempt: 1 })]);
+        expect(h.events.filter(event => event.reasonCode === "stage-retry-needed")).toHaveLength(1);
+        expect(itemChanged.mock.calls).toEqual([[id]]);
+      } finally {
+        release.resolve();
+        for (const child of h.live()) child.finish();
+        await h.drainAllRunWork();
+        if (sealedRun) await provider.release(sealedRun, "all");
+      }
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    await fixture?.done();
   }
 });
 
