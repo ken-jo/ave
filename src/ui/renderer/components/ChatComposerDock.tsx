@@ -458,6 +458,7 @@ export function ChatComposerDock({
           placeholder={computeComposerPlaceholder({
             hasApiKey,
             streaming,
+            awaitingApproval: pendingApprovals.length > 0,
             suggestedReplies,
             subscriptionUnavailable: runtimeUnavailable,
             subscriptionPending: runtimePending,
