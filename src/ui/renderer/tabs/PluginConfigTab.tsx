@@ -1464,9 +1464,9 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                               onChange={(e) => handleUpdateValue(entry.key, e.target.value)}
                             />
                             <Button
-                              variant="outline"
+                              variant="danger"
                               size="sm"
-                              className="h-7 text-micro px-2 text-destructive border-destructive/(--opacity-medium)"
+                              className="h-7 text-micro px-2"
                               onClick={() => handleRemoveEntry(entry.key)}
                             >
                               {t("pluginConfigTab.deleteButton")}

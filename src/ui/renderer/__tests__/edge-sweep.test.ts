@@ -87,6 +87,20 @@ describe("no full-foreground edge outside focus", () => {
     expect(readRepoFile("src/ui/renderer/components/MemoryQuestionBox.tsx")).toMatch(/border-transparent [^"]*shadow-\[var\(--elevation-floating\)\]/);
   });
 
+  it("danger and warning actions keep a drawn edge: a width as well as a colour", () => {
+    for (const [file, variants] of [
+      ["src/ui/renderer/components/permissions/ApprovalDecisionBar.tsx", ["danger"]],
+      ["src/ui/renderer/tabs/McpTab.tsx", ["danger", "caution"]],
+      ["src/ui/renderer/tabs/PluginConfigTab.tsx", ["danger"]],
+    ] as const) {
+      const source = readRepoFile(file);
+      for (const variant of variants) expect(source, `${file} ${variant}`).toContain(`variant="${variant}"`);
+      // A colour-only edge on a plate or outline button draws nothing: the plate has no border width.
+      expect(source, file).not.toMatch(/(?<!\bborder )border-(?:destructive|warning)\/\(--opacity-medium\)/);
+    }
+    expect(readRepoFile("src/ui/renderer/components/work-approvals/PlanDecisionControls.tsx")).not.toMatch(/"border-destructive"/);
+  });
+
   it("popups: the mention menu, the slash menu and the terminal find bar float on the floating shadow, with no drawn border", () => {
     for (const [file, testId] of [
       ["src/ui/renderer/components/ResourceMentionMenu.tsx", "resource-mention-menu"],

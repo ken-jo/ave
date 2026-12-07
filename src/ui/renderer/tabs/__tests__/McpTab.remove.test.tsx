@@ -72,6 +72,7 @@ describe("McpTab remove flow", () => {
     render(<McpTab />);
 
     const removeButton = await screen.findByRole("button", { name: "제거" });
+    expect(removeButton.className.split(/\s+/)).toEqual(expect.arrayContaining(["border", "border-destructive", "text-destructive"]));
     fireEvent.click(removeButton);
     fireEvent.click(removeButton);
 

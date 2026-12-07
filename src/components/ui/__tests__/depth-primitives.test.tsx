@@ -53,6 +53,20 @@ describe("input primitives are recessed", () => {
     expectSink(container.querySelector("[data-slot='select-trigger']"), "input");
   });
 
+  it("marks an invalid input, textarea, native select and select trigger with a 1px destructive outline", () => {
+    const { container } = render(
+      <div>
+        <Input aria-label="name" aria-invalid />
+        <Textarea aria-label="notes" aria-invalid />
+        <NativeSelect aria-label="sound" aria-invalid><option>a</option></NativeSelect>
+        <Select><SelectTrigger aria-label="model" aria-invalid><SelectValue placeholder="pick" /></SelectTrigger></Select>
+      </div>,
+    );
+    for (const field of [container.querySelector("input"), container.querySelector("textarea"), container.querySelector("select"), container.querySelector("[data-slot='select-trigger']")]) {
+      expect(classes(field), field?.tagName).toEqual(expect.arrayContaining(["aria-invalid:outline", "aria-invalid:outline-destructive"]));
+    }
+  });
+
   it("lets a field that sits inside another recess drop its own, so there is never a recess in a recess", () => {
     const { container } = render(<Textarea aria-label="inner" className="border-0 bg-transparent shadow-none" data-depth={undefined} data-depth-role={undefined} />);
     const area = container.querySelector("textarea");
@@ -107,7 +121,7 @@ describe("value tracks are recessed and their thumbs raised", () => {
 });
 
 describe("buttons press", () => {
-  const variantClasses = (variant: "default" | "secondary" | "outline" | "ghost" | "destructive" | "link") => {
+  const variantClasses = (variant: "default" | "secondary" | "outline" | "ghost" | "destructive" | "link" | "danger" | "caution") => {
     const { container, unmount } = render(<Button variant={variant}>Go</Button>);
     const button = container.querySelector("button");
     const result = { cls: classes(button), depth: button?.getAttribute("data-depth") ?? null, role: button?.getAttribute("data-depth-role") ?? null };
@@ -120,6 +134,17 @@ describe("buttons press", () => {
       const { cls, depth, role } = variantClasses(variant);
       expect(cls, variant).toContain("ave-press");
       expect(cls.filter((token) => /^(?:[a-z-]+:)*border(?:-|$)/.test(token)), variant).toEqual([]);
+      expect(depth, variant).toBe("raise");
+      expect(role, variant).toBe("control");
+      expectOutlineFocus(cls);
+    }
+  });
+
+  it("draws danger and caution on the press plate with their own 1px edge and label in the state colour", () => {
+    for (const [variant, colour] of [["danger", "destructive"], ["caution", "warning"]] as const) {
+      const { cls, depth, role } = variantClasses(variant);
+      expect(cls, variant).toEqual(expect.arrayContaining(["ave-press", "border", `border-${colour}`, `text-${colour}`]));
+      expect(cls.filter((token) => /^hover:bg-/.test(token)), variant).toEqual([]);
       expect(depth, variant).toBe("raise");
       expect(role, variant).toBe("control");
       expectOutlineFocus(cls);

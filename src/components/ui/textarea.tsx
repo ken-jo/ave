@@ -5,7 +5,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, React.ComponentProps<"tex
   return (
     <textarea
       className={cn(
-        "flex min-h-[80px] w-full rounded-md bg-sink px-3 py-2 text-body-sm shadow-(--depth-sink) placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50",
+        "flex min-h-[80px] w-full rounded-md bg-sink px-3 py-2 text-body-sm shadow-(--depth-sink) placeholder:text-muted-foreground aria-invalid:outline aria-invalid:outline-destructive focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
       data-depth="sink"
