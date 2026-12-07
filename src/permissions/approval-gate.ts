@@ -1876,9 +1876,10 @@ export class ApprovalGate {
             } : {}) }
           : builtShellRule;
       // A card with no session allow of its own may allow the same command, dialect, cwd and route for this conversation.
-      // Only a command an exact rule could name (proven, past every floor) is offered.
+      // Only a command past every floor is offered: one an exact rule could name, or one that needs runtime evaluation.
       const shellRule: ShellRuleApproval | undefined = cardShellRule !== undefined && shellConversationGrant !== undefined &&
-        builtShellRule?.exactRule != null && cardShellRule.floorSessionOnly !== true && !cardShellRule.sessionAllowed
+        (builtShellRule?.exactRule != null || builtShellRule?.exactRuleUnavailable === "runtime-evaluation") &&
+        cardShellRule.floorSessionOnly !== true && !cardShellRule.sessionAllowed
         ? { ...cardShellRule, conversationAllowed: true } : cardShellRule;
       const projectRootBinding = shellRule?.persistentAllowed ? captureProjectRuleRootBinding(shellRule.projectCwd) : undefined;
       const shellRuleProjectRoot = projectRootBinding?.path === shellRule?.projectRoot ? projectRootBinding : undefined;

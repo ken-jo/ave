@@ -441,6 +441,29 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("offers the conversation allow on a runtime-evaluation card, never past a retained floor", async () => {
+    const harness = gitBashHarness();
+    try {
+      harness.setAnswer("conversation");
+      expect((await harness.run("runtime", "echo $HOME"))?.is_error).toBeUndefined();
+      const card = defined(harness.cards[0], "runtime-evaluation card");
+      expect(card.shellRule).toMatchObject({ conversationAllowed: true, exactRule: null, exactRuleUnavailable: "runtime-evaluation" });
+      harness.setAnswer("deny");
+      expect((await harness.run("runtime", "echo $HOME"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      // Code-running builtins, hidden commands, unproven paths, a project escape and a secret keep the once-only card.
+      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "sort $PWD/../x", "cat $HOME/.ssh/id_rsa"]) {
+        expect((await harness.run("runtime", command))?.is_error, command).toBe(true);
+        expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
+      }
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
   it.each([
     { platform: "win32", name: "powershell", command: "Get-Date -Format o" },
     { platform: "win32", name: "bash", command: "printf child" },
