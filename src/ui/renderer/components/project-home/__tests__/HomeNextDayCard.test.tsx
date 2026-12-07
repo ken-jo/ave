@@ -33,7 +33,7 @@ describe("HomeNextDayCard", () => {
     expect(screen.getByRole("group", { name: "지금부터 24시간: 표시 4개" })).toBe(strip);
     const marks = within(strip).getAllByRole("img");
     expect(marks.map((mark) => mark.getAttribute("aria-label"))).toEqual([
-      "14:30 주간 회의 요약", "18:00 PR 리뷰 요약", "21:00 릴리즈 점검 마감 · 확인 필요", "06:00 PR 리뷰 요약",
+      "14:30 주간 회의 요약", "18:00 PR 리뷰 요약", "21:00 릴리즈 점검 마감 · 확인 필요", "내일 06:00 PR 리뷰 요약",
     ]);
     // Placed by time: 14:30 is the first half hour from 14:10, at its centre.
     expect(Number.parseFloat(marks[0]?.style.left ?? "")).toBeCloseTo((0.5 / 48) * 100, 3);
@@ -50,6 +50,22 @@ describe("HomeNextDayCard", () => {
     expect(rows[0]?.querySelector("[data-signal='next-day']")?.className).toContain("bg-signal-wash");
     fireEvent.click(rows[2] as HTMLElement);
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ kind: "routine", id: "review" }));
+  });
+
+  it("names tomorrow on a row after midnight, draws a frequent routine as a named band, and says a cut-short count is a floor", () => {
+    const ticks = Array.from({ length: 200 }, (_, index) => scheduled("tick", new Date(NOW.getTime() + (index + 1) * 5 * 60_000).toISOString()));
+    const day = nextDay({
+      now: NOW, records: [routine("tick", "동기화"), routine("night", "야간 백업")], occurrences: [...ticks, scheduled("night", at(8, 1))],
+      running: new Map(), items: [], routineTitle: (record) => record.title ?? record.id,
+    });
+    render(<HomeNextDayCard loaded errors={[]} day={day} onOpen={vi.fn()} />);
+    const band = screen.getByTestId("home-next-day-band");
+    expect(band.getAttribute("aria-label")).toBe("동기화: 200+회, 14:15–내일 06:50");
+    expect(band.getAttribute("data-truncated")).toBe("true");
+    expect(screen.getAllByTestId("home-next-day-mark")).toHaveLength(1);
+    expect(screen.getByTestId("home-next-day-counts").textContent).toBe("실행 201+ · 마감 0");
+    const rows = screen.getAllByTestId("home-next-day-row");
+    expect(rows.map((row) => row.textContent)).toEqual(["14:15동기화외 199+회", "내일01:00야간 백업"]);
   });
 
   it("says so when nothing is ahead, and names a source it could not read", () => {

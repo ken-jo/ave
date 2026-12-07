@@ -19,7 +19,7 @@ describe("HomeAwayCard", () => {
     ]);
     expect(rows[1]?.querySelector(".text-destructive")).not.toBeNull();
     expect(rows[2]?.querySelector("[data-signal='away']")?.className).toContain("bg-signal-wash");
-    expect(screen.getByTestId("home-away-since").textContent).toMatch(/이후$/);
+    expect(screen.getByTestId("home-away-since").textContent).toMatch(/^\d{4}\. \d{1,2}\. \d{1,2}\. .+ 이후$/);
     expect(screen.queryByTestId("home-away-partial")).toBeNull();
   });
 
@@ -42,6 +42,13 @@ describe("HomeAwayCard", () => {
     render(<HomeAwayCard state={{ kind: "summary", summary: { since: SINCE, completed: 20, failed: 0, needsYou: 0, partial: true }, errors: ["작업 보드를 불러오지 못했습니다."] }} />);
     expect(screen.getByTestId("home-away-partial")).toBeTruthy();
     expect(screen.getByTestId("home-away-error").textContent).toBe("작업 보드를 불러오지 못했습니다.");
+  });
+
+  it("says the last visit could not be read rather than loading forever or counting from nowhere", () => {
+    render(<HomeAwayCard state={{ kind: "unreadable" }} />);
+    expect(screen.getByRole("alert").textContent).toBe("마지막으로 홈을 떠난 시각을 읽지 못해 집계하지 않았습니다.");
+    expect(screen.queryByTestId("home-away-loading")).toBeNull();
+    expect(screen.queryByTestId("home-away-row")).toBeNull();
   });
 
   it("says it is loading until the last visit and the sources are known", async () => {

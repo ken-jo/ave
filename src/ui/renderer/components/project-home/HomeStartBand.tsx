@@ -38,15 +38,18 @@ function startChipText(chip: StartChip, t: Translate, now: number): { prompt: st
 /**
  * The home's start band: an input that opens a new chat in the project with what was typed in its composer (the same new-chat
  * path as 새 대화; nothing is sent until the user sends it there), and the recommended starts under it. A chip fills the input
- * and never sends. With no chips the band is the input alone.
+ * and never sends, except the latest-chat chip: it reopens that chat with a draft in its own composer, since a new chat would
+ * know nothing of it. With no chips the band is the input alone.
  */
-export function HomeStartBand({ chips, inDefaultProject, now, onStart }: {
+export function HomeStartBand({ chips, inDefaultProject, now, onStart, onContinueChat }: {
   chips: readonly StartChip[];
   /** The all-projects home starts its chats in the default project, and says so. */
   inDefaultProject: boolean;
   now: number;
   /** Opens the new chat with the text; resolves whether the chat opened, so a refused start keeps the text. */
   onStart: (text: string) => Promise<boolean>;
+  /** Reopens a chat with the text in its composer, unsent. */
+  onContinueChat: (sessionId: string, draft: string) => void;
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState("");
@@ -95,6 +98,10 @@ export function HomeStartBand({ chips, inDefaultProject, now, onStart }: {
                   size="sm"
                   className="h-auto min-h-8 max-w-full min-w-0 flex-wrap justify-start gap-x-2 gap-y-0 border border-border py-1 text-left whitespace-normal hover:border-transparent"
                   onClick={() => {
+                    if (chip.kind === "latest-chat") {
+                      onContinueChat(chip.sessionId, t("projectHome.chipLatestChatDraft"));
+                      return;
+                    }
                     setDraft(prompt);
                     input.current?.focus();
                   }}

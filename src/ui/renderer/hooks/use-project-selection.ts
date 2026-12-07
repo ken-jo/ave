@@ -34,8 +34,10 @@ export interface UseProjectSelectionResult {
   /** When the user last left a project's home (a root) or the all-projects home (undefined), ISO: null when never (the first
    * visit), undefined until the saved settings have loaded. */
   homeSeenAt: (root: string | undefined) => string | null | undefined;
-  /** Remember that the user left a home at `at`. */
+  /** Remember that the user left a home at `at`. Nothing is written while the saved record is unread. */
   recordHomeSeen: (root: string | undefined, at: string) => void;
+  /** The saved settings could not be read, so no home's last visit is known. */
+  homeSeenUnreadable: boolean;
   /** A removed project leaves nothing behind (case 30): its recent entry, its last view and its open group. A selection of it
    * falls back like any root that is no longer open. */
   forgetProject: (root: string) => void;
@@ -56,6 +58,7 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
   // As with the last views: a moment recorded before the saved map is read is merged into it, not written over it.
   const homeSeenRef = useRef<{ byProject: Record<string, string>; all: string | undefined }>({ byProject: {}, all: undefined });
   const homeSeenLoadedRef = useRef(false);
+  const [homeSeenUnreadable, setHomeSeenUnreadable] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -89,6 +92,7 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
     }).catch((error: unknown) => {
       if (cancelled) return;
       console.warn("[project-selection] the saved project could not be read; starting in the 기본 프로젝트", error);
+      setHomeSeenUnreadable(true);
       setSaved((current) => current === undefined ? null : current);
     });
     return () => { cancelled = true; };
@@ -245,6 +249,7 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
     setProjectExpanded,
     homeSeenAt,
     recordHomeSeen,
+    homeSeenUnreadable,
     forgetProject,
   };
 }

@@ -35,12 +35,16 @@ export interface HomeDashboardProps extends ViewProps {
   onOpenSession: (sessionId: string) => void;
   /** Opens a new chat in the project with the text in its composer; resolves whether it opened. */
   onStartChat: (text: string) => Promise<boolean>;
+  /** Reopens a chat with the text in its composer, unsent (the latest-chat chip). */
+  onContinueChat: (sessionId: string, draft: string) => void;
   onOpenRoutine: (routineId: string) => void;
   onOpenSchedule: () => void;
   onOpenWorkItem: (itemId: number) => void;
   /** When the user last left a home (useProjectSelection): ISO, null for the first visit, undefined until known. */
   homeSeenAt: HomeSeenAt;
   recordHomeSeen: RecordHomeSeen;
+  /** The saved record of the last visits could not be read. */
+  homeSeenUnreadable: boolean;
   /** Injectable clock (tests). */
   now?: () => Date;
 }
@@ -52,8 +56,8 @@ const systemNow = () => new Date();
  * stack's count and the record of the last visit. Every card draws what those hold, never a number of its own.
  */
 export function HomeDashboard({
-  api, scope, approvalsProject, approvalActions, onOpenApproval, sessions, sessionsLoaded, sessionsLoadFailed, onOpenSession, onStartChat,
-  onOpenRoutine, onOpenSchedule, onOpenWorkItem, homeSeenAt, recordHomeSeen, now = systemNow, ...view
+  api, scope, approvalsProject, approvalActions, onOpenApproval, sessions, sessionsLoaded, sessionsLoadFailed, onOpenSession, onStartChat, onContinueChat,
+  onOpenRoutine, onOpenSchedule, onOpenWorkItem, homeSeenAt, recordHomeSeen, homeSeenUnreadable, now = systemNow, ...view
 }: HomeDashboardProps) {
   const { t } = useTranslation();
   const clock = useMinuteClock(now);
@@ -61,7 +65,7 @@ export function HomeDashboard({
   const allProjects = scope?.kind === "all";
   const schedule = useHomeSchedule(api, project?.projectRoot, clock);
   const board = useHomeBoard(api, project, allProjects);
-  const since = useAwaySince(scope, homeSeenAt, recordHomeSeen, now);
+  const span = useAwaySince(scope, homeSeenAt, recordHomeSeen, now);
   const [approvals, setApprovals] = useState<{ count: number; oldestArrivedAt: string | null } | null>(null);
   const onApprovalCount = useCallback<NonNullable<WorkApprovalStackProps["onCountChange"]>>((count, oldestArrivedAt) => {
     setApprovals(count === null ? null : { count, oldestArrivedAt });
@@ -73,10 +77,11 @@ export function HomeDashboard({
   const errors = useMemo(() => [scheduleError, boardError].filter((error): error is string => error !== null), [scheduleError, boardError]);
 
   const away = useMemo<HomeAwayState>(() => {
-    if (since === undefined || !sourcesLoaded) return { kind: "loading" };
-    if (since === null) return { kind: "first-visit" };
-    return { kind: "summary", summary: awaySummary({ since, now: clock, routines: schedule.records, items: board.items }), errors };
-  }, [since, sourcesLoaded, clock, schedule.records, board.items, errors]);
+    if (homeSeenUnreadable) return { kind: "unreadable" };
+    if (span === undefined || !sourcesLoaded) return { kind: "loading" };
+    if (span.since === null) return { kind: "first-visit" };
+    return { kind: "summary", summary: awaySummary({ since: span.since, until: span.until, routines: schedule.records, items: board.items }), errors };
+  }, [homeSeenUnreadable, span, sourcesLoaded, schedule.records, board.items, errors]);
 
   const day = useMemo(() => nextDay({
     now: clock, records: schedule.records, occurrences: schedule.occurrences, running: schedule.running, items: board.items, routineTitle,
@@ -100,7 +105,7 @@ export function HomeDashboard({
   return (
     <ProjectHomeView
       {...view}
-      start={<HomeStartBand chips={chips} inDefaultProject={allProjects} now={clock.getTime()} onStart={onStartChat} />}
+      start={<HomeStartBand chips={chips} inDefaultProject={allProjects} now={clock.getTime()} onStart={onStartChat} onContinueChat={onContinueChat} />}
       recentChats={(
         <HomeRecentChats
           loaded={sessionsLoaded}

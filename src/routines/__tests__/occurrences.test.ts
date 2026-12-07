@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { listRoutineOccurrences, MAX_OCCURRENCES_PER_ROUTINE } from "../occurrences.js";
+import { MAX_OCCURRENCES_PER_ROUTINE } from "../../shared/routines-types.js";
+import { listRoutineOccurrences } from "../occurrences.js";
 import type { RoutineRecord } from "../../shared/routines-types.js";
 
 const HOUR = 60 * 60 * 1000;

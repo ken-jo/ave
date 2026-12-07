@@ -7,6 +7,8 @@ import { awayHasNews, type AwaySummary } from "./away-summary.js";
 export type HomeAwayState =
   | { kind: "loading" }
   | { kind: "first-visit" }
+  /** The record of the last visit could not be read: no span to count, and nothing is said about one. */
+  | { kind: "unreadable" }
   | { kind: "summary"; summary: AwaySummary; errors: readonly string[] };
 
 const PILL = "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-micro font-medium tabular-nums";
@@ -18,7 +20,7 @@ const PILL = "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounde
  * counts from the other, and counts that may be short (records already let go of older runs) say that too.
  */
 export function HomeAwayCard({ state }: { state: HomeAwayState }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const loading = useLoadingReveal(state.kind === "loading");
   const body = (() => {
     if (state.kind === "loading") {
@@ -29,6 +31,9 @@ export function HomeAwayCard({ state }: { state: HomeAwayState }) {
           {t("projectHome.awayLoading")}
         </p>
       );
+    }
+    if (state.kind === "unreadable") {
+      return <p role="alert" className="text-micro text-destructive" data-testid="home-away-error">{t("projectHome.awayUnreadable")}</p>;
     }
     if (state.kind === "first-visit") {
       return <p className="text-body-sm text-muted-foreground" data-testid="home-away-first-visit">{t("projectHome.awayFirstVisit")}</p>;
@@ -88,7 +93,7 @@ export function HomeAwayCard({ state }: { state: HomeAwayState }) {
         <h3 id="home-away-title" className="text-body-sm font-semibold">{t("projectHome.awayTitle")}</h3>
         {state.kind === "summary" ? (
           <span className="text-micro text-muted-foreground" data-testid="home-away-since">
-            {t("projectHome.awaySince", { when: formatMediumDateTime(state.summary.since) })}
+            {t("projectHome.awaySince", { when: formatMediumDateTime(state.summary.since, locale) })}
           </span>
         ) : null}
       </div>

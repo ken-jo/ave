@@ -31,6 +31,11 @@ describe("recentChats", () => {
     expect(recentChats(SESSIONS).map((session) => session.id)).toEqual(["f", "a", "b", "g", "h", "i"]);
   });
 
+  it("leaves out a routine run's chat and the suggestions session, as the latest-chat start does", () => {
+    const withOthers = [chat("run", 0.1, { routineId: "review" } as Partial<SessionSummary>), chat(SUGGESTIONS_SESSION_ID, 0.05), ...SESSIONS];
+    expect(recentChats(withOthers).map((session) => session.id)).toEqual(["f", "a", "b", "g", "h", "i"]);
+  });
+
   it("names the project a chat belongs to by the sidebar's rule: its open project, else the default project", () => {
     expect(chatProject({ projectRoot: "/work/shop/" }, PROJECTS)).toBe(SHOP);
     expect(chatProject({ projectRoot: undefined }, PROJECTS)).toBe(DEFAULT);

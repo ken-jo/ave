@@ -21,24 +21,25 @@ export function chatProject(session: Pick<SessionSummary, "projectRoot">, projec
     ?? projects.find((project) => project.isDefault && belongsToProject(session.projectRoot, project, projects));
 }
 
+/** A conversation the user had: a main chat, not archived; a chat a routine run opened is the routine's, and the reserved
+ * suggestions session holds cards, not a conversation, so neither is listed or offered to continue. */
 function isListedChat(session: SessionSummary): boolean {
-  return session.family === "main" && !session.archivedAt;
+  return session.family === "main" && !session.archivedAt && session.routineId === undefined && !isSuggestionsSession(session.id);
 }
 
-/** Every project's main chats, not archived, newest first, at most `RECENT_CHAT_LIMIT`. */
+/** Every project's chats the user had, newest first, at most `RECENT_CHAT_LIMIT`. */
 export function recentChats(sessions: readonly SessionSummary[]): SessionSummary[] {
   return sessions.filter(isListedChat).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)).slice(0, RECENT_CHAT_LIMIT);
 }
 
-/** The newest main chat the user had in one project (or in any, for the all-projects home); a chat a routine run opened is the
- * routine's, and the reserved suggestions session holds cards, not a conversation, so neither is one to continue. */
+/** The newest chat the user had in one project (or in any, for the all-projects home), by the same rule as the list. */
 export function latestChat(
   sessions: readonly SessionSummary[],
   project: ProjectIdentity | undefined,
   projects: readonly ProjectIdentity[],
 ): SessionSummary | undefined {
   return sessions
-    .filter((session) => isListedChat(session) && session.routineId === undefined && !isSuggestionsSession(session.id) && (project === undefined || belongsToProject(session.projectRoot, project, projects)))
+    .filter((session) => isListedChat(session) && (project === undefined || belongsToProject(session.projectRoot, project, projects)))
     .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))[0];
 }
 

@@ -937,7 +937,8 @@ export function WorkApprovalStack({
         >
           {totalCount}
         </Badge>
-        <span className="min-w-0 flex-1 truncate text-micro text-muted-foreground" data-testid="work-approvals-scope">
+        {/* Never clipped: past the room beside the title it takes a line of its own (the home's narrow plates), and it wraps there. */}
+        <span className="min-w-0 flex-[1_1_14rem] text-micro text-muted-foreground" data-testid="work-approvals-scope">
           {allProjects
             ? t("workApprovals.headerAllProjects", { count: totalCount })
             : t("workApprovals.headerScope", { project: projectCount + parkedToolCount, shared: sharedCount })}

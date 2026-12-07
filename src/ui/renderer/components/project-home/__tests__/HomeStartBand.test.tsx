@@ -19,7 +19,7 @@ describe("HomeStartBand", () => {
   it("draws each chip with its reason, and a chip fills the input without starting anything", () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const onStart = vi.fn(async () => true);
-    render(<HomeStartBand chips={CHIPS} inDefaultProject={false} now={NOW} onStart={onStart} />);
+    render(<HomeStartBand chips={CHIPS} inDefaultProject={false} now={NOW} onStart={onStart} onContinueChat={vi.fn()} />);
     const chips = screen.getAllByTestId("home-start-chip");
     expect(chips.map((chip) => chip.textContent)).toEqual([
       "\"설치 스크립트 점검\" 루틴이 실패하는 원인을 찾아 고쳐 줘3회 연속 실패",
@@ -34,12 +34,23 @@ describe("HomeStartBand", () => {
     expect(onStart).not.toHaveBeenCalled();
   });
 
+  it("reopens the latest chat with a draft in its own composer, not a new chat, and sends nothing", () => {
+    const onStart = vi.fn(async () => true);
+    const onContinueChat = vi.fn();
+    render(<HomeStartBand chips={CHIPS} inDefaultProject={false} now={NOW} onStart={onStart} onContinueChat={onContinueChat} />);
+    fireEvent.click(screen.getAllByTestId("home-start-chip")[3] as HTMLElement);
+    expect(onContinueChat).toHaveBeenCalledWith("s1", "하던 일을 이어서 하자.");
+    expect((screen.getByTestId("home-start-input") as HTMLInputElement).value).toBe("");
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
   it("says a single failure and an approval count with no arrival time plainly", () => {
     render(<HomeStartBand
       chips={[{ kind: "routine-failing", routineId: "a", title: "A", streak: 1 }, { kind: "approvals", count: 1, oldestArrivedAt: null }]}
       inDefaultProject={false}
       now={NOW}
       onStart={vi.fn(async () => true)}
+      onContinueChat={vi.fn()}
     />);
     expect(screen.getAllByTestId("home-start-chip").map((chip) => chip.textContent)).toEqual([
       "\"A\" 루틴이 실패하는 원인을 찾아 고쳐 줘최근 실행 실패",
@@ -48,14 +59,14 @@ describe("HomeStartBand", () => {
   });
 
   it("is the input alone when nothing is offered", () => {
-    render(<HomeStartBand chips={[]} inDefaultProject={false} now={NOW} onStart={vi.fn(async () => true)} />);
+    render(<HomeStartBand chips={[]} inDefaultProject={false} now={NOW} onStart={vi.fn(async () => true)} onContinueChat={vi.fn()} />);
     expect(screen.queryByTestId("home-start-chips")).toBeNull();
     expect(screen.getByRole("textbox", { name: "이 프로젝트의 새 대화" })).toBeTruthy();
   });
 
   it("starts a chat with what was typed, empties the input once it opened, and keeps the text when it was refused", async () => {
     const onStart = vi.fn(async (_text: string) => false);
-    render(<HomeStartBand chips={[]} inDefaultProject now={NOW} onStart={onStart} />);
+    render(<HomeStartBand chips={[]} inDefaultProject now={NOW} onStart={onStart} onContinueChat={vi.fn()} />);
     const input = screen.getByRole("textbox", { name: "기본 프로젝트의 새 대화" }) as HTMLInputElement;
     const submit = screen.getByTestId("home-start-submit") as HTMLButtonElement;
     expect(submit.disabled).toBe(true);

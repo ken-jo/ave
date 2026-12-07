@@ -1,14 +1,44 @@
 import { Loader, useLoadingReveal } from "../../../../components/ui/loader.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { formatLocalClock } from "../../../../shared/format-time.js";
-import { NEXT_DAY_SLOTS, type NextDay, type NextDayEvent, type NextDayMark, type NextDayRow } from "./next-day.js";
+import { NEXT_DAY_SLOTS, type NextDay, type NextDayBand, type NextDayEvent, type NextDayMark, type NextDayRow } from "./next-day.js";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
+
+/** A time on the list or the strip, with the day named when it is tomorrow. */
+function whenText(at: string, tomorrow: boolean, t: Translate): string {
+  return tomorrow ? `${t("projectHome.nextDayTomorrow")} ${formatLocalClock(at)}` : formatLocalClock(at);
+}
+
+/** A count that may be a floor (the projection stopped listing the routine inside the window). */
+function countText(count: number, floor: boolean, t: Translate): string {
+  return floor ? t("projectHome.nextDayAtLeast", { count }) : String(count);
+}
 
 /** One event in words: its time, its name, and whether it is a due date. */
 function eventText(event: NextDayEvent, t: Translate): string {
   const name = event.kind === "due" ? t("projectHome.nextDayDueTitle", { title: event.title }) : event.title;
-  return `${formatLocalClock(event.at)} ${name}${event.needsYou ? ` · ${t("projectHome.statusNeedsYou")}` : ""}`;
+  return `${whenText(event.at, event.tomorrow, t)} ${name}${event.needsYou ? ` · ${t("projectHome.statusNeedsYou")}` : ""}`;
+}
+
+/** A frequent routine's stretch: a thin bar along the strip's foot from its first fire to its last listed one, under the marks. */
+function BandShape({ band, lane, t }: { band: NextDayBand; lane: number; t: Translate }) {
+  const label = t("projectHome.nextDayBandLabel", {
+    title: band.title, count: countText(band.count, band.truncated, t),
+    from: whenText(band.firstAt, band.firstTomorrow, t), to: whenText(band.lastAt, band.lastTomorrow, t),
+  });
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className="absolute h-[3px] rounded-full bg-muted-foreground"
+      style={{ left: `${band.from * 100}%`, width: `max(4px, ${(band.to - band.from) * 100}%)`, bottom: `${3 + lane * 5}px` }}
+      data-testid="home-next-day-band"
+      data-id={band.id}
+      data-truncated={band.truncated ? "true" : undefined}
+    />
+  );
 }
 
 /**
@@ -39,13 +69,17 @@ function NextDayStrip({ day }: { day: NextDay }) {
   const { t } = useTranslation();
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <fieldset
-        aria-label={t("projectHome.nextDayStripLabel", { count: day.marks.length })}
+      {/* biome-ignore lint/a11y/useSemanticElements: a fieldset groups form controls; the strip is a group of images, not a form. */}
+      <div
+        role="group"
+        aria-label={t("projectHome.nextDayStripLabel", { count: day.marks.length + day.bands.length })}
         className="relative h-[28px] min-w-0 rounded-md bg-sink shadow-(--depth-sink)"
         data-depth="sink"
         data-depth-role="track"
         data-testid="home-next-day-strip"
       >
+        {/* At most three lanes of bands; more share the top lane, each still named. */}
+        {day.bands.map((band, index) => <BandShape key={band.id} band={band} lane={Math.min(index, 2)} t={t} />)}
         {day.marks.map((mark) => (
           <span
             key={mark.slot}
@@ -61,7 +95,7 @@ function NextDayStrip({ day }: { day: NextDay }) {
             <MarkShape mark={mark} />
           </span>
         ))}
-      </fieldset>
+      </div>
       <div aria-hidden="true" className="flex justify-between text-micro text-muted-foreground">
         <span>{t("projectHome.nextDayNow")}</span>
         <span>{t("projectHome.nextDayHalf")}</span>
@@ -82,12 +116,15 @@ function NextDayRowButton({ row, onOpen }: { row: NextDayRow; onOpen: (row: Next
       data-kind={row.kind}
       data-id={row.id}
     >
-      <span className="w-12 shrink-0 text-muted-foreground tabular-nums">{formatLocalClock(row.at)}</span>
+      <span className="shrink-0 whitespace-nowrap text-muted-foreground tabular-nums" data-testid="home-next-day-when">
+        {row.tomorrow ? <span className="mr-1 rounded-sm border border-border px-1 text-micro">{t("projectHome.nextDayTomorrow")}</span> : null}
+        <span className="inline-block w-11">{formatLocalClock(row.at)}</span>
+      </span>
       <span className="min-w-0 flex-1 truncate" title={row.title}>{row.title}</span>
       {row.kind === "due" ? (
         <span className="shrink-0 rounded-sm border border-border px-1.5 text-micro text-muted-foreground">{t("projectHome.nextDayDue")}</span>
       ) : null}
-      {row.more > 0 ? <span className="shrink-0 text-micro text-muted-foreground tabular-nums">{t("projectHome.nextDayMore", { count: row.more })}</span> : null}
+      {row.more > 0 ? <span className="shrink-0 text-micro text-muted-foreground tabular-nums">{t("projectHome.nextDayMore", { count: countText(row.more, row.truncated, t) })}</span> : null}
       {row.needsYou ? (
         <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-signal-wash px-2 py-0.5 text-micro font-medium text-foreground" data-signal="next-day">
           <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" />
@@ -148,7 +185,7 @@ export function HomeNextDayCard({ loaded, errors, day, onOpen }: {
         <h3 id="home-next-day-title" className="text-body-sm font-semibold">{t("projectHome.nextDayTitle")}</h3>
         {loaded && day.events.length > 0 ? (
           <span className="text-micro text-muted-foreground" data-testid="home-next-day-counts">
-            {t("projectHome.nextDayCounts", { fires: day.routineFires, due: day.dueItems })}
+            {t("projectHome.nextDayCounts", { fires: countText(day.routineFires, day.firesTruncated, t), due: day.dueItems })}
           </span>
         ) : null}
       </div>

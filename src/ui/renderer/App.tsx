@@ -376,6 +376,9 @@ export function App() {
 
   const [pendingSessionDrop, setPendingSessionDrop] =
     useState<{ chatGroupId: string; sessionId: string } | null>(null);
+  // Text for a reopened conversation's composer (the home's latest-chat start), put there once a tile holds that conversation: a
+  // tile restores the conversation's own parked draft as it switches, so text written before then would be replaced.
+  const [pendingComposerText, setPendingComposerText] = useState<{ sessionId: string; text: string } | null>(null);
   // New Chat with an opening draft beside a busy tile: started in the adopted tile once it publishes its handle.
   const [pendingNewChatOpening, setPendingNewChatOpening] = useState<{
     chatGroupId: string;
@@ -496,6 +499,15 @@ export function App() {
     if (deliver()) return;
     return chatGroupSessions.subscribe(chatGroupId, () => { deliver(); });
   }, [pendingSessionDrop, chatGroupSessions]);
+
+  useEffect(() => {
+    if (!pendingComposerText) return;
+    const holder = tileHoldingSession(tileSessions, pendingComposerText.sessionId);
+    const tile = holder && chatGroupSessions.read(holder.chatGroupId);
+    if (!tile) return;
+    tile.prefillComposer(pendingComposerText.text);
+    setPendingComposerText(null);
+  }, [pendingComposerText, tileSessions, chatGroupSessions]);
 
   useEffect(() => {
     if (!pendingNewChatOpening) return;
@@ -2288,11 +2300,20 @@ export function App() {
             })();
           }}
           onStartChat={(text) => handleNewChat(undefined, { draft: text })}
+          onContinueChat={(sessionId, draft) => {
+            void (async () => {
+              const loaded = await handleLoadSessionAndRefresh(sessionId);
+              if (loaded === false) return;
+              setPendingComposerText({ sessionId, text: draft });
+              closePane();
+            })();
+          }}
           onOpenRoutine={openRoutine}
           onOpenSchedule={() => handleViewSelect("routines")}
           onOpenWorkItem={openWorkBoardItem}
           homeSeenAt={projectSelection.homeSeenAt}
           recordHomeSeen={projectSelection.recordHomeSeen}
+          homeSeenUnreadable={projectSelection.homeSeenUnreadable}
         />
       ));
     }

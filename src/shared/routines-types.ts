@@ -10,6 +10,10 @@ export const MAX_PERSISTED_ROUTINES = 50;
 export const ROUTINE_RUN_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
 export const MAX_ROUTINE_RUNS = 500;
 
+/** The most occurrences a projection lists per routine over its range (a one-minute interval over a month would otherwise produce
+ * tens of thousands): a routine listed this many times has more past its last listed one. */
+export const MAX_OCCURRENCES_PER_ROUTINE = 200;
+
 /** Session routines have a tighter cap because each fire starts a model loop and can incur cost. */
 export const MAX_LLM_SESSION_ROUTINES = 10;
 

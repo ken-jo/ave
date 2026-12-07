@@ -139,6 +139,20 @@ describe("useProjectSelection", () => {
     expect(result.current.homeSeenAt(ALPHA.projectRoot)).toBeNull();
   });
 
+  it("says the record is unreadable when the settings read fails, and writes no visit over it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const update = vi.fn(async () => ({ ok: true }) as never);
+    const api = { getSettings: vi.fn(async () => { throw new Error("settings-read-failed"); }), updateSettings: update } as unknown as AveApi;
+    const { result } = renderHook(() => useProjectSelection(api, PROJECTS));
+    expect(result.current.homeSeenUnreadable).toBe(false);
+    await waitFor(() => expect(result.current.homeSeenUnreadable).toBe(true));
+    expect(result.current.homeSeenAt(ALPHA.projectRoot)).toBeUndefined();
+    act(() => result.current.recordHomeSeen(ALPHA.projectRoot, "2026-12-07T02:00:00.000Z"));
+    act(() => result.current.recordHomeSeen(undefined, "2026-12-07T02:00:00.000Z"));
+    expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ system: expect.objectContaining({ homeSeenAtByProject: expect.anything() }) }));
+    expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ system: expect.objectContaining({ homeSeenAtAll: expect.anything() }) }));
+  });
+
   it("merges a visit recorded before the settings arrive into the saved map rather than writing over it", async () => {
     let release: (value: unknown) => void = () => undefined;
     const update = vi.fn(async () => ({ ok: true }) as never);
