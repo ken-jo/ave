@@ -48,6 +48,10 @@ import type {
 } from "../../main/work-board-store.js";
 import { resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
 import { nativeProjectRootEquals } from "../../shared/project-identity.js";
+import { isAbsolute } from "node:path";
+import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
+import { isLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
+import { isWorkloadBrokerActive } from "../../workload/runtime.js";
 
 const log = createLogger("work-board-ipc");
 const NO_STORE = { ok: false, error: "no-store" as const };
@@ -87,6 +91,26 @@ function normalizeCreateInputProject(input: WorkItemCreateInput):
       projectName: resolved.project.projectName,
     },
   };
+}
+
+function createAndRunProjectMatches(root: string, inputRoot: string, launchRoot: string): boolean {
+  // The broker binds a guest path. Host filesystem evidence applies only to host projects.
+  if (isWorkloadBrokerActive()) {
+    const windows = process.platform === "win32";
+    return nativeProjectRootEquals(inputRoot, root, windows) && nativeProjectRootEquals(launchRoot, root, windows);
+  }
+  if (!isAbsolute(root) || !isAbsolute(inputRoot) || !isAbsolute(launchRoot)) return false;
+  try {
+    return withLocalityDecision(() => {
+      const identity = captureShellWorkingDirectoryIdentity(root);
+      return identity !== undefined &&
+        matchesShellWorkingDirectoryIdentity(inputRoot, identity) &&
+        matchesShellWorkingDirectoryIdentity(launchRoot, identity);
+    });
+  } catch (error) {
+    if (isLocalityFailure(error)) return false;
+    throw error;
+  }
 }
 
 function isAuthorizedStoredWorkItem(item: WorkItemResolved): boolean {
@@ -314,11 +338,9 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
       }
       const tuple = parseTemplateRunTuple(launch);
       // Check both supplied spellings against the bound root before spending the launch receipt.
-      const windows = process.platform === "win32";
       const root = normalized.input.projectRoot;
-      if (!tuple || tuple.pin.templateId !== input.templateId
-        || !nativeProjectRootEquals(tuple.projectRoot, root, windows)
-        || !nativeProjectRootEquals(input.projectRoot ?? root, root, windows)) {
+      if (!tuple || tuple.pin.templateId !== input.templateId || root === undefined || tuple.projectRoot === undefined
+        || !createAndRunProjectMatches(root, input.projectRoot ?? root, tuple.projectRoot)) {
         return { status: "invalid", reason: "invalid-input" };
       }
       if (!spendDecisionIntent(e, WORK_BOARD.add, input, launch, intent)) return { status: "invalid", reason: "user-gesture-required" };

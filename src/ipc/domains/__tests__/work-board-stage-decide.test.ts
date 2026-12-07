@@ -19,7 +19,7 @@ import { registerWorkApprovalsHandlers } from "../work-approvals.js";
 // A stage gate, a join decision, a stage retry and the start of a template run are work approvals: a sender-validated board-window main
 // frame with a consumed keyboard gesture. The renderer names hashes and ids; it never mints the run source.
 import { beforeEach, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
@@ -205,6 +205,33 @@ it("starts a template run only from a gesture and the tuple the card showed, and
   await expect(decide(WORK_BOARD.run, event, 7, options)).resolves.toEqual({ status: "awaiting_approval" });
   expect(engine.runItem).toHaveBeenCalledTimes(1);
   expect(engine.runItem).toHaveBeenCalledWith(7, { templateSource: { kind: "local-create-and-run", pin: TUPLE }, approvalSurface: event.sender });
+});
+
+it("creates and runs in the managed workspace named through a directory alias", async () => {
+  const { event, engine, create } = setup();
+  const originalCwd = process.cwd();
+  const dir = mkdtempSync(join(tmpdir(), "ave-work-board-alias-"));
+  const workspace = join(dir, "workspace");
+  const alias = join(dir, "alias");
+  mkdirSync(workspace);
+  symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
+  try {
+    process.chdir(workspace);
+    const projectRoot = defaultWorkspaceProject().projectRoot;
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: alias };
+    const launch = { ...TUPLE, projectRoot: alias };
+    await expect(decide(WORK_BOARD.add, event, input, launch)).resolves.toMatchObject({ status: "created", itemId: 7 });
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot }));
+    expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
+      templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot },
+      approvalSurface: event.sender,
+    });
+  } finally {
+    process.chdir(originalCwd);
+    unlinkSync(alias);
+    rmdirSync(workspace);
+    rmdirSync(dir);
+  }
 });
 
 it("creates and runs only the new item described by the native launch receipt", async () => {
