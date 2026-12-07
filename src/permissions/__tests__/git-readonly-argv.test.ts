@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gitReadOnlyEnvironment, isSupportedGitVersion, readOnlyGitArguments } from "../rules/git-readonly-argv.js";
+import { gitReadOnlyEnvironment, gitRevisionOperandIndices, isSupportedGitVersion, readOnlyGitArguments } from "../rules/git-readonly-argv.js";
 
 const GLOBAL_ARGUMENTS = [
   "--no-pager", "--no-lazy-fetch", "--no-optional-locks", "--no-replace-objects",
@@ -22,6 +22,11 @@ const HISTORY_ARGUMENTS = [
 ];
 
 describe("closed repository read arguments", () => {
+  it("records only revision positions before a pathspec separator", () => {
+    expect(gitRevisionOperandIndices(["git", "log", "-n", "5", "HEAD~1"])).toEqual(new Set([4]));
+    expect(gitRevisionOperandIndices(["git", "log", "HEAD~1", "--", "HEAD~2"])).toEqual(new Set([2]));
+    expect(gitRevisionOperandIndices(["git", "log", "--", "HEAD~1"])).toEqual(new Set());
+  });
   it.each([
     { input: ["git", "log"], output: ["log", ...HISTORY_ARGUMENTS, "--format=medium", "--"] },
     { input: ["git", "log", "--oneline", "-n", "3", "main..HEAD"], output: ["log", ...HISTORY_ARGUMENTS, "--format=oneline", "--abbrev-commit", "--max-count=3", "main..HEAD", "--"] },

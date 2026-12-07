@@ -1,4 +1,5 @@
-import { mkdtempSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -17,6 +18,62 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
   const roots: string[] = [];
   afterEach(async () => {
     for (const root of roots.splice(0)) await cleanupTmpDir(root);
+  });
+
+  function revisionFixture(): string {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "shell-git-revision-")));
+    roots.push(root);
+    return root;
+  }
+
+  it.each([
+    "git log --oneline HEAD~1", "git log HEAD~10", "git log HEAD~3..HEAD",
+    "git diff --name-only abc1234~2 HEAD", "git show --no-patch HEAD~1", "git log HEAD^1",
+    "git diff --stat HEAD~1 HEAD", "git show HEAD~1", "git log HEAD^",
+  ])("admits a literal revision in %s", (command) => {
+    const root = revisionFixture();
+    expect(findShellPathPolicyViolation(command, root, root, [], true)).toBeNull();
+  });
+
+  it.each(["git log -- HEAD~1", "git log C:/PROGRA~1", "git log ../EXAMPL~1", "cat HEAD~1"])(
+    "retains the short-name refusal for %s", (command) => {
+      const root = revisionFixture();
+      expect(findShellPathPolicyViolation(command, root, root, [], true)).toMatchObject({ kind: "invalid-path" });
+    },
+  );
+
+  it("retains the refusal for a revision spelling used by a file", () => {
+    const root = revisionFixture();
+    writeFileSync(join(root, "HEAD~1"), "");
+    expect(findShellPathPolicyViolation("git log HEAD~1", root, root, [], true)).toMatchObject({ kind: "invalid-path" });
+  });
+
+  it("retains the refusal for a revision spelling used by a generated short alias", ({ skip }) => {
+    const root = revisionFixture();
+    const name = "revisionlongfilename";
+    writeFileSync(join(root, name), "");
+    const listing = execFileSync("cmd.exe", ["/d", "/c", "dir", "/x"], { cwd: root, encoding: "utf8" });
+    const alias = /\b([A-Z0-9_]+~[0-9]+)\s+revisionlongfilename\b/i.exec(listing)?.[1];
+    if (alias === undefined) {
+      skip("The fixture volume did not generate an 8.3 alias");
+      return;
+    }
+    expect(findShellPathPolicyViolation("git log " + alias, root, root, [], true)).toMatchObject({ kind: "invalid-path" });
+  });
+
+  it("keeps dynamic, sensitive and ordinary file operands on their existing checks", () => {
+    const root = revisionFixture();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "x.ts"), "");
+    writeFileSync(join(root, "ave-secrets.json"), "");
+    expect(findShellPathPolicyViolation('git log "$REV"', root, root, [], true)).toMatchObject({ kind: "dynamic-path" });
+    expect(findShellPathPolicyViolation("git log ave-secrets.json", root, root, [], true)).toMatchObject({ kind: "sensitive-path" });
+    expect(findShellPathPolicyViolation("git log src/x.ts", root, root, [], true)).toBeNull();
+    const evidence = inspectShellPermissionPaths("git log HEAD~1", root);
+    expect(evidence.unproven).toBeNull();
+    expect(evidence.paths).toContainEqual(expect.objectContaining({
+      lexical: expect.stringMatching(/[/\\]HEAD~1$/), effect: "read",
+    }));
   });
 
   function expectSecretWriteEvidence(command: string, target: string): void {

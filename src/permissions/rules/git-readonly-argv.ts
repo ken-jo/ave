@@ -36,74 +36,110 @@ const REVISION_QUERIES = new Set([
   "--is-inside-work-tree", "--is-bare-repository",
 ]);
 const DIFF_OUTPUTS = new Set(["--name-only", "--name-status", "--raw"]);
+const DIFF_STAT_OUTPUTS = new Set(["--stat", "--numstat", "--shortstat"]);
 const ENVIRONMENT_SELECTORS = /^(?:GIT_.*|PAGER|MANPAGER|LESS|LV|LD_.*|DYLD_.*|_RLD.*|LDR_.*|LIBPATH|SHLIB_PATH|GCONV_PATH|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|BASH_FUNC_.*|CDPATH|IFS|NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|NODE_USE_ENV_PROXY|PYTHON.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|SSH_ASKPASS|SSH_ASKPASS_REQUIRE|SSH_AUTH_SOCK|SSLKEYLOGFILE)$/i;
 
 function isRevision(value: string): boolean {
-  const match = /^([A-Za-z0-9_][A-Za-z0-9_./-]*)(?:(?:~|\^)[0-9]+)*$/.exec(value);
-  if (match === null) return false;
+  const match = /^([A-Za-z0-9_][A-Za-z0-9_./-]*)(?:[~^][0-9]*)*$/.exec(value);
+  if (match === null || match[0] !== value) return false;
   const name = match[1]!;
   return !name.includes("..") && name.split("/").every((part) =>
     /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part) && !part.endsWith(".") && !part.endsWith(".lock"));
 }
 
 function isRevisionRange(value: string): boolean {
-  if (isRevision(value)) return true;
   const parts = value.split(/\.{2,3}/);
   return parts.length === 2 && parts.every(isRevision) && !value.includes("....");
 }
 
-function historyArguments(command: "log" | "show", args: readonly string[]): readonly string[] | null {
-  let revision: string | undefined;
+function historyOperands(command: "log" | "show", args: readonly string[]) {
+  let revisionIndex: number | undefined;
   let count: string | undefined;
   let oneline = false;
   let noPatch = false;
+  let stat = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg === "--no-patch" && !noPatch) {
       noPatch = true;
     } else if (arg === "--oneline" && !oneline) {
       oneline = true;
+    } else if (command === "show" && arg === "--stat" && !stat) {
+      stat = true;
     } else if (command === "log" && (arg === "-n" || arg === "--max-count" || arg.startsWith("--max-count="))) {
       if (count !== undefined) return null;
       const value = arg.startsWith("--max-count=") ? arg.slice("--max-count=".length) : args[++index];
       if (value === undefined || !/^(?:0|[1-9][0-9]{0,5})$/.test(value)) return null;
       count = value;
-    } else if (revision === undefined && (command === "log" ? isRevisionRange(arg) : isRevision(arg))) {
-      revision = arg;
+    } else if (revisionIndex === undefined && (isRevision(arg) || (command === "log" && isRevisionRange(arg)))) {
+      revisionIndex = index;
     } else {
       return null;
     }
   }
-  if (command === "show" && !noPatch) return null;
+  return { revisionIndex, count, oneline, noPatch, stat };
+}
+
+function historyArguments(command: "log" | "show", args: readonly string[]): readonly string[] | null {
+  const operands = historyOperands(command, args);
+  if (operands === null || (command === "show" && (!operands.noPatch || operands.stat))) return null;
+  const { revisionIndex, count, oneline } = operands;
   return [command, ...DIFF_ARGUMENTS, "--no-show-signature", "--no-patch", "--no-use-mailmap",
     "--no-notes", "--no-decorate", "--date=default", "--encoding=UTF-8",
     ...(oneline ? ["--format=oneline", "--abbrev-commit"] : ["--format=medium"]),
-    ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revision === undefined ? [] : [revision]), "--"];
+    ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revisionIndex === undefined ? [] : [args[revisionIndex]!]), "--"];
 }
 
-function differenceArguments(args: readonly string[]): readonly string[] | null {
-  let output: string | undefined;
-  const revisions: string[] = [];
-  for (const arg of args) {
-    if (DIFF_OUTPUTS.has(arg) && output === undefined) {
-      output = arg;
-    } else if (isRevision(arg) && revisions.length < 2) {
-      revisions.push(arg);
+function differenceOperands(args: readonly string[]) {
+  const outputs = new Set<string>();
+  const revisionIndices: number[] = [];
+  let range = false;
+  for (const [index, arg] of args.entries()) {
+    if ((DIFF_OUTPUTS.has(arg) || DIFF_STAT_OUTPUTS.has(arg)) && !outputs.has(arg)) {
+      outputs.add(arg);
+    } else if (!range && isRevision(arg) && revisionIndices.length < 2) {
+      revisionIndices.push(index);
+    } else if (revisionIndices.length === 0 && isRevisionRange(arg)) {
+      revisionIndices.push(index);
+      range = true;
     } else {
       return null;
     }
   }
+  return { outputs, revisionIndices, range };
+}
+
+function differenceArguments(args: readonly string[]): readonly string[] | null {
+  const operands = differenceOperands(args);
+  if (operands === null) return null;
+  const { outputs, revisionIndices } = operands;
   // Index reads can update shared-index timestamps; worktree reads can run clean filters.
-  if (output === undefined || revisions.length !== 2) return null;
-  return ["diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, output, ...revisions, "--"];
+  if (outputs.size !== 1 || ![...outputs].every(output => DIFF_OUTPUTS.has(output)) || revisionIndices.length !== 2) return null;
+  return ["diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, ...outputs, ...revisionIndices.map(index => args[index]!), "--"];
+}
+
+function verifiedRevisionIndex(args: readonly string[]): number | undefined {
+  const index = args[1] === "--quiet" ? 2 : 1;
+  return args[0] === "--verify" && args.length === index + 1 && isRevision(args[index]!) ? index : undefined;
 }
 
 function revisionArguments(args: readonly string[]): readonly string[] | null {
   if (args.length === 1 && REVISION_QUERIES.has(args[0]!)) return ["rev-parse", ...args];
-  if (args[0] !== "--verify") return null;
-  const quiet = args[1] === "--quiet";
-  if (args.length !== (quiet ? 3 : 2) || !isRevision(args[quiet ? 2 : 1]!)) return null;
-  return ["rev-parse", ...args];
+  return verifiedRevisionIndex(args) === undefined ? null : ["rev-parse", ...args];
+}
+
+/** Indices in the original argv, including the executable and subcommand. */
+export function gitRevisionOperandIndices(argv: readonly string[]): ReadonlySet<number> {
+  if (argv[0] !== "git") return new Set();
+  const separator = argv.indexOf("--", 2);
+  const args = argv.slice(2, separator === -1 ? undefined : separator);
+  const command = argv[1];
+  if (command === "diff") {
+    return new Set(differenceOperands(args)?.revisionIndices.map(index => index + 2));
+  }
+  const index = command === "log" || command === "show" ? historyOperands(command, args)?.revisionIndex
+    : command === "rev-parse" ? verifiedRevisionIndex(args) : undefined;
+  return new Set(index === undefined ? [] : [index + 2]);
 }
 
 function branchArguments(args: readonly string[]): readonly string[] | null {
