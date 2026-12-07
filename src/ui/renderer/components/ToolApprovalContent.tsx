@@ -842,7 +842,9 @@ export function ToolApprovalContent({
     switch (decisionModel.variant) {
       case "git-bash":
       case "shell": {
-        const rule = decisionModel.variant === "git-bash"
+        const rule = choice === "allow-session" && request?.shellRule?.conversationAllowed === true
+          ? ruleSaveFor("allow-session", undefined)
+          : decisionModel.variant === "git-bash"
           ? ruleSaveFor("allow-project", choice === "allow-everywhere" ? editedRule ?? decisionModel.options[choice].rule ?? undefined : undefined)
           : ruleSaveFor(choice, editedRule);
         void recordThenRespond(

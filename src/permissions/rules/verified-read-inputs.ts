@@ -4,8 +4,10 @@ import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, readlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
+import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../../shared/windows-drive-type.js";
 import { createPermissionPathEvidence } from "../sensitive-paths.js";
-import type { ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
+import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
 import { containsReadControlCharacter, type VerifiedReadTarget } from "./verified-local-read-argv.js";
 
 const MAX_READ_ENTRIES = 4096;
@@ -14,6 +16,7 @@ const MAX_MOUNT_TABLE_BYTES = 1024 * 1024;
 const LINUX_LOCAL_FILESYSTEMS = new Set(["ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "tmpfs"]);
 const DARWIN_LOCAL_FILESYSTEMS = new Set(["apfs", "hfs", "msdos", "exfat", "ufs"]);
 const IGNORE_FILES = new Set([".gitignore", ".ignore", ".rgignore"]);
+const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:\\/u;
 
 interface Mount { path: string; local: boolean }
 interface ReadEntry { physical: string; stat?: BigIntStats }
@@ -71,6 +74,58 @@ async function mountTable(signal: AbortSignal | undefined): Promise<readonly Mou
   return mounts.every(mount => mount !== undefined) ? mounts : [];
 }
 
+/**
+ * Windows has no mount table to read. A drive qualifies only when its DOS mapping names a local volume (never a
+ * redirector share or a substitute drive, whose backing path is not walked) and the OS reports a fixed disk, so
+ * removable, optical and unknown drives do not. Any failure to ask is no proof.
+ */
+function isLocalFixedWindowsDrive(drive: string): boolean {
+  try {
+    return queryDriveIdentity(drive).local && windowsDriveType(`${drive}\\`) === WINDOWS_DRIVE_FIXED;
+  } catch {
+    return false;
+  }
+}
+
+/** Local-filesystem proof for one inspection; undefined when the platform has none. */
+async function localFilesystem(signal: AbortSignal | undefined): Promise<{ local: (path: string) => boolean; mountPoints: ReadonlySet<string> } | undefined> {
+  if (process.platform === "win32") {
+    const drives = new Map<string, boolean>();
+    return {
+      local: (path) => {
+        if (!WINDOWS_DRIVE_ROOT.test(path)) return false;
+        const drive = path.slice(0, 2).toUpperCase();
+        let local = drives.get(drive);
+        if (local === undefined) {
+          local = isLocalFixedWindowsDrive(drive);
+          drives.set(drive, local);
+        }
+        return local;
+      },
+      mountPoints: new Set(),
+    };
+  }
+  const mounts = await mountTable(signal);
+  if (mounts.length === 0) return undefined;
+  return { local: (path) => isLocal(path, mounts), mountPoints: new Set(mounts.map(mount => mount.path)) };
+}
+
+/** The root and components of an absolute path: `/` on POSIX, a drive root (`X:\`) on Windows. */
+function pathComponents(path: string): { root: string; pieces: string[] } {
+  if (process.platform !== "win32") return { root: "/", pieces: path.split("/").filter(Boolean) };
+  if (!WINDOWS_DRIVE_ROOT.test(path)) throw new Error("Verified read requires a drive path");
+  return { root: path.slice(0, 3), pieces: path.slice(3).split(/[\\/]/u).filter(Boolean) };
+}
+
+/** A link target as a path to resolve: Windows targets must name a drive path, never a share, volume or device. */
+function linkDestination(link: string, parent: string): string {
+  if (process.platform !== "win32") return isAbsolute(link) ? link : `${parent}/${link}`;
+  const target = link.startsWith("\\\\?\\") ? link.slice(4) : link;
+  if (WINDOWS_DRIVE_ROOT.test(target)) return target;
+  if (isAbsolute(target) || /^[A-Za-z]:/u.test(target)) throw new Error("Verified read cannot follow this link");
+  return `${parent}\\${target}`;
+}
+
 function isLocal(path: string, mounts: readonly Mount[]): boolean {
   let longest = -1;
   let local = false;
@@ -89,9 +144,9 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
   const budget = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.verifiedReadInspectionMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, budget]) : budget;
   try {
-    const mounts = await mountTable(signal);
-    if (mounts.length === 0) return undefined;
-    const mountPoints = new Set(mounts.map(mount => mount.path));
+    const filesystem = await localFilesystem(signal);
+    if (filesystem === undefined) return undefined;
+    const { mountPoints } = filesystem;
     let evidence = createPermissionPathEvidence(cwd, undefined, { inspectHostFiles: false, keyMaterialByName: true });
     const allowed = (lexical: string, physical: string) => {
       const policy = evidence({ lexical, canonical: physical, effect: "read" });
@@ -100,7 +155,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     const signatures = new Map<string, string>();
     const statPath = async (path: string): Promise<BigIntStats | undefined> => {
       signal?.throwIfAborted();
-      if (!isLocal(path, mounts)) throw new Error("Verified read requires a local filesystem");
+      if (!filesystem.local(path)) throw new Error("Verified read requires a local filesystem");
       try {
         return await lstat(path, { bigint: true });
       } catch (error) {
@@ -110,9 +165,9 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     };
     const resolveRead = async (path: string, followLeaf: boolean, hops = 0, projectMissing = false): Promise<ReadEntry> => {
       if (hops > MAX_READ_DEPTH) throw new Error("Verified read exceeded the link limit");
-      const pieces = path.split("/").filter(Boolean);
+      const { root, pieces } = pathComponents(path);
       if (pieces.length > MAX_READ_DEPTH) throw new Error("Verified read exceeded the path limit");
-      let physical = "/";
+      let physical = root;
       let stat = await statPath(physical);
       for (const [index, piece] of pieces.entries()) {
         if (!stat && projectMissing) return { physical: join(physical, ...pieces.slice(index)) };
@@ -123,7 +178,8 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
         stat = await statPath(physical);
         if (stat?.isSymbolicLink() && (followLeaf || index !== pieces.length - 1)) {
           const link = await readlink(physical);
-          const destination = [isAbsolute(link) ? link : `${parent}/${link}`, ...pieces.slice(index + 1)].join("/");
+          const separator = process.platform === "win32" ? "\\" : "/";
+          const destination = [linkDestination(link, parent), ...pieces.slice(index + 1)].join(separator);
           return resolveRead(destination, followLeaf, hops + 1, projectMissing);
         }
       }
@@ -139,7 +195,10 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     if (!directory.stat?.isDirectory()) return undefined;
     evidence = createPermissionPathEvidence(directory.physical, undefined, { inspectHostFiles: false, keyMaterialByName: true });
     if (!allowed(resolve(cwd), directory.physical)) return undefined;
-    const identity = { realpath: directory.physical, dev: directory.stat.dev, ino: directory.stat.ino };
+    // Windows execution pins its cwd by volume serial and file id; the proof names the same directory in that form.
+    const pinned = process.platform === "win32" ? captureShellWorkingDirectoryIdentity(directory.physical) : undefined;
+    if (process.platform === "win32" && (pinned?.realpath !== directory.physical || pinned.ino !== directory.stat.ino)) return undefined;
+    const identity = pinned ?? { realpath: directory.physical, dev: directory.stat.dev, ino: directory.stat.ino };
     let entries = 0;
     const walk = async (path: string, entry: ReadEntry, target: VerifiedReadTarget, depth: number, device: bigint | undefined): Promise<void> => {
       if (++entries > MAX_READ_ENTRIES || depth > MAX_READ_DEPTH) throw new Error("Verified read exceeded the directory budget");

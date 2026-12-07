@@ -14,6 +14,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { selectDeclaredPathValues } from "../shared/dotted-field-value.js";
 import { isConfinedHostShellExecution, isOrdinaryHostShellPlan, isWindowsContainerShell } from "../permissions/host-shell-execution-plan.js";
+import { isVerifiedGitBashReadPlan } from "../shared/unsandboxed-shell-ask.js";
 import { dispatchReviewerForHeadless, dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { criticalDeleteTargetFor } from "../permissions/sensitive-paths.js";
 import { windowsObligationsApply } from "../permissions/admitted-obligation.js";
@@ -2378,7 +2379,9 @@ async function runToolInvocationAttempt(
     if ((hostShellToolName === "bash" || hostShellToolName === "powershell") && hostShellExecutionPlan !== undefined
       && !isWindowsContainerShell(hostShellExecutionPlan) && invocationPermissionContext.disposableSubstrate === undefined
       && !brokeredHostShellRouteSelected() && typeof finalInput.command === "string") {
-      const hostRead = !disposableShellRouteSelected() && isOrdinaryHostShellPlan(hostShellExecutionPlan) && !invocationPermissionContext.headless && finalInput.run_in_background !== true
+      const hostRead = !disposableShellRouteSelected()
+        && (isOrdinaryHostShellPlan(hostShellExecutionPlan) || hostShellToolName === "bash" && isVerifiedGitBashReadPlan(hostShellExecutionPlan))
+        && !invocationPermissionContext.headless && finalInput.run_in_background !== true
         ? { canRead: (lexical: string, physical: string) => findResolvedShellPathViolation(physical, lexical, executionCwd,
           invocationRuntimeAllowedDirectories, "read", blockReadsOutsideWorkingDirectories, path => path === lexical ? physical : path) === null }
         : undefined;

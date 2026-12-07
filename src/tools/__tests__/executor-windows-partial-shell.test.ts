@@ -1,8 +1,26 @@
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
-vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+// Spread so a test can stabilize shared fixture ancestors with a spy.
+vi.mock("node:fs", async original => ({ ...(await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()) }));
 vi.mock("../../permissions/sandbox-process-home.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedSandboxProcessHome(await original()));
+// Windows git reads: the installation proofs answer as the case sets them (the worker walk has its own suite), and drive facts are injected.
+const windowsGitFacts = vi.hoisted(() => ({ proven: false, current: true, localDrive: true }));
+vi.mock("../../permissions/rules/windows-installation-proof-client.js", () => ({
+  provenWindowsInstallation: async (candidates: readonly { executable: string }[]) => {
+    const candidate = candidates[0];
+    return !windowsGitFacts.proven || candidate === undefined ? null
+      : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`, stillCurrent: () => windowsGitFacts.current,
+        revalidate: async () => windowsGitFacts.current, assertStillValid: () => {
+          if (!windowsGitFacts.current) throw new Error("Verified executable changed before spawn");
+        } });
+  },
+}));
+vi.mock("../../shared/windows-drive-locality.js", () => ({
+  queryDriveIdentity: () => windowsGitFacts.localDrive ? { local: true } : { local: false, root: String.raw`\\?\GLOBALROOT\??\C:\substituted`, absent: false },
+  setWindowsDriveQueryForTest: () => undefined,
+}));
+vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
@@ -11,7 +29,11 @@ import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js
 import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
+import * as nodeFs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -37,7 +59,10 @@ import { cardGate, defined, sessionGate } from "../../__tests__/support/forced-s
 import { commandRouteLabel, shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { t } from "../../i18n/runtime.js";
-import { preparedShellFacts } from "../prepared-shell-invocation.js";
+import { preparedShellCommand, preparedShellFacts } from "../prepared-shell-invocation.js";
+import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
+import { isSupportedGitVersion } from "../../permissions/rules/git-readonly-argv.js";
+import { setWindowsDriveTypeForTest } from "../../shared/windows-drive-type.js";
 import { markShellExecutableRefusal } from "../shell-executable-guard.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
@@ -81,6 +106,9 @@ import type { TerminalObservedCommand } from "../../shared/agent-observation.js"
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
+import * as hostGitProbe from "../../shared/host-git-probe.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
 
@@ -88,6 +116,10 @@ withSourceHostResources();
 
 const ORIGINAL_PLATFORM = process.platform;
 let testRoot: string;
+const WINDOWS_GIT = WINDOWS_VERIFIED_GIT_INSTALLATIONS[0]?.executable ?? "";
+const WINDOWS_BASH = WINDOWS_VERIFIED_BASH_INSTALLATIONS[0]?.executable ?? "";
+const PROVEN_WINDOWS_GIT = ORIGINAL_PLATFORM === "win32" && existsSync(WINDOWS_GIT) && existsSync(WINDOWS_BASH) &&
+  isSupportedGitVersion(spawnSync(WINDOWS_GIT, ["--version"], { encoding: "utf8" }).stdout, "win32");
 
 function shellProbe(execute: (ctx: import("../types.js").ToolExecutionContext) => void): Tool {
   const tool = new BashTool();
@@ -176,6 +208,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
   afterEach(() => {
     _resetAveHomePrivacyForTest();
+    Object.assign(windowsGitFacts, { proven: false, current: true, localDrive: true });
+    setWindowsDriveTypeForTest();
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
     __resetWindowsSandboxSubstrateForTest();
@@ -308,6 +342,324 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     } finally {
       shell.mockRestore();
       gate.disposeAll();
+    }
+  });
+
+  // Owner decision 2026-12-07 (reference level): on the Git Bash host plan, a literal pwd or echo in the project runs without a card,
+  // and "Allow for this conversation" holds one command text, dialect, cwd and route for this conversation only.
+  function gitBashHarness() {
+    partialWindowsSandbox();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
+    const home = join(testRoot, "home");
+    mkdirSync(home);
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home, sid: "S-1-5-21-1" });
+    const project = join(testRoot, "project");
+    const bin = join(testRoot, "bin");
+    mkdirSync(project);
+    mkdirSync(bin);
+    const interpreter = join(bin, "bash.exe");
+    writeFileSync(interpreter, "fixture");
+    writeFileSync(join(bin, "sort.exe"), "fixture");
+    vi.stubEnv("PATH", bin);
+    const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+      cmd: interpreter, windowsFlavor: "msys", shellArgs: (script) => ["-c", script],
+    });
+    const permissionsFile = join(testRoot, "permissions.json");
+    const manager = new PermissionManager(permissionsFile);
+    const execute = vi.fn();
+    const tool = new BashTool();
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    const launches: Array<ReturnType<typeof preparedShellCommand> | undefined> = [];
+    vi.spyOn(tool, "execute").mockImplementation(async (input, ctx) => {
+      execute((input as { command: string }).command);
+      launches.push(ctx?.preparedShellInvocation === undefined ? undefined : preparedShellCommand(ctx.preparedShellInvocation));
+      return { output: "executed", isError: false };
+    });
+    const cards: ApprovalRequest[] = [];
+    const saves: Array<Awaited<ReturnType<typeof saveApprovalCardRule>>> = [];
+    let answer: "conversation" | "deny" = "deny";
+    const webContents = {
+      isDestroyed: () => false,
+      send: vi.fn((channel: string, request: ApprovalRequest) => {
+        if (channel !== "ave:approval:request") return;
+        cards.push(request);
+        if (answer === "deny" || request.shellRule?.conversationAllowed !== true) {
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+          return;
+        }
+        void (async () => {
+          const snapshot = gate.getRequestSnapshot(request.id);
+          if (snapshot === null) throw new Error("Approval request snapshot is missing");
+          const token = gate.beginApprovalRuleSave(request.id, manager.getPolicyEpoch());
+          const saved = await saveApprovalCardRule(snapshot, { action: "allow", scope: "session" },
+            { decision: "allow", scope: "session", displayedVerdictAtApproval: snapshot.verdictAtApproval }, manager);
+          saves.push(saved);
+          gate.completeApprovalRuleSave(token, manager.getPolicyEpoch(), saved.ok ? saved.scope : undefined);
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+        })();
+      }),
+    };
+    const gate = new ApprovalGate(webContents as never);
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+    const run = async (session: string, command: string, extra: { cwd?: string; context?: Parameters<typeof permissionContext>[0] } = {}) => {
+      const [result] = await executor.executeAll([{ id: `${session}-${execute.mock.calls.length}-${cards.length}`, name: "bash",
+        input: { command, ...(extra.cwd === undefined ? {} : { cwd: extra.cwd }) } }], {
+        sessionId: session, executionCwd: project, permissionContext: permissionContext(extra.context ?? {}),
+      });
+      return result;
+    };
+    return { project, permissionsFile, manager, execute, launches, cards, saves, run, setAnswer: (next: typeof answer) => { answer = next; },
+      dispose: () => { shell.mockRestore(); gate.disposeAll(); } };
+  }
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("runs a literal pwd or echo in the project without a card, and asks for every lookalike", async () => {
+    const harness = gitBashHarness();
+    try {
+      for (const command of ["pwd", "pwd -P", "echo hello world", "echo 'quoted text'"]) {
+        const result = await harness.run("in-project", command);
+        expect(result?.is_error, command).toBeUndefined();
+      }
+      expect(harness.cards).toHaveLength(0);
+      expect(harness.execute.mock.calls.map(([command]) => command)).toEqual(["pwd", "pwd -P", "echo hello world", "echo 'quoted text'"]);
+      const lookalikes = ["echo $(whoami)", "echo $HOME", "echo ~", "echo *", "echo hi > out.txt", "pwd; whoami", "pwd -W",
+        "eval echo hi", "builtin echo hi", "command echo hi", "git log --output=x", "git -c core.pager=x log", "git status"];
+      for (const command of lookalikes) {
+        const result = await harness.run("in-project", command);
+        expect(result?.is_error, command).toBe(true);
+      }
+      expect(harness.cards).toHaveLength(lookalikes.length);
+      expect(harness.execute).toHaveBeenCalledTimes(4);
+      // The floors stay: outside the project, a tainted turn and a remote turn each keep the card.
+      await harness.run("in-project", "pwd", { cwd: join(testRoot, "bin") });
+      await harness.run("in-project", "pwd", { context: { trustOrigin: "agent-message" } });
+      await harness.run("in-project", "pwd", { context: { trustOrigin: "tailnet-surface" } });
+      expect(harness.execute).toHaveBeenCalledTimes(4);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it.skipIf(!PROVEN_WINDOWS_GIT)("runs a grammar-proven git read through the proven Git Bash without a card, and asks otherwise", async () => {
+    const harness = gitBashHarness();
+    try {
+      const git = (...args: string[]) => {
+        const result = spawnSync(WINDOWS_GIT, args, { cwd: harness.project, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: testRoot } });
+        if (result.status !== 0) throw new Error(result.stderr);
+      };
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(harness.project, "a.txt"), "one\n");
+      git("add", ".");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first");
+      // Other workers' temp churn must not change the shared ancestors the repository proof pins.
+      stabilizeFixtureAncestorStats(harness.project);
+      onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
+      const reads = ["git log --oneline -n 1", "git status", "git show --no-patch HEAD"];
+      // Until both installation proofs report, every read keeps the card.
+      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
+      expect(harness.cards).toHaveLength(reads.length);
+      expect(harness.execute).not.toHaveBeenCalled();
+
+      windowsGitFacts.proven = true;
+      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBeUndefined();
+      expect(harness.cards).toHaveLength(reads.length);
+      // The launch is the proven Git Bash running the proven git image with owned argv and environment.
+      for (const launch of harness.launches) {
+        expect(launch?.shell.cmd).toBe(WINDOWS_BASH);
+        expect(launch?.argv.slice(0, 3)).toEqual(["--noprofile", "--norc", "-c"]);
+        expect(launch?.argv[3]).toMatch(/^'C:\\Program Files\\Git\\ucrt64\\bin\\git\.exe' '--git-dir=/u);
+        expect(launch?.argv[3]).toContain("'core.hooksPath=C:\\Program Files\\Git\\ucrt64\\bin\\.ave-readonly-hooks'");
+        expect(Object.keys(launch?.environment ?? {}).filter(key => !key.startsWith("GIT_")).sort())
+          .toEqual(["LANG", "LC_ALL", "MSYS2_ARG_CONV_EXCL", "MSYS_NO_PATHCONV", "PATH"]);
+        expect(launch?.environment).toMatchObject({ PATH: "/usr/bin:/bin", MSYS_NO_PATHCONV: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+      }
+      expect(harness.launches).toHaveLength(reads.length);
+
+      // Lookalikes the grammar does not prove keep the card.
+      const lookalikes = ["git log | sort", "git -c core.pager=x log", "git log --output=x", "./git log", "git log -p", "git log; pwd", "GIT_DIR=x git log", "git log > out.txt"];
+      for (const command of lookalikes) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
+      expect(harness.cards).toHaveLength(reads.length + lookalikes.length);
+
+      // A changed install, a network drive and a tainted turn each keep the card.
+      windowsGitFacts.current = false;
+      expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
+      windowsGitFacts.current = true;
+      setWindowsDriveTypeForTest(() => 4);
+      expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
+      setWindowsDriveTypeForTest();
+      expect((await harness.run("git-read", "git status", { context: { trustOrigin: "agent-message" } }))?.is_error).toBe(true);
+      expect(harness.cards).toHaveLength(reads.length + lookalikes.length + 3);
+      // A substitute drive (not a local volume) runs nothing: the proof and the path policy both refuse it.
+      windowsGitFacts.localDrive = false;
+      expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
+      windowsGitFacts.localDrive = true;
+      expect(harness.execute).toHaveBeenCalledTimes(reads.length);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+
+      explicitlySandboxOff("win32");
+      const command = "git log --oneline -n 1";
+      const check = vi.spyOn(harness.manager, "checkDetailed");
+      const latestDecision = () => check.mock.results.at(-1)?.value;
+      expect((await harness.run("git-read-local", command))?.is_error).toBeUndefined();
+      expect(latestDecision()).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
+      await harness.run("git-read-away", command, { context: { ownerUnattended: true } });
+      expect(latestDecision()).toMatchObject({ decision: "ask" });
+      const session = "git-read-remote";
+      await harness.run(session, command, { context: {
+        remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), session),
+      } });
+      expect(latestDecision()).toMatchObject({ decision: "ask" });
+    } finally {
+      harness.dispose();
+      await cleanupTmpDir(join(harness.project, ".git"));
+    }
+  });
+
+  it.skipIf(!PROVEN_WINDOWS_GIT).each(["ordinary host", "Git Bash fallback"] as const)(
+    "asks for the extended Git reads on the %s plan", async route => {
+      const harness = gitBashHarness();
+      try {
+        const init = spawnSync(WINDOWS_GIT, ["init", "-q", "-b", "main"], {
+          cwd: harness.project, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: testRoot },
+        });
+        expect(init.status, init.stderr).toBe(0);
+        stabilizeFixtureAncestorStats(harness.project);
+        onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
+        if (route === "ordinary host") explicitlySandboxOff("win32");
+        windowsGitFacts.proven = true;
+        const commands = ["git rev-parse --show-toplevel", "git branch --list", "git tag --list", "git remote -v"];
+        for (const command of commands) await harness.run("git-extended-read", command);
+        expect(harness.cards).toHaveLength(commands.length);
+        expect(harness.execute).not.toHaveBeenCalled();
+      } finally {
+        harness.dispose();
+        await cleanupTmpDir(join(harness.project, ".git"));
+      }
+    },
+  );
+
+  it.skipIf(!PROVEN_WINDOWS_GIT).each(["denied", "proof changed"] as const)(
+    "stops repository probes for Windows Git status when %s", async condition => {
+      const harness = gitBashHarness();
+      try {
+        const git = (...args: string[]) => {
+          const result = spawnSync(WINDOWS_GIT, args, {
+            cwd: harness.project, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: testRoot },
+          });
+          expect(result.status, result.stderr).toBe(0);
+        };
+        git("init", "-q", "-b", "main");
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "first");
+        stabilizeFixtureAncestorStats(harness.project);
+        onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
+        windowsGitFacts.proven = true;
+        if (condition === "denied") harness.manager.setRules([{ pattern: "Bash(git status)", action: "deny" }]);
+        const probe = hostGitProbe.runWorkspaceGitProbe;
+        const launch = vi.spyOn(hostGitProbe, "runWorkspaceGitProbe").mockImplementation(async (...args) => {
+          const result = await probe(...args);
+          if (condition === "proof changed") windowsGitFacts.current = false;
+          return result;
+        });
+        onTestFinished(() => launch.mockRestore());
+
+        expect((await harness.run("git-status", "git status"))?.is_error).toBe(true);
+        expect(launch).toHaveBeenCalledTimes(condition === "denied" ? 0 : 1);
+        if (condition === "proof changed") {
+          expect(launch.mock.calls[0]?.[0]).toBe(WINDOWS_BASH);
+          expect(launch.mock.calls[0]?.[1].slice(0, 3)).toEqual(["--noprofile", "--norc", "-c"]);
+          expect(launch.mock.calls[0]?.[1][3]).toContain("core.hooksPath=");
+          expect(launch.mock.calls[0]?.[3]).toMatchObject({ GIT_OPTIONAL_LOCKS: "0", MSYS_NO_PATHCONV: "1" });
+        }
+        expect(harness.execute).not.toHaveBeenCalled();
+        expect(harness.cards).toHaveLength(condition === "denied" ? 0 : 1);
+      } finally {
+        harness.dispose();
+        await cleanupTmpDir(join(harness.project, ".git"));
+      }
+    },
+  );
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("holds a conversation allow for the same command text, dialect, cwd and route, in memory only", async () => {
+    const harness = gitBashHarness();
+    try {
+      harness.setAnswer("conversation");
+      expect((await harness.run("conversation", "sort -r"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      const card = defined(harness.cards[0], "conversation card");
+      expect(card.shellRule).toMatchObject({ conversationAllowed: true, sessionAllowed: false });
+      expect(harness.saves).toEqual([expect.objectContaining({ ok: true, scope: "session" })]);
+
+      harness.setAnswer("deny");
+      expect((await harness.run("conversation", "sort -r"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+
+      // Another text, another cwd, another conversation, a subagent's session or a tainted turn asks again.
+      const sub = join(harness.project, "sub");
+      mkdirSync(sub);
+      await harness.run("conversation", "sort -r ");
+      await harness.run("conversation", "sort -f");
+      await harness.run("conversation", "sort -r", { cwd: sub });
+      await harness.run("other-conversation", "sort -r");
+      await harness.run("conversation-subagent", "sort -r");
+      await harness.run("conversation", "sort -r", { context: { trustOrigin: "agent-message" } });
+      expect(harness.cards).toHaveLength(7);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+      expect(harness.manager.listSessionRules("conversation")).toEqual([]);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("offers the conversation allow on a compound card only when every part passes the floors", async () => {
+    const harness = gitBashHarness();
+    try {
+      harness.setAnswer("conversation");
+      expect((await harness.run("compound", "sort -r && sort -f"))?.is_error).toBeUndefined();
+      const card = defined(harness.cards[0], "compound card");
+      expect(card.shellRule).toMatchObject({ conversationAllowed: true, exactRule: null, exactRuleUnavailable: "compound" });
+      harness.setAnswer("deny");
+      expect((await harness.run("compound", "sort -r && sort -f"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      // One excluded part keeps the whole command once-only.
+      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r && sort ../x", "sort -r | cat ~/.ssh/id_rsa",
+        "sort -r && rm -rf sub", "sort -r; sort $(echo x)"]) {
+        expect((await harness.run("compound", command))?.is_error, command).toBe(true);
+        expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
+      }
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("offers the conversation allow on a runtime-evaluation card, never past a retained floor", async () => {
+    const harness = gitBashHarness();
+    try {
+      harness.setAnswer("conversation");
+      expect((await harness.run("runtime", "echo $HOME"))?.is_error).toBeUndefined();
+      const card = defined(harness.cards[0], "runtime-evaluation card");
+      expect(card.shellRule).toMatchObject({ conversationAllowed: true, exactRule: null, exactRuleUnavailable: "runtime-evaluation" });
+      harness.setAnswer("deny");
+      expect((await harness.run("runtime", "echo $HOME"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      // Code-running builtins, hidden commands, unproven paths, a project escape and a secret keep the once-only card.
+      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "sort $PWD/../x", "cat $HOME/.ssh/id_rsa"]) {
+        expect((await harness.run("runtime", command))?.is_error, command).toBe(true);
+        expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
+      }
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
     }
   });
 

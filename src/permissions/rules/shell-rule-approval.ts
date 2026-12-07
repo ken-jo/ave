@@ -106,12 +106,16 @@ function exactBashRule(parsed: ParsedShellCommand, projectCwd: string): ExactRul
   const shape = analyzeShellForRules(parsed, projectCwd);
   const signals = inspectShellCommand(parsed, projectCwd);
   const proof = proveLiteralShell(parsed, projectCwd);
-  if (!parsed.analysis.ok || parsed.analysis.program.kind !== "sequence" || parsed.analysis.program.statements.length !== 1
-    || parsed.analysis.program.statements[0]?.kind !== "command") return { rule: null };
+  if (!parsed.analysis.ok) return { rule: null };
+  const compound = parsed.analysis.program.kind !== "sequence" || parsed.analysis.program.statements.length !== 1
+    || parsed.analysis.program.statements[0]?.kind !== "command";
+  if (compound && !shape.ok) return { rule: null };
   const floor = (signals.exactLiteralEvaluation !== true && isDestructiveShellText(command))
     || (shape.ok && shape.commands.some((cmd) => isDestructiveShellArgv(cmd.argv) || noReusableRuleReason(cmd.argv) !== null))
     || signals.sensitive !== null || signals.analysisLimited;
   if (floor) return { rule: null };
+  // Every part of a compound passed the floors above; no single rule can name it.
+  if (compound) return { rule: null, unavailable: "compound" };
   // Past every floor, a command Ave cannot prove statically (an unknown program, argument or expansion) needs runtime evaluation.
   if (signals.outcome === "unproven" && signals.exactLiteralEvaluation !== true) return { rule: null, unavailable: "runtime-evaluation" };
   if (!proof.proven || proof.commands.length !== 1 || !proof.commands[0]) return { rule: null };
@@ -131,6 +135,7 @@ function exactPowerShellRule(parsed: ParsedPowerShellCommand, projectCwd: string
     return isPowerShellStartupPinned(process.platform, plan) ? { rule: null, unavailable: "runtime-evaluation" } : { rule: null };
   }
   const proof = proveLiteralPowerShell(parsed, plan);
+  if (proof.proven && proof.commands.length > 1) return { rule: null, unavailable: "compound" };
   if (!proof.proven || proof.commands.length !== 1) return { rule: null };
   const tokens = literalTokens(proof.commands[0]!);
   if (tokens === null) return { rule: null };

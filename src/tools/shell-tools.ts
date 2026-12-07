@@ -86,7 +86,7 @@ export type { PowerShellAstSummary } from "./powershell-ast.js";
 import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "./powershell-launch.js";
 import { createPowerShellParserResponse } from "./powershell-parser-response.js";
-import { hasVerifiedHostRead, verifiedShellEnvironment, verifiedShellExecution, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
+import { hasVerifiedHostRead, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
 import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from "../shared/powershell-startup-policy.js";
 import {
@@ -2901,7 +2901,8 @@ async function checkedShellResult<T extends ToolExecutionResult>(
   const observationScope = { held: requiresResultCheck, attemptedObservation: false, leases };
   let launchRefusal: SpawnResult | undefined;
   const validateInputs = validateAtHandoff ? async () => {
-    launchRefusal = await verifiedShellOutputRefusal(handle, identity);
+    const refusal = await verifiedShellLaunchRefusal(handle, identity);
+    launchRefusal = refusal === undefined ? undefined : { output: refusal, isError: true, metadata: {} };
     return launchRefusal === undefined;
   } : undefined;
   let result: T | SpawnResult;

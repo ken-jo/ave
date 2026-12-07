@@ -5,7 +5,7 @@ import { getBashCapabilities, getBootBashCapabilities, resolveShell, shellEnvFor
 import { createSandboxProcessHome, type SandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
-import { verifiedShellEnvironment, verifiedShellExecution, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
+import { assertVerifiedShellExecutableCurrent, verifiedShellEnvironment, verifiedShellExecution, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { withHostCdFaults, type ShellExecutionFacts } from "../shared/shell-execution.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
 import { collectShellExecutableReadPaths } from "./shell-executable-read-paths.js";
@@ -207,9 +207,7 @@ export function assertPreparedShellAvailable(handle: PreparedShellInvocation): v
     throw new Error("The selected Bash interpreter changed before launch");
   }
   const { command, resolvedCwd, verifiedShellCommand } = identity;
-  if (verifiedShellCommand !== undefined && verifiedShellExecution(verifiedShellCommand, {
-    command, dialect: "bash", cwd: resolvedCwd,
-  }) === undefined) throw new Error("Verified shell command is no longer available for this invocation");
+  if (verifiedShellCommand !== undefined) assertVerifiedShellExecutableCurrent(verifiedShellCommand, { command, dialect: "bash", cwd: resolvedCwd });
 }
 
 /** Call immediately after successful spawn; invoke the returned cleanup only after termination. */

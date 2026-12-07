@@ -270,7 +270,7 @@ describe("native repository read controls", () => {
 
   it("uses a native engine supporting the required controls independently of installation trust", control(() => {
     expect(NATIVE_GIT.admissible).toBe(true);
-    expect(isSupportedGitVersion(`git version ${NATIVE_GIT.version}\n`)).toBe(true);
+    expect(isSupportedGitVersion(`git version ${NATIVE_GIT.version}\n`, "linux")).toBe(true);
     expect(succeed(guarded(checked(["log", "-n", "1"])))).toContain("second subject");
   }));
 
@@ -625,9 +625,9 @@ describe("native engine and fixture preconditions", () => {
     }
     const floor = classifyNativeGit(`git version ${GIT_VERSION_FLOOR.major}.${GIT_VERSION_FLOOR.minor}.0.windows.1\n`);
     expect(floor.admissible).toBe(true);
-    // The product probe accepts only the upstream spelling; the numeric version is what the floor governs.
-    expect(isSupportedGitVersion(`git version ${GIT_VERSION_FLOOR.major}.${GIT_VERSION_FLOOR.minor}.0.windows.1\n`)).toBe(false);
-    expect(isSupportedGitVersion(`git version ${floor.version}\n`)).toBe(true);
+    // The POSIX probe accepts only the upstream spelling; the numeric version is what the floor governs.
+    expect(isSupportedGitVersion(`git version ${GIT_VERSION_FLOOR.major}.${GIT_VERSION_FLOOR.minor}.0.windows.1\n`, "linux")).toBe(false);
+    expect(isSupportedGitVersion(`git version ${floor.version}\n`, "linux")).toBe(true);
     expect(() => classifyNativeGit("git version 2.54.0 (custom)\n")).toThrow(/Unrecognized native Git version/);
   });
 

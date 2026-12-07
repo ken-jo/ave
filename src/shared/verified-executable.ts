@@ -206,12 +206,29 @@ function protectedWindowsEntry(row: WindowsDaclFacts, ancestor: boolean): boolea
 }
 
 function verifyWindowsInstallation(candidate: string, roots: readonly string[]): VerifiedExecutable | null {
+  const identity = proveWindowsInstallationIdentity(candidate, roots);
+  return identity === null ? null : windowsVerifiedExecutable(candidate, identity);
+}
+
+/**
+ * The Windows installation walk alone, without the module cache: the image's object key when the image, every entry
+ * under its roots and every ancestor are protected, else null. Workers run it off the main thread
+ * (windows-installation-proof-client.ts); candidates and roots are host-owned constants.
+ */
+export function proveWindowsInstallationIdentity(candidate: string, roots: readonly string[],
+  observeEntry?: (path: string, facts: WindowsDaclFacts) => void): string | null {
+  if (!hasValidInstallationRoots(candidate, roots, "win32")) return null;
   try {
     const parents = roots.flatMap(root => ancestors(win32.dirname(root), win32.dirname));
     for (let offset = 0; offset < parents.length; offset += 16) {
       const batch = parents.slice(offset, offset + 16);
       const rows = readWindowsDacls(batch);
       if (rows.length !== batch.length || !rows.every((row) => protectedWindowsEntry(row, true) && row.directory)) return null;
+      for (const [index, row] of rows.entries()) {
+        const path = batch[index];
+        if (path === undefined) return null;
+        observeEntry?.(path, row);
+      }
     }
     const pending = roots.map(path => ({ path, depth: 0 }));
     let inspected = 0;
@@ -226,6 +243,7 @@ function verifyWindowsInstallation(candidate: string, roots: readonly string[]):
       for (let index = 0; index < batch.length; index += 1) {
         const { path, depth } = batch[index]!;
         const row = rows[index]!;
+        observeEntry?.(path, row);
         if (path.toLowerCase() === candidate.toLowerCase()) {
           if (row.directory) return null;
           executableIdentity = windowsObjectKey(row);
@@ -235,11 +253,15 @@ function verifyWindowsInstallation(candidate: string, roots: readonly string[]):
         if (row.directory) for (const name of readdirSync(path)) pending.push({ path: win32.join(path, name), depth: depth + 1 });
       }
     }
-    if (executableIdentity === undefined) return null;
-    return Object.freeze({ executable: candidate, assertStillValid: () => {
-      const current = pinWindowsPaths([candidate])[0];
-      if (current?.exists !== true || current.directory || admitWindowsReparse(current) !== true
-        || windowsObjectKey(current) !== executableIdentity) throw new Error("Verified executable changed before spawn");
-    } });
+    return executableIdentity ?? null;
   } catch { return null; }
+}
+
+/** A proven image, re-pinned before each spawn against the object key its proof observed. */
+export function windowsVerifiedExecutable(candidate: string, executableIdentity: string): VerifiedExecutable & { readonly assertStillValid: () => void } {
+  return Object.freeze({ executable: candidate, assertStillValid: () => {
+    const current = pinWindowsPaths([candidate])[0];
+    if (current?.exists !== true || current.directory || admitWindowsReparse(current) !== true
+      || windowsObjectKey(current) !== executableIdentity) throw new Error("Verified executable changed before spawn");
+  } });
 }

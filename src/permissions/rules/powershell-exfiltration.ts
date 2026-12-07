@@ -1091,6 +1091,19 @@ export function literalStandalonePowerShellArgv(parsed: ParsedPowerShellCommand)
   return rest ? undefined : argv;
 }
 
+const POWERSHELL_LITERAL_ARGUMENT = /^(?:[^\s$@`(){}[\];|&<>,'"#\u2018-\u201e\u2013-\u2015-][^\s$@`(){}[\];|&<>,'"#\u2018-\u201e]*|'[^'\u2018-\u201b]*')$/u;
+
+/** `pwd`/`Get-Location` alone, or `echo`/`Write-Output` with bare or single-quoted literal words: no parameter, variable, subexpression, redirection or pipeline. */
+export function isLiteralPowerShellPwdOrEcho(parsed: ParsedPowerShellCommand): boolean {
+  const argv = literalStandalonePowerShellArgv(parsed);
+  const tokens = parsed.syntax.pipelines?.[0]?.stages[0]?.tokens;
+  if (argv === undefined || tokens === undefined || tokens.length !== argv.length) return false;
+  const head = argv[0]?.toLowerCase();
+  if (head === "pwd" || head === "get-location") return argv.length === 1;
+  return (head === "echo" || head === "write-output") &&
+    tokens.slice(1).every(token => token.kind === "word" && POWERSHELL_LITERAL_ARGUMENT.test(token.raw));
+}
+
 export function proveLiteralPowerShell(input: PowerShellCommandInput, plan?: HostShellExecutionPlan): { proven: true; commands: readonly (readonly string[])[] } | { proven: false; reason: string } {
   const shape = powerShellRuleShape(input);
   if (!shape.ok) return { proven: false, reason: shape.reason };

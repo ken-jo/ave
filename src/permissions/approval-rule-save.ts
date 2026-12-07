@@ -178,6 +178,31 @@ export function planApprovalCardRule(
       return saved;
     } };
   }
+  // "Allow for this conversation": the host-derived subject of this card, held in memory for this conversation only; no rule text.
+  const conversationGrant = snapshot.shellConversationGrant;
+  if (conversationGrant !== undefined && action === "allow" && scope === "session") {
+    if (edited !== undefined) return fail("one-shot-not-recordable", "This request can only allow this command for this conversation");
+    if (answer.displayedVerdictAtApproval !== snapshot.verdictAtApproval) return fail("verdict-mismatch");
+    if (!permissionManager) return fail("no-permission-manager");
+    const sessionId = snapshot.sessionId;
+    if (sessionId === undefined) return fail("missing-session", "This request has no conversation session");
+    const assertConversationGrantCurrent = (): void => {
+      if (permissionManager.getPolicyEpoch() !== conversationGrant.policyEpoch) throw new Error("The approval changed before the conversation allow could be saved");
+    };
+    const saved = { ok: true, action: "allow", scope: "session", pattern: "conversation", edited: false } as const;
+    return { ok: true, saved, persist: async (authority, checkOnly) => {
+      try {
+        await refreshApprovalPersistence(authority);
+        assertConversationGrantCurrent();
+        assertApprovalPersistenceCurrent(authority);
+        if (!checkOnly) permissionManager.addShellConversationGrant(sessionId, conversationGrant.subject);
+      } catch (error) {
+        if (error instanceof ProjectRuleScopeChangedError) return fail("project-scope-changed");
+        return fail("rule-save-failed", errorMessage(error));
+      }
+      return saved;
+    } };
+  }
   const target = targetOf(snapshot);
   if (target === undefined) return fail("invalid-rule", "This request has no rule a card can save");
   if (target.kind === "shell" && action === "deny" && !target.context.denyAllowed) return fail("one-shot-not-recordable", "This request cannot create a deny rule");
