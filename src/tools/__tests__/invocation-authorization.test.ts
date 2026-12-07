@@ -240,12 +240,14 @@ it("routes the sealed edit-subject check through the unattended lane", async () 
 });
 
 it.each([
-  { path: "report.txt", granted: true, denial: undefined },
-  { path: "report.txt", granted: false, denial: "no-approver" },
-  { path: "draft.txt", granted: true, denial: "outside-envelope" },
-])("reports only terminal denials for a proven stage edit of $path (granted=$granted)", async ({ path, granted, denial }) => {
+  { path: "report.txt", mode: "default", granted: false, denial: undefined },
+  { path: "report.txt", mode: "strict", granted: true, denial: undefined },
+  { path: "report.txt", mode: "strict", granted: false, denial: "no-approver" },
+  { path: "draft.txt", mode: "default", granted: true, denial: "outside-envelope" },
+] as const)("reports only terminal denials for a proven stage edit of $path ($mode, granted=$granted)", async ({ path, mode, granted, denial }) => {
   vi.stubEnv("AVE_HOME", join(directory, "state"));
   const manager = new PermissionManager(join(directory, "permissions.json"));
+  manager.setMode(mode);
   if (granted) await manager.addRulePersist({ action: "allow", pattern: "Edit(**)" }, { kind: "project", projectCwd: directory });
   const allowed = denial === undefined;
   const check = vi.spyOn(manager, "checkDetailed");
@@ -284,7 +286,7 @@ it.each([
     const editCheck = check.mock.calls.findIndex(call => call[4]?.ruleSubject?.kind === "edit");
     expect(check.mock.results[editCheck]?.value).toMatchObject({
       decision: allowed ? "allow" : "deny",
-      pipelineRequest: { unattended: { stageId: "stage" }, fileWrite: { checkpointAvailable: true } },
+      pipelineRequest: { mode, unattended: { stageId: "stage" }, fileWrite: { checkpointAvailable: true } },
     });
   } finally {
     unsubscribe();

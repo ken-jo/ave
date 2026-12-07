@@ -4,7 +4,7 @@ import { withLocalityDecision } from "../shared/local-path-io.js";
 import { relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import type { StageGenerationTool } from "../shared/workflow-template-types.js";
 import type { PermissionDecisionRequest, PermissionPipelineDecision } from "./decision-pipeline.js";
-import { decideHeadlessContainedShell, decideStandingProjectWrite, isNativeShellRequest } from "./headless-decisions.js";
+import { decideHeadlessContainedShell, decideHeadlessProjectWrite, isNativeShellRequest } from "./headless-decisions.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
 
 export type UnattendedDenyCode = "outside-envelope" | "forbidden-unattended" | "isolation-unproven" | "rule-ask" | "exfiltration-guardrail" | "reviewer-denied";
@@ -99,10 +99,10 @@ export function decideUnattended(request: PermissionDecisionRequest): Permission
 
   const contained = isNativeShellRequest(request.tool) ? decideHeadlessContainedShell(request) : undefined;
   if (contained?.outcome === "deny") return contained;
-  if (request.fileWrite?.standingProjectGrantRequired) {
-    const standing = decideStandingProjectWrite(request);
-    if (standing.outcome === "deny") return standing;
-    return { ...standing, requiresCodeCheckpoint: true };
+  if (request.fileWrite?.headlessEdit) {
+    const write = decideHeadlessProjectWrite(request);
+    if (write.outcome === "deny") return write;
+    return { ...write, requiresCodeCheckpoint: true };
   }
 
   const checkpoint = request.paths?.some(path => path.effect === "write") || request.tool.kind === "file-write";

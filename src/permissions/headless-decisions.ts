@@ -2,11 +2,23 @@ import type { PermissionDecisionRequest, PermissionPipelineDecision } from "./de
 
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
 
-export function decideStandingProjectWrite(request: PermissionDecisionRequest): PermissionPipelineDecision {
-  const grant = request.fileWrite?.standingProjectGrant;
-  return grant === undefined
-    ? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE }
-    : { outcome: "allow", reasonCode: "standing-project-write-grant", reason: grant };
+export function decideCheckpointedProjectWrite(request: PermissionDecisionRequest): PermissionPipelineDecision | undefined {
+  if (request.mode !== "strict" && request.fileWrite?.insideProject && request.fileWrite.checkpointAvailable) {
+    return { outcome: "allow", reasonCode: "project-write", reason: "The project write can be restored.", requiresCodeCheckpoint: true };
+  }
+  return undefined;
+}
+
+export function decideHeadlessProjectWrite(request: PermissionDecisionRequest): PermissionPipelineDecision {
+  const edit = request.fileWrite?.headlessEdit;
+  if (edit?.targetEligible && request.ruleAnalysisAsk === undefined && !request.exfiltration && !request.secretRead) {
+    const checkpointed = decideCheckpointedProjectWrite(request);
+    if (checkpointed) return checkpointed;
+    if (edit.projectGrant !== undefined) {
+      return { outcome: "allow", reasonCode: "standing-project-write-grant", reason: edit.projectGrant };
+    }
+  }
+  return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }
 
 export function isNativeShellRequest(tool: PermissionDecisionRequest["tool"]): boolean {

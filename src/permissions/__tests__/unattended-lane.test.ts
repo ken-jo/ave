@@ -43,7 +43,7 @@ const read: PermissionDecisionRequest = {
 const write: PermissionDecisionRequest = {
   ...read, tool: { name: "write_file", kind: "file-write", source: "builtin" },
   paths: [{ canonical: output, lexical: output, runtimePath: output, effect: "write" }],
-  fileWrite: { checkpointAvailable: true, insideProject: true, standingProjectGrantRequired: true, standingProjectGrant: "Project Edit rule" },
+  fileWrite: { checkpointAvailable: true, insideProject: true, headlessEdit: { targetEligible: true, projectGrant: "Project Edit rule" } },
 };
 
 it.runIf(process.platform === "win32")("accepts lexical case aliases only with a native target inside the declared root", () => {
@@ -81,6 +81,10 @@ describe("unattended permission decisions", () => {
     expect(decidePermission({ ...strict, unattended: undefined }).outcome).toBe("ask");
     expect(decidePermission(strict)).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
     expect(decidePermission({ ...strict, shell: { ...requiredValue(shell.shell), readOnlyProven: true } })).toMatchObject({ outcome: "sandbox-auto" });
+    for (const mode of ["default", "auto", "allow"] as const) {
+      expect(decidePermission({ ...shell, mode, unattended: undefined }).outcome).toBe("sandbox-auto");
+      expect(decidePermission({ ...shell, mode }).outcome).toBe("sandbox-auto");
+    }
   });
 
   it("does not use review to allow a contained command outside chat's automatic criteria", () => {
@@ -174,12 +178,12 @@ describe("unattended permission decisions", () => {
     }
   });
 
-  it("requires a standing project grant for an enveloped write in every mode", () => {
+  it("uses the mode for an enveloped checkpointed write and requires a saved project grant in Strict", () => {
     const getGrant = vi.fn(() => "*");
     for (const mode of ["strict", "default", "auto", "allow"] as const) {
       expect(decidePermission({
-        ...write, fileWrite: { ...requiredValue(write.fileWrite), standingProjectGrant: undefined }, mode, rules: { get allow() { return getGrant(); }, get remembered() { return getGrant(); }, get floorSession() { return getGrant(); } },
-      }).outcome).toBe("deny");
+        ...write, fileWrite: { ...requiredValue(write.fileWrite), headlessEdit: { targetEligible: true } }, mode, rules: { get allow() { return getGrant(); }, get remembered() { return getGrant(); }, get floorSession() { return getGrant(); } },
+      }).outcome).toBe(mode === "strict" ? "deny" : "allow");
     }
     expect(getGrant).not.toHaveBeenCalled();
   });

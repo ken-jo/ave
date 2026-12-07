@@ -83,17 +83,42 @@ describe("checkpointed project file writes", () => {
       expect(requestAndWait).not.toHaveBeenCalled();
     });
 
+    it.each(["default", "auto", "allow"] as const)("%s writes and edits headless with a checkpoint", async (mode) => {
+      manager.setMode(mode);
+      const path = join(project, "notes.txt");
+      const review = vi.spyOn(manager, "dispatchReviewer");
+      await turn(async () => {
+        expect((await run("write_file", { path, content: "before" }, { permissionContext: context }))[0].is_error).toBeFalsy();
+        await run("read_file", { path }, { permissionContext: context });
+        expect((await run("edit_file", { path, oldText: "before", newText: "after" }, { permissionContext: context }))[0].is_error).toBeFalsy();
+      });
+      expect(await readFile(path, "utf8")).toBe("after");
+      expect(await restoreCodeCheckpoint(sessionId, "turn", { cwd: project, extraAllowedDirectories: [] })).toEqual({ ok: true });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    });
+
+    it("writes without a checkpoint with a saved project Edit rule", async () => {
+      await savedEdit();
+      const path = join(project, "notes.txt");
+      expect((await run("write_file", { path, content: "headless write" }, { permissionContext: context }))[0].is_error).toBeFalsy();
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
     it.each([
-      { label: "no grant", mode: "strict", conversation: false },
-      { label: "mode alone", mode: "default", conversation: false },
-      { label: "automatic review", mode: "auto", conversation: false },
-      { label: "conversation approval alone", mode: "strict", conversation: true },
-    ] as const)("denies with $label", async ({ mode, conversation }) => {
+      { label: "Strict without a grant", mode: "strict", checkpoint: true, conversation: false },
+      { label: "Default without a checkpoint or grant", mode: "default", checkpoint: false, conversation: false },
+      { label: "Auto without a checkpoint or grant", mode: "auto", checkpoint: false, conversation: false },
+      { label: "conversation approval alone", mode: "strict", checkpoint: true, conversation: true },
+    ] as const)("denies $label", async ({ mode, checkpoint, conversation }) => {
       manager.setMode(mode);
       const path = join(project, "notes.txt");
       if (conversation) await remember(path, "session");
       const review = vi.spyOn(manager, "dispatchReviewer");
-      expect(await write(path)).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      const result = checkpoint ? await write(path) : (await run("write_file", { path, content: "headless write" }, { permissionContext: context }))[0];
+      expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
       await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
       expect(requestAndWait).not.toHaveBeenCalled();
       expect(review).not.toHaveBeenCalled();
@@ -113,9 +138,12 @@ describe("checkpointed project file writes", () => {
       else await mkdir(dirname(path), { recursive: true });
       await savedEdit();
       if (target === "../outside.txt") await remember(path, "persistent");
+      manager.setMode("auto");
+      const review = vi.spyOn(manager, "dispatchReviewer");
       expect(await write(path, { additionalDirectories: [root], otherPrincipal })).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
       await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
       expect(requestAndWait).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
     });
   });
 
@@ -175,13 +203,17 @@ describe("checkpointed project file writes", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it("uses configured additional project roots without treating temp grants as project roots", async () => {
+  it.each([false, true])("recognizes configured project roots while preserving temp grant limits (headless=%s)", async (headless) => {
     const extra = join(root, "extra"); await mkdir(extra);
+    const permissionContext = { trustOrigin: "user-keyboard" as const, headless, additionalDirectories: [root], projectDirectories: [extra] };
     await turn(async () => {
-      await run("write_file", { path: join(extra, "file"), content: "ok" }, { permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [root], projectDirectories: [extra] } });
+      const projectPath = join(extra, "file");
+      expect((await run("write_file", { path: projectPath, content: "ok" }, { permissionContext }))[0].is_error).toBeFalsy();
+      expect(await readFile(projectPath, "utf8")).toBe("ok");
       expect(requestAndWait).not.toHaveBeenCalled();
-      await run("write_file", { path: join(root, "temp-only"), content: "ok" }, { permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [root], projectDirectories: [extra] } });
-      expect(requestAndWait).toHaveBeenCalledTimes(1);
+      const [result] = await run("write_file", { path: join(root, "temp-only"), content: "ok" }, { permissionContext });
+      expect(result.is_error === true).toBe(headless);
+      expect(requestAndWait).toHaveBeenCalledTimes(headless ? 0 : 1);
     });
   });
 

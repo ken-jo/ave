@@ -1794,7 +1794,7 @@ async function runToolInvocationAttempt(
       const memoryRequest = directoryPermission.pipelineRequest;
       if (behavior === undefined && directoryPermission.decision !== "allow" && memoryRequest && !memoryRequest.unattended && !memoryRequest.admissionDenial && !memoryRequest.floor
         && !memoryRequest.rules?.deny && !memoryRequest.rules?.ask && !memoryRequest.manualRerun && !rationaleResumeContext
-        && !memoryRequest.fileWrite?.standingProjectGrantRequired && !memoryRequest.shell?.headlessExecution) {
+        && !memoryRequest.fileWrite?.headlessEdit && !memoryRequest.shell?.headlessExecution) {
         const remembered = await services.tryUserApprovalMemorySkip(toolUse.name, source, invocationCategory, reviewerPathFields,
           finalInput, executionCwd, directoryScope, [], invocationPermissionContext, approvalCacheKey, {},
           JSON.stringify([meta.groupId, meta.toolUseId]), tool.mcpServerId, tool.workerId, tool.pluginId, hostShellExecutionPlan, auditInput, sessionId);

@@ -1787,7 +1787,8 @@ export class PermissionManager {
     const unattended = evidence.unattended ?? registeredUnattendedStageOf(evidence.sessionId);
     if (unattended || turnExtensionPolicyContext.getStore()?.unattendedStage === true) {
       const { deny, ask } = evidence.rules ?? {};
-      evidence = { ...evidence, mode: unattended && isNativeShellRequest(evidence.tool) ? evidence.mode : unattended ? "default" : "strict", headless: true, rules: { deny, ask } };
+      const usesChatMode = unattended && (isNativeShellRequest(evidence.tool) || evidence.fileWrite?.headlessEdit);
+      evidence = { ...evidence, mode: usesChatMode ? evidence.mode : unattended ? "default" : "strict", headless: true, rules: { deny, ask } };
       if (context) context = { ...context, headless: true, approvalSurface: "unavailable" };
     }
     if (unattended) {
@@ -2078,9 +2079,9 @@ export class PermissionManager {
       })) {
       floor = undefined;
     }
-    const insideWriteProject = headlessProjectEdit && projectRuleState?.ok && context.fileWritePolicy?.insideProject
-      ? createProjectMembership(projectRuleState.projectRoot) : undefined;
-    let standingProjectTarget = insideWriteProject !== undefined && context.paths !== undefined && context.paths.length > 0;
+    const insideRuleProject = headlessProjectEdit && projectRuleState?.ok ? createProjectMembership(projectRuleState.projectRoot) : undefined;
+    let headlessEditTargetEligible = headlessProjectEdit && context.fileWritePolicy?.insideProject === true && !!context.paths?.length;
+    let insideGrantScope = insideRuleProject !== undefined;
     for (const path of context.paths ?? []) {
       const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
@@ -2088,12 +2089,15 @@ export class PermissionManager {
       if (evidence.protectedControl) floor ??= { code: "protected-path", reason: evidence.protectedControl };
       secretRead ||= path.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
-      if (insideWriteProject && standingProjectTarget) {
-        standingProjectTarget = path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
+      if (headlessEditTargetEligible) {
+        headlessEditTargetEligible = path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
           !evidence.protectedControl && !evidence.projectEscape &&
-          [path.lexical, path.runtimePath].every(spelling => insideWriteProject(spelling) &&
+          [path.lexical, path.runtimePath].every(spelling =>
             ![AGENTS_DOC_NAME, AGENTS_CUSTOM_DOC_NAME, AGENTS_MERGED_DOC_NAME].some(name =>
               spelling.split(/[\\/]/u).at(-1)?.toLowerCase() === name.toLowerCase()));
+      }
+      if (insideRuleProject && insideGrantScope) {
+        insideGrantScope = path.runtimePath !== undefined && insideRuleProject(path.lexical) && insideRuleProject(path.runtimePath);
       }
     }
     const scopedSubject = context.ruleSubject?.kind !== "shell" ? context.ruleSubject : undefined;
@@ -2279,7 +2283,7 @@ export class PermissionManager {
           savedHostProof = { cwdIdentity, persistedPolicyVersions: Object.freeze([this.userRulesVersion, projectPolicyVersion]) };
         }
       }
-      if (standingProjectTarget && !floor && !secretRead && !exfiltration && rules.ask === undefined &&
+      if (headlessEditTargetEligible && insideGrantScope && !floor && !secretRead && !exfiltration && rules.ask === undefined &&
           scopedSubject?.kind === "edit" && scopedSubject.targets !== undefined && projectRuleState?.ok) {
         if (context.fileWritePolicy?.projectPathApproved) {
           standingProjectGrant = "A saved project approval covers this file.";
@@ -2354,7 +2358,7 @@ export class PermissionManager {
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
       ...(context.fileWritePolicy ? { fileWrite: { ...context.fileWritePolicy, checkpointAvailable: context.fileWritePolicy.checkpointAvailable === true,
-        ...(headlessProjectEdit ? { standingProjectGrantRequired: true as const, standingProjectGrant } : {}) } } : {}),
+        ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant } } : {}) } } : {}),
       ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
