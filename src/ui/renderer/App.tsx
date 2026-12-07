@@ -34,6 +34,8 @@ import { SchedulePanel } from "./components/schedule/SchedulePanel.js";
 import { WorkBoardPanel, type WorkBoardRequest } from "./components/WorkBoardPanel.js";
 import { ProjectHomeView } from "./components/ProjectHomeView.js";
 import { HomeRoutineCard } from "./components/project-home/HomeRoutineCard.js";
+import { WorkApprovalStack } from "./components/work-approvals/WorkApprovalStack.js";
+import { workApprovalActions } from "./components/work-approvals/approval-actions.js";
 import { StarredView } from "./components/StarredView.js";
 import { SettingsInlineView } from "./SettingsInlineView.js";
 import { PageShell } from "./components/PageShell.js";
@@ -1681,6 +1683,13 @@ export function App() {
     handleViewSelect("routines");
     setRoutineFocusId(routineId);
   }, [handleViewSelect]);
+  // The project home hosts the same 확인 필요 stack as the board, with the same actions; "추가하고 계획" hands the new item to the
+  // board, whose run state shows the run.
+  const homeApprovalActions = useMemo(() => workApprovalActions(api, {
+    afterAccept: async () => {},
+    runItem: (itemId) => requestWorkBoard({ kind: "run", itemId }),
+    openRoutine,
+  }), [api, requestWorkBoard, openRoutine]);
 
   /** Side-chat requests are one-shot events; nonce distinguishes repeated requests for the same ids. */
   const [openSubAgentSession, setOpenSubAgentSession] = useState<SessionSummary | null>(null);
@@ -2263,6 +2272,14 @@ export function App() {
           onOpenView={handleViewSelect}
           onNewChat={() => { void handleNewChat(); }}
           onNewWorkItem={() => requestWorkBoard({ kind: "create" })}
+          workApprovals={(
+            <WorkApprovalStack
+              api={api}
+              project={activeProject ?? defaultWorkspaceProject}
+              actions={homeApprovalActions}
+              onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
+            />
+          )}
           routines={(period) => (
             <HomeRoutineCard
               api={api}

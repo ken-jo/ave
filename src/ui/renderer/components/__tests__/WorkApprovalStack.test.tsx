@@ -6,6 +6,8 @@ import { withApprovalSurface } from "../../../../../test/renderer/helpers.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
+import { WorkApprovalStack } from "../work-approvals/WorkApprovalStack.js";
+import { workApprovalActions } from "../work-approvals/approval-actions.js";
 import type { AveApi } from "../../types.js";
 import type {
   RoutineAttentionApprovalView,
@@ -165,6 +167,33 @@ describe("Work Board — 확인 필요 stack", () => {
     await waitFor(() => expect(run).toHaveBeenCalled());
     expect(accept).toHaveBeenCalledWith("indexer:stale-index:0123456789abcdef", PROJECT.projectRoot);
     expect(run.mock.calls[0]?.[0]).toBe(7);
+  });
+
+  it("on the project home, add and plan accepts into the project and hands the new item to the host to run", async () => {
+    const { api, accept, run } = stubApi();
+    const afterAccept = vi.fn(async () => {});
+    const runItem = vi.fn();
+    const actions = workApprovalActions(api, { afterAccept, runItem, openRoutine: vi.fn() });
+    render(withApprovalSurface(<WorkApprovalStack api={api} project={PROJECT} actions={actions} />));
+    fireEvent.click(await screen.findByTestId("work-approval-proposal-add-plan"));
+    await waitFor(() => expect(runItem).toHaveBeenCalledWith(7));
+    expect(accept).toHaveBeenCalledWith("indexer:stale-index:0123456789abcdef", PROJECT.projectRoot);
+    expect(afterAccept).toHaveBeenCalledTimes(1);
+    // The home starts nothing itself: the board, handed the item, runs it on its own run state.
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("runs an item another surface hands the board, once, and reports the request consumed", async () => {
+    const { api, run } = stubApi([]);
+    const onRequestConsumed = vi.fn();
+    const view = render(withApprovalSurface(
+      <WorkBoardPanel api={api} project={PROJECT} request={{ kind: "run", itemId: 7 }} onRequestConsumed={onRequestConsumed} />,
+    ));
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(run.mock.calls[0]?.[0]).toBe(7);
+    expect(onRequestConsumed).toHaveBeenCalledTimes(1);
+    view.rerender(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} request={null} onRequestConsumed={onRequestConsumed} />));
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("add accepts without running", async () => {

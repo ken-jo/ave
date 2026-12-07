@@ -83,6 +83,7 @@ import {
   type WorkItemRunState,
 } from "../hooks/use-work-board-run.js";
 import { WorkApprovalStack, type WorkApprovalActions } from "./work-approvals/WorkApprovalStack.js";
+import { workApprovalActions } from "./work-approvals/approval-actions.js";
 import { PlanDecisionControls } from "./work-approvals/PlanDecisionControls.js";
 
 export interface WorkBoardPanelProps {
@@ -114,8 +115,10 @@ export interface WorkBoardPanelProps {
   onOpenSession?: (sessionId: string) => void;
 }
 
-/** What another surface may ask the board to do once it is shown: `create` opens its add dialog. */
-export type WorkBoardRequest = { kind: "create" };
+/** What another surface may ask the board to do once it is shown: `create` opens its add dialog; `run` starts an item's plan →
+ * approve → execute run on the board's own run state, so its progress and any refusal show on the item's card (the project
+ * home's 확인 필요 "추가하고 계획"). */
+export type WorkBoardRequest = { kind: "create" } | { kind: "run"; itemId: number };
 
 /** Below this panel width the stack and the lanes become tabs instead of stacking (case board 17). */
 const NARROW_PANEL_WIDTH = 900;
@@ -1808,11 +1811,6 @@ export function WorkBoardPanel({
   }, [approvalFocusKey, approvalShowAll, narrow]);
   const [loading, setLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
-  useEffect(() => {
-    if (!request) return;
-    if (request.kind === "create") setShowCreate(true);
-    onRequestConsumed?.();
-  }, [request, onRequestConsumed]);
   const [workflowDialog, setWorkflowDialog] = useState<
     { kind: "library"; item?: WorkItemResolved } | { kind: "run"; item: WorkItemResolved; requestedVersion?: TemplateVersion }
     | { kind: "launch-notice"; item: WorkItemResolved; version: TemplateVersion; target: ProjectIdentity; opening?: boolean; failed?: boolean }
@@ -2009,6 +2007,13 @@ export function WorkBoardPanel({
     : undefined;
   const visibleRunItems = useMemo(() => workflowItem && !workflowItemInBoard ? [...items, workflowItem] : items, [items, workflowItem, workflowItemInBoard]);
   const { runState, runItem, steer, stop } = useWorkBoardRun(api, visibleRunItems, refresh);
+  // A request handed in by another surface, acted on once.
+  useEffect(() => {
+    if (!request) return;
+    if (request.kind === "create") setShowCreate(true);
+    else runItem(request.itemId);
+    onRequestConsumed?.();
+  }, [request, onRequestConsumed, runItem]);
   const launchWorkflow = (item: WorkItemResolved, version: TemplateVersion) => {
     const existing = workflowDialog?.kind === "library" && workflowDialog.item !== undefined;
     if (existing) runItem(item.id, {
@@ -2123,32 +2128,11 @@ export function WorkBoardPanel({
     return api.onWorkApprovalsChanged(() => { void refresh(); });
   }, [api, refresh]);
 
-  // 확인 필요 actions. Proposals go through their own accept/dismiss channels; an accepted proposal becomes an ordinary item, and
-  // "추가하고 계획" hands its id to the host's plan → approve → execute run (the plugin supplied nothing executable).
-  const approvalActions = useMemo<WorkApprovalActions>(() => ({
-    acceptProposal: async (proposalId, projectRoot) => {
-      if (typeof api.acceptWorkProposal !== "function") return { ok: false, error: "no-store" };
-      const result = await api.acceptWorkProposal(proposalId, projectRoot);
-      if (mountedRef.current) await refresh();
-      if ("status" in result && result.status === "accepted") return { ok: true, itemId: result.itemId };
-      // The store's invalid reason is its own sentence (an item limit, a project refusal) or a refusal code with text; a missing proposal has a code of its own.
-      if ("status" in result && result.status === "invalid") return { ok: false, error: "proposal-refused", message: reasonText(result.reason) ?? result.reason };
-      if ("status" in result) return { ok: false, error: "proposal-not-found" };
-      return { ok: false, error: result.error };
-    },
-    dismissProposal: async (proposalId) => {
-      if (typeof api.dismissWorkProposal !== "function") return { ok: false, error: "no-store" };
-      const result = await api.dismissWorkProposal(proposalId);
-      if ("status" in result && result.status === "dismissed") return { ok: true };
-      if ("status" in result) return { ok: false, error: "proposal-not-found" };
-      return { ok: false, error: result.error };
-    },
+  // 확인 필요 actions (work-approvals/approval-actions.ts): an accept re-lists the board, and "추가하고 계획" starts the run here.
+  const approvalActions = useMemo<WorkApprovalActions>(() => workApprovalActions(api, {
+    afterAccept: async () => { if (mountedRef.current) await refresh(); },
     runItem: (itemId) => runItem(itemId),
     openRoutine: (routineId) => onOpenRoutine?.(routineId),
-    acknowledgeRoutineFailure: async (routineId, failureFiredAt) => {
-      if (typeof api.acknowledgeRoutineFailure !== "function") return { ok: false, error: "no-store" };
-      return api.acknowledgeRoutineFailure(routineId, failureFiredAt);
-    },
   }), [api, onOpenRoutine, refresh, runItem]);
 
   const onStart = useCallback((id: number) => void handleTransition(id, "in_progress"), [handleTransition]);
