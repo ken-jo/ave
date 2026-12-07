@@ -78,7 +78,10 @@ describe("ApprovalDock", () => {
     expect(lane.classList.contains("[&>*]:shrink-0")).toBe(true);
     expect(approval.classList.contains("max-h-[min(100%,60dvh,28rem)]")).toBe(true);
     expect(approval.classList.contains("@max-[14rem]:max-h-[min(60dvh,28rem)]")).toBe(true);
-    expect(approval.classList.contains("@max-[14rem]:overflow-y-auto")).toBe(true);
+    // At any width a lane height shorter than the header and footer scrolls the card whole instead of clipping its buttons.
+    expect(approval.classList.contains("overflow-y-auto")).toBe(true);
+    expect(panel.classList.contains("min-h-0")).toBe(false);
+    expect(body.classList.contains("min-h-12")).toBe(true);
     expect(panel.classList.contains("@max-[14rem]:flex-none")).toBe(true);
     expect(body.classList.contains("@max-[14rem]:overscroll-auto")).toBe(true);
     expect(actions.classList.contains("@max-[14rem]:grid-cols-1")).toBe(true);
@@ -761,7 +764,8 @@ describe("ApprovalDock", () => {
       if (this.dataset.testid === "floating-right-lane") return new DOMRect(16, 8, 388, 376);
       if (this.dataset.testid === "lane-card") return new DOMRect(16, 8, 388, 300);
       if (this.hasAttribute("data-composer-placement")) return new DOMRect(0, 160, 420, 240);
-      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(12, 12, 396, 376);
+      // Covering, capped at 400 - 12 - 176 = 212px.
+      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(12, 176, 396, 212);
       return new DOMRect(0, 0, 0, 0);
     });
     try {
@@ -778,6 +782,39 @@ describe("ApprovalDock", () => {
       expect(dock.style.maxHeight).toContain("- 176px");
       // The lane ends above the card but keeps 10rem: its bottom inset is at most 400 - (8 + 160).
       expect(getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve")).toBe("232px");
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
+  it("never lets the lane paint over a floor-height card in a short split pane, and both surfaces scroll their decisions into reach", () => {
+    // A 242px pane body (280px split pane minus its header): 242 - 12 - 176 leaves the card under its 8rem floor.
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, 420, 242);
+      if (this.dataset.testid === "floating-right-lane") return new DOMRect(16, 8, 388, 218);
+      if (this.dataset.testid === "lane-card") return new DOMRect(16, 8, 388, 200);
+      if (this.hasAttribute("data-composer-placement")) return new DOMRect(0, 142, 420, 100);
+      // Covering at its 8rem floor: 242 - 12 - 128 = 102.
+      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(12, 102, 396, 128);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    try {
+      const { getByTestId } = render(
+        <main data-testid="pane" data-approval-scope>
+          <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+          <div data-composer-placement="bottom"><textarea aria-label="Draft" /></div>
+          <ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} />
+        </main>,
+      );
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+      // The lane's bottom edge (242 - reserve) ends a gap above the card's top edge (102).
+      const reserve = Number.parseFloat(getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve"));
+      expect(242 - reserve).toBeLessThanOrEqual(102 - 8);
+      // A footer taller than the floor scrolls the card whole rather than clipping its buttons.
+      expect(dock.className).toContain("overflow-y-auto");
+      expect(getByTestId("tool-approval-panel").className).not.toContain("min-h-0");
+      expect(getByTestId("tool-approval-card").querySelector(":scope > section")!.className).toContain("min-h-12");
     } finally {
       rects.mockRestore();
     }

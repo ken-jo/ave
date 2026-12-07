@@ -134,8 +134,12 @@ const MIN_CARD_SPACE_REM = 8;
 const MIN_CARD_BODY_REM = 3;
 /** The narrowest card, in rem, that still sits beside the scope's floating lane; a narrower pane stacks the lane above it. */
 const MIN_CARD_BESIDE_LANE_REM = 24;
-/** The least height, in rem, a lane stacked above the card keeps; the lane scrolls, so its own decisions stay reachable. */
+/** The height, in rem, a lane stacked above the card is given before the card shortens; the lane scrolls, so its own decisions
+ * stay reachable. */
 const MIN_LANE_ABOVE_CARD_REM = 10;
+/** Below MIN_LANE_ABOVE_CARD_REM the card keeps its 8rem floor and the lane yields instead, down to this; it ends above the
+ * card either way, and both scroll. Panes shorter than the two floors (under ~14rem of body) are below the supported size. */
+const MIN_LANE_VISIBLE_REM = 4;
 /** Set on the scope while the lane must end above the card; FloatingRightLane reads it as its bottom inset. */
 const LANE_RESERVE_PROPERTY = "--approval-dock-lane-reserve";
 /** Each dock's lane reserve per scope: a routed board's dock and its conversation's dock can share one pane. */
@@ -175,8 +179,8 @@ function sameLayout(a: DockLayout, b: DockLayout): boolean {
 
 /** Lays the card out against its scope's composer and floating lane (host and extension cards). The composer stays visible
  * below the card while the pane holds both. In a wide pane the card ends left of the lane, its left edge in line with the
- * composer; in a narrow one the lane ends above the card and keeps at least MIN_LANE_ABOVE_CARD_REM, and the card covers the
- * composer, then shortens, before it would squeeze the lane below that. */
+ * composer; in a narrow one the lane ends above the card. The card covers the composer, then shortens to its 8rem floor, before
+ * it squeezes the lane below MIN_LANE_ABOVE_CARD_REM; past that the lane shrinks. The two never overlap, and both scroll. */
 function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active: boolean) {
   const [layout, setLayout] = useState<DockLayout>(NO_LAYOUT);
   // Read by effects that run before the state above commits.
@@ -236,8 +240,9 @@ function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active
 
       if (laneAbove && lane) {
         const laneBottom = ((lane.offsetParent as HTMLElement | null) ?? lane.parentElement ?? lane).getBoundingClientRect().bottom;
-        // The lane ends a gap above the card, but never shorter than its minimum where the card cannot leave that much room.
-        const most = Math.max(0, Math.round(laneBottom - (laneTop + laneMin)));
+        // The lane ends a gap above the card. The card yields to MIN_LANE_ABOVE_CARD_REM first (laneRoom caps it), then holds its
+        // floor while the lane shrinks, so the two never overlap in a supported pane.
+        const most = Math.max(0, Math.round(laneBottom - (laneTop + MIN_LANE_VISIBLE_REM * rem)));
         reserve(Math.min(most, Math.max(0, Math.round(laneBottom - rootRect.top + gap))));
       } else {
         reserve(null);
@@ -486,7 +491,7 @@ export function ApprovalDock({
       {...approvalKeyboard}
       tabIndex={-1}
       data-pip-reservation
-      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-hidden text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground`}
       style={{
         left: laneInsets === null ? "max(0.75rem, env(safe-area-inset-left, 0px))" : `${laneInsets.left}px`,
         right: laneInsets === null ? "max(0.75rem, env(safe-area-inset-right, 0px))" : `${laneInsets.right}px`,
@@ -545,6 +550,7 @@ export function ApprovalDock({
       <ToolApprovalContent
         key={request.id}
         actionTitleVisible={false}
+        scrollWhenShort
         open
         request={request}
         conversationLabel={conversationLabel}
@@ -599,7 +605,7 @@ export function ApprovalLaneCard({
   const remaining = Math.max(0, queue.length - 1);
   return (
     <section
-      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-hidden @max-[14rem]:max-h-[min(60dvh,28rem)] @max-[14rem]:overflow-y-auto text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground`}
       {...approvalKeyboard}
       data-testid="approval-lane-card"
       data-signal="approval"
@@ -628,6 +634,7 @@ export function ApprovalLaneCard({
         key={request.id}
         actionTitleVisible={false}
         narrowLaneScroll
+        scrollWhenShort
         open
         request={request}
         conversationLabel={conversationLabel}
