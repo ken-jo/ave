@@ -1581,19 +1581,20 @@ async function runToolInvocationAttempt(
         : brokeredFileRouteSelected && brokeredFileCapability !== undefined
           ? { authority: "workload-broker", id: brokeredFileCapability.workload.id }
           : undefined;
-    const routineWake = turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
-    const ownerAwayTurn = routineWake || permissionContext.ownerUnattended === true;
-    const checkFileAttendance = routineWake && isProjectFileEdit({ name: tool.name, source });
+    const ownerAwayTurn = permissionContext.ownerUnattended === true ||
+      turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
+    const checkFileAttendance = ownerAwayTurn && isProjectFileEdit({ name: tool.name, source });
     const checkShellAttendance = () => hostShellToolName !== undefined && !disposableShellRouteSelected() &&
       (hostShellExecutionPlan?.mode === "plain" || ownerAwayTurn);
-    const hasRemoteShellApprover = () => checkShellAttendance() && hostShellExecutionPlan?.executionRequest === "default" &&
-      (hostShellExecutionPlan.mode === "plain" || hostShellExecutionPlan.sandboxed) && !permissionContext.unattributedApproval &&
+    const hasRemoteApprover = () => !permissionContext.unattributedApproval &&
+      (checkFileAttendance || checkShellAttendance() && hostShellExecutionPlan?.executionRequest === "default" &&
+        (hostShellExecutionPlan.mode === "plain" || hostShellExecutionPlan.sandboxed)) &&
       services.approvalGate?.hasRemoteToolApprovalRecipient?.(sessionId, permissionContext.remoteControllerAuthority) === true;
     const invocationPermissionContext: ToolPermissionContext = {
       ...permissionContext,
-      get approvalSurface() { return hasRemoteShellApprover() ? "interactive" : permissionContext.approvalSurface; },
+      get approvalSurface() { return hasRemoteApprover() ? "interactive" : permissionContext.approvalSurface; },
       get headless() {
-        if (hasRemoteShellApprover()) return false;
+        if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
         if (!checkFileAttendance && !checkShellAttendance()) return false;
         return services.approvalGate?.hasToolApprovalRecipient?.(permissionContext.unattributedApproval ? undefined : sessionId) === false;

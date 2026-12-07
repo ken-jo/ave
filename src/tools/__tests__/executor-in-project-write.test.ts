@@ -343,6 +343,29 @@ describe("checkpointed project file writes", () => {
     expect(requestAndWait).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("uses attended Auto review for an owner-away write only with a live recipient (%s)", async live => {
+    manager.setMode("auto");
+    hasToolApprovalRecipient.mockReturnValue(live);
+    const review = vi.spyOn(manager, "dispatchReviewer").mockResolvedValue({
+      verdict: { level: "low", reason: "reviewed write" }, outcome: "host-determined",
+      cacheReason: "miss-not-found", judge: reviewerJudgeOutcomeForTest("allow", "reviewed write"),
+    });
+    const path = join(project, "notes.txt");
+    const [result] = await run("write_file", { path, content: "reviewed" }, {
+      permissionContext: { trustOrigin: "user-keyboard", ownerUnattended: true, approvalSurface: "interactive" },
+    });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    if (live) {
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(result.is_error, String(result.content)).toBeFalsy();
+      expect(await readFile(path, "utf8")).toBe("reviewed");
+    } else {
+      expect(review).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+
   it.each(["unavailable", "no-turn", "child-alive"])("preserves auto reviewer routing with %s checkpoint", async (reason) => {
     manager.setMode("auto");
     const review = vi.spyOn(manager, "dispatchReviewer").mockResolvedValue({
