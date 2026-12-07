@@ -5011,6 +5011,7 @@ export const en = {
   "projectHome.runTrackEmpty": "{title}: no runs in this period",
   "projectHome.routinesEmpty": "This project has no schedule items.",
   "projectHome.routinesEmptyAll": "No project has schedule items.",
+  "projectHome.recentChatsEmpty": "No chats in this period.",
   "projectHome.statusNeedsYou": "Needs you",
   "projectHome.statusFailed": "Failed",
   "projectHome.statusFailedCount": "Failed {count}",

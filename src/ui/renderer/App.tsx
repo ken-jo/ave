@@ -34,6 +34,7 @@ import { SchedulePanel } from "./components/schedule/SchedulePanel.js";
 import { WorkBoardPanel, type WorkBoardRequest } from "./components/WorkBoardPanel.js";
 import { ProjectHomeView } from "./components/ProjectHomeView.js";
 import { HomeRoutineCard } from "./components/project-home/HomeRoutineCard.js";
+import { HomeRecentChats, recentChats } from "./components/project-home/HomeRecentChats.js";
 import { WorkApprovalStack } from "./components/work-approvals/WorkApprovalStack.js";
 import { workApprovalActions } from "./components/work-approvals/approval-actions.js";
 import { StarredView } from "./components/StarredView.js";
@@ -2278,6 +2279,17 @@ export function App() {
               project={activeProject ?? defaultWorkspaceProject}
               actions={homeApprovalActions}
               onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
+            />
+          )}
+          recentChats={(period) => (
+            <HomeRecentChats
+              chats={recentChats({ sessions, project: activeProject, projects: workspaceProjects, period, now: new Date() })}
+              onOpenSession={(sessionId) => {
+                void (async () => {
+                  const loaded = await handleLoadSessionAndRefresh(sessionId);
+                  if (loaded !== false) closePane();
+                })();
+              }}
             />
           )}
           routines={(period) => (

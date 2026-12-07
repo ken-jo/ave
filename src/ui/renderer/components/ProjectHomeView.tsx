@@ -29,8 +29,11 @@ export interface ProjectHomeViewProps {
   /** Mount point for the 확인 필요 (work approvals) stack, which the work-approvals lane renders here. Nothing is drawn when
    * absent. */
   workApprovals?: ReactNode;
-  /** The schedule card, drawn for the period the title zone's segmented control picks. The control is drawn only with it. */
+  /** The schedule card, drawn for the period the title zone's segmented control picks. The control is drawn only with this or
+   * the recent chats. */
   routines?: (period: HomePeriod) => ReactNode;
+  /** The recent-chat strip under the plates, for the same period. */
+  recentChats?: (period: HomePeriod) => ReactNode;
 }
 
 const PERIOD_KEYS: Record<HomePeriod, string> = {
@@ -47,7 +50,7 @@ const PLANE = "min-w-0 rounded-lg bg-card p-4 shadow-(--depth-plane)";
  * the way to its work board and memory. Real data only: a part with nothing behind it is not drawn, never filled in.
  */
 export function ProjectHomeView({
-  project, projects, projectName, surfaces, onOpenSurface, onOpenView, onNewChat, onNewWorkItem, workApprovals, routines,
+  project, projects, projectName, surfaces, onOpenSurface, onOpenView, onNewChat, onNewWorkItem, workApprovals, routines, recentChats,
 }: ProjectHomeViewProps) {
   const { t } = useTranslation();
   const [period, setPeriod] = useState<HomePeriod>("today");
@@ -71,7 +74,7 @@ export function ProjectHomeView({
             <p className="text-micro text-muted-foreground">{t("projectHome.allProjectsCount", { count: projects.length })}</p>
           )}
         </div>
-        {routines ? (
+        {routines || recentChats ? (
           <Segmented
             value={period}
             onValueChange={setPeriod}
@@ -154,6 +157,7 @@ export function ProjectHomeView({
           </section>
         ) : null}
       </div>
+      {recentChats ? recentChats(period) : null}
     </div>
   );
 }

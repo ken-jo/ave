@@ -5013,6 +5013,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "projectHome.runTrackEmpty": "{title}: 이 기간에 실행 기록이 없습니다",
   "projectHome.routinesEmpty": "이 프로젝트에 스케줄 항목이 없습니다.",
   "projectHome.routinesEmptyAll": "어느 프로젝트에도 스케줄 항목이 없습니다.",
+  "projectHome.recentChatsEmpty": "이 기간에 대화가 없습니다.",
   "projectHome.statusNeedsYou": "확인 필요",
   "projectHome.statusFailed": "실패",
   "projectHome.statusFailedCount": "실패 {count}",

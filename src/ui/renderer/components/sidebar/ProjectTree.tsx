@@ -423,7 +423,7 @@ function SessionRow({
 
 /** Whether something recorded against `root` belongs to `project`. The 기본 프로젝트 also holds what names no open project:
  * a conversation without a root, or one whose project was removed. */
-function belongsToProject(root: string | undefined, project: ProjectIdentity, projects: readonly ProjectIdentity[]): boolean {
+export function belongsToProject(root: string | undefined, project: ProjectIdentity, projects: readonly ProjectIdentity[]): boolean {
   if (!project.isDefault) return Boolean(root) && projectRootEquals(root, project.projectRoot);
   if (!root || projectRootEquals(root, project.projectRoot)) return true;
   return !projects.some((each) => !each.isDefault && projectRootEquals(each.projectRoot, root));

@@ -98,6 +98,17 @@ describe("ProjectHomeView", () => {
     expect(screen.getByTestId("project-home-period-week").getAttribute("aria-checked")).toBe("true");
   });
 
+  it("draws the recent chats under the plates for the same period, with the period control", () => {
+    const recentChats = vi.fn((period: string) => <p>{`chats ${period}`}</p>);
+    render(
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
+        recentChats={recentChats} />,
+    );
+    expect(screen.getByTestId("project-home").lastElementChild?.textContent).toBe("chats today");
+    fireEvent.click(screen.getByTestId("project-home-period-month"));
+    expect(screen.getByTestId("project-home").lastElementChild?.textContent).toBe("chats month");
+  });
+
   it("puts its parts on plates: the plane's shadow, no border", () => {
     render(
       <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
