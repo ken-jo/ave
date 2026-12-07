@@ -236,7 +236,7 @@ it("creates and runs a card whose project the renderer spells other than the reg
     const registered = resolveAuthorizedWorkspaceProject(root).project?.projectRoot;
     if (!registered) throw new Error("the project was not registered");
     // The native picker's spelling with a trailing separator: the same project, never the registry's bytes.
-    const spelled = `${root}${sep}`;
+    const spelled = process.platform === "win32" ? `${root.toLowerCase().replaceAll(sep, "/")}/` : `${root}${sep}`;
     const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: spelled };
     const launch = { ...TUPLE, projectRoot: spelled };
     await expect(decide(WORK_BOARD.add, event, input, launch)).resolves.toMatchObject({ status: "created", item: { projectRoot: registered } });
@@ -245,6 +245,27 @@ it("creates and runs a card whose project the renderer spells other than the reg
       templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot: registered },
       approvalSurface: event.sender,
     });
+  } finally {
+    projectSettings.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32").each(["case", "separator"])("refuses a launch naming a distinct POSIX root (%s)", async (difference) => {
+  const { event, engine, create } = setup();
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings");
+  const dir = mkdtempSync(join(tmpdir(), "wb-root-"));
+  try {
+    const root = join(dir, "team", "repo");
+    const other = difference === "case" ? join(dir, "Team", "repo") : join(dir, "team\\repo");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    projectSettings.mockReturnValue({ ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] } });
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: root };
+    await expect(decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot: other })).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
   } finally {
     projectSettings.mockRestore();
     rmSync(dir, { recursive: true, force: true });

@@ -186,6 +186,19 @@ it("lists, offers and launches a project template whose stored root the board sp
   expect(screen.queryByText(t("workflowTemplates.runFailed"))).toBeNull();
 });
 
+it("keeps templates for a distinct POSIX project out of the selected project's library", async () => {
+  const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  try {
+    const other = { ...template, scope: { kind: "project" as const, projectRoot: "/workspace\\Report" } };
+    const { api } = mount([], [other]);
+    const library = await templates();
+    await vi.waitFor(() => expect(api.listWorkflowTemplates).toHaveBeenCalled());
+    expect(library.queryByRole("button", { name: template.name })).toBeNull();
+  } finally {
+    platform.mockRestore();
+  }
+});
+
 it("says why the host refused to add the launched item", async () => {
   const { api } = mount();
   api.addWorkBoardItem.mockResolvedValue({ status: "invalid", reason: "invalid-input" } as never);

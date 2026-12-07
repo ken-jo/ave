@@ -110,6 +110,18 @@ export function projectRootEquals(left: unknown, right: unknown): boolean {
   return leftKey !== undefined && rightKey !== undefined && leftKey === rightKey;
 }
 
+/** Compare absolute project roots whose host platform is known. */
+export function nativeProjectRootEquals(left: unknown, right: unknown, windows: boolean): boolean {
+  const key = (value: unknown) => {
+    if (typeof value !== "string" || value.length === 0) return undefined;
+    const normalized = windows ? value.replace(/\\/g, "/").toLowerCase() : value;
+    return normalized.replace(/\/+$/g, "") || "/";
+  };
+  const leftKey = key(left);
+  const rightKey = key(right);
+  return leftKey !== undefined && rightKey !== undefined && leftKey === rightKey;
+}
+
 export function disambiguateProjectNames(
   projects: readonly ProjectIdentity[],
 ): ProjectIdentity[] {

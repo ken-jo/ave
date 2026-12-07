@@ -47,7 +47,7 @@ import type {
   WorkItemResolved,
 } from "../../main/work-board-store.js";
 import { resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
-import { projectRootEquals } from "../../shared/project-identity.js";
+import { nativeProjectRootEquals } from "../../shared/project-identity.js";
 
 const log = createLogger("work-board-ipc");
 const NO_STORE = { ok: false, error: "no-store" as const };
@@ -313,9 +313,12 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
         return UNAUTHORIZED_FRAME;
       }
       const tuple = parseTemplateRunTuple(launch);
-      // The launch names the card's project in the renderer's spelling; the registry root it resolves to is the run's project.
-      const launchRoot = tuple?.projectRoot === undefined ? undefined : resolveAuthorizedWorkspaceProject(tuple.projectRoot).project?.projectRoot;
-      if (!tuple || tuple.pin.templateId !== input.templateId || !projectRootEquals(launchRoot, normalized.input.projectRoot)) {
+      // Check both supplied spellings against the bound root before spending the launch receipt.
+      const windows = process.platform === "win32";
+      const root = normalized.input.projectRoot;
+      if (!tuple || tuple.pin.templateId !== input.templateId
+        || !nativeProjectRootEquals(tuple.projectRoot, root, windows)
+        || !nativeProjectRootEquals(input.projectRoot ?? root, root, windows)) {
         return { status: "invalid", reason: "invalid-input" };
       }
       if (!spendDecisionIntent(e, WORK_BOARD.add, input, launch, intent)) return { status: "invalid", reason: "user-gesture-required" };
