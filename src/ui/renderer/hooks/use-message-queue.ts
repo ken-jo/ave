@@ -132,6 +132,11 @@ export function useMessageQueue({
   const turnEpochRef = useRef(0);
   const completedTurnEpochRef = useRef<number | null>(null);
   const previousStreamingRef = useRef(streaming);
+  // A turn-parking approval (the turn's own or an owned child's) holds automatic delivery too. A turn that ends meanwhile
+  // leaves its drain owed; the hold's release pays it.
+  const chatSubmitBlockedRef = useRef(chatSubmitBlocked);
+  chatSubmitBlockedRef.current = chatSubmitBlocked;
+  const heldDrainRef = useRef(false);
 
   const startQueueTurn = useCallback(() => {
     turnEpochRef.current += 1;
@@ -171,6 +176,7 @@ export function useMessageQueue({
   );
   const resetQueue = useCallback(() => {
     messageQueueStore.clear();
+    heldDrainRef.current = false;
     queueDeliveryEpochRef.current += 1;
     queueAutoInflightRef.current = false;
     queueDeliveryInflightRef.current.clear();
@@ -337,10 +343,12 @@ export function useMessageQueue({
         return;
       }
       if (ev.type === "user_message") {
+        heldDrainRef.current = false;
         startQueueTurn();
         return;
       }
       if (ev.type === "tool_end") {
+        if (chatSubmitBlockedRef.current) return;
         // mid-turn brake-point — 엔진 round boundary 에 합류 (onGuide).
         flushQueueViaGuide();
         return;
@@ -382,11 +390,21 @@ export function useMessageQueue({
         // 검사 우회 (IPC stream context = user gesture 밖).
         // re-entrancy guard (critic Round 2 M4): inflight inject 중 재 done
         // event 무시 — rapid done sequence 시 cascade race 방지.
+        if (chatSubmitBlockedRef.current) {
+          heldDrainRef.current = true;
+          return;
+        }
         drainPendingQueue();
       }
     });
     return unsub;
   }, [subscribeStream, flushQueueViaGuide, messageQueueStore, drainPendingQueue, startQueueTurn, isCurrentTurnEvent, resetQueue]);
+
+  useEffect(() => {
+    if (chatSubmitBlocked || !heldDrainRef.current) return;
+    heldDrainRef.current = false;
+    drainPendingQueue();
+  }, [chatSubmitBlocked, drainPendingQueue]);
 
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves
   // Escape as abort only.

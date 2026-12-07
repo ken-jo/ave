@@ -930,6 +930,34 @@ describe("SideChatView — the cards its own turn parks", () => {
     expect(view.queryByTestId("approval-waiting-band")).toBeNull();
   });
 
+  it("holds its queued row through the turn's end while its approval waits, then delivers it", async () => {
+    const { api, dispatch, spies } = makeAskApi();
+    const surface = approvalSurfaceStub();
+    const { update } = renderSurface(api, surface);
+    await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
+    await startTurn("first");
+    act(() => {
+      dispatch({ type: "user_message", text: "first", sessionId: "side-9", streamId: 1, sendRequestId: spies.send.mock.calls.at(-1)![3] });
+      dispatch({ type: "text_delta", text: "working…", streamId: 1 });
+    });
+    const { textarea, view } = sideComposer();
+    fireEvent.change(textarea, { target: { value: "second" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(within(view.getByTestId("message-queue-panel")).getByText("second")).toBeTruthy();
+
+    surface.queue = [approvalRequest({ id: "req-side-hold", sessionId: "side-9" }) as unknown as ApprovalRequest];
+    await update({});
+    act(() => { dispatch({ type: "done", streamId: 1 }); });
+    await act(async () => {});
+    expect(spies.send).toHaveBeenCalledTimes(1);
+    expect(within(view.getByTestId("message-queue-panel")).getByText("second")).toBeTruthy();
+
+    surface.queue = [];
+    await update({});
+    await waitFor(() => expect(spies.send).toHaveBeenCalledTimes(2));
+    expect(spies.send.mock.calls[1][0]).toBe("second");
+  });
+
   it("stacks its approval over its question — the approval stays the topmost decision", async () => {
     const { api, ask } = makeAskApi();
     const surface = approvalSurfaceStub();

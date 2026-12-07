@@ -193,6 +193,40 @@ describe("useMessageQueue location references", () => {
     expect(result.current.messageQueueStore.getPending().map((queued) => queued.text)).toEqual(["queued"]);
   });
 
+  it("keeps rows through a turn's end while an approval holds the queue and delivers them once the hold clears", async () => {
+    let emit: (event: ChatStreamEvent) => void = () => {};
+    const onAsk = vi.fn<UseMessageQueueParams["onAsk"]>(async () => {});
+    const { result, rerender } = renderHook(({ blocked }: { blocked: boolean }) => useMessageQueue({
+      surface: "main",
+      subscribeStream: (handler) => { emit = handler; return () => {}; },
+      composerRef: { current: null },
+      currentSessionId: "session-1",
+      question: "",
+      attachments: [],
+      streaming: true,
+      setQuestion: vi.fn(),
+      setAttachments: vi.fn(),
+      onAsk,
+      onAbort: vi.fn(),
+      chatSubmitBlocked: blocked,
+    }), { initialProps: { blocked: true } });
+    act(() => {
+      result.current.messageQueueStore.add("queued");
+      // A child's approval holds the parent's queue; the parent's own brake point and completion must not release it.
+      emit({ type: "tool_end" } as ChatStreamEvent);
+      emit({ type: "done" });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(onAsk).not.toHaveBeenCalled();
+    expect(result.current.messageQueueStore.getPending().map((row) => row.text)).toEqual(["queued"]);
+
+    rerender({ blocked: false });
+    await act(async () => { await Promise.resolve(); });
+    expect(onAsk).toHaveBeenCalledOnce();
+    expect(onAsk.mock.calls[0]?.[0]).toContain("queued");
+    expect(onAsk.mock.calls[0]?.[2]).toMatchObject({ inputOrigin: "queue-auto" });
+  });
+
   it("does not turn a refused send-now into queue-auto when done arrives during the request", async () => {
     let emit: (event: ChatStreamEvent) => void = () => {};
     const delivery = deferred<void>();
