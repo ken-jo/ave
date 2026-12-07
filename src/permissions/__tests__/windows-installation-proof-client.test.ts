@@ -66,7 +66,8 @@ describe("Windows installation proof", () => {
     expect(client.windowsInstallationProofState(installation)?.state).toBe("pending");
     await settled();
     const proven = await client.provenWindowsInstallation([installation]);
-    expect(proven).toEqual({ executable: installation.executable, assertStillValid: expect.any(Function), proof: expect.stringMatching(/#volume:file-1$/u) });
+    expect(proven).toEqual({ executable: installation.executable, assertStillValid: expect.any(Function), stillCurrent: expect.any(Function), proof: expect.stringMatching(/#volume:file-1$/u) });
+    expect(proven?.stillCurrent()).toBe(true);
     expect(client.windowsInstallationProofState(installation)).toEqual({ state: "ready", elapsedMs: 7 });
     // A settled proof is reused without another walk.
     expect((await client.provenWindowsInstallation([installation]))?.proof).toBe(proven?.proof);
@@ -80,12 +81,16 @@ describe("Windows installation proof", () => {
     expect(first).not.toBeNull();
     rmSync(installation.executable);
     writeFileSync(installation.executable, "replaced image");
+    // A plan issued from the old proof stops at its next use, before any new proof settles.
+    expect(first?.stillCurrent()).toBe(false);
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
     await settled();
     const second = await client.provenWindowsInstallation([installation]);
     expect(second?.proof).toMatch(/#volume:file-2$/u);
     expect(second?.proof).not.toBe(first?.proof);
-    writeFileSync(join(installation.roots[0]!, "planted.dll"), "new root entry");
+    expect(second?.stillCurrent()).toBe(true);
+    writeFileSync(join(installation.roots[0] ?? "", "planted.dll"), "new root entry");
+    expect(second?.stillCurrent()).toBe(false);
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
   });
 

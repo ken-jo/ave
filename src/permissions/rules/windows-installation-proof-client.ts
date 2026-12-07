@@ -1,3 +1,4 @@
+import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -17,7 +18,11 @@ export interface WindowsInstallation {
 }
 
 /** A proven image plus the token of the proof it came from: a new proof always has a new token. */
-export interface ProvenWindowsInstallation extends VerifiedExecutable { readonly proof: string }
+export interface ProvenWindowsInstallation extends VerifiedExecutable {
+  readonly proof: string;
+  /** Synchronous re-check at use: false once the image, its directory or a root changed since the proof. */
+  readonly stillCurrent: () => boolean;
+}
 
 export type WindowsInstallationProofRefusal = "worker-unavailable" | "worker-entry-missing" | "worker-failed" | "malformed-reply" | "timeout";
 
@@ -43,12 +48,26 @@ let missingEntry: string | undefined;
  * Identity and change times of the image, its directory and each root. Any change, such as an upgrade or a replaced
  * tree, gives a new fingerprint and so a new proof. A missing or non-ordinary entry has none.
  */
+function fingerprintPaths(installation: WindowsInstallation): string[] {
+  return [installation.executable, dirname(installation.executable), ...installation.roots];
+}
+
+function fingerprintOf(stats: readonly BigIntStats[]): string | undefined {
+  if (!stats[0]?.isFile() || !stats.slice(1).every(stat => stat.isDirectory())) return undefined;
+  return stats.map(stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")).join("|");
+}
+
 async function installationFingerprint(installation: WindowsInstallation): Promise<string | undefined> {
   try {
-    const paths = [installation.executable, dirname(installation.executable), ...installation.roots];
-    const stats = await Promise.all(paths.map(path => lstat(path, { bigint: true })));
-    if (!stats[0]?.isFile() || !stats.slice(1).every(stat => stat.isDirectory())) return undefined;
-    return stats.map(stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")).join("|");
+    return fingerprintOf(await Promise.all(fingerprintPaths(installation).map(path => lstat(path, { bigint: true }))));
+  } catch {
+    return undefined;
+  }
+}
+
+function installationFingerprintSync(installation: WindowsInstallation): string | undefined {
+  try {
+    return fingerprintOf(fingerprintPaths(installation).map(path => lstatSync(path, { bigint: true })));
   } catch {
     return undefined;
   }
@@ -173,7 +192,10 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
       continue;
     }
     if (entry.state === "ready") {
-      return Object.freeze({ ...windowsVerifiedExecutable(candidate.executable, entry.identity), proof: `${fingerprint}#${entry.identity}` });
+      return Object.freeze({
+        ...windowsVerifiedExecutable(candidate.executable, entry.identity), proof: `${fingerprint}#${entry.identity}`,
+        stillCurrent: () => installationFingerprintSync(candidate) === fingerprint && proofs.get(key) === entry,
+      });
     }
   }
   return null;
