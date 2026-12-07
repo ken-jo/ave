@@ -937,7 +937,7 @@ describe("SideChatView — the cards its own turn parks", () => {
     await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
     await startTurn("first");
     act(() => {
-      dispatch({ type: "user_message", text: "first", sessionId: "side-9", streamId: 1, sendRequestId: spies.send.mock.calls.at(-1)![3] });
+      dispatch({ type: "user_message", text: "first", sessionId: "side-9", streamId: 1, sendRequestId: spies.send.mock.calls.at(-1)?.[3] });
       dispatch({ type: "text_delta", text: "working…", streamId: 1 });
     });
     const { textarea, view } = sideComposer();
