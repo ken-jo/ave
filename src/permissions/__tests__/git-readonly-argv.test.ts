@@ -120,9 +120,25 @@ describe("owned child environment", () => {
 
 describe("supported installation version", () => {
   it.each(["git version 2.54.0", "git version 2.54.1\n", "git version 2.55.0\r\n", "git version 2.9999.0"])("admits %j", (output) => {
-    expect(isSupportedGitVersion(output)).toBe(true);
+    expect(isSupportedGitVersion(output, "linux")).toBe(true);
   });
   it.each(["git version 2.53.9", "git version 1.99.0", "git version 3.0.0", "git version 02.54.0", "git version 2.054.0", "git version 2.54", "git version 2.54.0.windows.1", "git version 2.54.0 (custom)", "git version 2.54.0\nextra", "git version 2.54.0\n\n", " git version 2.54.0", "git version 2.54.0\u0000", "git version 2.10000.0"])("refuses %j", (output) => {
-    expect(isSupportedGitVersion(output)).toBe(false);
+    expect(isSupportedGitVersion(output, "linux")).toBe(false);
+  });
+  it.each(["git version 2.56.0.windows.1\n", "git version 2.56.0.windows.4\n", "git version 2.56.3.windows.12\r\n"])("admits %j on Windows", (output) => {
+    expect(isSupportedGitVersion(output, "win32")).toBe(true);
+  });
+  it.each(["git version 2.56.0\n", "git version 2.55.0.windows.1\n", "git version 2.57.0.windows.1\n", "git version 3.56.0.windows.1\n",
+    "git version 2.56.0.windows.0\n", "git version 2.56.0.windows.1 (custom)\n", "git version 2.56.0.vfs.0.0\n", "git version 2.56.0.windows.1\nextra"])("refuses %j on Windows", (output) => {
+    expect(isSupportedGitVersion(output, "win32")).toBe(false);
+  });
+});
+
+describe("reserved hooks path", () => {
+  it("replaces only the hooks path and keeps every other owned control", () => {
+    const standard = readOnlyGitArguments(["git", "log"]) ?? [];
+    const reserved = readOnlyGitArguments(["git", "log"], false, String.raw`C:\Program Files\Git\ucrt64\bin\.ave-readonly-hooks`) ?? [];
+    expect(reserved).toHaveLength(standard.length);
+    expect(reserved.filter((arg, index) => arg !== standard[index])).toEqual([String.raw`core.hooksPath=C:\Program Files\Git\ucrt64\bin\.ave-readonly-hooks`]);
   });
 });
