@@ -34,7 +34,10 @@ export function validateSandboxPath(
   extraAllowed: string[] = [],
 ): SandboxValidationResult {
   try {
-    return withLocalityDecision(() => validateInDecision(path, cwd, extraAllowed));
+    return withLocalityDecision(() => {
+      const authorities = shareAuthorities(cwd, extraAllowed);
+      return validateInDecision(path, cwd, extraAllowed, () => authorities);
+    });
   } catch (error) {
     // Resolution failures, disappearing entries, and process-backed links cannot authorize access.
     if (error instanceof PathResolutionError) {
@@ -48,9 +51,9 @@ function validateInDecision(
   path: string,
   cwd: string,
   extraAllowed: readonly string[],
+  authorities: () => readonly string[],
   pinned?: ReadonlyMap<string, AdmittedObligation>,
 ): SandboxValidationResult {
-  const authorities = () => shareAuthorities(cwd, extraAllowed);
   const resolved = canonicalizeInDecision(path, authorities, pinned);
   const resolvedCwd = canonicalizeInDecision(cwd, authorities, pinned);
 
@@ -181,7 +184,8 @@ export function validateSandboxPaths(paths: readonly string[], cwd: string, extr
         : [];
       const pinned = local.length === 0 ? undefined : admitWindowsLookupPaths(local, "preview");
       if (pinned !== undefined && local.some(path => !pinned.has(path))) return false;
-      return paths.every(path => validateInDecision(path, cwd, extraAllowed, pinned).allowed);
+      const authorities = () => shareAuthorities(cwd, extraAllowed);
+      return paths.every(path => validateInDecision(path, cwd, extraAllowed, authorities, pinned).allowed);
     });
   } catch (error) {
     if (error instanceof PathResolutionError) return false;

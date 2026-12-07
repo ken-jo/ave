@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { canReadVerifiedShellPaths, findResolvedShellPathViolation } from "../../tools/shell-path-policy.js";
+import { ensureFileAccess } from "../../tools/file-access-policy.js";
+import { canReadVerifiedShellPaths } from "../../tools/shell-path-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
@@ -59,19 +60,22 @@ describe.runIf(process.platform === "win32")("Windows verified read locality", (
     expect(await inspectVerifiedReadInputs(lowerDrive, METADATA)).toMatchObject({ cwd: { realpath: project } });
   });
 
-  it("proves in-project metadata without resolving an unused extra root", async () => {
+  it("proves in-project metadata but refuses ordinary writes when an unused drive query fails", async () => {
     const projectDrive = project.slice(0, 2).toUpperCase();
     const otherDrive = projectDrive === "X:" ? "Y:" : "X:";
+    const driveQueryError = new Error("unused drive query failed");
     setWindowsDriveQueryForTest(drive => {
-      if (drive.toUpperCase() !== projectDrive) throw new Error("unused drive query failed");
+      if (drive.toUpperCase() !== projectDrive) throw driveQueryError;
       return String.raw`\Device\HarddiskVolume3`;
     });
     setWindowsDriveTypeForTest(() => WINDOWS_DRIVE_FIXED);
     const extraAllowed = [`${otherDrive}\\Other`];
-    const target = join(project, ".git", "HEAD");
-    expect(findResolvedShellPathViolation(target, target, project, extraAllowed, "read", true)).toBeNull();
     const canRead = (paths: readonly VerifiedReadPath[]) => canReadVerifiedShellPaths(paths, project, extraAllowed, true);
     expect(await inspectVerifiedReadInputs(project, METADATA, canRead)).toBeDefined();
+
+    const target = join(project, "note.txt");
+    const context = { cwd: project, extraAllowedDirectories: extraAllowed, metadata: {} };
+    expect(() => ensureFileAccess(target, context, "write")).toThrow(driveQueryError);
   });
 
   it.each(["partial", "unavailable"] as const)("gives no proof when the containment batch is %s", async batch => {
