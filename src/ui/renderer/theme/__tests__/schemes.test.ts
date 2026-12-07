@@ -54,7 +54,7 @@ const ROLE_CLASS = {
   // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
   "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
   border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative",
-  "border-subtle": "decorative", "border-strong": "decorative", "scrollbar-thumb": "decorative", "scrollbar-track": "decorative",
+  "border-subtle": "decorative", "border-strong": "decorative", "scrollbar-thumb": "decorative",
   overlay: "decorative",
   // The one shadow ink and the bevel highlight are drawn only at low alpha inside the depth recipes.
   "shadow-ink": "decorative", "depth-lip": "decorative",
@@ -73,7 +73,10 @@ const INK_PAIRS = [
 /** Decorative pairs that must still be told apart from their ground. */
 const DECORATIVE_PAIRS = [
   ["border", "background"], ["input", "background"], ["kbd-border", "kbd-bg"], ["code-border", "code-bg"],
-  ["border-subtle", "background"], ["border-strong", "background"], ["scrollbar-thumb", "scrollbar-track"],
+  ["border-subtle", "background"], ["border-strong", "background"],
+  // The scrollbar track is clear, so the thumb stands on whatever ground its scroller has.
+  ["scrollbar-thumb", "background"], ["scrollbar-thumb", "card"], ["scrollbar-thumb", "surface-main"],
+  ["scrollbar-thumb", "canvas"], ["scrollbar-thumb", "sink"],
 ] as const satisfies readonly (readonly [RoleName, RoleName])[];
 /**
  * Neighbouring depth grounds must stay apart, or the steps collapse into one flat colour in some scheme. A measured
