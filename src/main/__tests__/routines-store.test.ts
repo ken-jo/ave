@@ -883,8 +883,8 @@ describe("RoutinesStore v2 — run failure persistence", () => {
   }));
 
   it("keeps a failed one-shot visible without making it due again", withRoutinesStore(async ({ store }) => {
-    const r = await store.add({ ...TEST_OWNER, ...dailyInput, schedule: { at: futureIso() } });
-    const fired = await store.markFired(r.id);
+    const r = await store.add({ ...TEST_OWNER, ...dailyInput, schedule: { at: futureIso(-1000) } });
+    const fired = await store.markFired(r.id, [], { scheduled: true });
     expect(store.listActive()).toHaveLength(0);
 
     await store.recordRunOutcome(r.id, fired!.lastFiredAt!, { ok: false, kind: "error", reason: "boom" });

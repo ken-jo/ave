@@ -11,7 +11,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
 import { isValidPluginId } from "../plugins/public-contract.js";
-import { advanceRepeatAt, isMissedWhilePaused, isRoutineScheduleShape, scheduleIdentity } from "../routines/schedule-advance.js";
+import { advanceRepeatAt, isMissedWhilePaused, isOneShotSlotConsumed, isRoutineScheduleShape, scheduleIdentity } from "../routines/schedule-advance.js";
 import { projectRootEquals } from "../shared/project-identity.js";
 import { assertHostDecisionProof, type HostDecisionProof } from "./workflow-template-decision.js";
 import type { ScheduleAttachment, TemplateScope, WorkflowTemplate } from "../shared/workflow-template-types.js";
@@ -1065,7 +1065,7 @@ export class RoutinesStore {
   }
 
   // Keep metrics by fire even when runs overlap. Only the current fire may change the item's attention state.
-  // Success clears the failure. A failed scheduled one-shot is restored for review, but lastFiredAt prevents another fire.
+  // Success clears the failure. A failed one-shot that consumed its slot is restored for review without scheduling another fire.
   // Shutdown routines stay dismissed so they cannot run again at every quit.
   async recordRunOutcome(id: string, firedAt: string, outcome: RoutineRunOutcome, metrics?: RoutineRunMetrics, sessionId?: string, owningChatId: string | null = null, chatTitle?: string): Promise<RoutineRecord | null> {
     const run = routineRunFromOutcome(id, firedAt, outcome, metrics, sessionId, owningChatId);
@@ -1390,7 +1390,7 @@ export class RoutinesStore {
       const nowMs = Date.now();
       // Dismissed applies to every path: run-now and quit read their item before an await, too.
       const stale = r !== undefined && ((Boolean(r.dismissedAt) && !(r.targetSessionId && !options?.scheduled)) || (options?.scheduled === true && (
-        (isOneShot(r) && Boolean(r.lastFiredAt))
+        isOneShotSlotConsumed(r)
         || isMissedWhilePaused(r)
         || (r.schedule?.repeat?.kind !== "cron" && r.schedule?.at !== undefined && Date.parse(r.schedule.at) > nowMs)
       )));
@@ -1415,8 +1415,8 @@ export class RoutinesStore {
       delete r.lastRoutineSessionId;
       const repeat = r.schedule?.repeat;
       if (!repeat || repeat.kind === "none") {
-        // A partial run stays visible for review and removal, but is not due again.
-        if (missingPluginIds.length === 0 && r.execution !== "template-run") r.dismissedAt = firedAt;
+        // A partial run stays visible even if it consumed the slot.
+        if (isOneShotSlotConsumed(r) && missingPluginIds.length === 0 && r.execution !== "template-run") r.dismissedAt = firedAt;
       } else advanceRepeatingSchedule(r, firedAt);
       // cron routines: next-fire is re-computed by the scheduler each tick — no need to advance `at` here.
       await this.persist(file);

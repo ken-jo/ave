@@ -2,6 +2,7 @@ import { TEST_OWNER } from "./routines-fixture.js";
 import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
 import { RoutinesScheduler } from "../routines-scheduler.js";
+import { listRoutineOccurrences } from "../../routines/occurrences.js";
 import { futureIso, tempRoutinesStore, pastIso } from "./routines-fixture.js";
 
 describe("RoutinesScheduler — llm-session dispatch", () => {
@@ -110,21 +111,38 @@ describe("RoutinesScheduler — markFired persistence", () => {
 });
 
 describe("RoutinesScheduler — dispatchNow (trigger-now IPC)", () => {
-  it("dispatches routine immediately via dispatchNow", withRoutinesStore(async ({ store }) => {
-    const r = await store.add({ ...TEST_OWNER,
-      trigger: "schedule",
-      execution: "notification-only",
-      schedule: { at: futureIso() }, // future — would not fire via normal tick
-      notificationTitle: "manual trigger",
-    });
+  it("running a one-shot before its time keeps it listed, projected and still fires at its slot", withRoutinesStore(async ({ store }) => {
+    const now = Date.parse("2026-09-26T09:00:00Z");
+    const slot = now + 60_000;
+    const at = new Date(slot).toISOString();
+    vi.setSystemTime(now);
+    try {
+      const r = await store.add({ ...TEST_OWNER,
+        trigger: "schedule",
+        execution: "notification-only",
+        schedule: { at, repeat: { kind: "none" } },
+        notificationTitle: "manual trigger",
+      });
+      const scheduler = new RoutinesScheduler(store, async () => []);
+      const fired: string[] = [];
+      scheduler.onNotification(({ routine }) => { fired.push(routine.id); });
 
-    const scheduler = new RoutinesScheduler(store, async () => []);
-    const fired: string[] = [];
-    scheduler.onNotification(({ routine }) => { fired.push(routine.id); });
+      expect(await scheduler.dispatchNow(r.id)).toBe(true);
+      expect(fired).toEqual([r.id]);
+      const active = store.listActive();
+      expect(active).toEqual([expect.objectContaining({ id: r.id, lastFiredAt: new Date(now).toISOString() })]);
+      expect(listRoutineOccurrences(active, { from: now, to: slot + 1, now })).toEqual([{ routineId: r.id, at, status: "scheduled" }]);
 
-    const ok = await scheduler.dispatchNow(r.id);
-    expect(ok).toBe(true);
-    expect(fired).toContain(r.id);
+      await scheduler.checkAndFire();
+      expect(fired).toEqual([r.id]);
+      vi.setSystemTime(slot);
+      await scheduler.checkAndFire();
+      await scheduler.checkAndFire();
+      expect(fired).toEqual([r.id, r.id]);
+      expect(store.listActive()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   }));
 
   it("dispatchNow returns false for unknown id", withRoutinesStore(async ({ store }) => {
