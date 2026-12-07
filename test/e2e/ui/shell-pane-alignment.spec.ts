@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type CDPSession, type Page, type TestInfo } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import { MAIN_WINDOW_RESIZE_INSET } from "../../../src/shared/shell-geometry.js";
 import { withPageWindow } from "./renderer-events.js";
@@ -13,8 +13,9 @@ import {
 const EXPECTED_RAIL_BAND_START = { darwin: 80, linux: 136, win32: 72 } as const;
 
 async function measureShell(page: Page, testInfo: TestInfo, name: string) {
+  // Geometry is measured at rest: no transition and no one-shot motion (a tile rising in, 8e70e9a03) still moving a card.
   await expect.poll(() => page.evaluate(() => document.getAnimations().every(
-    (animation) => !(animation instanceof CSSTransition) || animation.playState !== "running",
+    (animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity,
   ))).toBe(true);
   const geometry = await page.evaluate(() => {
     const nativeInset = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--native-window-inset")) || 0;
@@ -124,7 +125,7 @@ test("empty banner text cannot reserve space above the pane cards", async () => 
   }
 });
 
-test("docked and overlay work cards share the inter-card gap", async () => {
+test("a docked work panel is flush with its pane, and an overlay card keeps the inter-card gap", async () => {
   const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
   try {
     const { app, page } = context;
@@ -145,7 +146,9 @@ test("docked and overlay work cards share the inter-card gap", async () => {
           const inside = card.getBoundingClientRect();
           return [inside.left - outside.left, outside.right - inside.right, inside.top - outside.top, outside.bottom - inside.bottom];
         });
-        expect(insets).toEqual([gap, gap, gap, gap]);
+        // Docked, the panel is a region of the pane, edged by the pane alone (11fe4f19d): its column adds no air. Floating
+        // over the conversation it is a raised card, the gap all round.
+        expect(insets).toEqual(mode === "docked" ? [0, 0, 0, 0] : [gap, gap, gap, gap]);
       }
     }
   } finally {
@@ -425,6 +428,96 @@ test("a toolbar wider than the window cannot widen the shell column past the pan
     expect(Math.abs(after.panes[0].left - before.panes[0].left)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(after.panes[0].right - before.panes[0].right)).toBeLessThanOrEqual(0.5);
     expect(after.panes[0].right).toBeLessThanOrEqual(after.viewport.width);
+  } finally {
+    await teardownSeededElectron(context, { terminate: true });
+  }
+});
+
+const SEAM_SCHEMES = [["dark", "github-dark"], ["dark", "nord"], ["light", "github-light"]] as const;
+
+async function applyScheme(page: Page, mode: "dark" | "light", scheme: string) {
+  await page.evaluate(({ mode, scheme }) => window.aveApi.updateSettings({
+    appearance: { mode, [mode === "dark" ? "darkScheme" : "lightScheme"]: scheme },
+  }), { mode, scheme });
+  await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-scheme"))).toBe(scheme);
+  await page.evaluate(() => {
+    document.documentElement.removeAttribute("data-glass");
+    for (const animation of document.getAnimations()) if (animation.effect?.getTiming().iterations !== Infinity) animation.finish();
+  });
+}
+
+// Three rows of the real window, one pixel wide: inside the header, the header's last row, the body's first row.
+async function seamRows(page: Page, cdp: CDPSession, header: { x: number; bottom: number }) {
+  const shot = await cdp.send("Page.captureScreenshot", {
+    format: "png",
+    clip: { x: header.x, y: header.bottom - 4, width: 1, height: 7, scale: 1 },
+  });
+  return page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context2d = canvas.getContext("2d");
+    if (!context2d) throw new Error("Expected a 2d context");
+    context2d.drawImage(image, 0, 0);
+    // One device pixel per CSS pixel: at another scale the rows below would sample the header twice.
+    if (image.width !== 1 || image.height !== 7) throw new Error(`Expected a 1x7 capture, got ${image.width}x${image.height}`);
+    const pixels = context2d.getImageData(0, 0, image.width, image.height).data;
+    const light = (row: number) => {
+      const index = row * image.width * 4;
+      return (pixels[index] ?? 0) + (pixels[index + 1] ?? 0) + (pixels[index + 2] ?? 0);
+    };
+    return { header: light(1), seam: light(3), body: light(5) };
+  }, shot.data);
+}
+
+const headerBottom = (element: Element) => {
+  const rect = element.getBoundingClientRect();
+  return { x: Math.round(rect.left + rect.width / 2), bottom: Math.round(rect.bottom) };
+};
+
+test("the pane header and its body read as one flat main panel, with no light seam between them", async () => {
+  const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
+  try {
+    const { app, page } = context;
+    await setWindowSize(app, 1243, 800);
+    const cdp = await page.context().newCDPSession(page);
+    for (const [mode, scheme] of SEAM_SCHEMES) {
+      await applyScheme(page, mode, scheme);
+      const rows = await seamRows(page, cdp, await page.getByTestId("pane").first().locator("header").first().evaluate(headerBottom));
+      expect(rows.seam, `${scheme}: the header's last row is lighter than the header and the body (${JSON.stringify(rows)})`)
+        .toBeLessThanOrEqual(Math.max(rows.header, rows.body));
+    }
+  } finally {
+    await teardownSeededElectron(context, { terminate: true });
+  }
+});
+
+test("a terminal's header bar and its canvas read as one flat field, with no line between them", async () => {
+  const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
+  try {
+    const { app, page } = context;
+    await setWindowSize(app, 1243, 800);
+    await page.getByTestId("pane-panel-toggle").click();
+    await expect(page.getByTestId("chat-side-panel")).toBeVisible();
+    await page.getByTestId("chat-side-panel-add-tab").click();
+    await page.getByTestId("chat-side-panel-launcher-menu-terminal").click();
+    const terminalHeader = page.getByTestId("chat-side-panel-pty-terminal").getByTestId("terminal-pane-header");
+    await expect(terminalHeader).toBeVisible();
+    await expect(page.getByTestId("chat-side-panel-pty-terminal").locator(".xterm")).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const cdp = await page.context().newCDPSession(page);
+    for (const [mode, scheme] of SEAM_SCHEMES) {
+      await applyScheme(page, mode, scheme);
+      const rows = await seamRows(page, cdp, await terminalHeader.evaluate(headerBottom));
+      // The bar and the terminal share one ground, so any line there reads as a seam: lighter in a dark scheme, darker in a light one.
+      expect(rows.seam, `${scheme}: the header's last row stands out from the header and the terminal (${JSON.stringify(rows)})`)
+        .toBeLessThanOrEqual(Math.max(rows.header, rows.body) + 3);
+      expect(rows.seam, `${scheme}: the header's last row stands out from the header and the terminal (${JSON.stringify(rows)})`)
+        .toBeGreaterThanOrEqual(Math.min(rows.header, rows.body) - 3);
+    }
   } finally {
     await teardownSeededElectron(context, { terminate: true });
   }

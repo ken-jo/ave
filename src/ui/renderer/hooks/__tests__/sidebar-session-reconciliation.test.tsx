@@ -80,7 +80,7 @@ it("keeps a main-projected running branch visible in selected-project and all-pr
       <ProjectTree selectedProject={selectedProject} projects={[PROJECT]}
         projectName={(project) => project.projectName} isProjectExpanded={() => true} onSetProjectExpanded={vi.fn()}
         addFlow={{ pendingWarning: null, addProject: vi.fn(async () => {}), confirmAddProject: vi.fn(async () => {}), cancelPendingFolder: vi.fn() }}
-        sessions={[parent, ...unrelated, child]} hiddenRoots={{}} surfaces={[]} bindingsLoaded currentSessionId="elsewhere"
+        sessions={[parent, ...unrelated, child]} hiddenRoots={{}} surfaces={[]} bindingsLoaded sessionsLoaded currentSessionId="elsewhere"
         conversationSurfaceVisible conversationActions={conversationActions} onRemoveProject={vi.fn()} suggestionsPendingCount={0} />
     </SidebarPreviewProvider></TooltipProvider></I18nProvider>);
     try {
@@ -102,7 +102,7 @@ it("renders an archived ancestor returned as context above its running child", (
     <ProjectTree selectedProject={PROJECT} projects={[PROJECT]}
       projectName={(project) => project.projectName} isProjectExpanded={() => true} onSetProjectExpanded={vi.fn()}
       addFlow={{ pendingWarning: null, addProject: vi.fn(async () => {}), confirmAddProject: vi.fn(async () => {}), cancelPendingFolder: vi.fn() }}
-      sessions={[archivedParent, child]} hiddenRoots={{}} hasArchived surfaces={[]} bindingsLoaded currentSessionId="elsewhere"
+      sessions={[archivedParent, child]} hiddenRoots={{}} hasArchived surfaces={[]} bindingsLoaded sessionsLoaded currentSessionId="elsewhere"
       conversationSurfaceVisible conversationActions={conversationActions} onRemoveProject={vi.fn()} suggestionsPendingCount={0} />
   </SidebarPreviewProvider></TooltipProvider></I18nProvider>);
   const parentRow = rendered.getByTestId(`sidebar-row-session-${parent.id}`);

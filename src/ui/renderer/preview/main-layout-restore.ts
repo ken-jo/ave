@@ -47,6 +47,8 @@ export function restoredMainSurface(saved: RestorableSurface): MainSurface {
 const pendingSideTabs = new Map<string, SavedSurface[]>();
 const restoredTerminals = new Map<string, string | null>();
 const terminalCwds = new Map<string, string>();
+/** Surfaces the saved layout put back that the sidebar has not listed yet (see {@link claimRestoredArrival}). */
+const restoredArrivals = new Set<string>();
 const changeListeners = new Set<() => void>();
 
 /** Hold the restored side tabs and terminals for the views that take them. Called once per window, before the restored
@@ -60,6 +62,18 @@ export function stageRestoredLayout(restored: {
     restoredTerminals.set(terminal.tabId, terminal.cwd);
     if (terminal.cwd) terminalCwds.set(terminal.tabId, terminal.cwd);
   }
+}
+
+/** Every surface the saved layout puts back, main and side tabs alike. Each one reaches the sidebar whenever its store takes
+ * it (a pane's side tabs only when that pane mounts), after the list the window opened on may already be showing. */
+export function noteRestoredArrivals(tabIds: Iterable<string>): void {
+  for (const tabId of tabIds) restoredArrivals.add(tabId);
+}
+
+/** Whether `tabId` reaching a list now is the restore putting it back, not something opened: true once per restored
+ * surface, so the same id arriving again later (closed and reopened, moved) is an ordinary arrival. */
+export function claimRestoredArrival(tabId: string): boolean {
+  return restoredArrivals.delete(tabId);
 }
 
 /** A pane's restored side tabs, handed over once to the store that mounts for it. */
@@ -97,6 +111,7 @@ export function subscribeMainLayoutChange(listener: () => void): () => void {
 /** Test-only. */
 export function resetMainLayoutRestoreForTest(): void {
   pendingSideTabs.clear();
+  restoredArrivals.clear();
   restoredTerminals.clear();
   terminalCwds.clear();
 }

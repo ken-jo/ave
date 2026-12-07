@@ -96,6 +96,33 @@ describe("Reorder", () => {
     expect(moved(waapi.calls).map((c) => c.target.textContent)).toContain("x");
   });
 
+  it("keeps an interrupted enter's fade going from the opacity it had reached", () => {
+    const view = render(<List ids={["a", "b"]} />);
+    view.rerender(<List ids={["a", "b", "x"]} />);
+    const node = view.container.querySelector<HTMLElement>('[data-flip-id="x"]');
+    if (!node) throw new Error("x did not enter");
+    // jsdom has no animated values: the inline opacity stands for the one the running enter had reached.
+    node.style.opacity = "0.4";
+    const before = waapi.calls.length;
+    view.rerender(<List ids={["x", "a", "b"]} />);
+    node.style.opacity = "";
+    const fade = waapi.calls.slice(before).find((c) => c.target === node && c.keyframes[0]?.opacity !== undefined);
+    expect(fade?.keyframes.map((k) => k.opacity)).toEqual([0.4, 1]);
+    // An effect never takes the spring; only the move does.
+    expect(fade?.options.easing).not.toMatch(/^linear\(/);
+    expect(moved(waapi.calls.slice(before)).map((c) => c.target)).toContain(node);
+  });
+
+  it("does not fade an item whose enter had already finished", () => {
+    const view = render(<List ids={["a", "b"]} />);
+    view.rerender(<List ids={["a", "b", "x"]} />);
+    const enter = waapi.calls.find((c) => c.target.textContent === "x");
+    enter?.cancel();
+    const before = waapi.calls.length;
+    view.rerender(<List ids={["x", "a", "b"]} />);
+    expect(waapi.calls.slice(before).filter((c) => c.keyframes[0]?.opacity !== undefined)).toEqual([]);
+  });
+
   it("treats a new scope as a new population", () => {
     const view = render(<List ids={["a", "b"]} scopeKey="one" />);
     view.rerender(<List ids={["b", "a"]} scopeKey="two" />);
@@ -169,5 +196,114 @@ describe("useSelectionPlate", () => {
     view.rerender(<Plated selected="c" />);
     expect(screen.getByTestId("plate").style.top).toBe("40px");
     expect(waapi.calls).toHaveLength(0);
+  });
+
+  it("follows its row when the list's layout changes without a new selection, and does not slide for it", () => {
+    const observers: { callback: () => void; targets: Element[]; disconnected: boolean }[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      private readonly entry: (typeof observers)[number];
+      constructor(callback: () => void) { this.entry = { callback, targets: [], disconnected: false }; observers.push(this.entry); }
+      observe(target: Element) { this.entry.targets.push(target); }
+      disconnect() { this.entry.disconnected = true; }
+    });
+    const view = render(<Plated selected="b" />);
+    const plate = screen.getByTestId("plate");
+    expect(plate.style.width).toBe("100px");
+    // The sidebar is resized: every row is now 160px wide and starts 30px lower. Nothing re-renders the list.
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function wider(this: Element) {
+      const box = original.call(this);
+      if (!this.hasAttribute("data-plate-id")) return box;
+      return { ...box, top: box.top + 30, bottom: box.bottom + 30, width: 160, right: 160, y: box.top + 30, toJSON() {} } as DOMRect;
+    };
+    try {
+      const observer = observers.find((entry) => entry.targets.includes(view.container.firstElementChild as Element));
+      observer?.callback();
+      expect([plate.style.top, plate.style.width]).toEqual(["50px", "160px"]);
+      expect(waapi.calls).toHaveLength(0);
+    } finally {
+      Element.prototype.getBoundingClientRect = original;
+    }
+    view.unmount();
+    expect(observers.every((entry) => entry.disconnected)).toBe(true);
+  });
+  it("keeps the plate on its row's place while the row rides a list move, and makes the same move in step", () => {
+    const view = render(<Plated selected="b" />);
+    const plate = screen.getByTestId("plate");
+    const row = view.container.querySelector<HTMLElement>('[data-plate-id="b"]');
+    if (!row) throw new Error("row b missing");
+    // The row's list moved it: it is drawn 40px below its place, 30ms into a base move from there.
+    const move = row.animate([{ transform: "translate(0px, 40px)" }, { transform: "none" }], { duration: 200 });
+    move.id = "ave-flip";
+    move.currentTime = 30;
+    vi.stubGlobal("DOMMatrixReadOnly", class { m41 = 0; m42 = 40; });
+    const realStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = realStyle(element);
+      return element === row ? ({ ...style, transform: "matrix(1, 0, 0, 1, 0, 40)" } as CSSStyleDeclaration) : style;
+    });
+    const read = row.getBoundingClientRect.bind(row);
+    row.getBoundingClientRect = () => { const box = read(); return { ...box, top: box.top + 40, bottom: box.bottom + 40, y: box.top + 40, toJSON() {} } as DOMRect; };
+    const before = waapi.calls.length;
+    view.rerender(<Plated selected="b" />);
+    expect(plate.style.top).toBe("20px");
+    const ride = waapi.calls.slice(before).find((call) => call.target === plate);
+    expect(ride?.keyframes).toEqual([{ transform: "translate(0px, 40px)" }, { transform: "none" }]);
+    expect(ride?.currentTime).toBe(30);
+  });
+});
+
+/** A selectable list whose rows leave through `<Reorder>` exits, the plate keyed to the selection. */
+function SelectableList({ ids, selected }: { ids: string[]; selected: string | null }) {
+  const list = useRef<HTMLDivElement | null>(null);
+  const plate = useSelectionPlate(list, selected);
+  return (
+    <div ref={list} style={{ position: "relative" }}>
+      <span ref={plate as RefObject<HTMLSpanElement | null>} data-testid="plate" style={{ position: "absolute" }} />
+      <Reorder scopeKey="s">
+        {ids.map((id) => <div key={id} {...flipItem(id)} data-plate-id={id}>{id}</div>)}
+      </Reorder>
+    </div>
+  );
+}
+
+describe("selection plate and leaving rows", () => {
+  it("does not settle on the selected row's exiting ghost, and stays hidden once the ghost is gone", async () => {
+    const view = render(<SelectableList ids={["a", "b", "c"]} selected="b" />);
+    view.rerender(<SelectableList ids={["a", "b", "c"]} selected="b" />);
+    const plate = screen.getByTestId("plate");
+    expect(plate.style.visibility).toBe("visible");
+    view.rerender(<SelectableList ids={["a", "c"]} selected="b" />);
+    const ghost = view.container.querySelector("[data-motion-exiting]");
+    expect(ghost?.textContent).toBe("b");
+    expect(plate.style.visibility).toBe("hidden");
+    const exit = waapi.calls.find((call) => call.target === ghost);
+    exit?.finish();
+    await exit?.finished;
+    await Promise.resolve();
+    expect(view.container.querySelector("[data-motion-exiting]")).toBeNull();
+    expect(plate.style.visibility).toBe("hidden");
+  });
+});
+
+/** A list whose arrivals `restored` may claim as part of the population it opened on. */
+function Restoring({ ids, restored }: { ids: string[]; restored: (id: string) => boolean }) {
+  return (
+    <Reorder scopeKey="s" restoredArrival={restored}>
+      {ids.map((id) => <div key={id} {...flipItem(id)}>{id}</div>)}
+    </Reorder>
+  );
+}
+
+describe("restored arrivals", () => {
+  it("keeps an update still when it brings in a restored item, and animates the next arrival", () => {
+    const pending = new Set(["restored-1", "restored-2"]);
+    const restored = (id: string) => pending.delete(id);
+    const view = render(<Restoring ids={["a"]} restored={restored} />);
+    view.rerender(<Restoring ids={["restored-1", "restored-2", "a"]} restored={restored} />);
+    expect(waapi.calls).toEqual([]);
+    expect(pending.size).toBe(0);
+    view.rerender(<Restoring ids={["new", "restored-1", "restored-2", "a"]} restored={restored} />);
+    expect(waapi.calls.map((call) => call.target.textContent)).toEqual(expect.arrayContaining(["new", "a"]));
   });
 });

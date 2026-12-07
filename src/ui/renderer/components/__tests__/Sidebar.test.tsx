@@ -16,6 +16,7 @@ import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import type { BrowserTabControlState, SessionTabBindingsState } from "../../../../shared/browser-surface.js";
 import type { MainSurface } from "../../preview/main-surfaces.js";
+import { noteRestoredArrivals, resetMainLayoutRestoreForTest } from "../../preview/main-layout-restore.js";
 import type { AveApi } from "../../types.js";
 import { BROWSER_FAVICON_DATA_URL, browserControlFixture } from "../../../../__tests__/support/browser-control-fixture.js";
 import { registerBrowserTabHost } from "../../preview/agent-browser-bridge.js";
@@ -29,6 +30,7 @@ import type {
   NativeContextMenuPayload,
 } from "../../../../shared/native-context-menu.js";
 import { setTerminalExited } from "../../preview/terminal-attention.js";
+import { installWaapi, stubColumnLayout, stubReducedMotion } from "../../../../components/ui/motion/__tests__/waapi-stub.js";
 
 it("names a covered conversation's approval exactly as its untitled sidebar row", () => {
   const title = "그래 두개 진행해보자";
@@ -114,6 +116,7 @@ function renderSidebar(
 
   const props: Parameters<typeof Sidebar>[0] = {
     activeView: "home",
+    sessionsLoaded: true,
     onSelect: vi.fn(),
     pluginViews: [],
     hasApiKey: true,
@@ -645,6 +648,7 @@ describe("Sidebar conversation pinning", () => {
         <TooltipProvider>
           <Sidebar
             activeView="home"
+            sessionsLoaded
             onRemoveProject={vi.fn()}
             onSelect={vi.fn()}
             pluginViews={[]}
@@ -2710,4 +2714,145 @@ it.each([false, true])("keeps a branching parent's status and pending badge outs
     expect(expander).not.toContainElement(status);
     expect(expander.parentElement).not.toBe(status.parentElement);
   } finally { cleanup(); view.restore(); }
+});
+
+describe("Sidebar session list motion (Motion row 7)", () => {
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const moved = (calls: ReturnType<typeof installWaapi>["calls"]) => calls
+    .filter((call) => String(call.keyframes[0]?.transform).startsWith("translate("))
+    .map((call) => call.target.getAttribute("data-testid"));
+  const withMotion = (reduce: boolean, run: (waapi: ReturnType<typeof installWaapi>) => void) => {
+    document.documentElement.dataset.motion = "ready";
+    stubReducedMotion(reduce);
+    const waapi = installWaapi();
+    const restoreLayout = stubColumnLayout();
+    try {
+      run(waapi);
+    } finally {
+      waapi.restore();
+      restoreLayout();
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.motion;
+    }
+  };
+
+  it("keeps the list it opens on still, then moves a conversation that rose to the top from where it was", () => {
+    withMotion(false, (waapi) => {
+      const first = sessionRow({ id: "flip-first", title: "First", modifiedAt: at(0) });
+      const second = sessionRow({ id: "flip-second", title: "Second", modifiedAt: at(-60_000) });
+      const { rerenderSidebar, restore } = renderSidebar({ sessions: [first, second] });
+      try {
+        expect(moved(waapi.calls)).toEqual([]);
+        rerenderSidebar({ sessions: [{ ...second, modifiedAt: at(1_000) }, first] });
+        expect(moved(waapi.calls)).toEqual(expect.arrayContaining(["sidebar-row-session-flip-second", "sidebar-row-session-flip-first"]));
+        // A conversation the opening list did not hold rises in; the ones it held are not re-entered.
+        const before = waapi.calls.length;
+        rerenderSidebar({ sessions: [sessionRow({ id: "flip-new", title: "New", modifiedAt: at(2_000) }), { ...second, modifiedAt: at(1_000) }, first] });
+        const entered = waapi.calls.slice(before).filter((call) => call.keyframes[0]?.transform === "translateY(8px)")
+          .map((call) => call.target.getAttribute("data-testid"));
+        expect(entered).toEqual(["sidebar-row-session-flip-new"]);
+      } finally {
+        cleanup();
+        restore();
+      }
+    });
+  });
+
+  it("keeps the first session list still when it arrives after a restored surface row", () => {
+    withMotion(false, (waapi) => {
+      const root = "C:\\Users\\example\\workspace\\ave-project\\ave";
+      const mainSurfaces = [{ tabId: "terminal:restored", kind: "terminal", ordinal: 1, url: null, projectRoot: root }] as unknown as MainSurface[];
+      const { rerenderSidebar, restore, queryByTestId } = renderSidebar({ sessions: [], sessionsLoaded: false, mainSurfaces });
+      try {
+        expect(queryByTestId("sidebar-surface-tree-terminal:restored")).not.toBeNull();
+        rerenderSidebar({
+          mainSurfaces,
+          sessionsLoaded: true,
+          sessions: [sessionRow({ id: "restored-1", title: "R1", modifiedAt: at(0) }), sessionRow({ id: "restored-2", title: "R2", modifiedAt: at(-1_000) })],
+        });
+        const entered = waapi.calls.filter((call) => call.keyframes[0]?.transform === "translateY(8px)");
+        expect(entered.map((call) => call.target.getAttribute("data-testid"))).toEqual([]);
+        expect(moved(waapi.calls)).toEqual([]);
+      } finally {
+        cleanup();
+        restore();
+      }
+    });
+  });
+
+  it("keeps the restored list still when the saved layout's surfaces land after the sessions", () => {
+    withMotion(false, (waapi) => {
+      const root = "C:\\Users\\example\\workspace\\ave-project\\ave";
+      const sessions = [sessionRow({ id: "restored-1", title: "R1", modifiedAt: at(0) })];
+      const surface = (tabId: string, kind: string, ordinal: number) =>
+        ({ tabId, kind, ordinal, url: kind === "browser" ? "http://127.0.0.1:1/" : null, projectRoot: root }) as unknown as MainSurface;
+      const restoredSurfaces = [surface("browser:restored-1", "browser", 1), surface("terminal:restored-2", "terminal", 2)];
+      noteRestoredArrivals(restoredSurfaces.map((each) => each.tabId));
+      // The sessions are in; the pane holding the saved side tabs has not taken them yet.
+      const { rerenderSidebar, restore, queryByTestId } = renderSidebar({ sessions, mainSurfaces: [] });
+      try {
+        expect(queryByTestId("sidebar-session-restored-1")).not.toBeNull();
+        rerenderSidebar({ sessions, mainSurfaces: restoredSurfaces });
+        expect(queryByTestId("sidebar-surface-terminal:restored-2")).not.toBeNull();
+        const entered = waapi.calls.filter((call) => call.keyframes[0]?.transform === "translateY(8px)");
+        expect(entered.map((call) => call.target.getAttribute("data-testid"))).toEqual([]);
+        expect(moved(waapi.calls)).toEqual([]);
+        // A surface opened after the restore still rises in.
+        rerenderSidebar({ sessions, mainSurfaces: [...restoredSurfaces, surface("terminal:later-3", "terminal", 3)] });
+        expect(waapi.calls.some((call) => call.keyframes[0]?.transform === "translateY(8px)"
+          && call.target.getAttribute("data-testid") === "sidebar-surface-tree-terminal:later-3")).toBe(true);
+      } finally {
+        cleanup();
+        restore();
+        resetMainLayoutRestoreForTest();
+      }
+    });
+  });
+
+  it("hides the selection plate when the group holding the current conversation folds, and after its rows have left", async () => {
+    document.documentElement.dataset.motion = "ready";
+    stubReducedMotion(false);
+    const waapi = installWaapi();
+    const restoreLayout = stubColumnLayout();
+    const { rerenderSidebar, restore } = renderSidebar({});
+    try {
+      const plate = () => document.querySelector<HTMLElement>('[data-testid="sidebar-tree"] [data-selection-plate]');
+      expect(document.querySelector('[data-testid="sidebar-tree"] [data-plate-id*="sess-1"]')).not.toBeNull();
+      expect(plate()?.style.visibility).toBe("visible");
+      rerenderSidebar({ isProjectExpanded: (root: string) => !root.endsWith("ave") });
+      expect(document.querySelector('[data-testid="sidebar-tree"] [data-motion-exiting] [data-plate-id*="sess-1"], [data-testid="sidebar-tree"] [data-motion-exiting][data-plate-id*="sess-1"]')).not.toBeNull();
+      expect(plate()?.style.visibility).toBe("hidden");
+      for (const call of [...waapi.calls]) {
+        if ((call.target as HTMLElement).hasAttribute?.("data-motion-exiting")) {
+          call.finish();
+          await call.finished;
+        }
+      }
+      await act(async () => { await Promise.resolve(); });
+      expect(document.querySelectorAll("[data-motion-exiting]")).toHaveLength(0);
+      expect(plate()?.style.visibility).toBe("hidden");
+    } finally {
+      cleanup();
+      restore();
+      waapi.restore();
+      restoreLayout();
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.motion;
+    }
+  });
+
+  it("does not move anything under reduced motion", () => {
+    withMotion(true, (waapi) => {
+      const first = sessionRow({ id: "flip-first", title: "First", modifiedAt: at(0) });
+      const second = sessionRow({ id: "flip-second", title: "Second", modifiedAt: at(-60_000) });
+      const { rerenderSidebar, restore } = renderSidebar({ sessions: [first, second] });
+      try {
+        rerenderSidebar({ sessions: [{ ...second, modifiedAt: at(1_000) }, first] });
+        expect(waapi.calls).toEqual([]);
+      } finally {
+        cleanup();
+        restore();
+      }
+    });
+  });
 });

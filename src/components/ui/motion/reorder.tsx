@@ -22,6 +22,8 @@ const MAX_MOVING = 40;
 const SHORT_MOVE_PX = 120;
 const FLIP_ANIMATION = "ave-flip";
 const ENTER_ANIMATION = "ave-flip-enter";
+/** The rest of an enter's fade, resumed when a new update interrupts the enter. */
+const FADE_ANIMATION = "ave-flip-fade";
 /** A plate slide longer than this takes the slow step. */
 const LONG_SLIDE_PX = 240;
 
@@ -43,6 +45,12 @@ export class Reorder extends Component<{
   children: ReactNode;
   /** Changing it starts a new population, which does not animate. */
   scopeKey?: string;
+  /**
+   * Whether an item arriving now belongs to the population the list opened on and only reached it late (a restored
+   * surface whose store took it after first paint). An update that brings one in is part of that first population and
+   * does not animate, as a scope change does not. Asked once per arrival.
+   */
+  restoredArrival?: (id: string) => boolean;
   className?: string;
   as?: "div" | "ul" | "ol";
 }> {
@@ -77,17 +85,33 @@ export class Reorder extends Component<{
     this.seeded.clear();
     if (!root || !snapshot) return;
     const current = items(root);
-    if (previous.scopeKey !== this.props.scopeKey || !this.live) {
+    // Every arrival is asked, whatever happens below (each restored one is claimed once); any restored one keeps the whole
+    // update still.
+    const restored = this.props.restoredArrival;
+    const restoredCame = restored !== undefined && current.map((node) => {
+      const id = node.getAttribute(FLIP_ID);
+      return id !== null && !snapshot.items.has(id) && !seeded.has(id) && restored(id);
+    }).some(Boolean);
+    if (previous.scopeKey !== this.props.scopeKey || !this.live || restoredCame) {
       this.live = current.length > 0;
       return;
     }
     const win = root.ownerDocument.defaultView;
     if (!win || prefersReducedMotion(win) || !isMotionReady(root.ownerDocument)) return;
 
-    // One batched write (cancel), one batched read (measure), then the writes that start each animation. A move or an enter
-    // still running offsets the item by its transform, so both stop before its new place is read.
+    // One batched read of the fades in flight, one batched write (cancel), one batched read (measure), then the writes that
+    // start each animation. A move or an enter still running offsets the item by its transform, so both stop before its new
+    // place is read; an enter's fade is not cut but resumed from the opacity it had reached, beside the move.
+    const fading = new Map<HTMLElement, number>();
     for (const node of current) {
-      for (const running of node.getAnimations()) if (running.id === FLIP_ANIMATION || running.id === ENTER_ANIMATION) running.cancel();
+      if (!node.getAnimations().some((running) => running.id === ENTER_ANIMATION || running.id === FADE_ANIMATION)) continue;
+      const opacity = Number.parseFloat(win.getComputedStyle(node).opacity);
+      if (Number.isFinite(opacity) && opacity < 1) fading.set(node, opacity);
+    }
+    for (const node of current) {
+      for (const running of node.getAnimations()) {
+        if (running.id === FLIP_ANIMATION || running.id === ENTER_ANIMATION || running.id === FADE_ANIMATION) running.cancel();
+      }
     }
     const moves: { node: HTMLElement; dx: number; dy: number }[] = [];
     const entering: HTMLElement[] = [];
@@ -119,6 +143,11 @@ export class Reorder extends Component<{
         timing(step, "spring", false),
       );
       animation.id = FLIP_ANIMATION;
+    }
+    for (const [node, opacity] of fading) {
+      if (!node.isConnected || entering.includes(node)) continue;
+      const animation = node.animate([{ opacity }, { opacity: 1 }], timing("base", "enter", false));
+      animation.id = FADE_ANIMATION;
     }
     entering.forEach((node, index) => {
       const animation = node.animate(
@@ -163,11 +192,70 @@ export class Reorder extends Component<{
   }
 }
 
+/** The live row for `id`: a row leaving the list (an exit ghost, or a row inside a leaving group) is not one. */
+function rowIn(list: HTMLElement, id: string | null): HTMLElement | null {
+  if (id === null) return null;
+  return list.querySelector<HTMLElement>(
+    `[data-plate-id="${CSS.escape(id)}"]:not([data-motion-exiting]):not([data-motion-exiting] *)`,
+  );
+}
+
+/**
+ * The list move a row is riding (its own `<Reorder>` move or an ancestor's), and the offset that move has it at now. The
+ * move is a translate, read from the computed transform it is applying.
+ */
+function riddenMove(row: HTMLElement, list: HTMLElement): { animation: Animation; dx: number; dy: number } | null {
+  const win = list.ownerDocument.defaultView;
+  for (let node: HTMLElement | null = row; node && node !== list; node = node.parentElement) {
+    const animation = typeof node.getAnimations === "function"
+      ? node.getAnimations().find((running) => running.id === FLIP_ANIMATION && running.playState === "running")
+      : undefined;
+    if (!animation || !win || typeof win.DOMMatrixReadOnly !== "function") continue;
+    const transform = win.getComputedStyle(node).transform;
+    const matrix = transform && transform !== "none" ? new win.DOMMatrixReadOnly(transform) : null;
+    return { animation, dx: matrix?.m41 ?? 0, dy: matrix?.m42 ?? 0 };
+  }
+  return null;
+}
+
+/** Put the plate over the row's place in the layout, in the list's coordinates, and return that rect. */
+function placeOn(plate: HTMLElement, list: HTMLElement, row: HTMLElement): DOMRect {
+  const listRect = list.getBoundingClientRect();
+  const seen = row.getBoundingClientRect();
+  // A row mid-move is drawn away from its place; the plate goes to the place, and rides the move with it (see below).
+  const offset = riddenMove(row, list);
+  const rect = offset ? new DOMRect(seen.left - offset.dx, seen.top - offset.dy, seen.width, seen.height) : seen;
+  Object.assign(plate.style, {
+    visibility: "visible",
+    top: `${rect.top - listRect.top + list.scrollTop}px`,
+    left: `${rect.left - listRect.left + list.scrollLeft}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+  });
+  return rect;
+}
+
+/** When the selected row itself is moving with its list, the plate makes the same move, in step with it. */
+function rideWith(plate: HTMLElement, list: HTMLElement, row: HTMLElement): void {
+  const move = riddenMove(row, list);
+  const effect = move?.animation.effect as KeyframeEffect | null | undefined;
+  if (!move || typeof effect?.getKeyframes !== "function") return;
+  const start = effect.getKeyframes()[0]?.transform;
+  if (typeof start !== "string") return;
+  const step: MotionStep = effect.getTiming().duration === timing("slow", "spring", false).duration ? "slow" : "base";
+  const ride = plate.animate([{ transform: start }, { transform: "none" }], timing(step, "spring", false));
+  ride.id = FLIP_ANIMATION;
+  ride.currentTime = move.animation.currentTime;
+}
+
 /**
  * One selection plate for a list (Motion rows 15 and 16): a single raised element that moves from the old selected row to
  * the new one by transform only, its size set at once (scaling would distort its shadow and corners). When the old row is
  * not on screen, or nothing was selected, the plate fades in at its new place instead of sliding. Rows mark themselves with
  * `data-plate-id`; render the plate as an absolutely positioned child of the list and give it `plateRef`.
+ *
+ * The list's own size changing (a resized sidebar, a window that moves a bottom-pinned row, a group folding above the row)
+ * puts the plate back on its row at once, without a slide: the selection did not move, the layout did.
  */
 export function useSelectionPlate(
   listRef: RefObject<HTMLElement | null>,
@@ -179,9 +267,31 @@ export function useSelectionPlate(
   const mounted = useRef(false);
   useLayoutEffect(() => {
     const list = listRef.current;
+    const win = list?.ownerDocument.defaultView;
+    if (!list || !win || typeof win.ResizeObserver !== "function") return;
+    // The layout changed, or a row came or went (a leaving row's ghost removed, a group's rows back): the plate goes back on
+    // the selected row's place, or out of sight when no live row is selected.
+    const replace = () => {
+      const plate = plateRef.current;
+      if (!plate) return;
+      const row = rowIn(list, previousId.current);
+      if (row) placeOn(plate, list, row);
+      else plate.style.visibility = "hidden";
+    };
+    const observer = new win.ResizeObserver(replace);
+    observer.observe(list);
+    const rows = new win.MutationObserver(replace);
+    rows.observe(list, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      rows.disconnect();
+    };
+  }, [listRef]);
+  useLayoutEffect(() => {
+    const list = listRef.current;
     const plate = plateRef.current;
     if (!list || !plate) return;
-    const rowFor = (id: string | null) => id === null ? null : list.querySelector<HTMLElement>(`[data-plate-id="${CSS.escape(id)}"]`);
+    const rowFor = (id: string | null) => rowIn(list, id);
     const row = rowFor(selectedId);
     const before = previousId.current;
     const moved = before !== selectedId;
@@ -192,21 +302,19 @@ export function useSelectionPlate(
       plate.style.visibility = "hidden";
       return;
     }
-    // The plate's visible rect, through any slide still running, is where a retargeted move starts from.
-    const oldRow = moved ? rowFor(before) : null;
-    const first = oldRow && plate.style.visibility === "visible" ? plate.getBoundingClientRect() : null;
-    if (moved) for (const running of plate.getAnimations()) running.cancel();
-    const listRect = list.getBoundingClientRect();
-    const rect = row.getBoundingClientRect();
-    Object.assign(plate.style, {
-      visibility: "visible",
-      top: `${rect.top - listRect.top + list.scrollTop}px`,
-      left: `${rect.left - listRect.left + list.scrollLeft}px`,
-      width: `${rect.width}px`,
-      height: `${rect.height}px`,
-    });
     const win = list.ownerDocument.defaultView;
-    if (!moved || firstMount || !win || prefersReducedMotion(win) || !isMotionReady(list.ownerDocument)) return;
+    // Only a change of selection after the first placement moves, and only with motion on: every other placement is at once.
+    if (!moved || firstMount || !win || prefersReducedMotion(win) || !isMotionReady(list.ownerDocument)) {
+      for (const running of plate.getAnimations?.() ?? []) if (running.id === FLIP_ANIMATION) running.cancel();
+      placeOn(plate, list, row);
+      if (!moved) rideWith(plate, list, row);
+      return;
+    }
+    // The plate's visible rect, through any slide still running, is where a retargeted move starts from.
+    const oldRow = rowFor(before);
+    const first = oldRow && plate.style.visibility === "visible" ? plate.getBoundingClientRect() : null;
+    for (const running of plate.getAnimations()) running.cancel();
+    const rect = placeOn(plate, list, row);
     if (first && oldRow && meetsViewport(oldRow.getBoundingClientRect(), win)) {
       const delta = axis === "y" ? first.top - rect.top : first.left - rect.left;
       plate.animate(

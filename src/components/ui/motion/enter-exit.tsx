@@ -22,7 +22,14 @@ export interface EnterExitState {
   onAnimationEnd: (event: AnimationEvent<HTMLElement>) => void;
 }
 
-export function useEnterExit(present: boolean, options: { focusSuccessor?: () => HTMLElement | null } = {}): EnterExitState {
+/**
+ * `still`: this change of presence is state being restored (a saved layout applied at launch), not something happening now,
+ * so it is applied at once, like first paint (Motion R2).
+ */
+export function useEnterExit(
+  present: boolean,
+  options: { focusSuccessor?: () => HTMLElement | null; still?: boolean } = {},
+): EnterExitState {
   const reducedMotion = usePrefersReducedMotion();
   const [state, setState] = useState<{ shown: boolean; mounted: boolean; phase: EnterExitPhase }>(
     { shown: present, mounted: present, phase: "present" },
@@ -33,7 +40,7 @@ export function useEnterExit(present: boolean, options: { focusSuccessor?: () =>
 
   // Derived during render, so the commit that carries the change already starts its animation.
   if (state.shown !== present) {
-    const animate = !reducedMotion && isMotionReady();
+    const animate = !options.still && !reducedMotion && isMotionReady();
     if (present) setState({ shown: true, mounted: true, phase: animate ? "enter" : "present" });
     else if (state.mounted && animate && node.current) setState({ shown: false, mounted: true, phase: "exit" });
     else setState({ shown: false, mounted: false, phase: "present" });

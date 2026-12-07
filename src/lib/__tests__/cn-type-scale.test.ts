@@ -42,12 +42,12 @@ describe("cn — elevation steps are shadows", () => {
   }
 
   it("merges token shadows with the elevation steps, last one winning", () => {
-    expect(cn("shadow-e1", "shadow-[var(--elevation-raised)]")).toBe("shadow-[var(--elevation-raised)]");
-    expect(cn("shadow-[var(--elevation-raised)]", "shadow-e2")).toBe("shadow-e2");
+    expect(cn("shadow-e1", "shadow-[var(--elevation-floating)]")).toBe("shadow-[var(--elevation-floating)]");
+    expect(cn("shadow-[var(--elevation-floating)]", "shadow-e2")).toBe("shadow-e2");
     expect(cn("shadow-[var(--elevation-floating)]", "shadow-none")).toBe("shadow-none");
-    expect(cn("shadow-e3", "shadow-(--elevation-pane)")).toBe("shadow-(--elevation-pane)");
-    expect(cn("shadow-(--elevation-pane)", "shadow-[var(--elevation-raised)]")).toBe("shadow-[var(--elevation-raised)]");
-    expect(cn("shadow-[var(--elevation-raised)]", "shadow-black/20")).toBe("shadow-[var(--elevation-raised)] shadow-black/20");
+    expect(cn("shadow-e3", "shadow-(--depth-plane)")).toBe("shadow-(--depth-plane)");
+    expect(cn("shadow-(--depth-plane)", "shadow-[var(--elevation-floating)]")).toBe("shadow-[var(--elevation-floating)]");
+    expect(cn("shadow-[var(--elevation-floating)]", "shadow-black/20")).toBe("shadow-[var(--elevation-floating)] shadow-black/20");
   });
 
   it("lets a pressed sink replace the raise, and keeps the focus ring beside either", () => {

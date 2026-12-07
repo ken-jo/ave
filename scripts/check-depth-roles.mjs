@@ -37,10 +37,8 @@ const ROLE_MAP = {
   raise: {
     [`${UI}/button.tsx`]: "pressable",
     [`${UI}/switch.tsx`]: "pressable",
-    [`${RENDERER}/sidebar/Rail.tsx`]: "selected",
-    [`${RENDERER}/sidebar/SurfaceRow.tsx`]: "selected",
-    [`${RENDERER}/sidebar/ProjectTree.tsx`]: "selected",
-    [`${RENDERER}/Sidebar.tsx`]: "selected",
+    // The rail's, the sidebar's and the tree's one selection plate; their rows stay flat.
+    [`${RENDERER}/sidebar/SelectionPlate.tsx`]: "selected",
     "src/styles.css": "pressable",
   },
   primary: {
@@ -57,17 +55,25 @@ const ROLE_MAP = {
     [`${RENDERER}/WorkBoardPanel.tsx`]: "needs-you",
     [`${RENDERER}/PaneFrame.tsx`]: "needs-you",
   },
-  // Grounds with no surface yet: any use fails until its file is added with its row.
-  "surface-main": {},
-  "frost-edge": {},
-  canvas: {},
+  "surface-main": {
+    [`${RENDERER}/PaneFrame.tsx`]: "main-panel",
+  },
+  "frost-edge": {
+    [`${RENDERER}/PaneFrame.tsx`]: "main-panel",
+  },
+  // The window ground: the body, the title band and the main column behind the planes.
+  canvas: {
+    "src/ui/renderer/App.tsx": "window-ground",
+    [`${RENDERER}/CustomTitleBar.tsx`]: "window-ground",
+    "src/styles.css": "window-ground",
+  },
 };
 // The one file whose sink is only the momentary press: every reference must sit in an `active:` class.
 const PRESS_ONLY = { file: `${UI}/button.tsx`, token: "sink" };
 // The token source: its custom-property definitions and @theme aliases are not uses.
 const TOKEN_SOURCE = "src/styles.css";
 // Outside its token blocks, the token source draws raise and sink only for the press-depth utility: raise on `.ave-press`
-// (and its ghost's hover), sink only while it is held.
+// (and its ghost's hover), sink only while it is held. Its other mapped tokens (the window ground) follow ROLE_MAP alone.
 const PRESS_UTILITY = { raise: /\.ave-press\b/, sink: /\.ave-press\b[^,{]*:active\b/ };
 
 // Every gated name and the ROLE_MAP key it belongs to; `ink` has no key and is read only by the token source.
@@ -308,7 +314,7 @@ for (const p of files) {
         violations.push(`${at}  ${m.text} outside its roles (${roles.length ? roles.join(", ") : "no file has this role yet"})`);
         continue;
       }
-      if (rel === TOKEN_SOURCE && !PRESS_UTILITY[token]?.test(preludes[i]?.[m.index] ?? "")) {
+      if (rel === TOKEN_SOURCE && PRESS_UTILITY[token] && !PRESS_UTILITY[token].test(preludes[i]?.[m.index] ?? "")) {
         violations.push(`${at}  ${m.text} in ${rel} is only the press-depth utility (\`.ave-press\`${token === "sink" ? " while held" : ""})`);
       }
       if (rel === PRESS_ONLY.file && token === PRESS_ONLY.token && !pressVariant(classTokenAt(line, m.index))) {

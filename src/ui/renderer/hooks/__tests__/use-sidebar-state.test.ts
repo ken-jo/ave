@@ -108,4 +108,22 @@ describe("useSidebarState", () => {
     await act(async () => { result.current.setSidebarState("rail"); });
     expect(result.current.sidebarState).toBe("rail");
   });
+  it("reports the launch's state as restoring until the saved one has been applied, so restoring it is not animated", async () => {
+    const { api, getSettings } = makeApi("rail");
+    const { result } = renderHook(() => useSidebarState(api, 1243, false));
+    expect(result.current).toMatchObject({ sidebarState: "expanded", restoring: true });
+    await act(async () => { await getSettings.mock.results[0]?.value; });
+    // The commit that applies the saved state is still restoring; the one after it is not.
+    await waitFor(() => expect(result.current).toMatchObject({ sidebarState: "rail", restoring: false }));
+  });
+
+  it("stops restoring when the settings cannot be read, and at once on the user's own choice", async () => {
+    const failing = { getSettings: vi.fn(async () => { throw new Error("unavailable"); }), updateSettings: vi.fn(async () => ({})) } as unknown as AveApi;
+    const read = renderHook(() => useSidebarState(failing, 1243, false));
+    await waitFor(() => expect(read.result.current.restoring).toBe(false));
+    const { api } = makeApi("rail");
+    const chosen = renderHook(() => useSidebarState(api, 1243, false));
+    act(() => chosen.result.current.setSidebarState("rail"));
+    expect(chosen.result.current).toMatchObject({ sidebarState: "rail", restoring: false });
+  });
 });

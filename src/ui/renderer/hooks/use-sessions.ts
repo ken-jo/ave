@@ -58,6 +58,9 @@ function sessionProjectFromHistory(
  */
 export function useSessionList(api: AveApi) {
   const [projection, setProjection] = useState<NonNullable<SessionListResult["sidebar"]>>({ rows: [], hiddenRoots: {} });
+  // False until main's first answer lands: the empty list before it is not "no conversations", and the first rows that
+  // arrive are the restored list, not new ones (Motion row 7: a restored list stays still).
+  const [loaded, setLoaded] = useState(false);
   const options = useRef<NonNullable<SessionListQuery["sidebar"]>>({ rootLimit: 20, expandedParentIds: [] });
   const sequence = useRef(0);
   const lifetime = useRef(0);
@@ -75,7 +78,10 @@ export function useSessionList(api: AveApi) {
           const issued = ++sequence.current;
           try {
             const result = await api.chatSessions({ families: [...SESSION_FAMILIES], limit: SESSION_LIST_MAX_LIMIT, sidebar: options.current });
-            if (epoch === lifetime.current && issued === sequence.current && result.sidebar) setProjection(result.sidebar);
+            if (epoch === lifetime.current && issued === sequence.current && result.sidebar) {
+              setProjection(result.sidebar);
+              setLoaded(true);
+            }
           } catch { /* A later refresh can retry. */ }
         } while (queue.pending && epoch === lifetime.current);
       } finally { queue.running = null; }
@@ -94,6 +100,7 @@ export function useSessionList(api: AveApi) {
     if (subscribedApi.current !== api) {
       subscribedApi.current = api;
       setProjection({ rows: [], hiddenRoots: {} });
+      setLoaded(false);
       void refreshSessions();
     }
     const unsubscribe = api.onAgentSpawnEvent?.(() => { void refreshSessions(); });
@@ -107,7 +114,7 @@ export function useSessionList(api: AveApi) {
     };
   }, [api, refreshSessions]);
 
-  return { sessions: projection.rows, hiddenRoots: projection.hiddenRoots, hasArchived: projection.hasArchived, visibleSurfaceIds: projection.visibleSurfaceIds, refreshSessions, configureSessions };
+  return { sessions: projection.rows, sessionsLoaded: loaded, hiddenRoots: projection.hiddenRoots, hasArchived: projection.hasArchived, visibleSurfaceIds: projection.visibleSurfaceIds, refreshSessions, configureSessions };
 }
 
 export interface CurrentSessionDeps {

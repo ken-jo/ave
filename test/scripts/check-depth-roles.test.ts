@@ -16,9 +16,9 @@ const MAPPED_FILES = [
   "src/components/ui/input.tsx", "src/components/ui/textarea.tsx", "src/components/ui/native-select.tsx",
   "src/components/ui/select.tsx", "src/components/ui/switch.tsx", "src/components/ui/slider.tsx",
   "src/components/ui/button.tsx", "src/ui/renderer/components/chat-surface.ts", "src/ui/renderer/components/WorkBoardPanel.tsx",
-  "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx", "src/ui/renderer/components/sidebar/Rail.tsx",
-  "src/ui/renderer/components/sidebar/SurfaceRow.tsx", "src/ui/renderer/components/sidebar/ProjectTree.tsx",
-  "src/ui/renderer/components/Sidebar.tsx", "src/ui/renderer/components/PaneFrame.tsx", "src/styles.css",
+  "src/ui/renderer/components/work-approvals/WorkApprovalStack.tsx", "src/ui/renderer/components/sidebar/SelectionPlate.tsx",
+  "src/ui/renderer/components/PaneFrame.tsx", "src/ui/renderer/App.tsx", "src/ui/renderer/components/CustomTitleBar.tsx",
+  "src/styles.css",
 ];
 
 function createRoot(files: Record<string, string>, design: string | null = DESIGN, scaffold = MAPPED_FILES): string {
@@ -52,8 +52,10 @@ describe("check-depth-roles", () => {
         "",
       ].join("\n"),
       "src/ui/renderer/components/WorkBoardPanel.tsx": `const lane = "bg-sink-soft shadow-(--depth-sink-soft)"; const needs = "shadow-[var(--depth-plane),var(--signal-halo)]";\n`,
-      "src/ui/renderer/components/sidebar/Rail.tsx": `const current = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
-      "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground";\n`,
+      "src/ui/renderer/components/sidebar/SelectionPlate.tsx": `const plate = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
+      "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)";\n`,
+      "src/ui/renderer/App.tsx": `const main = "bg-canvas";\n`,
+      "src/ui/renderer/components/CustomTitleBar.tsx": `const band = "bg-canvas";\n`,
       // A command-line flag and a word in a comment are not tokens.
       "src/tools/timeout.ts": `const values = ["-s", "--signal", "--kill-after"]; // the shadow-sink warning guard\n`,
       "src/ui/renderer/components/ProjectHomeView.tsx": `const card = "shadow-(--depth-plane)"; const chip = "shadow-(--depth-hairline)";\n`,
@@ -66,10 +68,9 @@ describe("check-depth-roles", () => {
         "  --depth-raise:",
         "    0 1px 2px hsl(var(--shadow-ink) / var(--depth-a-raise)),",
         "    inset 0 1px 0 hsl(var(--depth-lip) / var(--depth-a-lip));",
-        "  --elevation-raised: var(--depth-plane);",
         "}",
         "/* A comment may name box-shadow: var(--depth-sink). */",
-        ".ave-surface-raised { box-shadow: var(--elevation-raised); }",
+        "body { background-color: hsl(var(--canvas)); }",
         "",
       ].join("\n"),
       "src/ui/renderer/components/__tests__/Panel.test.tsx": `const a = "shadow-(--depth-sink)";\n`,
@@ -83,6 +84,8 @@ describe("check-depth-roles", () => {
   it("rejects a token outside its roles, in every spelling", () => {
     const root = createRoot({
       "src/ui/renderer/components/PaneFrame.tsx": `const frame = "bg-surface-main shadow-(--depth-sink)";\n`,
+      "src/ui/renderer/components/sidebar/Rail.tsx": `const current = "from-raise-top shadow-(--depth-raise)";\n`,
+      "src/ui/renderer/components/Sidebar.tsx": `const card = "bg-surface-main";\n`,
       "src/ui/renderer/components/ChatView.tsx": `const a = "bg-sink"; const b = "bg-signal text-signal"; const c = "shadow-(--depth-frost-edge)"; const d = "bg-canvas border-raise-top";\n`,
       "src/components/ui/badge.tsx": `const a = "shadow-depth-raise"; const b = "shadow-[var(--depth-primary)]";\n`,
       "src/ui/renderer/components/Composer.tsx": `const a = "shadow-(--depth-sink-soft)"; const b = "shadow-(--signal-halo)";\n`,
@@ -94,7 +97,11 @@ describe("check-depth-roles", () => {
     expect(result.stderr).toContain("src/components/ui/badge.tsx:1  --depth-primary outside its roles");
     expect(result.stderr).toContain("src/ui/renderer/components/Composer.tsx:1  --depth-sink-soft outside its roles");
     expect(result.stderr).toContain("src/ui/renderer/components/Composer.tsx:1  --signal-halo outside its roles");
-    expect(result.stderr).toContain("src/ui/renderer/components/PaneFrame.tsx:1  bg-surface-main outside its roles (no file has this role yet)");
+    // The main panel is flat: its own file may not recess it, and no other file takes its ground.
+    expect(result.stderr).not.toContain("src/ui/renderer/components/PaneFrame.tsx:1  bg-surface-main");
+    expect(result.stderr).toContain("src/ui/renderer/components/Sidebar.tsx:1  bg-surface-main outside its roles (main-panel)");
+    // The rows of a list stay flat: only the selection plate raises.
+    expect(result.stderr).toContain("src/ui/renderer/components/sidebar/Rail.tsx:1  from-raise-top outside its roles (pressable, selected)");
     for (const spelling of ["bg-sink", "bg-signal", "text-signal", "--depth-frost-edge", "bg-canvas", "border-raise-top"]) {
       expect(result.stderr).toContain(`src/ui/renderer/components/ChatView.tsx:1  ${spelling} outside its roles`);
     }

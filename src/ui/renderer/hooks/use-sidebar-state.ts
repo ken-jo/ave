@@ -12,6 +12,13 @@ export function useSidebarState(api: AveApi, shellWidth: number, narrow: boolean
   const [chosenState, setChosenState] = useState<SidebarState>();
   const chosenStateRef = useRef<SidebarState | undefined>(undefined);
   const selectedRef = useRef(false);
+  // The launch's state is restoring until the saved one has been read and applied, and through the commit that applies it:
+  // a fold or unfold in that time is the saved layout arriving, not the user's, so it does not animate (Motion R2).
+  const [read, setRead] = useState(false);
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (read) setSettled(true);
+  }, [read]);
 
   useEffect(() => {
     let cancelled = false;
@@ -23,6 +30,8 @@ export function useSidebarState(api: AveApi, shellWidth: number, narrow: boolean
       setChosenState(value);
     }).catch(() => {
       // Keep the width-dependent default until the user makes an explicit choice.
+    }).finally(() => {
+      if (!cancelled) setRead(true);
     });
     return () => { cancelled = true; };
   }, [api]);
@@ -31,6 +40,8 @@ export function useSidebarState(api: AveApi, shellWidth: number, narrow: boolean
     if (chosenStateRef.current === value) return;
     selectedRef.current = true;
     chosenStateRef.current = value;
+    setRead(true);
+    setSettled(true);
     setChosenState(value);
     void api.updateSettings({ system: { sidebarState: value } }).catch(() => {
       // Keep the local choice if persistence is temporarily unavailable.
@@ -38,5 +49,5 @@ export function useSidebarState(api: AveApi, shellWidth: number, narrow: boolean
   }, [api]);
 
   const sidebarState = chosenState ?? (shellWidth <= MAIN_WINDOW_MIN_WIDTH ? "hidden" : narrow ? "rail" : "expanded");
-  return { sidebarState, setSidebarState };
+  return { sidebarState, setSidebarState, restoring: !settled };
 }

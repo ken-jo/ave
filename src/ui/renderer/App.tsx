@@ -148,6 +148,7 @@ import { RemoveProjectDialog } from "./components/sidebar/RemoveProjectDialog.js
 import { formatIpcError } from "./format-ipc-error.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
+import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
 
@@ -173,7 +174,7 @@ export function App() {
   const chatGroupSessions = useMemo(() => new ChatGroupSessionRegistry(), []);
 
   // The conversation list belongs to the window, independently of tile sessions.
-  const { sessions, hiddenRoots, hasArchived, visibleSurfaceIds, refreshSessions, configureSessions } = useSessionList(api);
+  const { sessions, sessionsLoaded, hiddenRoots, hasArchived, visibleSurfaceIds, refreshSessions, configureSessions } = useSessionList(api);
 
   // Window-scoped toasts subscribe before plugin auth can emit them.
   const {
@@ -247,7 +248,7 @@ export function App() {
   const { isNarrow: sidebarNarrow, width: shellWidth } = useContainerNarrow(shellElement, {
     enter: pushThreshold, exit: pushThreshold + NARROW_DEAD_BAND_PX,
   });
-  const { sidebarState, setSidebarState } = useSidebarState(api, shellWidth, sidebarNarrow);
+  const { sidebarState, setSidebarState, restoring: sidebarRestoring } = useSidebarState(api, shellWidth, sidebarNarrow);
   const sidebarCollapsed = sidebarState === "rail";
   const sidebarHidden = sidebarState === "hidden";
   const sidebarOverlay = sidebarNarrow && sidebarState === "expanded";
@@ -2539,6 +2540,7 @@ export function App() {
                 inactivePluginCards={inactivePluginCards}
                 pluginAuthStatuses={pluginAuthStatuses}
                 sessions={sessions}
+                sessionsLoaded={sessionsLoaded}
                 hiddenRoots={hiddenRoots}
                 hasArchived={hasArchived}
                 visibleSurfaceIds={visibleSurfaceIds}
@@ -2580,6 +2582,7 @@ export function App() {
                 onRemoveProject={requestRemoveProject}
                 projects={workspaceProjects}
                 collapsed={sidebarCollapsed}
+                restoring={sidebarRestoring}
                 overlay={sidebarOverlay}
                 onToggleCollapse={() => setSidebarState(sidebarCollapsed ? "expanded" : "rail")}
                 width={sidebarWidth}
@@ -2610,7 +2613,7 @@ export function App() {
               <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
                 <main
                   data-sidebar-overlay={sidebarOverlay ? "true" : undefined}
-                  className={`ave-glass-clear relative flex min-h-0 min-w-0 flex-1 flex-col bg-background ${
+                  className={`ave-glass-clear relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas ${
                     !sidebarHidden && (sidebarCollapsed || sidebarOverlay) ? "pl-(--shell-content-lead)" : ""
                   }`}
                   // Overlay navigation retains the collapsed reserve without shrinking the canvas.
@@ -2780,6 +2783,10 @@ export function App() {
                                     the air that lines the chat group's bottom edge up with
                                     the sidebar's. */}
                                 <div ref={handleCanvasRef} className="relative h-full w-full" data-testid="pane-canvas">
+                                {/* A tile opened after the window is live (a split, a conversation opened beside) rises in
+                                    once; the tiles restored at launch are the population and stay still (Motion: card
+                                    arrives). */}
+                                <EnterScope scopeKey="pane-tiles" ids={chatGroups.groups.map((group) => group.id)}>
                                 {chatGroups.groups.map((group) => {
                                 const paneView = (chatGroups.contentById[group.id]?.view ?? "home") as InlineViewKey;
                                 return (
@@ -2850,6 +2857,7 @@ export function App() {
                                           />
                                         }
                                         focused={chatGroups.focusedId === group.id}
+                                        enterId={group.id}
                                         onFocus={() => chatGroups.focus(group.id)}
                                         onSessionDrop={(sessionId, target) =>
                                           handleSessionDrop(group.id, sessionId, target)}
@@ -2884,6 +2892,7 @@ export function App() {
                                 </div>
                                 );
                                 })}
+                                </EnterScope>
                                 {/* The boundaries sit in the shared gap the cells' half-gutters
                                     leave between tiles, so the bar's strip is exactly
                                     the gap and steals nothing from either transcript. */}

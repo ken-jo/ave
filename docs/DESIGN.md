@@ -105,9 +105,9 @@
 - Shape/radius/elevation:
   - Product cards stay at 8px radius or less unless an existing primitive requires otherwise.
   - Floating auxiliary surfaces may use 12px radius when they need clear separation.
-  - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating`, or the
-    `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`.
-    Material depth (plane, raise, sink) is a separate axis with its own roles: see [Depth](#depth).
+  - Elevation uses `--elevation-floating` or the `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never
+    Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`. A resting card, plate or pane is the depth plane and a flat edge
+    the depth hairline: material depth (plane, raise, sink) is a separate axis with its own roles, see [Depth](#depth).
   - Radii come from the scale (`rounded-sm`/`md`/`lg`, `rounded-xl` for floating surfaces) or a
     `--shape-radius-*` token; no literal `rounded-[10px]` and nothing above `rounded-xl`. An
     arbitrary radius is built from tokens alone: a token mixed with a length
@@ -150,11 +150,11 @@
     | Press (`.ave-press`) | raise→sink shadow and plate ground, 0.5px down; release springs back | down `fast`, release `base` | down `enter`; release `spring` (transform), `standard` (depth) |
     | Hover | tint, or flat→raise on a ghost | `fast` | `standard` |
     | Docked work panel, sidebar | the column takes its width in one step; the panel slides 16px and fades in, 8px out | `slow` / `base` | `spring` + `standard` / `exit` |
-    | Card arrives (message, tool group, board card, approval) | rises 8px and fades in; leaves 4px up | `base` / `fast` | `enter` / `exit` |
+    | Card arrives (message, tool group, board card, approval, a pane tile opened beside) | rises 8px and fades in; leaves 4px up; tiles restored at launch stay still | `base` / `fast` | `enter` / `exit` |
     | Popover, menu, select, tooltip (`.ave-float`) | fades and grows from 0.96 at the Radix origin, 4px from its side | `base` / `fast` (tooltip `fast`) | `enter` / `exit` |
     | Dialog (`.ave-dialog-*`) | overlay fades; content grows from 0.96, leaves to 0.98 | `base` / `fast` | `enter` / `exit` |
-    | List reorder (`<Reorder>`) | each moved item travels from its old rect; leavers exit as inert ghosts | `base` ≤ 120px, else `slow` | `spring` |
-    | Selection plate (`useSelectionPlate`) | one plate slides to the new row; text colour changes at once | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
+    | List reorder (`<Reorder>`: the sidebar's conversations and surfaces) | each moved item travels from its old rect; leavers exit as inert ghosts; a selection plate on a moving row rides the same move; a project switch or the pane bindings arriving is a new, still population | `base` ≤ 120px, else `slow` | `spring` |
+    | Selection plate (`useSelectionPlate`, `SelectionPlate`) | one convex plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row; text colour changes at once; a resized list moves it with its row, without a slide | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
     | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
     | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
@@ -166,7 +166,8 @@
       mount, unmount and loops; never chain one animation's end into the next.
     - No motion on first paint: `:root[data-motion="ready"]` is set two frames after the first commit, and every mount
       enter waits for it. A surface's first population is what was already there: a restored transcript, a session
-      switch or a reopened list does not animate (`EnterScope`, `<Reorder>`). Only arrivals after that enter, once.
+      switch or a reopened list does not animate (`EnterScope`, `<Reorder>`), and neither does a saved layout applied at
+      launch, such as the sidebar's fold (`useEnterExit`'s `still`). Only arrivals after that enter, once.
     - Never block input: nothing entering or present ignores the pointer; an exiting node is `inert`; no state waits
       on an animation.
     - Focus is never animated away: when a focused element leaves, focus moves to its successor before the exit starts.
@@ -255,9 +256,9 @@ grounds. Each one joins the solver's surface set, so every text and graphic role
 
 | Token | Light | Dark |
 |---|---|---|
-| `card` (the plane) | the scheme background, the brightest step | a step above the canvas |
-| `canvas` (the window ground) | a step below the plane | the scheme background |
-| `surface-main` (the session panel) | between the plane and the canvas | between the canvas and the plane |
+| `card` (the plane) | the scheme background, the brightest step (lifted above it where the steps need room) | a step above the main panel |
+| `canvas` (the window ground) | a step below the main panel | the scheme background (lowered below it where the steps need room) |
+| `surface-main` (the session panel) | a step between the plane and the canvas | the same |
 | `sink`, `sink-soft` | below the main panel | below the canvas |
 | `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
 | `primary-top` → `primary` | the command button's gradient | the same |
@@ -271,9 +272,16 @@ keeps three things, all tested in `schemes.test.ts`:
   opaque and on glass; they are pinned per scheme, and the depth is what backs off for them;
 - every contrast floor: every ground joins the solver's surface set, so the other text and graphic
   roles re-solve their lightness to clear it, and a role that cannot throws;
-- neighbouring grounds at least 1.06:1 apart (`sink`/`surface-main`, `card`/`canvas`,
-  `sink-soft`/`surface-main`); a recess that starts too close to the main panel steps deeper, so
-  where a scheme has little room `sink-soft` can land on `sink`.
+- neighbouring grounds at least 1.06:1 apart (`card`/`surface-main`, `surface-main`/`canvas`,
+  `card`/`canvas`, `sink`/`surface-main`, `sink-soft`/`surface-main`): the main panel sits on the canvas and the
+  planes sit beside and on the panel. The panel starts halfway between the plane and the canvas; where that leaves a
+  pair closer than a step, the free side moves: a dark shell steps the panel and then the canvas down, a light one
+  steps the panel and then the plane up. Neither direction can re-solve danger or approval, which only a lighter dark
+  ground or a darker light ground would. A recess that starts too close to the main panel steps deeper, so where a
+  scheme has little room `sink-soft` can land on `sink`. The recesses are guaranteed a step from the main panel only,
+  not from the canvas: a dark scheme whose canvas sits near black has no step left under it (github-dark's canvas is
+  1.059:1 from black), and nothing draws a recess on the canvas. A press or an input placed on the canvas takes a ground
+  that is guaranteed against it (the main panel or the plane), never the sink.
 
 The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
 allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever
@@ -312,9 +320,7 @@ Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)
 focusable element. Tailwind composes `ring-*` and `shadow-*` into one `box-shadow`, so
 `focus-visible:ring-2 ring-ring` stays a 2px foreground ring on top of any depth, and a raw element
 keeps the global 2px focus outline. A raw `box-shadow: var(--depth-*)` would silently replace the
-ring. `.ave-surface-raised` sets `box-shadow` directly from the components layer; on the two
-jump-to-latest buttons that carry it, the utilities-layer focus ring replaces it while focused.
-New code uses the depth utilities instead.
+ring.
 
 ### Depth roles
 
@@ -340,11 +346,11 @@ Adding a file to the gate needs its role row here in the same change.
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
 | `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
-| `selected` | convex | `raise` | the selected rail item, sidebar row, tree row or segmented thumb |
+| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`), and a segmented thumb |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
-| `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge (no file yet) |
-| `window-ground` | flat | `canvas` | the window ground behind the planes (no file yet) |
+| `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |
+| `window-ground` | flat | `canvas` | the window ground behind the planes: the body, the title band and the main column |
 | `card` | plane | `plane` | cards and panels |
 <!-- depth-roles:end -->
 
@@ -414,7 +420,8 @@ glance, and the frame is what answers it.
 For Ave this means the chat area is an outlined group with its own header, and the focused
 group is distinguishable by its border. This is a deliberate, narrow exception to
 "Avoid box-in-box layouts": the chat group qualifies as *a distinct repeated item* under
-principle 2, and it earns the frame precisely because it repeats.
+principle 2, and it earns the frame precisely because it repeats. The frame is the edge; inside
+it the header and the body share one flat ground with no hairline between them (see Header band).
 
 ### Group header carries title on the leading edge, actions on the trailing edge
 
@@ -513,7 +520,11 @@ What the frame owns, in order from the outside in:
   The sidebar resize handle stays 8px wide inside the list card's trailing edge,
   clear of pane content and header controls. Hidden navigation keeps the window inset.
 - **Header band.** One row, `--chrome-band-height` tall, the same height as every other
-  chrome band. The leading edge starts with the same glyph the sidebar row uses
+  chrome band. It sits on the main panel's own ground with no line under it: the header and
+  the body are one flat panel, and a drawn seam would read as a light line in a dark shell,
+  where every edge colour is lighter than the panel. Its 1px bottom border stays, transparent,
+  so the band keeps its box. A terminal's own header bar follows the same rule: it shares the
+  terminal's ground, so a line under it would only divide one field. The leading edge starts with the same glyph the sidebar row uses
   for this content, then the title; a longer description lives on the title's hover and is
   never a second line. Then the content's own actions — what the caller passes, followed by
   what the body publishes through `usePaneActions` — drawn in the same row with the same
