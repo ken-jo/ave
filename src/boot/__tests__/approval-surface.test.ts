@@ -139,7 +139,10 @@ describe("registered approval surface resolution", () => {
     { lifecycle: "renderer exit", processGone: true, reloaded: false },
     { lifecycle: "renderer exit and reload", processGone: true, reloaded: true },
     { lifecycle: "reload", processGone: false, reloaded: true },
-  ])("settles a hung former project recipient on recovery only in the same document ($lifecycle)", async ({ processGone, reloaded }) => {
+    { lifecycle: "main-frame error page", processGone: false, reloaded: false, loadFailure: "main-frame" },
+    { lifecycle: "subframe error page", processGone: false, reloaded: false, loadFailure: "subframe" },
+    { lifecycle: "uncommitted cancellation", processGone: false, reloaded: false, loadFailure: "canceled" },
+  ])("settles a hung former project recipient on recovery only in the same document ($lifecycle)", async ({ processGone, reloaded, loadFailure }) => {
     vi.useFakeTimers();
     const first = surfaceFixture();
     const second = surfaceFixture();
@@ -151,6 +154,8 @@ describe("registered approval surface resolution", () => {
     const projectRoot = getDefaultWorkspaceRoot();
     updateApprovalSurface({ kind: "attach-project", sessionId, project: { itemId: 1, projectRoot } });
     const stopTracking = trackApprovalRendererResponsiveness(first.contents);
+    const batchEvents = ["responsive", "destroyed", "render-process-gone", "did-navigate", "did-fail-provisional-load"];
+    const listenerCounts = () => batchEvents.map((event) => first.contents.listenerCount(event));
     try {
       expect(setWorkBoardProjectScope(first.contents, projectRoot)).toBe(true);
       const pending = gate.requestAndWait({ ...request(id), sessionId });
@@ -165,6 +170,7 @@ describe("registered approval surface resolution", () => {
       vi.mocked(second.contents.send).mockClear();
 
       first.contents.emit("unresponsive");
+      const countsBeforeDeferral = listenerCounts();
       setWorkBoardProjectScope(second.contents, null);
       expect(setWorkBoardProjectScope(first.contents, projectRoot)).toBe(true);
       gate.reconcileWorkBoardProjectApprovals();
@@ -175,13 +181,22 @@ describe("registered approval surface resolution", () => {
 
       if (processGone) first.contents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
       if (reloaded) first.contents.emit("did-navigate", {}, "file:///index.html", -1, "");
+      if (loadFailure === "main-frame" || loadFailure === "subframe") {
+        first.contents.emit("did-fail-provisional-load", {}, -6, "ERR_FILE_NOT_FOUND", "file:///missing.html", loadFailure === "main-frame", 1, 1);
+      }
+      if (loadFailure === "canceled") {
+        first.contents.emit("did-fail-load", {}, -3, "ERR_ABORTED", "file:///index.html", true);
+      }
+      const countsBeforeRecovery = listenerCounts();
       first.contents.emit("responsive");
       first.contents.emit("responsive");
-      if (processGone || reloaded) {
+      if (processGone || reloaded || loadFailure === "main-frame") {
         expect(first.contents.send).not.toHaveBeenCalled();
+        expect(countsBeforeRecovery).toEqual(countsBeforeDeferral);
       } else {
         expect(first.contents.send).toHaveBeenCalledExactlyOnceWith(IPC_APPROVAL_SETTLED, { requestId: id });
       }
+      expect(listenerCounts()).toEqual(countsBeforeDeferral);
       expect(gate.listPendingRendererRequests(first.contents)).toEqual([]);
     } finally {
       stopTracking();

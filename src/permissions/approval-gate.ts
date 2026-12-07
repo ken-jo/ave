@@ -1477,6 +1477,11 @@ export class ApprovalGate {
       target.off("destroyed", detach);
       target.off("render-process-gone", detach);
       target.off("did-navigate", detach);
+      target.off("did-fail-provisional-load", handleCommittedErrorPage);
+    };
+    const handleCommittedErrorPage = (_event: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean): void => {
+      // This event is emitted after an error page commits.
+      if (isMainFrame) detach();
     };
     const recover = (): void => {
       detach();
@@ -1488,6 +1493,7 @@ export class ApprovalGate {
     target.once("destroyed", detach);
     target.once("render-process-gone", detach);
     target.once("did-navigate", detach);
+    target.on("did-fail-provisional-load", handleCommittedErrorPage);
   }
 
   private hasLiveRenderer(surface: WebContents | null | undefined): surface is WebContents {
