@@ -8,7 +8,6 @@ import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import * as containerPlatform from "../../../shared/container-platform.js";
-import * as osSandbox from "../../../permissions/os-sandbox.js";
 import {
   hostFrameEvent,
   makeRegisteredHandlerInvoker,
@@ -59,18 +58,6 @@ describe("sandboxCapability platform reconciliation", () => {
     expect(handlers.has("ave:permissions:sandbox-windows-install")).toBe(false);
   });
 
-  it("includes readable and unverified profile rows in the capability snapshot", async () => {
-    setProcessPlatform("win32");
-    const warnings = [{ path: String.raw`D:\Users\tester\.ssh`, principals: ["Users", "INTERACTIVE"] as const },
-      { path: String.raw`D:\Users\tester\.aws` }];
-    const readWarnings = vi.spyOn(osSandbox, "getWindowsProfileReadDenyWarnings").mockReturnValue(warnings);
-    try {
-      await setup();
-      expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({ profileReadDenyWarnings: warnings });
-    } finally {
-      readWarnings.mockRestore();
-    }
-  });
 
   it("reports full Windows platform potential while the shell runtime is off", async () => {
     setProcessPlatform("win32");

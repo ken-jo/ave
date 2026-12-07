@@ -29,7 +29,7 @@ function privateFacts(path: string, overrides: Partial<WindowsDaclFacts> = {}): 
   return {
     exists: true, canonical: `\\\\?\\${path}`, ...identity, volumeSerialNumber: "0x0000000000000001", fileIndex: "0x0000000000000002",
     fileSystemName: "NTFS", changeTime: "0x0000000000000003", attributes: 16, reparseTag: 0, directory: true, reparseTarget: null,
-    ancestors: [], currentUserSid: ACCOUNT, elevated: false, principals: {},
+    ancestors: [], currentUserSid: ACCOUNT, elevated: false,
     dacl: { identity, owner: ACCOUNT, protected: true, nullDacl: false, aces: [{ type: 0, flags: 3, mask: FULL_CONTROL, sid: ACCOUNT }] },
     ...overrides,
   };

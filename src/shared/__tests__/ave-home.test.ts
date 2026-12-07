@@ -30,7 +30,7 @@ function nativeDescriptor(path: string, owner = OWNER_SID): windowsPathFacts.Win
   const identity = { volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001" };
   return { exists: true, canonical: resolve(path), ...identity, volumeSerialNumber: "0x0000000000000001",
     fileIndex: "0x0000000000000001", changeTime: "0x0000000000000001", attributes: 16, reparseTag: 0, reparseTarget: null, directory: true, ancestors: [],
-    currentUserSid: OWNER_SID, elevated: false, principals: {},
+    currentUserSid: OWNER_SID, elevated: false,
     dacl: { identity, owner, group: OWNER_SID, protected: true, nullDacl: false,
       aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid: OWNER_SID }] } };
 }
@@ -489,7 +489,7 @@ describe("ensureAveHomePrivate", () => {
     const { args, options } = windowsDirectoryProtectionRequest(paths);
     expect(args!.join(" ")).not.toContain(paths[0]);
     const env = (options as { env: NodeJS.ProcessEnv }).env;
-    expect(JSON.parse(env.AVE_DACL_REQUEST!)).toEqual({ paths, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000 });
+    expect(JSON.parse(env.AVE_DACL_REQUEST!)).toEqual({ paths, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
     // The system root reaches the child only inside the request, never as a second variable.
     expect(Object.keys(env).filter((name) => name.startsWith("AVE_DACL_"))).toEqual(["AVE_DACL_REQUEST"]);
   });
@@ -798,7 +798,7 @@ describe("ensureAveHomePrivate", () => {
     expect(options).toMatchObject({ timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
     const request = JSON.parse((options as { env: NodeJS.ProcessEnv }).env.AVE_DACL_REQUEST!);
     const script = (options as { input: string }).input;
-    expect(request).toEqual({ paths, claimableRuntimeRoot: runtimeRoot, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000 });
+    expect(request).toEqual({ paths, claimableRuntimeRoot: runtimeRoot, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
     expect(script).toContain('$path -eq $request.claimableRuntimeRoot');
     expect(script.indexOf("[HomeDirectoryDacl]::ClaimRuntimeRoot")).toBeLessThan(script.indexOf("[HomeDirectoryDacl]::Repair($homeHandle"));
     expect(script).toContain('string owner = Read(handle).GetOwner(typeof(SecurityIdentifier)).Value');

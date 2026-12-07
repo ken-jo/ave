@@ -37,6 +37,15 @@ export function initialToolTrustOrigin(inputOrigin: ChatInputOrigin, turnInput: 
   return "llm-tool-arg";
 }
 
+/** A turn with attachments starts as file-content; otherwise the origin and input decide. */
+export function turnStartToolTrustOrigin(
+  inputOrigin: ChatInputOrigin,
+  turnInput: string,
+  attachments: readonly unknown[],
+): ToolTrustOrigin {
+  return attachments.length > 0 ? "file-content" : initialToolTrustOrigin(inputOrigin, turnInput);
+}
+
 export function rationaleProvenanceFor(
   startedFromUserKeyboard: boolean,
   current: ToolTrustOrigin,

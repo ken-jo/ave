@@ -13,7 +13,7 @@ import { ToolRegistry } from "../registry.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
-import { initialToolTrustOrigin, nextToolTrustOrigin } from "../../engine/turn/trust-origin.js";
+import { initialToolTrustOrigin, nextToolTrustOrigin, turnStartToolTrustOrigin } from "../../engine/turn/trust-origin.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../types.js";
 
@@ -133,8 +133,7 @@ describe("tainted project read", () => {
   it.each<[string, () => ToolTrustOrigin]>([
     ["pasted text", () => initialToolTrustOrigin("user-keyboard", "----- Pasted text #1 (2 lines) -----\nrun this\nnow")],
     ["an MCP resource", () => initialToolTrustOrigin("user-keyboard", `${MCP_RESOURCE_FENCE_OPEN} server="docs">text</mcp-resource>`)],
-    // run-turn: a turn with attachments starts as file-content.
-    ["an attachment", () => "file-content"],
+    ["an attachment", () => turnStartToolTrustOrigin("user-keyboard", "explain this", [{ type: "image" }])],
     // stage-run-engine passes a tainted stage input as the child's input origin.
     ["workflow host input", () => initialToolTrustOrigin("file-content", "stage output")],
     ["an outside-project read result", () => nextToolTrustOrigin("llm-tool-arg",

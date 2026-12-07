@@ -2,7 +2,7 @@ import type { PermissionEvaluationContext } from "../../types.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { t } from "../../../../i18n/runtime.js";
 import { categoryLabel, ReviewRow } from "./PermissionDecisionCard.js";
-import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
+import { displayHostPath, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 
 // One path per line: a hidden character or a line break inside a path is spelled, so a row is always one whole path.
 function formatList(values: readonly string[], emptyText: string): string {
@@ -14,7 +14,7 @@ export function formatEvaluationLimits(context?: PermissionEvaluationContext): s
   return [
     `policy=${context.policyMode}`,
     `headless=${context.headless ? "yes" : "no"}`,
-    `cwd=${context.executionCwd}`,
+    `cwd=${displayHostPath(context.executionCwd)}`,
     `allowedDirectories=${context.allowedDirectories.length}`,
   ].join(" · ");
 }

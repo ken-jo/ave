@@ -19,13 +19,45 @@ export function resolveConversationTitle(
       const metadata = meta as Record<string, unknown>;
       if (metadata.resumesInterruptedTurn === true || metadata.hostInjectionId !== undefined || metadata.subAgentReport !== undefined) continue;
     }
-    lastContent = unwrapStagedText(content, translate).replace(/\s+/g, " ").trim();
+    lastContent = ownWords(unwrapStagedText(content, translate)).replace(/\s+/g, " ").trim();
     if (role === "user") lastUser = lastContent;
   }
   const transcriptTitle = truncateCodePoints(lastUser || lastContent, CONVERSATION_TITLE_MAX_CHARS);
   return sessionDisplayTitle(session.sessionId,
     session.title || transcriptTitle || session.routineTitle
       || translate("be_memoryManager.sessionTitleShort", { id: session.sessionId.slice(0, 8) }), translate);
+}
+
+// The composer writes each paste as this header, exactly as many lines as it counts, then the end marker.
+const PASTED_HEADER_RE = /^----- Pasted text #(\d+) \((\d+) lines\) -----$/;
+
+// The composer's chip for the same paste, as the chat row shows it.
+const PASTED_CHIP_RE = /\[Pasted text #\d+(?:\s+\+\d+\s+lines)?\]/g;
+
+/** A title names what the person typed; pasted text counts only when there is nothing else, and never its markers. A paste
+ * spans the line count its header states, so an end marker inside the pasted text cannot end it early; a block that does not
+ * close where its count says leaves everything after its header pasted. */
+export function ownWords(text: string): string {
+  const lines = text.split("\n");
+  const typed: string[] = [];
+  const pasted: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    const header = PASTED_HEADER_RE.exec(line);
+    if (!header) {
+      typed.push(line);
+      continue;
+    }
+    const count = Number(header[2]);
+    if (lines[index + 1 + count] !== `----- end Pasted text #${header[1]} -----`) {
+      pasted.push(lines.slice(index + 1).join("\n"));
+      break;
+    }
+    pasted.push(lines.slice(index + 1, index + 1 + count).join("\n"));
+    index += count + 1;
+  }
+  const own = typed.join("\n").replace(PASTED_CHIP_RE, " ");
+  return own.trim() ? own : pasted.join(" ");
 }
 
 /** A staged envelope reads as its title (or, for `body`, its text) and an empty one as its kind's label, never as its provenance tag; other text is returned as is. */

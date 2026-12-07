@@ -1341,14 +1341,6 @@ export function PermissionsTab({
                 : extensionTrustStatus === "error" ? t("permissionsTab.windowsExtensionTrustRevokeError") : ""}</p>
             </div>
           ) : null}
-          {(sandboxCapability?.profileReadDenyWarnings ?? []).map(({ path, principals }) => (
-            <p key={path} data-testid="os-sandbox-windows-profile-read-deny-warning" role="alert"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning">
-              {principals?.length
-                ? t("permissionsTab.osSandboxWindowsProfileReadDenyReadable", { path, principals: principals.join(", ") })
-                : t("permissionsTab.osSandboxWindowsProfileReadDenyUnverified", { path })}
-            </p>
-          ))}
           {windowsHomePrivacyError ? (
             <div
               data-testid="os-sandbox-windows-home-privacy-error"

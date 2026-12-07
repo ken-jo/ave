@@ -204,6 +204,14 @@ describe("NotificationService — routing decision", () => {
     });
   });
 
+  it("records a markdown answer as a one-line plain preview", () => {
+    const win = makeMockWindow({ focused: false });
+    const svc = createService(win, () => { throw new Error("notification backend unavailable"); }, {  });
+    svc.deliver({ kind: "system", title: "Done", body: ["**Ave 요약 (5줄)**", "1. **종합** 브라우저", "```ts", "run()", "```"].join("\n") });
+    expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(IPC_NOTIFICATION_TOAST,
+      expect.objectContaining({ body: "Ave 요약 (5줄) 종합 브라우저 run()" }));
+  });
+
   it("retains an unfocused history recipient without accepting a failed OS delivery", () => {
     const win = makeMockWindow({ focused: false });
     const svc = createService(win, () => { throw new Error("notification backend unavailable"); }, {  });

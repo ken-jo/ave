@@ -90,8 +90,12 @@ export function useInstalledContent(): InstalledContentView {
   return useSyncExternalStore(subscribeInstalledContent, () => current, () => current);
 }
 
-export function useMarketplaceContentRecoveryRequired(): boolean {
-  return useSyncExternalStore(subscribeInstalledContent, () => current.marketplaceRecoveryPackages !== undefined, () => false);
+/** "packages" when named packages are withheld; "inventory" when the inventory is held without naming any package. */
+export function useMarketplaceContentRecovery(): "packages" | "inventory" | undefined {
+  return useSyncExternalStore(subscribeInstalledContent, () => {
+    const packages = current.marketplaceRecoveryPackages;
+    return packages === undefined ? undefined : packages.length > 0 ? "packages" : "inventory";
+  }, () => undefined);
 }
 
 /** @internal test-only reset. */

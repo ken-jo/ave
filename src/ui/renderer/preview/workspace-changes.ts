@@ -1,4 +1,5 @@
 import { countFileChangeLines } from "../../../shared/file-change-counts.js";
+import { drivePathKey } from "../../../shared/project-identity.js";
 import type { TurnChangeReview, TurnReviewDecision, TurnReviewError, TurnReviewFile } from "../../../shared/turn-change-review.js";
 import { isFileChangeOperation, type ChatPreviewTarget, type WorkspaceFileItem } from "./preview-targets.js";
 
@@ -39,7 +40,8 @@ export function workspaceFilePath(path: string, workspaceRoot?: string): string 
   let source = path.replace(/\\/g, "/");
   const root = workspaceRoot?.replace(/\\/g, "/");
   if (!/^(?:\/|[a-zA-Z]:\/)/.test(source) && root) source = `${root}/${source}`;
-  const prefix = source.startsWith("/") ? "/" : /^[a-zA-Z]:\//.test(source) ? source.slice(0, 3) : "";
+  // One spelling per drive: hosts hand out both "d:/" and "D:/".
+  const prefix = source.startsWith("/") ? "/" : /^[a-zA-Z]:\//.test(source) ? source.slice(0, 3).toUpperCase() : "";
   const segments: string[] = [];
   for (const part of source.slice(prefix.length).split("/")) {
     if (!part || part === ".") continue;
@@ -50,7 +52,7 @@ export function workspaceFilePath(path: string, workspaceRoot?: string): string 
 }
 function displayPath(path: string, workspaceRoot?: string): string {
   const root = workspaceRoot ? workspaceFilePath(workspaceRoot).replace(/\/$/, "") : undefined;
-  if (root && path.startsWith(`${root}/`)) return path.slice(root.length + 1);
+  if (root && drivePathKey(path)?.startsWith(`${drivePathKey(root)}/`)) return path.slice(root.length + 1);
   return /^(?:\/|[a-zA-Z]:\/)/.test(path) ? `…/${path.slice(path.lastIndexOf("/") + 1)}` : path;
 }
 /** One derived view joins session artifacts and their existing diff targets with the host's latest-turn capture. */

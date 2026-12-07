@@ -46,7 +46,6 @@ import type { PluginCardSummary, PluginUiExtension } from "../types.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
 import type { SessionListQuery } from "../../../shared/session-lookup.js";
 import type { ProjectIdentity, ProjectSelection } from "../../../shared/project-identity.js";
-import { projectRootEquals } from "../../../shared/project-identity.js";
 import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
@@ -893,11 +892,7 @@ export function Sidebar({
   // adjacency warning answered in the list, then a switch to the project. A refused add is reported, because the dialog
   // closing looks the same whether the folder was added or refused; a cancel is the user's own decision and says nothing.
   const { pendingWarning, addFolder, confirmPendingFolder, cancelPendingFolder } = useAddProjectFolder();
-  const projectsRef = useRef(allProjectList);
-  projectsRef.current = allProjectList;
   const applyAddOutcome = useCallback(async (add: () => Promise<AddProjectFolderOutcome>): Promise<void> => {
-    // The add refreshes the list before it resolves, so "already open" is read from the list as it was before the pick.
-    const before = projectsRef.current;
     const outcome = await add();
     if (outcome.status === "failed") {
       onProjectError?.("add", outcome.error);
@@ -909,9 +904,8 @@ export function Sidebar({
       return;
     }
     if (outcome.status !== "added") return;
-    const root = outcome.added;
-    const alreadyOpen = before.some((project) => projectRootEquals(project.projectRoot, root));
-    onProjectAdded(root, alreadyOpen);
+    // Main judges "already open" when it persists the pick; the list here can change while the dialog is open.
+    onProjectAdded(outcome.added, outcome.alreadyListed);
   }, [collapsed, onToggleCollapse, onProjectAdded, onProjectError]);
   const addFlow = useMemo<SidebarAddFlow>(() => ({
     pendingWarning,
@@ -1240,8 +1234,9 @@ export function Sidebar({
         // order.
         tabIndex={overlayOpen ? -1 : undefined}
         // The card takes its width in one step — a width that changes every frame re-lays-out the whole canvas beside it — and
-        // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3).
-        className={`ave-glass-tint ave-surface-raised ${cardExiting ? "animate-exit-start" : "ave-anim-slide-in-start"} relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none`}
+        // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3). Exiting, it fades out of flow beside the rail, so
+        // the navigation's box is the rail from the moment the list folds and surfaces placed beside it need not wait the exit.
+        className={`ave-glass-tint ave-surface-raised ${cardExiting ? "animate-exit-start absolute inset-y-0 left-[calc(100%+var(--shell-card-gap))]" : "ave-anim-slide-in-start relative"} flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none`}
         style={{
           width: `${renderedWidth}px`,
           maxWidth: overlayOpen ? maxWidth ?? `calc(100vw - ${SHELL_GUTTER * 2}px)` : undefined,

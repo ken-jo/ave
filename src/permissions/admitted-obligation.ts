@@ -22,7 +22,7 @@ const log = createLogger("admitted-obligation");
 type ObjectIdentity = Readonly<{ volumeSerial: string; fileId: string }>;
 type ObligationKind = "file" | "dir" | "missing";
 export type Polarity = Readonly<{ effect: "allow" | "deny"; access: "read" | "write" | "lookup" }>;
-type Principal = "srt-sandbox" | "mxc" | "host-lookup";
+type Principal = "os-sandbox" | "mxc" | "host-lookup";
 export type ObligationPurpose =
   | "sandbox-config" | "per-exec" | "worker-grant" | "mxc-launch"
   | "shell-cwd" | "pm-cwd-identity" | "git-pin" | "preview";

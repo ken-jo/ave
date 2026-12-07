@@ -94,7 +94,7 @@ export async function simulatedWindowsPathFacts(actual: typeof PathFacts, native
     readWindowsDacls: (paths, options) => process.platform !== "win32"
       ? actual.readWindowsDacls(paths, options) : paths.map(path => {
         const row = walked(path);
-        return { ...row, currentUserSid: sid, elevated: false, principals: {},
+        return { ...row, currentUserSid: sid, elevated: false,
           dacl: row.exists ? { identity: { volumeSerial: row.volumeSerial!, fileId: row.fileId! },
             owner: sid, protected: true, nullDacl: false, aces: [{ type: 0, flags: 0, mask: 0x1f01ff, sid }] } : null,
           ...(options?.content ? { contentHex: row.exists && !row.directory ? readFileSync(path).toString("hex") : null } : {}) };

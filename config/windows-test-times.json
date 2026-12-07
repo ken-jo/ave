@@ -1697,7 +1697,6 @@
     "src/shared/__tests__/windows-path-facts-transport.test.ts": 336,
     "src/shared/__tests__/windows-path-facts.test.ts": 381,
     "src/shared/__tests__/windows-powershell-env.test.ts": 1065,
-    "src/shared/__tests__/windows-read-deny-evidence.test.ts": 905,
     "src/shared/__tests__/windows-system-path.test.ts": 20,
     "src/shared/__tests__/work-board-lifecycle.test.ts": 9,
     "src/shared/__tests__/workflow-template-output.test.ts": 7,

@@ -73,16 +73,41 @@ describe("provider error diagnostics", () => {
     expect(diagnostics.providerCode).toBeUndefined();
   });
 
-  it("redacts short key shapes from the provider reason it shows", () => {
-    const raw = "Upstream 429: key sk-or-v1-abc rejected (Authorization: Bearer tok.123), retry with api_key=k1 or key=k2 for the monkey=ok task-sk-free";
+  function shownReason(raw: string): string {
     const diagnostics = extractProviderErrorDiagnostics({
       statusCode: 429,
       responseBody: JSON.stringify({ error: { message: "Provider returned error", metadata: { raw } } }),
     });
-    const shown = diagnostics.providerReason?.message ?? "";
-    for (const secret of ["sk-or-v1-abc", "tok.123", "k1", "k2"]) expect(shown).not.toContain(secret);
-    expect(shown).toContain("Upstream 429: key");
-    expect(shown).toContain("monkey=ok task-sk-free");
     expect(diagnostics.providerReason?.statusCode).toBe(429);
+    return diagnostics.providerReason?.message ?? "";
+  }
+
+  it.each([
+    ["a short sk- key", "Upstream 429: key sk-or-v1-abc rejected for monkey=ok task-sk-free", "sk-or-v1-abc", ["Upstream 429: key", "monkey=ok task-sk-free"]],
+    ["an Authorization header", "monkey=ok first; Authorization: Bearer tok.123", "tok.123", ["monkey=ok first;"]],
+    ["an api_key assignment", "task-sk-free then api_key=k1", "k1", ["task-sk-free then api_key="]],
+    ["a JSON api_key field", 'bad body {"api_key":"jsonSecret1"}', "jsonSecret1", ["bad body"]],
+    ["an api_key colon form", "rejected api_key: colonSecret2", "colonSecret2", ["rejected api_key:"]],
+    ["an x-api-key header", "rejected x-api-key: headerSecret3", "headerSecret3", ["rejected x-api-key:"]],
+    ["an auth_token assignment", "expired auth_token=authSecret4", "authSecret4", ["expired auth_token="]],
+    ["a refresh_token assignment", "expired refresh_token=refreshSecret5", "refreshSecret5", ["expired refresh_token="]],
+    ["a short AIza key", "API key AIzaShort6 is invalid", "AIzaShort6", ["API key", "is invalid"]],
+    ["a numeric access_token", "max_tokens: 100 but access_token: 123456789012", "123456789012", ["max_tokens: 100 but access_token:"]],
+    ["a short refresh_token", "max_tokens=5 refresh_token=abc", "abc", ["max_tokens=5 refresh_token="]],
+    ["a numeric id_token", "bad id_token: 4242424242", "4242424242", ["bad id_token:"]],
+  ])("redacts %s from the provider reason it shows", (_label, raw, secret, kept) => {
+    const shown = shownReason(raw);
+    expect(shown).not.toContain(secret);
+    for (const text of kept) expect(shown).toContain(text);
+  });
+
+  it.each([
+    "Missing bearer token in request",
+    "Hot partition key=tenant-7 throttled",
+    "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens",
+    "Invalid 'max_output_tokens': integer below minimum value.",
+    "max_completion_tokens=4096 exceeds the limit; input_tokens: 1,200,000 and token_count: 12_000",
+  ])("keeps provider prose %j intact", (raw) => {
+    expect(shownReason(raw)).toBe(raw);
   });
 });

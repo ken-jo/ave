@@ -136,7 +136,7 @@ export interface ApprovalRuleSave {
   readonly pattern?: string;
 }
 
-export type ShellExactRuleUnavailable = "one-shot" | "runtime-evaluation" | "executable-unverified";
+export type ShellExactRuleUnavailable = "one-shot" | "runtime-evaluation" | "executable-unverified" | "shell-builtin";
 
 /** A shell card's rule context (bash and PowerShell, Plan B and explicit host included). Each save stores `exactRule` (allow) or `denyRule` (Always deny) unless the person edits it; the host derives both from the live command and never takes them from the renderer. */
 export interface ShellRuleApproval {
@@ -244,12 +244,20 @@ export type UserApprovalVerdict = RiskLevel;
 
 
 /** Resolve the host-sealed risk level used by exact permission decisions. Approval surfaces use this same function when they hand a live request to Settings. Keeping the fallback here prevents renderer wording or a missing reviewer verdict from drifting away from the host snapshot.
+ * A secret-pattern match raises a low result to medium.
  * Order: reviewer verdict, then the host-computed rule-classifier verdict (attached to unreviewed shell asks, so `ls` is LOW and `npm test` MEDIUM rather than a blanket HIGH), then the category fallback (`shell=high`; fail closed when no verdict was computed; `read=low`, else medium). */
 export function resolveUserApprovalVerdict(input: {
   reviewerVerdict?: { level?: unknown };
   ruleVerdict?: { level?: unknown };
   toolCategory?: string;
+  reasonDetail?: { secretPattern?: string };
 }): UserApprovalVerdict {
+  const level = baseApprovalVerdict(input);
+  // A path that matched a secret pattern is never presented, or remembered, as low risk.
+  return level === "low" && input.reasonDetail?.secretPattern !== undefined ? "medium" : level;
+}
+
+function baseApprovalVerdict(input: Parameters<typeof resolveUserApprovalVerdict>[0]): UserApprovalVerdict {
   const reviewed = input.reviewerVerdict?.level;
   if (reviewed === "low" || reviewed === "medium" || reviewed === "high") {
     return reviewed;

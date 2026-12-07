@@ -216,6 +216,21 @@ describe("the boot pass", () => {
     expect(h.input.publishUpdates).toHaveBeenCalledWith([manual("calendar", "2.0.0")]);
   });
 
+  it("carries why an install needs approval to start unisolated, and on which platform, to the renderer", async () => {
+    const report: BootInstallReport = {
+      ...EMPTY_REPORT,
+      failed: [{ key: { kind: "plugin", name: "meeting", source: "ave" }, message: "refused", consentRequired: "home-privacy-unverified" }],
+    };
+    const h = harness({ service: { applyBootInstalls: vi.fn(async () => ({ report, notice: { forYou: [], required: [], unmanaged: [], lostGrants: [], revoked: [], autoUpdated: [] } })) } });
+
+    await startMarketplaceBackground(h.input).started;
+
+    const platform = process.platform === "win32" || process.platform === "darwin" ? process.platform : "linux";
+    expect(h.input.publishStatus).toHaveBeenLastCalledWith({
+      phase: "complete", installed: [], failed: [{ id: "meeting", error: "refused", consentRequired: { cause: "home-privacy-unverified", platform } }],
+    });
+  });
+
   it("reports a discovery that throws as the boot pass failing, skips the boot installs, and records the attempt", async () => {
     const h = harness({
       service: {
@@ -231,6 +246,24 @@ describe("the boot pass", () => {
     expect(h.input.publishStatus).toHaveBeenLastCalledWith({ phase: "error", message: "state file unreadable" });
     expect(h.service.applyBootInstalls).not.toHaveBeenCalled();
     expect(h.lastStatus().discovery).toMatchObject({ result: "error", lastAttemptAt: new Date(T0).toISOString(), lastSuccessAt: null });
+  });
+
+  it("marks a boot pass stopped by a file held for review so the renderer leads to the review", async () => {
+    const h = harness({
+      service: {
+        discover: vi.fn(async () => {
+          throw new MarketplaceError("SOURCE_LOCAL_DATA_DAMAGED", "state.json of source ave is waiting for review", {
+            detail: { reason: "pending-review", sourceId: "ave" },
+          });
+        }),
+      },
+    });
+
+    await startMarketplaceBackground(h.input).started;
+
+    expect(h.input.publishStatus).toHaveBeenLastCalledWith({
+      phase: "error", message: "state.json of source ave is waiting for review", reason: "pending-review",
+    });
   });
 
   it("publishes what enforcement removed as a notice of its own", async () => {

@@ -19,3 +19,21 @@ export function registerProjectListRefresh(refresh: Refresh): () => void {
 export async function refreshProjectLists(): Promise<void> {
   await current?.();
 }
+
+/** The app shell switches to a folder a surface added (or found already listed) and says so; a surface without the shell's
+ * own callback reports the add here. */
+type Added = (projectRoot: string, alreadyOpen: boolean) => void;
+
+let added: Added | null = null;
+
+/** Register the shell's add handler. Returns the unregister. */
+export function registerProjectAdded(handler: Added): () => void {
+  added = handler;
+  return () => {
+    if (added === handler) added = null;
+  };
+}
+
+export function reportProjectAdded(projectRoot: string, alreadyOpen: boolean): void {
+  added?.(projectRoot, alreadyOpen);
+}

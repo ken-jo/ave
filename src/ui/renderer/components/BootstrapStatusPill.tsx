@@ -10,6 +10,8 @@ export interface BootstrapStatusPillProps {
   status: AppBootstrapStatus | null;
   onDismiss: () => void;
   onRetry: () => void;
+  /** Opens Settings > Permissions: its top reviews held files, its OS sandbox section installs isolation. */
+  onOpenPermissions: (section?: "permissions-os-sandbox") => void;
 }
 
 /** Long error strings (multi-line tarball failures) stay hover-sized. */
@@ -21,6 +23,7 @@ export function BootstrapStatusPill({
   status,
   onDismiss,
   onRetry,
+  onOpenPermissions,
 }: BootstrapStatusPillProps): React.ReactElement | null {
   const { t } = useTranslation();
   if (!status) return null;
@@ -36,6 +39,26 @@ export function BootstrapStatusPill({
         ariaLabel={t("bootstrapStatusPill.installing")}
         disabled
         testId="bootstrap-status-pill"
+      />
+    );
+  }
+
+  if (status.phase === "error" && status.reason === "pending-review") {
+    // A retry fails again until the file is reviewed, so the pill leads to the review instead.
+    const title = t("bootstrapStatusPill.pendingReview", {
+      tabPermissions: t("settingsContent.tabPermissions"),
+      homeTrustTitle: t("permissionsTab.homeTrustTitle"),
+    });
+    return (
+      <ToolbarStatusPill
+        tone="destructive"
+        icon={AlertTriangle}
+        label={t("bootstrapStatusPill.pillPendingReview")}
+        title={title}
+        ariaLabel={title}
+        onClick={() => onOpenPermissions()}
+        testId="bootstrap-status-pill"
+        secondaryAction={dismissAction(t, onDismiss)}
       />
     );
   }
@@ -64,6 +87,35 @@ export function BootstrapStatusPill({
         ariaLabel={`${t("bootstrapStatusPill.dismissNotification")} ${skippedTitle}`}
         onClick={onDismiss}
         testId="bootstrap-status-pill"
+      />
+    );
+  }
+
+  const consent = status.failed.map((item) => item.consentRequired);
+  if (consent.length > 0 && consent.every((item) => item !== undefined)) {
+    // Retrying now cannot supply the approval; the next boot tries again. The fix is the home repair when the folder's privacy
+    // is unverified, and OS isolation for this platform otherwise. Failures with different causes share one generic text.
+    const keys = new Set(consent.map((item) => item?.cause === "home-privacy-unverified" ? "bootstrapStatusPill.consentRequiredHomePrivacy"
+      : item?.cause === "readiness-deadline" ? "bootstrapStatusPill.consentRequiredReadinessDeadline"
+        : item?.platform === "win32" ? "bootstrapStatusPill.consentRequiredNoBackendWindows"
+          : item?.platform === "darwin" ? "bootstrapStatusPill.consentRequiredNoBackendMac" : "bootstrapStatusPill.consentRequiredNoBackendLinux"));
+    const home = keys.has("bootstrapStatusPill.consentRequiredHomePrivacy");
+    const key = keys.size === 1 ? [...keys][0] : "bootstrapStatusPill.consentRequiredMixed";
+    const title = t(key, {
+      names: status.failed.map((item) => item.id).join(", "),
+      tabPermissions: t("settingsContent.tabPermissions"),
+      homeTrustTitle: t("permissionsTab.homeTrustTitle"),
+    });
+    return (
+      <ToolbarStatusPill
+        tone="destructive"
+        icon={AlertTriangle}
+        label={t("bootstrapStatusPill.pillConsentRequired")}
+        title={title}
+        ariaLabel={title}
+        onClick={() => (home ? onOpenPermissions() : onOpenPermissions("permissions-os-sandbox"))}
+        testId="bootstrap-status-pill"
+        secondaryAction={dismissAction(t, onDismiss)}
       />
     );
   }
@@ -118,13 +170,17 @@ function FailurePill({
       ariaLabel={`${t("bootstrapStatusPill.pillRetryAriaLabel")} ${title}`}
       onClick={onRetry}
       testId="bootstrap-status-pill"
-      secondaryAction={{
-        icon: X,
-        title: t("bootstrapStatusPill.dismissNotification"),
-        ariaLabel: t("bootstrapStatusPill.dismissNotification"),
-        onClick: onDismiss,
-        testId: "bootstrap-status-dismiss",
-      }}
+      secondaryAction={dismissAction(t, onDismiss)}
     />
   );
+}
+
+function dismissAction(t: (key: string) => string, onDismiss: () => void) {
+  return {
+    icon: X,
+    title: t("bootstrapStatusPill.dismissNotification"),
+    ariaLabel: t("bootstrapStatusPill.dismissNotification"),
+    onClick: onDismiss,
+    testId: "bootstrap-status-dismiss",
+  };
 }

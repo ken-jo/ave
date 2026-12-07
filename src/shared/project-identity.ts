@@ -96,6 +96,14 @@ export function projectRootKey(value: unknown): string | undefined {
   return isWindowsRoot ? normalized.toLowerCase() : normalized;
 }
 
+/** A path as the side panel compares it: forward slashes, no trailing slash and an upper-case drive letter; nothing else folds. */
+export function drivePathKey(value: unknown): string | undefined {
+  const path = trimmedString(value);
+  if (!path) return undefined;
+  const normalized = path.replace(/\\/g, "/").replace(/\/+$/g, "") || "/";
+  return /^[a-z]:/.test(normalized) ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : normalized;
+}
+
 export function projectRootEquals(left: unknown, right: unknown): boolean {
   const leftKey = projectRootKey(left);
   const rightKey = projectRootKey(right);

@@ -533,7 +533,7 @@ async function readPinnedSnapshot(root: string, id: string, use: SourceDataUse =
     if (input.status === "absent") return null;
     if (input.status === "untrusted" && use === "trusted") {
       throw new MarketplaceError("SOURCE_LOCAL_DATA_DAMAGED", `snapshot ${pinnedCommit}.json of source ${id} is waiting for review`, {
-        detail: { reason: "snapshot-unreadable", sourceId: id },
+        detail: { reason: "pending-review", sourceId: id },
       });
     }
     text = input.bytes.toString("utf8");

@@ -19,6 +19,7 @@ function installApi() {
     permission: {
       recentlyDeniedList: vi.fn(async () => ({ ok: true as const, entries: [], total: 0 })),
       onRecentlyDeniedChanged: vi.fn(() => () => undefined),
+      onHomeTrustReviewChanged: vi.fn(() => () => undefined),
       egressGrantsList: vi.fn(async () => ({ ok: true as const, grants: [] })),
       egressGrantRevoke: vi.fn(async () => ({ ok: true as const })),
       getMode: vi.fn(async () => ({ mode: "auto" })),

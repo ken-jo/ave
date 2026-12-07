@@ -82,6 +82,7 @@ function renderSidebar(
     ok: true;
     roots?: { path: string; isDefault: boolean }[];
     added?: string;
+    alreadyListed?: boolean;
     requiresAcknowledgement?: boolean;
     pendingPath?: string;
     ackToken?: string;
@@ -851,6 +852,32 @@ describe("Sidebar project section add-project context menu", () => {
     }
   });
 
+  // "Already open" is main's answer when it persists the pick. The projects before the dialog are what the sidebar saw when
+  // it opened; the shell's list gains the added folder before the add resolves, as `refreshProjectLists` guarantees.
+  const gamma = { projectRoot: "C:\\Users\\example\\workspace\\ave-project\\gamma", projectName: "gamma" };
+  it.each<[string, Parameters<typeof Sidebar>[0]["projects"], boolean]>([
+    ["a new folder", projects, false],
+    ["a folder already in the projects", [...projects, gamma], true],
+    ["a listed folder while the projects are still undefined", undefined, true],
+    ["a folder dropped in while the dialog is open", projects, true],
+    ["a folder removed while the dialog is open, then picked", [...projects, gamma], false],
+  ])("tells the switch whether %s was already open", async (_label, before, alreadyListed) => {
+    const onProjectAdded = vi.fn();
+    const { getByTestId, emitNativeContextCommand, rerenderSidebar, pickRoot, restore } = renderSidebar({
+      sessions: [], projects: before, onProjectAdded,
+      onRefreshProjects: () => rerenderSidebar({ projects: [...projects, gamma] }),
+    });
+    try {
+      pickRoot.mockResolvedValueOnce({ ok: true, roots: [{ path: gamma.projectRoot, isDefault: false }], added: gamma.projectRoot, alreadyListed });
+      fireEvent.contextMenu(await waitFor(() => getByTestId("sidebar-sections")));
+      emitNativeContextCommand("project.add");
+      await waitFor(() => expect(onProjectAdded).toHaveBeenCalledTimes(1));
+      expect(onProjectAdded).toHaveBeenCalledWith(gamma.projectRoot, alreadyListed);
+    } finally {
+      restore();
+    }
+  });
+
   it("surfaces a refused add instead of leaving the right-click a no-op", async () => {
     const onRefreshProjects = vi.fn();
     const onProjectError = vi.fn();
@@ -1291,10 +1318,14 @@ describe("Sidebar rail", () => {
       expect(card.inert).toBe(true);
       expect(card.className).toContain("animate-exit-start");
       expect(card.className).not.toContain("ave-anim-slide-in-start");
+      // Out of flow while it fades: the navigation's box is already the rail.
+      expect(card.classList).toContain("absolute");
+      expect(card.classList).not.toContain("relative");
       endAnimation(card);
       expect(queryByTestId("sidebar-card")).toBeNull();
       rerenderSidebar({ collapsed: false });
       expect(getByTestId("sidebar-card").className).toContain("ave-anim-slide-in-start");
+      expect(getByTestId("sidebar-card").classList).toContain("relative");
       expect(getByTestId("sidebar-card")).not.toHaveAttribute("data-motion-exiting");
     } finally {
       restore();

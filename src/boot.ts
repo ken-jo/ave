@@ -91,7 +91,7 @@ import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing
 import { getAveAppVersion } from "./shared/app-version.js";
 import { ensureAveHomePrivate, aveHome, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
 import { migrateAveHomeConfiguration } from "./shared/ave-home-configuration.js";
-import { evaluateAveHomeTrustAtBoot } from "./shared/ave-home-trust.js";
+import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
 import { ensureAveScratchDir, removeAveScratchDirIfEmpty } from "./shared/ave-scratch.js";
 import {
@@ -243,7 +243,7 @@ export async function bootstrap(
   if (homePrivacy.enforcement === "none") setAveHomeConfigurationRefusedAtBoot(homePrivacy.home);
   for (const diagnostic of configurationDiagnostics) log.warn(`boot: ${diagnostic}`);
   // Before any loader or boot-time writer: which home inputs Ave can vouch for this run. A pending verdict forces confinement.
-  const homeTrust = evaluateAveHomeTrustAtBoot(homePrivacy.home);
+  const homeTrust = evaluateAveHomeTrustAtBoot(homePrivacy.home, homePrivacy.enforcement === "win32-dacl" ? homePrivacy.staleScan : undefined);
   recordBootPhase("home-trust");
 
   // The application-owned scratch directory the agent may stage work in
@@ -879,6 +879,8 @@ export async function bootstrap(
     pluginRuntime.listPluginIds().length,
     ctx.mcpManager.listServers().filter((s) => s.status === "connected").length,
   );
+  // A stale-inheritance scan stopped at its boot time limit finishes once boot is done, off its path, and feeds the content review.
+  void finishAveHomeInheritanceScan().catch((error: unknown) => log.warn(`boot: the Ave folder inheritance scan failed: ${String(error)}`));
 
   // Watcher telemetry consumer — plugin-emitted watcher poll events are
   // appended to ~/.ave/logs/watcher-poll.jsonl. This is the pre-metrics

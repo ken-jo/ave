@@ -27,8 +27,10 @@ function install(first: AveHomeTrustReviewView | null, after: AveHomeTrustReview
   const homeTrustReview = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(after);
   const homeTrustApprove = vi.fn(async () => ({ ok: true, approved: 1 }));
   const homeTrustRemove = vi.fn(async () => ({ ok: true }));
-  (window as unknown as { ave: unknown }).ave = { permission: { homeTrustReview, homeTrustApprove, homeTrustRemove } };
-  return { homeTrustReview, homeTrustApprove, homeTrustRemove };
+  const changed = new Set<() => void>();
+  const onHomeTrustReviewChanged = vi.fn((cb: () => void) => { changed.add(cb); return () => { changed.delete(cb); }; });
+  (window as unknown as { ave: unknown }).ave = { permission: { homeTrustReview, homeTrustApprove, homeTrustRemove, onHomeTrustReviewChanged } };
+  return { homeTrustReview, homeTrustApprove, homeTrustRemove, changed: () => { for (const cb of changed) cb(); } };
 }
 
 describe("HomeContentReview", () => {
@@ -37,6 +39,15 @@ describe("HomeContentReview", () => {
     const { container } = render(<HomeContentReview />);
     await waitFor(() => expect(api.homeTrustReview).toHaveBeenCalled());
     expect(container.querySelector('[data-testid="home-trust-review"]')).toBeNull();
+  });
+
+  it("re-reads the review when main says it changed, so a row found after boot appears without reopening it", async () => {
+    const api = install(review({ rows: [] }), review());
+    render(<HomeContentReview />);
+    await waitFor(() => expect(api.homeTrustReview).toHaveBeenCalledTimes(1));
+    expect(screen.queryAllByTestId("home-trust-row")).toHaveLength(0);
+    await act(async () => { api.changed(); });
+    await waitFor(() => expect(screen.getAllByTestId("home-trust-row")).toHaveLength(2));
   });
 
   it("shows each row with its reason and masked summary, and offers Approve only where allowed", async () => {
@@ -99,6 +110,27 @@ describe("HomeContentReview", () => {
     expect(homeTrustRepairAccess).toHaveBeenCalledWith("snap-1", "memories/MEMORY.md");
     await screen.findByTestId("home-trust-access-repaired");
     expect(screen.getAllByTestId("home-trust-repair-access")).toHaveLength(1);
+  });
+
+  it("names the whole-folder row and its entries, with a repair and no removal", async () => {
+    const folder = { key: ".", path: "/home/u/.ave", kind: "entry", reason: "foreign-read", approvable: false, scope: "home", summary: "sessions, audit" } as const;
+    install(review({ rows: [folder] }));
+    render(<HomeContentReview />);
+    const row = await screen.findByTestId("home-trust-row");
+    expect(row.textContent).toContain(t("permissionsTab.homeTrustWholeFolder"));
+    expect(row.textContent).toContain("sessions, audit");
+    expect(screen.getByTestId("home-trust-repair-access")).toBeTruthy();
+    expect(screen.queryByTestId("home-trust-remove")).toBeNull();
+  });
+
+  it("offers a repair for a whole-folder row whose scan could not read every entry", async () => {
+    const folder = { key: ".", path: "/home/u/.ave", kind: "entry", reason: "inheritance-unchecked", approvable: false, scope: "home" } as const;
+    install(review({ rows: [folder] }));
+    render(<HomeContentReview />);
+    const row = await screen.findByTestId("home-trust-row");
+    expect(row.textContent).toContain(t("permissionsTab.homeTrustReasonInheritanceUnchecked"));
+    expect(screen.getByTestId("home-trust-repair-access")).toBeTruthy();
+    expect(screen.queryByTestId("home-trust-remove")).toBeNull();
   });
 
   it("says why nothing can be reviewed while config/ requires recovery", async () => {

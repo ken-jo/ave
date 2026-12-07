@@ -1,3 +1,4 @@
+import { drivePathKey } from "../../../shared/project-identity.js";
 import { isFileChangeOperation, type WorkspaceFileItem } from "./preview-targets.js";
 import { workspaceFilePath, type WorkspaceChangeFile, type WorkspaceFileFilter } from "./workspace-changes.js";
 
@@ -20,8 +21,16 @@ export function normalizeWorkspaceTreePath(path: string, root: string | null): s
   return workspaceFilePath(path, root ?? undefined);
 }
 
+// Hosts spell a drive letter either way; the rest of a path compares as written.
+function samePath(left: string, right: string): boolean {
+  const leftKey = drivePathKey(left);
+  return leftKey !== undefined && leftKey === drivePathKey(right);
+}
+
 function within(root: string, path: string): boolean {
-  return path === root || path.startsWith(`${root.replace(/\/$/, "")}/`);
+  const rootKey = drivePathKey(root);
+  const pathKey = drivePathKey(path);
+  return rootKey !== undefined && pathKey !== undefined && (pathKey === rootKey || pathKey.startsWith(`${rootKey.replace(/\/$/, "")}/`));
 }
 
 /** Overlay known session paths onto bounded directory listings without reading unopened folders. */
@@ -90,14 +99,14 @@ export function buildWorkspaceTree({
       continue;
     }
     let parent = path.slice(0, path.lastIndexOf("/"));
-    while (parent && activeRoot && parent !== activeRoot && within(activeRoot, parent)) {
+    while (parent && activeRoot && !samePath(parent, activeRoot) && within(activeRoot, parent)) {
       ensure(parent, "directory");
       parent = parent.slice(0, parent.lastIndexOf("/"));
     }
   }
   const rootNodes: WorkspaceTreeNode[] = [];
   for (const node of nodes.values()) {
-    if (node.outside || !activeRoot || !within(activeRoot, node.path) || node.path === activeRoot) continue;
+    if (node.outside || !activeRoot || !within(activeRoot, node.path) || samePath(node.path, activeRoot)) continue;
     const parentPath = node.path.slice(0, node.path.lastIndexOf("/"));
     const parent = nodes.get(parentPath);
     if (parent?.type === "directory") parent.children.push(node);

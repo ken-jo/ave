@@ -2,6 +2,7 @@ import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-di
 import {
   canonicalizePathForMatch,
   createAdmissionDeniedPathMatcher,
+  createPathCanonicalizer,
   createSensitivePathMatcher,
   isAdmissionDeniedPath,
   isSensitivePath,
@@ -28,15 +29,17 @@ export function admissionDeniedFilePattern(path: string, effect: PathEffect = "r
 }
 
 /**
- * Reusable file path predicates. Resolved policy anchors are shared within the current locality decision.
+ * Reusable file path predicates. Resolved policy anchors, and the lookups behind them, are shared within the current
+ * locality decision.
  */
 export function createFilePathPolicy(effect: PathEffect = "read", options: { keyMaterialByName?: boolean } = {}): {
   sensitive: (path: string) => string | null;
   admissionDenied: (path: string) => string | null;
 } {
+  const canonicalize = createPathCanonicalizer();
   return {
-    sensitive: asSpelledThenResolved(createSensitivePathMatcher(effect, undefined, undefined, options)),
-    admissionDenied: asSpelledThenResolved(createAdmissionDeniedPathMatcher(effect)),
+    sensitive: asSpelledThenResolved(createSensitivePathMatcher(effect, undefined, canonicalize, options)),
+    admissionDenied: asSpelledThenResolved(createAdmissionDeniedPathMatcher(effect, undefined, canonicalize)),
   };
 }
 

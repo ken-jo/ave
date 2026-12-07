@@ -1454,7 +1454,7 @@ export function ToolApprovalContent({
                   <p className="text-dense text-muted-foreground" data-testid="approval-shell-outside-sandbox">{tHook("toolApprovalDialog.shellOutsideSandbox")}</p>
                 ) : null}
                 <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-rule-scope-target">
-                    {tHook("toolApprovalDialog.shellScopeProjectTarget", { root: shellRule.projectRoot })}
+                    {tHook("toolApprovalDialog.shellScopeProjectTarget", { root: displayHostPath(shellRule.projectRoot) })}
                   </p>
                 {/* An -EncodedCommand payload is shown as the script it runs; the host checked that text, and no rule covers it. */}
                 {shellRule.decodedCommands?.map((decoded, index) => (

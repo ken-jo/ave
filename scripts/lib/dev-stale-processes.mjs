@@ -25,3 +25,28 @@ export function parseWindowsProcessList(text) {
     commandLine: typeof row.CommandLine === "string" ? row.CommandLine : null,
   }));
 }
+
+/**
+ * Pick this checkout's leftover dev processes: Electron main processes running its main entry with this profile, other than
+ * `keepPid`, and local-indexer workers of its workspace. Electron's `--type=` helpers are left out: stopping a main
+ * process stops its tree, and a helper that exits with it is not a failure.
+ */
+export function staleDevProcesses(processes, { mainEntryPath, userDataDir, localIndexerWorkspace, keepPid }) {
+  const main = mainEntryPath.toLowerCase();
+  const profile = userDataDir.toLowerCase();
+  const workspace = localIndexerWorkspace?.toLowerCase();
+  return processes.filter((entry) => {
+    const commandLine = (entry.commandLine ?? "").toLowerCase();
+    if (entry.pid === keepPid) return false;
+    if (entry.name.toLowerCase() === "electron.exe") {
+      return commandLine.includes(main) && commandLine.includes(profile) && !commandLine.includes("--type=");
+    }
+    return workspace !== undefined && commandLine.includes("local_indexer_worker.py") && commandLine.includes(workspace);
+  });
+}
+
+/** The targets still running after a stop: same PID and name in the later listing. */
+export function survivingProcesses(targets, processesAfter) {
+  const running = new Set(processesAfter.map((entry) => `${entry.pid}:${entry.name.toLowerCase()}`));
+  return targets.filter((entry) => running.has(`${entry.pid}:${entry.name.toLowerCase()}`));
+}

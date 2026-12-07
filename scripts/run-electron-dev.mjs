@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, watch, copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { waitForAllFirstBuilds } from "./lib/dev-watcher-gate.mjs";
 import { devRunnerExitCode, shouldRelaunchDevChild } from "./lib/dev-relaunch-policy.mjs";
-import { parseWindowsProcessList, staleDevLaunchers } from "./lib/dev-stale-processes.mjs";
+import { parseWindowsProcessList, staleDevLaunchers, staleDevProcesses, survivingProcesses } from "./lib/dev-stale-processes.mjs";
 import { ensureGeneratedAssets } from "./lib/generated-assets.mjs";
 import { resolveBuildAssets } from "./lib/build-assets.mjs";
 import { ensureElectronNativeModules } from "./lib/electron-native-modules.mjs";
@@ -22,48 +22,11 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import electronPath from "electron";
 
-const psQuote = (value) => `'${String(value).replace(/'/g, "''")}'`;
-
-const devElectronVars = (userDataDir) => [
-  `$userDataDir = ${psQuote(userDataDir)}`,
-  `$mainEntryPath = ${psQuote(mainOutput)}`,
-];
-// Electron main processes of this checkout and profile; callers add their own PID filter.
-const devElectronTargets = (pidFilter = "") =>
-  `$targets = @(Get-CimInstance Win32_Process -Filter "Name = 'electron.exe'" | Where-Object { ${pidFilter}$_.CommandLine -like "*$mainEntryPath*" -and $_.CommandLine -like "*$userDataDir*" })`;
-
-// Runs one cleanup script and logs its "<key>=<count> pids=..." result unless nothing was killed.
-function runWindowsDevCleanup(name, reported, script) {
-  try {
-    const result = spawnSync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ["$ErrorActionPreference = 'SilentlyContinue'", ...script].join("; ")],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv() },
-    );
-    // Error text must not be logged as a successful cleanup.
-    if (result.error) {
-      log("electron", `${name} skipped: ${result.error.message}`);
-      return;
-    }
-    if (typeof result.status === "number" && result.status !== 0) {
-      const detail = (`${result.stderr ?? ""}` || `${result.stdout ?? ""}`).trim()
-        || `exit code ${result.status}`;
-      log("electron", `${name} failed: ${detail}`);
-      return;
-    }
-    const output = `${result.stdout ?? ""}`.trim();
-    if (output && !/^\w+=0\b/.test(output)) log("electron", `${reported} (${output})`);
-  } catch (err) {
-    log("electron", `${name} skipped: ${err.message}`);
-  }
-}
-
 // Concurrent sessions opt out of both the stale cleanup and the duplicate prune.
 const devCleanupDisabled = () => process.env.AVE_DEV_NO_CLEANUP === "1" || process.env.AVE_DEV_NO_CLEANUP === "true";
 
-// Launchers of this checkout (matched by absolute script path; checkout basenames can collide) other than this one and its
-// ancestors: `bun run dev` starts the launcher under a node wrapper whose command line names the same script.
-function stopStaleWindowsDevLaunchers() {
+/** Every Windows process with its command line, or undefined (logged) when the listing fails. */
+function listWindowsProcesses(name) {
   const listed = spawnSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
@@ -71,16 +34,35 @@ function stopStaleWindowsDevLaunchers() {
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv(), maxBuffer: 64 * 1024 * 1024 },
   );
   if (listed.error || listed.status !== 0) {
-    log("electron", `stale launcher cleanup skipped: ${listed.error?.message ?? `exit code ${listed.status}`}`);
-    return;
+    log("electron", `${name} skipped: ${listed.error?.message ?? `exit code ${listed.status}`}`);
+    return undefined;
   }
-  let processes;
   try {
-    processes = parseWindowsProcessList(`${listed.stdout ?? ""}`);
+    return parseWindowsProcessList(`${listed.stdout ?? ""}`);
   } catch (err) {
-    log("electron", `stale launcher cleanup skipped: ${err.message}`);
-    return;
+    log("electron", `${name} skipped: ${err.message}`);
+    return undefined;
   }
+}
+
+// Stop each target's tree, then judge by what is still running: taskkill also reports helpers that exited with their
+// parent, which is not a failure.
+function stopDevProcesses(name, reported, targets) {
+  if (targets.length === 0) return;
+  for (const target of targets) spawnSync("taskkill", ["/PID", String(target.pid), "/T", "/F"], { stdio: "ignore" });
+  const pidList = (entries) => entries.map((entry) => `${entry.name}:${entry.pid}`).join(",");
+  const after = listWindowsProcesses(name);
+  const survivors = after === undefined ? [] : survivingProcesses(targets, after);
+  const stopped = targets.filter((target) => !survivors.includes(target));
+  if (stopped.length > 0) log("electron", `${reported} (pids=${pidList(stopped)})`);
+  if (survivors.length > 0) log("electron", `${name}: still running after taskkill (pids=${pidList(survivors)})`);
+}
+
+// Launchers of this checkout (matched by absolute script path; checkout basenames can collide) other than this one and its
+// ancestors: `bun run dev` starts the launcher under a node wrapper whose command line names the same script.
+function stopStaleWindowsDevLaunchers() {
+  const processes = listWindowsProcesses("stale launcher cleanup");
+  if (processes === undefined) return;
   const launcherScriptPath = resolve(repoRoot, "scripts", "run-electron-dev.mjs");
   const stale = staleDevLaunchers(processes, { selfPid: process.pid, launcherScriptPath });
   for (const launcher of stale) spawnSync("taskkill", ["/PID", String(launcher.pid), "/T", "/F"], { stdio: "ignore" });
@@ -96,20 +78,12 @@ function cleanupStaleWindowsDevProcesses(userDataDir) {
   const normalizedUserDataDir = String(userDataDir || "").trim();
   if (!normalizedUserDataDir) return;
   stopStaleWindowsDevLaunchers();
-  runWindowsDevCleanup("stale process cleanup", "cleaned stale dev processes", [
-    ...devElectronVars(normalizedUserDataDir),
-    `$localIndexerWorkspace = ${psQuote(resolve(repoRoot, ".local-indexer-workspace"))}`,
-    "$killedPids = @()",
-    devElectronTargets(),
-    "$targets += Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*local_indexer_worker.py*' -and $_.CommandLine -like \"*$localIndexerWorkspace*\" }",
-    "$targets = @($targets | Group-Object ProcessId | ForEach-Object { $_.Group[0] })",
-    "foreach ($target in $targets) {",
-    // Kill the tree so stale children cannot survive the launcher.
-    "  taskkill /PID $target.ProcessId /T /F | Out-Null",
-    "  $killedPids += \"$($target.Name):$($target.ProcessId)\"",
-    "}",
-    "Write-Output (\"killed=\" + $killedPids.Count + \" pids=\" + ($killedPids -join ','))",
-  ]);
+  const processes = listWindowsProcesses("stale process cleanup");
+  if (processes === undefined) return;
+  stopDevProcesses("stale process cleanup", "cleaned stale dev processes", staleDevProcesses(processes, {
+    mainEntryPath: mainOutput, userDataDir: normalizedUserDataDir,
+    localIndexerWorkspace: resolve(repoRoot, ".local-indexer-workspace"),
+  }));
 }
 
 function pruneDuplicateMainElectronProcesses(userDataDir, keepPid) {
@@ -117,17 +91,10 @@ function pruneDuplicateMainElectronProcesses(userDataDir, keepPid) {
   const normalizedUserDataDir = String(userDataDir || "").trim();
   const keep = Number(keepPid || 0);
   if (!normalizedUserDataDir || !Number.isFinite(keep) || keep <= 0) return;
-  runWindowsDevCleanup("duplicate main prune", "pruned duplicate electron main instances", [
-    `$keepPid = ${keep}`,
-    ...devElectronVars(normalizedUserDataDir),
-    devElectronTargets("$_.ProcessId -ne $keepPid -and "),
-    "$prunedPids = @()",
-    "foreach ($target in $targets) {",
-    "  taskkill /PID $target.ProcessId /T /F | Out-Null",
-    "  $prunedPids += $target.ProcessId",
-    "}",
-    "Write-Output (\"pruned=\" + $prunedPids.Count + \" pids=\" + ($prunedPids -join ','))",
-  ]);
+  const processes = listWindowsProcesses("duplicate main prune");
+  if (processes === undefined) return;
+  stopDevProcesses("duplicate main prune", "pruned duplicate electron main instances",
+    staleDevProcesses(processes, { mainEntryPath: mainOutput, userDataDir: normalizedUserDataDir, keepPid: keep }));
 }
 
 function parseMsEnv(name, fallbackMs) {
