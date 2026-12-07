@@ -16,7 +16,14 @@ export interface Registration {
   gitdir: string;
 }
 
+export interface PendingStageRemoval {
+  name: string;
+  id: FolderId;
+  repo: boolean;
+}
+
 export interface StageEntry {
+  pendingRemoval?: PendingStageRemoval;
   /** False while the folder is being made; such a folder is made again. */
   ready: boolean;
   attempt: number;
@@ -103,6 +110,8 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
     : commit(ref.oid) && ref.creation === undefined))) return false;
   if (!Object.entries(value.registrations).every(([key, entry]) => (key === JOIN_DIR || isStageId(key)) && isObject(entry) && absolute(entry.admin) && isFolderId(entry.id, ADMIN_MARK) && absolute(entry.gitdir))) return false;
   return Object.entries(value.stages).every(([id, entry]) => isStageId(id) && isObject(entry) && typeof entry.ready === "boolean" && Number.isInteger(entry.attempt)
+    && optional(entry.pendingRemoval, pending => isObject(pending) && pending.name === stageDirName(id)
+      && isFolderId(pending.id) && pending.id === entry.dir && typeof pending.repo === "boolean" && entry.ready === false)
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { isCommittedAtomicWriteError } from "../../lib/atomic-file.js";
 import { createLogger } from "../../lib/logger.js";
 import { isSensitivePath } from "../../permissions/sensitive-paths.js";
 import { aveHome, getAveHomePrivacyFailure } from "../../shared/ave-home.js";
@@ -11,10 +12,11 @@ import { isStageId } from "../template-graph.js";
 import { type NameReader, plainFolderIgnore, projectFoldsCase } from "./folder-ignore.js";
 import { createHostGit, type HostGit, HostGitError } from "./host-git.js";
 import { type FolderId, holdDir, type NodeId, type OwnedDir, OwnedFsError, type Pin, realDirId, realWithin, type SourceRoot } from "./owned-fs.js";
+import { createStageRemovalRetry } from "./stage-removal-retry.js";
 import type { JoinConflict } from "./shipped-shapes.js";
 import type { RemovedRunProject, RunRef, StageWorkspaceProvider, WORKSPACE_REFUSALS } from "./stage-workspace.js";
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
-import { isRecordFilePath, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
+import { isRecordFilePath, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, type PendingStageRemoval, recordFits, type Registration, runFolderOf, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
@@ -63,7 +65,9 @@ const nul = (text: string): string[] => text.split(NUL).filter(entry => entry !=
 const chunked = <T>(items: readonly T[], size = 200): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
 
 /** Stage workspaces under `<aveHome>/worktrees`: a git worktree per stage for a git project, a seeded plain folder otherwise. */
-export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}): StageWorkspaceProvider {
+export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}): StageWorkspaceProvider & { dispose(): void } {
+  const removals = createStageRemovalRetry();
+  let disposed = false;
   const git = options.git ?? createHostGit();
   const plainCeiling = options.plainCeiling === undefined ? undefined : realpathSync.native(options.plainCeiling);
   const sensitive = options.sensitive ?? ((path: string) => isSensitivePath(path, "read") !== null);
@@ -152,7 +156,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const file = chain === null ? null : readRunFile({ runRoot, ...chain });
       if (chain === null || file === null || file.runId !== run.runId || file.itemId !== run.itemId) continue;
       roots.set(slug, runRoot);
-      return { runRoot, file, ...chain, ...liveOf(file, run.projectRoot) };
+      const at = { runRoot, file, ...chain, ...liveOf(file, run.projectRoot) };
+      if (at.live !== undefined) schedulePendingRemovals(at);
+      return at;
     }
     return null;
   }
@@ -613,16 +619,36 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   async function removeStage(at: Held, stageId: string, repo = true): Promise<void> {
     const { file } = at;
     const name = stageDirName(stageId);
-    const dir = file.stages[stageId]?.dir;
+    const entry = file.stages[stageId];
+    const dir = entry?.dir;
+    if (entry?.pendingRemoval !== undefined) throw new Error("stage workspace removal is pending");
     if (repo && file.kind === "git") {
       await assertRepository(at);
       if (dir !== undefined) await recordRegistration(at, stageId, at.run.child(name, dir));
       const registration = file.registrations[stageId];
       if (registration !== undefined) ownRegistration(at, stageId, registration);
     }
-    await at.run.remove(name, dir);
+    const identity = dir ?? at.run.entryId(name);
+    try {
+      await at.run.remove(name, identity);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (entry !== undefined && identity !== undefined && (code === "EBUSY" || code === "ENOTEMPTY" || code === "EPERM")) {
+        entry.ready = false;
+        entry.sealed = false;
+        entry.dir = identity;
+        entry.pendingRemoval = { name, id: identity, repo };
+        try {
+          writeRunFile(at, file);
+        } catch (writeError) {
+          if (isCommittedAtomicWriteError(writeError)) schedulePendingRemovals(at);
+          throw writeError;
+        }
+        schedulePendingRemovals(at);
+      }
+      throw error;
+    }
     // Written before the registration goes: a folder made at the name after a stop is then none the run made, whatever id it got.
-    const entry = file.stages[stageId];
     if (entry?.dir !== undefined) {
       entry.ready = false;
       delete entry.dir;
@@ -631,6 +657,49 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (repo) await removeRegistration(at, stageId);
     delete file.stages[stageId];
     writeRunFile(at, file);
+  }
+
+  function schedulePendingRemovals(seen: Held): void {
+    for (const [stageId, entry] of Object.entries(seen.file.stages)) {
+      const pending = entry.pendingRemoval;
+      if (pending === undefined) continue;
+      const key = JSON.stringify([seen.runRoot, ownerOf(seen.file), stageId, pending.id]);
+      removals.schedule(key, () => serial(seen.file.runId, async () => {
+        if (disposed) return true;
+        if (seen.project.entryId(basename(seen.runRoot)) !== seen.run.id) return true;
+        const file = readRunFile(seen);
+        if (file === null) return false;
+        if (ownerOf(file) !== ownerOf(seen.file)) return true;
+        const current = file.stages[stageId]?.pendingRemoval;
+        if (current === undefined || current.id !== pending.id) return true;
+        return retryStageRemoval({ ...seen, file }, stageId, current);
+      }).catch((error: unknown) => {
+        log.warn("deferred stage workspace removal could not finish (run=%s, stage=%s): %s", seen.file.runId, stageId, (error as Error).message);
+        return false;
+      }));
+    }
+  }
+
+  async function retryStageRemoval(at: Held, stageId: string, pending: PendingStageRemoval): Promise<boolean> {
+    const identity = at.run.entryId(pending.name);
+    if (identity !== undefined && identity !== pending.id) {
+      delete at.file.stages[stageId]?.pendingRemoval;
+      writeRunFile(at, at.file);
+      log.warn("deferred stage workspace removal dropped because its identity changed (run=%s, stage=%s)", at.file.runId, stageId);
+      return true;
+    }
+    if (pending.repo && at.file.kind === "git") {
+      if (at.live === undefined) return false;
+      await assertRepository(at);
+      const registration = at.file.registrations[stageId];
+      if (registration !== undefined) ownRegistration(at, stageId, registration);
+    }
+    if (disposed) return true;
+    await at.run.remove(pending.name, pending.id, "verify-reparse");
+    if (pending.repo) await removeRegistration(at, stageId);
+    delete at.file.stages[stageId];
+    writeRunFile(at, at.file);
+    return true;
   }
 
   async function prepareGit(at: Held, stage: TemplateStage, held: OwnedDir, isCurrent: () => boolean): Promise<Refusal | null> {
@@ -1267,7 +1336,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
    * `whole`: every level under `worktrees` was listed, but for the files found where a folder would be: a file holds no run. `unread`: the names of the run folders that hold no record the host reads, in
    * lower case as a run's own name is, since a volume that folds case finds a run's folder under any spelling of it; a run that is
    * not among `runs` has no folder when its name is not among these either. */
-  function recordedRuns(): { runs: Held[]; whole: boolean; unread: Set<string> } {
+  function recordedRuns(warnUnreadable = true): { runs: Held[]; whole: boolean; unread: Set<string> } {
     const found: Held[] = [];
     const unread = new Set<string>();
     let whole = true;
@@ -1297,7 +1366,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
             const file = readRunFile({ runRoot, project, run });
             if (file !== null) { found.push({ runRoot, file, project, run }); continue; }
             unread.add(slug.toLowerCase());
-            if (!unreadable.has(runRoot)) {
+            if (warnUnreadable && !unreadable.has(runRoot)) {
               unreadable.add(runRoot);
               log.warn("a folder under worktrees holds no record of its own and is left as it is: %s/%s", name, slug);
             }
@@ -1332,7 +1401,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   /** Takes the whole run apart, and remembers the one that was left whole. */
   async function dropWhole(current: Held, root: RemovedRunProject | undefined, live: string | undefined, output: "keep" | "drop", recover = false): Promise<void> {
     leftWhole.delete(current.runRoot);
-    const left = await releaseIn({ ...current, ...liveOf(current.file, live) }, "all", output, recover);
+    const at = { ...current, ...liveOf(current.file, live) };
+    if (at.live !== undefined) schedulePendingRemovals(at);
+    const left = await releaseIn(at, "all", output, recover);
     if (root !== undefined && left?.every(entry => entry.side === "unverified") === true) leftWhole.set(current.runRoot, { owner: ownerOf(current.file), root });
   }
 
@@ -1387,6 +1458,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const selected = await options.removable?.().catch(() => undefined);
     for (const seen of recordedRuns().runs) {
       const { runId, itemId } = seen.file;
+      const live = liveOf(seen.file, projects?.get(runId));
+      if (live.live !== undefined) schedulePendingRemovals({ ...seen, ...live });
       if (active.has(runId)) {
         // A run that goes on keeps its stages and its output; what a stop during a seeding left of the ignore matcher still goes.
         await serial(runId, async () => {
@@ -1415,5 +1488,18 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
   };
 
-  return { open, prepare, seal, integrate, openJoinFolder, release, discard, sweep };
+  const startupHome = aveHome();
+  const startup = setTimeout(() => {
+    if (aveHome() !== startupHome) return;
+    for (const seen of recordedRuns(false).runs) schedulePendingRemovals(seen);
+  }, 0);
+  startup.unref();
+  return {
+    open, prepare, seal, integrate, openJoinFolder, release, discard, sweep,
+    dispose() {
+      disposed = true;
+      clearTimeout(startup);
+      removals.dispose();
+    },
+  };
 }

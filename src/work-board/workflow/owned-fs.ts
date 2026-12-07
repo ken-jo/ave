@@ -3,6 +3,7 @@ import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, linkSync,
 import { type FileHandle, open } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { replaceStagedFile } from "../../lib/atomic-file.js";
+import { pinWindowsPaths } from "../../shared/windows-path-facts.js";
 
 /**
  * Every host change under a run folder goes through here. A folder is held by its device and file id, made one component at a time, and
@@ -122,6 +123,16 @@ function unlinkEntry(path: string | Buffer): void {
   }
 }
 
+/** The native pin classifies even reparse tags the runtime reports as ordinary directories. */
+function windowsReparsePoint(path: string | undefined, stat: BigIntStats): boolean {
+  if (path === undefined) return false;
+  const [facts] = pinWindowsPaths([path]);
+  if (facts?.exists !== true || facts.volumeSerialNumber === null || facts.fileIndex === null
+    || BigInt(facts.volumeSerialNumber) !== stat.dev || BigInt(facts.fileIndex) !== stat.ino) {
+    throw new OwnedFsError("changed", "the entry could not be verified for removal");
+  }
+  return facts.reparseTag !== 0 || (facts.attributes & 0x400) !== 0;
+}
 export interface SourceRoot { readonly path: string; readonly id: NodeId }
 
 /** One level of a chain: `own` checks that level alone, `check` every level from the root down. */
@@ -195,7 +206,7 @@ export interface OwnedDir {
   /** Hash a regular file by identity without following links. Undefined for a missing or non-file entry. */
   hashFile(name: string): { sha256: string; size: number } | undefined;
   /** Removes one entry and everything below it without following a link. With `expect`, only while the entry is what that id names. */
-  remove(name: string, expect?: FolderId): Promise<void>;
+  remove(name: string, expect?: FolderId, reparse?: "verify-reparse"): Promise<void>;
   removeSelfIfEmpty(): boolean;
 }
 
@@ -410,24 +421,31 @@ class Dir implements OwnedDir {
     }
   }
 
-  async remove(name: string, expect?: FolderId): Promise<void> {
+  async remove(name: string, expect?: FolderId, reparse?: "verify-reparse"): Promise<void> {
     const path = join(this.path, entryName(name));
     this.check();
     const stat = stats(path);
     if (stat === undefined) return;
     if (expect !== undefined && !isRecorded(path, stat, expect)) throw new OwnedFsError("changed", "the entry is not the one that was recorded");
-    await this.removeEntry(Buffer.from(path), stat, { own: () => this.own(), check: () => this.check() });
+    let windowsPath: string | undefined;
+    if (reparse === "verify-reparse" && process.platform === "win32") {
+      // Resolve aliases above the held root. The native walk still checks every component below it.
+      let root: Dir = this;
+      while (root.parent !== undefined) root = root.parent;
+      windowsPath = join(realpathSync.native(root.path), relative(root.path, path));
+    }
+    await this.removeEntry(Buffer.from(path), stat, { own: () => this.own(), check: () => this.check() }, reparse === "verify-reparse", windowsPath);
   }
 
   /** One removal system call, repeated a few times while the entry is busy; `act` checks before it acts. `level` holds the entry. */
-  private async retried(path: Buffer, level: Level, act: () => void): Promise<void> {
+  private async retried(path: Buffer, level: Level, act: () => void, canChmod?: (stat: BigIntStats) => boolean): Promise<void> {
     let writable = false;
     for (let attempt = 0; ; attempt += 1) {
       try { act(); return; } catch (error) {
         const code = codeOf(error);
         if (code === "ENOENT") return;
         const stat = code === "EPERM" && !writable ? stats(path) : undefined;
-        if (stat?.isFile() === true && stat.nlink === 1n) {
+        if (stat?.isFile() === true && stat.nlink === 1n && canChmod?.(stat) !== false) {
           // A read-only file. One with a second name is left as it is: the mode is the other name's too.
           writable = true;
           level.own();
@@ -443,12 +461,19 @@ class Dir implements OwnedDir {
 
   /** Below a held folder every name is taken as the bytes it was listed as: one an agent wrote need not be text, and read as text it
    * would name another entry, or none. */
-  private async removeEntry(path: Buffer, stat: BigIntStats, parent: Level): Promise<void> {
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+  private async removeEntry(path: Buffer, stat: BigIntStats, parent: Level, verifyReparse: boolean, windowsPath?: string): Promise<void> {
+    const link = stat.isSymbolicLink() || (stat.isDirectory() && windowsReparsePoint(windowsPath, stat));
+    if (!stat.isDirectory() || link) {
       await this.retried(path, parent, () => {
         parent.own();
-        if (stat.isSymbolicLink()) unlinkEntry(path); else unlinkSync(path);
-      });
+        if (verifyReparse) {
+          parent.check();
+          const current = stats(path);
+          if (current === undefined) return;
+          if (idOf(current) !== idOf(stat)) throw new OwnedFsError("changed", "the entry is not the one that was recorded");
+        }
+        if (link) unlinkEntry(path); else unlinkSync(path);
+      }, verifyReparse ? found => !link && idOf(found) === idOf(stat) && !windowsReparsePoint(windowsPath, found) : undefined);
       return;
     }
     const id = idOf(stat);
@@ -468,7 +493,7 @@ class Dir implements OwnedDir {
       // On Windows a folder name that ends in a dot or a space would be another entry.
       if (found.isDirectory() && process.platform === "win32" && (entry.at(-1) === 0x2e || entry.at(-1) === 0x20)) throw new OwnedFsError("not-plain", "not a single name");
       own();
-      await this.removeEntry(at, found, level);
+      await this.removeEntry(at, found, level, verifyReparse, windowsPath === undefined ? undefined : join(windowsPath, entry.toString()));
     }
     await this.retried(path, parent, () => {
       level.check();

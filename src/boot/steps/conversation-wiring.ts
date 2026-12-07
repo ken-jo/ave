@@ -564,6 +564,9 @@ export async function wireConversation(
   const unattendedEffects = createToolEffectResolver(ctx.toolRegistry);
   permissionManager.setUnattendedToolEffectResolver(unattendedEffects);
   const observeWorkflowSkills = ctx.host.desktop ? observeWorkflowSkillMemory(workBoardStore, skillMemory) : undefined;
+  const workflow = workflowEngineExtensions(workBoardStore, ctx.workflowTemplateStore, permissionManager,
+    governedWorkflowOutput(toolRegistry, conversationLoop.toolExecutor, approvalGate, id => ctx.mcpManager.transportEndpoint(id)), unattendedEffects);
+  ctx.disposeStageWorkspaces = workflow.workspace.dispose;
   const workBoardEngine: WorkBoardEngine = createWorkBoardEngine({
     store: workBoardStore,
     skillMemory,
@@ -588,8 +591,7 @@ export async function wireConversation(
     // Persist each run’s conversations so context survives restart and accumulates across reruns.
     transcriptStorage: workBoardStorage,
     workflow: {
-      ...workflowEngineExtensions(workBoardStore, ctx.workflowTemplateStore, permissionManager,
-        governedWorkflowOutput(toolRegistry, conversationLoop.toolExecutor, approvalGate, id => ctx.mcpManager.transportEndpoint(id)), unattendedEffects),
+      ...workflow,
       resolveProjectRoot: (projectRoot) => {
         const resolved = resolveAuthorizedWorkspaceProject(projectRoot);
         return resolved.authorized && resolved.project ? resolved.project.projectRoot : null;
