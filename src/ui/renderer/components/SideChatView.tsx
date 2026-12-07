@@ -369,7 +369,7 @@ function SideChatSession({
   // The side loop runs no local slash commands, so a missing credential blocks the field outright — there is no keyless "/"
   // path to keep open.
   const composerInputDisabled = !attachmentInputsReady || runtimeUnavailable || hasApiKey === false;
-  const composerSendDisabled = composerInputDisabled || draftHasUnsupportedAttachment || approvalHead !== null;
+  const composerSendDisabled = composerInputDisabled || draftHasUnsupportedAttachment;
   const hasDraft = draft.trim().length > 0 || attachments.length > 0;
   const composedDraft = useMemo(
     () => composeOutgoing({ raw: draft.trim(), attachments, activePreset: null }),
@@ -713,7 +713,6 @@ function SideChatSession({
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
                 onSend={handleBottomSend}
-                isStopDisabled={approvalHead !== null}
                 onCancel={flushQueueAsUserMessage}
               />
             </div>

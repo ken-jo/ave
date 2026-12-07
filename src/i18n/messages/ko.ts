@@ -461,7 +461,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "app.mcpResourceTemplateCancel": "취소",
   "app.mcpPromptClipped": "MCP 프롬프트 \"{name}\" 가 호스트에서 잘렸습니다 — 서버가 돌려준 내용 일부는 포함되지 않았습니다.",
   "app.mcpPromptFailed": "MCP 프롬프트 \"{name}\" 를 실행하지 못했습니다.",
-  "app.promptHeldByApproval": "대기 중인 승인에 먼저 답해 주세요. 프롬프트는 보내지 않았습니다.",
   "app.routineFailedSummary": "루틴 실행 실패: {error}",
   "app.errorCannotOpenPluginWindow": "오류: 익스텐션 창을 열 수 없습니다.",
   "app.errorCannotOpenPluginWindowDetail": "오류: 익스텐션 창을 열 수 없습니다. {error}",

@@ -197,27 +197,3 @@ describe("approval card conversation line", () => {
     expect(cardsNaming(container, "mcp-prompt:docs")).toBe(1);
   });
 });
-
-describe("picker prompts while an approval holds the turn", () => {
-  it("does not send a plugin prompt over the parked turn", async () => {
-    const turn = deferred<{ ok: true }>();
-    const { container, api, emitApproval, chooseDynamicMenuItem } = await renderApp({ hasApiKey: true, nativeContextMenu: true });
-    const prompt = { id: "agent-plugin:writer-plugin:draft", packageName: "writer-plugin", version: "1.0.0", name: "draft",
-      description: "Draft a note", body: "Draft a note" };
-    api.listPersonaPrompts.mockResolvedValue({ prompts: [], templates: [prompt] } as never);
-    api.chatSend.mockImplementationOnce(async () => turn.promise);
-    await submitChatMessage(container, "Clean the scratch folder");
-    await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      emitApproval(approvalRequest({ id: "parked", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "bash",
-        toolCategory: "shell", args: { command: "Remove-Item ./scratch" }, createdAt: Date.now() }));
-    });
-    await screen.findByTestId("approval-conversation");
-    const trigger = container.querySelector(testIdSelector(TEST_IDS.slashPickerTrigger)) as HTMLElement;
-    await act(async () => { fireEvent.click(trigger); });
-    await waitFor(() => expect(() => chooseDynamicMenuItem(`plugin-prompt:${prompt.id}`)).not.toThrow());
-    await act(async () => { await Promise.resolve(); });
-    expect(api.chatSend).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/Answer the pending approval first|대기 중인 승인에 먼저 답해 주세요/)).toBeInTheDocument();
-  });
-});
