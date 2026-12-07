@@ -408,6 +408,15 @@ describe("curated color schemes", () => {
       expect(contrastRatio(edge, rgbHex(tokens.card)), scheme.id).toBeGreaterThanOrEqual(before);
     }
   });
+  it("draws the base border and the input edge at the 10% step of foreground over background", () => {
+    // An 18% step read as a drawn line wherever a plain `border` sat on a plane; the base border is the quiet edge.
+    for (const scheme of SCHEMES) {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      for (const role of ["border", "input"] as const) {
+        expect(tokens[role], `${scheme.id}/${role}`).toBe(surfaces["border-subtle"]);
+      }
+    }
+  });
   it("paints the glass tint and its opaque fallbacks with the same surface", () => {
     // At tint 100, under reduce-transparency and as an overlay the same element must be the same colour.
     const css = readRepoFile("src/styles.css");

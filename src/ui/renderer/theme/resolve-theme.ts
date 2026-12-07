@@ -390,7 +390,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     ["signal-fill", hexToTriple(glassSignalFill)],
     ["signal-foreground", hexToTriple(readableOn(glassSignalFill))],
   ]) as GlassStatusTokens;
-  const border = mix(0.18), strong = mix(0.32);
+  const border = mix(0.10), strong = mix(0.32);
   const colors: Record<string, string> = {
     ...surfaceHex,
     foreground, "card-foreground": foreground, "popover-foreground": foreground,
@@ -406,7 +406,10 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "focus-ring": foreground, "link-fg": foreground,
     "selection-bg": palette.selectionBackground, "selection-fg": selectionForeground,
     "scrollbar-thumb": strong, "scrollbar-track": palette.background,
-    "kbd-bg": mix(0.065), "kbd-border": border, "code-fg": foreground, "code-border": border,
+    // The keycap's lip is its only edge, and it must stay a step apart from the keycap ground; it keeps the 18% step.
+    "kbd-bg": mix(0.065), "kbd-border": mix(0.18), "code-fg": foreground,
+    // A code block's edge is the base border, stepped only where its own ground sits too close to it.
+    "code-border": readableColor(border, [surfaceHex["code-bg"]], 1.1, dark, `${scheme.id}/code-border`),
     // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
     // their palette hue and move only in lightness, like the status colours.
     // Magenta means only "needs you" (the signal), so no other mark takes the palette's magenta: the third chart mark
