@@ -6419,6 +6419,7 @@ export const en = {
   "commandRoute.authorization.approved-once": "Approved for this command",
   "commandRoute.authorization.saved-project-rule": "Matched a saved project rule",
   "commandRoute.authorization.conversation-allow": "Allowed for this conversation",
+  "commandRoute.authorization.verified-host-read": "Verified local read",
   "commandRoute.authorization.in-project-read-only": "Prints only, in the project",
   "commandRoute.reason.no-confinement": "Confinement unavailable",
   "commandRoute.reason.platform-unsupported": "Unsupported platform",

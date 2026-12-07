@@ -10,7 +10,7 @@ import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, RULE_
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
-import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, SHELL_CONVERSATION_REASON_CODE } from "../permissions/decision-pipeline.js";
+import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE } from "../permissions/decision-pipeline.js";
 import { checkReplayRootBinding, type ReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { attachSandboxBlock, sandboxBlockForResult, type SandboxBlock } from "../shared/sandbox-block.js";
 import { admitApprovalAnswer, ApprovalReceiptError, answeredApprovalProvenance, answeredRecordForAction, approvalReasonFields, approvalRequestTarget, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision } from "../permissions/approval-gate.js";
@@ -1008,7 +1008,8 @@ export async function executeAuthorizedToolInvocation(
       const paused = refreshed.decision === "ask" && refreshed.pipelineRequest?.automationPause !== undefined;
       // A floor session allow is the person's own earlier answer on this floor's card, and an exact saved rule is their saved one, so both still stand.
       const forced = refreshed.forceModal === true || refreshed.pipelineRequest?.floor !== undefined && refreshed.reasonCode !== "floor-session-allow" && refreshed.reasonCode !== EXACT_HOST_RULE_REASON_CODE && refreshed.reasonCode !== GIT_BASH_HOST_RULE_REASON_CODE &&
-        refreshed.reasonCode !== SHELL_CONVERSATION_REASON_CODE && refreshed.reasonCode !== IN_PROJECT_READ_ONLY_REASON_CODE || refreshed.pipelineRequest?.manualRerun === true;
+        refreshed.reasonCode !== SHELL_CONVERSATION_REASON_CODE && refreshed.reasonCode !== IN_PROJECT_READ_ONLY_REASON_CODE &&
+        !(refreshed.pipelineRequest.inProjectReadOnly && refreshed.reasonCode === VERIFIED_HOST_READ_REASON_CODE) || refreshed.pipelineRequest?.manualRerun === true;
       if (!permissionRecheckResult || refreshed.decision === "deny" || paused || forced) permissionResult = refreshed;
       if (refreshed.decision === "deny") throw new Error(refreshed.reason);
       if (paused || refreshed.decision === "ask" && (refreshed.pipelineRequest?.floor !== undefined || refreshed.pipelineRequest?.userOwnedSurface !== undefined)) throw new HandlerPermissionAskError();
@@ -1346,6 +1347,7 @@ export async function executeAuthorizedToolInvocation(
                 ? { ...commandRoute, authorization: humanApproved !== undefined ? "approved-once"
                   : permissionResult?.reasonCode === GIT_BASH_HOST_RULE_REASON_CODE ? "saved-project-rule"
                   : permissionResult?.reasonCode === SHELL_CONVERSATION_REASON_CODE ? "conversation-allow"
+                  : permissionResult?.reasonCode === VERIFIED_HOST_READ_REASON_CODE ? "verified-host-read"
                   : permissionResult?.reasonCode === IN_PROJECT_READ_ONLY_REASON_CODE ? "in-project-read-only" : "approved-once" }
                 : commandRoute;
               return runWithAgentObservationInvocation({ sessionId, toolUseId: toolUse.id, commandRoute: observedRoute },

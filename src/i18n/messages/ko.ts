@@ -6421,6 +6421,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "commandRoute.authorization.approved-once": "이 명령에 한해 승인됨",
   "commandRoute.authorization.saved-project-rule": "저장된 프로젝트 규칙과 일치",
   "commandRoute.authorization.conversation-allow": "이 대화 동안 허용됨",
+  "commandRoute.authorization.verified-host-read": "검증된 로컬 읽기",
   "commandRoute.authorization.in-project-read-only": "프로젝트 안에서 출력만 함",
   "commandRoute.reason.no-confinement": "격리 사용 불가",
   "commandRoute.reason.platform-unsupported": "지원하지 않는 플랫폼",

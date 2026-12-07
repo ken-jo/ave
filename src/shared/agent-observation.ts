@@ -71,7 +71,7 @@ export type TerminalOutputAvailability = "streaming" | "on-completion" | "withhe
 type SelectedCommandRoute =
   | { readonly kind: "disposable"; readonly authority: "workload-broker" | "operator-container" }
   | { readonly kind: "contained"; readonly backend: ContainerBackend }
-  | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "git-bash-host" | "no-confinement" | "platform-unsupported"; readonly explicitHostRequest?: true; readonly authorization?: "approved-once" | "saved-project-rule" | "conversation-allow" | "in-project-read-only" };
+  | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "git-bash-host" | "no-confinement" | "platform-unsupported"; readonly explicitHostRequest?: true; readonly authorization?: "approved-once" | "saved-project-rule" | "conversation-allow" | "in-project-read-only" | "verified-host-read" };
 
 export type CommandNotRunReason = "denied" | "container-refused" | "cancelled-before-start";
 

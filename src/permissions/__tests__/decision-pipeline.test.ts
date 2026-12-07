@@ -78,6 +78,12 @@ describe("in-project read-only and conversation shell allows", () => {
   const host = { ...SAFE_SHELL, sandboxed: false, readOnlyProven: false };
   const facts = [{ inProjectReadOnly: true }, { shellConversationGranted: true }] as const;
 
+  it("records the verified native read when Git passes the in-project host floor", () => {
+    const decision = decidePermission(request({ tool: SHELL, floor, inProjectReadOnly: true,
+      shell: { ...host, verifiedHostRead: true } }));
+    expect(decision).toMatchObject({ outcome: "allow", reasonCode: "verified-host-read" });
+  });
+
   it.each(facts)("passes the sole sandbox-unavailable floor and the ordinary shell ask: %o", (fact) => {
     const code = "inProjectReadOnly" in fact ? "in-project-read-only" : "shell-conversation-allow";
     for (const mode of MODES) {
