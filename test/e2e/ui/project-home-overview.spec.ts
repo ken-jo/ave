@@ -50,11 +50,14 @@ function seedRoutines(aveHome: string, now: number): void {
   const base = { trigger: "schedule", execution: "llm-session", prePrompt: "Summarize the project", createdAt: ago(600) };
   const runs = (id: string, statuses: readonly string[]) => statuses.map((status, index) => ({
     routineId: id, firedAt: ago((statuses.length - index) * 5),
-    status, ...(status === "skipped" ? { reason: { code: "chat-busy" } } : {}),
+    ...(status === "blocked" ? { status: "failed", reason: "routine-tool-calls-blocked" }
+      : status === "failed" ? { status, reason: "provider timeout" }
+      : status === "skipped" ? { status, reason: { code: "chat-busy" } } : { status }),
   }));
   const briefing = runs("briefing", Array.from({ length: 20 }, () => "done"));
   const ledger = runs("ledger", ["done", "done", "failed", "done", "done", "failed"]);
-  const deps = runs("deps", ["done", "skipped", "done", "skipped", "failed"]);
+  // The last fire was stopped because every call it tried was refused: recorded as failed, shown as needing the user.
+  const deps = runs("deps", ["done", "skipped", "done", "skipped", "blocked"]);
   const review = runs("review", ["done", "done", "done"]);
   mkdirSync(join(aveHome, "routine"), { recursive: true });
   writeFileSync(join(aveHome, "routine", "routines.json"), JSON.stringify({ version: 2, routines: [
@@ -111,7 +114,7 @@ function probe(page: Page) {
       return { ground: ground(el), onPanel: contrast(ground(el), ground(el.parentElement)), shadow: style.boxShadow, border: style.borderTopWidth };
     };
     // Each state's silhouette and every colour it paints (a fill, or the --mark-queued outline), each against the track.
-    const marks: Record<string, { shape: string; width: number; height: number; parts: number; onTrack: number; hit: { width: number; height: number }; animation: string }> = {};
+    const marks: Record<string, { shape: string; width: number; height: number; parts: number; onTrack: number; hit: { width: number; height: number }; animation: string; pulse: string }> = {};
     for (const trigger of Array.from(document.querySelectorAll<HTMLElement>("[data-run-state]"))) {
       const state = trigger.getAttribute("data-run-state") ?? "";
       if (marks[state]) continue;
@@ -134,7 +137,9 @@ function probe(page: Page) {
         parts: mark.children.length,
         onTrack: Math.min(...painted.map((colour) => contrast(colour, ground(track)))),
         hit: { width: hit.width, height: hit.height },
+        // The mark's own animation (its outline) and its pulsing part's: only the running fill pulses.
         animation: getComputedStyle(mark).animationName,
+        pulse: getComputedStyle(mark.querySelector<HTMLElement>("[data-mark-pulse]") ?? mark).animationName,
       };
     }
     const track = document.querySelector("[data-testid='home-routine-track']");
@@ -245,10 +250,10 @@ test("the project home shows each routine's runs and status, the approval stack 
   await expect(row("review").getByTestId("home-routine-status")).toHaveAttribute("data-status", "running", { timeout: 30_000 });
 
   // a. Each track says its real counts.
-  await expect(row("briefing").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "아침 브리핑 실행: 완료 20, 실패 0, 건너뜀 0, 실행 중 0, 예정 0. 트랙에는 최근 20개와 다음 예정 0개를 표시합니다");
-  await expect(row("ledger").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "정산 대사 실행: 완료 4, 실패 2, 건너뜀 0, 실행 중 0, 예정 0. 트랙에는 최근 6개와 다음 예정 0개를 표시합니다");
-  await expect(row("deps").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "의존성 점검 실행: 완료 2, 실패 1, 건너뜀 2, 실행 중 0, 예정 0. 트랙에는 최근 5개와 다음 예정 0개를 표시합니다");
-  await expect(row("review").getByTestId("home-routine-track")).toHaveAttribute("aria-label", /^PR 리뷰 요약 실행: 완료 3, 실패 0, 건너뜀 0, 실행 중 1, 예정 \d+\. 트랙에는 최근 4개와 다음 예정 [0-4]개를 표시합니다$/);
+  await expect(row("briefing").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "아침 브리핑 실행: 완료 20, 확인 필요 0, 실패 0, 건너뜀 0, 실행 중 0, 예정 0. 트랙에는 최근 20개와 다음 예정 0개를 표시합니다");
+  await expect(row("ledger").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "정산 대사 실행: 완료 4, 확인 필요 0, 실패 2, 건너뜀 0, 실행 중 0, 예정 0. 트랙에는 최근 6개와 다음 예정 0개를 표시합니다");
+  await expect(row("deps").getByTestId("home-routine-track")).toHaveAttribute("aria-label", "의존성 점검 실행: 완료 2, 확인 필요 1, 실패 0, 건너뜀 2, 실행 중 0, 예정 0. 트랙에는 최근 5개와 다음 예정 0개를 표시합니다");
+  await expect(row("review").getByTestId("home-routine-track")).toHaveAttribute("aria-label", /^PR 리뷰 요약 실행: 완료 3, 확인 필요 0, 실패 0, 건너뜀 0, 실행 중 1, 예정 \d+\. 트랙에는 최근 4개와 다음 예정 [0-4]개를 표시합니다$/);
   // b. The statuses in words.
   await expect(row("deps").getByTestId("home-routine-status")).toHaveText("확인 필요");
   await expect(row("deps").getByTestId("home-routine-status")).toHaveAttribute("data-signal", "routine");
@@ -321,7 +326,7 @@ test("the project home shows each routine's runs and status, the approval stack 
       expect(plate?.shadow, `${scheme}: plates are shadow-only`).not.toBe("none");
     }
     expect(rest.track?.sinkOnPlate ?? 0, `${scheme}: track a step into its plate`).toBeGreaterThanOrEqual(1.06);
-    expect(Object.keys(rest.marks).sort(), `${scheme}: every mark state on screen`).toEqual(["done", "failed", "running", "skipped"].concat(
+    expect(Object.keys(rest.marks).sort(), `${scheme}: every mark state on screen`).toEqual(["done", "failed", "needs-you", "running", "skipped"].concat(
       Object.keys(rest.marks).includes("queued") ? ["queued"] : []).sort());
     for (const [state, mark] of Object.entries(rest.marks)) {
       expect(mark.width, `${scheme}: ${state} mark width`).toBeGreaterThanOrEqual(8);
@@ -334,7 +339,9 @@ test("the project home shows each routine's runs and status, the approval stack 
     const shapes = Object.fromEntries(Object.entries(rest.marks).map(([state, mark]) => [state, mark.shape]));
     expect(new Set(Object.values(shapes)).size, `${scheme}: one silhouette per state ${JSON.stringify(shapes)}`).toBe(Object.keys(shapes).length);
     expect(rest.marks.failed?.parts, `${scheme}: failed is the broken bar`).toBe(2);
-    expect(rest.marks.running?.animation, `${scheme}: running pulses`).toBe("ave-working-pulse");
+    expect(rest.marks.running?.pulse, `${scheme}: the running fill pulses`).toBe("ave-working-pulse");
+    expect(rest.marks.running?.animation, `${scheme}: the running outline holds still`).toBe("none");
+    expect(rest.marks["needs-you"]?.shape, `${scheme}: the blocked fire is the needs-you diamond`).toBe("diamond");
     for (const [status, pill] of Object.entries(rest.pills)) {
       expect(pill.text, `${scheme}: ${status} pill words`).toBeGreaterThanOrEqual(4.5);
       if (pill.dot !== null) expect(pill.dot, `${scheme}: ${status} pill dot`).toBeGreaterThanOrEqual(3);

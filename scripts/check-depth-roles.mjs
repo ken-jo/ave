@@ -92,6 +92,12 @@ const ROLE_MAP = {
     [`${RENDERER}/AskUserQuestionCard.tsx`]: "needs-you",
     // The project home's routine whose run was stopped for an approval or an allow rule.
     [`${RENDERER}/project-home/HomeRoutineCard.tsx`]: "needs-you",
+    // The same split on the run track, the board's schedule cards and the schedule's run icons and chat chip: a fire stopped
+    // for an approval or an allow rule is drawn as needing the user (routineRunDisplay).
+    [`${RENDERER}/project-home/run-track.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/BoardScheduleCards.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/ScheduleChatChip.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/ScheduleRecentRuns.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",

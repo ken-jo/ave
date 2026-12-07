@@ -623,12 +623,19 @@ function useRovingFocus(keys: readonly string[]) {
   return { focusRef, focusKey, onKeyDown, setFocusedKey, tabIndexFor };
 }
 
+export interface ParkedToolApprovals {
+  count: number;
+  cards: ReactNode;
+}
+
 export interface WorkApprovalStackProps {
   api: Pick<AveApi, "listWorkApprovals" | "onWorkApprovalsChanged" | "decideWorkPlan" | "decideWorkStage" | "decideWorkJoin" | "openWorkBoardJoin">;
   /** The project whose home shows this stack; accepted proposals join it. Undefined means the default project. */
   project?: ProjectIdentity;
   actions: WorkApprovalActions;
-  parkedToolApprovals?: { count: number; cards: ReactNode };
+  /** The parked tool approvals the host draws in the stack, for the mode the stack is in (its own segmented control switches it):
+   * every project's in all-projects mode, the shown project's otherwise. */
+  parkedToolApprovals?: (allProjects: boolean) => ParkedToolApprovals | undefined;
   onOpenApproval?: (key: string, root: string | undefined) => void;
   /** Navigation target from the title-bar popover: the item to bring to the top and focus, once. */
   focusKey?: string | null;
@@ -707,6 +714,7 @@ export function WorkApprovalStack({
 }: WorkApprovalStackProps) {
   const projectRoot = project?.projectRoot;
   const [allProjects, setAllProjects] = useState(showAllProjects);
+  const parked = parkedToolApprovals?.(allProjects);
   const request = useMemo<WorkApprovalsRequest>(
     () => (allProjects ? { allProjects: true } : projectRoot === undefined ? {} : { projectRoot }),
     [allProjects, projectRoot],
@@ -748,7 +756,7 @@ export function WorkApprovalStack({
   const waited = averageWait(listed, clock);
   const fresh = state.status === "ready" && state.requestKey === requestKey;
 
-  const parkedToolCount = parkedToolApprovals?.count ?? 0;
+  const parkedToolCount = parked?.count ?? 0;
   const totalCount = decidable.length + parkedToolCount;
   useEffect(() => {
     onCountChange?.(state.status === "ready" || parkedToolCount > 0 ? totalCount : null);
@@ -807,10 +815,10 @@ export function WorkApprovalStack({
     onFocusConsumed?.();
   }, [allProjects, sorted, focusKey, focusNode, fresh, onFocusConsumed]);
 
-  const parkedTools = parkedToolApprovals && (
+  const parkedTools = parked && (
     <section className="space-y-1.5" aria-label={t("workApprovals.stageToolApprovals")}>
       <h3 className="text-micro font-semibold text-muted-foreground">{t("workApprovals.stageToolApprovals")}</h3>
-      {parkedToolApprovals.cards}
+      {parked.cards}
     </section>
   );
   if (state.status === "loading") {

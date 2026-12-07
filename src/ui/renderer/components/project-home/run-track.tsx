@@ -8,15 +8,23 @@ import { RUN_TRACK_SLOTS, runMarkKey, type RunMark, type RunMarkState } from "./
 /**
  * Each state's mark (docs/DESIGN.md, Depth role `run-track`), 8px wide whatever the type scale, in a colour that clears 3:1 on
  * the track's sink (schemes.test.ts holds it in every scheme). Every state has its own silhouette, so none is told by colour
- * alone: done is the full bar, failed the broken bar (two pieces), skipped the short bar, running the half-filled outline
- * (the working tone, pulsing while motion is allowed: `.ave-working-pulse`, still under reduced motion) and queued the empty
- * outline. The legend, each mark's tooltip and accessible name, and the track's summary also say every state in words.
+ * alone: done is the full bar, needs-you the signal diamond (a fire stopped for an approval or an allow rule, which the record
+ * keeps as failed), failed the broken bar (two pieces), skipped the short bar, running the half-filled outline (the working
+ * tone; only the fill pulses, `.ave-working-pulse`, still under reduced motion, so the outline alone keeps the mark at 3:1 on
+ * every frame) and queued the empty outline. The legend, each mark's tooltip and accessible name, and the track's summary also
+ * say every state in words.
  */
 export function RunMarkShape({ state }: { state: RunMarkState }) {
   const box = "flex h-4 w-[8px] shrink-0 flex-col";
   switch (state) {
     case "done":
       return <span aria-hidden="true" className="block h-4 w-[8px] shrink-0 rounded-sm bg-muted-foreground" data-mark={state} data-mark-shape="bar" />;
+    case "needs-you":
+      return (
+        <span aria-hidden="true" className={`${box} items-center justify-center`} data-mark={state} data-mark-shape="diamond">
+          <span className="block size-[6px] rotate-45 rounded-(--shape-radius-xs) bg-signal-fill" />
+        </span>
+      );
     case "failed":
       return (
         <span aria-hidden="true" className={`${box} justify-between`} data-mark={state} data-mark-shape="broken">
@@ -28,8 +36,8 @@ export function RunMarkShape({ state }: { state: RunMarkState }) {
       return <span aria-hidden="true" className="block h-[8px] w-[8px] shrink-0 rounded-sm bg-muted-foreground" data-mark={state} data-mark-shape="short" />;
     case "running":
       return (
-        <span aria-hidden="true" className={`${box} ave-working-pulse justify-end rounded-sm shadow-(--mark-queued)`} data-mark={state} data-mark-shape="half">
-          <span className="block h-[8px] rounded-sm bg-foreground" />
+        <span aria-hidden="true" className={`${box} justify-end rounded-sm shadow-(--mark-queued)`} data-mark={state} data-mark-shape="half">
+          <span className="ave-working-pulse block h-[8px] rounded-sm bg-foreground" data-mark-pulse="" />
         </span>
       );
     case "queued":

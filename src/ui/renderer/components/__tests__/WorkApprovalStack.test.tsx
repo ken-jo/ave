@@ -649,6 +649,32 @@ describe("확인 필요 — a routine the user can settle is the signal; only a 
     await waitFor(() => expect(board.getByTestId("work-approvals-count").textContent).toBe("3"));
   });
 
+  for (const host of ["home", "board"] as const) {
+    it(`counts every project's parked tool approvals in all-projects mode and the project's in project mode, on the ${host}`, async () => {
+      const parked = (id: string, itemId: number, projectRoot: string) => approvalRequest({
+        id, sessionId: `stage-${id}`, toolName: "read_file",
+        runStage: { stageId: "gather", stageName: "Gather", runAllowOffered: false },
+        workBoardProjectApproval: { projectRoot, itemId, parked: true },
+      }) as unknown as ApprovalRequest;
+      const surface = { ...approvalSurfaceStub(), queue: [parked("a", 11, PROJECT.projectRoot), parked("b", 11, PROJECT.projectRoot), parked("c", 12, "/work/other")] };
+      const { api } = stubApi([], {
+        listWorkApprovals: vi.fn(async () => ({ ok: true as const, items: [], total: 0, projects: [{ ...PROJECT, isDefault: true }, { projectRoot: "/work/other", projectName: "other", isDefault: false }] })) as unknown as AveApi["listWorkApprovals"],
+        getWorkBoardItem: vi.fn(async (id: number) => ({ status: "found", item: { id, title: `Item ${id}` } })) as unknown as AveApi["getWorkBoardItem"],
+      });
+      const actions = workApprovalActions(api, { afterAccept: async () => {}, runItem: vi.fn(), openRoutine: vi.fn() });
+      render(withApprovalSurface(host === "home"
+        ? <HomeWorkApprovals api={api} project={PROJECT} allProjects={false} actions={actions} onOpenApproval={vi.fn()} />
+        : <WorkBoardPanel api={api} project={PROJECT} />, surface));
+      await waitFor(() => expect(screen.getByTestId("work-approvals-count").textContent).toBe("2"));
+      fireEvent.click(screen.getByTestId("work-approvals-mode-all"));
+      await waitFor(() => expect(screen.getByTestId("work-approvals-count").textContent).toBe("3"));
+      expect(await screen.findByText("Item 12")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("work-approvals-mode-project"));
+      await waitFor(() => expect(screen.getByTestId("work-approvals-count").textContent).toBe("2"));
+      expect(screen.queryByText("Item 12")).toBeNull();
+    });
+  }
+
   it("opens the all-projects home's stack in its all-projects mode", async () => {
     const { api } = stubApi([proposal()], {
       listWorkApprovals: vi.fn(async () => ({ ok: true as const, items: [proposal()], total: 1, projects: [{ ...PROJECT, isDefault: true }] })) as unknown as AveApi["listWorkApprovals"],

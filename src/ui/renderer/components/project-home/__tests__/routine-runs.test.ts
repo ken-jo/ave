@@ -19,7 +19,7 @@ describe("routineRunMarks", () => {
     expect(routineRunMarks(source).map((mark) => [mark.state, mark.at])).toEqual([
       ["done", at(6, 9)], ["done", at(7, 8)], ["failed", at(7, 10)], ["skipped", at(7, 12)], ["running", at(7, 14)], ["queued", at(7, 15)], ["queued", at(7, 16)],
     ]);
-    expect(routineRunCounts(source)).toEqual({ done: 2, failed: 1, skipped: 1, running: 1, queued: 2 });
+    expect(routineRunCounts(source)).toEqual({ done: 2, "needs-you": 0, failed: 1, skipped: 1, running: 1, queued: 2 });
   });
 
   it("never shows the run in progress twice once its fire is also recorded", () => {
@@ -45,7 +45,7 @@ describe("routineRunMarks", () => {
     expect(marks.filter((mark) => mark.state === "done")).toHaveLength(16);
     expect(marks.filter((mark) => mark.state === "queued")).toHaveLength(RUN_TRACK_QUEUED_SLOTS);
     // The summary counts every queued fire today, not the few the track draws.
-    expect(routineRunCounts(source)).toEqual({ done: 16, failed: 0, skipped: 0, running: 0, queued: 31 });
+    expect(routineRunCounts(source)).toEqual({ done: 16, "needs-you": 0, failed: 0, skipped: 0, running: 0, queued: 31 });
   });
 
   it("counts every failed run the record holds, though the track draws 24", () => {
@@ -53,6 +53,17 @@ describe("routineRunMarks", () => {
     const source = { routine: { id: "r1", runs }, runningAt: undefined, occurrences: [], now: NOW };
     expect(routineRunMarks(source)).toHaveLength(RUN_TRACK_SLOTS);
     expect(routineRunCounts(source).failed).toBe(100);
+  });
+
+  it("marks a fire stopped on an approval or an allow rule needs-you and counts it apart from the runs that broke", () => {
+    const runs: RoutineRun[] = [
+      run(at(7, 8), "failed"),
+      { routineId: "r1", firedAt: at(7, 9), status: "failed", reason: "routine-tool-calls-blocked" },
+      { routineId: "r1", firedAt: at(7, 10), status: "failed", reason: "routine-approval-needed" },
+    ];
+    const source = { routine: { id: "r1", runs }, runningAt: undefined, occurrences: [], now: NOW };
+    expect(routineRunMarks(source).map((mark) => mark.state)).toEqual(["failed", "needs-you", "needs-you"]);
+    expect(routineRunCounts(source)).toMatchObject({ failed: 1, "needs-you": 2 });
   });
 
   it("draws nothing for a routine with no runs and nothing queued", () => {

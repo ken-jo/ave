@@ -5,9 +5,8 @@ import { WorkApprovalStack, type WorkApprovalActions, type WorkApprovalStackProp
 
 /**
  * The project home's 확인 필요 card: the board's own stack, hosted as is, with the same parked tool approvals the board counts
- * (`parkedApprovalsByItem` over the window queue, for the same scope), so the home and the board always show one number. The
- * all-projects home opens the stack in its all-projects mode; like the all-projects board, it then has no single project whose
- * parked approvals it holds.
+ * (`useParkedToolApprovals`, for the mode the stack is in), so the home and the board always show one number. The all-projects
+ * home opens the stack in its all-projects mode, with every project's parked approvals.
  */
 export function HomeWorkApprovals({ api, project, allProjects, actions, onOpenApproval }: {
   api: WorkApprovalStackProps["api"] & Pick<AveApi, "getWorkBoardItem">;
@@ -17,7 +16,7 @@ export function HomeWorkApprovals({ api, project, allProjects, actions, onOpenAp
   actions: WorkApprovalActions;
   onOpenApproval: (key: string, projectRoot: string | undefined) => void;
 }) {
-  const parked = useParkedToolApprovals(api, allProjects ? undefined : project?.projectRoot, project?.isDefault === true);
+  const parked = useParkedToolApprovals(api, project);
   return (
     <WorkApprovalStack
       // The mode is where the stack starts; a home that switches between one project and all projects starts it again.

@@ -74,10 +74,10 @@ describe("HomeRoutineCard", () => {
     expect(api.listRoutines).toHaveBeenCalledWith({ projectRoot: "/work/shop" });
     expect(api.listRoutineOccurrences).toHaveBeenCalledWith({ projectRoot: "/work/shop", from: new Date(2026, 11, 7).toISOString(), to: new Date(2026, 11, 8).toISOString() });
     const briefing = row("briefing").getByTestId("home-routine-track");
-    expect(briefing.getAttribute("aria-label")).toBe("아침 브리핑 실행: 완료 1, 실패 1, 건너뜀 1, 실행 중 0, 예정 0. 트랙에는 최근 3개와 다음 예정 0개를 표시합니다");
+    expect(briefing.getAttribute("aria-label")).toBe("아침 브리핑 실행: 완료 1, 확인 필요 0, 실패 1, 건너뜀 1, 실행 중 0, 예정 0. 트랙에는 최근 3개와 다음 예정 0개를 표시합니다");
     expect([...briefing.querySelectorAll("[data-run-state]")].map((mark) => mark.getAttribute("data-run-state"))).toEqual(["done", "failed", "skipped"]);
     const review = row("review").getByTestId("home-routine-track");
-    expect(review.getAttribute("aria-label")).toBe("PR 리뷰 요약 실행: 완료 1, 실패 0, 건너뜀 0, 실행 중 1, 예정 2. 트랙에는 최근 2개와 다음 예정 2개를 표시합니다");
+    expect(review.getAttribute("aria-label")).toBe("PR 리뷰 요약 실행: 완료 1, 확인 필요 0, 실패 0, 건너뜀 0, 실행 중 1, 예정 2. 트랙에는 최근 2개와 다음 예정 2개를 표시합니다");
     expect(review.getAttribute("data-depth")).toBe("sink");
     expect(review.getAttribute("data-depth-role")).toBe("track");
     // The empty slots stand ahead of the marks, so every track has the same 24 columns.
@@ -166,9 +166,17 @@ describe("HomeRoutineCard", () => {
     await renderCard();
     const legend = screen.getByTestId("home-routines-legend");
     const shapes = Object.fromEntries([...legend.querySelectorAll<HTMLElement>("[data-mark]")].map((mark) => [mark.dataset.mark, mark.dataset.markShape]));
-    expect(shapes).toEqual({ done: "bar", failed: "broken", skipped: "short", running: "half", queued: "outline" });
-    expect(new Set(Object.values(shapes)).size).toBe(5);
-    expect(legend.querySelector("[data-mark='running']")?.className).toContain("ave-working-pulse");
+    expect(shapes).toEqual({ done: "bar", "needs-you": "diamond", failed: "broken", skipped: "short", running: "half", queued: "outline" });
+    expect(new Set(Object.values(shapes)).size).toBe(6);
+    // Only the running fill pulses; the outline stays at full strength on every frame.
+    expect(legend.querySelector("[data-mark='running']")?.className).not.toContain("ave-working-pulse");
+    expect(legend.querySelector("[data-mark='running'] [data-mark-pulse]")?.className).toContain("ave-working-pulse");
+    expect(legend.querySelector("[data-mark='needs-you'] > span")?.className).toContain("bg-signal-fill");
+    // The blocked fire is the needs-you mark on its track and in its summary, not a failure.
+    const blocked = row("blocked").getByTestId("home-routine-track");
+    expect(blocked.querySelector("[data-run-state]")?.getAttribute("data-run-state")).toBe("needs-you");
+    expect(blocked.getAttribute("aria-label")).toContain("확인 필요 1, 실패 0");
+    expect(blocked.querySelector("[data-run-state]")?.getAttribute("aria-label")).toContain("확인 필요:");
     expect(legend.querySelector("[data-mark='failed']")?.children).toHaveLength(2);
     expect(document.querySelector("[data-mark='running']")?.className).not.toContain("bg-info");
   });
@@ -222,6 +230,6 @@ describe("HomeRoutineCard", () => {
 
   it("draws a legend that says every mark in words", async () => {
     await renderCard();
-    expect(screen.getByTestId("home-routines-legend").textContent).toBe("완료실패건너뜀실행 중예정");
+    expect(screen.getByTestId("home-routines-legend").textContent).toBe("완료확인 필요실패건너뜀실행 중예정");
   });
 });

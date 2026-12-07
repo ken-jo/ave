@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AveApi } from "../../types.js";
 import { errorMessage } from "../../../../shared/error-message.js";
+import { t } from "../../../../i18n/runtime.js";
+import { formatIpcError } from "../../format-ipc-error.js";
 import type { InvalidRoutine, RoutineOccurrence, RoutineRecord, RoutineRun } from "../../../../shared/routines-types.js";
 
 /** Keep the time-based range current even when the schedule store is idle. */
@@ -19,6 +21,11 @@ export interface ScheduleData {
   /** routineId → firedAt of the run in progress. */
   running: ReadonlyMap<string, string>;
   refresh: () => Promise<void>;
+}
+
+/** The sentence every reader of the schedule shows for a failed read, in place of an empty schedule. */
+export function scheduleReadErrorText(error: NonNullable<ScheduleData["error"]>): string {
+  return t("schedulePanel.loadFailed", { reason: formatIpcError(error.code, error.message) });
 }
 
 export function useScheduleData(

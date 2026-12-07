@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AveApi } from "../../types.js";
+import type { ProjectIdentity } from "../../../../shared/project-identity.js";
+import type { ParkedToolApprovals } from "./WorkApprovalStack.js";
 import { useApprovalSurface } from "../../hooks/use-approval.js";
 import { ApprovalLaneCard } from "../permissions/ApprovalDock.js";
 import { parkedApprovalsByItem, stageApprovalLanes } from "../work-board/use-board-approvals.js";
@@ -38,36 +40,47 @@ export function ApprovalLanes({ title, requests }: { title: string; requests: re
 }
 
 /**
- * The parked tool approvals of a project's board items, for a 확인 필요 stack hosted away from the board (the project home): the
- * same set the board counts (`parkedApprovalsByItem`), each item's lanes under its title. Titles are read from the board's store;
- * until one arrives the item is named as the board names an item it does not list.
+ * The parked tool approvals every host of the 확인 필요 stack (the board, the project home) draws, for the mode the stack is in: every
+ * project's in all-projects mode, the stack's project's otherwise (`parkedApprovalsByItem`). The count covers every parked request;
+ * the cards leave out the item whose run the host draws elsewhere (the board's open run). Titles come from the host when it lists
+ * the item, else from the board's store; until one arrives the item is named as the board names an item it does not list.
  */
 export function useParkedToolApprovals(
-  api: Pick<AveApi, "getWorkBoardItem">, scopeRoot: string | undefined, isDefault: boolean,
-): { count: number; cards: ReactNode } | undefined {
+  api: Pick<AveApi, "getWorkBoardItem">,
+  project: ProjectIdentity | undefined,
+  options: { titleOf?: (itemId: number) => string | undefined; drawnElsewhere?: number } = {},
+): (allProjects: boolean) => ParkedToolApprovals | undefined {
   const { queue } = useApprovalSurface();
-  const byItem = useMemo(() => parkedApprovalsByItem(queue, scopeRoot, isDefault), [queue, scopeRoot, isDefault]);
-  const ids = [...byItem.keys()].sort((a, b) => a - b).join(",");
-  const [titles, setTitles] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const all = useMemo(() => parkedApprovalsByItem(queue, { allProjects: true }), [queue]);
+  const mine = useMemo(
+    () => parkedApprovalsByItem(queue, { allProjects: false, scopeRoot: project?.projectRoot, isDefault: project?.isDefault === true }),
+    [queue, project?.projectRoot, project?.isDefault],
+  );
+  const { titleOf, drawnElsewhere } = options;
+  const unknown = [...all.keys()].filter((id) => titleOf?.(id) === undefined).sort((a, b) => a - b).join(",");
+  const [fetched, setFetched] = useState<ReadonlyMap<number, string>>(() => new Map());
   useEffect(() => {
-    if (ids === "") return undefined;
+    if (unknown === "") return undefined;
     let cancelled = false;
-    void Promise.all(ids.split(",").map(async (id) => {
+    void Promise.all(unknown.split(",").map(async (id) => {
       // A title that cannot be read leaves the board's own name for an item it does not list; the card and its decision stand.
       const result = await api.getWorkBoardItem(Number(id)).catch(() => null);
       return result && "status" in result && result.status === "found" ? [Number(id), result.item.title] as const : null;
     })).then((found) => {
       if (cancelled) return;
-      setTitles(new Map(found.filter((entry) => entry !== null)));
+      setFetched(new Map(found.filter((entry) => entry !== null)));
     });
     return () => { cancelled = true; };
-  }, [api, ids]);
-  if (byItem.size === 0) return undefined;
-  const count = [...byItem.values()].reduce((total, requests) => total + requests.length, 0);
-  const cards = [...byItem].map(([id, requests]) => (
-    <div key={id} className="space-y-1">
-      <ApprovalLanes title={titles.get(id) ?? t("workApprovals.stageToolApprovals")} requests={requests} />
-    </div>
-  ));
-  return { count, cards };
+  }, [api, unknown]);
+  return (allProjects) => {
+    const byItem = allProjects ? all : mine;
+    if (byItem.size === 0) return undefined;
+    const count = [...byItem.values()].reduce((total, requests) => total + requests.length, 0);
+    const cards = [...byItem].filter(([id]) => id !== drawnElsewhere).map(([id, requests]) => (
+      <div key={id} className="space-y-1">
+        <ApprovalLanes title={titleOf?.(id) ?? fetched.get(id) ?? t("workApprovals.stageToolApprovals")} requests={requests} />
+      </div>
+    ));
+    return { count, cards };
+  };
 }

@@ -85,17 +85,18 @@ export function workBoardApprovalMatchesProject(
 }
 
 /**
- * The tool approvals parked for a project's board items (a run's approval held until the user opens its project), by item, in
- * the window queue's order. Every host of the 확인 필요 stack (the board, the project home) counts and draws the same set, so the
+ * The tool approvals parked for board items (a run's approval held until the user opens its project), by item, in the window
+ * queue's order: one project's, or every project's for an all-projects view. Every host of the 확인 필요 stack (the board, the project home) counts and draws the same set, so the
  * two never disagree on how many decisions wait.
  */
 export function parkedApprovalsByItem(
-  queue: readonly ApprovalRequest[], scopeRoot: string | undefined, isDefault: boolean,
+  queue: readonly ApprovalRequest[], scope: { allProjects: true } | { allProjects: false; scopeRoot: string | undefined; isDefault: boolean },
 ): Map<number, ApprovalRequest[]> {
   const byItem = new Map<number, ApprovalRequest[]>();
   for (const request of queue) {
     const route = request.workBoardProjectApproval;
-    if (!route?.parked || !workBoardApprovalMatchesProject(route, scopeRoot, isDefault)) continue;
+    if (!route?.parked) continue;
+    if (!scope.allProjects && !workBoardApprovalMatchesProject(route, scope.scopeRoot, scope.isDefault)) continue;
     const requests = byItem.get(route.itemId) ?? [];
     requests.push(request);
     byItem.set(route.itemId, requests);

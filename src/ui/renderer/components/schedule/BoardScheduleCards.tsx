@@ -103,9 +103,17 @@ export function RunningScheduleCardView({ card, onOpenSession }: { card: Running
   );
 }
 
+/** The needs-you signal dot (docs/DESIGN.md, Signal), named in words for assistive tech. */
+function SignalDot({ label, testId }: { label: string; testId: string }) {
+  return (
+    <span role="img" aria-label={label} title={label} className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" data-signal="routine" data-testid={testId} />
+  );
+}
+
 export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards["week"]; onOpen?: (routineId: string) => void }) {
   const [open, setOpen] = useState(false);
   const failed = week.rows.reduce((sum, row) => sum + row.failed, 0);
+  const needsYou = week.rows.reduce((sum, row) => sum + row.needsYou, 0);
   return (
     <div className="w-full rounded-lg bg-card p-3 shadow-(--depth-plane)" data-testid="board-schedule-week">
       <button
@@ -117,6 +125,7 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
         {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
         <ScheduleBadge />
         <span className="min-w-0 truncate text-body-sm font-semibold">{t("workBoard.scheduleWeekRuns", { count: String(week.total) })}</span>
+        {needsYou > 0 && <SignalDot label={t("workBoard.scheduleNeedsYouCount", { count: String(needsYou) })} testId="board-schedule-week-needs-you" />}
         {failed > 0 && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={t("workBoard.scheduleFailedCount", { count: String(failed) })} />}
       </button>
       {open && (
@@ -132,6 +141,12 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
                 )}
               </button>
               <span className="shrink-0 tabular-nums text-muted-foreground">{t("workBoard.scheduleRunCount", { count: String(row.count) })}</span>
+              {row.needsYou > 0 && (
+                <span className="flex shrink-0 items-center gap-1 text-foreground" data-signal="routine" data-testid="board-schedule-week-row-needs-you">
+                  <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" />
+                  {t("workBoard.scheduleNeedsYouCount", { count: String(row.needsYou) })}
+                </span>
+              )}
               {row.failed > 0 && (
                 <span className="shrink-0 text-destructive">{t("workBoard.scheduleFailedCount", { count: String(row.failed) })}</span>
               )}

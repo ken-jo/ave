@@ -190,6 +190,17 @@ export type RoutineRun = {
 }
   & ({ status: "done" } | { status: "failed"; reason?: string } | { status: "skipped"; reason: RoutineSkipReason });
 
+/**
+ * How a settled run reads on every surface: a fire stopped for an approval or an allow rule (`routineFailureNeedsYou`) needs the
+ * user rather than having broken. Display only: the record keeps `failed`, and the classification is the one the 확인 필요 stack,
+ * the project home, the board's schedule cards and the chat chip all read.
+ */
+export type RoutineRunDisplay = "done" | "failed" | "needs-you" | "skipped";
+
+export function routineRunDisplay(run: RoutineRun): RoutineRunDisplay {
+  return run.status === "failed" && run.reason !== undefined && ROUTINE_NEEDS_YOU_FAILURES.includes(run.reason) ? "needs-you" : run.status;
+}
+
 export function scheduleRunKey(routineId: string, firedAt: string): string {
   return `schedule-run:${routineId}:${firedAt}`;
 }

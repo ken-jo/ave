@@ -24,7 +24,7 @@ import { usePaneActions } from "../PaneFrame.js";
 import { AddRoutineModal, InvalidRoutineRow } from "../RoutinePanel.js";
 import { ScheduleItemPopover, routineTitle, type ScheduleItemDraft } from "./ScheduleItemPopover.js";
 import { AttachWorkflowScheduleDialog } from "./AttachWorkflowScheduleDialog.js";
-import { useScheduleData } from "./use-schedule-data.js";
+import { scheduleReadErrorText, useScheduleData } from "./use-schedule-data.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { formatIpcError } from "../../format-ipc-error.js";
 import { CONNECTED_BAR, chatTitle, useProjectChats } from "./chat-link.js";
@@ -183,7 +183,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
-  const { records, invalid, occurrences, runs, loaded, running, refresh } = useScheduleData(api, projectRoot, range, true, true);
+  const { records, invalid, occurrences, runs, loaded, error: readError, running, refresh } = useScheduleData(api, projectRoot, range, true, true);
   const chats = useProjectChats(api, projectRoot, records);
 
   // The delete commits when its undo window closes, and when the panel goes away: the user already chose it.
@@ -262,9 +262,10 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     setSelected(openKey);
   }, [selected, openKey, pendingDelete, byId, dropDraft]);
   // Show the requested item once loaded: open its popover from its chip in view, or focus its attention row when no chip is
-  // drawn. A request for an item that is gone or outside the range is still consumed.
+  // drawn. A request for an item that is gone or outside the range is still consumed; a read that failed does not consume it,
+  // since the panel cannot say whether the item is there.
   useEffect(() => {
-    if (!focusRoutineId || !loaded || !container) return;
+    if (!focusRoutineId || !loaded || readError || !container) return;
     const selector = `[data-testid="schedule-chip"][data-routine-id="${CSS.escape(focusRoutineId)}"]`;
     const chipEl = container.querySelector<HTMLElement>(selector);
     const target = chipEl ?? container.querySelector<HTMLElement>(`[data-routine-id="${CSS.escape(focusRoutineId)}"]`);
@@ -274,7 +275,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     const key = chipEl?.getAttribute("data-selection-key");
     if (key) setSelected(key);
     onFocusConsumed?.();
-  }, [focusRoutineId, loaded, container, onFocusConsumed, byId]);
+  }, [focusRoutineId, loaded, readError, container, onFocusConsumed, byId]);
 
   const shutdownRecords = records.filter((r) => r.trigger === "shutdown" && visible(r.id));
   const visibleCount = records.filter((r) => visible(r.id)).length;
@@ -706,6 +707,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         </div>
       )}
 
+      {readError && (
+        <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro text-destructive" data-testid="schedule-load-error">
+          <span className="min-w-0 flex-1">{scheduleReadErrorText(readError)}</span>
+          <Button size="sm" variant="outline" className="h-7 shrink-0 px-2" onClick={() => void refresh()}>{t("common.retry")}</Button>
+        </div>
+      )}
+
       {templateRoutines.length > 0 && <div className="max-h-40 overflow-y-auto border-b">{templateRoutines.map(templateScheduleRow)}</div>}
 
       <div className="flex min-h-0 flex-1 overflow-hidden" role="tabpanel" id={`${tabIds}-panel`} aria-labelledby={`${tabIds}-tab-${mode}`}>
@@ -713,7 +721,8 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         {mode === "day" && !narrow && dayList(range.days[0]!)}
       </div>
 
-      {loaded && visibleCount === 0 && invalid.length === 0 && (
+      {/* A failed read is not an empty schedule: the alert above says so, and nothing offers to start one. */}
+      {loaded && !readError && visibleCount === 0 && invalid.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center" data-testid="schedule-empty">
           <EmptyState align="center" className="pointer-events-auto max-w-sm rounded-lg bg-popover p-5 shadow-[var(--elevation-floating)]"
             title={t("schedulePanel.emptyTitle")} description={t("schedulePanel.emptyHint")}

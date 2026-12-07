@@ -1,6 +1,5 @@
 import { useMemo, type ReactNode } from "react";
 import { Loader, useLoadingReveal } from "../../../../components/ui/loader.js";
-import { formatIpcError } from "../../format-ipc-error.js";
 import { ArrowRight } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -9,7 +8,7 @@ import type { AveApi } from "../../types.js";
 import { WorkingLoader } from "../AgentStatusGlyph.js";
 import { describeSchedule } from "../RoutinePanel.js";
 import { routineTitle } from "../schedule/ScheduleItemPopover.js";
-import { useScheduleData } from "../schedule/use-schedule-data.js";
+import { scheduleReadErrorText, useScheduleData } from "../schedule/use-schedule-data.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 import {
   endOfToday, routineHomeStatus, routineRunCounts, routineRunMarks,
@@ -17,9 +16,10 @@ import {
 } from "./routine-runs.js";
 import { RunMarkShape, RunTrack } from "./run-track.js";
 
-const LEGEND: readonly RunMarkState[] = ["done", "failed", "skipped", "running", "queued"];
+const LEGEND: readonly RunMarkState[] = ["done", "needs-you", "failed", "skipped", "running", "queued"];
 const LEGEND_KEYS: Record<RunMarkState, string> = {
   done: "projectHome.markDone",
+  "needs-you": "projectHome.markNeedsYou",
   failed: "projectHome.markFailed",
   skipped: "projectHome.markSkipped",
   running: "projectHome.markRunning",
@@ -91,7 +91,7 @@ function RoutineRow({ routine, runningAt, occurrences, now, onOpenRoutine }: {
   const drawnQueued = marks.filter((mark) => mark.state === "queued").length;
   const summary = marks.length === 0
     ? t("projectHome.runTrackEmpty", { title })
-    : `${t("projectHome.runTrackSummary", { title, ...counts })}. ${t("projectHome.runTrackShown", { runs: marks.length - drawnQueued, queued: drawnQueued })}`;
+    : `${t("projectHome.runTrackSummary", { title, ...counts, needsYou: counts["needs-you"] })}. ${t("projectHome.runTrackShown", { runs: marks.length - drawnQueued, queued: drawnQueued })}`;
   return (
     <RowFrame
       routineId={routine.id}
@@ -193,7 +193,7 @@ export function HomeRoutineCard({ api, projectRoot, onOpenRoutine, onOpenSchedul
     }
     const failure = error ? (
       <p role="alert" className="text-micro text-destructive" data-testid="home-routines-error">
-        {t("projectHome.routinesLoadFailed", { reason: formatIpcError(error.code, error.message) })}
+        {scheduleReadErrorText(error)}
       </p>
     ) : null;
     if (records.length === 0 && invalid.length === 0) {

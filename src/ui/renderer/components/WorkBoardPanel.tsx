@@ -60,12 +60,12 @@ import { errorMessage } from "../../../shared/error-message.js";
 import { shortSessionId } from "../../../shared/session-lookup.js";
 import { usePaneActions } from "./PaneFrame.js";
 import { ApprovalDock } from "./permissions/ApprovalDock.js";
-import { ApprovalLanes } from "./work-approvals/ApprovalLanes.js";
+import { ApprovalLanes, useParkedToolApprovals } from "./work-approvals/ApprovalLanes.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
 import { LiveRunPanel, LIVE_STEP_PANEL_ID, type LiveRunEntry } from "./work-board/LiveRunPanel.js";
 import { parkedApprovalsByItem, useBoardApprovals, useToolApprovalSurface } from "./work-board/use-board-approvals.js";
 import type { ApprovalRequest } from "../types.js";
-import { useScheduleData } from "./schedule/use-schedule-data.js";
+import { scheduleReadErrorText, useScheduleData } from "./schedule/use-schedule-data.js";
 import { boardScheduleCards, weekStart } from "./schedule/board-schedule.js";
 import { PlannedScheduleCardView, RunningScheduleCardView, ScheduleWeekBundle } from "./schedule/BoardScheduleCards.js";
 import {
@@ -2261,14 +2261,13 @@ export function WorkBoardPanel({
   };
   // One lane per stage session of the run, through the same decision path (shared with the project home's stack).
   const renderApproval = (title: string, requests: readonly ApprovalRequest[]) => <ApprovalLanes title={title} requests={requests} />;
-  const parkedByItem = parkedApprovalsByItem(approvalSurfaceValue.queue, scopeRoot, project?.isDefault === true);
+  const parkedByItem = parkedApprovalsByItem(approvalSurfaceValue.queue, { allProjects: false, scopeRoot, isDefault: project?.isDefault === true });
   const workflowParkedApprovals = workflowItem ? parkedByItem.get(workflowItem.id) : undefined;
-  const parkedTools = [...parkedByItem].filter(([id]) => id !== workflowItem?.id).map(([id, requests]) => (
-    <div key={id} className="space-y-1">
-      {renderApproval(items.find(item => item.id === id)?.title ?? t("workApprovals.stageToolApprovals"), requests)}
-    </div>
-  ));
-  const parkedToolCount = [...parkedByItem.values()].reduce((count, requests) => count + requests.length, 0);
+  // The stack's parked approvals for its own mode, the same set the project home's stack draws; the open run's are drawn in it.
+  const parkedTools = useParkedToolApprovals(api, project, {
+    titleOf: (id) => items.find((item) => item.id === id)?.title,
+    drawnElsewhere: workflowItem?.id,
+  });
 
   // Dialog mode: one card over the board for every run's approvals, in the window queue's order.
   const workflowApprovals = workflowItem ? toolApprovals.get(workflowItem.id) ?? [] : [];
@@ -2368,6 +2367,10 @@ export function WorkBoardPanel({
       {writesRefused && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
       {pendingReview && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
       {entryError && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
+      {/* The schedule cards come from a read of their own; when it fails the board says so rather than show no schedule. */}
+      {showSchedule && scheduleData.error && (
+        <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-schedule-error">{scheduleReadErrorText(scheduleData.error)}</p>
+      )}
       {unreadableRows.length > 0 && <UnreadableRowCards rows={unreadableRows} onDelete={(row) => { void removeEntry({ invalidRow: { position: row.position, hash: row.hash } }, "workBoard.unreadableRowChanged", row.id); }} />}
       {unreadableRuns.length > 0 && <UnreadableRunCards runs={unreadableRuns} onDiscard={(run) => { void removeEntry({ runRecord: { position: run.position, hash: run.hash } }, "workBoard.unreadableRunChanged", run.itemId); }} />}
       <div className="@container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
@@ -2410,7 +2413,7 @@ export function WorkBoardPanel({
             showAllRequest={stackHidden ? undefined : approvalShowAll}
             onShowAllConsumed={onApprovalShowAllConsumed}
             onCountChange={setApprovalCount}
-            parkedToolApprovals={parkedToolCount > 0 ? { count: parkedToolCount, cards: parkedTools } : undefined}
+            parkedToolApprovals={parkedTools}
           />
         </div>
         {(!narrow || narrowTab === "overview") && (

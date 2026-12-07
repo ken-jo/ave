@@ -84,6 +84,20 @@ describe("boardScheduleCards", () => {
     ]);
   });
 
+  it("counts a fire stopped on an approval or an allow rule as needing you, not as failed", () => {
+    const cards = boardScheduleCards({
+      records: [routine("deps")],
+      occurrences: [],
+      runs: [
+        { routineId: "deps", firedAt: iso("2026-11-02T13:00:00"), status: "failed", reason: "provider down" },
+        { routineId: "deps", firedAt: iso("2026-11-03T13:00:00"), status: "failed", reason: "routine-tool-calls-blocked" },
+      ],
+      running: new Map(),
+      now: NOW,
+    });
+    expect(cards.week.rows.map((r) => [r.routine.id, r.count, r.failed, r.needsYou])).toEqual([["deps", 2, 1, 1]]);
+  });
+
   it("lists the items whose last occurrence was skipped for missing extensions", () => {
     const cards = boardScheduleCards({
       records: [routine("ok"), routine("gh", { lastSkippedReason: "plugins-missing", needsAttention: { missingPluginIds: ["github"] } })],
