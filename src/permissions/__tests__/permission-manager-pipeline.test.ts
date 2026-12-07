@@ -344,6 +344,24 @@ describe("permission manager pipeline integration", () => {
     expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
   });
 
+  it("checks contained shell operands against the approved project roots", () => {
+    const cwd = join(directory, "project");
+    const approved = join(directory, "approved");
+    const outside = join(directory, "outside");
+    for (const root of [cwd, approved, outside]) {
+      mkdirSync(root);
+      writeFileSync(join(root, "notes.txt"), "fixture");
+    }
+    const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
+      headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [approved],
+      ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
+      shellExecution: { runsSandboxed: true, environmentSnapshot: {} },
+    });
+    expect(check(approved, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(approved, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(outside, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+  });
+
   it("asks once for outside writes and accepts the invocation folder approval", () => {
     manager.setMode("default");
     const context: PermissionCheckContext = { fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false } };

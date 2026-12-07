@@ -119,7 +119,7 @@ import {
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
-import { isPathAllowedForEffect, type PathEffect } from "./allowed-directories.js";
+import { isPathAllowedForEffect, sanitizeAllowedDirectories, type PathEffect } from "./allowed-directories.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
@@ -294,6 +294,8 @@ export interface PermissionCheckContext {
   // Host-only per-invocation route; a missing shell route is plain (no sandbox). pathPolicyRelaxations comes from the selected execution plan (executionPlanPathPolicyRelaxations); missing means none.
   disposableShellRoute?: boolean;
   nativeToolLaunch?: true;
+  // Configured roots supplied by the host, without temporary invocation directory grants.
+  projectDirectories?: readonly string[];
   shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>>; allowedDirectories?: readonly string[] };
   // Conversation the invocation belongs to: selects its "This session" shell rules (`addSessionRule`).
   sessionId?: string;
@@ -2050,6 +2052,10 @@ export class PermissionManager {
     const containedShellRoot = (headlessShellExecution || unattended && nativeShell) && shellExecution.runsSandboxed && !context.disposableSubstrate
       ? unattended?.workspaceRoot ?? context.invocationCwd ?? projectRulesCwd ?? ruleSubject?.cwd : undefined;
     const insideShellProject = containedShellRoot === undefined ? undefined : createProjectMembership(containedShellRoot);
+    const additionalShellProjects = insideShellProject !== undefined && !unattended
+      ? sanitizeAllowedDirectories(context.projectDirectories).map(root => createProjectMembership(root)) : [];
+    const isApprovedShellOperand = (path: string): boolean =>
+      insideShellProject?.(path) === true || additionalShellProjects.some(contains => contains(path));
     let headlessTargetBlocked = insideShellProject !== undefined && containedShellRoot !== undefined && ruleSubject?.cwd !== undefined &&
       (!insideShellProject(ruleSubject.cwd) || !insideShellProject(resolveShellFilesystemPath(ruleSubject.cwd, containedShellRoot)));
     const activeBrokerGuest = isActiveBrokerGuestSubstrate(context.disposableSubstrate);
@@ -2170,7 +2176,7 @@ export class PermissionManager {
       const evidence = withoutOwnStageFloor(found);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
       if (insideShellProject !== undefined) {
-        headlessTargetBlocked ||= evidence.secret !== null || !insideShellProject(found.lexical) || !insideShellProject(found.canonical) ||
+        headlessTargetBlocked ||= evidence.secret !== null || !isApprovedShellOperand(found.lexical) || !isApprovedShellOperand(found.canonical) ||
           (!ownStagePath(found.lexical, found.runtimePath ?? found.canonical) &&
             [found.lexical, found.canonical].some(path => protectedControlEntryFor(path) !== undefined));
       }
