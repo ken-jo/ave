@@ -33,20 +33,36 @@ const SWEPT: Record<string, string[]> = {
   ],
 };
 
-const FOREGROUND_EDGE = /^(?:border(?:-[trblxy])?-(?:primary|foreground|ring)(?:\/\S*)?|ring(?:-\d)?|ring-(?:primary|foreground|ring)(?:\/\S*)?)$/;
+/** The near-foreground edge colours: `primary` and `ring` are the foreground in every scheme, `ui-line` is a 3:1 control line. */
+const EDGE_NAMES = "primary|foreground|ring|ui-line";
+const SIDES = "(?:-[trblxyse])?";
+const FOREGROUND_EDGE = new RegExp([
+  `border${SIDES}-(?:${EDGE_NAMES})(?:\\/\\S*)?`,
+  "ring(?:-\\d)?",
+  `ring-(?:${EDGE_NAMES})(?:\\/\\S*)?`,
+  `outline-(?:${EDGE_NAMES})(?:\\/\\S*)?`,
+  // An arbitrary value naming one of them: `border-[hsl(var(--primary))]`, `outline-[color:var(--ring)]`.
+  `(?:border${SIDES}|ring|outline)-\\[[^\\]]*--(?:${EDGE_NAMES})\\b[^\\]]*\\]`,
+].map((form) => `(?:${form})`).join("|"));
 
 /** Every class token on a line that draws a foreground edge outside focus. */
 function foregroundEdges(source: string): string[] {
   const found: string[] = [];
   source.split("\n").forEach((line, index) => {
     if (/^\s*(?:\/\/|\*)/.test(line)) return;
-    for (const raw of line.split(/[\s"'`{}]+/)) {
-      const parts = raw.split(":");
-      const token = parts.pop() ?? "";
-      if (parts.some((variant) => /focus/.test(variant))) continue;
-      if (!FOREGROUND_EDGE.test(token)) continue;
-      if (/^border(?:-[trblxy])?-primary$/.test(token) && new RegExp(`(?:^|\\s)${parts.map((p) => `${p}:`).join("")}bg-primary(?:\\s|$|["'\`])`).test(line)) continue;
-      found.push(`${index + 1}: ${raw}`);
+    // A filled chip's border is its own fill: `border-primary` beside `bg-primary`, under the same variants, in the same
+    // class string only.
+    for (const literal of line.match(/"[^"]*"|'[^']*'|`[^`]*`/g) ?? [line]) {
+      const tokens = literal.slice(1, -1).split(/[\s{}$]+/).filter(Boolean);
+      for (const raw of tokens) {
+        const parts = raw.split(":");
+        const token = (parts.pop() ?? "").replace(/^!|!$/g, "");
+        if (parts.some((variant) => /focus/.test(variant))) continue;
+        if (!new RegExp(`^(?:${FOREGROUND_EDGE.source})$`).test(token)) continue;
+        const prefix = parts.map((p) => `${p}:`).join("");
+        if (/^border-primary$/.test(token) && tokens.some((other) => other.replace(/^!|!$/g, "") === `${prefix}bg-primary`)) continue;
+        found.push(`${index + 1}: ${raw}`);
+      }
     }
   });
   return found;
@@ -146,9 +162,15 @@ describe("no full-foreground edge outside focus", () => {
 
   it("finds the patterns it is meant to find, and lets focus and filled chips through", () => {
     expect(foregroundEdges(`<div className="border border-primary ring-1 ring-primary" />`)).toEqual(["1: border-primary", "1: ring-1", "1: ring-primary"]);
-    expect(foregroundEdges(`<b className="focus-visible:ring-2 focus-visible:ring-ring has-[:focus-visible]:ring-2" />`)).toEqual([]);
+    expect(foregroundEdges(`<b className="focus-visible:ring-2 focus-visible:ring-ring has-[:focus-visible]:ring-2 focus-visible:outline-ring" />`)).toEqual([]);
     expect(foregroundEdges(`<b className="rounded-full border border-primary bg-primary text-primary-foreground" />`)).toEqual([]);
     expect(foregroundEdges(`<b className="ring-primary/(--opacity-medium)" />`)).toEqual(["1: ring-primary/(--opacity-medium)"]);
+    // An outline in a foreground colour at rest, a logical side, an important flag, an arbitrary value and the control line.
+    expect(foregroundEdges(`<b className="outline-2 outline-ring border-s-primary !border-foreground border-[hsl(var(--primary))] border-ui-line" />`))
+      .toEqual(["1: outline-ring", "1: border-s-primary", "1: !border-foreground", "1: border-[hsl(var(--primary))]", "1: border-ui-line"]);
+    // The fill must share the class string and the variants: a hover-only fill or a fill in another string is no excuse.
+    expect(foregroundEdges(`<b className="border-primary hover:bg-primary" />`)).toEqual(["1: border-primary"]);
+    expect(foregroundEdges(`cn("border-primary", "bg-primary")`)).toEqual(["1: border-primary"]);
   });
 
   for (const [area, files] of Object.entries(SWEPT)) {
