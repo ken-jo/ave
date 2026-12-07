@@ -80,7 +80,9 @@ function executableFileState(stat: BigIntStats): string {
 
 const MAX_HOOK_EXECUTABLE_EVIDENCE_BYTES = 256n * 1024n * 1024n;
 
-async function hookExecutableEvidence(executable: string | null, signal?: AbortSignal): Promise<{ target: string; file: string; digest: string } | undefined> {
+interface HookExecutableEvidence { target: string; file: string; digest: string }
+
+async function hookExecutableEvidence(executable: string | null, signal?: AbortSignal): Promise<HookExecutableEvidence | undefined> {
   if (executable === null || !isAbsolute(executable)) return undefined;
   // An extensionless Windows spawn may select an image with a suffix.
   if (process.platform === "win32" && extname(executable) === "") return undefined;
@@ -108,13 +110,7 @@ async function hookExecutableEvidence(executable: string | null, signal?: AbortS
         offset += bytesRead;
       }
       if (executableFileState(await handle.stat({ bigint: true })) !== file) return undefined;
-      // Locality decisions are synchronous, so re-admit the pathname after reading the descriptor.
-      const matches = withLocalityDecision(() => {
-        const route = admitLocalRoute(executable);
-        return localFs.realpathNative(route.verdict) === target
-          && executableFileState(statSync(target, { bigint: true })) === file;
-      });
-      return matches ? { target, file, digest: hash.digest("hex") } : undefined;
+      return { target, file, digest: hash.digest("hex") };
     } finally {
       await handle.close();
     }
@@ -122,6 +118,18 @@ async function hookExecutableEvidence(executable: string | null, signal?: AbortS
     return undefined;
   }
 }
+function hookExecutableStillMatches(executable: string, evidence: HookExecutableEvidence): boolean {
+  try {
+    return withLocalityDecision(() => {
+      const route = admitLocalRoute(executable);
+      return localFs.realpathNative(route.verdict) === evidence.target
+        && executableFileState(localFs.statBigint(route.verdict)) === evidence.file;
+    });
+  } catch {
+    return false;
+  }
+}
+
 export interface RunOneHookOptions {
   // Defaults to DEFAULT_HOOK_TIMEOUT_MS.
   timeoutMs?: number;
@@ -472,16 +480,18 @@ export async function runOneHookScript(
               // Nothing confines this hook: its own session is asked for this one run.
               const key = pluginHookStartKey(extensionPluginId, runnable.id);
               const owner = runnable.pluginOwner;
-              const files = hashHookCommandFiles(runnable.command, cwd);
+              const initialFiles = hashHookCommandFiles(runnable.command, cwd);
               ordinaryExecutable = /[\\/]/u.test(spawnCmd) ? spawnCmd : findHostProgram(spawnCmd, spawnEnv);
               const executable = await hookExecutableEvidence(ordinaryExecutable, abortSignal);
               abortSignal?.throwIfAborted();
+              const files = executable !== undefined ? hashHookCommandFiles(runnable.command, cwd) : undefined;
               const identity = extensionStartIdentity({
                 pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd,
                 spawnEnv, declaredEnv: runnable.env ?? {},
                 owner: owner && { generationId: owner.generationId, pluginVersion: owner.pluginVersion, fingerprint: owner.fingerprint },
-                // A reusable decline needs evidence for both the effective image and the hook files.
-                files: files.errors.length === 0 && executable !== undefined
+                // Only reuse a decline if the hook files stayed current throughout the image read.
+                files: files?.errors.length === 0 && initialFiles.errors.length === 0 && files.hash === initialFiles.hash
+                  && executable !== undefined && ordinaryExecutable !== null && hookExecutableStillMatches(ordinaryExecutable, executable)
                   ? { commandFiles: files.hash, executable }
                   : randomUUID(),
               });

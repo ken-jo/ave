@@ -29,7 +29,26 @@ const state = vi.hoisted(() => ({
   shellPlan: undefined as unknown,
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
+  beforeImageRead: vi.fn<() => Promise<void>>(),
 }));
+
+vi.mock("../../shared/ave-home-authority.js", async (original) => {
+  const actual = await original<typeof import("../../shared/ave-home-authority.js")>();
+  return {
+    ...actual,
+    openReadOnlyFile: async (...args: Parameters<typeof actual.openReadOnlyFile>) => {
+      const handle = await actual.openReadOnlyFile(...args);
+      if (state.beforeImageRead.getMockImplementation() !== undefined) {
+        const read = handle.read;
+        vi.spyOn(handle, "read").mockImplementationOnce(async (...readArgs) => {
+          await state.beforeImageRead();
+          return Reflect.apply(read, handle, readArgs);
+        });
+      }
+      return handle;
+    },
+  };
+});
 
 vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
   const actual = await original<typeof import("../../permissions/windows-extension-launch.js")>();
@@ -203,7 +222,7 @@ it("uses the ordinary consent path for a plugin hook with typed container absenc
   }
 });
 
-it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "PATH-resolved executable", "oversized PATH-resolved executable"])(
+it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "script contents during an executable read", "PATH-resolved executable", "oversized PATH-resolved executable"])(
   "asks again after a change to the hook's %s",
   async (change) => {
     const consent = await vi.importActual<typeof import("../../permissions/extension-start-consent.js")>("../../permissions/extension-start-consent.js");
@@ -213,7 +232,8 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
     writeFileSync(script, "// original");
     writeFileSync(executable, "first image");
     const oversized = change === "oversized PATH-resolved executable";
-    const pathResolved = change === "PATH-resolved executable" || oversized;
+    const midReadEdit = change === "script contents during an executable read";
+    const pathResolved = change === "PATH-resolved executable" || oversized || midReadEdit;
     if (pathResolved) vi.stubEnv("PATH", home);
     vi.stubEnv("AVE_HOME", home);
     vi.stubEnv("LANG", "en_US");
@@ -248,7 +268,24 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
       if (change === "PATH-resolved executable") writeFileSync(executable, "other image");
       if (oversized) truncateSync(executable, 256 * 1024 * 1024 + 1);
       const definition = change === "declared environment" ? { ...hook, env: { HOOK_LEVEL: "normal" } } : hook;
-      expect(await run(definition)).toMatchObject({ decision: "deny" });
+      if (midReadEdit) {
+        const reading = deferred<void>();
+        const release = deferred<void>();
+        state.beforeImageRead.mockImplementation(async () => {
+          reading.resolve();
+          await release.promise;
+        });
+        const pending = run(definition);
+        try {
+          await Promise.race([reading.promise, pending.then(() => { throw new Error("Hook settled before the image read"); })]);
+          writeFileSync(script, "// changed during image read");
+        } finally {
+          release.resolve();
+        }
+        expect(await pending).toMatchObject({ decision: "deny" });
+      } else {
+        expect(await run(definition)).toMatchObject({ decision: "deny" });
+      }
       expect(ask).toHaveBeenCalledTimes(2);
       if (oversized) {
         boot();
@@ -258,6 +295,7 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
       expect(state.holderSpawn).not.toHaveBeenCalled();
       expect(state.plainSpawn).not.toHaveBeenCalled();
     } finally {
+      state.beforeImageRead.mockReset();
       consent.__resetExtensionStartsForTest();
       askExtensionStart.mockReset();
       askExtensionStart.mockResolvedValue("denied");
