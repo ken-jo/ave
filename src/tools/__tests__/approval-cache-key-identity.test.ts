@@ -17,6 +17,8 @@ import {
   approvalCacheKeyIdentity,
   canonicalStringify,
   captureApprovalWorkingDirectory,
+  getUserApprovalGeneration,
+  lookupUserDecision,
   recordApproval,
 } from "../../permissions/user-approval-store.js";
 import { ToolUnavailableError, type ToolTrustOrigin } from "../types.js";
@@ -24,6 +26,7 @@ import type { Tool } from "../base.js";
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { ApplyPatchTool, DeleteFileTool, EditFileTool, MoveFileTool, MultiEditTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
+import { tryUserApprovalMemorySkip } from "../pipeline/approval-memory-skip.js";
 import { approvalIdentityFor } from "../pipeline/display-mask.js";
 import { ToolRegistry } from "../registry.js";
 import { createRoutineScheduleTool } from "../routine-schedule.js";
@@ -31,7 +34,7 @@ import { createWebFetchTool } from "../web-fetch.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { t } from "../../i18n/index.js";
 
-type CardAnswer = "allow-once" | "allow-session" | "deny-exact";
+type CardAnswer = "allow-once" | "allow-session" | "allow-always" | "deny-exact" | "deny-once";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -100,11 +103,12 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
           const snapshot = gate.getRequestSnapshot(request.id)!;
           const choice = answer();
           const remember = choice === "deny-exact" || (choice === "allow-session" && snapshot.persistentAllowAllowed);
-          if (remember) await recordApproval(snapshot.toolName, canonicalStringify(snapshot.args), snapshot.source, {
+          const record = (guard?: Parameters<typeof recordApproval>[4]) => recordApproval(snapshot.toolName, canonicalStringify(snapshot.args), snapshot.source, {
             decision: choice === "deny-exact" ? "deny" : "allow",
-            scope: choice === "deny-exact" ? "persistent" : "session",
+            scope: choice === "allow-session" ? "session" : "persistent",
             // As the record handler does: a session allow is the root conversation's.
-            ...(choice === "deny-exact" ? {} : { sessionId: snapshot.sessionId }),
+            ...(choice === "allow-session" ? { sessionId: snapshot.sessionId } : {}),
+            ...(choice === "allow-always" ? { projectCwd: snapshot.projectCwd } : {}),
             verdictAtApproval: snapshot.verdictAtApproval,
             nlJustification: null,
             trustOrigin: snapshot.trustOrigin,
@@ -113,10 +117,19 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
               workingDirectoryIdentity: snapshot.workingDirectoryIdentity,
               riskCeilingAtApproval: snapshot.riskCeilingAtApproval,
             }),
-          });
+          }, guard);
+          if (remember) await record();
+          if (choice === "allow-always") {
+            expect(snapshot.persistentAllowAllowed).toBe(true);
+            expect(gate.stageAllowSave(request.id, async (guard) => {
+              const from = getUserApprovalGeneration();
+              await record(guard);
+              return { ok: true, store: "exact", from, to: getUserApprovalGeneration(), scope: "persistent" };
+            })).toBe(true);
+          }
           gate.resolveFromDesktopRenderer(request.id, {
             requestId: request.id,
-            choice: choice === "deny-exact" ? "deny-once" : "allow-once",
+            choice: choice === "deny-exact" || choice === "deny-once" ? "deny-once" : choice === "allow-always" ? choice : "allow-once",
             nonce: request.nonce,
             hmac: request.hmac,
           }, nativeWebContents as never);
@@ -131,13 +144,14 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       name: string,
       input: Record<string, unknown>,
       trustOrigin: ToolTrustOrigin = "user-keyboard",
+      executionCwd = dir,
     ) => {
       const [result] = await executor.executeAll(
         [{ id: `call-${seq += 1}`, name, input }],
         {
           sessionId: "memory-scope",
-          executionCwd: dir,
-          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [dir] }),
+          executionCwd,
+          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [executionCwd] }),
         },
       );
       await Promise.all(recordings);
@@ -147,6 +161,36 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     const reviewedTools = () => classify.mock.calls.map(([ctx]) => ctx.toolName);
     return { cards, run, reviewedUrls, reviewedTools, approvalInputs, manager };
   }
+
+  it.skipIf(process.platform !== "win32")("reuses a project write approval across Windows project spellings", async () => {
+    const slashCwd = dir.toLowerCase().replaceAll("\\", "/");
+    const nativeCwd = dir.replace(/^[a-z]:/i, (drive) => drive.toUpperCase());
+    let first = true;
+    const tool = new WriteFileTool();
+    const { cards, run } = harness([tool, new ReadFileTool()], () => {
+      if (!first) return "deny-once";
+      first = false;
+      return "allow-always";
+    }, { reviewer: false });
+    const input = { path: "chat-w.txt", content: "approved content" };
+
+    expect((await run("write_file", input, "llm-tool-arg", slashCwd)).is_error).toBeUndefined();
+    expect(cards).toHaveLength(1);
+    const lookup = async (cwd: string) => {
+      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
+      return lookupUserDecision(tool.name, canonicalStringify(input), tool.source, "llm-tool-arg",
+        approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), cwd);
+    };
+    expect(await lookup(slashCwd)).toMatchObject({ decision: "allow", scope: "persistent" });
+    expect.soft(await lookup(nativeCwd)).toMatchObject({ decision: "allow", scope: "persistent" });
+    const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, nativeCwd);
+    expect.soft(await tryUserApprovalMemorySkip(tool.name, tool.source, tool.category, tool.pathFields, input,
+      nativeCwd, [nativeCwd], [], userPermissionContext({ trustOrigin: "llm-tool-arg", approvalMemory }),
+      approvalCacheKey, {}, "raw-project-root")).toMatchObject({ decision: "allow" });
+    expect((await run("read_file", { path: input.path }, "llm-tool-arg", nativeCwd)).is_error).toBeUndefined();
+    expect((await run("write_file", input, "llm-tool-arg", nativeCwd)).is_error).toBeUndefined();
+    expect(cards).toHaveLength(1);
+  });
 
   /** The real web_fetch identity (keys + schema), with the network stubbed out. */
   function webFetch(execute = vi.fn(async () => ({ output: "ok", isError: false }))) {

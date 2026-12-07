@@ -99,6 +99,8 @@ export function captureApprovalWorkingDirectory(executionCwd: string): { path: s
 export interface ApprovalCacheKeyIdentity {
   readonly key?: string;
   readonly memoryKey?: string;
+  /** Previous lexical file-write spelling, used only to preserve old denials. */
+  readonly legacyFileWritePath?: string;
   /** Retains restrictive argument decisions written before this scope had a policy key. */
   readonly scopeKind?: "mcp-tool";
 }
@@ -126,6 +128,8 @@ export function approvalCacheKeyIdentity(
     }
   }
   return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
+    ...(process.platform === "win32" && memory.scope.kind === "path" && memory.key.startsWith("file-write-path:")
+      ? { legacyFileWritePath: memory.scope.path } : {}),
     ...(memory.scope.kind === "mcp-tool" ? { scopeKind: "mcp-tool" as const } : {}),
   });
 }
@@ -445,36 +449,34 @@ export async function lookupUserDecision(
   const unscopedKey = entryKey(toolName, args, source, trustOrigin, approvalCacheKey);
   if (unscopedKey !== key) denyOnlyKeys.add(unscopedKey);
   if (approvalCacheKey?.memoryKey !== undefined) {
+    const addDenyKeys = (keyFor: (directory?: string) => string): void => {
+      const unscoped = keyFor();
+      denyOnlyKeys.add(unscoped);
+      denyOnlyKeys.add(globalEntryKey(unscoped));
+      const scoped = workingDirectoryIdentity === undefined ? unscoped : keyFor(workingDirectoryIdentity);
+      denyOnlyKeys.add(scoped);
+      if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(scoped, sessionId));
+    };
+    const legacyPolicyKeys = new Set([approvalCacheKey.key]);
+    const legacyMemoryKey = approvalCacheKey.memoryKey;
     // Old per-tool path denies remain restrictive; old allows never widen to the shared identity.
-    if (source === "builtin" && approvalCacheKey.memoryKey.startsWith("file-write-path:")
+    if (source === "builtin" && legacyMemoryKey.startsWith("file-write-path:")
       && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(toolName)) {
-      const legacyMemoryKey = toolName + approvalCacheKey.memoryKey.slice("file-write-path".length);
-      const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
-      denyOnlyKeys.add(legacyUnscopedKey);
-      denyOnlyKeys.add(globalEntryKey(legacyUnscopedKey));
-      if (workingDirectoryIdentity !== undefined) {
-        const legacyProjectKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey, workingDirectoryIdentity);
-        denyOnlyKeys.add(legacyProjectKey);
-        if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(legacyProjectKey, sessionId));
-      } else if (sessionId !== undefined) {
-        denyOnlyKeys.add(conversationEntryKey(legacyUnscopedKey, sessionId));
+      const suffix = legacyMemoryKey.slice("file-write-path".length);
+      addDenyKeys((directory) => memoryEntryKey(toolName, source, trustOrigin, toolName + suffix, directory));
+      const path = approvalCacheKey.legacyFileWritePath;
+      if (path !== undefined) {
+        const oldSuffix = `:${canonicalStringify({ scope: { kind: "path", path }, executionPlan: null })}`;
+        for (const prefix of ["file-write-path", toolName]) {
+          addDenyKeys((directory) => memoryEntryKey(toolName, source, trustOrigin, prefix + oldSuffix, directory));
+        }
+        if (toolName === "write_file") legacyPolicyKeys.add(`${toolName}:path:${path}`);
       }
     }
-    // Server tools had no policy key before per-tool scopes. Keep those exact
-    // denials restrictive without migrating an old exact allow into broad consent.
-    const legacyPolicyKeys = source === "mcp" && approvalCacheKey.scopeKind === "mcp-tool"
-      ? [approvalCacheKey.key, undefined] : [approvalCacheKey.key];
+    // Server tools had no policy key before per-tool scopes. Preserve those exact denials.
+    if (source === "mcp" && approvalCacheKey.scopeKind === "mcp-tool") legacyPolicyKeys.add(undefined);
     for (const policyKey of legacyPolicyKeys) {
-      const legacyArgsUnscopedKey = argsEntryKey(toolName, args, source, trustOrigin, policyKey);
-      denyOnlyKeys.add(legacyArgsUnscopedKey);
-      denyOnlyKeys.add(globalEntryKey(legacyArgsUnscopedKey));
-      if (workingDirectoryIdentity !== undefined) {
-        const legacyArgsProjectKey = argsEntryKey(toolName, args, source, trustOrigin, policyKey, workingDirectoryIdentity);
-        denyOnlyKeys.add(legacyArgsProjectKey);
-        if (sessionId !== undefined) denyOnlyKeys.add(conversationEntryKey(legacyArgsProjectKey, sessionId));
-      } else if (sessionId !== undefined) {
-        denyOnlyKeys.add(conversationEntryKey(legacyArgsUnscopedKey, sessionId));
-      }
+      addDenyKeys((directory) => argsEntryKey(toolName, args, source, trustOrigin, policyKey, directory));
     }
   }
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);

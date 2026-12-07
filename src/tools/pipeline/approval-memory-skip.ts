@@ -5,6 +5,8 @@ import { matchesMcpToolApprovalMemory } from "../../shared/mcp-tool-approval.js"
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import type { ToolSource, ToolCategory } from "../types.js";
 import type { PermissionCheckResult, PermissionManager } from "../../permissions/permission-manager.js";
+import { directoryKey } from "../../permissions/allowed-directories.js";
+import { caseFoldForMatch, foldCanonicalPathSeparators } from "../../permissions/sensitive-paths.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { JudgeContractError } from "../../permissions/judge/judge-contract.js";
 import type { ToolInvocationContext } from "../../permissions/reviewer/risk-classifier.js";
@@ -63,7 +65,10 @@ export function classifyApprovalRuleVerdict(input: {
     trustOrigin: input.context.trustOrigin,
     finalInput: input.finalInput,
     executionCwd: input.executionCwd,
-    allowedDirectories: input.allowedDirectories,
+    allowedDirectories: process.platform === "win32" && input.source === "builtin" && input.category === "write"
+      && input.context.approvalMemory?.kind === "key" && input.context.approvalMemory.key.startsWith("file-write-path:")
+      ? input.allowedDirectories.map((root) => directoryKey(root, caseFoldForMatch(foldCanonicalPathSeparators(root))))
+      : input.allowedDirectories,
     sensitivePathsAdjacent: input.sensitivePathsAdjacent,
     sandboxCapability,
     ...(input.context.userIntent ? { conversationContext: { recentUserMessage: input.context.userIntent } } : {}),
@@ -121,7 +126,12 @@ export async function tryUserApprovalMemorySkip(
     identity,
     executionCwd,
     sessionId,
-  ).catch(() => null); // storage failure must never block tool execution
+  ).catch(() => {
+    logPermissionEvent("approval_memory_lookup_failed", {
+      invocationId: permissionLogId(invocationId), tool: permissionLogId(toolName), source, trustOrigin: context.trustOrigin,
+    }, "warn");
+    return null;
+  });
 
   // A human's exact re-adjudication has its own store namespace. Its evidence
   // describes the original decision and is not re-evaluated on reuse.
@@ -194,7 +204,7 @@ export async function tryUserApprovalMemorySkip(
         finalInput,
         executionCwd,
         ...(auditInput === undefined ? {} : { auditInput }),
-        allowedDirectories,
+        allowedDirectories: ctx.allowedDirectories,
         sensitivePathsAdjacent,
         trustOrigin: context.trustOrigin,
         ...(context.userIntent ? { conversationContext: { recentUserMessage: context.userIntent } } : {}),
