@@ -651,6 +651,23 @@ describe("ApprovalDock", () => {
       expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
       await waitFor(() => expect(composer).toHaveAttribute("inert"));
     });
+
+    it("covers the composer when the room above it cannot hold the card header and decision buttons", async () => {
+      paneHeight = 400;
+      // Header plus decision footer taller than the 250px left above the composer.
+      const scroll = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === TEST_IDS.approvalDock ? 240 : 0;
+      });
+      try {
+        const { getByTestId, container } = render(pane([makeRequest()]));
+        const dock = getByTestId(TEST_IDS.approvalDock);
+        const composer = container.querySelector("[data-composer-placement]") as HTMLElement;
+        expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+        await waitFor(() => expect(composer).toHaveAttribute("inert"));
+      } finally {
+        scroll.mockRestore();
+      }
+    });
   });
 
   it("blockingSurfaceCovers: a card in the composer's own surface covers it, one in another surface does not, a modal always does", () => {

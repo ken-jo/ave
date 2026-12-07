@@ -128,8 +128,16 @@ export function focusIsFreeFor(root: HTMLElement | null): boolean {
   return approvalScopeOf(root)?.contains(active) === true;
 }
 
-/** The least room, in rem, a card needs above the composer. A shorter pane falls back to covering the composer. */
+/** The least room, in rem, a card needs above the composer, and the least it keeps for its scrolling body. A shorter pane
+ * falls back to covering the composer. */
 const MIN_CARD_SPACE_REM = 8;
+const MIN_CARD_BODY_REM = 3;
+
+/** Height of the card parts that never scroll (header, notices, decision footer), so its buttons are never clipped. */
+function fixedCardHeight(root: HTMLElement): number {
+  const body = root.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
+  return Math.max(0, root.scrollHeight - (body?.clientHeight ?? 0));
+}
 
 /** How far above its box's bottom edge the card sits so that its scope's composer stays visible, or `null` when it covers the
  * composer: no composer is drawn, or the pane is too short to hold both. */
@@ -152,7 +160,8 @@ function useComposerClearance(rootRef: { readonly current: HTMLElement | null },
       const composerRect = composer.getBoundingClientRect();
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const above = Math.max(0, Math.round(boxRect.bottom - composerRect.top));
-      const fits = composerRect.height > 0 && boxRect.height - above >= MIN_CARD_SPACE_REM * rem;
+      const need = Math.max(MIN_CARD_SPACE_REM * rem, fixedCardHeight(root) + MIN_CARD_BODY_REM * rem);
+      const fits = composerRect.height > 0 && boxRect.height - above >= need;
       stackedRef.current = fits;
       setClearance(fits ? above : null);
     };
@@ -161,6 +170,7 @@ function useComposerClearance(rootRef: { readonly current: HTMLElement | null },
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     observer.observe(composer);
+    observer.observe(root);
     return () => observer.disconnect();
   }, [active, rootRef]);
   return { clearance: active ? clearance : null, stackedRef };
