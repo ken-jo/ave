@@ -523,7 +523,8 @@ What the frame owns, in order from the outside in:
   chrome band. It sits on the main panel's own ground with no line under it: the header and
   the body are one flat panel, and a drawn seam would read as a light line in a dark shell,
   where every edge colour is lighter than the panel. Its 1px bottom border stays, transparent,
-  so the band keeps its box. The leading edge starts with the same glyph the sidebar row uses
+  so the band keeps its box. A terminal's own header bar follows the same rule: it shares the
+  terminal's ground, so a line under it would only divide one field. The leading edge starts with the same glyph the sidebar row uses
   for this content, then the title; a longer description lives on the title's hover and is
   never a second line. Then the content's own actions — what the caller passes, followed by
   what the body publishes through `usePaneActions` — drawn in the same row with the same
