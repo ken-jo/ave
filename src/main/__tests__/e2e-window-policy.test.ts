@@ -2,13 +2,14 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
+import { isE2eTestRuntime, isPackagedElectronProcess, setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
+import { isDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 
 const runtime = vi.hoisted(() => ({ quitting: false, isPackaged: false, setActivationPolicy: vi.fn(), on: vi.fn(), exit: vi.fn() }));
 vi.mock("electron", () => ({ app: runtime }));
 vi.mock("../app-quit-intent.js", () => ({ isAppQuitRequested: () => runtime.quitting }));
 import { configureE2eWindowPolicy } from "../e2e-window-policy.js";
-import { showWindowForRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
+import { isBackgroundWindowRuntime, showWindowForRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
 
 const originalPlatform = process.platform;
 afterEach(() => {
@@ -210,5 +211,120 @@ describe("background test windows", () => {
     command.resolve({});
     await expect(pending).resolves.toBe(false);
     await expect(whenFocusEmulated(contents as never)).resolves.toBe(false);
+  });
+});
+
+describe("background windows for source-run probes", () => {
+  function presentWindow(): { show: ReturnType<typeof vi.fn>; showInactive: ReturnType<typeof vi.fn> } {
+    const presentation = { show: vi.fn(), showInactive: vi.fn() };
+    showWindowForRuntime(presentation as never);
+    return presentation;
+  }
+
+  it.each([
+    // packaged, AVE_BACKGROUND_WINDOWS, enabled
+    [false, "1", true],
+    [false, undefined, false],
+    [true, "1", false],
+    [true, undefined, false],
+  ])("AVE_BACKGROUND_WINDOWS presents windows in the background only in source runs (packaged=%s, flag=%s)", (packaged, flag, enabled) => {
+    setProcessPlatform("darwin");
+    runtime.isPackaged = packaged;
+    setIsPackaged(packaged);
+    vi.stubEnv("AVE_E2E", "");
+    vi.stubEnv("NODE_ENV", "development");
+    if (flag !== undefined) vi.stubEnv("AVE_BACKGROUND_WINDOWS", flag);
+    configureE2eWindowPolicy();
+    expect(isBackgroundWindowRuntime()).toBe(enabled);
+    expect(runtime.setActivationPolicy.mock.calls).toEqual(enabled ? [["prohibited"]] : []);
+    const presentation = presentWindow();
+    expect(presentation.showInactive).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(presentation.show).toHaveBeenCalledTimes(enabled ? 0 : 1);
+    expect(runtime.on).toHaveBeenCalledTimes(enabled ? 2 : 0);
+    if (enabled) {
+      const window = Object.assign(new EventEmitter(), { setFocusable: vi.fn() });
+      const listener = runtime.on.mock.calls.find(([event]) => event === "browser-window-created")?.[1];
+      if (!listener) throw new Error("Window policy listener is missing");
+      listener({}, window);
+      expect(window.setFocusable).toHaveBeenCalledWith(false);
+    }
+  });
+
+  it("does not turn on E2E test surfaces", () => {
+    setIsPackaged(false);
+    vi.stubEnv("AVE_E2E", "");
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
+    expect(isBackgroundWindowRuntime()).toBe(true);
+    expect(isE2eTestRuntime()).toBe(false);
+  });
+
+  it("is a development-only switch that packaged boot scrubs and audits", () => {
+    expect(isDevelopmentOnlyEnvVar("AVE_BACKGROUND_WINDOWS")).toBe(true);
+  });
+
+  it("reads the same packaging fact before boot seeds it as the window policy does", () => {
+    setProcessPlatform("darwin");
+    vi.stubEnv("AVE_E2E", "");
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
+    // Vitest runs under an unpackaged Electron, so the pre-boot fact must read as a source run.
+    const unpackaged = !isPackagedElectronProcess();
+    expect(unpackaged).toBe(true);
+    configureE2eWindowPolicy();
+    expect(isBackgroundWindowRuntime()).toBe(true);
+    expect(runtime.setActivationPolicy.mock.calls).toEqual([["prohibited"]]);
+    expect(presentWindow().showInactive).toHaveBeenCalledOnce();
+  });
+
+  it("emulates page focus so probes and screenshots see a focused document", async () => {
+    setIsPackaged(false);
+    vi.stubEnv("AVE_E2E", "");
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
+    configureE2eWindowPolicy();
+    const debuggerApi = Object.assign(new EventEmitter(), { isAttached: vi.fn(() => false), attach: vi.fn(), sendCommand: vi.fn(async () => undefined) });
+    const contents = Object.assign(new EventEmitter(), {
+      getType: () => "window", debugger: debuggerApi, setBackgroundThrottling: vi.fn(), isDestroyed: () => false,
+    });
+    const listener = runtime.on.mock.calls.find(([event]) => event === "web-contents-created")?.[1];
+    if (!listener) throw new Error("Page policy listener is missing");
+    listener({}, contents);
+    contents.emit("dom-ready");
+    await expect(whenFocusEmulated(contents as never)).resolves.toBe(true);
+    expect(debuggerApi.sendCommand).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: true });
+  });
+
+  it.each([
+    ["true", undefined, /AVE_BACKGROUND_WINDOWS must be "1" or unset/],
+    ["0", undefined, /AVE_BACKGROUND_WINDOWS must be "1" or unset/],
+    ["", undefined, /AVE_BACKGROUND_WINDOWS must be "1" or unset/],
+    ["1", "foreground", /AVE_BACKGROUND_WINDOWS=1 contradicts AVE_NATIVE_FIXTURE_MODE=foreground/],
+  ])("refuses a malformed or contradictory request in a source run (flag=%j, fixture=%s)", (flag, fixture, message) => {
+    setProcessPlatform("darwin");
+    setIsPackaged(false);
+    vi.stubEnv("AVE_E2E", "");
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", flag);
+    if (fixture) vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", fixture);
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      configureE2eWindowPolicy();
+      expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(message));
+      expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+      // Refused without activating: no error dialog, and the app cannot come forward while it exits.
+      expect(runtime.setActivationPolicy.mock.calls).toEqual([["prohibited"]]);
+      expect(runtime.on).not.toHaveBeenCalled();
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it("leaves a packaged build alone whatever the flag says", () => {
+    setProcessPlatform("darwin");
+    runtime.isPackaged = true;
+    setIsPackaged(true);
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "true");
+    configureE2eWindowPolicy();
+    expect(isBackgroundWindowRuntime()).toBe(false);
+    expect(runtime.setActivationPolicy).not.toHaveBeenCalled();
+    expect(runtime.exit).not.toHaveBeenCalled();
   });
 });

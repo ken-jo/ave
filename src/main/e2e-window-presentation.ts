@@ -1,9 +1,30 @@
 import type { BaseWindow, WebContents } from "electron";
-import { getIsPackaged, isConfigured, isE2eTestRuntime, isPackagedElectronProcess } from "../boot/dev-flags.js";
+import { getIsPackaged, isConfigured, isE2eTestRuntime, isPackagedElectronProcess, readDevelopmentEnvVar } from "../boot/dev-flags.js";
 
+// Before boot seeds the cache, the default cache value reads as packaged; the window policy runs that early, so every read here uses one fact.
+function runtimeIsPackaged(): boolean {
+  return isConfigured() ? getIsPackaged() : isPackagedElectronProcess();
+}
+
+/**
+ * Windows that never take the foreground: background E2E runs, and source-run probe launches that set AVE_BACKGROUND_WINDOWS=1. The flag changes
+ * window presentation only; E2E test surfaces still require isE2eTestRuntime(). Packaged builds ignore it, and their boot scrubs and audits it.
+ */
 export function isBackgroundWindowRuntime(): boolean {
-  const packaged = isConfigured() ? getIsPackaged() : isPackagedElectronProcess();
-  return !packaged && isE2eTestRuntime() && process.env.AVE_NATIVE_FIXTURE_MODE !== "foreground";
+  const packaged = runtimeIsPackaged();
+  if (packaged) return false;
+  if (isE2eTestRuntime() && process.env.AVE_NATIVE_FIXTURE_MODE !== "foreground") return true;
+  return readDevelopmentEnvVar("AVE_BACKGROUND_WINDOWS", process.env, packaged) === "1";
+}
+
+/** A probe launcher that misspells the flag would otherwise bring its app to the foreground over the owner's work, so a source run refuses it. */
+export function assertBackgroundWindowRequest(env: NodeJS.ProcessEnv = process.env): void {
+  const value = readDevelopmentEnvVar("AVE_BACKGROUND_WINDOWS", env, runtimeIsPackaged());
+  if (value === undefined) return;
+  if (value !== "1") throw new Error(`AVE_BACKGROUND_WINDOWS must be "1" or unset, got ${JSON.stringify(value)}`);
+  if (env.AVE_NATIVE_FIXTURE_MODE === "foreground") {
+    throw new Error("AVE_BACKGROUND_WINDOWS=1 contradicts AVE_NATIVE_FIXTURE_MODE=foreground; set only one");
+  }
 }
 
 export function showWindowForRuntime(window: BaseWindow): void {

@@ -31,6 +31,14 @@ packaged executables are untouched; foreground fixtures use the original runtime
 Keyboard input goes through the page input channel; embedded guest pointer input
 must target the guest directly instead of relying on native host focus routing.
 
+Source-run probe launches outside the test harness use the same window
+presentation with `AVE_BACKGROUND_WINDOWS=1`: the `prohibited` activation
+policy, inactive non-focusable windows and document focus emulation, without
+any E2E test surface. The workspace CDP launcher sets it unless it is given
+`--foreground`. Only `1` is accepted; any other value, or the flag together with
+`AVE_NATIVE_FIXTURE_MODE=foreground`, stops a source run at boot. Packaged apps
+remove and ignore it. Builds older than this switch ignore it and still activate.
+
 The approval-dialog spec injects requests into the native window associated
 with the tested page; native visibility does not establish renderer readiness.
 
