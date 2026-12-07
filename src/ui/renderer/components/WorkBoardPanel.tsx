@@ -368,6 +368,12 @@ function liveChipLabel(phase: RunPhase | undefined): string | null {
   }
 }
 
+/** The run waits on the user: its plan, one of its tool calls, or its review. A run being stopped asks nothing any more. The
+ * card's halo and its chip's signal pill both read this, so they cannot disagree. */
+function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, reviewPending: boolean): boolean {
+  return !run.stopping && (toolApprovalPending || reviewPending || run.phase === "awaiting_approval");
+}
+
 /** "실행 중 · N턴째 · m:ss" — phase, the current phase's turn (once it took one), and the time since the run began (once the
  * listed item carries this run's start). The chip owns the 1s clock, so the tick re-renders only the chip, not the board or an
  * open detail dialog. */
@@ -394,10 +400,10 @@ function LiveRunChip({
   if (!run.stopping && !reviewPending && turn !== undefined) parts.push(t("workBoard.liveChipTurn", { turn }));
   if (!run.stopping && !toolApprovalPending && !reviewPending && Number.isFinite(startMs)) parts.push(formatElapsed(now - startMs));
   // A plan or a tool call waiting on the user is "needs you": the signal pill, as in the agent status slot.
-  const awaiting = toolApprovalPending || reviewPending || run.phase === "awaiting_approval";
+  const needsYou = runNeedsYou(run, toolApprovalPending, reviewPending);
   const tone = run.stopping
     ? "border-border bg-muted text-muted-foreground"
-    : awaiting
+    : needsYou
     ? "border-transparent bg-signal-wash text-foreground"
     : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
   return (
@@ -406,9 +412,9 @@ function LiveRunChip({
       data-testid="work-board-live-chip"
       data-phase={reviewPending ? "awaiting_approval" : run.phase ?? "starting"}
       data-state={state}
-      data-signal={awaiting && !run.stopping ? "approval" : undefined}
+      data-signal={needsYou ? "approval" : undefined}
     >
-      {awaiting && !run.stopping ? (
+      {needsYou ? (
         <ShieldAlert className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
       ) : (
         <WorkingLoader size={12} />
@@ -459,6 +465,9 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
   const narration = templateRun ? undefined : latestTurn(live);
   const toolApproval = live ? actions.toolApprovals.get(item.id)?.[0] : undefined;
   const stepsShowing = actions.stepsShowingId === item.id;
+  const toolApprovalPending = toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id);
+  const reviewPending = item.templateRunState === "awaiting_review";
+  const needsYou = live !== undefined && runNeedsYou(live, toolApprovalPending, reviewPending);
   const narrationLine = (className: string) => (
     live?.heldNotice ? (
       <p role="status" className={className} data-testid="work-board-run-held">{live.heldNotice}</p>
@@ -508,9 +517,14 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-        overdue ? "border-destructive/(--opacity-half) bg-destructive/(--opacity-faint)" : "border-border/(--opacity-strong)"
-      }`}
+      // A card is a plate on its column's well (docs/DESIGN.md, Depth): shadow only, no border. A done card is settled, so it is
+      // flat, the well showing through inside its hairline. The card whose run waits on the user is the one decision: the plate
+      // with the signal halo, a glow with no ring edge, so the focus outline stays the only line around it. Overdue is danger:
+      // a 1px destructive edge, the field's invalid mark, beside the overdue badge.
+      className={`w-full rounded-lg p-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+        isCompleted ? "bg-transparent shadow-(--depth-hairline)" : needsYou ? "bg-card shadow-[var(--depth-plane),var(--signal-halo)]" : "bg-card shadow-(--depth-plane)"
+      } ${overdue ? "outline outline-destructive" : ""}`}
+      data-signal={needsYou ? "approval" : undefined}
       data-testid="work-board-card"
       onClick={() => onOpenDetail(item.id)}
       onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onOpenDetail(item.id); }}
@@ -546,8 +560,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
                 <LiveRunChip
                   run={live}
                   startedAt={runStartedAt(item)}
-                  toolApprovalPending={toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id)}
-                  reviewPending={item.templateRunState === "awaiting_review"}
+                  toolApprovalPending={toolApprovalPending}
+                  reviewPending={reviewPending}
                 />
                 {/* A strut in the due line's type, so this row is exactly as tall as the due line it replaces. */}
                 <span aria-hidden="true" className="invisible w-0 text-dense">{"\u200b"}</span>
@@ -1110,7 +1124,7 @@ function RunHistorySection({
   };
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-run-history">
+    <section className="rounded-lg bg-card shadow-(--depth-plane)" data-testid="work-board-run-history">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
         <h4 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
           {t("workBoard.runHistoryHeading")}
@@ -1526,7 +1540,7 @@ function ReportsSection({ api, project }: { api: AveApi; project?: ProjectIdenti
   );
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-reports">
+    <section className="rounded-lg bg-card shadow-(--depth-plane)" data-testid="work-board-reports">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-4 py-2.5">
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{t("workBoard.reportsHeading")}</h3>
       </div>

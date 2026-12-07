@@ -40,7 +40,9 @@ export function PlannedScheduleCardView({ card, onOpen }: { card: PlannedSchedul
   return (
     <button
       type="button"
-      className={`w-full rounded-lg border border-dashed border-border bg-background p-3 text-left shadow-e1 transition-shadow hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+      // Not a work item yet, only the next time a routine fires: flat on the column's well, a dashed edge and no plate. Hover
+      // lays the plate's ground under it, so it still reads as something to open.
+      className={`w-full rounded-lg border border-dashed border-border-strong bg-transparent p-3 text-left hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
         card.routine.targetSessionId ? CONNECTED_BAR : ""}`}
       data-testid={`board-schedule-card-${card.routine.id}`}
       data-connected={card.routine.targetSessionId ? "true" : undefined}
@@ -78,7 +80,9 @@ export function RunningScheduleCardView({ card, onOpenSession }: { card: Running
   const sessionId = card.sessionId;
   const elapsedMinutes = useElapsedMinutes(card.firedAt);
   return (
-    <div className={`w-full rounded-lg border-2 border-primary bg-background p-3 shadow-e1 ${card.routine.targetSessionId ? CONNECTED_BAR : ""}`}
+    // A run in progress is a plate like any card. Running is activity, carried by the loader and its words in the neutral
+    // working tone, not by a heavy foreground frame.
+    <div className={`w-full rounded-lg bg-card p-3 shadow-(--depth-plane) ${card.routine.targetSessionId ? CONNECTED_BAR : ""}`}
       data-testid={`board-schedule-running-${card.routine.id}`} data-connected={card.routine.targetSessionId ? "true" : undefined}>
       <div className="flex items-center gap-1.5">
         <ScheduleBadge />
@@ -103,7 +107,7 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
   const [open, setOpen] = useState(false);
   const failed = week.rows.reduce((sum, row) => sum + row.failed, 0);
   return (
-    <div className="w-full rounded-lg border bg-background p-3 shadow-e1" data-testid="board-schedule-week">
+    <div className="w-full rounded-lg bg-card p-3 shadow-(--depth-plane)" data-testid="board-schedule-week">
       <button
         type="button"
         aria-expanded={open}

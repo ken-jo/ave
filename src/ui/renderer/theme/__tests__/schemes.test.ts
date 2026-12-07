@@ -402,6 +402,24 @@ describe("curated color schemes", () => {
         expect(all["selection-plate"]).toBe(all.accent);
       }
     });
+    it(`${scheme.id} sets the work board's cards apart on its column well, and keeps their marks and words readable there`, () => {
+      // WorkBoardPanel: a column is the soft well; a card is the plane on it; a done card is flat, the well showing through
+      // inside the depth hairline; an overdue card adds a 1px destructive outline, drawn over the well around the plate.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const well = rgbHex(surfaces["sink-soft"]);
+      expect(contrastRatio(rgbHex(tokens.card), well), "card apart from its column").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      const css = readRepoFile("src/styles.css");
+      const [lightAlpha, darkAlpha] = [...css.matchAll(/--depth-a-hairline:\s*([\d.]+);/g)].map((match) => Number(match[1]));
+      const ink = rgbHex(surfaces[scheme.shell === "dark" ? "depth-lip" : "shadow-ink"]);
+      const hairline = over(ink, well, scheme.shell === "dark" ? darkAlpha ?? Number.NaN : lightAlpha ?? Number.NaN);
+      expect(contrastRatio(hairline, well), "done card hairline on its column").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      for (const text of ["foreground", "muted-foreground"] as const) {
+        expect(contrastRatio(rgbHex(tokens[text]), well), `${text} on a done card`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      for (const [ground, colour] of [["card", tokens.card], ["sink-soft", surfaces["sink-soft"]]] as const) {
+        expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `overdue edge against ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+    });
     it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
       const { surfaces } = resolveTheme(scheme);
       expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")

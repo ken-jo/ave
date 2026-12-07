@@ -247,4 +247,43 @@ describe("Work Board — depth", () => {
       expect(heading?.className, id).not.toMatch(/\bborder|\bbg-/);
     }
   });
+
+  it("draws a card as a plate: shadow only, no border, no overlay shadow", async () => {
+    const { api } = stubApi([item({ status: "planned", status_resolved: "planned", runStatus: undefined, runId: undefined, runHistory: undefined })]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    const card = await screen.findByTestId("work-board-card");
+    expect(classes(card)).toEqual(expect.arrayContaining(["bg-card", "shadow-(--depth-plane)"]));
+    expect(card.className).not.toMatch(/(?:^|\s)border(?:-|\s|$)|shadow-e\d|signal-halo|outline-destructive/);
+    expect(card.getAttribute("data-signal")).toBeNull();
+  });
+
+  it("draws a done card flat, the well showing through inside its hairline", async () => {
+    const { api } = stubApi([item({ status: "completed", status_resolved: "completed", runStatus: "completed" })]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    const card = await screen.findByTestId("work-board-card");
+    expect(classes(card)).toEqual(expect.arrayContaining(["bg-transparent", "shadow-(--depth-hairline)"]));
+    expect(card.className).not.toMatch(/depth-plane|bg-card/);
+  });
+
+  it("lifts the card whose run waits on the user onto the signal halo, and drops it once the run goes on", async () => {
+    const { api, emit } = stubApi([item({ runStatus: "awaiting_approval" })], TRANSCRIPT.slice(0, 1));
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    const card = await screen.findByTestId("work-board-card");
+    await vi.waitFor(() => expect(card.getAttribute("data-signal")).toBe("approval"));
+    expect(classes(card)).toContain("shadow-[var(--depth-plane),var(--signal-halo)]");
+    // The card and its chip read one predicate.
+    expect(within(card).getByTestId("work-board-live-chip").getAttribute("data-signal")).toBe("approval");
+    await emit({ itemId: 4, phase: "executing", turn: 3, text: "Approved, writing the test" });
+    await vi.waitFor(() => expect(card.getAttribute("data-signal")).toBeNull());
+    expect(classes(card)).toContain("shadow-(--depth-plane)");
+    expect(card.className).not.toContain("signal-halo");
+  });
+
+  it("marks an overdue card with the 1px destructive edge, not a tinted ground", async () => {
+    const { api } = stubApi([item({ status: "planned", status_resolved: "overdue", runStatus: undefined, runId: undefined, runHistory: undefined })]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} />));
+    const card = await screen.findByTestId("work-board-card");
+    expect(classes(card)).toEqual(expect.arrayContaining(["outline", "outline-destructive", "bg-card"]));
+    expect(card.className).not.toMatch(/bg-destructive/);
+  });
 });
