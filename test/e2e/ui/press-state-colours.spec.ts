@@ -2,7 +2,8 @@
  * The press plate never hides a state colour (docs/DESIGN.md, Depth), in every scheme, on the real components:
  * a ghost button that names its own hover background keeps it, at hover and while held (the window close button's red,
  * a calendar's selected day), and its label stays readable on it; a danger or caution action and an invalid field draw
- * a 1px edge in the state colour that stands 3:1 off what is under it.
+ * a 1px edge in the state colour that stands 3:1 off what is under it; an unchecked checkbox or radio draws a 3:1 edge
+ * (WCAG 1.4.11).
  */
 import { expect, test, type Page } from "@playwright/test";
 import { build } from "esbuild";
@@ -31,6 +32,8 @@ test.beforeAll(async () => {
         import { Button } from "./src/components/ui/button.tsx";
         import { Input } from "./src/components/ui/input.tsx";
         import { Textarea } from "./src/components/ui/textarea.tsx";
+        import { Checkbox } from "./src/components/ui/checkbox.tsx";
+        import { RadioGroup, RadioGroupItem } from "./src/components/ui/radio-group.tsx";
         import { applyAppearance } from "./src/ui/renderer/theme/resolve-theme.ts";
         import { DEFAULT_APPEARANCE } from "./src/shared/appearance-settings.ts";
         import { loadLocaleMessages } from "./src/i18n/messages/index.ts";
@@ -51,6 +54,10 @@ test.beforeAll(async () => {
               <Button variant="caution" data-edge="caution">Stop</Button>
               <Input aria-label="name" aria-invalid data-edge="invalid-input" />
               <Textarea aria-label="note" aria-invalid data-edge="invalid-textarea" />
+            </div>
+            <div className="flex gap-3 bg-popover p-6">
+              <Checkbox aria-label="off" data-edge="unchecked-checkbox" />
+              <RadioGroup aria-label="pick" defaultValue="b"><RadioGroupItem value="a" aria-label="a" data-edge="unchecked-radio" /><RadioGroupItem value="b" aria-label="b" /></RadioGroup>
             </div>
           </div>);
         };
@@ -135,7 +142,7 @@ test.describe("the press plate keeps a caller's state colour", () => {
     expect(failures).toEqual([]);
   });
 
-  test("a danger or caution action and an invalid field draw a 1px state edge, 3:1 off what is under it, in every scheme", async ({ page }) => {
+  test("a danger or caution action, an invalid field and an unchecked box or radio draw a 1px edge, 3:1 off what is under it, in every scheme", async ({ page }) => {
     const failures: string[] = [];
     for (const [mode, ids] of [["light", LIGHT_SCHEME_IDS], ["dark", DARK_SCHEME_IDS]] as const) {
       for (const scheme of ids) {
@@ -154,7 +161,11 @@ test.describe("the press plate keeps a caller's state colour", () => {
           const lum = ([r = 0, g = 0, b = 0]: number[]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
           const ratio = (x: number[], y: number[]) => (Math.max(lum(x), lum(y)) + 0.05) / (Math.min(lum(x), lum(y)) + 0.05);
           const cs = getComputedStyle(el);
-          const ground = parse(getComputedStyle(el.parentElement as Element).backgroundColor).rgb;
+          let ground = [255, 255, 255];
+          for (let p = el.parentElement; p; p = p.parentElement) {
+            const bg = parse(getComputedStyle(p).backgroundColor);
+            if (bg.a > 0) { ground = bg.rgb; break; }
+          }
           // The edge is the border on a button and the outline on a field; whichever is drawn must be 1px or more.
           const border = Number.parseFloat(cs.borderTopWidth) >= 1 && cs.borderTopStyle !== "none";
           const width = border ? cs.borderTopWidth : cs.outlineWidth;
@@ -162,7 +173,7 @@ test.describe("the press plate keeps a caller's state colour", () => {
           const colour = parse(border ? cs.borderTopColor : cs.outlineColor);
           const over = colour.rgb.map((v, i) => v * colour.a + (ground[i] ?? 0) * (1 - colour.a));
           // A button's edge sits on its own plate; a field's outline sits outside it, on the ground.
-          const plate = el.tagName === "BUTTON" ? parse(cs.getPropertyValue("--plate-top").trim()).rgb : ground;
+          const plate = el.classList.contains("ave-press") ? parse(cs.getPropertyValue("--plate-top").trim()).rgb : ground;
           return { name: el.dataset.edge ?? "", drawn, width, vsGround: ratio(over, ground), vsPlate: ratio(over, plate) };
         }));
         for (const edge of edges) {
