@@ -108,6 +108,9 @@ interface PaneFrameProps {
   trailing?: ReactNode;
   /** Whether this pane currently has focus — drives the border, see above. */
   focused?: boolean;
+  /** Whether the layout shows more than this one pane. The focus ring only tells panes apart, so a pane shown alone keeps
+   * its frost edge and draws no ring. */
+  amongSeveral?: boolean;
   /** The tile's id in its layout's `EnterScope`: a tile that arrives after the window is live rises in once. */
   enterId?: string;
   /** What the pane's content asked the user to look at and they have not yet seen (a terminal's notification). Drawn as a
@@ -256,6 +259,7 @@ export function PaneFrame({
   actions = [],
   trailing,
   focused,
+  amongSeveral = false,
   enterId,
   attention = null,
   meta = null,
@@ -371,11 +375,12 @@ export function PaneFrame({
         // Focus lives on the frame, and it is quiet: the focused group's inner
         // 1px firms to a faint ink accent (primary at 15%), drawn as an inset
         // ring over the frost edge, so a group never changes size when focus
-        // moves to it. Attention keeps a full-strength inner 1px and rings
+        // moves to it. The ring only tells panes apart, so a pane shown alone
+        // draws none. Attention keeps a full-strength inner 1px and rings
         // OUTSIDE it; it outranks focus because it is what is not yet seen.
         attention !== null
           ? "inset-ring inset-ring-primary ring-2 ring-primary/(--opacity-half)"
-          : focused ? "inset-ring inset-ring-primary/(--opacity-soft)" : "",
+          : focused && amongSeveral ? "inset-ring inset-ring-primary/(--opacity-soft)" : "",
       ].join(" ")}
     >
       {/* One approval scope per pane: the column that holds this pane's
@@ -1012,6 +1017,8 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
   // close there would swap in a conversation the user has no way to expect.
   // `adopt` releases a group there instead, and only an idle one.
   const closable = !isSingleTile && countLeaves(tree) > 1;
+  // What the view shows, not what the tree holds: a folded or maximized canvas draws one tile.
+  const showsSeveral = countLeaves(visibleTree) > 1;
   const canMaximize = !isSingleTile && countLeaves(tree) > 1;
 
   // Offer split only while both the conversation and pane ceilings have room.
@@ -1106,6 +1113,7 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     previewResize,
     close,
     closable,
+    showsSeveral,
     canMaximize,
     maximizedId,
     toggleMaximize,

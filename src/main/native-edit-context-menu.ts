@@ -1,7 +1,6 @@
 import { getMainWindows, mainWindowForContents } from "./app-state.js";
 import { BrowserWindow, Menu, type MenuItemConstructorOptions, type Point, type View, type WebContents } from "electron";
 import { browserTabRegistry } from "./browser/browser-tab-registry.js";
-import { mainWindowUiOrigin } from "./main-window-host.js";
 import { browserPageMenuItems } from "./browser/browser-workspace-desktop.js";
 
 function contentsOrigin(view: View, contents: WebContents, origin: Point = { x: 0, y: 0 }): Point | null {
@@ -26,15 +25,9 @@ export function installNativeEditContextMenu(contents: WebContents): void {
     if (!independent && !params.isEditable && !hasSelection) return;
     event.preventDefault();
 
-    const mainWindow = mainWindowForContents(contents);
-    let window = mainWindow ?? BrowserWindow.fromWebContents(contents);
+    let window = mainWindowForContents(contents) ?? BrowserWindow.fromWebContents(contents);
     let x = params.x;
     let y = params.y;
-    if (mainWindow) {
-      const origin = mainWindowUiOrigin(mainWindow);
-      x += origin.x;
-      y += origin.y;
-    }
     let windowId: number | null = null;
     if (independent) {
       if (!browserTabRegistry.allowsNativeContextMenu(contents.id)) return;

@@ -424,7 +424,6 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "message-user-fg": foreground, overlay: "#000000",
     "focus-ring": foreground, "link-fg": foreground,
     "selection-bg": palette.selectionBackground, "selection-fg": selectionForeground,
-    "scrollbar-thumb": strong, "scrollbar-track": palette.background,
     // The keycap's lip is its only edge, and it must stay a step apart from the keycap ground; it keeps the 18% step.
     "kbd-bg": mix(0.065), "kbd-border": mix(0.18), "code-fg": foreground,
     // A code block's edge is the base border, stepped only where its own ground sits too close to it.

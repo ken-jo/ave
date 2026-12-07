@@ -3,7 +3,6 @@ import { test, expect } from "../ui/fixtures.js";
 import { setWindowSize } from "../ui/seeded-electron.js";
 import { withPageWindow } from "../ui/renderer-events.js";
 import { readWindowGeometry } from "../ui/window-geometry.js";
-import { MAIN_WINDOW_RESIZE_INSET } from "../../../src/shared/shell-geometry.js";
 
 test.use({ seedViewFixturePlugin: false });
 
@@ -14,9 +13,9 @@ test("content resize settles in the renderer and diagnoses native clamping", asy
   const content = await withPageWindow(app, mainWindow, (window) => window.getContentSize());
   const client = await mainWindow.evaluate(() => [document.documentElement.clientWidth, document.documentElement.clientHeight]);
   const geometry = await readWindowGeometry(app, mainWindow);
-  const inset = process.platform === "darwin" ? MAIN_WINDOW_RESIZE_INSET : 0;
   expect(content).toEqual([900, 720]);
-  expect(geometry.ui).toEqual({ x: inset, y: inset, width: 900 - inset * 2, height: 720 - inset * 2 });
+  // The app view fills the whole content area on every platform.
+  expect(geometry.ui).toEqual({ x: 0, y: 0, width: 900, height: 720 });
   expect(client).toEqual([geometry.ui.width, geometry.ui.height]);
   const position = await withPageWindow(app, mainWindow, (window) => window.getPosition());
   expect(position).toEqual([workArea.x, workArea.y]);
@@ -77,10 +76,8 @@ test("native size limits do not imply work-area clamping", async ({ app, mainWin
 
 test("renderer mismatch is distinct from native mismatch", async ({ app, mainWindow }, testInfo) => {
   await setWindowSize(app, 900, 720, mainWindow);
-  const initial = await readWindowGeometry(app, mainWindow);
   // An exactly divisible UI size isolates zoom mismatch from fractional viewport rounding.
-  const requested = { width: 900 + initial.content.width - initial.ui.width, height: 720 + initial.content.height - initial.ui.height };
-  await setWindowSize(app, requested.width, requested.height, mainWindow);
+  const requested = { width: 900, height: 720 };
   try {
     await withPageWindow(app, mainWindow, (window) => window.webContents.setZoomFactor(1.25));
     expect(await withPageWindow(app, mainWindow, (window) => window.webContents.getZoomFactor())).toBe(1.25);
