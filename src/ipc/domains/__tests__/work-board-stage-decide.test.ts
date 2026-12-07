@@ -375,6 +375,43 @@ it.runIf(process.platform === "win32")("creates and runs only in the verified di
   }
 });
 
+it.runIf(process.platform === "win32")("refuses create and run when the project is removed during the share lookup", async () => {
+  const { event, engine, create } = setup();
+  const root = "\\\\fixture-host\\share\\Project";
+  const settings = permissionSettings.readPermissionSettings();
+  const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings").mockReturnValue({
+    ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] },
+  });
+  const lookupStarted = deferred<void>();
+  const lookup = deferred<void>();
+  const realpath = vi.mocked(fsPromises.realpath).mockImplementation(async () => {
+    lookupStarted.resolve();
+    await lookup.promise;
+    return root;
+  });
+  const stat = vi.mocked(fsPromises.stat).mockResolvedValue({
+    isDirectory: () => true, dev: 1n, ino: 7n,
+  } as fs.BigIntStats);
+  try {
+    const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: root };
+    const pending = decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot: root });
+    await expect(Promise.race([lookupStarted.promise, pending])).resolves.toBeUndefined();
+    projectSettings.mockReturnValue({
+      ...settings, permissions: { ...settings.permissions, additionalDirectories: [] },
+    });
+    lookup.resolve();
+    const result = await pending;
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: "invalid", reason: "project root is not authorized" });
+  } finally {
+    lookup.resolve();
+    stat.mockReset();
+    realpath.mockReset();
+    projectSettings.mockRestore();
+  }
+});
+
 it.skipIf(process.platform === "win32").each(["case", "separator"])("refuses a launch naming a distinct POSIX root (%s)", async (difference) => {
   const { event, engine, create } = setup();
   const settings = permissionSettings.readPermissionSettings();

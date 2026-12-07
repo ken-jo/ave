@@ -385,6 +385,13 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
       if (!(typeof match === "boolean" ? match : await match)) {
         return { status: "invalid", reason: "invalid-input" };
       }
+      if (typeof match !== "boolean") {
+        // The share lookup yields to changes in the authorized project registry.
+        const current = resolveAuthorizedWorkspaceProject(inputRoot);
+        if (isWorkloadBrokerActive() || !current.authorized || current.project?.projectRoot !== root) {
+          return { status: "invalid", reason: PROJECT_NOT_ALLOWED_REASON };
+        }
+      }
       if (!workBoardEngine) return NO_ENGINE;
       source = { kind: "local-create-and-run", pin: tuple.pin, projectRoot: normalized.input.projectRoot };
     }
