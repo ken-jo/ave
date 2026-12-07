@@ -152,6 +152,7 @@
   --color-sink-soft: hsl(var(--sink-soft));
   --color-raise-top: hsl(var(--raise-top));
   --color-raise-bottom: hsl(var(--raise-bottom));
+  --color-selection-plate: hsl(var(--selection-plate));
   --color-primary-top: hsl(var(--primary-top));
 
   /* ─── Signal: "needs you" only, always with a non-colour cue ─────────── */
@@ -969,6 +970,7 @@
     --sink-soft: 0.0000 0.0000% 93.3333%;
     --raise-top: 0.0000 0.0000% 100.0000%;
     --raise-bottom: 0.0000 0.0000% 97.2549%;
+    --selection-plate: 240.0000 2.0408% 90.3922%;
     --primary-top: 213.3333 13.8462% 12.7451%;
     --shadow-ink: 217.5000 17.3913% 9.0196%;
     --depth-lip: 0.0000 0.0000% 100.0000%;
@@ -1088,11 +1090,11 @@
      * the same number for the band's arithmetic;
      * `check-shell-geometry-tokens.mjs` holds the two equal.
      *
-     * The rail card's width (52px) is derived from the reserve rather than
+     * The rail card's width (46px) is derived from the reserve rather than
      * declared beside it: the reserve minus its own card inset and one gutter
      * of air before the list or the content, so it cannot grow into either at a
      * larger type scale. */
-    --shell-collapsed-rail-reserve: 64px;
+    --shell-collapsed-rail-reserve: 58px;
     --shell-collapsed-rail-width: calc(var(--shell-collapsed-rail-reserve) - var(--shell-card-inset) - var(--shell-card-gap));
     /* Content and its first cell each contribute half the inter-card gap. */
     --shell-collapsed-rail-edge: calc(var(--shell-card-inset) + var(--shell-collapsed-rail-width));
@@ -1489,8 +1491,8 @@ html[data-glass] .ave-glass-tint .ave-sidebar-label {
   opacity: 1;
 }
 /* A selected row stands on its list's convex plate (`SelectionPlate`), whose
- * raise gradient is two solved, opaque grounds: its text is measured against a
- * theme colour, never the material below, so glass needs no rule of its own. */
+ * `selection-plate` fill is a solved, opaque ground: its text is measured against
+ * a theme colour, never the material below, so glass needs no rule of its own. */
 /* The existing warning panel has its own surface: translucent status washes
  * would otherwise change the ground beneath both its status and body text. */
 html[data-glass] .ave-glass-tint .ave-sidebar-warning {

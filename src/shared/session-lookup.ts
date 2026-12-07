@@ -119,6 +119,10 @@ export interface SessionSidebarQuery {
   rootLimits?: Record<string, number>;
   expandedParentIds: string[];
   selectedSessionId?: string;
+  /** Conversations the window keeps in the list past the page, as it does the selected one: open in a pane, or waiting. */
+  keptSessionIds?: string[];
+  /** Terminals and pages the window keeps past the page: on screen, asking for attention or exited. */
+  keptSurfaceIds?: string[];
   pinnedSessionIds?: string[];
   showArchived?: boolean;
   surfaces?: { id: string; projectRoot?: string; modifiedAt: string; boundSessionIds?: string[] }[];

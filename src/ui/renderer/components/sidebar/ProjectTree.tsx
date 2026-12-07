@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, MessageSquareText, MoreHorizontal, Pin, Plus } from "lucide-react";
+import { isValidSessionId } from "../../../../shared/session-id.js";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { formatRelativeSessionTime } from "../../../../shared/format-time.js";
@@ -29,12 +30,14 @@ import { projectTestId } from "./ProjectCombobox.js";
 import { orderedProjects, ProjectMark } from "./ProjectMenu.js";
 import {
   bucketEntries,
+  entryHoldsActive,
   nestSessionEntries,
   sessionBranchExpanded,
   GROUP_PAGE_SIZE,
   sessionEntryKey,
   surfaceTabIdOfKey,
   TREE_PAGE_SIZE,
+  TREE_RECENT_LIMIT,
   treeEntries,
   type TreeBucket,
   type TreeEntry,
@@ -426,9 +429,7 @@ function belongsToProject(root: string | undefined, project: ProjectIdentity, pr
 
 const BUCKET_LABEL_KEYS: Record<TreeBucket, string> = {
   pinned: "sidebar.treePinned",
-  last7Days: "sidebar.treeLast7Days",
-  last30Days: "sidebar.treeLast30Days",
-  older: "sidebar.treeOlder",
+  recent: "sidebar.treeRecent",
 };
 
 /** One line of the tree, decided before anything is drawn so the roving tabindex can be settled in the same pass. */
@@ -516,13 +517,15 @@ export interface ProjectTreeProps {
   projectActions?: ProjectRowActions;
   /** Conversations whose turn is parked on an answer. */
   pendingAnswerSessionIds?: ReadonlySet<string>;
+  /** Conversations open in a pane, focused or not: their rows stay in the list past its first recent rows. */
+  openSessionIds?: ReadonlySet<string>;
   /** Suggestions waiting in the dedicated Suggestions conversation. */
   suggestionsPendingCount: number;
 }
 
 /**
  * The project tree (cases 05, 18, 19, 20): a project's conversations and open terminals and pages in one list, newest first
- * under time headers, or every project as a folding group. It is one `role="tree"` with a roving tabindex: Tab enters at
+ * under its pinned and recent headers, or every project as a folding group. It is one `role="tree"` with a roving tabindex: Tab enters at
  * one row and leaves in one step, and the arrow keys, Home and End, Enter, ⌥Enter, F2 and the menu key work the rows.
  */
 /** A surface row arriving because the saved layout put it back, not because something opened it (claimed once). */
@@ -570,6 +573,7 @@ export function ProjectTree({
   conversationActions,
   projectActions,
   pendingAnswerSessionIds,
+  openSessionIds,
   suggestionsPendingCount,
 }: ProjectTreeProps) {
   const { t } = useTranslation();
@@ -633,18 +637,31 @@ export function ProjectTree({
     paneSessionEntries.set(entry.session.id, entry);
     return false;
   });
+  // A project's list starts at its few recent rows; each "더 보기" adds a page. An all-projects group starts at one page.
+  const firstPage = (scope: string) => scope === "project" ? TREE_RECENT_LIMIT : GROUP_PAGE_SIZE;
   const showMore = (scope: string, page: number) =>
-    setShownByScope((current) => ({ ...current, [scope]: (current[scope] ?? page) + page }));
+    setShownByScope((current) => ({ ...current, [scope]: (current[scope] ?? firstPage(scope)) + page }));
+  const shownRecent = shownByScope.project ?? TREE_RECENT_LIMIT;
 
   const selectedId = activeSubAgentSessionId ?? (conversationSurfaceVisible ? currentSessionId : undefined);
+  // Main projects at least a full page for a project's list even while the tree shows fewer rows: the rest of the window reads
+  // the same list (a pane's title, the project chats view, search).
   const rootLimits = Object.fromEntries(Object.entries(shownByScope).map(([scope, count]) => [
-    scope === "project" ? selectedProject?.projectRoot ?? "" : scope.slice("group:".length), count,
+    scope === "project" ? selectedProject?.projectRoot ?? "" : scope.slice("group:".length), scope === "project" ? Math.max(count, TREE_PAGE_SIZE) : count,
   ]));
   const sessionListOptions = JSON.stringify({
     rootLimit: selectedProject ? TREE_PAGE_SIZE : GROUP_PAGE_SIZE,
     rootLimits,
     expandedParentIds: [...new Set([...Object.keys(expandedSessions).filter((id) => expandedSessions[id]), ...(selectedId ? [selectedId] : [])])],
     selectedSessionId: selectedId,
+    // The rows the recent cap keeps (keepsRow below) must also survive main's page.
+    // Main retains running sub-agents itself, but not a conversation whose own turn is responding.
+    keptSessionIds: [...new Set([...openSessionIds ?? [], ...pendingAnswerSessionIds ?? [],
+      ...sessions.filter((session) => conversationActions?.isResponding(session.id)).map((session) => session.id)])]
+      // Main rejects a list holding anything but session ids; a pane that has not started its conversation holds "".
+      .filter(isValidSessionId).sort(),
+    keptSurfaceIds: surfaces.map((surface) => surface.tabId)
+      .filter((tabId) => Boolean(isSurfaceVisible?.(tabId)) || attention.has(tabId) || exitedTerminals.has(tabId)).sort(),
     pinnedSessionIds,
     showArchived,
     defaultProjectRoot: projects.find((project) => project.isDefault)?.projectRoot,
@@ -654,7 +671,17 @@ export function ProjectTree({
   useEffect(() => {
     onSessionListOptionsChange?.(JSON.parse(sessionListOptions));
   }, [onSessionListOptionsChange, sessionListOptions]);
-  const branchExpanded = (entry: Extract<TreeEntry, { kind: "session" }>) => sessionBranchExpanded(entry, selectedId, (id) => Boolean(conversationActions?.isResponding(id) || pendingAnswerSessionIds?.has(id)), expandedSessions[entry.session.id]);
+  const isActive = (id: string) => Boolean(conversationActions?.isResponding(id) || pendingAnswerSessionIds?.has(id));
+  // A row the recent cap keeps: a conversation that is selected, open in any pane, running or waiting on the user; a terminal or
+  // page the focused pane shows (isSurfaceVisible), asking for attention or exited. A row also stays for what it holds below it: a conversation for
+  // its sub-agents, a surface for the side chats bound to it.
+  const keepsRow = (entry: TreeEntry) => entry.kind === "session"
+    ? entry.session.id === selectedId || Boolean(openSessionIds?.has(entry.session.id)) || isActive(entry.session.id)
+    : Boolean(isSurfaceVisible?.(entry.surface.tabId)) || attention.has(entry.surface.tabId) || exitedTerminals.has(entry.surface.tabId);
+  const rowsBelow = (entry: TreeEntry): readonly TreeEntry[] => entry.kind === "session"
+    ? entry.children ?? []
+    : sessions.flatMap((each) => paneSurfaceOf(each)?.tabId === entry.surface.tabId ? [paneSessionEntries.get(each.id)].filter((pane) => pane !== undefined) : []);
+  const branchExpanded = (entry: Extract<TreeEntry, { kind: "session" }>) => sessionBranchExpanded(entry, selectedId, isActive, expandedSessions[entry.session.id]);
 
   // ── Lines, top to bottom.
   const lines: TreeLine[] = [];
@@ -674,14 +701,20 @@ export function ProjectTree({
         }
       }
     };
+    // The recent section shows its first rows, and any past them that something on screen or waiting on the user points at.
+    let capped = 0;
     if (withHeaders) {
-      for (const { bucket, entries: rows } of bucketEntries(entries, now, isSessionPinned)) {
+      for (const { bucket, entries: rows } of bucketEntries(entries, isSessionPinned)) {
+        const shown = bucket === "recent"
+          ? rows.filter((entry, index) => index < shownRecent || entryHoldsActive(entry, keepsRow, rowsBelow))
+          : rows;
+        capped += rows.length - shown.length;
         lines.push({ type: "header", key: `header:${scope}:${bucket}`, bucket });
-        rows.forEach((entry) => { emit(entry); });
+        shown.forEach((entry) => { emit(entry); });
       }
     } else entries.forEach((entry) => { emit(entry); });
     const root = scope === "project" ? selectedProject?.projectRoot ?? "" : scope.slice("group:".length);
-    const hidden = hiddenRoots[root] ?? 0;
+    const hidden = capped + (hiddenRoots[root] ?? 0);
     if (hidden > 0) lines.push({ type: "more", key: `more:${scope}`, scope, hidden, level });
   };
   if (selectedProject) {
@@ -702,7 +735,7 @@ export function ProjectTree({
     }
   }
   const rowKeys = lines.filter((line) => line.type !== "header" && line.type !== "empty").map((line) => line.key);
-  // The indent guides of every line, drawn from the same flat order the keyboard walks. A time header ends every run of
+  // The indent guides of every line, drawn from the same flat order the keyboard walks. A section header ends every run of
   // siblings above it, as a level-0 break.
   const guidesOf = new Map<string, TreeGuide[]>();
   treeGuides(lines.map((line) => line.type === "header" ? 0 : line.type === "group" ? 1 : line.level))
@@ -1121,13 +1154,13 @@ export function ProjectTree({
   const renderLine = (line: TreeLine) => {
     switch (line.type) {
       case "header":
-        // Sticky at the scroller's top while its rows pass under it (case 18).
+        // A plain caption on the card, with no fill of its own: an opaque band reads as a second surface on the glass card.
         return (
           <div
             key={line.key}
             role="presentation"
             data-testid={`sidebar-tree-header-${line.bucket}`}
-            className="sticky top-0 z-10 bg-card px-2 pb-1 pt-2 text-dense font-medium text-muted-foreground"
+            className="px-2 pb-1 pt-2 text-dense font-medium text-muted-foreground"
           >
             {t(BUCKET_LABEL_KEYS[line.bucket])}
           </div>

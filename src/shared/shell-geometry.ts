@@ -79,9 +79,10 @@ export const BAND_LEAD_PAD_LINUX = WINDOW_CONTROLS_RUN + CHROME_GAP_TIGHT;
  * (`--shell-card-gap`) plus the pane header's inline padding (`px-(--chrome-gap)` in PaneFrame). The band path starts here too. */
 export const CONTENT_TITLE_INSET = CHROME_GAP_TIGHT + SHELL_GUTTER;
 
-/** What the content reserves on its leading edge for the rail: the card inset, the 52px rail card and one gutter. Keep the CSS
- * mirror aligned; the literal is consumed by the source-reading gate. */
-export const COLLAPSED_RAIL_RESERVE = 64;
+/** What the content reserves on its leading edge for the rail: the card inset, the 46px rail card and one gutter. Keep the CSS
+ * mirror aligned; the literal is consumed by the source-reading gate. The card leaves about 7px beside a control at the default 0.875 type
+ * scale (31.5px), and is the narrowest card that still holds the control and its 2px focus ring at the largest (1.125). */
+export const COLLAPSED_RAIL_RESERVE = 58;
 
 /** The rail card's trailing edge (card inset + rail width), mirrored by `--shell-collapsed-rail-edge`. Rail-only content pads to
  * it plus a half-gap, and the cell supplies the other half. */
@@ -91,7 +92,8 @@ export const COLLAPSED_RAIL_EDGE = COLLAPSED_RAIL_RESERVE - CHROME_GAP_TIGHT;
  * less than the platform's own floor, so on macOS (`BAND_LEAD_PAD_DARWIN`) and Linux (`BAND_LEAD_PAD_LINUX`) the window buttons win. */
 export const RAIL_BAND_LEAD = COLLAPSED_RAIL_EDGE + CONTENT_TITLE_INSET;
 
-/** The widest rail control must fit the reserve at the largest supported font scale. */
+/** Every rail control, the project button included, is this square; the widest must fit the reserve at the largest supported
+ * font scale, focus ring and all. */
 export const RAIL_CONTROL_REM = 2.25;
 
 /** Keep the literal utility classes in source so the CSS scanner discovers them. */

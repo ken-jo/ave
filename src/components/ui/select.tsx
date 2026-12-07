@@ -86,6 +86,7 @@ function SelectContent({
   ref,
   onPointerDownOutside,
   onEscapeKeyDown,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   const guard = useClosingLayerGuard(ref);
@@ -102,6 +103,7 @@ function SelectContent({
         ref={guard.ref}
         onPointerDownOutside={guard.outside(onPointerDownOutside)}
         onEscapeKeyDown={guard.escapeKey(onEscapeKeyDown)}
+        onCloseAutoFocus={guard.closeAutoFocus(onCloseAutoFocus)}
       >
         <SelectScrollUpButton />
         <SelectPrimitive.Viewport

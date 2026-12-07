@@ -40,6 +40,7 @@ const ROLE_CLASS = {
   canvas: "ground", "surface-main": "ground", sink: "ground", "sink-soft": "ground", "raise-top": "ground", "raise-bottom": "ground",
   // A button held on the window ground (the title band) is drawn on this.
   "canvas-sink": "ground",
+  "selection-plate": "ground",
   foreground: "text", "card-foreground": "text", "popover-foreground": "text", "muted-foreground": "text",
   "message-user-fg": "text", "code-fg": "text", "link-fg": "text", "secondary-foreground": "text", "accent-foreground": "text",
   destructive: "text", warning: "text", success: "text", info: "text", emphasis: "text",
@@ -326,6 +327,14 @@ describe("curated color schemes", () => {
       expect(lightness("surface-main")).toBeGreaterThan(lightness("sink"));
       expect(lightness("surface-main")).toBeGreaterThan(lightness("sink-soft"));
       expect(lightness("raise-top")).toBeGreaterThan(lightness("raise-bottom"));
+      // The selection plate (SelectionPlate) sits on the card, and on the glass rail's opaque fallback, the surface: it stands
+      // a full step from both in every scheme, never blends into the card it sits on, and is the hover ground where that can.
+      for (const ground of ["card", "surface"] as const) {
+        expect(contrastRatio(rgbHex(all["selection-plate"]), rgbHex(all[ground])), `selection plate apart from ${ground}`).toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      }
+      if ([all.card, all.surface].every((ground) => contrastRatio(rgbHex(all.accent), rgbHex(ground)) >= DEPTH_SEPARATION)) {
+        expect(all["selection-plate"]).toBe(all.accent);
+      }
     });
     it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
       const { surfaces } = resolveTheme(scheme);

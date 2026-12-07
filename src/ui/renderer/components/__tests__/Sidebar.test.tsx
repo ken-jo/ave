@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
@@ -29,7 +29,8 @@ import type {
   NativeContextMenuAction,
   NativeContextMenuPayload,
 } from "../../../../shared/native-context-menu.js";
-import { setTerminalExited } from "../../preview/terminal-attention.js";
+import { markTerminalRead, setTerminalExited, useTerminalAttentionWatcher } from "../../preview/terminal-attention.js";
+import { restoreSurfaceUsedAt } from "../../preview/active-surface.js";
 import { installWaapi, stubColumnLayout, stubReducedMotion } from "../../../../components/ui/motion/__tests__/waapi-stub.js";
 
 it("names a covered conversation's approval exactly as its untitled sidebar row", () => {
@@ -1373,6 +1374,36 @@ describe("Sidebar rail", () => {
     restore();
   });
 
+  it("paints no fill inside a rail button or the card header's house at rest: they show the card itself", () => {
+    const home: ProjectIdentity = { projectRoot: "/home/example/.ave/workspace", projectName: "workspace", isDefault: true };
+    const { getByTestId, restore } = renderSidebar({ projectSelection: { kind: "root", root: home.projectRoot }, selectedProject: home });
+    try {
+      for (const id of ["sidebar-project-button", "sidebar-new-chat", "sidebar-web", "sidebar-terminal", "sidebar-folder", "sidebar-search", "sidebar-project-header"]) {
+        const button = getByTestId(id);
+        // On glass the rail card is translucent, so no opaque fill can match it: a knock-out or tile reads as a white blob.
+        const painted = [button, ...button.querySelectorAll("*")]
+          .map((element) => element.getAttribute("class") ?? "")
+          .filter((name) => /(^|\s)(bg-(?!transparent)|from-)/.test(name.replace(/(^|\s)(hover|focus-visible|active|disabled):\S+/g, "")));
+        expect(painted, id).toEqual([]);
+      }
+      // The header's house keeps its size without the tile.
+      expect(getByTestId("sidebar-project-header").querySelector("svg")?.getAttribute("class")).toContain("h-3.5 w-3.5");
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the initials tile in the card header for a named project", () => {
+    const named: ProjectIdentity = { projectRoot: "/projects/named", projectName: "Named App" };
+    const { getByTestId, restore } = renderSidebar({ projectSelection: { kind: "root", root: named.projectRoot }, selectedProject: named, projects: [named] });
+    try {
+      const tile = [...getByTestId("sidebar-project-header").querySelectorAll("span")].find((span) => span.className.includes("bg-foreground"));
+      expect(tile?.textContent).toMatch(/^na$/i);
+    } finally {
+      restore();
+    }
+  });
+
   it("launches nothing until the selection has loaded", () => {
     const onLaunch = vi.fn();
     // The selection has not been read yet: neither a project nor the all-projects view.
@@ -1536,6 +1567,12 @@ describe("Sidebar current-row scoping", () => {
   });
 });
 
+/** Mounts the window's terminal attention watcher on a fake terminal, as App does. */
+function Watch({ terminal }: { terminal: Parameters<typeof useTerminalAttentionWatcher>[0] }) {
+  useTerminalAttentionWatcher(terminal, () => "terminal");
+  return null;
+}
+
 describe("Sidebar project tree paging", () => {
   const DEFAULT_ROOT = "C:\\Users\\example\\workspace\\ave-project\\ave";
   const OTHER_ROOT = "C:\\Users\\example\\workspace\\ave-project\\other-app";
@@ -1565,7 +1602,7 @@ describe("Sidebar project tree paging", () => {
     }));
   }
 
-  it("requests the next main-projected page with conversation roots and surfaces", async () => {
+  it("shows five recent rows of the projected page, and pages the rest in from the list and from main", async () => {
     const conversations = manyConversations(22, "일반", inDefault.selectedProject);
     const mainSurfaces: MainSurface[] = [1, 2, 3].map((ordinal) => (
       { tabId: `terminal:0000000a-${ordinal}`, kind: "terminal", ordinal, url: null, projectRoot: DEFAULT_ROOT }
@@ -1581,16 +1618,135 @@ describe("Sidebar project tree paging", () => {
     });
     try {
       const rows = () => container.querySelectorAll('[role="treeitem"]:not([data-tree-key^="more:"])').length;
-      expect(rows()).toBe(20);
-      expect(countRenderedRows(conversations, queryByTestId)).toBe(17);
+      // Main still projects a full page of twenty: pane titles, the project chats view and search read the same list.
+      expect(onSessionListOptionsChange.mock.calls[0]?.[0]?.rootLimit).toBe(20);
+      expect(rows()).toBe(5);
       const more = getByTestId("sidebar-tree-more-project");
       expect(more.getAttribute("role")).toBe("treeitem");
-      expect(more.textContent).toBe("이전 항목 5개 더 보기");
+      // Fifteen projected rows the list holds back, and five main holds back.
+      expect(more.textContent).toBe("이전 항목 20개 더 보기");
       fireEvent.click(more);
-      expect(onSessionListOptionsChange.mock.calls.at(-1)?.[0]?.rootLimits?.[DEFAULT_ROOT]).toBe(40);
+      expect(onSessionListOptionsChange.mock.calls.at(-1)?.[0]?.rootLimits?.[DEFAULT_ROOT]).toBe(25);
       await waitFor(() => expect(rows()).toBe(25));
       expect(countRenderedRows(conversations, queryByTestId)).toBe(22);
       expect(queryByTestId("sidebar-tree-more-project")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  // A row the list must keep showing past its first five: the terminal or page on screen in some pane, one asking for attention
+  // or exited, one holding a side chat that waits on the user, and a conversation open in a pane that is not focused.
+  describe("rows the recent cap keeps past the first five", () => {
+    const tabId = "terminal:0000000c-9";
+    const surface: MainSurface = { tabId, kind: "terminal", ordinal: 9, url: null, projectRoot: DEFAULT_ROOT };
+    // Older than every conversation, so the terminal sorts past the cap.
+    const olderThanAll = () => restoreSurfaceUsedAt([{ tabId, usedAt: Date.now() - 3_600_000 }]);
+    // Conversations with real session ids: main is only ever told ids it can read.
+    const idOf = (index: number) => `00000000-0000-4000-8000-0000000000${index.toString().padStart(2, "0")}`;
+    const idConversations = (count: number) => manyConversations(count, "일반", inDefault.selectedProject).map((session, index) => ({ ...session, id: idOf(index) }));
+    const recentKeys = (container: HTMLElement) => [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.getAttribute("data-tree-key"));
+    // Attention and exit marks live in a window-wide store: clear both, so one case's mark cannot keep the row for the next.
+    afterEach(() => {
+      markTerminalRead(tabId);
+      setTerminalExited(tabId, false);
+    });
+
+    it("keeps the terminal on screen in a pane", () => {
+      olderThanAll();
+      const onSessionListOptionsChange = vi.fn();
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), mainSurfaces: [surface],
+        isSurfaceVisible: (id: string) => id === tabId, onSessionListOptionsChange });
+      try {
+        expect(recentKeys(container)).toContain(`surface:${tabId}`);
+        // Main keeps it past its own page too.
+        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSurfaceIds: [tabId] }));
+        expect(recentKeys(container).filter((key) => key?.startsWith("session:"))).toHaveLength(5);
+      } finally {
+        restore();
+      }
+    });
+
+    it("keeps a terminal that asks for attention", () => {
+      olderThanAll();
+      const listeners: Array<(payload: { tabId: string; chunk: string }) => void> = [];
+      const watcher = render(<Watch terminal={{ onData: (listener) => { listeners.push(listener); return () => {}; } }} />);
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), mainSurfaces: [surface] });
+      try {
+        expect(recentKeys(container)).not.toContain(`surface:${tabId}`);
+        act(() => { for (const listener of listeners) listener({ tabId, chunk: "\x1b]9;build finished\x07" }); });
+        expect(recentKeys(container)).toContain(`surface:${tabId}`);
+      } finally {
+        restore();
+        watcher.unmount();
+      }
+    });
+
+    it("keeps a terminal that has exited", () => {
+      olderThanAll();
+      setTerminalExited(tabId, true);
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), mainSurfaces: [surface] });
+      try {
+        expect(recentKeys(container)).toContain(`surface:${tabId}`);
+      } finally {
+        restore();
+        setTerminalExited(tabId, false);
+      }
+    });
+
+    it("keeps a terminal whose side chat waits on an approval, with the side chat under it", async () => {
+      olderThanAll();
+      const side = sessionRow({ id: "side-wait", title: "대기 중인 사이드 챗", modifiedAt: new Date(Date.now() - 3_600_000).toISOString(),
+        family: "side-chat", paneTabId: tabId, projectRoot: DEFAULT_ROOT });
+      const browserTabs = {
+        getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [], bindings: [{ sessionId: side.id, browserTabIds: [], terminalTabIds: [tabId] }] }),
+        onSessionBindingsChanged: () => () => {},
+      } as unknown as AveApi["browserTabs"];
+      const { container, getByTestId, restore } = renderSidebar({ ...inDefault, sessions: [...manyConversations(9, "일반", inDefault.selectedProject), side],
+        mainSurfaces: [surface], pendingAnswerSessionIds: new Set([side.id]) }, { browserTabs });
+      try {
+        await waitFor(() => expect(recentKeys(container)).toContain(`surface:${tabId}`));
+        expect(getByTestId(`sidebar-surface-chats-${tabId}`)).toContainElement(getByTestId(`sidebar-row-session-${side.id}`));
+      } finally {
+        restore();
+      }
+    });
+
+    it("keeps a conversation that is responding, and names it to main", () => {
+      const onSessionListOptionsChange = vi.fn();
+      const conversationActions = { isArchived: () => false, isUnread: () => false, isResponding: (id: string) => id === idOf(8),
+        onRename: vi.fn(), onSetArchived: vi.fn(), onSetUnread: vi.fn(), onShare: vi.fn(), onCopy: vi.fn(), onDelete: vi.fn() };
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: idConversations(9), conversationActions,
+        onSessionListOptionsChange });
+      try {
+        expect(recentKeys(container)).toContain(`session:${idOf(8)}`);
+        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSessionIds: [idOf(8)] }));
+      } finally {
+        restore();
+      }
+    });
+
+    it("keeps a conversation open in a pane that is not focused", () => {
+      const onSessionListOptionsChange = vi.fn();
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: idConversations(9), currentSessionId: idOf(0),
+        // A pane that has not started its conversation holds no id yet: it is not sent.
+        openSessionIds: new Set([idOf(0), idOf(7), ""]), onSessionListOptionsChange });
+      try {
+        expect(onSessionListOptionsChange).toHaveBeenLastCalledWith(expect.objectContaining({ keptSessionIds: [idOf(0), idOf(7)] }));
+        expect(recentKeys(container)).toEqual([...[0, 1, 2, 3, 4, 7].map((index) => `session:${idOf(index)}`), "more:project"]);
+      } finally {
+        restore();
+      }
+    });
+  });
+
+  it("keeps the selected conversation in the recent section when it is older than the first five", () => {
+    const conversations = manyConversations(9, "일반", inDefault.selectedProject);
+    const { container, getByTestId, restore } = renderSidebar({ ...inDefault, sessions: conversations, currentSessionId: "일반-8" });
+    try {
+      const keys = [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.getAttribute("data-tree-key"));
+      expect(keys).toEqual([...[0, 1, 2, 3, 4, 8].map((index) => `session:일반-${index}`), "more:project"]);
+      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 3개 더 보기");
     } finally {
       restore();
     }
@@ -1637,14 +1793,15 @@ describe("Sidebar project tree paging", () => {
       rerenderSidebar({ sessions: conversations.slice(0, 20), hiddenRoots: { [DEFAULT_ROOT]: 4 } });
     });
     try {
-      // A page is a page of rows the reader can SEE: archived rows leave the list before it is paged.
-      expect(countRenderedRows(conversations, queryByTestId)).toBe(20);
+      // A page is a page of rows the reader can SEE: archived rows leave the list before it is paged. The list shows its five
+      // recent rows and counts the other fifteen projected rows with main's hidden one.
+      expect(countRenderedRows(conversations, queryByTestId)).toBe(5);
       expect(queryByTestId("sidebar-session-보관-1")).toBeNull();
-      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 1개 더 보기");
+      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 16개 더 보기");
       fireEvent.click(getByTestId("sidebar-toggle-archived"));
       await waitFor(() => expect(getByTestId("sidebar-session-보관-1")).toBeVisible());
-      expect(countRenderedRows(conversations, queryByTestId)).toBe(20);
-      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 4개 더 보기");
+      expect(countRenderedRows(conversations, queryByTestId)).toBe(5);
+      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 19개 더 보기");
     } finally {
       restore();
     }
@@ -2494,27 +2651,32 @@ describe("Sidebar project tree (cases 05, 18, 19, 20)", () => {
     }
   });
 
-  it("interleaves conversations and terminals by recency under 지난 7일 and 지난 30일", () => {
+  it("interleaves conversations and terminals by recency under one 최근 대화 caption, pinned under their own", () => {
     const surfaceAt = Date.now();
     const { container, getByTestId, restore } = renderSidebar({
       ...inProject(DEFAULT_PROJECT),
       sessions: [
         sessionRow({ id: "new", title: "새 대화", modifiedAt: ago(1) }),
         sessionRow({ id: "old", title: "지난 대화", modifiedAt: ago(9) }),
+        sessionRow({ id: "pin", title: "고정 대화", modifiedAt: ago(40) }),
       ],
+      isSessionStarred: (sessionId: string) => (sessionId === "pin" ? "starred-id" : null),
       currentSessionId: "new",
       mainSurfaces: [{ tabId: "terminal:0000000b-1", kind: "terminal", ordinal: 1, url: null, projectRoot: DEFAULT_ROOT }],
     });
     try {
       expect(surfaceAt).toBeLessThanOrEqual(Date.now());
-      expect(treeRows(container).map(key)).toEqual(["surface:terminal:0000000b-1", "session:new", "session:old"]);
-      const last7 = getByTestId("sidebar-tree-header-last7Days");
-      const last30 = getByTestId("sidebar-tree-header-last30Days");
-      expect(last7.textContent).toBe("지난 7일");
-      expect(last30.textContent).toBe("지난 30일");
-      expect(last7.className).toContain("sticky");
+      expect(treeRows(container).map(key)).toEqual(["session:pin", "surface:terminal:0000000b-1", "session:new", "session:old"]);
+      const pinned = getByTestId("sidebar-tree-header-pinned");
+      const recent = getByTestId("sidebar-tree-header-recent");
+      expect(pinned.textContent).toBe("고정됨");
+      expect(recent.textContent).toBe("최근 대화");
+      // Age no longer splits the list: nine days ago sits in the same section as a minute ago.
+      expect(container.querySelectorAll('[data-testid^="sidebar-tree-header-"]')).toHaveLength(2);
+      // A caption on the card, not a band: no fill of its own and nothing that pins it over the rows.
+      expect(recent.className).not.toMatch(/\bbg-|\bsticky\b/);
       // The header sits right before the rows it heads.
-      expect(last30.nextElementSibling?.getAttribute("data-tree-key")).toBe("session:old");
+      expect(recent.nextElementSibling?.getAttribute("data-tree-key")).toBe("surface:terminal:0000000b-1");
     } finally {
       restore();
     }

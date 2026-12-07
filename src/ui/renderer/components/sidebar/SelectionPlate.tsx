@@ -4,10 +4,12 @@ import { useSelectionPlate } from "../../../../components/ui/motion/reorder.js";
 /**
  * The convex selection of the rail and the sidebar (docs/DESIGN.md, Depth: a selection is convex). One plate per list
  * slides from the old selected row to the new one (Motion: selection plate); the rows themselves stay flat, so a row on the
- * plate only changes its text colour, at once. The plate's ground is opaque on glass as everywhere: the raise gradient is two
- * solved grounds, so the row's text is measured against a theme colour, never the material below.
+ * plate only changes its text colour, at once. The plate's ground is opaque on glass as everywhere: `accent` is a solved ground,
+ * so the row's text is measured against a theme colour, never the material below. `selection-plate` is a step from both the
+ * card and the glass surface in every scheme (resolve-theme.ts); the raise gradient is not, since in a light scheme its top is
+ * the card itself, so a plate drawn with it was a white blob on the glass rail. The raise shadow keeps the plate convex.
  */
-const RAISE = "bg-linear-to-b from-raise-top to-raise-bottom shadow-(--depth-raise)";
+const RAISE = "bg-selection-plate shadow-(--depth-raise)";
 
 /** A selected row its list's plate does not draw (a second selection in the same list) carries the same raise itself. */
 export const SELECTED_ROW_RAISE = RAISE;

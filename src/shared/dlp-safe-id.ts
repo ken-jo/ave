@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { hasControlChars } from "./display-safe-text.js";
 import { maskSensitiveData } from "./dlp.js";
 import { UUID_PATTERN } from "./uuid.js";
+import { SESSION_ID_NAMESPACE_KINDS, type SessionIdNamespaceKind } from "./session-id.js";
 
 const DLP_SAFE_UUID_MAX_ATTEMPTS = 8;
 const STRUCTURAL_ID_MAX_LENGTH = 256;
@@ -53,9 +54,6 @@ export function createDlpSafeUuid(
   throw new Error("[dlp-safe-uuid-exhausted] Could not generate a DLP-safe UUID");
 }
 
-/** Derive validator namespaces from the minters so persisted session-id grammar cannot drift. */
-export const SESSION_ID_NAMESPACE_KINDS = ["sub", "a2a-wire"] as const;
-export type SessionIdNamespaceKind = (typeof SESSION_ID_NAMESPACE_KINDS)[number];
 const HOST_UUID_PREFIX_PATTERN = new RegExp(`^(?:${SESSION_ID_NAMESPACE_KINDS.join("|")})-[0-9a-f]{8}$`);
 
 /** Mint kind-tag-UUID sessions with a short hashed tag, never raw parent identity. */

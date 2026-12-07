@@ -9,7 +9,7 @@ const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(({ className, sideOffset = 4, onInteractOutside, onEscapeKeyDown, ...props }, ref) => {
+>(({ className, sideOffset = 4, onInteractOutside, onEscapeKeyDown, onCloseAutoFocus, ...props }, ref) => {
   const guard = useClosingLayerGuard(ref);
   return (
     <DropdownMenuPrimitive.Portal>
@@ -20,6 +20,7 @@ const DropdownMenuContent = React.forwardRef<
         {...props}
         onInteractOutside={guard.outside(onInteractOutside)}
         onEscapeKeyDown={guard.escapeKey(onEscapeKeyDown)}
+        onCloseAutoFocus={guard.closeAutoFocus(onCloseAutoFocus)}
       />
     </DropdownMenuPrimitive.Portal>
   );
