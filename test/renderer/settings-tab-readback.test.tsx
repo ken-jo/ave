@@ -123,7 +123,11 @@ it("filters settings in place and announces how many sections match", async () =
     tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
     getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
   }));
-  fireEvent.change(getByRole("searchbox", { name: t("settingsContent.search") }), { target: { value: "터미널" } });
+  const search = getByRole("searchbox", { name: t("settingsContent.search") });
+  // The search field is an input, so it is the recessed input primitive (docs/DESIGN.md, Depth), not a bordered box.
+  expect(search.getAttribute("data-depth")).toBe("sink");
+  expect(search.getAttribute("data-depth-role")).toBe("input");
+  fireEvent.change(search, { target: { value: "터미널" } });
   const announcement = await waitFor(() => {
     const status = container.querySelector<HTMLElement>('[role="status"][aria-live="polite"]:not([data-notice-live])');
     expect(status).toBeTruthy();
