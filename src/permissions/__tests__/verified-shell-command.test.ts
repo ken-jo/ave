@@ -17,6 +17,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { holdSandboxGitWrites } from "../../shared/host-git.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
 import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
+import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 withSourceHostResources();
@@ -27,6 +28,7 @@ vi.mock("node:child_process", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("../../shared/host-git-executable.js", { spy: true });
+vi.mock("../rules/windows-installation-proof-client.js", () => ({ provenWindowsInstallation: vi.fn(async () => null) }));
 vi.mock("../../shared/powershell-startup-policy.js", () => ({ isPowerShellStartupPinned: () => true, POWERSHELL_STARTUP_UNPROVEN_REASON: "startup is unproven" }));
 type ExecFileCallback = (error: Error | null, stdout: string, stderr: string) => void;
 /** Answers an asynchronous native probe; an Error models a failed launch, exit, timeout or output limit. */
@@ -373,9 +375,23 @@ describe("asynchronous Git lookup", () => {
     expect(childProcess.execFile).not.toHaveBeenCalled();
   });
 
-  it("refuses verified Git on a platform without a protected installation policy, without I/O", async () => {
+  it("refuses verified Git on Windows outside a host read, without I/O", async () => {
     setProcessPlatform("win32");
     expect(await prepareVerifiedShellCommand({ command: "git log", dialect: "bash", cwd })).toBeUndefined();
+    expect(resolveVerifiedExecutableAsync).not.toHaveBeenCalled();
+    expect(provenWindowsInstallation).not.toHaveBeenCalled();
+    expect(childProcess.execFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses a Windows host read through PowerShell, and through Git Bash while the installation proofs are pending", async () => {
+    setProcessPlatform("win32");
+    const hostRead = { canRead: () => true };
+    vi.mocked(provenWindowsInstallation).mockClear();
+    expect(await prepareVerifiedShellCommand({ command: "git log", dialect: "powershell", cwd }, undefined, undefined, hostRead)).toBeUndefined();
+    expect(provenWindowsInstallation).not.toHaveBeenCalled();
+    expect(await prepareVerifiedShellCommand({ command: "git status", dialect: "bash", cwd }, undefined, undefined, hostRead)).toBeUndefined();
+    // Both images are requested at once; neither answered, so no repository input or engine was touched.
+    expect(provenWindowsInstallation).toHaveBeenCalledTimes(2);
     expect(resolveVerifiedExecutableAsync).not.toHaveBeenCalled();
     expect(childProcess.execFile).not.toHaveBeenCalled();
   });
