@@ -524,6 +524,13 @@ export async function lookupUserDecision(
   const lowercaseDriveMemoryKey = projectWriteMemoryKey === undefined ? undefined : approvalCacheKey?.lowercaseDriveMemoryKey;
   const lowercaseProjectKey = lowercaseDriveMemoryKey === undefined ? undefined
     : memoryEntryKey(toolName, source, trustOrigin, lowercaseDriveMemoryKey, workingDirectoryIdentity);
+  const alternateDriveMemoryKey = projectWriteMemoryKey === undefined ? undefined
+    : approvalCacheKey?.canonicalMemoryKey ?? lowercaseDriveMemoryKey;
+  const legacyProjectWriteKey = (memoryKey: string, origin: string | undefined): string =>
+    memoryEntryKey(toolName, source, origin, toolName + memoryKey.slice("file-write-path".length), workingDirectoryIdentity);
+  if (alternateDriveMemoryKey !== undefined) {
+    denyOnlyKeys.add(legacyProjectWriteKey(alternateDriveMemoryKey, trustOrigin));
+  }
   const keys = [...denyOnlyKeys, ...savedKeys];
   if (lowercaseProjectKey !== undefined) keys.push(lowercaseProjectKey);
   const scanRoutineProject = projectAllowOnly === "routine-project" && projectWriteMemoryKey !== undefined;
@@ -567,6 +574,8 @@ export async function lookupUserDecision(
       const active = readActive(candidate);
       if (active?.scope !== "persistent") continue;
       if (active.decision === "deny") return null;
+      if (alternateDriveMemoryKey !== undefined && routineMemoryKeys.some((memoryKey) =>
+        memoryKey !== undefined && readActive(legacyProjectWriteKey(memoryKey, entry.trustOrigin))?.decision === "deny")) return null;
       routineApproval ??= active;
     }
     return projectApproval ?? routineApproval;

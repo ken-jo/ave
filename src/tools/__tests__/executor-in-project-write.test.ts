@@ -233,6 +233,59 @@ describe("checkpointed project file writes", () => {
       }
     });
 
+    it.runIf(process.platform === "win32").each([
+      ["upper", "same origin"], ["lower", "same origin"],
+      ["upper", "scheduled routine"], ["lower", "scheduled routine"],
+    ] as const)(
+      "enforces an alternate-spelling per-tool project deny before a %s-drive headless write from a %s",
+      async (invocationDrive, scenario) => {
+        manager.setMode("strict");
+        hasToolApprovalRecipient.mockReturnValue(false);
+        const execute = vi.spyOn(WriteFileTool.prototype, "execute");
+        const upper = (path: string) => path.replace(/^[a-z]:/iu, drive => drive.toUpperCase());
+        const lower = (path: string) => path.replace(/^[a-z]:/iu, drive => drive.toLowerCase());
+        const invocationSpelling = invocationDrive === "upper" ? upper : lower;
+        const savedSpelling = invocationDrive === "upper" ? lower : upper;
+        const target = join(project, "Note.txt");
+        const savedInput = { path: savedSpelling(target), content: "approved content" };
+        const tool = new WriteFileTool();
+        const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, savedInput, project);
+        if (approvalMemory.kind !== "key" || approvalMemory.scope.kind !== "path") throw new Error("Expected file-write memory");
+        expect(approvalMemory.scope.path).toBe(savedInput.path);
+        const args = canonicalStringify(savedInput);
+        const approval = {
+          scope: "persistent" as const, projectCwd: project,
+          workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
+          verdictAtApproval: "high" as const, nlJustification: null, trustOrigin: context.trustOrigin,
+        };
+        const legacyKey = { key: approvalCacheKey, memoryKey: approvalMemory.key.replace(/^file-write-path:/u, "write_file:") };
+        await recordApproval(tool.name, args, tool.source, {
+          ...approval, approvalCacheKey: { key: approvalCacheKey, memoryKey: approvalMemory.key },
+        });
+        await recordApproval(tool.name, args, tool.source, { ...approval, decision: "deny", approvalCacheKey: legacyKey });
+        __resetSessionStoreForTest();
+
+        const policy = scenario === "scheduled routine"
+          ? resolveTurnExtensionPolicy(undefined, true, { routineProjectApprovalSessionId: sessionId }) : undefined;
+        const permissionContext = policy === undefined ? context : { ...context, trustOrigin: "plugin-emitted" as const };
+        const invoke = async () => {
+          const executeWrite = () => run(tool.name, { ...savedInput, path: invocationSpelling(target) }, {
+            executionCwd: invocationSpelling(project), permissionContext,
+          });
+          return (await (policy === undefined ? executeWrite() : turnExtensionPolicyContext.run(policy, executeWrite)))[0];
+        };
+        expect(await invoke()).toMatchObject({ is_error: true, hostRefused: true });
+        expect(execute).not.toHaveBeenCalled();
+        await revokeApproval(tool.name, args, tool.source, context.trustOrigin, legacyKey, project);
+
+        const accepted = await invoke();
+        expect(accepted.is_error, String(accepted.content)).toBeFalsy();
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(await readFile(target, "utf8")).toBe(savedInput.content);
+        expect(requestAndWait).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(["same origin", "scheduled routine"] as const)("applies only the approved exact path set for a %s", async scenario => {
       manager.setMode("strict");
       const trustOrigin = scenario === "scheduled routine" ? "llm-tool-arg" : context.trustOrigin;
