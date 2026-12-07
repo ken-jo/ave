@@ -148,7 +148,7 @@ export function turnExtensionStartSession(sessionId: string): ExtensionStartSess
   return { sessionId, attended, ...(turn?.abortSignal ? { abortSignal: turn.abortSignal } : {}) };
 }
 
-type ExtensionStartNotice = "declined" | "unattended";
+type ExtensionStartNotice = "declined" | "unattended" | "decline-store-unavailable";
 
 /** Who a card is shown to. The card is withdrawn only when every start on it was cancelled. */
 interface ExtensionStartCardSession {
@@ -332,7 +332,7 @@ export function takeExtensionStartGrant(key: string): ExtensionStartAuthority | 
 export function dropExtensionStart(key: string): void {
   removals.set(key, (removals.get(key) ?? 0) + 1);
   forget(key);
-  for (const why of ["declined", "unattended"]) noticed.delete(`${why}:${key}`);
+  for (const why of ["declined", "unattended", "decline-store-unavailable"]) noticed.delete(`${why}:${key}`);
   const grant = parked.get(key);
   parked.delete(key);
   if (grant !== undefined) burnExtensionStartConsent(grant.authority);
@@ -390,7 +390,7 @@ function cardAbortSignal(batch: readonly Asked[]): AbortSignal | undefined {
 }
 
 /** Applies one start's answer in the tick the card was answered, so a removal or an edit after it still finds the consent to burn. */
-function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | "stored-decline" | ApprovalFailureKind): void {
+function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | "stored-decline" | "decline-store-unavailable" | ApprovalFailureKind): void {
   const { entry } = asked;
   asking.delete(entry.key);
   entry.state = "pending";
@@ -402,6 +402,9 @@ function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | "stored-
   } else if (outcome === "stored-decline") {
     entry.state = "declined";
     asked.resolve("denied");
+  } else if (outcome === "decline-store-unavailable") {
+    notifyOnce(entry, outcome, "unavailable");
+    asked.resolve("unavailable");
   } else if (outcome === "yes") {
     const authority = mintAuthority(entry, asked.session.abortSignal);
     if (asked.waiting) {
@@ -441,7 +444,7 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
           const now = asked.waiting ? asked.entry.recheck?.() : undefined;
           if (now === "confined") settleAsked(asked, "confined");
           else if (now === "refused") { asking.delete(asked.entry.key); asked.entry.state = "pending"; asked.resolve(undefined); }
-          else if (declined?.[index] === "unavailable") settleAsked(asked, "unavailable");
+          else if (declined?.[index] === "unavailable") settleAsked(asked, "decline-store-unavailable");
           else if (declined?.[index] === true) settleAsked(asked, "stored-decline");
           else batch.push(asked);
         }

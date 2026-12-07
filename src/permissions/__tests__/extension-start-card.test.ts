@@ -1,7 +1,7 @@
 // The shared extension-start card on the approval dock: the request the gate accepts, the answers it honours (one yes or no for
 // exactly each start the card listed) and what reaches the starts.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -118,6 +118,34 @@ describe("the shared extension-start card", () => {
       const settlingChanged = settlePendingExtensionStarts(SESSION);
       expect(respondNo(changed, await cardSent(changed.wc))).not.toBeNull();
       await settlingChanged;
+    } finally {
+      vi.unstubAllEnvs();
+      await cleanupTmpDir(home);
+    }
+  });
+
+  it("refuses an unreadable decline file and asks after repair in the same process", async () => {
+    const home = await mkdtemp(join(tmpdir(), "ave-extension-decline-repair-"));
+    vi.stubEnv("AVE_HOME", home);
+    try {
+      const permissions = join(home, "permissions");
+      await mkdir(permissions, { mode: 0o700 });
+      const filePath = join(permissions, "extension-start-declines.json");
+      await writeFile(filePath, "{", { mode: 0o600 });
+      const { wc, gate, notify, spawned } = waitingStarts([KEYS[0]!], ID, true);
+      await settlePendingExtensionStarts(SESSION);
+      expect(sentApprovalCards(wc)).toHaveLength(0);
+      expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: KEYS[0] }), "decline-store-unavailable");
+      expect(spawned).toEqual([]);
+
+      await writeFile(filePath, "[]");
+      const settling = settlePendingExtensionStarts(SESSION);
+      const card = await cardSent(wc);
+      gate.resolveFromDesktopRenderer(card.id, {
+        requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
+      }, wc as never);
+      await settling;
+      expect(spawned).toEqual([KEYS[0]]);
     } finally {
       vi.unstubAllEnvs();
       await cleanupTmpDir(home);

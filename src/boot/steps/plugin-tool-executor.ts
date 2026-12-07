@@ -74,9 +74,10 @@ const EXTENSION_START_NOTICE_KEYS = {
 /** The card, the notice and the audit rows of an extension start that nothing confines. */
 export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | "notificationService">): ExtensionStartAsker {
   const { approvalGate } = ctx;
+  const declinedStarts = createExtensionStartDeclineStore();
   return createExtensionStartAsker({
     approvalGate,
-    declinedStarts: createExtensionStartDeclineStore(),
+    declinedStarts,
     reason: (starts) => {
       const [only] = starts;
       // Several starts: each row of the card names its own cause, the expired container check among them.
@@ -85,8 +86,10 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
       return only.cause === "readiness-deadline" ? t("extensionStart.cardReadinessDeadline", { question }) : question;
     },
     notify: (start, why) => {
-      const body = EXTENSION_START_NOTICE_KEYS[start.cause][why];
-      ctx.notificationService.deliver({ kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
+      const body = why === "decline-store-unavailable"
+        ? t("extensionStart.declineStoreUnavailable", { name: start.label, path: declinedStarts.filePath })
+        : t(EXTENSION_START_NOTICE_KEYS[start.cause][why], { name: start.label });
+      ctx.notificationService.deliver({ kind: "system", title: t("extensionStart.notStartedTitle"), body, bypassFocusGate: true });
     },
     record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),
   });
