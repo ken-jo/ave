@@ -2338,10 +2338,12 @@ export class PermissionManager {
       (toolName === "powershell" ? parsedPowerShell !== undefined && !parsedPowerShell.analysisLimited
         : shellShape?.ok === true && shellShape.hidden.length === 0 &&
           shellShape.commands.every(leaf => typeof leaf.argv[0] === "string" && !RUNS_OTHER_CODE.has(leaf.argv[0])));
-    const shellConversationSubject = conversationEligible ? sha256Hex(exactCanonicalStringify({
+    const shellConversationSubject = conversationEligible && (context.disposableSubstrate === undefined || brokerGuestRoute)
+      ? sha256Hex(exactCanonicalStringify({
       kind: "shell-conversation", toolName, dialect: requestedRuleSubject.dialect, command, cwd: conversationCwd,
       route: { plan: context.hostShellExecutionPlan?.identity ?? null, sandboxed: shellExecution.runsSandboxed,
-        substrate: context.disposableSubstrate?.authority ?? null, disposable: context.disposableShellRoute === true },
+        broker: brokerGuestRoute ? { workloadId: context.disposableSubstrate?.id, cwd: context.guestCwd } : null,
+        disposable: context.disposableShellRoute === true },
     })) : undefined;
     const inApprovedProject = conversationEligible && insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
     const verifiedHostRead = hostReadProven && (hostPlan?.platform !== "win32" || inApprovedProject);
