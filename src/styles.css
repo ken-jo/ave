@@ -881,8 +881,6 @@
     --link-fg: 210.0000 28.5714% 5.4902%;
     --selection-bg: 216.0000 2.2831% 57.0588%;
     --selection-fg: 210.0000 28.5714% 5.4902%;
-    --scrollbar-thumb: 210.0000 2.5974% 69.8039%;
-    --scrollbar-track: 0.0000 0.0000% 100.0000%;
     --kbd-bg: 180.0000 3.0303% 93.5294%;
     --kbd-border: 210.0000 2.2727% 82.7451%;
     --code-bg: 0.0000 0.0000% 97.6471%;
@@ -993,8 +991,6 @@
    * chat group's split arithmetic. */
   :root {
     --chrome-band-height: 36px;
-    /* Main injects the native view inset in document pixels; other documents have no strip. */
-    --native-window-inset: 0px;
     --chrome-control-height: 28px;
     --chrome-icon-button: 24px;
     --chrome-gap: 8px;
@@ -1036,8 +1032,10 @@
     /* One corner for every shell card — the rail, the sidebar list, the chat
      * group's tiles and the docked side panel. px for the same reason as the
      * insets: the cards sit side by side and a corner that followed the type
-     * scale would round one card differently from the one beside it. */
-    --shell-card-radius: 12px;
+     * scale would round one card differently from the one beside it. 8px
+     * matches the 8px window gap, so every corner of every card is the same
+     * curve and the cards stay concentric with the window's own corner. */
+    --shell-card-radius: 8px;
     /* What the content surface reserves on its leading edge for the rail. px,
      * like the insets above. `COLLAPSED_RAIL_RESERVE` in shell-geometry.ts is
      * the same number for the band's arithmetic;
@@ -1097,29 +1095,16 @@
     color: hsl(var(--selection-fg));
   }
 
-  /* ── Native scrollbars — webkit (Chrome/Safari/Electron) ─────────────── */
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-  ::-webkit-scrollbar-track {
-    background-color: hsl(var(--scrollbar-track));
-  }
-  ::-webkit-scrollbar-thumb {
-    background-color: hsl(var(--scrollbar-thumb));
-    border-radius: 5px;
-    border: 2px solid hsl(var(--scrollbar-track));
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background-color: hsl(var(--scrollbar-thumb) / 0.85);
-  }
-  ::-webkit-scrollbar-corner {
-    background-color: hsl(var(--scrollbar-track));
-  }
-
-  /* Firefox standard property */
+  /* ── Native scrollbars ─────────────────────────────────────────────────
+     One mechanism: the standard `scrollbar-color`. Once it is set the engine
+     ignores the `::-webkit-scrollbar*` pseudo-elements, so none are declared.
+     The track is clear, so a scroller shows the ground it sits on (card, main
+     panel, recess or glass) with no strip of another colour. The thumb is the
+     foreground at a fixed alpha, so it moves toward the ink on every ground,
+     opaque or glass over any material; schemes.test reads this alpha and holds
+     the thumb to its contrast floor on all of them. */
   * {
-    scrollbar-color: hsl(var(--scrollbar-thumb)) hsl(var(--scrollbar-track));
+    scrollbar-color: hsl(var(--foreground) / 0.4) transparent;
   }
 
   /* ── Settings inline scroll body — gutter always reserved (G2) ──────────
@@ -1456,13 +1441,6 @@ html[data-glass] .ave-glass-tint .ave-sidebar-warning {
  * a see-through card there would print the transcript under the list. */
 html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   background-color: hsl(var(--surface));
-}
-html[data-glass] .ave-glass-tint ::-webkit-scrollbar-track {
-  background-color: transparent;
-}
-html[data-glass] .ave-glass-tint ::-webkit-scrollbar-thumb {
-  border-color: transparent;
-  background-clip: padding-box;
 }
 /* The OS reduce-transparency switch, followed live — by these rules alone.
  * Main reads the switch only when it creates the window (a window created
