@@ -211,12 +211,13 @@ describe("checkpointed project file writes", () => {
         });
       };
       await save(testCase.allowDrive, "allow");
-      if ("denyDrive" in testCase) await save(testCase.denyDrive, "deny");
+      if (testCase.denyDrive !== undefined) await save(testCase.denyDrive, "deny");
       __resetSessionStoreForTest();
 
       const check = vi.spyOn(manager, "checkDetailed");
-      const path = drive(join(project, "path" in testCase ? testCase.path : "Note.txt"), testCase.targetDrive);
-      const [result] = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true), () =>
+      const path = drive(join(project, testCase.path ?? "Note.txt"), testCase.targetDrive);
+      const policy = resolveTurnExtensionPolicy(undefined, true, { routineProjectApprovalSessionId: sessionId });
+      const [result] = await turnExtensionPolicyContext.run(policy, () =>
         turn(() => run(tool.name, { path, content: "headless write" }, {
           executionCwd: drive(project, testCase.targetDrive),
           permissionContext: { headless: true, trustOrigin: "plugin-emitted" },

@@ -312,7 +312,7 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     expect((await runBatch("write_file", input, { admissionDenial: {
       code: "policy-unreadable", reason: "The permission policy is unreadable.",
     } })).is_error).toBe(true);
-    expect((await runBatch("write_file", input, { headless: true })).is_error).toBe(true);
+    expect((await runBatch("write_file", input, { headless: true })).is_error).toBeUndefined();
     expect(cards).toHaveLength(1);
 
     expect((await runBatch("write_file", input, { otherPrincipal: true })).is_error).toBe(true);
@@ -323,6 +323,8 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     expect(cards).toHaveLength(3);
 
     manager.setRules([{ pattern: "write_file", action: "ask" }]);
+    expect((await runBatch("write_file", input, { headless: true })).is_error).toBe(true);
+    expect(cards).toHaveLength(3);
     expect((await runBatch("write_file", input)).is_error).toBe(true);
     expect(cards).toHaveLength(4);
     expect(cards.at(-1)?.explicitAskRule).toBe(true);
