@@ -60,28 +60,38 @@ describe("bootstrap splash motion", () => {
   });
 });
 
-describe("bootstrap splash ground", () => {
-  it("leaves the window material clear at the edge under glass, as the app does, and keeps an opaque ground otherwise", async () => {
-    const { BOOTSTRAP_SPLASH } = await import("../bootstrap-splash.js");
-    const style = BOOTSTRAP_SPLASH.slice(BOOTSTRAP_SPLASH.indexOf("<style>"), BOOTSTRAP_SPLASH.indexOf("</style>"));
-    const rule = (selector: string) => {
-      const at = style.indexOf(`${selector}{`);
-      expect(at, `missing rule ${selector}`).toBeGreaterThanOrEqual(0);
-      return { at, body: style.slice(at + selector.length + 1, style.indexOf("}", at)) };
+describe("bootstrap splash on glass", () => {
+  it("keeps its text at 4.5:1 and its brand marks at 3:1 on the glass panel over the whole material range, in every scheme", async () => {
+    const { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } = await import("../../shared/bootstrap-splash-palette.js");
+    const { SCHEMES } = await import("../../ui/renderer/theme/schemes/index.js");
+    const { contrastRatio, resolveTheme } = await import("../../ui/renderer/theme/resolve-theme.js");
+    const rgb = (triple: string) => {
+      const [h, s, l] = triple.split(" ").map(Number.parseFloat) as [number, number, number];
+      const a = s / 100 * Math.min(l / 100, 1 - l / 100);
+      return [0, 8, 4].map((n) => {
+        const k = (n + h / 30) % 12;
+        return 255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
+      });
     };
-    // Saved appearance without material: the scheme background, the ground main gives such a window.
-    const shell = rule("html[data-shell],html[data-shell] body,html[data-shell] .wrap");
-    expect(shell.body).toContain("background:hsl(var(--background))");
-    // Glass: clear to the window material, as the app's own ground is, so no opaque rectangle stops at the window edge.
-    const glass = rule("html[data-glass],html[data-glass] body,html[data-glass] .wrap");
-    expect(glass.body).toBe("background:transparent");
-    expect(glass.at).toBeGreaterThan(shell.at);
-    // Quiet lines read on the bare material with the full foreground.
-    expect(rule("html[data-glass] .status,html[data-glass] .version").body).toBe("color:hsl(var(--foreground))");
-    // Reduced transparency: the window paints no material, so the splash keeps its opaque ground.
-    const reducedAt = style.indexOf("@media (prefers-reduced-transparency: reduce)");
-    expect(reducedAt).toBeGreaterThan(glass.at);
-    expect(style.slice(reducedAt)).toMatch(/^@media \(prefers-reduced-transparency: reduce\)\{\s*html\[data-glass\],html\[data-glass\] body,html\[data-glass\] \.wrap\{background:hsl\(var\(--background\)\)\}/);
+    const hex = (channels: number[]) => `#${channels.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
+    expect(SCHEMES).toHaveLength(12);
+    for (const scheme of SCHEMES) {
+      const theme = resolveTheme(scheme);
+      const surface = rgb(theme.surfaces.surface);
+      const foreground = hex(rgb(theme.tokens.foreground));
+      const brand = SPLASH_BRAND[scheme.shell];
+      // The material model the app's glass rules are measured on: neutral greys, dark 0–140 and light 168–255.
+      const [low, high] = scheme.shell === "dark" ? [0, 140] : [168, 255];
+      // The panel's cover is the user's tint raised to the floor, so every cover from the floor to opaque occurs.
+      for (let cover = SPLASH_GLASS_TINT_FLOOR; cover <= 1.0001; cover += 0.01) {
+        for (let grey = low; grey <= high; grey++) {
+          const ground = hex(surface.map((c) => c * Math.min(cover, 1) + grey * (1 - Math.min(cover, 1))));
+          const at = `${scheme.id} ${Math.round(cover * 100)}% over grey ${grey}`;
+          expect(contrastRatio(foreground, ground), `${at}: status and version text`).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(brand, ground), `${at}: wordmark and dots`).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
   });
 });
 

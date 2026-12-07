@@ -5,6 +5,7 @@ import { getAveAppVersion } from "../shared/app-version.js";
 import { getMainWindow } from "./app-state.js";
 import { sleep } from "../shared/abortable-deadline.js";
 import { MOTION_EASE, MOTION_MS } from "../ui/renderer/theme/design-tokens.js";
+import { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } from "../shared/bootstrap-splash-palette.js";
 
 const BOOTSTRAP_STATUS_MESSAGES = [
   t("be_main.bootstrapStatusPreparingRuntime"),
@@ -54,11 +55,11 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
     width:96px;height:auto;
     filter:drop-shadow(0 8px 18px rgba(217,0,255,.18));
   }
-  .name{margin:0;color:#ef0b4c;font-size:26px;font-weight:650;line-height:1;letter-spacing:0}
+  .name{margin:0;color:${SPLASH_BRAND.light};font-size:26px;font-weight:650;line-height:1;letter-spacing:0}
   .status{min-height:18px;margin:8px 0 0;color:rgba(239,11,76,.62);font-size:12px;line-height:18px;text-align:center;transition:opacity ${MOTION_MS.base}ms ${MOTION_EASE.standard}}
   .dots{display:flex;gap:6px;margin-top:10px}
   .dot{
-    width:6px;height:6px;border-radius:999px;background:#ef0b4c;
+    width:6px;height:6px;border-radius:999px;background:${SPLASH_BRAND.light};
     /* The app is working: the one loop it may show, the same pulse as the renderer's working marks, offset per dot. */
     animation:ave-splash-pulse ${MOTION_MS.loop}ms ${MOTION_EASE.standard} infinite;
   }
@@ -82,26 +83,40 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
   @media (prefers-color-scheme: dark){
     html,body{background:#0d0a14;color:#f0e6ff}
     .wrap{background:radial-gradient(circle at 62% 34%,rgba(70,28,52,.92),rgba(80,30,55,.82) 34%,rgba(50,18,42,.86) 68%,rgba(18,10,28,.96))}
-    .name{color:#ff5b8f}
+    .name{color:${SPLASH_BRAND.dark}}
     .status{color:rgba(255,141,178,.72)}
-    .dot{background:#ff5b8f}
+    .dot{background:${SPLASH_BRAND.dark}}
     .version{color:rgba(240,230,255,.5)}
   }
 
-  /* Saved appearance is applied by preload before this document's first paint. */
+  /* Saved appearance is applied by preload before this document's first paint. The brand marks follow the app's
+     shell, not the OS preference above. */
   html[data-shell],html[data-shell] body,html[data-shell] .wrap{
     background:hsl(var(--background));color:hsl(var(--foreground))
   }
+  html[data-shell] .status,html[data-shell] .version{color:hsl(var(--muted-foreground))}
+  html[data-shell="light"] .name{color:${SPLASH_BRAND.light}}
+  html[data-shell="light"] .dot{background:${SPLASH_BRAND.light}}
+  html[data-shell="dark"] .name{color:${SPLASH_BRAND.dark}}
+  html[data-shell="dark"] .dot{background:${SPLASH_BRAND.dark}}
+
   /* A window with material (data-glass) shows it at its edge, as the app document does: the splash leaves its ground
-     clear instead of drawing an opaque rectangle of its own up to the window edge. Over the bare material the quiet
-     lines take the full foreground, as the app's glass surfaces do. Reduced transparency keeps the opaque ground the
-     window itself then paints. */
+     clear instead of drawing an opaque rectangle of its own up to the window edge. What it says stands on the app's
+     glass tint (the surface over the material), raised to a floor so the text and brand marks stay readable over any
+     material whatever the user's tint; its lines take the full foreground, as the app's glass surfaces do. These rules
+     come after the saved-appearance ones above, which they must outrank. Reduced transparency keeps the opaque
+     ground the window itself then paints, and no panel. */
   html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:transparent}
+  html[data-glass] .panel,html[data-glass] .version{
+    border-radius:8px;background:hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${SPLASH_GLASS_TINT_FLOOR}))
+  }
+  html[data-glass] .panel{padding:20px 28px}
+  html[data-glass] .version{padding:4px 8px;opacity:1}
   html[data-glass] .status,html[data-glass] .version{color:hsl(var(--foreground))}
   @media (prefers-reduced-transparency: reduce){
     html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:hsl(var(--background))}
+    html[data-glass] .panel,html[data-glass] .version{background:transparent}
   }
-  html[data-shell] .status,html[data-shell] .version{color:hsl(var(--muted-foreground))}
 
   /* Reduced motion: nothing moves — the splash is simply there, and the dots hold still. */
   @media (prefers-reduced-motion: reduce){
