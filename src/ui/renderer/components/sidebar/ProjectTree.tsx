@@ -516,6 +516,8 @@ export interface ProjectTreeProps {
   projectActions?: ProjectRowActions;
   /** Conversations whose turn is parked on an answer. */
   pendingAnswerSessionIds?: ReadonlySet<string>;
+  /** Conversations open in a pane, focused or not: their rows stay in the list past its first recent rows. */
+  openSessionIds?: ReadonlySet<string>;
   /** Suggestions waiting in the dedicated Suggestions conversation. */
   suggestionsPendingCount: number;
 }
@@ -570,6 +572,7 @@ export function ProjectTree({
   conversationActions,
   projectActions,
   pendingAnswerSessionIds,
+  openSessionIds,
   suggestionsPendingCount,
 }: ProjectTreeProps) {
   const { t } = useTranslation();
@@ -660,6 +663,15 @@ export function ProjectTree({
     onSessionListOptionsChange?.(JSON.parse(sessionListOptions));
   }, [onSessionListOptionsChange, sessionListOptions]);
   const isActive = (id: string) => Boolean(conversationActions?.isResponding(id) || pendingAnswerSessionIds?.has(id));
+  // A row the recent cap keeps: a conversation that is selected, open in a pane, running or waiting on the user; a terminal or
+  // page on screen in a pane, asking for attention or exited. A row also stays for what it holds below it: a conversation for
+  // its sub-agents, a surface for the side chats bound to it.
+  const keepsRow = (entry: TreeEntry) => entry.kind === "session"
+    ? entry.session.id === selectedId || Boolean(openSessionIds?.has(entry.session.id)) || isActive(entry.session.id)
+    : Boolean(isSurfaceVisible?.(entry.surface.tabId)) || attention.has(entry.surface.tabId) || exitedTerminals.has(entry.surface.tabId);
+  const rowsBelow = (entry: TreeEntry): readonly TreeEntry[] => entry.kind === "session"
+    ? entry.children ?? []
+    : sessions.flatMap((each) => paneSurfaceOf(each)?.tabId === entry.surface.tabId ? [paneSessionEntries.get(each.id)].filter((pane) => pane !== undefined) : []);
   const branchExpanded = (entry: Extract<TreeEntry, { kind: "session" }>) => sessionBranchExpanded(entry, selectedId, isActive, expandedSessions[entry.session.id]);
 
   // ── Lines, top to bottom.
@@ -680,12 +692,12 @@ export function ProjectTree({
         }
       }
     };
-    // The recent section shows its first rows, and any past them that are selected, running or waiting on the user.
+    // The recent section shows its first rows, and any past them that something on screen or waiting on the user points at.
     let capped = 0;
     if (withHeaders) {
       for (const { bucket, entries: rows } of bucketEntries(entries, isSessionPinned)) {
         const shown = bucket === "recent"
-          ? rows.filter((entry, index) => index < shownRecent || entryHoldsActive(entry, selectedId, isActive))
+          ? rows.filter((entry, index) => index < shownRecent || entryHoldsActive(entry, keepsRow, rowsBelow))
           : rows;
         capped += rows.length - shown.length;
         lines.push({ type: "header", key: `header:${scope}:${bucket}`, bucket });

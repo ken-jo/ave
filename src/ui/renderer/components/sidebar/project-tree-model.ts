@@ -105,13 +105,20 @@ export function nestSessionEntries(entries: readonly TreeEntry[]): TreeEntry[] {
   return entries.filter((entry) => entry.kind !== "session" || !parentOf.has(entry.session.id)).map(nest);
 }
 
-/** The entry is, or holds below it, the selected conversation or one that is running or waiting on the user. */
-export function entryHoldsActive(entry: TreeEntry, selectedId: string | undefined, isRunning: (id: string) => boolean): boolean {
-  return entry.kind === "session" &&
-    (entry.session.id === selectedId || isRunning(entry.session.id) || (entry.children ?? []).some((child) => entryHoldsActive(child, selectedId, isRunning)));
+/** The rows under an entry: a conversation's sub-agents. A surface's side chats are the caller's to name (`below`). */
+const sessionChildren = (entry: TreeEntry): readonly TreeEntry[] => entry.kind === "session" ? entry.children ?? [] : [];
+
+/** The entry is, or holds somewhere below it, a row that `isActive` names. */
+export function entryHoldsActive(
+  entry: TreeEntry,
+  isActive: (entry: TreeEntry) => boolean,
+  below: (entry: TreeEntry) => readonly TreeEntry[] = sessionChildren,
+): boolean {
+  return isActive(entry) || below(entry).some((child) => entryHoldsActive(child, isActive, below));
 }
 
 /** A selected or running descendant must remain visible through every ancestor. */
 export function sessionBranchExpanded(entry: Extract<TreeEntry, { kind: "session" }>, selectedId: string | undefined, isRunning: (id: string) => boolean, requested?: boolean): boolean {
-  return (entry.children ?? []).some((child) => entryHoldsActive(child, selectedId, isRunning)) || (requested ?? entry.session.id === selectedId);
+  const active = (each: TreeEntry) => each.kind === "session" && (each.session.id === selectedId || isRunning(each.session.id));
+  return (entry.children ?? []).some((child) => entryHoldsActive(child, active)) || (requested ?? entry.session.id === selectedId);
 }

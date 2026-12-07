@@ -29,7 +29,8 @@ import type {
   NativeContextMenuAction,
   NativeContextMenuPayload,
 } from "../../../../shared/native-context-menu.js";
-import { setTerminalExited } from "../../preview/terminal-attention.js";
+import { setTerminalExited, useTerminalAttentionWatcher } from "../../preview/terminal-attention.js";
+import { restoreSurfaceUsedAt } from "../../preview/active-surface.js";
 import { installWaapi, stubColumnLayout, stubReducedMotion } from "../../../../components/ui/motion/__tests__/waapi-stub.js";
 
 it("names a covered conversation's approval exactly as its untitled sidebar row", () => {
@@ -1553,6 +1554,12 @@ describe("Sidebar current-row scoping", () => {
   });
 });
 
+/** Mounts the window's terminal attention watcher on a fake terminal, as App does. */
+function Watch({ terminal }: { terminal: Parameters<typeof useTerminalAttentionWatcher>[0] }) {
+  useTerminalAttentionWatcher(terminal, () => "terminal");
+  return null;
+}
+
 describe("Sidebar project tree paging", () => {
   const DEFAULT_ROOT = "C:\\Users\\example\\workspace\\ave-project\\ave";
   const OTHER_ROOT = "C:\\Users\\example\\workspace\\ave-project\\other-app";
@@ -1613,6 +1620,83 @@ describe("Sidebar project tree paging", () => {
     } finally {
       restore();
     }
+  });
+
+  // A row the list must keep showing past its first five: the terminal or page on screen in some pane, one asking for attention
+  // or exited, one holding a side chat that waits on the user, and a conversation open in a pane that is not focused.
+  describe("rows the recent cap keeps past the first five", () => {
+    const tabId = "terminal:0000000c-9";
+    const surface: MainSurface = { tabId, kind: "terminal", ordinal: 9, url: null, projectRoot: DEFAULT_ROOT };
+    // Older than every conversation, so the terminal sorts past the cap.
+    const olderThanAll = () => restoreSurfaceUsedAt([{ tabId, usedAt: Date.now() - 3_600_000 }]);
+    const recentKeys = (container: HTMLElement) => [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.getAttribute("data-tree-key"));
+
+    it("keeps the terminal on screen in a pane", () => {
+      olderThanAll();
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), mainSurfaces: [surface],
+        isSurfaceVisible: (id: string) => id === tabId });
+      try {
+        expect(recentKeys(container)).toContain(`surface:${tabId}`);
+        expect(recentKeys(container).filter((key) => key?.startsWith("session:"))).toHaveLength(5);
+      } finally {
+        restore();
+      }
+    });
+
+    it("keeps a terminal that asks for attention", () => {
+      olderThanAll();
+      const listeners: Array<(payload: { tabId: string; chunk: string }) => void> = [];
+      const watcher = render(<Watch terminal={{ onData: (listener) => { listeners.push(listener); return () => {}; } }} />);
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), mainSurfaces: [surface] });
+      try {
+        expect(recentKeys(container)).not.toContain(`surface:${tabId}`);
+        act(() => { for (const listener of listeners) listener({ tabId, chunk: "\x1b]9;build finished\x07" }); });
+        expect(recentKeys(container)).toContain(`surface:${tabId}`);
+      } finally {
+        restore();
+        watcher.unmount();
+      }
+    });
+
+    it("keeps a terminal that has exited", () => {
+      olderThanAll();
+      setTerminalExited(tabId, true);
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), mainSurfaces: [surface] });
+      try {
+        expect(recentKeys(container)).toContain(`surface:${tabId}`);
+      } finally {
+        restore();
+        setTerminalExited(tabId, false);
+      }
+    });
+
+    it("keeps a terminal whose side chat waits on an approval, with the side chat under it", async () => {
+      olderThanAll();
+      const side = sessionRow({ id: "side-wait", title: "대기 중인 사이드 챗", modifiedAt: new Date(Date.now() - 3_600_000).toISOString(),
+        family: "side-chat", paneTabId: tabId, projectRoot: DEFAULT_ROOT });
+      const browserTabs = {
+        getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [], bindings: [{ sessionId: side.id, browserTabIds: [], terminalTabIds: [tabId] }] }),
+        onSessionBindingsChanged: () => () => {},
+      } as unknown as AveApi["browserTabs"];
+      const { container, getByTestId, restore } = renderSidebar({ ...inDefault, sessions: [...manyConversations(9, "일반", inDefault.selectedProject), side],
+        mainSurfaces: [surface], pendingAnswerSessionIds: new Set([side.id]) }, { browserTabs });
+      try {
+        await waitFor(() => expect(recentKeys(container)).toContain(`surface:${tabId}`));
+        expect(getByTestId(`sidebar-surface-chats-${tabId}`)).toContainElement(getByTestId(`sidebar-row-session-${side.id}`));
+      } finally {
+        restore();
+      }
+    });
+
+    it("keeps a conversation open in a pane that is not focused", () => {
+      const { container, restore } = renderSidebar({ ...inDefault, sessions: manyConversations(9, "일반", inDefault.selectedProject), currentSessionId: "일반-0",
+        openSessionIds: new Set(["일반-0", "일반-7"]) });
+      try {
+        expect(recentKeys(container)).toEqual([...[0, 1, 2, 3, 4, 7].map((index) => `session:일반-${index}`), "more:project"]);
+      } finally {
+        restore();
+      }
+    });
   });
 
   it("keeps the selected conversation in the recent section when it is older than the first five", () => {

@@ -221,6 +221,8 @@ export interface SidebarProps {
    * the sidebar and a pane header cannot disagree about who is waiting.
    */
   pendingAnswerSessionIds?: ReadonlySet<string>;
+  /** Conversations open in a pane, focused or not. */
+  openSessionIds?: ReadonlySet<string>;
   /** A plugin or host request names no conversation and is waiting — the Plugins row carries the dot. */
   pluginRequestPending?: boolean;
   /** Cards waiting in the dedicated Suggestions conversation — the count its row carries. Derived from the window's card
@@ -769,6 +771,7 @@ export function Sidebar({
   onCloseSurface,
   onMoveSurface,
   pendingAnswerSessionIds,
+  openSessionIds,
   pluginRequestPending = false,
   suggestionsPendingCount = 0,
 }: SidebarProps) {
@@ -1341,6 +1344,7 @@ export function Sidebar({
                   conversationActions={conversationActions}
                   projectActions={projectActions}
                   pendingAnswerSessionIds={pendingAnswerSessionIds}
+                  openSessionIds={openSessionIds}
                   suggestionsPendingCount={suggestionsPendingCount}
                 />
               </ErrorBoundary>
