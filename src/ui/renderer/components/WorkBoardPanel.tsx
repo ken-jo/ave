@@ -797,17 +797,18 @@ function BoardColumn({
         </span>
       </div>
       {/* The gutter is inside the scrolling viewport, which clips: a waiting card's halo spreads across it instead of being
-          cut at the card's edge. At the sides and the bottom the viewport ends where the well does; at the top it ends under
-          the heading, inside the well, so the top gutter (the column's old gap folded in) is wide enough for the halo to have
-          faded there. */}
+          cut at the card's edge. At the sides and the bottom the viewport ends where the well does. A wide column's viewport
+          ends at the top under the heading, inside the well, so its top gutter (the column's old gap folded in) is wide enough
+          for the halo to have faded there; a narrow column has no heading, its viewport starts at the well's top, and its top
+          gutter is the side gutter, so the first row's halo and overdue edge stand clear of the clip as they do at the sides. */}
       <ScrollArea className="min-h-0 flex-1" data-testid={`${testId}-list`}>
-        <div className={narrow ? "px-2 pb-2" : "px-2 pt-5 pb-2"}>
+        <div className={narrow ? "px-2 pt-2 pb-2" : "px-2 pt-5 pb-2"}>
         {loading ? (
           <div className="py-8 text-center text-body-sm text-muted-foreground">{t("workBoard.loadingLabel")}</div>
         ) : items.length === 0 && !hasSchedule ? (
           <EmptyState align="center" className="px-0 py-8" title={emptyLabel} />
         ) : (
-          <div className={narrow ? "grid grid-cols-2 gap-2 pt-2" : "space-y-2"}>
+          <div className={narrow ? "grid grid-cols-2 gap-2" : "space-y-2"}>
             {columnOrder(items, hasSchedule ? schedule.cards : []).map((entry) => (entry.kind === "schedule" ? entry.node : (
               <WorkItemCard key={entry.item.id} item={entry.item} run={runState[entry.item.id]} actions={actions} />
             )))}
