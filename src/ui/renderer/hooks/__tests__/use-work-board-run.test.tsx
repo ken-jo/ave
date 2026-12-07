@@ -693,3 +693,15 @@ it("keeps a localized held notice through active updates and clears it on recove
   expect(result.current.runState[4]?.heldNotice).toBeUndefined();
   expect(result.current.runState[4]?.phase).toBe("executing");
 });
+
+it("shows a workspace seed warning alongside normal stage progress", () => {
+  const { api, emit } = harness();
+  const { result } = renderHook(() => useWorkBoardRun(api, [runningItem()]));
+  const message = 'Could not copy "settings.local" into the stage workspace.';
+  emit({ itemId: 4, phase: "executing", stageId: "build", attempt: 1, reasonCode: "workspace-seed-warning", message });
+  emit({ itemId: 4, phase: "executing", stageId: "build", attempt: 1, runSessionId: "stage-session" });
+  expect(result.current.runState[4]).toMatchObject({
+    heldNotice: message,
+    stageUpdates: { build: { sessionId: "stage-session" } },
+  });
+});

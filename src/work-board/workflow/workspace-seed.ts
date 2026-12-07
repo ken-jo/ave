@@ -165,9 +165,10 @@ export async function hashSeedFile(root: SourceRoot, path: string): Promise<{ sh
  * held folder, and the file is a new one: a file or link already at its name is unlinked, never written through. With `expect`, a copy
  * whose content is not the sha256 given for its path is removed again and the call throws.
  */
-export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths: readonly string[], expect?: ReadonlyMap<string, string>, fromProject = false, authority?: AbortSignal): Promise<CopiedSeedFile[]> {
+export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths: readonly string[], expect?: ReadonlyMap<string, string>, fromProject = false, authority?: AbortSignal, options?: { exclusive: boolean; check: () => void }): Promise<CopiedSeedFile[]> {
   const assertConsumable = (): void => {
     authority?.throwIfAborted();
+    options?.check();
     if (fromProject && !isHostWorkspaceConsumable(source.path)) throw new SeedStop("seed-unreadable");
   };
   const copied: CopiedSeedFile[] = [];
@@ -180,9 +181,19 @@ export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths:
     try {
       assertConsumable();
       const dir = target.ensurePath(segments.slice(0, -1));
-      const { fd, id } = dir.createFile(leaf, { replace: true });
+      const { fd, id } = dir.createFile(leaf, { replace: options?.exclusive !== true });
       let made: { sha256: string; size: number };
-      try { made = await digest(handle, { fd, held: () => { authority?.throwIfAborted(); dir.check(); } }); } finally { closeSync(fd); }
+      try {
+        try {
+          made = await digest(handle, { fd, held: () => { authority?.throwIfAborted(); options?.check(); dir.check(); } });
+        } finally {
+          closeSync(fd);
+        }
+        options?.check();
+      } catch (error) {
+        if (options?.exclusive) await dir.remove(leaf, id);
+        throw error;
+      }
       dir.check();
       if (dir.entryId(leaf) !== id) throw new OwnedFsError("changed", "the copy was replaced while it was written");
       const wanted = expect?.get(path);

@@ -459,6 +459,10 @@ export function useWorkBoardRun(
             update(ev.itemId, cur => ({ ...cur, sessionIds: withSession(cur.sessionIds, ev.subAgentSessionId) }));
             return;
           }
+          if (ev.reasonCode === "workspace-seed-warning" && ev.message !== undefined) {
+            patch(ev.itemId, { heldNotice: ev.message });
+            return;
+          }
           const { stageId, attempt, phase } = ev;
           if (stageId !== undefined && attempt !== undefined
             && (phase === "executing" || phase === "stage_gate" || phase === "stage_passed" || phase === "stage_failed")) {

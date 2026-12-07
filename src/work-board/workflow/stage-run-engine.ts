@@ -1501,6 +1501,11 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         throw stored.reason === "row-gone" ? new WorkflowInvariantError("run-stopped") : new WorkflowInvariantError("run-state-failed", writeFault(stored.reason));
       }
 
+      if (prepared.warnings?.length) emit({
+        itemId: state.itemId, phase: "executing", stageId, attempt,
+        reasonCode: "workspace-seed-warning", message: prepared.warnings.join(" "),
+      });
+
       // Recheck the run source after preparing the child. The provisional write separately checks the live remote authority at launch.
       if ((await authorise()).lane !== lane) throw new WorkflowInvariantError("run-not-authorised", "source-not-authorised");
       const canLaunch = () => !halted(state, stageId) && canAdmitRunEffect(state.ref);

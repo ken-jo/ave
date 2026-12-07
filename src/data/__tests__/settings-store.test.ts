@@ -4597,3 +4597,20 @@ describe("SettingsService shortcuts change notification", () => {
     expect(listener).toHaveBeenCalledOnce();
   });
 });
+
+it("persists worktree seed patterns with Git ignore syntax intact", async () => {
+  const userDataPath = mkdtempSync(join(tmpdir(), "settings-worktree-seed-"));
+  const options = { encryption: mockedElectron.safeStorage, userDataPath };
+  try {
+    const service = new SettingsService(options);
+    expect(service.getSaved("features")).toMatchObject({ worktreeIncludeFiles: [], worktreeSymlinkFolders: [] });
+    const patterns = {
+      worktreeIncludeFiles: ["/local/*.txt", "!local/cache.txt", "\\#fixture "],
+      worktreeSymlinkFolders: ["node_modules/"],
+    };
+    await service.patch({ features: patterns });
+    expect(new SettingsService(options).getSaved("features")).toMatchObject(patterns);
+  } finally {
+    await cleanupTmpDir(userDataPath);
+  }
+});

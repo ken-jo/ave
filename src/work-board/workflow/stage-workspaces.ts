@@ -15,6 +15,7 @@ import type { JoinConflict } from "./shipped-shapes.js";
 import type { RemovedRunProject, RunRef, StageWorkspaceProvider, WORKSPACE_REFUSALS } from "./stage-workspace.js";
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
 import { isRecordFilePath, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
+import { seedGitWorktree, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
@@ -35,6 +36,7 @@ export interface StageWorkspaceOptions {
   /** The secret-file test; the default is the permission layer's own. */
   sensitive?: (absolutePath: string) => boolean;
   seedLimits?: { files: number; bytes: number };
+  seedPatterns?: () => WorktreeSeedPatterns | undefined;
   /** Which runs may lose their output folder: those with no record whose item is gone, as the stores are now. With none, or an
    * answer of undefined, nothing is discarded. */
   removable?: () => Promise<((run: { runId: string; itemId: number }) => boolean) | undefined>;
@@ -661,10 +663,23 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         await held.walk(segments.slice(0, -1))?.remove(segments.at(-1) as string);
       }
       if (!isCurrent()) return "workspace-unavailable";
+      let warnings: string[] = [];
+      const patterns = options.seedPatterns?.();
+      if (patterns?.worktreeIncludeFiles?.length || patterns?.worktreeSymlinkFolders?.length) {
+        const source = file.project;
+        if (source === undefined) throw new Error("the stage worktree has no source project");
+        warnings = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, tracked, patterns, () => {
+          if (!isCurrent() || realDirId(root) !== source.id || !isHostWorkspaceConsumable(root)) {
+            throw new Error("the stage worktree source is no longer available");
+          }
+          held.check();
+        });
+      }
+      if (!isCurrent()) return "workspace-unavailable";
       const link = exactText(held.readFile(".git"));
       if (link === undefined) throw new Error("the stage folder has no worktree link");
       const entry = file.stages[stage.id];
-      if (entry) Object.assign(entry, { ready: true, base: head, link });
+      if (entry) Object.assign(entry, { ready: true, base: head, link, ...(warnings.length > 0 && { warnings }) });
       writeRunFile(at, file);
       return null;
     } catch (error) {
@@ -737,7 +752,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const { file } = found;
       const name = stageDirName(stage.id);
       const existing = file.stages[stage.id];
-      const ready = (dir: OwnedDir, base: string | undefined) => ({ ok: true as const, workspace: { root: dir.path, kind: file.kind, ...(base !== undefined ? { baseCommit: base } : {}) } });
+      const ready = (dir: OwnedDir, entry: StageEntry | undefined) => ({
+        ok: true as const,
+        workspace: { root: dir.path, kind: file.kind, ...(entry?.base !== undefined && { baseCommit: entry.base }) },
+        ...(entry?.warnings !== undefined && { warnings: entry.warnings }),
+      });
       let there: OwnedDir | undefined;
       if (existing?.ready === true && existing.dir !== undefined) {
         try { there = found.run.child(name, existing.dir); } catch { /* not the folder the record names: handled as a stale entry below */ }
@@ -748,7 +767,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           Object.assign(existing, { attempt, sealed: false, manifest: undefined });
           writeRunFile(found, file);
         }
-        return ready(there, existing.base);
+        return ready(there, existing);
       }
       // A git run with no open project that its record names gets nothing made: no step in its repository could be taken.
       if (file.kind === "git" && found.live === undefined) return unavailable;
@@ -782,7 +801,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (file.stages[stage.id] !== undefined) await removeStage(found, stage.id).catch(() => undefined);
         return { ok: false, code: refused ?? unavailable.code };
       }
-      return ready(held, file.stages[stage.id]?.base);
+      return ready(held, file.stages[stage.id]);
     });
   }
 

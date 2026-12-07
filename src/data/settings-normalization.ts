@@ -1231,6 +1231,12 @@ export function normalizeFeatureFlags(input: unknown): FeatureFlags {
   }
   const obj = input as Record<string, unknown>;
   const result: FeatureFlags = {};
+  for (const key of ["worktreeIncludeFiles", "worktreeSymlinkFolders"] as const) {
+    const patterns = obj[key];
+    if (Array.isArray(patterns) && patterns.every((pattern): pattern is string => typeof pattern === "string")) {
+      result[key] = [...patterns];
+    }
+  }
   if (typeof obj.idlePreferenceRefresh === "boolean") {
     result.idlePreferenceRefresh = obj.idlePreferenceRefresh;
   }

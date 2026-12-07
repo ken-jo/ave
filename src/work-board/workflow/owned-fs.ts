@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { replaceStagedFile } from "../../lib/atomic-file.js";
@@ -103,7 +103,7 @@ export function realDirId(path: string, unread?: "known"): NodeId | undefined {
 export function realWithin(outer: string, inner: string): boolean {
   const real = (value: string): string => process.platform === "win32" ? realpathSync.native(value).toLowerCase() : realpathSync.native(value);
   const rel = relative(real(outer), real(inner));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 /** One name inside a held folder: never a path, and on Windows never one that ends in a dot or a space, which is dropped there: such
@@ -182,6 +182,8 @@ export interface OwnedDir {
    * before and after (`moved` otherwise): a folder that took a held one's place says nothing of what the held one holds. */
   entryId(name: string, kind?: "single-link-file"): NodeId | undefined;
   list(): string[];
+  /** A new directory link. The source and destination parent must still be the held directories. */
+  linkDirectory(name: string, source: OwnedDir): void;
   /** A new regular file. With `replace`, a file or link of that name is unlinked first: the name, never what it points at. */
   createFile(name: string, options?: { replace?: boolean }): { fd: number; id: NodeId };
   /** Written beside the name and renamed over it, so a link planted at either name is replaced, not written through. */
@@ -320,6 +322,14 @@ class Dir implements OwnedDir {
   list(): string[] {
     this.check();
     return readdirSync(this.path);
+  }
+
+  // Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/worktreeSymlink.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
+  linkDirectory(name: string, source: OwnedDir): void {
+    const path = join(this.path, entryName(name));
+    source.check();
+    this.check();
+    symlinkSync(source.path, path, process.platform === "win32" ? "junction" : "dir");
   }
 
   createFile(name: string, options: { replace?: boolean } = {}): { fd: number; id: NodeId } {

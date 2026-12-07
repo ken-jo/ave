@@ -135,6 +135,14 @@ SOFTWARE.
   - `src/ui/renderer/components/terminal-resize-debouncer.ts`
     (`TerminalResizeDebouncer`, from
     `src/vs/workbench/contrib/terminal/browser/terminalResizeDebouncer.ts`)
+  - Worktree seeding in `src/work-board/workflow/worktree-seed.ts` and
+    `src/work-board/workflow/owned-fs.ts`, adapted from revision
+    `0b25cc730fb3ae93e9a3d113634217fe28e4bafd`:
+    - `extensions/git/src/repository.ts`
+    - `extensions/git/src/worktreeInclude.ts`
+    - `extensions/git/src/worktreeSymlink.ts`
+    - `src/vs/platform/agentHost/node/shared/worktreeIsolation.ts`
+    - `src/vs/platform/agentHost/node/worktreeSymlink.ts`
 - **License:** MIT
 - **Copyright:** Copyright (c) 2015 - present Microsoft Corporation
 - **Repository:** https://github.com/microsoft/vscode

@@ -9,7 +9,7 @@ import type { RemovedRun } from "../../main/workflow-run-store.js";
 import type { WorkflowTemplateStore } from "../../main/workflow-template-store.js";
 import { boardRunState } from "../../work-board/workflow/run-state.js";
 import type { RemovedRunProject } from "../../work-board/workflow/stage-workspace.js";
-import { createStageWorkspaceProvider } from "../../work-board/workflow/stage-workspaces.js";
+import { createStageWorkspaceProvider, type StageWorkspaceOptions } from "../../work-board/workflow/stage-workspaces.js";
 import { createRequestedOutputHooks, type GovernedOutputAdapter } from "../../work-board/workflow/requested-outputs.js";
 import { createHostGit } from "../../work-board/workflow/host-git.js";
 import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
@@ -37,11 +37,11 @@ type WorkflowEngineExtensions = Pick<
  * is the board store's covered run file. Every stage works in its own folder under the home's `worktrees`, bound to its session.
  * A run's "Allow for this run" grants and its stage sessions' reviewer
  * breakers are held by the permission manager and end as the run tells it. */
-export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<WorkflowTemplateStore, "getAttachment" | "resolveVersion">, permissionManager: PermissionManager, outputAdapter: GovernedOutputAdapter, effects: ToolEffectResolver | null = null): WorkflowEngineExtensions {
+export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<WorkflowTemplateStore, "getAttachment" | "resolveVersion">, permissionManager: PermissionManager, outputAdapter: GovernedOutputAdapter, effects: ToolEffectResolver | null = null, seedPatterns?: StageWorkspaceOptions["seedPatterns"]): WorkflowEngineExtensions {
   const runs = boardRunState(store);
   // A run's output folder lives as long as its item. A record can go while its row is still listed (a later run superseded it and the
   // row's history let it go): that run's output stays until the row goes. A board that cannot be read removes nothing.
-  const workspace = createStageWorkspaceProvider({ removable: () => store.runsWithoutItem() });
+  const workspace = createStageWorkspaceProvider({ removable: () => store.runsWithoutItem(), seedPatterns });
   // The project of each run whose record this process saw go, as the run file last named it, with the run's item: a git run is taken
   // apart only against it, and its row may go after its record. An entry goes once a discard has used it or found no folder left of its run, and the
   // oldest goes when more than KEPT_PROJECTS wait. A run with none here (its record went in an earlier process, or its entry aged out) is left whole.

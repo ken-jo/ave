@@ -589,7 +589,8 @@ export async function wireConversation(
     transcriptStorage: workBoardStorage,
     workflow: {
       ...workflowEngineExtensions(workBoardStore, ctx.workflowTemplateStore, permissionManager,
-        governedWorkflowOutput(toolRegistry, conversationLoop.toolExecutor, approvalGate, id => ctx.mcpManager.transportEndpoint(id)), unattendedEffects),
+        governedWorkflowOutput(toolRegistry, conversationLoop.toolExecutor, approvalGate, id => ctx.mcpManager.transportEndpoint(id)), unattendedEffects,
+        () => settingsService.getSaved("features")),
       resolveProjectRoot: (projectRoot) => {
         const resolved = resolveAuthorizedWorkspaceProject(projectRoot);
         return resolved.authorized && resolved.project ? resolved.project.projectRoot : null;

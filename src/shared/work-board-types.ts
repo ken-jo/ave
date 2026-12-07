@@ -405,7 +405,7 @@ export interface WorkBoardRunEvent {
   /** 1-based child-agent turn number (planning / executing phases). */
   turn?: number;
   text?: string;
-  /** Failure reason (error phase) or denial reason (denied phase). */
+  /** Failure, denial or a coded run notice. */
   message?: string;
   /** The phase child's session id: set on the `planning` / `executing` event fired when that phase's child links (before its first round) and on
    * the terminal `done` event. */

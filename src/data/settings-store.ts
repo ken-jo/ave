@@ -522,6 +522,10 @@ export interface FeatureFlags {
    * conversation / This workspace / Always, or Deny once). Off: such connections are denied without asking; granted hosts still work and plugin workers are unaffected. On by default. */
   shellEgressAsk?: boolean;
   isolatedCommandLocalPorts?: boolean;
+  /** Git ignore patterns for ignored files copied to new stage worktrees. */
+  worktreeIncludeFiles?: string[];
+  /** Git ignore patterns for wholly ignored directories linked into new stage worktrees. */
+  worktreeSymlinkFolders?: string[];
 }
 
 /** §E2 Diagnostics bundle + production log retention settings. - includeCrashDumps: include raw crash-dump binaries in the bundle (opt-in). - logRetentionDays: retention window for `~/.ave/logs/`. Default
