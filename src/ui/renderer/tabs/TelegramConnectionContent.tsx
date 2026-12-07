@@ -236,7 +236,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             role={feedback.tone === "error" ? "alert" : "status"}
             className={feedback.tone === "error"
               ? "rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
-              : "rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) px-3 py-2 text-micro text-foreground"}
+              : "rounded-md bg-primary/(--opacity-subtle) px-3 py-2 text-micro text-foreground"}
             data-testid="telegram-connection-feedback"
           >
             {feedback.text}
@@ -359,7 +359,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             ) : null}
 
             {issuedCode ? (
-              <div className="rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) p-3" data-testid="telegram-connection-issued-code">
+              <div className="rounded-md bg-primary/(--opacity-subtle) p-3" data-testid="telegram-connection-issued-code">
                 <p className="text-micro font-medium">{t("telegramConnection.pairingCodeTitle")}</p>
                 <p className="mt-1 text-micro text-muted-foreground">{t("telegramConnection.pairingCodeBody")}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">

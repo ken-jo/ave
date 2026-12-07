@@ -301,7 +301,7 @@ export function ShortcutsTab() {
                             onBlur={() => { if (recording) setRecordingId(null); }}
                             className={cn(
                               "flex min-h-7 shrink-0 items-center rounded-md border px-1.5 py-0.5",
-                              recording ? "border-primary ring-2 ring-primary/(--opacity-medium)" : "border-transparent hover:border-border",
+                              recording ? "border-transparent outline-2 outline-offset-2 outline-ring" : "border-transparent hover:border-border",
                             )}
                           >
                             {recording ? <span className="px-1 text-micro text-foreground">{t("shortcutsTab.recording")}</span> : keys}

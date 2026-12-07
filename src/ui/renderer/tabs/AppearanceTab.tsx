@@ -21,6 +21,7 @@ import {
 import { useInstalledContent } from "../installed-content.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FONT_SIZE_SCALE_DEFAULT, isValidFontFamilyOverride, type FontSizeScale } from "../../../shared/appearance-font.js";
+import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
 
 function handleRadioGroupKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
   const directions = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as const;
@@ -356,7 +357,8 @@ export function AppearanceTab() {
                 const selected = scheme.id === (shell === "dark" ? darkScheme : lightScheme);
                 return <button key={scheme.id} type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1}
                   data-scheme-id={scheme.id}
-                  className={`flex min-w-0 items-center gap-2 rounded-lg border p-2 text-left ${selected ? "border-primary ring-1 ring-primary" : "border-border"}`}
+                  data-depth={selected ? "raise" : undefined} data-depth-role={selected ? "selected" : undefined}
+              className={`flex min-w-0 items-center gap-2 rounded-lg border p-2 text-left ${selected ? `border-transparent ${SELECTED_ROW_RAISE}` : "border-border"}`}
                   onClick={() => { void saveChoice(() => setScheme(shell, scheme.id)); }}>
                   <span aria-hidden="true" className="flex h-12 w-16 shrink-0 flex-col justify-center gap-2 rounded px-2"
                     style={{ background: scheme.terminal.background, color: scheme.terminal.foreground }}>

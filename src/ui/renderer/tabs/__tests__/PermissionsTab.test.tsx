@@ -355,8 +355,8 @@ describe("PermissionsTab hook quarantine notice", () => {
     expect(screen.queryByText("사용자가 모드 변경을 거부했습니다.")).toBeNull();
     const defaultButton = screen.getByTestId(execModeTestId("default"));
     const autoButton = screen.getByTestId(execModeTestId("auto"));
-    expect(defaultButton.className).toContain("border-primary");
-    expect(autoButton.className).not.toContain("border-primary");
+    expect(defaultButton.className).toContain("shadow-(--depth-raise)");
+    expect(autoButton.className).not.toContain("shadow-(--depth-raise)");
   });
 
   it("marks the returned mode active after durable mode confirmation succeeds", async () => {
@@ -373,7 +373,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     expect(api.permission.reviewerDispatch.mock.calls.map(([verb]) => verb)).toEqual(["show"]);
     expect(api.permission.setMode).toHaveBeenCalledTimes(1);
     const autoButton = screen.getByTestId(execModeTestId("auto"));
-    expect(autoButton.className).toContain("border-primary");
+    expect(autoButton.className).toContain("shadow-(--depth-raise)");
   });
 
   it("maps full allow policy to allow mode and disables background reviewer", async () => {
@@ -397,7 +397,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     expect(api.permission.reviewerDispatch).not.toHaveBeenCalledWith("mode disabled");
     expect(api.permission.setMode).toHaveBeenCalledWith("allow");
     expect(api.permission.setMode).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId(execModeTestId("allow")).className).toContain("border-primary");
+    expect(screen.getByTestId(execModeTestId("allow")).className).toContain("shadow-(--depth-raise)");
   });
 
   it("hydrates the active mode from durable settings on mount", async () => {
@@ -407,7 +407,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     await renderPermissionsTab();
 
     const autoButton = screen.getByTestId(execModeTestId("auto"));
-    expect(autoButton.className).toContain("border-primary");
+    expect(autoButton.className).toContain("shadow-(--depth-raise)");
   });
 
   it("does not render the notice when no hooks are quarantined", async () => {
@@ -630,8 +630,8 @@ describe("PermissionsTab hook quarantine notice", () => {
     await act(async () => { fireEvent.click(screen.getByTestId(execModeTestId("auto"))); });
     expect(api.permission.setMode).toHaveBeenCalledExactlyOnceWith("auto");
     expect(api.permission.reviewerDispatch.mock.calls.map(([verb]) => verb)).toEqual(["show"]);
-    expect(screen.getByTestId(execModeTestId("default")).className).toContain("border-primary");
-    expect(screen.getByTestId(execModeTestId("auto")).className).not.toContain("border-primary");
+    expect(screen.getByTestId(execModeTestId("default")).className).toContain("shadow-(--depth-raise)");
+    expect(screen.getByTestId(execModeTestId("auto")).className).not.toContain("shadow-(--depth-raise)");
     expect(screen.getByText(/reviewer-mode-change-failed/)).toBeTruthy();
     expect(document.body.textContent).not.toContain("missing provider");
   });
@@ -651,7 +651,7 @@ describe("PermissionsTab hook quarantine notice", () => {
     });
 
     // The mode and reviewer still apply for the session; neither step reports an error over the warning.
-    expect(screen.getByTestId(execModeTestId("auto")).className).toContain("border-primary");
+    expect(screen.getByTestId(execModeTestId("auto")).className).toContain("shadow-(--depth-raise)");
     expect(screen.getAllByText("이번 세션에만 적용됩니다. 내 계정만 Ave 폴더를 바꿀 수 있는지 확인하지 못해 설정을 저장하지 않았습니다. 폴더 권한을 수정한 뒤 Ave를 다시 시작하세요.")).toHaveLength(1);
     expect(screen.queryByText(/이전 설정으로 복원했습니다/)).toBeNull();
   });
@@ -2685,7 +2685,7 @@ describe("permission settings modified/reset adapters", () => {
     await waitFor(() => expect(ave.permission.setMode).toHaveBeenCalledExactlyOnceWith("strict"));
     await waitFor(() => expect(container.querySelector('[data-setting-registered="true"][data-setting-id="permissions.executionMode"]')).toBeNull());
     expect(window.aveApi.updateSettings).not.toHaveBeenCalled();
-    expect(screen.getByTestId(execModeTestId("strict")).className).toContain("border-primary");
+    expect(screen.getByTestId(execModeTestId("strict")).className).toContain("shadow-(--depth-raise)");
   });
 
   it("removes only the selected user rule when its modified row is reset", async () => {

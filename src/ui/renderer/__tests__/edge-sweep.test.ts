@@ -1,0 +1,58 @@
+/**
+ * Exaggerated-edge sweep (docs/DESIGN.md, Depth). In every shipped scheme `primary` and `ring` are the foreground, so a
+ * resting `border-primary` or a `ring-*` outside focus draws a full-foreground line around a card, chip or row. A
+ * selection is a raised plate, a match or a status a tint, a focus the 2px outline. Each file below has been swept; this
+ * keeps a full-foreground edge from coming back to it.
+ *
+ * Allowed: anything under a focus variant (`focus:`, `focus-visible:`, `focus-within:`, `has-focus-visible:`,
+ * `has-[:focus-visible]:`), and a filled chip whose border is its own fill (`border-primary` beside `bg-primary`).
+ */
+import { describe, expect, it } from "vitest";
+import { readRepoFile } from "../../../__tests__/test-helpers.js";
+
+const SWEPT: Record<string, string[]> = {
+  settings: [
+    "src/ui/renderer/tabs/AppearanceTab.tsx",
+    "src/ui/renderer/tabs/StartupTab.tsx",
+    "src/ui/renderer/tabs/PermissionsTab.tsx",
+    "src/ui/renderer/tabs/ShortcutsTab.tsx",
+    "src/ui/renderer/tabs/SubscriptionProvidersSection.tsx",
+    "src/ui/renderer/tabs/TelegramConnectionContent.tsx",
+  ],
+};
+
+const FOREGROUND_EDGE = /^(?:border(?:-[trblxy])?-(?:primary|foreground|ring)(?:\/\S*)?|ring(?:-\d)?|ring-(?:primary|foreground|ring)(?:\/\S*)?)$/;
+
+/** Every class token on a line that draws a foreground edge outside focus. */
+export function foregroundEdges(source: string): string[] {
+  const found: string[] = [];
+  source.split("\n").forEach((line, index) => {
+    if (/^\s*(?:\/\/|\*)/.test(line)) return;
+    for (const raw of line.split(/[\s"'`{}]+/)) {
+      const parts = raw.split(":");
+      const token = parts.pop() ?? "";
+      if (parts.some((variant) => /focus/.test(variant))) continue;
+      if (!FOREGROUND_EDGE.test(token)) continue;
+      if (/^border(?:-[trblxy])?-primary$/.test(token) && new RegExp(`(?:^|\\s)${parts.map((p) => `${p}:`).join("")}bg-primary(?:\\s|$|["'\`])`).test(line)) continue;
+      found.push(`${index + 1}: ${raw}`);
+    }
+  });
+  return found;
+}
+
+describe("no full-foreground edge outside focus", () => {
+  it("finds the patterns it is meant to find, and lets focus and filled chips through", () => {
+    expect(foregroundEdges(`<div className="border border-primary ring-1 ring-primary" />`)).toEqual(["1: border-primary", "1: ring-1", "1: ring-primary"]);
+    expect(foregroundEdges(`<b className="focus-visible:ring-2 focus-visible:ring-ring has-[:focus-visible]:ring-2" />`)).toEqual([]);
+    expect(foregroundEdges(`<b className="rounded-full border border-primary bg-primary text-primary-foreground" />`)).toEqual([]);
+    expect(foregroundEdges(`<b className="ring-primary/(--opacity-medium)" />`)).toEqual(["1: ring-primary/(--opacity-medium)"]);
+  });
+
+  for (const [area, files] of Object.entries(SWEPT)) {
+    for (const file of files) {
+      it(`${area}: ${file}`, () => {
+        expect(foregroundEdges(readRepoFile(file))).toEqual([]);
+      });
+    }
+  }
+});
