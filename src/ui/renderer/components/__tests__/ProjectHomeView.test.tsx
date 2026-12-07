@@ -60,6 +60,37 @@ describe("ProjectHomeView", () => {
     expect(list).not.toContain("Default project");
   });
 
+  it("draws the title zone's actions only when they are handed in, as plain buttons that start a chat or a work item", () => {
+    const onNewChat = vi.fn();
+    const onNewWorkItem = vi.fn();
+    const { rerender } = render(
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("project-home-actions")).toBeNull();
+    rerender(
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
+        onNewChat={onNewChat} onNewWorkItem={onNewWorkItem} />,
+    );
+    expect(screen.getByTestId("project-home-new-chat").textContent).toBe("새 대화");
+    expect(screen.getByTestId("project-home-new-work").textContent).toBe("작업 추가");
+    fireEvent.click(screen.getByTestId("project-home-new-chat"));
+    fireEvent.click(screen.getByTestId("project-home-new-work"));
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(onNewWorkItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts its parts on plates: the plane's shadow, no border", () => {
+    render(
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
+        workApprovals={<p>stack</p>} />,
+    );
+    for (const id of ["project-home-surfaces", "project-home-work-approvals"]) {
+      const plate = screen.getByTestId(id);
+      expect(plate.className).toContain("shadow-(--depth-plane)");
+      expect(plate.className).not.toMatch(/(?:^|\s)border(?:\s|$)/);
+    }
+  });
+
   it("draws the work-approvals mount point only when the stack is handed to it", () => {
     const { rerender } = render(
       <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()} />,

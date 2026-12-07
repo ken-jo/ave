@@ -31,7 +31,7 @@ import { McpAppFullscreenPanel } from "./components/McpAppFullscreenPanel.js";
 import { MemoryView } from "./components/MemoryView.js";
 import { MemoryViewWin32 } from "./components/MemoryViewWin32.js";
 import { SchedulePanel } from "./components/schedule/SchedulePanel.js";
-import { WorkBoardPanel } from "./components/WorkBoardPanel.js";
+import { WorkBoardPanel, type WorkBoardRequest } from "./components/WorkBoardPanel.js";
 import { ProjectHomeView } from "./components/ProjectHomeView.js";
 import { StarredView } from "./components/StarredView.js";
 import { SettingsInlineView } from "./SettingsInlineView.js";
@@ -1645,6 +1645,12 @@ export function App() {
     handleViewSelectWithDoctor("work-board");
     setWorkBoardFocusItemId(itemId);
   }, [handleViewSelectWithDoctor]);
+  // A request another surface hands the board, consumed once: the project home's 작업 추가 opens the board's own add dialog.
+  const [workBoardRequest, setWorkBoardRequest] = useState<WorkBoardRequest | null>(null);
+  const requestWorkBoard = useCallback((request: WorkBoardRequest) => {
+    handleViewSelectWithDoctor("work-board");
+    setWorkBoardRequest(request);
+  }, [handleViewSelectWithDoctor]);
 
   // 확인 필요 navigation targets are one-shot, like board items: the popover opens the stack and names the card to focus. A project item
   // opens in its own project's home, so the window switches to that project first; a shared item opens in the project being viewed.
@@ -2254,6 +2260,8 @@ export function App() {
           }))}
           onOpenSurface={(tabId) => { openWorkspaceSurface(tabId); }}
           onOpenView={handleViewSelect}
+          onNewChat={() => { void handleNewChat(); }}
+          onNewWorkItem={() => requestWorkBoard({ kind: "create" })}
         />
       ));
     }
@@ -2269,6 +2277,8 @@ export function App() {
           onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
           focusItemId={workBoardFocusItemId}
           onFocusConsumed={() => setWorkBoardFocusItemId(null)}
+          request={workBoardRequest}
+          onRequestConsumed={() => setWorkBoardRequest(null)}
           approvalFocusKey={workApprovalFocusKey}
           onApprovalFocusConsumed={() => setWorkApprovalFocusKey(null)}
           approvalShowAll={workApprovalShowAll}

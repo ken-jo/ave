@@ -96,6 +96,10 @@ export interface WorkBoardPanelProps {
    * its latest run transcript expanded, then reports the request consumed. */
   focusItemId?: number | null;
   onFocusConsumed?: () => void;
+  /** A request another surface hands the board (the project home's 작업 추가); the board acts on it once, then reports it
+   * consumed. */
+  request?: WorkBoardRequest | null;
+  onRequestConsumed?: () => void;
   /** A 확인 필요 item the title-bar popover asked the stack to show and focus; reported consumed once handled. */
   approvalFocusKey?: string | null;
   onApprovalFocusConsumed?: () => void;
@@ -109,6 +113,9 @@ export interface WorkBoardPanelProps {
   /** Opens the chat a running schedule item writes to. */
   onOpenSession?: (sessionId: string) => void;
 }
+
+/** What another surface may ask the board to do once it is shown: `create` opens its add dialog. */
+export type WorkBoardRequest = { kind: "create" };
 
 /** Below this panel width the stack and the lanes become tabs instead of stacking (case board 17). */
 const NARROW_PANEL_WIDTH = 900;
@@ -1763,7 +1770,7 @@ function UnreadableRunCards({ runs, onDiscard }: { runs: readonly WorkItemUnread
 }
 
 export function WorkBoardPanel({
-  api, project, projects, allProjects, onOpenProject, onOpenApproval, focusItemId, onFocusConsumed, approvalFocusKey, onApprovalFocusConsumed, approvalShowAll, onApprovalShowAllConsumed,
+  api, project, projects, allProjects, onOpenProject, onOpenApproval, focusItemId, onFocusConsumed, request, onRequestConsumed, approvalFocusKey, onApprovalFocusConsumed, approvalShowAll, onApprovalShowAllConsumed,
   onOpenRoutine, onOpenSchedule, onOpenSession,
 }: WorkBoardPanelProps) {
   const projectRoot = project?.projectRoot;
@@ -1801,6 +1808,11 @@ export function WorkBoardPanel({
   }, [approvalFocusKey, approvalShowAll, narrow]);
   const [loading, setLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  useEffect(() => {
+    if (!request) return;
+    if (request.kind === "create") setShowCreate(true);
+    onRequestConsumed?.();
+  }, [request, onRequestConsumed]);
   const [workflowDialog, setWorkflowDialog] = useState<
     { kind: "library"; item?: WorkItemResolved } | { kind: "run"; item: WorkItemResolved; requestedVersion?: TemplateVersion }
     | { kind: "launch-notice"; item: WorkItemResolved; version: TemplateVersion; target: ProjectIdentity; opening?: boolean; failed?: boolean }

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Brain, ChevronRight, KanbanSquare } from "lucide-react";
+import { Brain, ChevronRight, KanbanSquare, MessageSquareText, Plus } from "lucide-react";
+import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { projectRootEquals, type ProjectIdentity } from "../../../shared/project-identity.js";
 
@@ -19,13 +20,25 @@ export interface ProjectHomeViewProps {
   surfaces: readonly ProjectHomeSurface[];
   onOpenSurface: (tabId: string) => void;
   onOpenView: (view: "work-board" | "memory") => void;
+  /** 새 대화 in this project. The title zone draws the action only when it is handed in. */
+  onNewChat?: () => void;
+  /** 작업 추가: the work board's own add dialog. The title zone draws the action only when it is handed in. */
+  onNewWorkItem?: () => void;
   /** Mount point for the 확인 필요 (work approvals) stack, which the work-approvals lane renders here. Nothing is drawn when
    * absent. */
   workApprovals?: ReactNode;
 }
 
-/** The project home: what is open in the project, and the way to its work board and memory. Real data only. */
-export function ProjectHomeView({ project, projects, projectName, surfaces, onOpenSurface, onOpenView, workApprovals }: ProjectHomeViewProps) {
+/** A plate on the main panel (docs/DESIGN.md, Depth, `card`): the plane's shadow only, no border. */
+const PLANE = "min-w-0 rounded-lg bg-card p-4 shadow-(--depth-plane)";
+
+/**
+ * The project home: a title zone with the project's actions, then its overview on plates: what is open in the project and
+ * the way to its work board and memory. Real data only: a part with nothing behind it is not drawn, never filled in.
+ */
+export function ProjectHomeView({
+  project, projects, projectName, surfaces, onOpenSurface, onOpenView, onNewChat, onNewWorkItem, workApprovals,
+}: ProjectHomeViewProps) {
   const { t } = useTranslation();
   const groups = project
     ? [{ project, surfaces: surfaces.filter((surface) => projectRootEquals(surface.projectRoot, project.projectRoot)) }]
@@ -36,19 +49,37 @@ export function ProjectHomeView({ project, projects, projectName, surfaces, onOp
   const title = project ? projectName(project) : t("sidebar.allProjects");
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4" data-testid="project-home">
-      <header className="min-w-0">
-        <h2 className="truncate text-body font-semibold" title={title} data-testid="project-home-title">{title}</h2>
-        {project ? (
-          <p className="truncate font-mono text-micro text-muted-foreground" title={project.projectRoot} data-testid="project-home-path">
-            {project.projectRoot}
-          </p>
-        ) : (
-          <p className="text-micro text-muted-foreground">{t("projectHome.allProjectsCount", { count: projects.length })}</p>
-        )}
+      <header className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-2" data-testid="project-home-header">
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-body font-semibold" title={title} data-testid="project-home-title">{title}</h2>
+          {project ? (
+            <p className="truncate font-mono text-micro text-muted-foreground" title={project.projectRoot} data-testid="project-home-path">
+              {project.projectRoot}
+            </p>
+          ) : (
+            <p className="text-micro text-muted-foreground">{t("projectHome.allProjectsCount", { count: projects.length })}</p>
+          )}
+        </div>
+        {onNewChat || onNewWorkItem ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="project-home-actions">
+            {onNewChat ? (
+              <Button type="button" variant="outline" size="sm" onClick={onNewChat} data-testid="project-home-new-chat">
+                <MessageSquareText className="h-4 w-4" aria-hidden="true" />
+                {t("mainToolbar.newChat")}
+              </Button>
+            ) : null}
+            {onNewWorkItem ? (
+              <Button type="button" size="sm" onClick={onNewWorkItem} data-testid="project-home-new-work">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {t("workBoard.addItemButton")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </header>
-      <div className="flex min-w-0 flex-wrap items-start gap-4">
-        <div className="flex min-w-[16rem] flex-1 flex-col gap-4">
-          <section aria-labelledby="project-home-open" className="rounded-xl border border-border p-3" data-testid="project-home-surfaces">
+      <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(18rem,1fr))] items-start gap-4" data-testid="project-home-planes">
+        <div className="flex min-w-0 flex-col gap-4">
+          <section aria-labelledby="project-home-open" className={PLANE} data-testid="project-home-surfaces">
             <h3 id="project-home-open" className="mb-2 text-micro font-medium text-muted-foreground">
               {t("projectHome.openSurfaces", { count: openCount })}
             </h3>
@@ -75,28 +106,28 @@ export function ProjectHomeView({ project, projects, projectName, surfaces, onOp
                 </ul>
               </div>
             ))}
+            <nav aria-label={t("projectHome.linksLabel")} className="mt-3 flex flex-col gap-1 border-t border-border pt-3">
+              {([
+                { view: "work-board", label: t("mainToolbar.workBoard"), Icon: KanbanSquare },
+                { view: "memory", label: t("mainToolbar.memory"), Icon: Brain },
+              ] as const).map(({ view, label, Icon }) => (
+                <button
+                  key={view}
+                  type="button"
+                  className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  onClick={() => onOpenView(view)}
+                  data-testid={`project-home-open-${view}`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </button>
+              ))}
+            </nav>
           </section>
-          <nav aria-label={t("projectHome.linksLabel")} className="flex flex-col gap-1">
-            {([
-              { view: "work-board", label: t("mainToolbar.workBoard"), Icon: KanbanSquare },
-              { view: "memory", label: t("mainToolbar.memory"), Icon: Brain },
-            ] as const).map(({ view, label, Icon }) => (
-              <button
-                key={view}
-                type="button"
-                className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                onClick={() => onOpenView(view)}
-                data-testid={`project-home-open-${view}`}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">{label}</span>
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              </button>
-            ))}
-          </nav>
         </div>
         {workApprovals ? (
-          <section aria-label={t("projectHome.workApprovalsLabel")} className="min-w-[18rem] flex-1" data-testid="project-home-work-approvals">
+          <section aria-label={t("projectHome.workApprovalsLabel")} className={PLANE} data-testid="project-home-work-approvals">
             {workApprovals}
           </section>
         ) : null}
