@@ -681,18 +681,23 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
 
   // N18: the boot sweep is scoped to the instance's own Ave home. Stand-in hosts, each with its own home and HOME. The
   // sweep is the backstop for a host whose process-group reaper did not run; a host's death alone is the reaper's job.
+  // Each stand-in host starts at most one holder; its start stays within the budget the file waits used before.
+  const N18_HOST_READY_MS = 30_000;
   it("N18: one host's boot sweep leaves another home's holder alone; the same home cannot get the lock; a later run of the same home sweeps its leftover", async () => {
-    const { spawnSacrificialHost } = await import("../../__tests__/support/sacrificial-host.js");
+    const { awaitSacrificialHostReady, spawnSacrificialHost } = await import("../../__tests__/support/sacrificial-host.js");
+    // Each host reports its steps over IPC and its result as its readiness; a host that ends with a result exits after it is sent.
     const source = `
-      const [lock, wrap, boot, launch, capability, runtime, relay, sweep, resources, report, mode] = process.argv.slice(1);
-      const { writeFileSync, mkdirSync } = await import("node:fs");
+      const [lock, wrap, boot, launch, capability, runtime, relay, sweep, resources, writes, mode] = process.argv.slice(1);
+      const { mkdirSync } = await import("node:fs");
+      const phase = (name) => process.send({ phase: name });
+      const finish = async (value) => { await new Promise(done => process.send({ ready: value }, done)); process.exit(0); };
       try { await (await import(lock)).acquireHostInstanceLock(); }
-      catch (error) { writeFileSync(report, JSON.stringify({ lock: "refused", code: error.code ?? error.name })); process.exit(0); }
+      catch (error) { await finish({ lock: "refused", code: error.code ?? error.name }); }
+      phase("instance lock");
       const { verifyHolderSweepHelper } = await import(sweep);
       if (mode === "sweep") {
         const { runHolderBootSweep } = await import(boot);
-        writeFileSync(report, JSON.stringify({ swept: await runHolderBootSweep(verifyHolderSweepHelper(resources), process.env.AVE_HOME) }));
-        process.exit(0);
+        await finish({ swept: await runHolderBootSweep(verifyHolderSweepHelper(resources), process.env.AVE_HOME) });
       }
       (await import(runtime)).establishMxcRuntimeRoot();
       (await import(relay)).startEgressRelayService({ ask: async () => false });
@@ -700,10 +705,11 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const { setMacExtensionPlan, setMacHolderCapability } = await import(capability);
       setMacHolderCapability({ state: "ready" });
       setMacExtensionPlan({ platform: "darwin", requestedBackend: "mxc", selectedBackend: "mxc", readiness: "ready", reason: "ready", egressIdentity: "shared" });
-      const write = report + "-write"; mkdirSync(write);
+      phase("route set");
+      mkdirSync(writes);
       const started = await (await import(wrap)).spawnMxcBundledHolder({ label: "test:n18", command: "/bin/sleep", args: ["57"], baseEnv: { PATH: "/usr/bin:/bin" },
-        holderEnv: {}, allowRead: [], allowWrite: [write], ownedReadRoots: [], egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "n18" } });
-      writeFileSync(report, JSON.stringify({ pid: started.process.id }));
+        holderEnv: {}, allowRead: [], allowWrite: [writes], ownedReadRoots: [], egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "n18" } });
+      process.send({ ready: { pid: started.process.id } });
       setInterval(() => {}, 1000);
     `;
     const mod = (path: string) => resolve(path);
@@ -717,9 +723,11 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const name = `n18-${++run}`;
       const base = join(root, `${name}-base`);
       mkdirSync(base, { mode: 0o700 });
-      const report = join(root, `${name}.json`);
-      const child = spawnSacrificialHost(source, [...modules, report, mode], { HOME: base, AVE_HOME: home, AVE_TEST_MXC_RUNTIME_ROOT: "null" });
-      const result = async () => { let value: Record<string, unknown> = {}; await vi.waitFor(() => { value = JSON.parse(readFileSync(report, "utf8")); }, { timeout: 30_000, interval: 100 }); return value; };
+      const child = spawnSacrificialHost(source, [...modules, join(root, `${name}-write`), mode], { HOME: base, AVE_HOME: home, AVE_TEST_MXC_RUNTIME_ROOT: "null" });
+      // Listening from the spawn on, so no message is missed; a rejection is observed when the case awaits its result.
+      const ready = awaitSacrificialHostReady<Record<string, unknown>>(child, N18_HOST_READY_MS);
+      ready.catch(() => {});
+      const result = async () => (await ready).value;
       return { child, result };
     };
     /** The host's process-group reaper: its `/bin/sh` child running the reaper script (`process-group-reaper.ts`). */
