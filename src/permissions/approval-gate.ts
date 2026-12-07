@@ -1448,10 +1448,15 @@ export class ApprovalGate {
     }
   }
 
+  private canDeliverToRenderer(surface: WebContents | null | undefined): surface is WebContents {
+    // The window can retain its registration across renderer exit and recovery.
+    return surface != null && !surface.isDestroyed() && !surface.isCrashed?.() && surface.getOSProcessId?.() !== 0;
+  }
+
   // The currently registered renderer, or null. Run kinds and visible chat holders do not imply ownership.
   private liveSurfaceFor(sessionId: string | undefined): WebContents | null {
     const surface = this.resolveSurface?.(sessionId) ?? null;
-    return surface && !surface.isDestroyed() ? surface : null;
+    return this.canDeliverToRenderer(surface) ? surface : null;
   }
 
   hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
@@ -1467,7 +1472,7 @@ export class ApprovalGate {
 
   private projectRecipient(project: WorkBoardApprovalProject): WebContents | null {
     const candidate = this.resolveSurface?.findProjectRecipient?.(project.projectRoot);
-    return candidate && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
+    return this.canDeliverToRenderer(candidate) && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
   }
 
   private ownsProjectDelivery(delivery: NonNullable<PendingEntry["projectDelivery"]>, recipient: WebContents): boolean {

@@ -122,6 +122,7 @@ async function run(input: {
   mockContainedOutput?: string;
   headless?: boolean;
   detached?: boolean;
+  renderer?: "crashed" | "gone" | "recovered";
 }) {
   arrangeSubstrate(input.substrate);
   const pm = input.pm ?? new PermissionManager(join(dir, "permissions.json"));
@@ -164,7 +165,12 @@ async function run(input: {
     if (input.onCard) input.onCard(pm, gate, request, answer);
     else answer(input.answer);
   });
-  const nativeWebContents = { isDestroyed: () => input.detached === true, send };
+  const nativeWebContents = {
+    isDestroyed: () => input.detached === true,
+    isCrashed: () => input.renderer === "crashed",
+    getOSProcessId: () => input.renderer === "gone" ? 0 : 42,
+    send,
+  };
   gate = new ApprovalGate(nativeWebContents as never);
   const executor = new ToolExecutor(registry, input.hookRunner, pm, undefined, gate);
   const toolInput = {
@@ -181,6 +187,7 @@ async function run(input: {
     [{ id: `unsandboxed-${input.substrate}-${input.executionMode}`, name: tool.name, input: toolInput }],
     { sessionId: "unsandboxed-rules", abortSignal: input.abortSignal, permissionContext: userPermissionContext({
       ...(input.headless ? { headless: true } : {}),
+      ...(input.renderer ? { trustOrigin: "agent-message", otherPrincipal: true } as const : {}),
       ...(input.remoteControllerAuthority ? { trustOrigin: "tailnet-surface", remoteControllerAuthority: input.remoteControllerAuthority } : {}),
     }), callbacks: { onToolEnd } },
   ));
@@ -405,6 +412,19 @@ describe("sandbox off (user's choice)", () => {
     expect(decision).toMatchObject({ decision: "ask", reasonCode });
     expect(decision?.forceModal === true).toBe(forceModal);
     expect(cards).toHaveLength(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["crashed", "gone", "recovered"] as const)("checks whether the %s routine recipient can answer", async renderer => {
+    const { decision, cards, execute } = await turnExtensionPolicyContext.run(policy, () =>
+      run({ ...routineHost, mode: "strict", renderer }));
+    if (renderer === "recovered") {
+      expect(decision).toMatchObject({ decision: "ask", forceModal: true });
+      expect(cards).toHaveLength(1);
+    } else {
+      expect(decision).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+      expect(cards).toHaveLength(0);
+    }
     expect(execute).not.toHaveBeenCalled();
   });
 
