@@ -4,7 +4,7 @@ import { ApprovalGate } from "../approval-gate.js";
 import { answeredApprovalDecision } from "../../__tests__/support/answering-approval-gate.js";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { PermissionManager, isIssuedShellAllowRuleDecision, type PermissionCheckContext, type ReviewerDispatchResult } from "../permission-manager.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { buildHostShellExecutionPlan, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL } from "../host-shell-execution-plan.js";
@@ -345,21 +345,23 @@ describe("permission manager pipeline integration", () => {
   });
 
   it.each(["absolute", "relative", "dot segment"])("checks contained shell operands against an approved %s directory alias", (spelling) => {
-    const cwd = join(directory, "project");
-    const approved = join(directory, "approved");
-    const outside = join(directory, "outside");
+    const fixture = spelling === "relative" ? mkdtempSync(join(process.cwd(), "permission-pipeline-")) : directory;
+    if (fixture !== directory) onTestFinished(() => cleanupTmpDir(fixture));
+    const cwd = join(fixture, "project");
+    const approved = join(fixture, "approved");
+    const outside = join(fixture, "outside");
     for (const root of [cwd, approved, outside]) {
       mkdirSync(root);
       writeFileSync(join(root, "notes.txt"), "fixture");
     }
-    const alias = join(directory, "approved-alias");
-    const otherAlias = join(directory, "other-alias");
+    const alias = join(fixture, "approved-alias");
+    const otherAlias = join(fixture, "other-alias");
     const outsideLink = join(approved, "escape");
     const linkType = process.platform === "win32" ? "junction" : "dir";
     symlinkSync(approved, alias, linkType);
     symlinkSync(approved, otherAlias, linkType);
     symlinkSync(outside, outsideLink, linkType);
-    const configuredAlias = spelling === "relative" ? `./${relative(process.cwd(), alias)}` : spelling === "dot segment" ? `${directory}/./approved-alias` : alias;
+    const configuredAlias = spelling === "relative" ? `./${relative(process.cwd(), alias)}` : spelling === "dot segment" ? `${fixture}/./approved-alias` : alias;
     const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
       headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [configuredAlias],
       ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
