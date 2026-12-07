@@ -109,6 +109,7 @@ export interface ApprovalCacheKeyIdentity {
   readonly key?: string;
   readonly memoryKey?: string;
   readonly canonicalMemoryKey?: string;
+  readonly lowercaseDriveMemoryKey?: string;
   /** Retains restrictive argument decisions written before this scope had a policy key. */
   readonly scopeKind?: "mcp-tool";
 }
@@ -137,11 +138,14 @@ export function approvalCacheKeyIdentity(
   }
   const fileWritePath = process.platform === "win32" && memory.scope.kind === "path"
     && memory.key.startsWith(FILE_WRITE_MEMORY_PREFIX) ? memory.scope.path : undefined;
-  const canonicalPath = fileWritePath === undefined ? undefined : uppercaseDriveLetter(fileWritePath);
-  const canonicalMemoryKey = canonicalPath === undefined || canonicalPath === fileWritePath ? undefined
-    : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: canonicalPath }, executionPlan: null });
+  const driveVariantKey = (path: string | undefined): string | undefined =>
+    path === undefined || path === fileWritePath ? undefined
+      : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path }, executionPlan: null });
+  const canonicalMemoryKey = driveVariantKey(fileWritePath === undefined ? undefined : uppercaseDriveLetter(fileWritePath));
+  const lowercaseDriveMemoryKey = driveVariantKey(fileWritePath?.replace(/^[A-Z]:(?=[/\\])/u, (drive) => drive.toLowerCase()));
   return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
     ...(canonicalMemoryKey === undefined ? {} : { canonicalMemoryKey }),
+    ...(lowercaseDriveMemoryKey === undefined ? {} : { lowercaseDriveMemoryKey }),
     ...(memory.scope.kind === "mcp-tool" ? { scopeKind: "mcp-tool" as const } : {}),
   });
 }
@@ -502,14 +506,14 @@ export async function lookupUserDecision(
   }
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);
   const globalKey = globalEntryKey(unscopedKey);
-  const canonicalIdentity = canonicalWriteIdentity(approvalCacheKey);
-  // Keep the original project and global rows ahead of the drive-letter fallback.
+  // Probe the original spelling first, then the canonical and legacy spellings.
   const savedKeys = [key, globalKey];
-  if (canonicalIdentity !== approvalCacheKey) {
-    const canonicalUnscopedKey = entryKey(toolName, args, source, trustOrigin, canonicalIdentity);
-    const canonicalKey = scopeToWorkingDirectory(canonicalUnscopedKey, workingDirectoryIdentity);
-    if (canonicalUnscopedKey !== canonicalKey) denyOnlyKeys.add(canonicalUnscopedKey);
-    savedKeys.push(canonicalKey, globalEntryKey(canonicalUnscopedKey));
+  for (const memoryKey of [approvalCacheKey?.canonicalMemoryKey, approvalCacheKey?.lowercaseDriveMemoryKey]) {
+    if (memoryKey === undefined) continue;
+    const variantUnscopedKey = entryKey(toolName, args, source, trustOrigin, { ...approvalCacheKey, memoryKey });
+    const variantKey = scopeToWorkingDirectory(variantUnscopedKey, workingDirectoryIdentity);
+    if (variantUnscopedKey !== variantKey) denyOnlyKeys.add(variantUnscopedKey);
+    savedKeys.push(variantKey, globalEntryKey(variantUnscopedKey));
   }
   const keys = [...denyOnlyKeys, ...savedKeys];
   const file = keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
@@ -526,7 +530,7 @@ export async function lookupUserDecision(
     const restrictive = readActive(candidate);
     if (restrictive?.decision === "deny") return restrictive;
   }
-  // Check saved denies for both spellings before selecting the row that supplies the allow's risk evidence.
+  // Check saved denies across spellings before selecting the row that supplies the allow's risk evidence.
   const saved = savedKeys.map(readActive);
   for (const entry of saved) {
     if (entry?.decision === "deny") return entry;
