@@ -14,6 +14,7 @@ import { Select, SelectTrigger, SelectValue } from "../select.js";
 import { Switch } from "../switch.js";
 import { Slider } from "../slider.js";
 import { Progress } from "../progress.js";
+import { Button } from "../button.js";
 
 const classes = (element: Element | null | undefined) => (element?.getAttribute("class") ?? "").split(/\s+/);
 
@@ -102,5 +103,44 @@ describe("value tracks are recessed and their thumbs raised", () => {
     expect(classes(bar)).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "appearance-none", "[&::-webkit-progress-value]:bg-primary"]));
     expect(bar?.getAttribute("data-depth")).toBe("sink");
     expect(bar?.getAttribute("data-depth-role")).toBe("track");
+  });
+});
+
+describe("buttons press", () => {
+  const variantClasses = (variant: "default" | "secondary" | "outline" | "ghost" | "destructive" | "link") => {
+    const { container, unmount } = render(<Button variant={variant}>Go</Button>);
+    const button = container.querySelector("button");
+    const result = { cls: classes(button), depth: button?.getAttribute("data-depth") ?? null, role: button?.getAttribute("data-depth-role") ?? null };
+    unmount();
+    return result;
+  };
+
+  it("raises the secondary and outline buttons on the press plate, with no drawn border", () => {
+    for (const variant of ["secondary", "outline"] as const) {
+      const { cls, depth, role } = variantClasses(variant);
+      expect(cls, variant).toContain("ave-press");
+      expect(cls.filter((token) => /^(?:[a-z-]+:)*border(?:-|$)/.test(token)), variant).toEqual([]);
+      expect(depth, variant).toBe("raise");
+      expect(role, variant).toBe("control");
+      expectOutlineFocus(cls);
+    }
+  });
+
+  it("draws the default button as the one primary command on the press plate", () => {
+    const { cls, depth } = variantClasses("default");
+    expect(cls).toEqual(expect.arrayContaining(["ave-press", "ave-press-primary", "text-primary-foreground"]));
+    expect(depth).toBe("primary");
+    expectOutlineFocus(cls);
+  });
+
+  it("keeps a ghost button flat until hover, and leaves the danger and link buttons as they were", () => {
+    const ghost = variantClasses("ghost");
+    expect(ghost.cls).toEqual(expect.arrayContaining(["ave-press", "ave-press-ghost"]));
+    expect(ghost.depth).toBeNull();
+    const danger = variantClasses("destructive");
+    expect(danger.cls).toEqual(expect.arrayContaining(["bg-destructive", "text-destructive-foreground"]));
+    expect(danger.cls).not.toContain("ave-press");
+    expect(variantClasses("link").cls).not.toContain("ave-press");
+    for (const variant of ["ghost", "destructive", "link"] as const) expectOutlineFocus(variantClasses(variant).cls);
   });
 });

@@ -295,7 +295,7 @@ describe("InputActionBar (unified bar)", () => {
     const stop = getByTestId("composer-cancel-button") as HTMLButtonElement;
     // Stop stays clickable even though sending is blocked by the empty draft, and it is solid; it is the one thing the user can act on right now.
     expect(stop.disabled).toBe(false);
-    expect(stop.className).toContain("bg-primary");
+    expect(stop.className).toContain("ave-press-primary");
     fireEvent.click(stop);
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onSend).not.toHaveBeenCalled();

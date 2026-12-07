@@ -466,6 +466,17 @@
     transition-duration: var(--motion-fast);
     transition-timing-function: var(--motion-ease-out);
   }
+  /* The one command: the primary gradient over `--depth-primary`. Held, it keeps its own ground (its text is solved
+     against primary, not the sink) and takes the sink's shadow. */
+  .ave-press-primary {
+    --plate-top: hsl(var(--primary-top));
+    --plate-bottom: hsl(var(--primary));
+    --tw-shadow: var(--depth-primary);
+  }
+  .ave-press-primary:active:not(:disabled, [aria-disabled="true"]) {
+    --plate-top: hsl(var(--primary));
+    --plate-bottom: hsl(var(--primary));
+  }
   /* A ghost pressable is flat until hovered, then raised; pressing still sinks. */
   .ave-press-ghost {
     --plate-top: transparent;

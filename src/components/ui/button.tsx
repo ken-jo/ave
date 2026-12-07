@@ -3,16 +3,22 @@ import { Slot } from "radix-ui";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../../lib/utils.js";
 
+/**
+ * Buttons press (docs/DESIGN.md, Depth; Motion row 1). The command, secondary and outline buttons stand on the convex
+ * press plate (`.ave-press`): it sinks while held and springs back on release. A ghost button is flat until hovered.
+ * The danger and link buttons keep their own look. Focus is the 2px foreground outline, drawn at once, never a ring:
+ * a ring would ride the plate's shadow transition.
+ */
 const buttonVariants = cva(
-  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-body-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50",
+  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-body-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:opacity-90",
+        default: "ave-press ave-press-primary text-primary-foreground",
         destructive: "bg-destructive text-destructive-foreground hover:opacity-90",
-        outline: "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
-        secondary: "bg-secondary text-secondary-foreground hover:opacity-90",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
+        outline: "ave-press text-foreground",
+        secondary: "ave-press text-secondary-foreground",
+        ghost: "ave-press ave-press-ghost hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
@@ -30,6 +36,16 @@ const buttonVariants = cva(
   },
 );
 
+/** The census marks (docs/DESIGN.md, Depth roles) of each variant at rest; a ghost, danger or link button is flat. */
+const DEPTH: Record<NonNullable<VariantProps<typeof buttonVariants>["variant"]>, readonly [string, string] | null> = {
+  default: ["primary", "control"],
+  secondary: ["raise", "control"],
+  outline: ["raise", "control"],
+  ghost: null,
+  destructive: null,
+  link: null,
+};
+
 interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {
@@ -39,7 +55,16 @@ interface ButtonProps
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant, size, asChild = false, ...props }, ref) => {
     const Comp = asChild ? Slot.Root : "button";
-    return <Comp className={cn(buttonVariants({ variant, size, className }))} ref={ref} {...props} />;
+    const depth = DEPTH[variant ?? "default"];
+    return (
+      <Comp
+        data-depth={depth?.[0]}
+        data-depth-role={depth?.[1]}
+        className={cn(buttonVariants({ variant, size, className }))}
+        ref={ref}
+        {...props}
+      />
+    );
   },
 );
 Button.displayName = "Button";

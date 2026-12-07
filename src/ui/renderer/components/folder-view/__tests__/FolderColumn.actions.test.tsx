@@ -28,13 +28,13 @@ function failed(error: string) {
 describe("FolderColumn failure actions", () => {
   it("makes reveal primary and retry a link when locked out", () => {
     failed("permission-denied");
-    expect(screen.getByTestId("folder-column-reveal").className).toContain("bg-primary");
+    expect(screen.getByTestId("folder-column-reveal").className).toContain("ave-press-primary");
     expect(screen.getByTestId("folder-column-retry").className).toContain("underline-offset-4");
   });
 
   it("keeps retry primary for any other failure", () => {
     failed("read-failed");
-    expect(screen.getByTestId("folder-column-retry").className).toContain("bg-primary");
+    expect(screen.getByTestId("folder-column-retry").className).toContain("ave-press-primary");
     expect(screen.getByTestId("folder-column-reveal").className).toContain("underline-offset-4");
   });
 });

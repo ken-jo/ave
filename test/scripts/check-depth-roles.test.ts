@@ -226,6 +226,8 @@ describe("check-depth-roles", () => {
         ".ave-press-ghost:hover { --tw-shadow: var(--depth-raise); }",
         ".ave-press { --tw-shadow: var(--depth-sink); }",
         ".toolbar { --tw-shadow: var(--depth-raise); }",
+        ".ave-press-primary { --tw-shadow: var(--depth-primary); }",
+        ".banner { --tw-shadow: var(--depth-primary); }",
         "",
       ].join("\n"),
     });
@@ -233,7 +235,8 @@ describe("check-depth-roles", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("src/styles.css:4  --depth-sink in src/styles.css is only the press-depth utility (`.ave-press` while held)");
     expect(result.stderr).toContain("src/styles.css:5  --depth-raise in src/styles.css is only the press-depth utility (`.ave-press`)");
-    for (const line of [1, 2, 3]) expect(result.stderr).not.toContain(`src/styles.css:${line} `);
+    expect(result.stderr).toContain("src/styles.css:7  --depth-primary in src/styles.css is only the press-depth utility (`.ave-press-primary`)");
+    for (const line of [1, 2, 3, 6]) expect(result.stderr).not.toContain(`src/styles.css:${line} `);
   });
 
   it("reads no name in comments, test ids or unrelated words that only end in a token name", () => {
