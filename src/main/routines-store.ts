@@ -131,6 +131,7 @@ function isValidRecord(r: unknown): r is StoredRoutine {
   if (x.lastTemplateSkip !== undefined && (x.execution !== "template-run" || !validTemplateSkip(x.lastTemplateSkip))) return false;
   if (x.lastFiredMinuteUTC !== undefined && typeof x.lastFiredMinuteUTC !== "string") return false;
   if (x.lastFiredAt !== undefined && typeof x.lastFiredAt !== "string") return false;
+  if (x.oneShotSlotConsumed !== undefined && typeof x.oneShotSlotConsumed !== "boolean") return false;
   if (x.lastSkippedReason !== undefined && x.lastSkippedReason !== "plugins-missing" && x.lastSkippedReason !== "chat-busy") return false;
   if (x.lastSkippedMinuteUTC !== undefined && typeof x.lastSkippedMinuteUTC !== "string") return false;
   if (x.needsAttention !== undefined) {
@@ -1138,6 +1139,7 @@ export class RoutinesStore {
       // an offset spelling of the same instant, a padded cron) is not new, so a fired one-shot or a cron minute cannot fire twice.
       if (patch.schedule !== undefined && scheduleIdentity(schedule) !== scheduleIdentity(r.schedule)) {
         r.schedule = schedule;
+        delete r.oneShotSlotConsumed;
         delete r.lastFiredMinuteUTC;
         delete r.lastSkippedMinuteUTC;
         delete r.lastSkippedReason;
@@ -1402,6 +1404,9 @@ export class RoutinesStore {
         return null;
       }
       const firedAt = nextRoutineFireTime(r, nowMs);
+      if (r.schedule?.at !== undefined && isOneShot(r)) {
+        r.oneShotSlotConsumed = isOneShotSlotConsumed(r) || nowMs >= Date.parse(r.schedule.at);
+      }
       r.lastFiredAt = firedAt;
       if (r.trigger === "schedule" && r.execution === "llm-session" && !r.targetSessionId) {
         r.pendingChatId ??= createDlpSafeUuid();

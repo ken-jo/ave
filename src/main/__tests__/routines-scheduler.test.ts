@@ -1,7 +1,9 @@
 import { TEST_OWNER } from "./routines-fixture.js";
 import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
+import { join } from "node:path";
 import { RoutinesScheduler } from "../routines-scheduler.js";
+import { RoutinesStore } from "../routines-store.js";
 import { listRoutineOccurrences } from "../../routines/occurrences.js";
 import { futureIso, tempRoutinesStore, pastIso } from "./routines-fixture.js";
 
@@ -217,6 +219,53 @@ describe("scheduled routine plugin availability", () => {
     expect(store.list()[0].needsAttention).toBeUndefined();
     expect(store.list()[0].lastSkippedReason).toBeUndefined();
     expect(store.listActive()).toEqual([]);
+  }));
+
+  it("keeps a one-shot due after an early manual run with a later history timestamp", withRoutinesStore(async ({ store, dir }) => {
+    const at = "2026-09-26T10:00:00.000Z";
+    const late = "2026-09-26T10:01:00.000Z";
+    const early = "2026-09-26T09:59:00.000Z";
+    vi.setSystemTime(new Date(late));
+    try {
+      const routine = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+        prePrompt: "summarize", schedule: { at }, scope: scope(["required-plugin"]) });
+      let installed: string[] = [];
+      const fired = vi.fn();
+      const startScheduler = (current: RoutinesStore) => {
+        const scheduler = new RoutinesScheduler(current, async () => installed);
+        scheduler.onLlmSession(fired);
+        return scheduler;
+      };
+      const scheduler = startScheduler(store);
+      await scheduler.checkAndFire();
+      expect(store.list()[0]?.runs?.at(-1)).toMatchObject({ firedAt: late, status: "skipped", reason: { code: "plugins-missing" } });
+      expect(fired).not.toHaveBeenCalled();
+
+      vi.setSystemTime(new Date(early));
+      installed = ["required-plugin"];
+      expect(await scheduler.dispatchNow(routine.id)).toBe(true);
+      const manualFire = store.list()[0].lastFiredAt!;
+      expect(manualFire).toBe("2026-09-26T10:01:00.001Z");
+      await store.recordRunOutcome(routine.id, manualFire, { ok: true });
+
+      vi.setSystemTime(new Date(at));
+      const reopened = new RoutinesStore(join(dir, "routines.json"));
+      await reopened.load();
+      await startScheduler(reopened).checkAndFire();
+      expect(fired).toHaveBeenCalledTimes(2);
+      const scheduledFire = reopened.list()[0].lastFiredAt!;
+      expect(scheduledFire).toBe("2026-09-26T10:01:00.002Z");
+      // A failure puts the routine back on the active list, so dismissal cannot mask a duplicate.
+      await reopened.recordRunOutcome(routine.id, scheduledFire, { ok: false, kind: "error", reason: "failed" });
+
+      const restarted = new RoutinesStore(join(dir, "routines.json"));
+      await restarted.load();
+      expect(restarted.listActive()).toHaveLength(1);
+      await startScheduler(restarted).checkAndFire();
+      expect(fired).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   }));
 
   it("runs a partial one-shot once and leaves its missing ids visible and removable", withRoutinesStore(async ({ store }) => {

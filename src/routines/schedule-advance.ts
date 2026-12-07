@@ -40,8 +40,10 @@ export function advanceRepeatAt(atIso: string, repeat: RoutineRepeat | undefined
 
 /** A run before the scheduled instant leaves the one-shot slot pending. */
 export function isOneShotSlotConsumed(record: RoutineRecord): boolean {
-  const { schedule, lastFiredAt } = record;
+  const { schedule, lastFiredAt, oneShotSlotConsumed } = record;
   if (!lastFiredAt || (schedule?.repeat && schedule.repeat.kind !== "none")) return false;
+  if (oneShotSlotConsumed !== undefined) return oneShotSlotConsumed;
+  // Older records only stored the fire's history timestamp.
   return schedule?.at === undefined || Date.parse(lastFiredAt) >= Date.parse(schedule.at);
 }
 
