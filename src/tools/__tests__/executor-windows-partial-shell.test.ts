@@ -1,7 +1,8 @@
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
-vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+// Spread so a test can stabilize shared fixture ancestors with a spy.
+vi.mock("node:fs", async original => ({ ...(await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()) }));
 vi.mock("../../permissions/sandbox-process-home.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedSandboxProcessHome(await original()));
 // Windows git reads: the installation proofs answer as the case sets them (the worker walk has its own suite), and drive facts are injected.
 const windowsGitFacts = vi.hoisted(() => ({ proven: false, current: true, localDrive: true }));
@@ -26,6 +27,8 @@ import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
+import * as nodeFs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -446,6 +449,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       writeFileSync(join(harness.project, "a.txt"), "one\n");
       git("add", ".");
       git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first");
+      // Other workers' temp churn must not change the shared ancestors the repository proof pins.
+      stabilizeFixtureAncestorStats(harness.project);
+      onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
       const reads = ["git log --oneline -n 1", "git status", "git show --no-patch HEAD"];
       // Until both installation proofs report, every read keeps the card.
       for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);

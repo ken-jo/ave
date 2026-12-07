@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import * as nodeFs from "node:fs";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,6 +21,7 @@ vi.mock("../rules/windows-installation-proof-client.js", () => ({
     return candidate === undefined ? null : Object.freeze({ executable: candidate.executable, proof: `test#${candidate.executable}`, stillCurrent: () => true });
   },
 }));
+vi.mock("node:fs", { spy: true });
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 withSourceHostResources();
 
@@ -55,6 +58,8 @@ beforeAll(() => {
 beforeEach(({ skip }) => {
   if (!PROVEN_ENGINE) return skip(`Git for Windows at ${GIT} is absent or outside the proven release line (${JSON.stringify(ENGINE)})`);
   root = realpathSync(mkdtempSync(join(tmpdir(), "windows-git-route-")));
+  // Other workers' temp churn must not change the shared ancestors the repository proof pins.
+  stabilizeFixtureAncestorStats(root);
   repo = join(root, "repo");
   canaries = join(root, "canaries");
   for (const directory of [repo, canaries, join(root, "bin"), join(root, "hooks"), join(root, "home", ".config", "git")]) mkdirSync(directory, { recursive: true });
@@ -95,6 +100,7 @@ beforeEach(({ skip }) => {
 });
 
 afterEach(async () => {
+  if (vi.isMockFunction(nodeFs.lstatSync)) vi.mocked(nodeFs.lstatSync).mockRestore();
   if (root !== undefined) await cleanupTmpDir(root);
 });
 
