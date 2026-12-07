@@ -12,6 +12,8 @@ import { aveHomeReadBoundaryCovering, getBuiltinShellReadPolicy } from "../os-sa
 import { decidePermission } from "../decision-pipeline.js";
 import { PermissionManager } from "../permission-manager.js";
 import { bindStageWorkspace, boundStageWorkspace, createStageWorkspacesMatcher, isBoundStageWorkspacePath, isOwnStageWorkspacePath, unbindStageWorkspace } from "../stage-workspace-binding.js";
+import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
+import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";
 
 installVerifiedAveHomePrivacy();
 
@@ -151,6 +153,27 @@ describe("stage workspace binding", () => {
     mkdirSync(join(own, ".ave"));
     expect(isOwnStageWorkspacePath(STAGE, join(own, ".ave", "permissions.json"))).toBe(false);
     expect(await floors(STAGE, join(own, ".ave", "permissions.json"))).toEqual(FLOORED);
+  });
+
+  it("applies the scheduled write envelope inside the bound stage and keeps the Ave-home floor outside it", () => {
+    manager.setUnattendedToolEffectResolver({ effectOf: () => "safe" });
+    registerUnattendedStage(STAGE, {
+      runKey: "run", stageId: "s1", workspaceRoot: own, isolation: { proven: true },
+      envelope: { ...emptyStageEnvelope(), tools: ["write_file"], writePaths: ["notes.txt"] },
+    });
+    const check = (target: string) => manager.checkDetailed("write_file", "builtin", "write", null, {
+      sessionId: STAGE,
+      paths: [{ lexical: target, canonical: target, runtimePath: target, effect: "write" }],
+      fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
+    });
+    try {
+      expect(check(join(own, "notes.txt"))).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+      expect(check(join(own, "draft.txt"))).toMatchObject({ decision: "deny", reasonCode: "outside-envelope" });
+      expect(check(join(sibling, "notes.txt"))).toMatchObject({ decision: "deny", reasonCode: "forbidden-unattended" });
+      expect(check(join(own, ".ave", "notes.txt"))).toMatchObject({ decision: "deny", reasonCode: "forbidden-unattended" });
+    } finally {
+      endUnattendedStage(STAGE);
+    }
   });
 
   it("the binding refuses a sibling stage's workspace", async () => {
