@@ -67,7 +67,7 @@ describe.runIf(process.platform === "win32")("Windows verified read locality", (
       return String.raw`\Device\HarddiskVolume3`;
     });
     setWindowsDriveTypeForTest(() => WINDOWS_DRIVE_FIXED);
-    const extraAllowed = [otherDrive + "\\Other"];
+    const extraAllowed = [`${otherDrive}\\Other`];
     const target = join(project, ".git", "HEAD");
     expect(findResolvedShellPathViolation(target, target, project, extraAllowed, "read", true)).toBeNull();
     const canRead = (paths: readonly VerifiedReadPath[]) => canReadVerifiedShellPaths(paths, project, extraAllowed, true);

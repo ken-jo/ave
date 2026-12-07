@@ -479,7 +479,7 @@ export async function lookupUserDecision(
     if (source === "builtin" && approvalCacheKey.memoryKey.startsWith(FILE_WRITE_MEMORY_PREFIX)
       && FILE_WRITE_TOOLS.includes(toolName)) {
       for (const memoryKey of [approvalCacheKey.memoryKey, ...memoryKeyVariants]) {
-        const legacyMemoryKey = toolName + ":" + memoryKey.slice(FILE_WRITE_MEMORY_PREFIX.length);
+        const legacyMemoryKey = `${toolName}:${memoryKey.slice(FILE_WRITE_MEMORY_PREFIX.length)}`;
         const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
         const legacyProjectKey = scopeToWorkingDirectory(legacyUnscopedKey, workingDirectoryIdentity);
         denyOnlyKeys.add(legacyUnscopedKey);
