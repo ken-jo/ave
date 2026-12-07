@@ -1956,8 +1956,8 @@ export class PermissionManager {
     const unattended = registeredUnattendedStageOf(context.sessionId);
     const gitBashHost = category === "shell" && source === "builtin" && toolName === "bash" &&
       context.disposableSubstrate === undefined && isGitBashHostPlan(context.hostShellExecutionPlan);
-    if (gitBashHost && (context.headless || context.ownerUnattended || unattended ||
-        turnExtensionPolicyContext.getStore()?.unattendedStage === true || context.approvalSurface === "unavailable" ||
+    if (gitBashHost && (context.ownerUnattended || unattended ||
+        turnExtensionPolicyContext.getStore()?.unattendedStage === true ||
         context.remoteControllerAuthority !== undefined || context.trustOrigin === "tailnet-surface" || context.trustOrigin === "platform-bridge")) {
       return this.pipelineResult({
         tool: { name: toolName, source, kind: category },
@@ -1969,7 +1969,6 @@ export class PermissionManager {
     }
     // Wins over every other stage, headless and session grants included: no approval may run this shell.
     let admissionDenial = isHomePrivacyHelperUnavailablePlan(context.hostShellExecutionPlan) ? HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL : context.admissionDenial;
-    let floor = context.floor;
     // Raised after the other floors are known (it still wins over them, as before): only a sandbox-unavailable floor with nothing behind it may offer "This session".
     const sandboxUnavailableAsk = (gitBashHost || !isGitBashHostPlan(context.hostShellExecutionPlan)) && requiresUnsandboxedShellAsk(context.hostShellExecutionPlan);
     let exfiltration = context.exfiltration;
@@ -1992,6 +1991,10 @@ export class PermissionManager {
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
       ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+    let floor = context.floor;
+    if (gitBashHost && headless && context.trustOrigin === "agent-message") {
+      floor ??= { code: "other-principal", reason: "This action requires the user's approval." };
+    }
     const hostCwd = gitBashHost || hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {
@@ -2301,6 +2304,8 @@ export class PermissionManager {
             ? [command] : undefined,
       } : {}),
       headless, ownerAway: context.ownerUnattended,
+      ...(gitBashHost && context.headless === true && exactRulePassesUnsandboxedShellAsk(hostPlan)
+        ? { headlessGitBashHost: true as const } : {}),
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
         lexical, canonical, effect, ...(runtimePath === undefined ? {} : { runtimePath }),
       })),

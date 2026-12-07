@@ -232,14 +232,17 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
     await run(dialect, "exact-rule", `${dialect.command}2`, host)(pm, other.gate, registry);
     expect(other.cards()).toHaveLength(1);
     expect(defined(other.cards()[0], "approval card").allowedChoices).toEqual(["allow-once", "deny-once"]);
-    // The rule runs it again, in any mode; with nobody present it is still denied.
+    // The generic exact host rule remains attended-only, including on the Windows plain route.
     pm.setMode("auto");
     await run(dialect, "exact-rule-other-session", dialect.command, host)(pm, cards.gate, registry);
     expect(cards.cards()).toHaveLength(0);
     expect(pm.dispatchReviewer).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledTimes(2);
-    const headless = await run(dialect, "exact-rule", dialect.command, host)(pm, cardGate("allow-once").gate, registry, true);
+    const onToolEnd = vi.fn();
+    const headless = await run(dialect, "exact-rule", dialect.command, host)(pm, cardGate("allow-once").gate, registry, true, { onToolEnd });
     expect(headless[0]?.content).toContain(NO_APPROVER_MESSAGE);
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith(dialect.toolName, expect.any(String), true,
+      expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
     expect(execute).toHaveBeenCalledTimes(2);
   });
 

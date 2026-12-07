@@ -57,6 +57,7 @@ describe("Windows Git Bash host decisions", () => {
 
   it("accepts an eligible saved project rule on the sole floor", () => {
     expect(check()).toMatchObject({ outcome: "allow", reasonCode: "git-bash-host-rule" });
+    expect(check({ headless: true })).toMatchObject({ outcome: "allow", reasonCode: "git-bash-host-rule" });
   });
 
   it("keeps deny, ask, and fresh-human decisions above a saved project rule", () => {
@@ -66,9 +67,30 @@ describe("Windows Git Bash host decisions", () => {
     expect(check({ competingFloor: { code: "protected-path", reason: "Protected path." } }).outcome).toBe("ask-forced");
   });
 
+  const blockedHeadless: readonly [string, Partial<PermissionDecisionRequest>][] = [
+    ["deny rule", { rules: { ...saved, deny: "Bash(git status)" } }],
+    ["ask rule", { rules: { ...saved, ask: "Bash(git status)" } }],
+    ["incomplete rule analysis", { ruleAnalysisAsk: "Unproven command." }],
+    ["manual rerun", { manualRerun: true }],
+    ["exfiltration", { exfiltration: { reason: "Upload." } }],
+    ["secret read", { secretRead: true }],
+    ["paused reviewer", { automationPause: { kind: "total", reason: "Paused." } }],
+    ["protected path", { competingFloor: { code: "protected-path", reason: "Protected path." } }],
+    ["project escape", { competingFloor: { code: "project-escape", reason: "Outside project." } }],
+    ["critical delete", { competingFloor: { code: "critical-delete", reason: "Critical deletion." } }],
+    ["other principal", { floor: { code: "other-principal", reason: "Other principal." } }],
+    ["user-owned surface", { userOwnedSurface: { kind: "host-terminal", choice: "allow" } }],
+    ["agent browser", { agentBrowser: true }],
+  ];
+  it.each(blockedHeadless)("denies a headless saved-rule request with %s", (_label, evidence) => {
+    expect(check({ headless: true, headlessGitBashHost: true, ...evidence })).toMatchObject({
+      outcome: "deny", reasonCode: evidence.rules?.deny === undefined ? "no-approver" : "rule-deny",
+    });
+  });
+
   it("does not let ordinary allow rules or modes pass the floor", () => {
     expect(check({ rules: { allow: "Bash(git *)" } }).outcome).toBe("ask-forced");
-    expect(check({ headless: true }).outcome).toBe("deny");
+    expect(check({ headless: true, rules: { allow: "Bash(git *)" } }).outcome).toBe("deny");
   });
 });
 
