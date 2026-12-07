@@ -489,11 +489,24 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
         hasRecipient.mockReturnValue(true);
         const [ownerAway] = await run("owner-away-attended", command, { ownerUnattended: true });
-        const [routineWake] = await turnExtensionPolicyContext.run(routine, () => run("routine-attended", command));
         expect(ownerAway?.is_error).toBe(true);
-        expect(routineWake?.is_error).toBe(true);
+        expect(cards).toHaveLength(cardsBefore + 1);
+
+        const check = vi.spyOn(manager, "checkDetailed");
+        const [routineWake] = await turnExtensionPolicyContext.run(routine, () => run("routine-attended", command));
+        expect(routineWake?.is_error).toBeUndefined();
+        expect(check).toHaveReturnedWith(expect.objectContaining({ decision: "allow", reasonCode: "git-bash-host-rule" }));
+        expect(cards).toHaveLength(cardsBefore + 1);
+        expect(execute).toHaveBeenCalledTimes(executeBefore + 1);
+
+        check.mockClear();
+        const [otherPrincipal] = await turnExtensionPolicyContext.run(routine, () =>
+          run("routine-other-principal", command, { otherPrincipal: true }));
+        expect(otherPrincipal?.is_error).toBe(true);
+        expect(check).toHaveReturnedWith(expect.objectContaining({ decision: "ask", reasonCode: "other-principal", forceModal: true }));
         expect(cards).toHaveLength(cardsBefore + 2);
-        expect(execute).toHaveBeenCalledTimes(executeBefore);
+        expect(execute).toHaveBeenCalledTimes(executeBefore + 1);
+        check.mockRestore();
 
         hasRecipient.mockReturnValue(false);
         const [ownerAwaySaved] = await run("owner-away-detached", command, { ownerUnattended: true });
@@ -501,7 +514,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(ownerAwaySaved?.is_error).toBeUndefined();
         expect(routineSaved?.is_error).toBeUndefined();
         expect(cards).toHaveLength(cardsBefore + 2);
-        expect(execute).toHaveBeenCalledTimes(executeBefore + 2);
+        expect(execute).toHaveBeenCalledTimes(executeBefore + 3);
         hasRecipient.mockRestore();
       }
       if (headless) {

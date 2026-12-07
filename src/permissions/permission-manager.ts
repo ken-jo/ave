@@ -2304,7 +2304,7 @@ export class PermissionManager {
         shellDeny?.pattern === undefined && !shellDeny?.unreadable) {
         const savedRuleScopes = shellRuleScopes.slice(0, 2);
         const exact = exactShellRuleFor(ruleSubject.dialect, command, ruleSubject.cwd, context.verifiedShellCommand, context.hostShellExecutionPlan);
-        const gitBashExecutable = gitBashHost && !remoteGitBash && (headless || !ownerAwayTurn) && exact !== null && !shellSignals?.sensitive &&
+        const gitBashExecutable = gitBashHost && !remoteGitBash && (headless || !context.ownerUnattended) && exact !== null && !shellSignals?.sensitive &&
           (!headlessGitBashFloor || shellPaths?.unproven === null) &&
           projectRuleState?.ok === true && projectRules.some(rule => rule.gitBashExecutable !== undefined) &&
           shellExecution.environmentSnapshot !== undefined && shellExecution.allowedDirectories !== undefined
