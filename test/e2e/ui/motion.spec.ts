@@ -11,6 +11,7 @@ import {
   type SeededElectronContext,
 } from "./seeded-electron.js";
 import { anyByTestId } from "./live-locator.js";
+import { sendRendererEvent } from "./renderer-events.js";
 
 const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
 /** A second, older conversation, so the session list has something to reorder. */
@@ -64,8 +65,20 @@ function running(page: Page): Promise<string[]> {
     }));
 }
 
-/** Every non-loop animation finishes within the budget and leaves nothing running. */
+/**
+ * Every non-loop animation finishes within the budget and leaves nothing running. A motion can start a follow-on one
+ * (a pressed button's hover ends when the dialog it opened covers it, and its plate eases back), so each round waits on
+ * what is running then, within the budget, until a round finds nothing new.
+ */
 async function expectSettles(page: Page): Promise<void> {
+  for (let round = 0; round < 3; round += 1) {
+    await settleRound(page);
+    if ((await running(page)).length === 0) break;
+  }
+  expect(await running(page)).toEqual([]);
+}
+
+async function settleRound(page: Page): Promise<void> {
   const late = await page.evaluate((budget) => {
     const pending = document.getAnimations()
       .filter((animation) => animation.playState === "running" && animation.effect?.getTiming().iterations !== Infinity);
@@ -79,7 +92,6 @@ async function expectSettles(page: Page): Promise<void> {
     ]);
   }, MOTION_BUDGET_MS);
   expect(late, "motion finishes within its budget").toEqual([]);
-  expect(await running(page)).toEqual([]);
 }
 
 const rect = (locator: Locator) => locator.evaluate((element) => {
@@ -301,6 +313,69 @@ test.describe("motion foundations", () => {
     await expect(page.locator('[data-testid="pane"].ave-anim-slide-up')).toHaveCount(1);
     expect(await tiles.first().evaluate((element) => element.classList.contains("ave-anim-slide-up"))).toBe(false);
     await expectSettles(page);
+  });
+
+  test("a raised button sinks while held and springs back; the segmented thumb slides; the composer grows with its text", async () => {
+    const page = await launch();
+    const measure = async (motion: boolean) => {
+      // Press: the held button takes the sink and moves half a pixel down; released, it settles back to the raise.
+      await sendRendererEvent(context!.app, page, "ave:view:activate", { viewKey: "settings", settingsTab: "appearance" });
+      const track = page.locator("[role='radiogroup'][data-setting-id='appearance.mode']");
+      await track.waitFor();
+      await expectSettles(page);
+      const button = page.locator("button.ave-press:not(.ave-press-ghost):visible").first();
+      const look = () => button.evaluate((el) => ({ shadow: getComputedStyle(el).boxShadow, transform: getComputedStyle(el).transform }));
+      const rest = await look();
+      const box = await button.boundingBox();
+      if (!box) throw new Error("no raised button");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await expectSettles(page);
+      const held = await look();
+      expect(held.transform).toBe("matrix(1, 0, 0, 1, 0, 0.5)");
+      expect(held.shadow).not.toBe(rest.shadow);
+      await page.mouse.move(0, 0);
+      await page.mouse.up();
+      await expectSettles(page);
+      expect(await look()).toEqual(rest);
+
+      // Segmented: the thumb lands on the chosen option, after sliding there (or at once under reduced motion).
+      const plate = track.locator("[data-selection-plate]");
+      const from = await track.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");
+      const to = from === "light" ? "dark" : "light";
+      const target = track.locator(`[role='radio'][data-value='${to}']`);
+      await target.click();
+      await expect(target).toHaveAttribute("aria-checked", "true");
+      await expectSettles(page);
+      const [plateBox, optionBox] = [await rect(plate), await rect(target)];
+      expect(Math.abs(plateBox[0]! - optionBox[0]!)).toBeLessThanOrEqual(1);
+      expect(Math.abs(plateBox[2]! - optionBox[2]!)).toBeLessThanOrEqual(1);
+      await track.locator(`[role='radio'][data-value='${from}']`).click();
+      await expectSettles(page);
+
+      // Composer grow: four lines raise the field and its well; the field's height eases at most once per change.
+      await page.getByTestId(`sidebar-session-${SESSION_ID}`).click();
+      const field = page.getByTestId("composer-textarea").first();
+      await field.waitFor();
+      await expectSettles(page);
+      const frame = page.getByTestId("composer-frame").first();
+      const [fieldBefore, frameBefore] = [await rect(field), await rect(frame)];
+      const transitions = await field.evaluate((el) => getComputedStyle(el).transitionProperty);
+      expect(transitions).toBe("height");
+      await field.fill("one\ntwo\nthree\nfour");
+      await expectSettles(page);
+      const [fieldAfter, frameAfter] = [await rect(field), await rect(frame)];
+      expect(fieldAfter[3]!).toBeGreaterThan(fieldBefore[3]! + 30);
+      expect(frameAfter[3]! - frameBefore[3]!).toBeCloseTo(fieldAfter[3]! - fieldBefore[3]!, 0);
+      await field.fill("");
+      await expectSettles(page);
+      expect(await rect(field)).toEqual(fieldBefore);
+      return { motion, field: fieldAfter[3], frame: frameAfter[3] };
+    };
+    const moving = await measure(true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const still = await measure(false);
+    expect({ ...still, motion: true }).toEqual(moving);
   });
 
   test("popover, dialog, dock and press animate, finish in budget, and reduced motion keeps the layout", async () => {
