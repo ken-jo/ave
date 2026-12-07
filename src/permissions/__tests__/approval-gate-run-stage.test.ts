@@ -48,9 +48,8 @@ describe("per-stage approval lanes (one lane per stage session, nothing batched)
     const sessionId = "plan-session";
     registerRunSession(RUN, sessionId, { stageId: "plan", stageName: "Plan", lane: "attended" });
     try {
-      const project = join(home, "proj");
-      mkdirSync(project);
-      const stage = join(runRootOf(home, realpathSync.native(project), 7, RUN), "plan");
+      const project = String.raw`D:\projects\project3225`;
+      const stage = join(runRootOf(home, project, 7, "12345678-1234-4234-8234-123456789abc"), "plan");
       mkdirSync(stage, { recursive: true });
       const cwd = realpathSync.native(stage);
       const plan = buildHostShellExecutionPlan({
