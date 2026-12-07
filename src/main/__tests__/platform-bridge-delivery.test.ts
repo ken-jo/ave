@@ -1,4 +1,4 @@
-import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
+import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -225,6 +225,21 @@ describe("PlatformBridgeDeliveryAdapter", () => {
     expect(sent).toEqual([
       { kind: "snapshot", cursor: 0, status: "idle", text: "" },
       { kind: "text", cursor: 1, text: notice },
+    ]);
+  });
+
+  it("sends one no-approver notice to the paired recipient", async () => {
+    const { sent, adapter } = recordingAdapter();
+    const channel = adapter.openChannel("paired-no-approver", CONVERSATION_ID);
+    const denial = event(1, { kind: "tool.state", state: "failed", hostDenial: "no-approver" });
+    channel.enqueueSnapshot(snapshot());
+    channel.enqueueEvent(denial);
+    channel.enqueueEvent(denial);
+    await channel.waitForIdle();
+
+    expect(sent).toEqual([
+      { kind: "snapshot", cursor: 0, status: "idle", text: "" },
+      { kind: "text", cursor: 1, text: t("be_executor.headlessNoApprover") },
     ]);
   });
 

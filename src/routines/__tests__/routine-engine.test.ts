@@ -1,4 +1,4 @@
-import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
+import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 /**
  * RoutineEngine.runRoutine — unit tests.
  */
@@ -458,6 +458,25 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect(await fire()).toMatchObject({ failureReason: "routine-tool-calls-blocked" });
     loop.runTurn.mockResolvedValueOnce(turn as never);
     expect((await fire()).failureReason).toBeUndefined();
+  });
+
+  it.each([TARGET, undefined])("gives one no-approver notice per refused call and leaves the fire needing attention (chat %s)", async (targetSessionId) => {
+    const loop = {
+      ...makeLoop(), loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET),
+      runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+        const denied = (toolUseId: string): ToolCallMeta => ({ groupId: "routine-turn", toolUseId, displayOrder: 0, hostDenial: "no-approver" });
+        callbacks.onToolEnd?.("write_file", "blocked", true, denied("write"), undefined, 0);
+        callbacks.onToolEnd?.("write_file", "blocked", true, denied("write"), undefined, 0);
+        callbacks.onToolEnd?.("powershell", "blocked", true, denied("shell"), undefined, 0);
+        callbacks.onToolEnd?.("read_file", "ok", false, { groupId: "routine-turn", toolUseId: "read", displayOrder: 1 }, undefined, 0);
+        return { text: "<summary>Finished</summary>", toolCalls: [], route: "llm", stopReason: "end_turn" };
+      }),
+    };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    const result = await engine.runRoutine({ id: "linked", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
+    const notice = t("be_executor.headlessNoApprover");
+    expect(result.summary).toBe(`Finished\n${notice}\n${notice}`);
+    expect(result.failureReason).toBe("routine-approval-needed");
   });
 
   it("skips without a turn when another conversation holds the chat", async () => {

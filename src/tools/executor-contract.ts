@@ -40,7 +40,7 @@ export interface ToolCallMeta {
   executionPlan?: HostShellExecutionPlanAuditProjection;
   // Renderer-only cancellation marker; model-facing is_error stays true because tool results have no cancellation state.
   cancelled?: boolean;
-  hostDenial?: "headless-host-rule-required";
+  hostDenial?: "headless-host-rule-required" | "no-approver";
   /** Renderer-only page thumbnail from a builtin browser tool. */
   browserPreview?: BrowserPreviewImage;
 }

@@ -533,8 +533,9 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   });
 
   it("denies a headless ordinary ask without running the command", async () => {
-    const { result, cards, execute } = await run({ ...common, rules: [], headless: true });
+    const { result, cards, execute, onToolEnd } = await run({ ...common, rules: [], headless: true });
     expect(result.content).toMatch(/do not retry/i);
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("bash", result.content, true, expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
     expect(cards).toHaveLength(0);
     expect(execute).not.toHaveBeenCalled();
   });

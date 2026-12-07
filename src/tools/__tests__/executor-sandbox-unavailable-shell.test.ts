@@ -30,6 +30,7 @@ import { ToolExecutor } from "../executor.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import type { ToolRegistry } from "../registry.js";
 import type { ToolExecutionContext } from "../types.js";
+import type { ExecuteOptions } from "../executor-contract.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import type { ApprovalGate } from "../../permissions/approval-gate.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, setActiveSandboxCapability } from "../../permissions/sandbox-capability.js";
@@ -103,10 +104,10 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
   const run = (dialect: (typeof DIALECTS)[number], sessionId: string, command: string = dialect.command, host = false) => {
     const input = host ? { command, executionMode: "host", justification: "Retry outside the OS sandbox" } : { command };
     let serial = 0;
-    return (pm: PermissionManager, gate: ApprovalGate, registry: ToolRegistry, headless = false) => runWithToolExecutionCwd(testRoot, () =>
+    return (pm: PermissionManager, gate: ApprovalGate, registry: ToolRegistry, headless = false, callbacks?: ExecuteOptions["callbacks"]) => runWithToolExecutionCwd(testRoot, () =>
       new ToolExecutor(registry, undefined, pm, undefined, gate, undefined).executeAll(
         [{ id: `${sessionId}-${++serial}`, name: dialect.toolName, input }],
-        { sessionId, permissionContext: permissionContext(headless ? { headless: true } : {}) },
+        { sessionId, permissionContext: permissionContext(headless ? { headless: true } : {}), ...(callbacks && { callbacks }) },
       ));
   };
 
@@ -154,10 +155,13 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
     const approvals = cardGate("allow-once");
-    const result = await run(dialect, "unavailable-headless")(manager(mode, rules), approvals.gate, registry, true);
+    const onToolEnd = vi.fn();
+    const result = await run(dialect, "unavailable-headless")(manager(mode, rules), approvals.gate, registry, true, { onToolEnd });
     expect(approvals.cards()).toHaveLength(0);
     expect(execute).not.toHaveBeenCalled();
     expect(result[0]?.content).toContain(NO_APPROVER_MESSAGE);
+    // The routine summary and a paired recipient get the no-approver notice from this marker.
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith(dialect.toolName, expect.any(String), true, expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
   });
 
   // An explicit host request on this host is the same uncontained shell, so it takes the same ask.

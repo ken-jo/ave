@@ -1,4 +1,5 @@
 import { HEADLESS_HOST_RULE_REQUIRED_CODE } from "../permissions/decision-pipeline.js";
+import type { ToolCallMeta } from "../tools/executor-contract.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 /**
  * RoutineEngine — routine execution engine.
@@ -351,11 +352,11 @@ export class RoutineEngine {
       observeRoutineSession(sessionId);
       let summary = "";
       let failureReason: string | undefined;
-      const skippedHostCalls = new Set<string>();
+      const skippedHostCalls = new Map<string, NonNullable<ToolCallMeta["hostDenial"]>>();
       try {
         const result = await loop.runTurn(input.prePrompt, {
           onToolEnd: (_name, _result, isError, meta) => {
-            if (isError && meta.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) skippedHostCalls.add(meta.toolUseId);
+            if (isError && meta.hostDenial && !skippedHostCalls.has(meta.toolUseId)) skippedHostCalls.set(meta.toolUseId, meta.hostDenial);
           },
         }, input.signal, {
           inputOrigin: "plugin-emitted",
@@ -369,10 +370,14 @@ export class RoutineEngine {
         if (input.targetSessionId) failureReason = errorMessage(err);
       }
 
+      const denials = [...skippedHostCalls.values()];
+      if (denials.includes("no-approver")) failureReason ??= "routine-approval-needed";
+      const notices = denials.map((denial) => denial === HEADLESS_HOST_RULE_REQUIRED_CODE
+        ? t("be_executor.headlessHostRuleRequired") : t("be_executor.headlessNoApprover"));
       return {
         routineId: input.id,
         trigger: input.trigger,
-        summary: [summary, ...Array.from(skippedHostCalls, () => t("be_executor.headlessHostRuleRequired"))].filter(Boolean).join("\n"),
+        summary: [summary, ...notices].filter(Boolean).join("\n"),
         generatedAt,
         sessionId,
         ...(failureReason !== undefined ? { failureReason } : {}),

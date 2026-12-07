@@ -9,6 +9,7 @@ import {
   issueUnattendedTurnAuthority,
 } from "../shared/authorization-required.js";
 import { errorMessage } from "../shared/error-message.js";
+import { t } from "../i18n/index.js";
 import type { ApprovalGate } from "../permissions/approval-gate.js";
 import type { PermissionManager } from "../permissions/permission-manager.js";
 import type { SettingsService } from "../data/settings-store.js";
@@ -464,6 +465,8 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
         deps.stdout.write(`${JSON.stringify(event)}\n`);
       } else if (event.kind === "tool.completed" && event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
         deps.stderr.write(`${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}\n`);
+      } else if (event.kind === "tool.completed" && event.hostDenial === "no-approver") {
+        deps.stderr.write(`${t("be_executor.headlessNoApprover")}\n`);
       }
     };
     const run = () => runStreamedTurn(deps.conversationLoop, prompt, sink, {
