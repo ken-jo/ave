@@ -8,7 +8,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators } from "../../permissions/sensitive-paths.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
-import { findResolvedShellPathViolation, findShellPathPolicyViolation, validateShellWorkingDirectory } from "../shell-path-policy.js";
+import { canReadVerifiedShellPaths, findResolvedShellPathViolation, findShellPathPolicyViolation, validateShellWorkingDirectory } from "../shell-path-policy.js";
 import { inspectShellPermissionPaths } from "../../permissions/rules/literal-shell-inspection.js";
 
 // Native path resolution and namespace aliases are specific to this host.
@@ -70,6 +70,21 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
     root => `${root}\\.ave\\keys\\key:stream`,
     root => `${root}\\ave-secrets.json:stream`,
   ];
+
+  it("keeps native alias, credential and read-fence checks on verified read batches", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "verified-shell-batch-")));
+    roots.push(root);
+    const project = join(root, "project");
+    const ordinary = { lexical: project, physical: project };
+    const outside = { lexical: root, physical: root };
+    const sensitive = join(project, ".ave", "secrets", "sample");
+    const alias = join(project, "sample~1.txt");
+    expect(canReadVerifiedShellPaths([ordinary], project, [], true)).toBe(true);
+    expect(canReadVerifiedShellPaths([ordinary, outside], project, [], false)).toBe(true);
+    expect(canReadVerifiedShellPaths([ordinary, outside], project, [], true)).toBe(false);
+    expect(canReadVerifiedShellPaths([ordinary, { lexical: sensitive, physical: sensitive }], project, [], false)).toBe(false);
+    expect(canReadVerifiedShellPaths([ordinary, { lexical: alias, physical: alias }], project, [], false)).toBe(false);
+  });
 
   it.each(aliases.map((alias, index) => [index, alias] as const))("blocks sensitive alias %i for both effects and read-fence settings", (_index, alias) => {
     const root = mkdtempSync(join(tmpdir(), "shell-alias-"));

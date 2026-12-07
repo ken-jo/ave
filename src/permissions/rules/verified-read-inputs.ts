@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, readlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../../shared/windows-drive-type.js";
@@ -26,7 +27,12 @@ export interface VerifiedReadInputs {
   readonly fingerprint: string;
 }
 
-export type VerifyReadPath = (lexical: string, physical: string) => boolean;
+export interface VerifiedReadPath {
+  readonly lexical: string;
+  readonly physical: string;
+}
+
+export type VerifyReadPaths = (paths: readonly VerifiedReadPath[]) => boolean;
 
 function decodeMountPath(path: string): string | undefined {
   if (/\\(?!040|011|012|134)/u.test(path)) return undefined;
@@ -143,7 +149,7 @@ function isLocal(path: string, mounts: readonly Mount[]): boolean {
 }
 
 /** Bound the known local read before opening directory entries or letting the native recipe reach them. */
-export async function inspectVerifiedReadInputs(cwd: string, targets: readonly VerifiedReadTarget[], canRead?: VerifyReadPath,
+export async function inspectVerifiedReadInputs(cwd: string, targets: readonly VerifiedReadTarget[], canRead?: VerifyReadPaths,
   callerSignal?: AbortSignal, skipRootGitMetadata = false): Promise<VerifiedReadInputs | undefined> {
   const budget = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.verifiedReadInspectionMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, budget]) : budget;
@@ -152,10 +158,12 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     if (filesystem === undefined) return undefined;
     const { mountPoints } = filesystem;
     let evidence = createPermissionPathEvidence(cwd, undefined, { inspectHostFiles: false, keyMaterialByName: true });
-    const allowed = (lexical: string, physical: string) => {
-      const policy = evidence({ lexical, canonical: physical, effect: "read" });
-      return !policy.admissionDenial && !policy.protectedControl && !policy.secret && !policy.projectEscape && (canRead?.(lexical, physical) ?? true);
-    };
+    const allowed = (paths: readonly VerifiedReadPath[]) => withLocalityDecision(() =>
+      paths.every(({ lexical, physical }) => {
+        const policy = evidence({ lexical, canonical: physical, effect: "read" });
+        return !policy.admissionDenial && !policy.protectedControl && !policy.secret && !policy.projectEscape;
+      }) && (canRead?.(paths) ?? true));
+
     const signatures = new Map<string, string>();
     const statPath = async (path: string): Promise<BigIntStats | undefined> => {
       signal?.throwIfAborted();
@@ -190,7 +198,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
       return { physical, stat };
     };
     const remember = (lexical: string, entry: ReadEntry): void => {
-      if (!allowed(lexical, entry.physical) || signatures.size >= MAX_READ_ENTRIES) throw new Error("Verified read exceeds its admitted inputs");
+      if (signatures.size >= MAX_READ_ENTRIES) throw new Error("Verified read exceeds its admitted inputs");
       const stat = entry.stat;
       signatures.set(lexical, JSON.stringify([entry.physical, stat === undefined ? null :
         [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)]));
@@ -198,48 +206,61 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     const directory = await resolveRead(resolve(cwd), true);
     if (!directory.stat?.isDirectory()) return undefined;
     evidence = createPermissionPathEvidence(directory.physical, undefined, { inspectHostFiles: false, keyMaterialByName: true });
-    if (!allowed(resolve(cwd), directory.physical)) return undefined;
+    if (!allowed([{ lexical: resolve(cwd), physical: directory.physical }])) return undefined;
     // Windows execution pins its cwd by volume serial and file id; the proof names the same directory in that form.
     const pinned = process.platform === "win32" ? captureShellWorkingDirectoryIdentity(directory.physical) : undefined;
     if (process.platform === "win32" && (!pinned || normalizeDriveLetter(pinned.realpath) !== normalizeDriveLetter(directory.physical)
       || pinned.ino !== directory.stat.ino)) return undefined;
     const identity = pinned ?? { realpath: directory.physical, dev: directory.stat.dev, ino: directory.stat.ino };
     let entries = 0;
-    const walk = async (path: string, entry: ReadEntry, target: VerifiedReadTarget, depth: number, device: bigint | undefined): Promise<void> => {
-      if (++entries > MAX_READ_ENTRIES || depth > MAX_READ_DEPTH) throw new Error("Verified read exceeded the directory budget");
-      remember(path, entry);
-      const stat = entry.stat;
-      if (!stat) {
-        if (depth !== 0 || !target.allowMissing) throw new Error("Verified read input disappeared");
-        return;
-      }
-      if (stat.isSymbolicLink()) {
-        if (depth === 0 && target.followLeaf !== false || target.searchIgnores && IGNORE_FILES.has(basename(path))) {
-          throw new Error("Verified read cannot prove this link");
+    const walk = async (lexical: string, root: ReadEntry, target: VerifiedReadTarget): Promise<void> => {
+      let level = [{ lexical, ...root }];
+      for (let depth = 0; level.length > 0; depth++) {
+        signal.throwIfAborted();
+        entries += level.length;
+        if (entries > MAX_READ_ENTRIES || depth > MAX_READ_DEPTH) throw new Error("Verified read exceeded the directory budget");
+        // Share one synchronous policy decision per level. Every parent is admitted before it is opened.
+        if (!allowed(level)) throw new Error("Verified read exceeds its admitted inputs");
+        const next: typeof level = [];
+        for (const entry of level) {
+          const { lexical: path, stat } = entry;
+          remember(path, entry);
+          if (!stat) {
+            if (depth !== 0 || !target.allowMissing) throw new Error("Verified read input disappeared");
+            continue;
+          }
+          if (stat.isSymbolicLink()) {
+            if (depth === 0 && target.followLeaf !== false || target.searchIgnores && IGNORE_FILES.has(basename(path))) {
+              throw new Error("Verified read cannot prove this link");
+            }
+            continue;
+          }
+          if (stat.isFile()) {
+            if (target.access === "content" && stat.nlink !== 1n) throw new Error("Verified read cannot identify a shared content input");
+            continue;
+          }
+          if (!stat.isDirectory() || depth === 0 && target.depth === undefined && !target.allowMissing) throw new Error("Verified read requires a regular input");
+          if (depth >= (target.depth ?? 0)) continue;
+          signal.throwIfAborted();
+          const children = await opendir(entry.physical);
+          try {
+            for (let child = await children.read(); child !== null; child = await children.read()) {
+              if (target.skipDotEntries && child.name.startsWith(".")) continue;
+              if (child.name === ".git" && skipRootGitMetadata && depth === 0) continue;
+              if (child.name.toLowerCase() === ".git" && skipRootGitMetadata) throw new Error("Verified status does not visit nested repositories");
+              if (target.searchIgnores && child.name === ".git" && depth > 0) throw new Error("Verified search does not visit nested repositories");
+              if (entries + next.length >= MAX_READ_ENTRIES || depth >= MAX_READ_DEPTH) throw new Error("Verified read exceeded the directory budget");
+              // Ignore rules can admit hidden names. Check the full traversal before granting native search.
+              const physical = join(entry.physical, child.name);
+              if (mountPoints.has(physical)) throw new Error("Verified traversal crosses a mount");
+              const stat = await statPath(physical);
+              if (stat?.dev !== root.stat?.dev) throw new Error("Verified traversal crosses a mount");
+              next.push({ lexical: join(path, child.name), physical, stat });
+            }
+          } finally { await children.close(); }
         }
-        return;
+        level = next;
       }
-      if (stat.isFile()) {
-        if (target.access === "content" && stat.nlink !== 1n) throw new Error("Verified read cannot identify a shared content input");
-        return;
-      }
-      if (!stat.isDirectory() || depth === 0 && target.depth === undefined && !target.allowMissing) throw new Error("Verified read requires a regular input");
-      if (depth >= (target.depth ?? 0)) return;
-      const children = await opendir(entry.physical);
-      try {
-        for (let child = await children.read(); child !== null; child = await children.read()) {
-          if (target.skipDotEntries && child.name.startsWith(".")) continue;
-          if (child.name === ".git" && skipRootGitMetadata && depth === 0) continue;
-          if (child.name.toLowerCase() === ".git" && skipRootGitMetadata) throw new Error("Verified status does not visit nested repositories");
-          if (target.searchIgnores && child.name === ".git" && depth > 0) throw new Error("Verified search does not visit nested repositories");
-          // Ignore rules can admit hidden names. Check the full traversal before granting native search.
-          const physical = join(entry.physical, child.name);
-          if (mountPoints.has(physical)) throw new Error("Verified traversal crosses a mount");
-          const stat = await statPath(physical);
-          if (stat?.dev !== device) throw new Error("Verified traversal crosses a mount");
-          await walk(join(path, child.name), { physical, stat }, target, depth + 1, device);
-        }
-      } finally { await children.close(); }
     };
     for (const target of targets) {
       if (target.path.split("/").includes("..") || target.path.includes("\\") || containsReadControlCharacter(target.path)) return undefined;
@@ -248,7 +269,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
       if (!root.stat || root.stat.isFile()) {
         if (target.depth !== undefined && !target.acceptFile) return undefined;
       } else if (root.stat.isDirectory() && target.depth === undefined && target.access === "content") return undefined;
-      await walk(lexical, root, target, 0, root.stat?.dev);
+      await walk(lexical, root, target);
       if (target.searchIgnores) {
         // Parent rules can influence traversal. Only local regular ignore files
         // and an ordinary metadata directory qualify.
@@ -258,6 +279,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
             const stat = await statPath(path);
             if (!stat) continue;
             if (!stat.isFile() || stat.nlink !== 1n) return undefined;
+            if (!allowed([{ lexical: path, physical: path }])) return undefined;
             remember(path, { physical: path, stat });
           }
           const git = join(parent, ".git");
@@ -269,7 +291,9 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
             if (info.stat && !info.stat.isDirectory()) return undefined;
             if (exclude?.stat !== undefined) {
               if (!exclude.stat.isFile() || exclude.stat.nlink !== 1n) return undefined;
-              remember(join(git, "info", "exclude"), exclude);
+              const lexical = join(git, "info", "exclude");
+              if (!allowed([{ lexical, physical: exclude.physical }])) return undefined;
+              remember(lexical, exclude);
             }
             break;
           }
@@ -277,6 +301,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
         }
       }
     }
+    signal.throwIfAborted();
     const fingerprint = createHash("sha256").update(JSON.stringify([...signatures].sort())).digest("hex");
     return { cwd: identity, fingerprint };
   } catch {

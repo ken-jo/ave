@@ -19,7 +19,7 @@ import { inspectGitRepositoryAsync } from "./rules/git-repository-inspection-cli
 import { provenWindowsInstallation, type ProvenWindowsInstallation } from "./rules/windows-installation-proof-client.js";
 import { inspectGitStatusIndex } from "./rules/git-status-inputs.js";
 import { localReadArguments, localUtilityCandidates, powerShellReadArguments, powerShellReadName, type VerifiedReadTarget } from "./rules/verified-local-read-argv.js";
-import { inspectVerifiedReadInputs, type VerifyReadPath } from "./rules/verified-read-inputs.js";
+import { inspectVerifiedReadInputs, type VerifyReadPaths } from "./rules/verified-read-inputs.js";
 import { proveVerifiedLauncherArgv } from "./rules/verified-launcher-argv.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { encodedPowerShellExecutionReason } from "./rules/powershell-encoded-command.js";
@@ -35,7 +35,7 @@ interface VerifiedState {
   readonly plan: VerifiedNativePlan;
   readonly executionPlan?: HostShellExecutionPlan;
 }
-interface HostReadOptions { readonly canRead: VerifyReadPath }
+interface HostReadOptions { readonly canRead: VerifyReadPaths }
 
 const issued = new WeakMap<VerifiedShellCommand, VerifiedState>();
 const repositoryProbeResults = new WeakMap<VerifiedShellCommand, boolean>();
