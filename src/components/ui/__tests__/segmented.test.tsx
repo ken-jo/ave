@@ -28,7 +28,7 @@ function Harness({ onChange }: { onChange?: (value: string) => void }) {
   );
 }
 
-const classes = (element: Element | null) => (element?.getAttribute("class") ?? "").split(/\s+/);
+const classes = (element: Element | null): string[] => (element ? Array.from(element.classList) : []);
 
 describe("Segmented", () => {
   it("is a radio group with one checked option and one tab stop", () => {
