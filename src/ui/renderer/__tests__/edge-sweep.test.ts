@@ -56,6 +56,14 @@ export function foregroundEdges(source: string): string[] {
 const UNDERLINE_TABS = ["src/ui/renderer/tabs/git-marketplace/GitMarketplaceTab.tsx", "src/ui/renderer/tabs/git-marketplace/DirectInstallView.tsx"];
 
 describe("no full-foreground edge outside focus", () => {
+  it("banners: a floating notice stands on the floating shadow and its hairline, not a drawn outline; danger keeps its edge", () => {
+    const retired = readRepoFile("src/ui/renderer/components/RetiredProviderNotice.tsx");
+    expect(retired).not.toMatch(/border-(?:warning|info)\//);
+    expect(retired).toContain("shadow-[var(--elevation-floating)]");
+    expect(readRepoFile("src/ui/renderer/components/MemoryQuestionBox.tsx")).toMatch(/border-transparent [^"]*shadow-\[var\(--elevation-floating\)\]/);
+    expect(readRepoFile("src/ui/renderer/components/MarketplaceAnnouncementBanner.tsx")).toContain('container: "border-destructive/(--opacity-medium) text-destructive"');
+  });
+
   it("terminal: status rows and command rows carry their meaning in a label, not a 4px side bar", () => {
     for (const file of ["src/ui/renderer/components/TerminalObservationContent.tsx", "src/ui/renderer/components/PtyTerminalView.tsx"]) {
       expect(readRepoFile(file), file).not.toMatch(/border-l-4/);

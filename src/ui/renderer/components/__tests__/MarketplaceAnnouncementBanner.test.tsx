@@ -25,10 +25,12 @@ describe("MarketplaceAnnouncementBanner", () => {
     );
     const banner = screen.getByTestId("marketplace-announcement-banner");
     expect(banner).toHaveAttribute("data-level", "warning");
-    // Card fill is the opaque popover surface so chat content cannot bleed through the floating overlay; the level color rides
-    // on the border/text.
+    // Card fill is the opaque popover surface so chat content cannot bleed through the floating overlay. The level colour
+    // rides on the text; the edge is the floating shadow's own hairline, not a drawn status-coloured outline.
     expect(banner.className).toContain("bg-popover");
-    expect(banner.className).toContain("border-warning/(--opacity-medium)");
+    expect(banner.className).toContain("text-warning");
+    expect(banner.className).toContain("shadow-[var(--elevation-floating)]");
+    expect(banner.className).not.toMatch(/border-warning/);
     expect(banner.textContent).toContain("Scheduled maintenance");
   });
 
