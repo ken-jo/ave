@@ -374,7 +374,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `input` | concave | `sink` | text inputs, textareas, native selects, the select trigger, the live run's steer field |
 | `composer` | concave | `sink` | the chat composer well |
 | `value-track` | concave | `sink` | segmented (also in tab semantics), toggle, slider and progress tracks |
-| `run-track` | concave | `sink` | run-value tracks (the recent-runs strip) |
+| `run-track` | concave | `sink` | run-value tracks: the project home's per-routine strip of its runs in the chosen period, up to 24 (`project-home/run-track.tsx`) |
 | `board-column` | concave | `sink-soft` | work board columns, which are drop zones |
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
@@ -382,7 +382,7 @@ Adding a file to the gate needs its role row here in the same change.
 | `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb: value tracks such as the work item's priority picker, and the same track in tab semantics for a narrow board's stage tabs; the schedule's open view tab stands on `SelectionPlate` |
 | `hover-lift` | convex | `raise` | a board card under the pointer: the raise recipe stacked on its plane (and its halo), one step more lift; a done card stays flat |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane: one shared string, `DECISION_PLATE` in `chat-surface.ts` |
-| `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
+| `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you, including the project home's routine pill for a run stopped on an approval or an allow rule |
 | `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge |
 | `window-ground` | flat | `canvas` | the window ground behind the planes: the body, the title band and the main column |
 | `card` | plane | `plane` | cards and panels |

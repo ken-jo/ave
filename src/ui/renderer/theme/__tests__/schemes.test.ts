@@ -402,6 +402,32 @@ describe("curated color schemes", () => {
         expect(all["selection-plate"]).toBe(all.accent);
       }
     });
+    it(`${scheme.id} keeps the project home's run track a step into its plate, every run mark visible on it, and the routine pills readable`, () => {
+      // project-home/run-track.tsx: the track is the sink on the card's plane; each mark state draws one colour on that sink
+      // (the queued mark is the --mark-queued outline in ui-line). HomeRoutineCard's pills sit on the card: words on their
+      // own ground (the signal wash, the working tone's muted) or straight on the card.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      const ratio = (a: RoleName, b: RoleName) => contrastRatio(rgbHex(all[a]), rgbHex(all[b]));
+      expect(ratio("sink", "card"), "run track apart from its plate").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      const marks = { done: "muted-foreground", failed: "destructive", skipped: "muted-foreground", running: "info", queued: "ui-line" } as const;
+      for (const [state, colour] of Object.entries(marks)) {
+        expect(ratio(colour, "sink"), `${state} mark (${colour}) on the run track`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+      // The legend draws the same marks straight on the card.
+      for (const [state, colour] of Object.entries(marks)) {
+        expect(ratio(colour, "card"), `${state} legend mark (${colour}) on the card`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+      for (const [text, ground] of [
+        ["foreground", "signal-wash"], ["foreground", "muted"], ["destructive", "card"], ["muted-foreground", "card"],
+      ] as const) {
+        expect(ratio(text, ground), `pill words ${text} on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      // The pill dots: the signal graphic, destructive and success, each on its pill's ground.
+      for (const [dot, ground] of [["signal-fill", "signal-wash"], ["destructive", "card"], ["success", "card"], ["muted-foreground", "card"]] as const) {
+        expect(ratio(dot, ground), `pill dot ${dot} on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+    });
     it(`${scheme.id} sets the work board's cards apart on its column well, and keeps their marks and words readable there`, () => {
       // WorkBoardPanel: a column is the soft well; a card is the plane on it; a done card is flat, the well showing through
       // inside the depth hairline; an overdue card adds a 1px destructive outline, drawn over the well around the plate.

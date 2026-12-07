@@ -1,10 +1,8 @@
 import type { TurnResult } from "../engine/turn/types.js";
-
-/** A fire whose every tool call the host refused did none of its work, whatever the model then said. */
-const ROUTINE_TOOL_CALLS_BLOCKED = "routine-tool-calls-blocked";
+import { ROUTINE_APPROVAL_NEEDED, ROUTINE_TOOL_CALLS_BLOCKED } from "../shared/routines-types.js";
 
 export function routineFailureWithHostDenial(failure: string | undefined, needsApproval: boolean): string | undefined {
-  return needsApproval && (failure === undefined || failure === ROUTINE_TOOL_CALLS_BLOCKED) ? "routine-approval-needed" : failure;
+  return needsApproval && (failure === undefined || failure === ROUTINE_TOOL_CALLS_BLOCKED) ? ROUTINE_APPROVAL_NEEDED : failure;
 }
 
 export function routineToolsBlocked(result: TurnResult): string | undefined {

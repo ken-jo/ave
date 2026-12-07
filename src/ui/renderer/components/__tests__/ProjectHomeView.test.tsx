@@ -79,6 +79,25 @@ describe("ProjectHomeView", () => {
     expect(onNewWorkItem).toHaveBeenCalledTimes(1);
   });
 
+  it("draws the period control only with the schedule card, and hands the card the period it picks", () => {
+    const routines = vi.fn((period: string) => <p>{`routines ${period}`}</p>);
+    const { rerender } = render(
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("project-home-period")).toBeNull();
+    rerender(
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
+        routines={routines} />,
+    );
+    const period = screen.getByRole("radiogroup", { name: "기간" });
+    expect(period.textContent).toBe("오늘7일30일");
+    expect(screen.getByTestId("project-home-routines").textContent).toBe("routines today");
+    expect(screen.getByTestId("project-home-routines").className).toContain("shadow-(--depth-plane)");
+    fireEvent.click(screen.getByTestId("project-home-period-week"));
+    expect(screen.getByTestId("project-home-routines").textContent).toBe("routines week");
+    expect(screen.getByTestId("project-home-period-week").getAttribute("aria-checked")).toBe("true");
+  });
+
   it("puts its parts on plates: the plane's shadow, no border", () => {
     render(
       <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}

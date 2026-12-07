@@ -23,6 +23,7 @@ const MAPPED_FILES = [
   "src/ui/renderer/components/ChatSidePanelLayout.tsx", "src/ui/renderer/components/SidebarPreview.tsx",
   "src/ui/renderer/components/ChatComposerDock.tsx", "src/ui/renderer/components/MessageQueuePanel.tsx", "src/ui/renderer/components/AskUserQuestionCard.tsx",
   "src/ui/renderer/components/sidebar/ProjectTree.tsx",
+  "src/ui/renderer/components/project-home/run-track.tsx", "src/ui/renderer/components/project-home/HomeRoutineCard.tsx",
   "src/styles.css",
 ];
 

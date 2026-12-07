@@ -33,6 +33,8 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "composer",
     // The run's steer field in the live step panel.
     [`${RENDERER}/work-board/LiveRunPanel.tsx`]: "input",
+    // The project home's run track: a routine's recent runs held in a well.
+    [`${RENDERER}/project-home/run-track.tsx`]: "run-track",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",
   },
@@ -88,6 +90,8 @@ const ROLE_MAP = {
     [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "needs-you",
     // The review step's question still unanswered.
     [`${RENDERER}/AskUserQuestionCard.tsx`]: "needs-you",
+    // The project home's routine whose run was stopped for an approval or an allow rule.
+    [`${RENDERER}/project-home/HomeRoutineCard.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",

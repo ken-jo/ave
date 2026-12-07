@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Brain, ChevronRight, KanbanSquare, MessageSquareText, Plus } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { Segmented } from "../../../components/ui/segmented.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { projectRootEquals, type ProjectIdentity } from "../../../shared/project-identity.js";
+import { HOME_PERIODS, type HomePeriod } from "./project-home/routine-runs.js";
 
 /** One open main surface as the home lists it. */
 export interface ProjectHomeSurface {
@@ -27,7 +29,15 @@ export interface ProjectHomeViewProps {
   /** Mount point for the 확인 필요 (work approvals) stack, which the work-approvals lane renders here. Nothing is drawn when
    * absent. */
   workApprovals?: ReactNode;
+  /** The schedule card, drawn for the period the title zone's segmented control picks. The control is drawn only with it. */
+  routines?: (period: HomePeriod) => ReactNode;
 }
+
+const PERIOD_KEYS: Record<HomePeriod, string> = {
+  today: "projectHome.periodToday",
+  week: "projectHome.periodWeek",
+  month: "projectHome.periodMonth",
+};
 
 /** A plate on the main panel (docs/DESIGN.md, Depth, `card`): the plane's shadow only, no border. */
 const PLANE = "min-w-0 rounded-lg bg-card p-4 shadow-(--depth-plane)";
@@ -37,9 +47,10 @@ const PLANE = "min-w-0 rounded-lg bg-card p-4 shadow-(--depth-plane)";
  * the way to its work board and memory. Real data only: a part with nothing behind it is not drawn, never filled in.
  */
 export function ProjectHomeView({
-  project, projects, projectName, surfaces, onOpenSurface, onOpenView, onNewChat, onNewWorkItem, workApprovals,
+  project, projects, projectName, surfaces, onOpenSurface, onOpenView, onNewChat, onNewWorkItem, workApprovals, routines,
 }: ProjectHomeViewProps) {
   const { t } = useTranslation();
+  const [period, setPeriod] = useState<HomePeriod>("today");
   const groups = project
     ? [{ project, surfaces: surfaces.filter((surface) => projectRootEquals(surface.projectRoot, project.projectRoot)) }]
     : projects
@@ -60,6 +71,16 @@ export function ProjectHomeView({
             <p className="text-micro text-muted-foreground">{t("projectHome.allProjectsCount", { count: projects.length })}</p>
           )}
         </div>
+        {routines ? (
+          <Segmented
+            value={period}
+            onValueChange={setPeriod}
+            options={HOME_PERIODS.map((value) => ({ value, label: t(PERIOD_KEYS[value]), testId: `project-home-period-${value}` }))}
+            aria-label={t("projectHome.periodLabel")}
+            size="sm"
+            data-testid="project-home-period"
+          />
+        ) : null}
         {onNewChat || onNewWorkItem ? (
           <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="project-home-actions">
             {onNewChat ? (
@@ -79,6 +100,7 @@ export function ProjectHomeView({
       </header>
       <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(18rem,1fr))] items-start gap-4" data-testid="project-home-planes">
         <div className="flex min-w-0 flex-col gap-4">
+          {routines ? <div className={PLANE} data-testid="project-home-routines">{routines(period)}</div> : null}
           <section aria-labelledby="project-home-open" className={PLANE} data-testid="project-home-surfaces">
             <h3 id="project-home-open" className="mb-2 text-micro font-medium text-muted-foreground">
               {t("projectHome.openSurfaces", { count: openCount })}
