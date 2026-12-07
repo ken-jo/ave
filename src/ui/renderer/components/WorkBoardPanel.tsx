@@ -766,8 +766,8 @@ function BoardColumn({
   return (
     <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined}
       data-depth="sink-soft" data-depth-role="lane"
-      className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) data-drop-target:ring-2 data-drop-target:ring-ring" data-testid={testId}>
-      <div className={`items-center justify-between px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
+      className="flex min-h-0 flex-col overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) data-drop-target:ring-2 data-drop-target:ring-ring" data-testid={testId}>
+      <div className={`items-center justify-between px-3 pt-2 ${narrow ? "hidden" : "flex"}`}>
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
           className="flex h-5 min-w-[20px] items-center justify-center whitespace-nowrap rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground"
@@ -776,7 +776,12 @@ function BoardColumn({
           {hasSchedule && schedule.count > 0 ? t(schedule.countKey, { items: String(items.length), schedules: String(schedule.count) }) : items.length}
         </span>
       </div>
-      <ScrollArea className="min-h-0 flex-1 px-2 pb-2" data-testid={`${testId}-list`}>
+      {/* The gutter is inside the scrolling viewport, which clips: a waiting card's halo spreads across it instead of being
+          cut at the card's edge. At the sides and the bottom the viewport ends where the well does; at the top it ends under
+          the heading, inside the well, so the top gutter (the column's old gap folded in) is wide enough for the halo to have
+          faded there. */}
+      <ScrollArea className="min-h-0 flex-1" data-testid={`${testId}-list`}>
+        <div className={narrow ? "px-2 pb-2" : "px-2 pt-5 pb-2"}>
         {loading ? (
           <div className="py-8 text-center text-body-sm text-muted-foreground">{t("workBoard.loadingLabel")}</div>
         ) : items.length === 0 && !hasSchedule ? (
@@ -788,6 +793,7 @@ function BoardColumn({
             )))}
           </div>
         )}
+        </div>
       </ScrollArea>
     </section>
   );

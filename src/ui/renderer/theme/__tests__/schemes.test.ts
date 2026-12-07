@@ -420,6 +420,19 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(tokens.destructive), rgbHex(colour)), `overdue edge against ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
       }
     });
+    it(`${scheme.id} lets a waiting board card's halo show on its column well, and fade inside the column's top gutter`, () => {
+      // WorkBoardPanel: the halo is drawn on the soft well. At the sides the viewport ends where the well does; at the top
+      // it ends under the heading, 18px above the first card in the running app (the work-board-depth e2e), where the glow
+      // must have faded like the pane glow's.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const fill = rgbHex(tokens["signal-fill"]);
+      const well = rgbHex(surfaces["sink-soft"]);
+      expect(contrastRatio(over(fill, well, SIGNAL_GRAPHIC_ALPHA.halo), well), "halo edge on the column").toBeGreaterThanOrEqual(HALO_FLOOR);
+      const css = readRepoFile("src/styles.css");
+      const [, blur, spread, alpha] = /--signal-halo:\s*0 0 ([0-9.]+)px ([0-9.]+)px hsl\(var\(--signal-fill\) \/ ([0-9.]+)\);/.exec(css) ?? [];
+      const atTopClip = Number(alpha) * (1 - normalCdf((18 - Number(spread)) / (Number(blur) / 2)));
+      expect(contrastRatio(over(fill, well, atTopClip), well), "halo where the column's viewport cuts it at the top").toBeLessThan(1.03);
+    });
     it(`${scheme.id} keeps the work board's flat badges readable on a card and on its column`, () => {
       // The P2 badge and the running chip are muted tints with foreground words; P1, overdue and a lost run record carry
       // their danger in a 1px destructive edge and label with no tint; the count and schedule badges are the secondary tint.
