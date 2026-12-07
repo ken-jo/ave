@@ -70,6 +70,21 @@ describe("no full-foreground edge outside focus", () => {
     expect(readRepoFile("src/ui/renderer/components/MarketplaceAnnouncementBanner.tsx")).toContain('container: "border-destructive/(--opacity-medium) text-destructive"');
   });
 
+  it("popups: the mention menu, the slash menu and the terminal find bar float on the floating shadow, with no drawn border", () => {
+    for (const [file, testId] of [
+      ["src/ui/renderer/components/ResourceMentionMenu.tsx", "resource-mention-menu"],
+      ["src/ui/renderer/components/InlineSlashMenu.tsx", "inline-slash-menu"],
+      ["src/ui/renderer/components/TerminalFindBar.tsx", "terminal-find-bar"],
+    ] as const) {
+      const source = readRepoFile(file);
+      expect(source, file).toContain(`data-testid="${testId}"`);
+      const surface = source.split("\n").find((line) => /\bbg-popover\b/.test(line)) ?? "";
+      expect(surface, `${file} popup surface`).toContain("shadow-[var(--elevation-floating)]");
+      expect(surface, `${file} popup surface`).not.toMatch(/(?:^|[\s"'`])border(?:-border)?(?=[\s"'`])/);
+      expect(surface, `${file} popup surface`).not.toMatch(/\bshadow-e\d\b/);
+    }
+  });
+
   it("terminal: status rows and command rows carry their meaning in a label, not a 4px side bar", () => {
     for (const file of ["src/ui/renderer/components/TerminalObservationContent.tsx", "src/ui/renderer/components/PtyTerminalView.tsx"]) {
       expect(readRepoFile(file), file).not.toMatch(/border-l-4/);
