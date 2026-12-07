@@ -80,14 +80,14 @@ describe("useTextareaGrow — only typing moves", () => {
   it("re-measures at once when the field's width changes", () => {
     let content = 32;
     scrollHeight.mockImplementation(() => content);
-    let resize: ResizeObserverCallback | null = null;
+    const observed: { resize?: ResizeObserverCallback } = {};
     const original = globalThis.ResizeObserver;
-    globalThis.ResizeObserver = class { constructor(cb: ResizeObserverCallback) { resize = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(cb: ResizeObserverCallback) { observed.resize = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
     try {
       const { getByTestId } = render(<Field text="a long wrapped line" />);
       const field = getByTestId("field") as HTMLTextAreaElement;
       content = 52;
-      resize?.([{ contentRect: { width: 120 } } as ResizeObserverEntry], {} as ResizeObserver);
+      observed.resize?.([{ contentRect: { width: 120 } } as ResizeObserverEntry], {} as ResizeObserver);
       expect(field.style.height).toBe("52px");
     } finally {
       globalThis.ResizeObserver = original;

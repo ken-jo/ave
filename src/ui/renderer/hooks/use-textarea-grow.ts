@@ -21,7 +21,7 @@ export function useTextareaGrow(ref: RefObject<HTMLTextAreaElement | null>, text
       const next = entries[0]?.contentRect.width ?? width;
       if (next === width) return;
       width = next;
-      fit(field, false);
+      sizeToContent(field, false);
     });
     observer?.observe(field);
     return () => {
@@ -34,12 +34,12 @@ export function useTextareaGrow(ref: RefObject<HTMLTextAreaElement | null>, text
   useLayoutEffect(() => {
     const field = ref.current;
     if (!field) return;
-    fit(field, typed.current);
+    sizeToContent(field, typed.current);
     typed.current = false;
   }, [ref, text]);
 }
 
-function fit(field: HTMLTextAreaElement, animate: boolean): void {
+function sizeToContent(field: HTMLTextAreaElement, animate: boolean): void {
   const from = field.style.height;
   field.style.transition = "none";
   field.style.height = "auto";

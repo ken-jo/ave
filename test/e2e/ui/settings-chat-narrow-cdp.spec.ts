@@ -336,7 +336,7 @@ test('Settings stay horizontally contained on every narrow tab (CDP)', async ({ 
       expect(before!.thumbWidth, `${label}: startup thumb width`).toBeGreaterThan(8);
       expect(before!.thumbHeight, `${label}: startup thumb height`).toBeGreaterThan(8);
       // The thumb is the raised plate: its paint is a gradient image, or a fill.
-      expect(before!.thumbBackgroundColor !== 'rgba(0, 0, 0, 0)' || before!.thumbBackgroundImage.includes('gradient'),
+      expect(before!.thumbBackgroundColor !== 'rgba(0, 0, 0, 0)' || (before?.thumbBackgroundImage ?? '').includes('gradient'),
         `${label}: startup thumb must be painted`).toBe(true);
       expect(before!.thumbOpacity, `${label}: startup thumb opacity`).toBeGreaterThan(0);
 
