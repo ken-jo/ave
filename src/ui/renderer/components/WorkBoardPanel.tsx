@@ -1052,7 +1052,9 @@ function PlanDecisionPanel({ api, item, onDecided }: { api: AveApi; item: WorkIt
   const approval = item.planApproval;
   if (item.runStatus !== "awaiting_approval" || approval?.status !== "pending" || !item.runId) return null;
   return (
-    <section className="space-y-2 rounded-md border border-primary/(--opacity-medium) p-2.5" data-testid="work-board-plan-decision">
+    // The plan waits on the user's decision: the one decision, the plate with the signal halo (docs/DESIGN.md, Signal), as on
+    // the board card it came from, not a foreground frame.
+    <section className="space-y-2 rounded-md bg-card p-2.5 shadow-[var(--depth-plane),var(--signal-halo)]" data-signal="approval" data-testid="work-board-plan-decision">
       <div className="flex items-baseline justify-between gap-2">
         <h4 className="text-micro font-semibold">{t("workBoard.planDecisionHeading")}</h4>
         {approval.revision > 0 && (

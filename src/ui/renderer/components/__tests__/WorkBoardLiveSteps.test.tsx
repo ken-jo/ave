@@ -234,6 +234,9 @@ describe("Work Board — live step panel", () => {
     const bubble = await within(panel).findByTestId("live-step-steer");
     expect(bubble.dataset.status).toBe("sent");
     expect(bubble.textContent).toContain("also cover the refresh path");
+    // The user's own words are the user bubble's plate, not a foreground frame.
+    expect(bubble.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-message-user", "shadow-(--depth-plane)"]));
+    expect(bubble.className).not.toMatch(/primary|(?:^|\s)border(?:-|\s|$)/);
     expect((input as HTMLTextAreaElement).value).toBe("");
 
     await emit({ itemId: 4, phase: "executing", steer: { messageId: "m-1", status: "delivered", turn: 3 } });
@@ -256,6 +259,11 @@ describe("Work Board — live step panel", () => {
     expect(input.value).toBe("one more thing");
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(within(panel).queryByTestId("live-step-steer")).toBeNull();
+    // The field is an input well; refused, it carries the 1px destructive outline and no focus ring of its own.
+    const well = input.parentElement as HTMLElement;
+    expect(well.getAttribute("data-depth")).toBe("sink");
+    expect(well.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "outline", "outline-destructive"]));
+    expect(well.className).not.toMatch(/ring-|(?:^|\s)border(?:-|\s|$)/);
 
     await act(async () => { fireEvent.click(within(panel).getByTestId("live-step-append")); });
     expect(update).toHaveBeenCalledWith(4, { detail: "Reproduce the redirect loop\n\none more thing" });

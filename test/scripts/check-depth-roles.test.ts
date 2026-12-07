@@ -57,6 +57,8 @@ describe("check-depth-roles", () => {
         "",
       ].join("\n"),
       "src/ui/renderer/components/WorkBoardPanel.tsx": `const lane = "bg-sink-soft shadow-(--depth-sink-soft)"; const needs = "shadow-[var(--depth-plane),var(--signal-halo)]";\n`,
+      // The live step panel's steer field is an input well.
+      "src/ui/renderer/components/work-board/LiveRunPanel.tsx": `const steer = "bg-sink shadow-(--depth-sink)"; const waiting = "bg-signal-fill";\n`,
       "src/ui/renderer/components/sidebar/SelectionPlate.tsx": `const plate = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
       "src/components/ui/segmented.tsx": `const track = "bg-sink shadow-(--depth-sink)"; const thumb = "from-raise-top to-raise-bottom shadow-(--depth-raise)";\n`,
       "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)"; const asks = "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]";\n`,

@@ -31,6 +31,8 @@ const ROLE_MAP = {
     // The plugin preparation bar, a determinate track.
     "src/ui/renderer/tabs/PluginConfigTab.tsx": "value-track",
     [`${RENDERER}/chat-surface.ts`]: "composer",
+    // The run's steer field in the live step panel.
+    [`${RENDERER}/work-board/LiveRunPanel.tsx`]: "input",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",
   },

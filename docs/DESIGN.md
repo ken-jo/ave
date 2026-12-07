@@ -369,7 +369,7 @@ Adding a file to the gate needs its role row here in the same change.
 <!-- depth-roles:start -->
 | Role | Depth | Tokens | Where |
 |---|---|---|---|
-| `input` | concave | `sink` | text inputs, textareas, native selects, the select trigger |
+| `input` | concave | `sink` | text inputs, textareas, native selects, the select trigger, the live run's steer field |
 | `composer` | concave | `sink` | the chat composer well |
 | `value-track` | concave | `sink` | segmented, toggle, slider and progress tracks |
 | `run-track` | concave | `sink` | run-value tracks (the recent-runs strip) |

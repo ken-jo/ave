@@ -438,6 +438,19 @@ describe("curated color schemes", () => {
       expect(contrastRatio(plate, rgbHex(surfaces["surface-main"])), "open tab apart from the main panel").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
       expect(contrastRatio(rgbHex(tokens.foreground), plate), "open tab words").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
     });
+    it(`${scheme.id} keeps the live run's steer bubble and steer field readable and their marks visible`, () => {
+      // LiveRunPanel: a sent steer is the user bubble's plate (its words, the muted status and a dropped steer's danger); the
+      // steer field is the sink, outlined in the focus colour while focused or in the destructive colour once refused.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const bubble = rgbHex(tokens["message-user-bg"]);
+      for (const text of ["message-user-fg", "muted-foreground", "destructive"] as const) {
+        expect(contrastRatio(rgbHex(tokens[text]), bubble), `${text} on the steer bubble`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      const well = rgbHex(surfaces.sink);
+      for (const mark of ["ring", "destructive"] as const) {
+        expect(contrastRatio(rgbHex(tokens[mark]), well), `${mark} outline around the steer field`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+    });
     it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
       const { surfaces } = resolveTheme(scheme);
       expect(contrastRatio(rgbHex(surfaces["canvas-sink"]), rgbHex(surfaces.canvas)), "canvas-sink apart from canvas")

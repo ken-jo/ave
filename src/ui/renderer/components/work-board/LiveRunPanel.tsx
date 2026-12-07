@@ -325,11 +325,12 @@ function SteerBubble({ steer }: { steer: RunSteer }) {
     ? steer.reason === "joined-limit" ? t("workBoard.liveSteerDroppedJoinedLimit") : t("workBoard.liveSteerDroppedTurnEnded")
     : t("workBoard.liveSteerSent");
   return (
-    <li className="ml-6 min-w-0 rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) px-2.5 py-1.5" data-testid="live-step-steer" data-status={steer.status}>
-      <p className="text-tiny font-medium text-primary">
+    // The user's own words to the run: the user bubble's plate (docs/DESIGN.md, Depth rule 8), not a foreground frame.
+    <li className="ml-6 min-w-0 rounded-md bg-message-user px-2.5 py-1.5 text-message-user-foreground shadow-(--depth-plane)" data-testid="live-step-steer" data-status={steer.status}>
+      <p className="text-tiny font-medium">
         <span className="tabular-nums">{localClock(steer.sentAt)}</span> · {t("workBoard.liveSteerYou")}
       </p>
-      <p className="mt-0.5 whitespace-pre-wrap break-words text-micro text-foreground [overflow-wrap:anywhere]">{steer.text}</p>
+      <p className="mt-0.5 whitespace-pre-wrap break-words text-micro [overflow-wrap:anywhere]">{steer.text}</p>
       <p className={`mt-1 text-tiny ${steer.status === "dropped" ? "text-destructive" : "text-muted-foreground"}`}>{status}</p>
     </li>
   );
@@ -349,7 +350,8 @@ function TurnRow({ turn, current, tools }: { turn: RunTurn; current: boolean; to
     <li className="relative min-w-0 pl-4" data-testid="live-step-turn" data-current={current ? "true" : undefined}>
       <span
         aria-hidden="true"
-        className={`absolute left-0 top-1 h-2 w-2 rounded-full border ${current ? "border-foreground bg-foreground" : "border-muted-foreground bg-background"}`}
+        // A filled mark, no ring: the current turn in the foreground, earlier ones on the strong border step. "now" is in the words.
+        className={`absolute left-0 top-1 h-2 w-2 rounded-full ${current ? "bg-foreground" : "bg-border-strong"}`}
       />
       <p className={`text-dense tabular-nums ${current ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
         {localClock(turn.at)} · {t("workBoard.liveTurnLabel", { turn: turn.turn })}
@@ -689,8 +691,12 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
           {stopping ? t("workBoard.liveStopping") : t("workBoard.liveStop")}
         </Button>
       </div>
+      {/* The steer field is an input well (docs/DESIGN.md, Depth): the sink, no border. Focus is the 2px outline while the field
+          has focus; a refused steer is the field's 1px destructive outline instead. */}
       <div
-        className={`rounded-md border bg-background ${rejected ? "border-destructive" : focused ? "ring-2 ring-ring" : "border-border"}`}
+        data-depth="sink"
+        data-depth-role="input"
+        className={`rounded-md bg-sink shadow-(--depth-sink) ${rejected ? "outline outline-destructive" : "has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-offset-2 has-[textarea:focus]:outline-ring"}`}
       >
         <textarea
           id={inputId}

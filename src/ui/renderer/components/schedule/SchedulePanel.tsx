@@ -5,7 +5,7 @@ import { Loader } from "../../../../components/ui/loader.js";
 import { RunMetrics } from "./RunMetrics.js";
 import type { RoutineRunMetrics } from "../../../../shared/routines-types.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { AlarmClock, AlertCircle, ChevronLeft, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
+import { AlarmClock, AlertCircle, Check, ChevronLeft, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
 import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
@@ -28,6 +28,7 @@ import { useScheduleData } from "./use-schedule-data.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { formatIpcError } from "../../format-ipc-error.js";
 import { CONNECTED_BAR, chatTitle, useProjectChats } from "./chat-link.js";
+import { SELECTED_ROW_RAISE } from "../sidebar/SelectionPlate.js";
 import { layoutDayChips, sameDay, scheduleRange, shiftAnchor, type ScheduleViewMode } from "./schedule-layout.js";
 
 const PX_PER_HOUR = 48;
@@ -99,21 +100,30 @@ function rangeLabel(mode: ScheduleViewMode, days: readonly Date[], anchor: Date)
   });
 }
 
+/** A scheduled chip, and the legend's swatch for it: the same dashed edge. */
+const SCHEDULED_EDGE = "border-dashed border-border-strong bg-background text-foreground";
+
+/** A chip's look by status. Every chip names its status in its label, and scheduled, done, running and paused each have an
+ * icon of their own (StatusIcon), so an edge is never the only cue; no chip draws a full-foreground line (docs/DESIGN.md, Depth
+ * rule 7). Done is a settled tint, running is the loader in the neutral working tone, and the dashed and dotted edges of
+ * scheduled, paused and lost items take the strong border step. Danger (failed) and the approval colour (skipped, missed) keep
+ * their edges. */
 function statusClass(status: EntryStatus): string {
   switch (status) {
-    case "done": return "border-foreground bg-foreground text-background";
+    case "done": return "border-transparent bg-muted text-foreground";
     case "failed": return "border-destructive bg-destructive/(--opacity-subtle) text-destructive";
     case "skipped": return "border-warning bg-background text-warning";
-    case "running": return "border-2 border-primary bg-background text-foreground";
-    case "paused": return "border-dashed border-muted-foreground bg-muted text-muted-foreground";
+    case "running": return "border-border bg-background text-foreground";
+    case "paused": return "border-dashed border-border-strong bg-muted text-muted-foreground";
     case "missed": return "border-dotted border-warning bg-background text-warning";
-    case "orphaned": return "border-dotted border-muted-foreground bg-muted text-muted-foreground line-through";
-    default: return "border-dashed border-border bg-background text-foreground";
+    case "orphaned": return "border-dotted border-border-strong bg-muted text-muted-foreground line-through";
+    default: return SCHEDULED_EDGE;
   }
 }
 
 function StatusIcon({ status }: { status: EntryStatus }) {
   if (status === "running") return <Loader size={12} />;
+  if (status === "done") return <Check className="h-3 w-3 shrink-0" aria-hidden="true" />;
   if (status === "paused") return <Pause className="h-3 w-3 shrink-0" aria-hidden="true" />;
   if (status === "failed" || status === "skipped" || status === "missed" || status === "orphaned") return <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />;
   return <Repeat2 className="h-3 w-3 shrink-0" aria-hidden="true" />;
@@ -640,7 +650,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
             <button key={m} type="button" role="tab" id={`${tabIds}-tab-${m}`} aria-selected={mode === m} aria-controls={`${tabIds}-panel`}
               tabIndex={mode === m ? 0 : -1}
               ref={(el) => { tabRefs.current[m] = el; }}
-              className={`rounded px-2 py-1 text-body-sm ${mode === m ? "border-b-2 border-foreground font-semibold" : "text-muted-foreground"}`}
+              className={`rounded px-2 py-1 text-body-sm ${mode === m ? `${SELECTED_ROW_RAISE} font-semibold text-foreground` : "text-muted-foreground hover:text-foreground"}`}
               onClick={() => setMode(m)}>
               {t(`schedulePanel.view_${m}`)}
             </button>
@@ -668,7 +678,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         <span className="rounded-full border px-2 text-micro text-muted-foreground" data-testid="schedule-count">{t("schedulePanel.count", { count: String(visibleCount) })}</span>
         {!narrow && mode !== "month" && <span className="min-w-0 truncate text-micro text-muted-foreground">{t("schedulePanel.slotHint")}</span>}
         <span className="ml-auto flex items-center gap-1 text-micro text-muted-foreground">
-          <span className="inline-block h-3 w-3 rounded-sm border border-dashed border-muted-foreground" aria-hidden="true" />
+          <span className={`inline-block h-3 w-3 rounded-sm border ${SCHEDULED_EDGE}`} aria-hidden="true" data-testid="schedule-legend-swatch" />
           {t("schedulePanel.legendScheduled")}
         </span>
       </div>
