@@ -79,6 +79,9 @@ const ROLE_MAP = {
     // The band above the composer naming the tools that wait on an approval, and the queue it holds.
     [`${RENDERER}/ChatComposerDock.tsx`]: "needs-you",
     [`${RENDERER}/MessageQueuePanel.tsx`]: "needs-you",
+    // The count badges of what waits on the user: a conversation's pending suggestions and the approval stack's total.
+    [`${RENDERER}/sidebar/ProjectTree.tsx`]: "needs-you",
+    [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",

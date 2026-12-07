@@ -320,21 +320,22 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
 
   const label = inFlightLabel(phase);
 
-  // `awaiting_approval` needs the user's answer, so it takes the warning token — the meaning the agent status slot gives
-  // warning everywhere (DESIGN.md, "Agent status slot"). The host approval card renders the actual approve/reject; the
-  // label here points the user at it.
+  // `awaiting_approval` needs the user's answer, so it is the signal pill: the wash, foreground words and the shield in the
+  // signal colour (docs/DESIGN.md, Signal; the agent status slot draws the same need). The host approval card renders the
+  // actual approve/reject; the label here points the user at it.
   const awaiting = phase === "awaiting_approval";
   const tone = awaiting
-    ? "border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) text-warning"
+    ? "border-transparent bg-signal-wash text-foreground"
     : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
   return (
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border ${tone}`}
       data-testid="work-board-run-indicator"
       data-phase={phase ?? "starting"}
+      data-signal={awaiting ? "approval" : undefined}
     >
       {awaiting ? (
-        <ShieldAlert className="h-3 w-3" />
+        <ShieldAlert className="h-3 w-3 text-signal" aria-hidden="true" />
       ) : (
         <WorkingLoader size={12} />
       )}
@@ -392,12 +393,12 @@ function LiveRunChip({
   const parts = [run.stopping ? t("workBoard.liveChipStopping") : toolApprovalPending ? t("workBoard.liveChipToolApproval") : label];
   if (!run.stopping && !reviewPending && turn !== undefined) parts.push(t("workBoard.liveChipTurn", { turn }));
   if (!run.stopping && !toolApprovalPending && !reviewPending && Number.isFinite(startMs)) parts.push(formatElapsed(now - startMs));
-  // A plan or a tool call waiting on the user is "needs your answer": the warning token, as in the agent status slot.
+  // A plan or a tool call waiting on the user is "needs you": the signal pill, as in the agent status slot.
   const awaiting = toolApprovalPending || reviewPending || run.phase === "awaiting_approval";
   const tone = run.stopping
     ? "border-border bg-muted text-muted-foreground"
     : awaiting
-    ? "border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) text-warning"
+    ? "border-transparent bg-signal-wash text-foreground"
     : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
   return (
     <span
@@ -405,9 +406,10 @@ function LiveRunChip({
       data-testid="work-board-live-chip"
       data-phase={reviewPending ? "awaiting_approval" : run.phase ?? "starting"}
       data-state={state}
+      data-signal={awaiting && !run.stopping ? "approval" : undefined}
     >
       {awaiting && !run.stopping ? (
-        <ShieldAlert className="h-3 w-3 shrink-0" />
+        <ShieldAlert className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
       ) : (
         <WorkingLoader size={12} />
       )}
@@ -468,7 +470,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <span
             role="link"
             tabIndex={0}
-            className="text-warning underline underline-offset-2"
+            className="text-signal underline underline-offset-2"
+            data-signal="approval"
             onClick={(event) => {
               event.stopPropagation();
               onShowSteps(item.id);
@@ -484,7 +487,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
             {t("workBoard.liveApproveInChat")}
           </span>
         ) : (
-          <span className="text-warning">{t("workBoard.liveApprovalInDialog")}</span>
+          <span className="text-signal" data-signal="approval">{t("workBoard.liveApprovalInDialog")}</span>
         )}
         {` · ${toolApproval.toolName}`}
       </p>

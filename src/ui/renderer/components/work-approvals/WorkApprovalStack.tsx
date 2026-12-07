@@ -896,7 +896,16 @@ export function WorkApprovalStack({
       <header className="flex flex-wrap items-center gap-2">
         <CheckSquare className="h-4 w-4 text-muted-foreground" aria-hidden />
         <h2 ref={stackHeading} tabIndex={-1} className="text-body-sm font-semibold">{t("workApprovals.title")}</h2>
-        <Badge variant="outline" data-testid="work-approvals-count">{totalCount}</Badge>
+        {/* How many items need the user: the filled signal badge, named in words for assistive tech (docs/DESIGN.md, Signal). */}
+        <Badge
+          variant="outline"
+          className={totalCount > 0 ? "border-transparent bg-signal-fill text-signal-foreground" : undefined}
+          data-testid="work-approvals-count"
+          data-signal={totalCount > 0 ? "approval" : undefined}
+          aria-label={t("workApprovals.popoverTitle", { count: totalCount })}
+        >
+          {totalCount}
+        </Badge>
         <span className="min-w-0 flex-1 truncate text-micro text-muted-foreground" data-testid="work-approvals-scope">
           {allProjects
             ? t("workApprovals.headerAllProjects", { count: totalCount })

@@ -122,6 +122,11 @@ describe("Work Board — 확인 필요 stack", () => {
     expect(within(head).getByTestId("work-approval-kind").className).not.toMatch(/border-primary/);
     expect(screen.getByTestId("work-approvals-average-wait").textContent).toMatch(/^평균 대기 \d+(?:분|시간|일)$|^평균 대기 1분 미만$/);
     expect(screen.getByTestId("work-approvals-footer").textContent).toContain(screen.getByTestId("work-approvals-keyboard-legend").textContent);
+    // The total is the filled signal badge, named in words.
+    const count = screen.getByTestId("work-approvals-count");
+    expect(count.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-signal-fill", "text-signal-foreground"]));
+    expect(count.getAttribute("data-signal")).toBe("approval");
+    expect(count.getAttribute("aria-label")).toBe("확인 필요 2");
   });
 
   it("leaves the average wait out when no listed item carries an arrival time", async () => {

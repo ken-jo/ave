@@ -203,7 +203,9 @@ export function SidebarPreviewCard({ id, preview }: { id: string; preview: Sideb
           <span>{formatRelativeSessionTime(preview.modifiedAt, t)}</span>
           {preview.running && <span className="rounded-full border border-border px-1.5 text-dense">{t("sidebarPreview.running")}</span>}
           {preview.waiting && (
-            <span className="rounded-full border border-warning/(--opacity-medium) px-1.5 text-dense text-warning" data-testid="sidebar-preview-waiting">
+            // The signal pill: the wash, foreground words and the dot, never the colour alone (docs/DESIGN.md, Signal).
+            <span className="inline-flex items-center gap-1 rounded-full bg-signal-wash px-1.5 text-dense text-foreground" data-testid="sidebar-preview-waiting" data-signal="answer">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill" aria-hidden="true" />
               {t("pendingAnswerDot.label")}
             </span>
           )}

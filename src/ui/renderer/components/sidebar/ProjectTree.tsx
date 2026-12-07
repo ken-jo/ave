@@ -371,9 +371,11 @@ function SessionRow({
           {spokenSlot.length > 0 ? <span className="sr-only">{spokenSlot.join(", ")}</span> : null}
           {pendingCount > 0 ? (
             <span
-              className="shrink-0 rounded-full bg-primary px-1.5 text-tiny font-semibold leading-4 text-primary-foreground tabular-nums"
+              // Suggestions waiting on the user stand where the waiting dot would: the filled signal badge, named in words.
+              className="shrink-0 rounded-full bg-signal-fill px-1.5 text-tiny font-semibold leading-4 text-signal-foreground tabular-nums"
               aria-label={t("sidebar.suggestionsPendingCount", { count: pendingCount })}
               data-testid={`sidebar-pending-count-${session.id}`}
+              data-signal="suggestions"
             >
               {pendingCount}
             </span>
