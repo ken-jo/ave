@@ -10,7 +10,7 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { createDynamicTool } from "../../../tools/base.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
 import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
-import { TEST_OWNER, futureIso } from "../../../main/__tests__/routines-fixture.js";
+import { TEST_OWNER, futureIso, pastIso } from "../../../main/__tests__/routines-fixture.js";
 import type { StreamEvent } from "../../../engine/llm/types.js";
 /** Create and promote the Suggestions conversation before sending scheduled routine cards. */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -139,6 +139,7 @@ it("broadcasts a payload-free change after the schedule breaker pause is stored"
   }));
 }));
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 const routine = { id: "routine-a", trigger: { kind: "manual" }, execution: "llm-session", title: "Morning", lastFiredAt: "2026-11-04T01:00:00.000Z" };
 
 function expectTouchedBefore(send: ReturnType<typeof vi.fn>, touch: ReturnType<typeof vi.fn>, channel: string) {
@@ -481,10 +482,11 @@ it.each(["startup", "failed append"] as const)("recovers missing connected run r
     const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
       title: routine.title, prePrompt: "check the build", targetSessionId: target, schedule: { at: futureIso(), repeat: { kind: "daily" } },
     });
-    const recoveredAt = "2026-11-03T00:00:00.000Z";
-    const presentAt = "2026-11-02T00:00:00.000Z";
+    // Inside the store's run retention window, which is measured from now.
+    const recoveredAt = pastIso(-1 * DAY_MS);
+    const presentAt = pastIso(-2 * DAY_MS);
     if (scenario === "startup") {
-      await store.recordRunOutcome(item.id, "2026-11-01T00:00:00.000Z", { ok: false, kind: "error", reason: "Old chat" }, undefined, previous, previous);
+      await store.recordRunOutcome(item.id, pastIso(-3 * DAY_MS), { ok: false, kind: "error", reason: "Old chat" }, undefined, previous, previous);
       const persisted = requiredFixture(await store.recordRunOutcome(item.id, presentAt, { ok: true }, undefined, target, target));
       const present = requiredFixture(persisted.runs?.at(-1));
       await memory.sessions.appendScheduleRunRecord(target, routine.title, present);
