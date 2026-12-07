@@ -433,6 +433,26 @@ describe("curated color schemes", () => {
         expect(ratio(dot, ground), `pill dot ${dot} on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
       }
     });
+    it(`${scheme.id} keeps the project home's next-24-hours marks visible on their strip and its new pills and tags readable`, () => {
+      // project-home/HomeNextDayCard.tsx: the strip is the sink on the card's plane; a fire is the muted-foreground bar, a due time
+      // the muted-foreground short bar, a needs-you item the signal-fill diamond, each on the sink. Its needs-you pill and the
+      // 자리 비운 사이 card's needs-you pill are foreground words on the signal wash with the signal dot; the failed pill is destructive
+      // words and dot on the card, the done pill foreground words with the success dot. The recent chats' project tag and the
+      // due tag are muted-foreground words in a hairline on the card.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      const ratio = (a: RoleName, b: RoleName) => contrastRatio(rgbHex(all[a]), rgbHex(all[b]));
+      expect(ratio("sink", "card"), "strip apart from its plate").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
+      for (const [mark, colour] of [["fire", "muted-foreground"], ["due", "muted-foreground"], ["needs-you", "signal-fill"]] as const) {
+        expect(ratio(colour, "sink"), `${mark} mark (${colour}) on the strip`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+      for (const [text, ground] of [["foreground", "signal-wash"], ["destructive", "card"], ["foreground", "card"], ["muted-foreground", "card"]] as const) {
+        expect(ratio(text, ground), `words ${text} on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      for (const [dot, ground] of [["signal-fill", "signal-wash"], ["destructive", "card"], ["success", "card"]] as const) {
+        expect(ratio(dot, ground), `dot ${dot} on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
+      }
+    });
     it(`${scheme.id} sets the work board's cards apart on its column well, and keeps their marks and words readable there`, () => {
       // WorkBoardPanel: a column is the soft well; a card is the plane on it; a done card is flat, the well showing through
       // inside the depth hairline; an overdue card adds a 1px destructive outline, drawn over the well around the plate.

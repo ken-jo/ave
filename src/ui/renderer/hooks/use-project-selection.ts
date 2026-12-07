@@ -31,6 +31,11 @@ export interface UseProjectSelectionResult {
   isProjectExpanded: (root: string) => boolean;
   /** Open or fold an all-projects group; saved only when it changed. */
   setProjectExpanded: (root: string, expanded: boolean) => void;
+  /** When the user last left a project's home (a root) or the all-projects home (undefined), ISO: null when never (the first
+   * visit), undefined until the saved settings have loaded. */
+  homeSeenAt: (root: string | undefined) => string | null | undefined;
+  /** Remember that the user left a home at `at`. */
+  recordHomeSeen: (root: string | undefined, at: string) => void;
   /** A removed project leaves nothing behind (case 30): its recent entry, its last view and its open group. A selection of it
    * falls back like any root that is no longer open. */
   forgetProject: (root: string) => void;
@@ -48,6 +53,9 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
   const lastViewsLoadedRef = useRef(false);
   const [expanded, setExpanded] = useState<readonly string[]>([]);
   const expandedRef = useRef<readonly string[]>([]);
+  // As with the last views: a moment recorded before the saved map is read is merged into it, not written over it.
+  const homeSeenRef = useRef<{ byProject: Record<string, string>; all: string | undefined }>({ byProject: {}, all: undefined });
+  const homeSeenLoadedRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +73,18 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
       lastViewsRef.current = { ...(system?.lastViewByProject ?? {}), ...lastViewsRef.current };
       lastViewsLoadedRef.current = true;
       if (recordedEarly) void api.updateSettings({ system: { lastViewByProject: lastViewsRef.current } });
+      const seenEarly = homeSeenRef.current;
+      homeSeenRef.current = {
+        byProject: { ...(system?.homeSeenAtByProject ?? {}), ...seenEarly.byProject },
+        all: seenEarly.all ?? system?.homeSeenAtAll,
+      };
+      homeSeenLoadedRef.current = true;
+      if (Object.keys(seenEarly.byProject).length > 0 || seenEarly.all !== undefined) {
+        void api.updateSettings({ system: {
+          ...(Object.keys(seenEarly.byProject).length > 0 ? { homeSeenAtByProject: homeSeenRef.current.byProject } : {}),
+          ...(seenEarly.all !== undefined ? { homeSeenAtAll: seenEarly.all } : {}),
+        } });
+      }
       setSaved((current) => current === undefined ? system?.projectSelection ?? null : current);
     }).catch((error: unknown) => {
       if (cancelled) return;
@@ -170,11 +190,34 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
     void api.updateSettings({ system: { expandedProjectRoots: next } });
   }, [api]);
 
+  const homeSeenAt = useCallback((root: string | undefined) => {
+    // Unread settings (still loading, or a read that failed) say nothing about a visit, rather than call it the first one.
+    if (!settingsLoaded || !homeSeenLoadedRef.current) return undefined;
+    if (root === undefined) return homeSeenRef.current.all ?? null;
+    const key = projectRootKey(root);
+    if (key === undefined) throw new Error("project-root-invalid: a home's last visit needs a project root");
+    return homeSeenRef.current.byProject[key] ?? null;
+  }, [settingsLoaded]);
+
+  const recordHomeSeen = useCallback((root: string | undefined, at: string) => {
+    if (root === undefined) {
+      homeSeenRef.current = { ...homeSeenRef.current, all: at };
+      if (homeSeenLoadedRef.current) void api.updateSettings({ system: { homeSeenAtAll: at } });
+      return;
+    }
+    const key = projectRootKey(root);
+    if (key === undefined) throw new Error("project-root-invalid: a home's last visit needs a project root");
+    homeSeenRef.current = { ...homeSeenRef.current, byProject: { ...homeSeenRef.current.byProject, [key]: at } };
+    if (homeSeenLoadedRef.current) void api.updateSettings({ system: { homeSeenAtByProject: homeSeenRef.current.byProject } });
+  }, [api]);
+
   const forgetProject = useCallback((root: string) => {
     const key = projectRootKey(root);
     const nextRecent = recentRef.current.filter((each) => !projectRootEquals(each, root));
     const nextExpanded = expandedRef.current.filter((each) => !projectRootEquals(each, root));
     const { [key ?? ""]: _forgotten, ...nextLastViews } = lastViewsRef.current;
+    const { [key ?? ""]: forgottenSeen, ...nextHomeSeen } = homeSeenRef.current.byProject;
+    homeSeenRef.current = { ...homeSeenRef.current, byProject: nextHomeSeen };
     recentRef.current = nextRecent;
     setRecent(nextRecent);
     expandedRef.current = nextExpanded;
@@ -185,6 +228,7 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
         recentProjectRoots: nextRecent,
         expandedProjectRoots: nextExpanded,
         ...(lastViewsLoadedRef.current ? { lastViewByProject: nextLastViews } : {}),
+        ...(homeSeenLoadedRef.current && forgottenSeen !== undefined ? { homeSeenAtByProject: nextHomeSeen } : {}),
       },
     });
   }, [api]);
@@ -199,6 +243,8 @@ export function useProjectSelection(api: AveApi, projects: readonly ProjectIdent
     recordLastView,
     isProjectExpanded,
     setProjectExpanded,
+    homeSeenAt,
+    recordHomeSeen,
     forgetProject,
   };
 }

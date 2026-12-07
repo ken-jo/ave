@@ -645,8 +645,9 @@ export interface WorkApprovalStackProps {
   /** The popover's 전체 보기: switch to all-projects mode, once. */
   showAllRequest?: boolean;
   onShowAllConsumed?: () => void;
-  /** Reports the counted (decidable) items so a narrow layout can label its tab. */
-  onCountChange?: (count: number | null) => void;
+  /** Reports the counted (decidable) items, parked tool approvals included, so a narrow layout can label its tab; null until the
+   * list has loaded. With it, when the oldest counted item that carries an arrival time arrived (null when none does). */
+  onCountChange?: (count: number | null, oldestArrivedAt: string | null) => void;
   /** Injectable clock for ages (tests). */
   now?: () => number;
 }
@@ -758,9 +759,12 @@ export function WorkApprovalStack({
 
   const parkedToolCount = parked?.count ?? 0;
   const totalCount = decidable.length + parkedToolCount;
+  // Arrival order puts the oldest dated item first.
+  const oldest = decidable.find((item) => "arrivedAt" in item && item.arrivedAt !== null);
+  const oldestArrivedAt = oldest && "arrivedAt" in oldest ? oldest.arrivedAt : null;
   useEffect(() => {
-    onCountChange?.(state.status === "ready" || parkedToolCount > 0 ? totalCount : null);
-  }, [totalCount, parkedToolCount, onCountChange, state.status]);
+    onCountChange?.(state.status === "ready" || parkedToolCount > 0 ? totalCount : null, oldestArrivedAt);
+  }, [totalCount, parkedToolCount, onCountChange, state.status, oldestArrivedAt]);
 
   useEffect(() => {
     if (!showAllRequest) return;

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AveApi } from "../../../types.js";
 import type { InvalidRoutine, RoutineOccurrence, RoutineOccurrencesResult, RoutineRecord } from "../../../../../shared/routines-types.js";
 import { HomeRoutineCard } from "../HomeRoutineCard.js";
+import { useHomeSchedule } from "../use-home-data.js";
 
 const NOW = new Date(2026, 11, 7, 14, 20);
 const at = (hour: number, minute = 0) => new Date(2026, 11, 7, hour, minute).toISOString();
@@ -32,6 +33,18 @@ function makeApi(state: {
   return api as typeof api & AveApi;
 }
 
+/** The card as the home mounts it: the home's one schedule read, handed in. */
+function Card({ api, projectRoot, now = NOW, onOpenRoutine, onOpenSchedule }: {
+  api: AveApi;
+  projectRoot: string | undefined;
+  now?: Date;
+  onOpenRoutine: (routineId: string) => void;
+  onOpenSchedule: () => void;
+}) {
+  const schedule = useHomeSchedule(api, projectRoot, now);
+  return <HomeRoutineCard schedule={schedule} projectRoot={projectRoot} now={now} onOpenRoutine={onOpenRoutine} onOpenSchedule={onOpenSchedule} />;
+}
+
 const BRIEFING = routine({
   id: "briefing", title: "아침 브리핑", lastFiredAt: at(10),
   runs: [
@@ -56,7 +69,7 @@ async function renderCard() {
   const onOpenRoutine = vi.fn();
   const onOpenSchedule = vi.fn();
   const view = render(
-    <HomeRoutineCard api={api} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={onOpenRoutine} onOpenSchedule={onOpenSchedule} />,
+    <Card api={api} projectRoot="/work/shop" onOpenRoutine={onOpenRoutine} onOpenSchedule={onOpenSchedule} />,
   );
   await waitFor(() => expect(view.getAllByTestId("home-routine-row")).toHaveLength(3));
   return { api, view, onOpenRoutine, onOpenSchedule };
@@ -72,7 +85,8 @@ describe("HomeRoutineCard", () => {
   it("asks for this project's items and today's queue, one row per item, each track summarised in its real counts", async () => {
     const { api } = await renderCard();
     expect(api.listRoutines).toHaveBeenCalledWith({ projectRoot: "/work/shop" });
-    expect(api.listRoutineOccurrences).toHaveBeenCalledWith({ projectRoot: "/work/shop", from: new Date(2026, 11, 7).toISOString(), to: new Date(2026, 11, 8).toISOString() });
+    // One read for the whole home: from today's midnight to an hour past now + 24 hours (the next-24-hours card's window).
+    expect(api.listRoutineOccurrences).toHaveBeenCalledWith({ projectRoot: "/work/shop", from: new Date(2026, 11, 7).toISOString(), to: new Date(2026, 11, 8, 15).toISOString() });
     const briefing = row("briefing").getByTestId("home-routine-track");
     expect(briefing.getAttribute("aria-label")).toBe("아침 브리핑 실행: 완료 1, 확인 필요 0, 실패 1, 건너뜀 1, 실행 중 0, 예정 0. 트랙에는 최근 3개와 다음 예정 0개를 표시합니다");
     expect([...briefing.querySelectorAll("[data-run-state]")].map((mark) => mark.getAttribute("data-run-state"))).toEqual(["done", "failed", "skipped"]);
@@ -149,7 +163,7 @@ describe("HomeRoutineCard", () => {
     const api = makeApi({ routines });
     let changed: (() => void) | undefined;
     api.onRoutinesChanged.mockImplementation((listener: () => void) => { changed = listener; return () => {}; });
-    const view = render(<HomeRoutineCard api={api} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    const view = render(<Card api={api} projectRoot="/work/shop" onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
     await waitFor(() => expect(view.getAllByTestId("run-mark")).toHaveLength(3));
     const track = view.getByTestId("home-routine-track");
     act(() => view.getAllByTestId("run-mark")[2]?.focus());
@@ -184,19 +198,19 @@ describe("HomeRoutineCard", () => {
   it("says it is loading until the first read, and says a failed read rather than an empty list", async () => {
     let release: (() => void) | undefined;
     const slow = makeApi({ routines: [], listRoutines: () => new Promise((resolve) => { release = () => resolve({ routines: [], invalid: [] }); }) });
-    const loading = render(<HomeRoutineCard api={slow} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    const loading = render(<Card api={slow} projectRoot="/work/shop" onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
     expect(loading.getByTestId("home-routines-waiting").getAttribute("aria-busy")).toBe("true");
     expect((await loading.findByTestId("home-routines-loading")).getAttribute("role")).toBe("status");
     await act(async () => { release?.(); });
     await waitFor(() => expect(loading.getByTestId("home-routines-empty")).toBeTruthy(), { timeout: 2000 });
     loading.unmount();
 
-    const rejected = render(<HomeRoutineCard api={makeApi({ routines: [], listRoutines: async () => { throw new Error("ipc down"); } })} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    const rejected = render(<Card api={makeApi({ routines: [], listRoutines: async () => { throw new Error("ipc down"); } })} projectRoot="/work/shop" onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
     expect((await rejected.findByTestId("home-routines-error")).textContent).toContain("ipc down");
     expect(rejected.queryByTestId("home-routines-empty")).toBeNull();
     rejected.unmount();
 
-    const refused = render(<HomeRoutineCard api={makeApi({ routines: [REVIEW], occurrencesResult: { ok: false, error: "store-unavailable" } })} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    const refused = render(<Card api={makeApi({ routines: [REVIEW], occurrencesResult: { ok: false, error: "store-unavailable" } })} projectRoot="/work/shop" onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
     expect((await refused.findByTestId("home-routines-error")).getAttribute("role")).toBe("alert");
     expect(refused.getAllByTestId("home-routine-row")).toHaveLength(1);
   });
@@ -206,7 +220,7 @@ describe("HomeRoutineCard", () => {
       routines: [routine({ id: "gh", title: "이슈 정리", lastFiredAt: at(9), needsAttention: { missingPluginIds: ["gh-tools"] } })],
       invalid: [{ id: "broken", field: "plugins", value: "bad id", reason: "invalid-plugin-id" }],
     });
-    render(<HomeRoutineCard api={api} projectRoot="/work/shop" now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    render(<Card api={api} projectRoot="/work/shop" onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
     await waitFor(() => expect(screen.getAllByTestId("home-routine-row")).toHaveLength(2));
     const missing = row("gh").getByTestId("home-routine-status");
     expect(missing.getAttribute("data-status")).toBe("needs-you");
@@ -223,7 +237,7 @@ describe("HomeRoutineCard", () => {
     expect(onOpenRoutine).toHaveBeenCalledWith("blocked");
     expect(onOpenSchedule).toHaveBeenCalledTimes(1);
     const empty = render(
-      <HomeRoutineCard api={makeApi({ routines: [] })} projectRoot={undefined} now={() => NOW} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />,
+      <Card api={makeApi({ routines: [] })} projectRoot={undefined} onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />,
     );
     expect((await empty.findByTestId("home-routines-empty")).textContent).toBe("어느 프로젝트에도 스케줄 항목이 없습니다.");
   });
@@ -231,5 +245,39 @@ describe("HomeRoutineCard", () => {
   it("draws a legend that says every mark in words", async () => {
     await renderCard();
     expect(screen.getByTestId("home-routines-legend").textContent).toBe("완료확인 필요실패건너뜀실행 중예정");
+  });
+
+  it("adds each routine's health: the success rate beside its one pill, and a failure that says how many fires broke in a row", async () => {
+    const LEDGER = routine({
+      id: "ledger", title: "정산 대사", lastFiredAt: at(12),
+      runs: [
+        { routineId: "ledger", firedAt: at(8), status: "done" },
+        { routineId: "ledger", firedAt: at(9), status: "done" },
+        { routineId: "ledger", firedAt: at(10), status: "failed", reason: "provider timeout" },
+        { routineId: "ledger", firedAt: at(11), status: "skipped", reason: { code: "chat-busy" } },
+        { routineId: "ledger", firedAt: at(12), status: "failed", reason: "provider timeout" },
+      ],
+      lastFailure: { kind: "error", reason: "provider timeout", firedAt: at(12), at: at(12) },
+    });
+    const ONCE = routine({
+      id: "once", title: "주간 회의 요약", lastFiredAt: at(12),
+      runs: [{ routineId: "once", firedAt: at(11), status: "done" }, { routineId: "once", firedAt: at(12), status: "failed", reason: "provider timeout" }],
+      lastFailure: { kind: "error", reason: "provider timeout", firedAt: at(12), at: at(12) },
+    });
+    const NEVER = routine({ id: "never", title: "릴리즈 점검" });
+    render(<Card api={makeApi({ routines: [LEDGER, ONCE, BLOCKED, NEVER] })} projectRoot="/work/shop" onOpenRoutine={vi.fn()} onOpenSchedule={vi.fn()} />);
+    await waitFor(() => expect(screen.getAllByTestId("home-routine-row")).toHaveLength(4));
+    // 2 done of the 4 fires that ran; the skip in between does not end the streak.
+    expect(row("ledger").getByTestId("home-routine-health").textContent).toBe("성공 50%");
+    expect(row("ledger").getByTestId("home-routine-health").getAttribute("title")).toBe("실행 4회 중 2회 완료");
+    expect(row("ledger").getByTestId("home-routine-status").textContent).toBe("연속 실패 2");
+    expect(row("ledger").getByTestId("home-routine-status").getAttribute("data-status")).toBe("failed");
+    expect(row("once").getByTestId("home-routine-status").textContent).toBe("실패");
+    // A fire stopped on an approval needs you: one pill, the signal, and it counts against the rate without being a failure.
+    expect(row("blocked").getByTestId("home-routine-health").textContent).toBe("성공 0%");
+    expect(row("blocked").getAllByTestId("home-routine-status")).toHaveLength(1);
+    expect(row("blocked").getByTestId("home-routine-status").getAttribute("data-status")).toBe("needs-you");
+    // Never run: no rate rather than 0%.
+    expect(row("never").queryByTestId("home-routine-health")).toBeNull();
   });
 });

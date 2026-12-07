@@ -7,21 +7,8 @@ export const RUN_TRACK_SLOTS = 24;
 /** The most of today's queue a track draws, so a frequent schedule never pushes its own history off the track. */
 export const RUN_TRACK_QUEUED_SLOTS = 4;
 
-/** The period the home's segmented control picks: the recent chats it lists. */
-export type HomePeriod = "today" | "week" | "month";
-export const HOME_PERIODS: readonly HomePeriod[] = ["today", "week", "month"];
-const PERIOD_DAYS: Record<HomePeriod, number> = { today: 1, week: 7, month: 30 };
-
-/** The start of the period: local midnight today, or of the first day of the last 7 or 30 days. */
-export function periodStart(period: HomePeriod, now: Date): Date {
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - (PERIOD_DAYS[period] - 1));
-  return start;
-}
-
 /** Local midnight at the end of today: the queue runs to here. */
-export function endOfToday(now: Date): Date {
+function endOfToday(now: Date): Date {
   const end = new Date(now);
   end.setHours(24, 0, 0, 0);
   return end;
@@ -49,7 +36,7 @@ interface RunSource {
 }
 
 /** The routine's settled runs, oldest first (the run in progress is not settled yet). */
-function settledRuns(input: RunSource): RoutineRun[] {
+function settledRuns(input: Pick<RunSource, "routine" | "runningAt">): RoutineRun[] {
   return (input.routine.runs ?? [])
     .filter((run) => run.routineId === input.routine.id && run.firedAt !== input.runningAt)
     .sort((a, b) => a.firedAt.localeCompare(b.firedAt));
@@ -124,4 +111,32 @@ export function routineHomeStatus(
   if (running) return { kind: "running" };
   if (routine.pausedAt) return { kind: "paused" };
   return routine.lastFiredAt || (routine.runs?.length ?? 0) > 0 ? { kind: "ok" } : { kind: "idle" };
+}
+
+/**
+ * A routine's health over the settled runs its record holds (the store keeps 35 days, at most 500):
+ * `rate`: the share of its fires that finished, done over done + failed + needs-you, in whole percent; a skipped occurrence never
+ *   ran, so it counts for neither side; null with no such fire, so a routine that never ran has no rate rather than 0%.
+ * `failedStreak`: how many of its latest fires in a row broke (`routineRunDisplay` failed). A fire stopped for an approval or an
+ *   allow rule needs the user and ends the streak, as a done fire does; a skipped occurrence is passed over.
+ */
+export interface RoutineHealth {
+  done: number;
+  counted: number;
+  rate: number | null;
+  failedStreak: number;
+}
+
+export function routineHealth(input: Pick<RunSource, "routine" | "runningAt">): RoutineHealth {
+  const runs = settledRuns(input).map(routineRunDisplay);
+  const done = runs.filter((state) => state === "done").length;
+  const counted = runs.filter((state) => state !== "skipped").length;
+  let failedStreak = 0;
+  for (let index = runs.length - 1; index >= 0; index -= 1) {
+    const state = runs[index];
+    if (state === "skipped") continue;
+    if (state !== "failed") break;
+    failedStreak += 1;
+  }
+  return { done, counted, rate: counted === 0 ? null : Math.round((done / counted) * 100), failedStreak };
 }

@@ -61,6 +61,8 @@ export function useSessionList(api: AveApi) {
   // False until main's first answer lands: the empty list before it is not "no conversations", and the first rows that
   // arrive are the restored list, not new ones (Motion row 7: a restored list stays still).
   const [loaded, setLoaded] = useState(false);
+  // The latest read refused or threw: a reader that would otherwise say "no conversations" says the list could not be read.
+  const [loadFailed, setLoadFailed] = useState(false);
   const options = useRef<NonNullable<SessionListQuery["sidebar"]>>({ rootLimit: 20, expandedParentIds: [] });
   const sequence = useRef(0);
   const lifetime = useRef(0);
@@ -81,8 +83,12 @@ export function useSessionList(api: AveApi) {
             if (epoch === lifetime.current && issued === sequence.current && result.sidebar) {
               setProjection(result.sidebar);
               setLoaded(true);
+              setLoadFailed(false);
             }
-          } catch { /* A later refresh can retry. */ }
+          } catch {
+            // A later refresh can retry; until one lands, readers know this one failed.
+            if (epoch === lifetime.current && issued === sequence.current) setLoadFailed(true);
+          }
         } while (queue.pending && epoch === lifetime.current);
       } finally { queue.running = null; }
     })();
@@ -101,6 +107,7 @@ export function useSessionList(api: AveApi) {
       subscribedApi.current = api;
       setProjection({ rows: [], hiddenRoots: {} });
       setLoaded(false);
+      setLoadFailed(false);
       void refreshSessions();
     }
     const unsubscribe = api.onAgentSpawnEvent?.(() => { void refreshSessions(); });
@@ -114,7 +121,7 @@ export function useSessionList(api: AveApi) {
     };
   }, [api, refreshSessions]);
 
-  return { sessions: projection.rows, sessionsLoaded: loaded, hiddenRoots: projection.hiddenRoots, hasArchived: projection.hasArchived, visibleSurfaceIds: projection.visibleSurfaceIds, refreshSessions, configureSessions };
+  return { sessions: projection.rows, sessionsLoaded: loaded, sessionsLoadFailed: loadFailed, hiddenRoots: projection.hiddenRoots, hasArchived: projection.hasArchived, visibleSurfaceIds: projection.visibleSurfaceIds, refreshSessions, configureSessions };
 }
 
 export interface CurrentSessionDeps {

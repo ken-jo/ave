@@ -2820,6 +2820,29 @@ describe("SettingsService system — project selection, recent projects and last
     expect(service.get("system").lastViewByProject).toEqual({ "c:/work": { view: "home" }, "/ws/d": { view: "plugin:notes:board" } });
   });
 
+  it("keeps when each project's home was last left by root identity, as UTC dates, and refuses what is not a date", async () => {
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    await service.patch({ system: {
+      homeSeenAtByProject: {
+        "C:\\Work\\": "2026-12-07T09:00:00+09:00",
+        "c:/work": "2026-12-06T00:00:00.000Z",
+        "/ws/a": "yesterday",
+        "/ws/b": 42,
+        relative: "2026-12-07T00:00:00.000Z",
+        "/ws/c": "2026-12-07T01:02:03.000Z",
+      },
+      homeSeenAtAll: "2026-12-07T10:00:00+09:00",
+    } } as never);
+    // Two spellings of one root keep the later moment.
+    expect(service.get("system").homeSeenAtByProject).toEqual({ "c:/work": "2026-12-07T00:00:00.000Z", "/ws/c": "2026-12-07T01:02:03.000Z" });
+    expect(service.get("system").homeSeenAtAll).toBe("2026-12-07T01:00:00.000Z");
+    await service.patch({ system: { homeSeenAtAll: "not a date" } } as never);
+    expect(service.get("system").homeSeenAtAll).toBe("2026-12-07T01:00:00.000Z");
+    const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("system");
+    expect(reloaded.homeSeenAtByProject).toEqual({ "c:/work": "2026-12-07T00:00:00.000Z", "/ws/c": "2026-12-07T01:02:03.000Z" });
+    expect(reloaded.homeSeenAtAll).toBe("2026-12-07T01:00:00.000Z");
+  });
+
   it("says how many recent and last-view entries it dropped, and counts two spellings of one root once toward the cap", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

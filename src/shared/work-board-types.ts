@@ -383,6 +383,9 @@ export interface RunTranscriptEvent {
   tool?: WorkBoardRunToolStep;
 }
 
+/** Max run-history entries kept per item (oldest evicted from the index; the on-disk transcripts themselves are never deleted). */
+export const RUN_HISTORY_CAP = 20;
+
 /** Keep prior run transcript pointers on rerun instead of discarding history. */
 interface WorkItemRunHistoryEntry {
   runId: string;

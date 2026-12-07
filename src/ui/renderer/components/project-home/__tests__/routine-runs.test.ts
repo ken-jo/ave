@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { RoutineOccurrence, RoutineRecord, RoutineRun } from "../../../../../shared/routines-types.js";
-import { periodStart, routineHomeStatus, routineRunCounts, routineRunMarks, runMarkKey, RUN_TRACK_QUEUED_SLOTS, RUN_TRACK_SLOTS, type RunMark } from "../routine-runs.js";
+import { occurrence as fire } from "./home-fixtures.js";
+import { routineHealth, routineHomeStatus, routineRunCounts, routineRunMarks, runMarkKey, RUN_TRACK_QUEUED_SLOTS, RUN_TRACK_SLOTS, type RunMark } from "../routine-runs.js";
 
 const NOW = new Date(2026, 11, 7, 14, 20);
 const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 0).toISOString();
 const run = (firedAt: string, status: "done" | "failed" = "done"): RoutineRun =>
   status === "failed" ? { routineId: "r1", firedAt, status } : { routineId: "r1", firedAt, status };
-const occurrence = (iso: string, status: RoutineOccurrence["status"] = "scheduled", routineId = "r1"): RoutineOccurrence => ({ routineId, at: iso, status });
+const occurrence = (iso: string, status: RoutineOccurrence["status"] = "scheduled", routineId = "r1"): RoutineOccurrence => fire(routineId, iso, status);
 
 describe("routineRunMarks", () => {
   it("lays the latest settled runs oldest first, whatever the day, then the run in progress, then the rest of today's queue", () => {
@@ -74,7 +75,6 @@ describe("routineRunMarks", () => {
     const first = routineRunMarks({ routine: { id: "r1", runs: [run(at(7, 8))] }, runningAt: undefined, occurrences: [], now: NOW });
     const later = routineRunMarks({ routine: { id: "r1", runs: [run(at(7, 8)), run(at(7, 9))] }, runningAt: undefined, occurrences: [], now: NOW });
     expect(later.map(runMarkKey)).toContain(runMarkKey(first[0] as RunMark));
-    expect(periodStart("month", NOW)).toEqual(new Date(2026, 10, 8));
   });
 });
 
@@ -103,5 +103,38 @@ describe("routineHomeStatus", () => {
     expect(routineHomeStatus({ pausedAt: at(6, 1), lastFiredAt: at(6, 0) }, false)).toEqual({ kind: "paused" });
     expect(routineHomeStatus({ lastFiredAt: at(6, 0) }, false)).toEqual({ kind: "ok" });
     expect(routineHomeStatus({}, false)).toEqual({ kind: "idle" });
+  });
+});
+
+describe("routineHealth", () => {
+  const blocked = (firedAt: string): RoutineRun => ({ routineId: "r1", firedAt, status: "failed", reason: "routine-tool-calls-blocked" });
+  const skipped = (firedAt: string): RoutineRun => ({ routineId: "r1", firedAt, status: "skipped", reason: { code: "chat-busy" } });
+
+  it("rates done over the fires that ran, leaving skipped occurrences out of both sides", () => {
+    const health = routineHealth({
+      routine: { id: "r1", runs: [run(at(1, 8)), run(at(2, 8)), run(at(3, 8), "failed"), skipped(at(4, 8)), blocked(at(5, 8)), run(at(6, 8))] },
+      runningAt: undefined,
+    });
+    // 3 done of 5 that ran (done, done, failed, needs-you, done): 60%.
+    expect(health).toEqual({ done: 3, counted: 5, rate: 60, failedStreak: 0 });
+  });
+
+  it("has no rate for a routine that never ran, rather than 0%", () => {
+    expect(routineHealth({ routine: { id: "r1" }, runningAt: undefined })).toEqual({ done: 0, counted: 0, rate: null, failedStreak: 0 });
+    expect(routineHealth({ routine: { id: "r1", runs: [skipped(at(1, 8))] }, runningAt: undefined }).rate).toBeNull();
+  });
+
+  it("counts the latest fires that broke in a row, passing over skips; a needs-you or done fire ends the streak", () => {
+    const streak = (runs: RoutineRun[]) => routineHealth({ routine: { id: "r1", runs }, runningAt: undefined }).failedStreak;
+    expect(streak([run(at(1, 8)), run(at(2, 8), "failed"), skipped(at(3, 8)), run(at(4, 8), "failed"), run(at(5, 8), "failed")])).toBe(3);
+    expect(streak([run(at(1, 8), "failed"), blocked(at(2, 8)), run(at(3, 8), "failed")])).toBe(1);
+    expect(streak([run(at(1, 8), "failed"), run(at(2, 8))])).toBe(0);
+    // Order is by fire time, whatever order the record lists them in.
+    expect(streak([run(at(5, 8), "failed"), run(at(1, 8)), run(at(4, 8), "failed")])).toBe(2);
+  });
+
+  it("leaves the run in progress out: it has not settled", () => {
+    const health = routineHealth({ routine: { id: "r1", runs: [run(at(1, 8)), run(at(2, 8), "failed")] }, runningAt: at(2, 8) });
+    expect(health).toEqual({ done: 1, counted: 1, rate: 100, failedStreak: 0 });
   });
 });
