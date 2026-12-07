@@ -21,6 +21,7 @@ import { registerWorkApprovalsHandlers } from "../work-approvals.js";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
@@ -47,9 +48,9 @@ vi.mock("electron", () => {
   return { ...electron, default: electron };
 });
 
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof fs>();
-  return { ...actual, statSync: vi.fn(actual.statSync) };
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof fsPromises>();
+  return { ...actual, realpath: vi.fn(actual.realpath), stat: vi.fn(actual.stat) };
 });
 
 vi.mock("../../gated.js", () => {
@@ -302,22 +303,54 @@ it.runIf(process.platform === "win32")("creates and runs only in the verified di
   const projectSettings = vi.spyOn(permissionSettings, "readPermissionSettings").mockReturnValue({
     ...settings, permissions: { ...settings.permissions, additionalDirectories: [root] },
   });
-  const { statSync } = await vi.importActual<typeof fs>("node:fs");
+  const actual = await vi.importActual<typeof fsPromises>("node:fs/promises");
+  const shareSpelling = (path: fs.PathLike) => win32.normalize(String(path)).replace(/\\$/u, "");
+  const isFixtureShare = (path: fs.PathLike) => shareSpelling(path).startsWith("\\\\fixture-host\\");
+  const probes = vi.fn<(path: fs.PathLike) => void>();
   const realpathNative = fs.realpathSync.native;
-  const realpath = vi.spyOn(fs.realpathSync, "native").mockImplementation((path, options) => {
-    const spelling = win32.normalize(String(path)).replace(/\\$/u, "");
-    if (spelling.startsWith("\\\\fixture-host\\")) return spelling;
+  const syncRealpath = vi.spyOn(fs.realpathSync, "native").mockImplementation((path, options) => {
+    if (isFixtureShare(path)) {
+      probes(path);
+      throw new Error("Expected an asynchronous share probe");
+    }
     return realpathNative(path, options);
   });
-  const stat = vi.mocked(fs.statSync).mockImplementation((path, options) => {
-    const spelling = win32.normalize(String(path)).replace(/\\$/u, "");
-    if (spelling.startsWith("\\\\fixture-host\\")) {
-      return { isDirectory: () => true, dev: 1n, ino: spelling === root ? 7n : 8n } as fs.BigIntStats;
-    }
-    return statSync(path, options);
+  const lookupStarted = deferred<void>();
+  const lookup = deferred<boolean>();
+  const realpath = vi.mocked(fsPromises.realpath).mockImplementation(async (path, options) => {
+    if (!isFixtureShare(path)) return actual.realpath(path, options);
+    probes(path);
+    lookupStarted.resolve();
+    if (!(await lookup.promise)) throw new Error("Share unavailable");
+    return shareSpelling(path);
+  });
+  const stat = vi.mocked(fsPromises.stat).mockImplementation(async (path, options) => {
+    if (!isFixtureShare(path)) return actual.stat(path, options);
+    probes(path);
+    return { isDirectory: () => true, dev: 1n, ino: shareSpelling(path) === root ? 7n : 8n } as fs.BigIntStats;
   });
   try {
     const input = { title: "Review", templateId: TUPLE.templateId, projectRoot: root };
+    const launch = { ...TUPLE, projectRoot: root };
+    const add = handler(WORK_BOARD.add);
+    const gestureRequired = { status: "invalid", reason: "user-gesture-required" };
+    await expect(add(event, input, launch)).resolves.toEqual(gestureRequired);
+    const wrongReceipt = await captureWorkBoardTestGesture(handler, event, WORK_BOARD.add, { ...input, title: "Changed" }, launch);
+    await expect(add(event, input, launch, wrongReceipt)).resolves.toEqual(gestureRequired);
+    expect(probes).not.toHaveBeenCalled();
+
+    const pending = decide(WORK_BOARD.add, event, input, launch);
+    expect(await Promise.race([lookupStarted.promise, pending])).toBeUndefined();
+    probes.mockClear();
+    await expect(add(event, input, launch)).resolves.toEqual(gestureRequired);
+    expect(probes).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+    lookup.resolve(false);
+    await expect(pending).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
+
+    realpath.mockImplementation(async (path, options) =>
+      isFixtureShare(path) ? shareSpelling(path) : actual.realpath(path, options));
     for (const projectRoot of [differentCase, otherShare]) {
       await expect(decide(WORK_BOARD.add, event, input, { ...TUPLE, projectRoot })).resolves.toEqual({ status: "invalid", reason: "invalid-input" });
     }
@@ -334,8 +367,10 @@ it.runIf(process.platform === "win32")("creates and runs only in the verified di
       approvalSurface: event.sender,
     });
   } finally {
+    lookup.resolve(false);
     stat.mockReset();
-    realpath.mockRestore();
+    realpath.mockReset();
+    syncRealpath.mockRestore();
     projectSettings.mockRestore();
   }
 });
