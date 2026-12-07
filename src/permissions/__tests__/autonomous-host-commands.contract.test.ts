@@ -28,5 +28,6 @@ it("scopes every attendance consumer of the autonomous host flag to the ordinary
   );
   const manager = references.get("src/permissions/permission-manager.ts");
   expect(manager).toMatch(/const ordinaryHost = [^;]+&& isOrdinaryHostShellPlan\(hostPlan\);/);
-  expect(manager).toMatch(/ordinaryHost && turnExtensionPolicyContext\.getStore\(\)\?\.autonomousHostCommands === true/);
+  expect(manager).toMatch(/const turnPolicy = turnExtensionPolicyContext\.getStore\(\);/);
+  expect(manager).toMatch(/ordinaryHost && turnPolicy\?\.autonomousHostCommands === true/);
 });

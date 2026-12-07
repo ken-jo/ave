@@ -406,7 +406,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           { id: "agent-message", context: { trustOrigin: "agent-message" } },
           { id: "tailnet", context: { trustOrigin: "tailnet-surface" } },
           { id: "bridge", context: { trustOrigin: "platform-bridge" } },
-          { id: "owner-unattended", context: { ownerUnattended: true } },
           { id: "remote", context: { remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
         ] as const;
         for (const entry of blockedCases) {
@@ -480,7 +479,34 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(execute).toHaveBeenCalledTimes(2);
         setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: testRoot, sid: "S-1-5-21-1" });
 
+        expect(cards).toHaveLength(2);
+      }
+      if (headless && pattern.startsWith("GitBashPrefix")) {
+        const hasRecipient = vi.spyOn(gate, "hasToolApprovalRecipient");
+        const routine = { allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true } as const;
+        const executeBefore = execute.mock.calls.length;
+        const cardsBefore = cards.length;
+
+        hasRecipient.mockReturnValue(true);
+        const [ownerAway] = await run("owner-away-attended", command, { ownerUnattended: true });
+        const [routineWake] = await turnExtensionPolicyContext.run(routine, () => run("routine-attended", command));
+        expect(ownerAway?.is_error).toBe(true);
+        expect(routineWake?.is_error).toBe(true);
+        expect(cards).toHaveLength(cardsBefore + 2);
+        expect(execute).toHaveBeenCalledTimes(executeBefore);
+
+        hasRecipient.mockReturnValue(false);
+        const [ownerAwaySaved] = await run("owner-away-detached", command, { ownerUnattended: true });
+        const [routineSaved] = await turnExtensionPolicyContext.run(routine, () => run("routine-detached", command));
+        expect(ownerAwaySaved?.is_error).toBeUndefined();
+        expect(routineSaved?.is_error).toBeUndefined();
+        expect(cards).toHaveLength(cardsBefore + 2);
+        expect(execute).toHaveBeenCalledTimes(executeBefore + 2);
+        hasRecipient.mockRestore();
+      }
+      if (headless) {
         // Exercise the real tool and launch handoff, then intercept process creation.
+        const cardsBefore = cards.length;
         executeShell.mockRestore();
         const spawnFailure = "fixture stopped process creation";
         const originalSpawn = childProcess.spawn;
@@ -495,7 +521,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           const [attempted] = await run("headless-spawn", command, context);
           expect(attempted?.content).toContain(spawnFailure);
           expect(spawn.mock.calls.filter(([file, args]) => file === interpreter || Array.isArray(args) && args.includes(interpreter))).toHaveLength(1);
-          expect(cards).toHaveLength(2);
+          expect(cards).toHaveLength(cardsBefore);
         } finally {
           spawn.mockRestore();
         }
