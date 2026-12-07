@@ -110,12 +110,7 @@ export function loadHookConfig(
   };
 }
 
-// Consent can defer the executable while measuring its operands, then supply the bounded image digest.
-export function hashHookCommandFiles(
-  command: readonly string[],
-  configDir: string,
-  options?: { executable?: { target: string; digest: string }; operandDigests?: ReadonlyMap<string, string> },
-): { hash: string; operandsHash?: string; files: string[]; errors: string[] } {
+export function hashHookCommandFiles(command: readonly string[], configDir: string): { hash: string; files: string[]; errors: string[] } {
   return withLocalityDecision(() => {
     const hasher = createHash("sha256");
     hasher.update(JSON.stringify(command));
@@ -128,7 +123,6 @@ export function hashHookCommandFiles(
       return { hash: hasher.digest("hex"), files: [], errors: ["configuration directory cannot be resolved"] };
     }
     hasher.update("\0cwd\0").update(trustAnchorKey(cwd));
-    const operandsHasher = options && hasher.copy();
     const nativeWindows = windowsObligationsApply();
     const operands = command.flatMap((raw, index) => {
       if (raw.startsWith("-")) return [];
@@ -139,10 +133,8 @@ export function hashHookCommandFiles(
       if (nativeWindows && !executable && /^[a-z][a-z0-9+.-]+:\/\//iu.test(token)) return [];
       return [{ index, candidate: pathResolve(cwd, token), executable }];
     });
-    const executableDeferred = options !== undefined && options.executable === undefined && options.operandDigests === undefined;
-    const measuredOperands = executableDeferred ? operands.filter(operand => !operand.executable) : operands;
-    const windowsPaths = nativeWindows ? admitWindowsLookupPaths(measuredOperands.map(operand => operand.candidate), "preview") : undefined;
-    for (const { index, candidate, executable } of measuredOperands) {
+    const windowsPaths = nativeWindows ? admitWindowsLookupPaths(operands.map(operand => operand.candidate), "preview") : undefined;
+    for (const { index, candidate, executable } of operands) {
       try {
         const admitted = windowsPaths?.get(candidate);
         if (windowsPaths !== undefined && admitted === undefined) throw new Error("Hook operand could not be admitted");
@@ -152,20 +144,8 @@ export function hashHookCommandFiles(
           if (executable) errors.push("hook executable is not a regular file");
           continue;
         }
-        const image = executable ? options?.executable : undefined;
-        if (image !== undefined && trustAnchorKey(image.target) !== trustAnchorKey(target)) {
-          throw new Error("Hook executable changed during evidence collection");
-        }
-        const measuredDigest = image?.digest ?? options?.operandDigests?.get(target);
-        if (options?.operandDigests !== undefined && measuredDigest === undefined) {
-          throw new Error("Hook operand evidence is unavailable");
-        }
-        const digest = measuredDigest === undefined
-          ? createHash("sha256").update(readFileSync(target)).digest()
-          : Buffer.from(measuredDigest, "hex");
-        const anchor = `\0file:${index}\0${trustAnchorKey(candidate)}\0${trustAnchorKey(target)}\0`;
-        hasher.update(anchor).update(digest);
-        if (!executable) operandsHasher?.update(anchor).update(digest);
+        const bytes = readFileSync(target);
+        hasher.update(`\0file:${index}\0`).update(trustAnchorKey(candidate)).update("\0").update(trustAnchorKey(target)).update("\0").update(createHash("sha256").update(bytes).digest());
         files.add(target);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -174,11 +154,8 @@ export function hashHookCommandFiles(
         hasher.update(`\0unreadable:${index}\0`);
       }
     }
-    if (files.size === 0 && !executableDeferred) errors.push("command has no regular-file trust anchor");
-    return {
-      hash: hasher.digest("hex"), files: [...files], errors,
-      ...(operandsHasher && { operandsHash: operandsHasher.digest("hex") }),
-    };
+    if (files.size === 0) errors.push("command has no regular-file trust anchor");
+    return { hash: hasher.digest("hex"), files: [...files], errors };
   });
 }
 

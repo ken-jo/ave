@@ -50,7 +50,6 @@ import { hookEventName, hookJsonInput } from "./hook-contract.js";
 import { isRecord } from "../shared/is-record.js";
 import { MAX_HOOK_CONTEXT_CHARS } from "./script-hook-types.js";
 import { runHttpHook, type HttpHookDefinition, type HttpHookRuntime } from "./http-hook-runner.js";
-import { hashHookCommandFiles } from "./hook-config-trust.js";
 import type { HookCommandAuthorizer } from "./hook-command-policy.js";
 import { containerHolderStopMs, MAX_TIMER_DELAY_MS } from "../shared/tool-timeout-policy.js";
 import { dirname, extname, isAbsolute, resolve } from "node:path";
@@ -80,17 +79,18 @@ function hookFileState(stat: BigIntStats): string {
 
 const MAX_HOOK_FILE_EVIDENCE_BYTES = 256n * 1024n * 1024n;
 
-interface HookExecutableEvidence { target: string; file: string; digest: string }
+interface BoundHookFile { target: string; file: string }
 
-async function readHookFileEvidence(target: string, signal?: AbortSignal, expectedFile?: string): Promise<{ file: string; digest: string } | undefined> {
+async function readHookFileEvidence(path: string, bound: BoundHookFile, signal?: AbortSignal) {
   try {
     signal?.throwIfAborted();
-    const handle = await openReadOnlyFile(target, { nonblocking: true });
+    if (!hookFileStillMatches(path, bound)) return undefined;
+    const handle = await openReadOnlyFile(path, { nonblocking: true });
     try {
       const initial = await handle.stat({ bigint: true });
       if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_FILE_EVIDENCE_BYTES) return undefined;
       const file = hookFileState(initial);
-      if (expectedFile !== undefined && file !== expectedFile) return undefined;
+      if (file !== bound.file) return undefined;
       const size = Number(initial.size);
       const hash = createHash("sha256");
       const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -103,7 +103,7 @@ async function readHookFileEvidence(target: string, signal?: AbortSignal, expect
         offset += bytesRead;
       }
       if (hookFileState(await handle.stat({ bigint: true })) !== file) return undefined;
-      return { file, digest: hash.digest("hex") };
+      return { ...bound, digest: hash.digest("hex") };
     } finally {
       await handle.close();
     }
@@ -112,36 +112,48 @@ async function readHookFileEvidence(target: string, signal?: AbortSignal, expect
   }
 }
 
-async function hookExecutableEvidence(executable: string | null, signal?: AbortSignal): Promise<HookExecutableEvidence | undefined> {
-  if (executable === null || !isAbsolute(executable)) return undefined;
-  // An extensionless Windows spawn may select an image with a suffix.
-  if (process.platform === "win32" && extname(executable) === "") return undefined;
+function bindHookFile(path: string): BoundHookFile | undefined {
   try {
-    const initialEvidence = withLocalityDecision(() => {
-      const route = admitLocalRoute(executable);
+    return withLocalityDecision(() => {
+      const route = admitLocalRoute(path);
       const target = localFs.realpathNative(route.verdict);
-      const initial = localFs.statBigint(route.verdict);
-      if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_FILE_EVIDENCE_BYTES) return undefined;
-      return { target, file: hookFileState(initial) };
+      const stat = localFs.statBigint(route.verdict);
+      if (!stat.isFile() || stat.ino === 0n || stat.size > MAX_HOOK_FILE_EVIDENCE_BYTES) return undefined;
+      return { target, file: hookFileState(stat) };
     });
-    if (initialEvidence === undefined) return undefined;
-    const { target, file } = initialEvidence;
-    const evidence = await readHookFileEvidence(target, signal, file);
-    return evidence && { target, ...evidence };
   } catch {
     return undefined;
   }
 }
-function hookExecutableStillMatches(executable: string, evidence: HookExecutableEvidence): boolean {
-  try {
-    return withLocalityDecision(() => {
-      const route = admitLocalRoute(executable);
-      return localFs.realpathNative(route.verdict) === evidence.target
-        && hookFileState(localFs.statBigint(route.verdict)) === evidence.file;
-    });
-  } catch {
-    return false;
-  }
+
+function hookFileStillMatches(path: string, bound: BoundHookFile): boolean {
+  const current = bindHookFile(path);
+  return current?.target === bound.target && current.file === bound.file;
+}
+
+async function hookDeclineEvidence(
+  executable: string | null,
+  script: string | undefined,
+  dependencies: readonly string[],
+  cwd: string,
+  signal?: AbortSignal,
+) {
+  // Extensionless Windows launches can select a different image.
+  if (executable === null || !isAbsolute(executable) || extname(executable) === "" || script === undefined) return undefined;
+
+  const boundExecutable = bindHookFile(executable);
+  const boundScript = bindHookFile(script);
+  if (!boundExecutable || !boundScript) return undefined;
+  const scriptKey = caseFoldForMatch(boundScript.target);
+  const executableKey = caseFoldForMatch(boundExecutable.target);
+  const dependencyKeys = dependencies.map(file => caseFoldForMatch(resolve(cwd, file)));
+  if (!dependencyKeys.includes(scriptKey) || dependencyKeys.some(file => file !== scriptKey && file !== executableKey)) return undefined;
+
+  const image = await readHookFileEvidence(executable, boundExecutable, signal);
+  if (!image) return undefined;
+  const scriptEvidence = await readHookFileEvidence(script, boundScript, signal);
+  if (!scriptEvidence || !hookFileStillMatches(executable, boundExecutable) || !hookFileStillMatches(script, boundScript)) return undefined;
+  return { executable: image, script: scriptEvidence };
 }
 
 export interface RunOneHookOptions {
@@ -378,7 +390,8 @@ export async function runOneHookScript(
   let spawnArgs: string[];
   let spawnEnv: NodeJS.ProcessEnv;
   let shellFlavor: string | undefined;
-  if (!confinement && isLegacyShellScript(runnable.command)) {
+  const legacyScript = !confinement && isLegacyShellScript(runnable.command);
+  if (legacyScript) {
     let shell;
     try {
       shell = resolveShell();
@@ -495,34 +508,19 @@ export async function runOneHookScript(
               const key = pluginHookStartKey(extensionPluginId, runnable.id);
               const owner = runnable.pluginOwner;
               const explicitCommand = /[\\/]/u.test(spawnCmd);
-              // A legacy script is an operand of its interpreter even though it occupies argv[0].
-              const explicitImage = explicitCommand && !isLegacyShellScript(runnable.command);
-              const initialFiles = hashHookCommandFiles(runnable.command, cwd, explicitImage ? {} : undefined);
               ordinaryExecutable = explicitCommand ? spawnCmd : findHostProgram(spawnCmd, spawnEnv);
-              const executable = await hookExecutableEvidence(ordinaryExecutable, abortSignal);
-              const operandDigests = new Map<string, string>();
-              if (executable !== undefined && initialFiles.errors.length === 0) {
-                for (const target of initialFiles.files) {
-                  const evidence = await readHookFileEvidence(target, abortSignal);
-                  if (evidence === undefined) break;
-                  operandDigests.set(target, evidence.digest);
-                }
-              }
+              // An extra argument can name another file. Only the single script form is eligible.
+              const scriptArgument = legacyScript ? runnable.command[0] : spawnArgs.length === 1 ? spawnArgs[0] : undefined;
+              const script = scriptArgument && !scriptArgument.startsWith("-")
+                && /\.(?:[cm]?js|sh|py|ps1|rb|pl|lua)$/iu.test(scriptArgument)
+                ? resolve(cwd, scriptArgument) : undefined;
+              const files = await hookDeclineEvidence(ordinaryExecutable, script, runnable.fileDependencies ?? [], cwd, abortSignal);
               abortSignal?.throwIfAborted();
-              const files = executable === undefined || operandDigests.size !== initialFiles.files.length ? undefined
-                : hashHookCommandFiles(runnable.command, cwd, { executable: explicitImage ? executable : undefined, operandDigests });
-              const operandsMatch = explicitImage
-                ? files?.operandsHash !== undefined && files.operandsHash === initialFiles.operandsHash
-                : files?.hash === initialFiles.hash;
               const identity = extensionStartIdentity({
                 pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd,
                 spawnEnv, declaredEnv: runnable.env ?? {},
                 owner: owner && { generationId: owner.generationId, pluginVersion: owner.pluginVersion, fingerprint: owner.fingerprint },
-                // Only reuse a decline if the hook files stayed current throughout the image read.
-                files: files?.errors.length === 0 && initialFiles.errors.length === 0 && operandsMatch
-                  && executable !== undefined && ordinaryExecutable !== null && hookExecutableStillMatches(ordinaryExecutable, executable)
-                  ? { commandFiles: files.hash, executable }
-                  : randomUUID(),
+                files: files ?? randomUUID(),
               });
               const authority = await requestExtensionStartConsent({ key, identity, kind: "plugin-hook",
                 label: `${extensionPluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
