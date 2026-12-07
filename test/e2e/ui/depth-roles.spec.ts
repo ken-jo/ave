@@ -158,6 +158,8 @@ test.describe("depth roles at runtime", () => {
     for (const [mode, scheme] of [["light", "github-light"], ["dark", "github-dark"]] as const) {
       await applyScheme(page, mode, scheme);
       await page.getByTestId("composer-textarea").first().waitFor();
+      // (c) must have something to check: the seeded goal chip is on the chat.
+      await page.getByTestId("session-goal-panel").waitFor();
       expect(await census(page), `${scheme} chat`).toEqual({ a: [], b: [], c: [], e: [] });
 
       await page.getByTestId("toolbar-work-board").click();
