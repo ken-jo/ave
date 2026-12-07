@@ -468,7 +468,14 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect((await fire()).failureReason).toBeUndefined();
   });
 
-  it.each([TARGET, undefined])("gives one no-approver notice per refused call and leaves the fire needing attention (chat %s)", async (targetSessionId) => {
+  it.each([
+    { targetSessionId: TARGET, locale: "en", editRule: "Edit rule", approval: "persistent project approval", shellRule: "project allow rule", attended: "attended session" },
+    { targetSessionId: undefined, locale: "ko", editRule: "편집 규칙", approval: "영구 승인", shellRule: "프로젝트 허용 규칙", attended: "승인할 수 있는 세션" },
+  ] as const)("gives one localized remedy per refused call and leaves the fire needing attention ($locale)", async ({ targetSessionId, locale, editRule, approval, shellRule, attended }) => {
+    await loadLocaleMessages(locale);
+    const previousLocale = getLocale();
+    setLocale(locale);
+    onTestFinished(() => { setLocale(previousLocale); });
     const loop = {
       ...makeLoop(), loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET),
       runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
@@ -482,8 +489,13 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
     const result = await engine.runRoutine({ id: "linked", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
-    const notice = t("be_executor.headlessNoApprover");
-    expect(result.summary).toBe(`Finished\n${notice}\n${notice}`);
+    const editNotice = t("be_executor.headlessEditNoApprover");
+    const shellNotice = t("be_executor.headlessShellNoApprover");
+    expect(result.summary).toBe(`Finished\n${editNotice}\n${shellNotice}`);
+    expect(editNotice).toContain(editRule);
+    expect(editNotice).toContain(approval);
+    expect(shellNotice).toContain(shellRule);
+    expect(shellNotice).toContain(attended);
     expect(result.failureReason).toBe("routine-approval-needed");
   });
 

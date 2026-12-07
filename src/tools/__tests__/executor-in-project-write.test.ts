@@ -470,7 +470,7 @@ describe("checkpointed project file writes", () => {
     const results = await turn(() => run("write_file", { path, content: "no" }, { permissionContext: { trustOrigin: "user-keyboard", headless: true }, callbacks: { onToolEnd } }));
     expect(results[0].is_error).toBe(true);
     // The routine summary and a paired recipient get the no-approver notice from this marker.
-    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("write_file", expect.any(String), true, expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("write_file", t("be_executor.headlessEditNoApprover"), true, expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
     expect(requestAndWait).not.toHaveBeenCalled();
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
   });

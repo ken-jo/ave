@@ -1,5 +1,5 @@
 import { HEADLESS_HOST_RULE_REQUIRED_CODE } from "../permissions/decision-pipeline.js";
-import type { ToolCallMeta } from "../tools/executor-contract.js";
+import { headlessNoApproverNotice } from "../tools/headless-denial-notice.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 /**
  * RoutineEngine — routine execution engine.
@@ -352,11 +352,16 @@ export class RoutineEngine {
       observeRoutineSession(sessionId);
       let summary = "";
       let failureReason: string | undefined;
-      const skippedHostCalls = new Map<string, NonNullable<ToolCallMeta["hostDenial"]>>();
+      const skippedHostCalls = new Map<string, string>();
+      let needsApproval = false;
       try {
         const result = await loop.runTurn(input.prePrompt, {
-          onToolEnd: (_name, _result, isError, meta) => {
-            if (isError && meta.hostDenial && !skippedHostCalls.has(meta.toolUseId)) skippedHostCalls.set(meta.toolUseId, meta.hostDenial);
+          onToolEnd: (name, _result, isError, meta) => {
+            if (!isError || !meta.hostDenial || skippedHostCalls.has(meta.toolUseId)) return;
+            if (meta.hostDenial === "no-approver") needsApproval = true;
+            const notice = meta.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE
+              ? t("be_executor.headlessHostRuleRequired") : headlessNoApproverNotice(name, meta.source);
+            skippedHostCalls.set(meta.toolUseId, notice);
           },
         }, input.signal, {
           inputOrigin: "plugin-emitted",
@@ -370,10 +375,8 @@ export class RoutineEngine {
         if (input.targetSessionId) failureReason = errorMessage(err);
       }
 
-      const denials = [...skippedHostCalls.values()];
-      failureReason = routineFailureWithHostDenial(failureReason, denials.includes("no-approver"));
-      const notices = denials.map((denial) => denial === HEADLESS_HOST_RULE_REQUIRED_CODE
-        ? t("be_executor.headlessHostRuleRequired") : t("be_executor.headlessNoApprover"));
+      failureReason = routineFailureWithHostDenial(failureReason, needsApproval);
+      const notices = [...skippedHostCalls.values()];
       return {
         routineId: input.id,
         trigger: input.trigger,

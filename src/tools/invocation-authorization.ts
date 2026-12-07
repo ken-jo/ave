@@ -47,6 +47,7 @@ import {
 } from "../shared/chat-origin.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { t } from "../i18n/index.js";
+import { headlessNoApproverNotice } from "./headless-denial-notice.js";
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
@@ -255,7 +256,9 @@ export async function authorizeToolInvocation(
     } = {},
   ): Promise<ToolResult> {
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    callbacks?.onToolEnd?.(toolUse.name, message, true, endMeta, undefined, durationMs);
+    const notice = endMeta.hostDenial === "no-approver" && permission.reason === NO_APPROVER_MESSAGE &&
+      permission.reasonCode !== RULE_ASK_NO_APPROVER_CODE ? headlessNoApproverNotice(toolUse.name, source, message) : message;
+    callbacks?.onToolEnd?.(toolUse.name, notice, true, endMeta, undefined, durationMs);
     await auditCurrentToolCall(
       sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
       permission, Infinity, invocationPermissionContext, invocationCategory, executionCwd,

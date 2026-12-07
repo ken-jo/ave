@@ -1014,6 +1014,8 @@ export const en = {
   "be_executor.denialSensitivePathPermanent": "This path is protected in every session and no authorization makes it readable. Do not ask the user to grant it; work from a copy they have placed inside an authorized directory.",
   "be_executor.metaToolAskOverrideReason": "meta tool decisionOverride='ask' — user confirmation required",
   "be_executor.headlessHostRuleRequired": "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.",
+  "be_executor.headlessShellNoApprover": "Nobody can approve this shell request. Do not retry. Run it in an attended session or save a matching project allow rule for an eligible command.",
+  "be_executor.headlessEditNoApprover": "Nobody can approve this file edit. Do not retry. For eligible project paths, save a matching Edit rule or grant persistent project approval in an attended session.",
   "be_executor.headlessNoApprover": "This action needs approval. Run it in an attended session or add an applicable allow rule in Settings > Permissions > Permission rules.",
   "be_executor.permBlockDeny": "[Permission blocked] Tool '{name}' ({source}, trust:{trust}) — {reason}",
   "be_executor.permBlockHeadlessDeny": "[Permission blocked — headless] Tool '{name}' ({source}) — {reason}",
