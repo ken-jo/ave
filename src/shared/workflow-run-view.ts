@@ -16,6 +16,9 @@ export interface WorkflowRunPinView {
   runId: string;
   pin: TemplateVersionPin;
   startedAt: string;
+  /** Present when a schedule fired the run: the schedule (routine id) and the fire it belongs to. The routine records the same fire
+   * as one of its runs, so a count over both reads this to count it once. */
+  schedule?: { routineId: string; firedAt: string };
 }
 
 export interface WorkflowStageActivity {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { clearComposerDrafts, parkComposerDraft, takeComposerDraft } from "../composer-draft-store.js";
+import { clearComposerDrafts, offerComposerText, parkComposerDraft, takeComposerDraft } from "../composer-draft-store.js";
 
 beforeEach(clearComposerDrafts);
 describe("composer draft provenance", () => {
@@ -30,4 +30,20 @@ describe("composer draft provenance", () => {
     expect(takeComposerDraft("b")).toEqual({ text: "Other draft", pendingAppDrafts: [{ text: "Other", appSource: "app:third" }] });
   });
 
+});
+
+describe("offerComposerText", () => {
+  it("lands offered text in an empty composer", () => {
+    expect(offerComposerText({ text: "" }, "Pick up where we left off.")).toEqual({ draft: { text: "Pick up where we left off." }, filled: true });
+  });
+
+  it("never replaces a draft the user left, typed or parked, nor a pending app suggestion", () => {
+    parkComposerDraft("x", "half-written question", "app:fixture");
+    const parked = takeComposerDraft("x");
+    expect(offerComposerText(parked, "Pick up where we left off.")).toEqual({ draft: parked, filled: false });
+    const typed = { text: "my own words" };
+    expect(offerComposerText(typed, "Pick up where we left off.").draft).toBe(typed);
+    const pending = { text: "", pendingAppDrafts: [{ text: "Suggested", appSource: "app:fixture" }] };
+    expect(offerComposerText(pending, "Pick up where we left off.")).toEqual({ draft: pending, filled: false });
+  });
 });

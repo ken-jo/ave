@@ -1,3 +1,4 @@
+import { useFocusOnce } from "./hooks/use-focus-once.js";
 import { indexTurnSummaries } from "./utils/index-turn-summaries.js";
 import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
 import { chatSurface } from "./components/chat-surface.js";
@@ -185,7 +186,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   const {
     entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
-    hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix,
+    hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
     searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget, autoCompactEnabled,
     tpmLimit, tpmPct,
@@ -467,12 +468,12 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     setQuestion(task.prompt);
     requestAnimationFrame(() => composerRef.current?.focus());
   }, [setQuestion]);
-  // A fix chat opens with its request already in the composer, so the cursor goes there for the user to add the correction.
-  useEffect(() => {
-    if (!memoryFix) return;
-    const frame = requestAnimationFrame(() => composerRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [memoryFix]);
+  // A fix chat opens with its request already in the composer, so the cursor goes there for the user to add the correction, once:
+  // a remount (split, maximise) does not take the caret back.
+  useFocusOnce(memoryFix, () => composerRef.current?.focus());
+  // Text offered from outside the composer (the project home's continue-chat start) puts the caret here, whether it landed or
+  // the user's own draft was kept; once, as above.
+  useFocusOnce(composerFocusRequest, () => composerRef.current?.focus());
 
   // Single-click reuses an ephemeral preview; double-click pins a durable tab.
   const routeActivity = useCallback((target: string, web: boolean, mode: "ephemeral" | "pinned") => {

@@ -1,3 +1,4 @@
+import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { conversationDeleteError } from "./utils/conversation-delete-error.js";
@@ -32,10 +33,7 @@ import { MemoryView } from "./components/MemoryView.js";
 import { MemoryViewWin32 } from "./components/MemoryViewWin32.js";
 import { SchedulePanel } from "./components/schedule/SchedulePanel.js";
 import { WorkBoardPanel, type WorkBoardRequest } from "./components/WorkBoardPanel.js";
-import { ProjectHomeView } from "./components/ProjectHomeView.js";
-import { HomeRoutineCard } from "./components/project-home/HomeRoutineCard.js";
-import { HomeRecentChats, recentChats } from "./components/project-home/HomeRecentChats.js";
-import { HomeWorkApprovals } from "./components/project-home/HomeWorkApprovals.js";
+import { HomeDashboard } from "./components/project-home/HomeDashboard.js";
 import { workApprovalActions } from "./components/work-approvals/approval-actions.js";
 import { StarredView } from "./components/StarredView.js";
 import { SettingsInlineView } from "./SettingsInlineView.js";
@@ -178,7 +176,7 @@ export function App() {
   const chatGroupSessions = useMemo(() => new ChatGroupSessionRegistry(), []);
 
   // The conversation list belongs to the window, independently of tile sessions.
-  const { sessions, sessionsLoaded, hiddenRoots, hasArchived, visibleSurfaceIds, refreshSessions, configureSessions } = useSessionList(api);
+  const { sessions, sessionsLoaded, sessionsLoadFailed, hiddenRoots, hasArchived, visibleSurfaceIds, refreshSessions, configureSessions } = useSessionList(api);
 
   // Window-scoped toasts subscribe before plugin auth can emit them.
   const {
@@ -379,6 +377,10 @@ export function App() {
 
   const [pendingSessionDrop, setPendingSessionDrop] =
     useState<{ chatGroupId: string; sessionId: string } | null>(null);
+  // Text offered to a reopened conversation's composer (the home's latest-chat start), once a tile holds that conversation: the
+  // tile restores the conversation's own parked draft as it switches, and an offer never replaces a draft the user left.
+  // Dropped once the tiles change without that conversation (settleComposerOffer), so it never reaches a later visit.
+  const [pendingComposerText, setPendingComposerText] = useState<PendingComposerOffer | null>(null);
   // New Chat with an opening draft beside a busy tile: started in the adopted tile once it publishes its handle.
   const [pendingNewChatOpening, setPendingNewChatOpening] = useState<{
     chatGroupId: string;
@@ -499,6 +501,20 @@ export function App() {
     if (deliver()) return;
     return chatGroupSessions.subscribe(chatGroupId, () => { deliver(); });
   }, [pendingSessionDrop, chatGroupSessions]);
+
+  const tileSessionsRef = useRef(tileSessions);
+  tileSessionsRef.current = tileSessions;
+  useEffect(() => {
+    if (!pendingComposerText) return;
+    const settled = settleComposerOffer(pendingComposerText, tileSessions);
+    if (settled.kind === "wait") return;
+    if (settled.kind === "offer") {
+      const tile = chatGroupSessions.read(settled.chatGroupId);
+      if (!tile) return;
+      tile.offerComposerText(pendingComposerText.text);
+    }
+    setPendingComposerText(null);
+  }, [pendingComposerText, tileSessions, chatGroupSessions]);
 
   useEffect(() => {
     if (!pendingNewChatOpening) return;
@@ -1118,7 +1134,7 @@ export function App() {
   }, [mainSurfaces.surfaces, navigateToLocation, settingsTab, statusPushToast, t]);
 
   // New Chat is set up further down, with the conversation tiles it starts in.
-  const handleNewChatRef = useRef<((project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => Promise<void>) | undefined>(undefined);
+  const handleNewChatRef = useRef<((project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => Promise<boolean>) | undefined>(undefined);
   /** A launcher opens its surface in `project` (case 11–13): a new terminal starts in the project folder. */
   const launchInProject = useCallback((kind: SidebarLaunchKind, project: ProjectIdentity) => {
     if (kind === "chat") {
@@ -1787,12 +1803,13 @@ export function App() {
     return true;
   }, [streaming, resolveKnownProject, activeProject, defaultWorkspaceProject, focusedSession, followProject, setActiveView, t]);
 
-  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => {
+  /** Resolves whether the new chat opened: false when it was refused (at the pane ceiling, or the tile could not start one). */
+  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
     const nextProject = resolveKnownProject(projectIdentityFromPayload(project)) ?? activeProject ?? defaultWorkspaceProject;
     if (streaming) {
       // New Chat beside a busy tile adopts another group; at the ceiling it refuses without changing the current conversation.
       const adopted = adoptGroupBeside(chatGroupsRef.current.focusedId, "alone");
-      if (adopted === null) return;
+      if (adopted === null) return false;
       // Hydrate the tile under its requested project; update the window project only after chatNew succeeds.
       if (nextProject) {
         setFreshProjectByGroup((current) => new Map(current).set(adopted, nextProject));
@@ -1805,15 +1822,16 @@ export function App() {
         });
       }
       setActiveView("home");
-      return;
+      return true;
     }
     // Start chatNew on the focused tile's loop and reset that tile's transcript.
     const started = await focusedSession.startNewChat(nextProject
       ? { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName }
       : undefined, opening);
-    if (!started) return;
+    if (!started) return false;
     followProject(nextProject?.projectRoot);
     setActiveView("home");
+    return true;
   }, [
     activeProject, adoptGroupBeside, defaultWorkspaceProject, focusedSession, followProject,
     resolveKnownProject, setActiveView, streaming,
@@ -1941,7 +1959,7 @@ export function App() {
       buildQuickActions({
         setActiveView: handleViewSelect,
         openSettings: onOpenSettings,
-        handleNewChat,
+        handleNewChat: async () => { await handleNewChat(); },
         openNewSurface: (view) => showInstanceView(chatGroupsRef.current.focusedId, view, true),
         pluginViews,
         locale,
@@ -2259,8 +2277,11 @@ export function App() {
     }
 
     if (view === "project-home") {
+      const homeSelection = projectSelection.selection;
       return viewPane("project-home", (
-        <ProjectHomeView
+        <HomeDashboard
+          api={api}
+          scope={homeSelection?.kind === "all" ? { kind: "all" } : activeProject ? { kind: "root", project: activeProject } : undefined}
           project={activeProject}
           projects={workspaceProjects}
           projectName={projectDisplayName}
@@ -2273,35 +2294,36 @@ export function App() {
           onOpenView={handleViewSelect}
           onNewChat={() => { void handleNewChat(); }}
           onNewWorkItem={() => requestWorkBoard({ kind: "create" })}
-          workApprovals={(
-            <HomeWorkApprovals
-              api={api}
-              project={activeProject ?? defaultWorkspaceProject}
-              allProjects={projectSelection.selection?.kind === "all"}
-              actions={homeApprovalActions}
-              onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
-            />
-          )}
-          recentChats={(period) => (
-            <HomeRecentChats
-              loaded={sessionsLoaded}
-              chats={recentChats({ sessions, project: activeProject, projects: workspaceProjects, period, now: new Date() })}
-              onOpenSession={(sessionId) => {
-                void (async () => {
-                  const loaded = await handleLoadSessionAndRefresh(sessionId);
-                  if (loaded !== false) closePane();
-                })();
-              }}
-            />
-          )}
-          routines={(
-            <HomeRoutineCard
-              api={api}
-              projectRoot={activeProject?.projectRoot}
-              onOpenRoutine={openRoutine}
-              onOpenSchedule={() => handleViewSelect("routines")}
-            />
-          )}
+          approvalsProject={activeProject ?? defaultWorkspaceProject}
+          approvalActions={homeApprovalActions}
+          onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
+          sessions={sessions}
+          sessionsLoaded={sessionsLoaded}
+          sessionsLoadFailed={sessionsLoadFailed}
+          onOpenSession={(sessionId) => {
+            void (async () => {
+              const loaded = await handleLoadSessionAndRefresh(sessionId);
+              if (loaded !== false) closePane();
+            })();
+          }}
+          onStartChat={(text) => handleNewChat(undefined, { draft: text })}
+          onContinueChat={(sessionId, draft) => {
+            void (async () => {
+              const loaded = await handleLoadSessionAndRefresh(sessionId);
+              if (loaded === false) {
+                setPendingComposerText(null);
+                return;
+              }
+              setPendingComposerText(pendingComposerOffer(sessionId, draft, tileSessionsRef.current));
+              closePane();
+            })();
+          }}
+          onOpenRoutine={openRoutine}
+          onOpenSchedule={() => handleViewSelect("routines")}
+          onOpenWorkItem={openWorkBoardItem}
+          homeSeenAt={projectSelection.homeSeenAt}
+          recordHomeSeen={projectSelection.recordHomeSeen}
+          homeSeenUnreadable={projectSelection.homeSeenUnreadable}
         />
       ));
     }

@@ -95,6 +95,9 @@ export interface ChatGroupSessionHandle {
   loadSession: (sessionId: string) => Promise<boolean>;
   /** Put text in this tile's composer without sending it. */
   prefillComposer: (text: string) => void;
+  /** Offer text to this tile's composer, unsent: it lands only when the composer is empty, and the caret goes there either way.
+   * Resolves whether the text landed (false: the user's own draft was kept). */
+  offerComposerText: (text: string) => boolean;
   /** Stage untrusted app text for the user to send from this composer. */
   stageAppMessage: (text: string, source: string) => void;
   /** Write a system row into this tile's transcript. */
@@ -142,6 +145,7 @@ const EMPTY_CHAT_GROUP_SESSION: ChatGroupSessionHandle = Object.freeze({
   currentSessionProject: {},
   loadSession: async () => false,
   prefillComposer: () => {},
+  offerComposerText: () => false,
   stageAppMessage: () => {},
   appendSystemEntry: () => {},
   startNewChat: async () => false,
@@ -558,6 +562,7 @@ export class ChatGroupSessionRegistry {
       currentSessionProject: handle.currentSessionProject,
       loadSession: async (sessionId: string) => await live()?.loadSession(sessionId) ?? false,
       prefillComposer: (text: string) => live()?.prefillComposer(text),
+      offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),
       appendSystemEntry: (message: string) => live()?.appendSystemEntry(message),
       startNewChat: async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) =>

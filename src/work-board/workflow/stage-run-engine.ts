@@ -2660,17 +2660,28 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       const clean = withoutWorkflowProjection(item);
       if (!runOf || !item.templateId) return clean;
 
+      // The schedule that fired each scheduled run, so a surface that also reads the schedule's own runs counts a fire once.
+      const firedBy = new Map<string, NonNullable<WorkflowRunPinView["schedule"]>>();
+      // Every run of this row a schedule started, kept even when its attachment is gone and the run is not otherwise projected.
+      const scheduled = new Set<string>();
       const read = async (runId: string) => {
         const record = runOf({ id: item.id, runId });
         if (!record || record.pin.templateId !== item.templateId) return null;
         const source = record.runStartedBy;
+        if (source.kind === "schedule-attachment") scheduled.add(record.runId);
+        const attachment = source.kind === "schedule-attachment" ? await deps.attachments.getAttachment(source.attachmentId) : undefined;
         const scope = source.kind !== "schedule-attachment"
           ? source.projectRoot === undefined ? { kind: "all" as const } : { kind: "project" as const, projectRoot: source.projectRoot }
-          : (await deps.attachments.getAttachment(source.attachmentId))?.approvedScope;
+          : attachment?.approvedScope;
+        if (source.kind === "schedule-attachment" && attachment) firedBy.set(record.runId, { routineId: attachment.scheduleId, firedAt: source.firedAt });
         if (!scope) return null;
         if (scope.kind === "all") return item.projectRoot === undefined ? record : null;
         const canonical = deps.resolveProjectRoot(scope.projectRoot);
         return canonical && projectRootEquals(item.projectRoot, canonical) ? record : null;
+      };
+      const scheduleOf = (runId: string) => {
+        const schedule = firedBy.get(runId);
+        return schedule ? { schedule: { ...schedule } } : {};
       };
       const run = item.runId === undefined ? null : await read(item.runId);
       const ids = new Set(
@@ -2679,7 +2690,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       if (item.runId !== undefined) ids.add(item.runId);
       const retained = new Map(await Promise.all([...ids].map(async id => [id, id === item.runId ? run : await read(id)] as const)));
       const pins = [...retained.values()].flatMap((record): WorkflowRunPinView[] =>
-        record ? [{ runId: record.runId, pin: { ...record.pin }, startedAt: record.startedAt }] : []);
+        record ? [{ runId: record.runId, pin: { ...record.pin }, startedAt: record.startedAt, ...scheduleOf(record.runId) }] : []);
+      if (scheduled.size > 0) clean.scheduledRunIds = [...scheduled].sort();
       if (pins.length > 0) clean.workflowRunPins = pins.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || Number(b.runId === item.runId) - Number(a.runId === item.runId));
       const inspected = detail && (detail.runId === undefined ? run : retained.get(detail.runId));
       let inspectedVersion: TemplateVersion | undefined;

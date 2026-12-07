@@ -8,13 +8,15 @@ import { WorkApprovalStack, type WorkApprovalActions, type WorkApprovalStackProp
  * (`useParkedToolApprovals`, for the mode the stack is in), so the home and the board always show one number. The all-projects
  * home opens the stack in its all-projects mode, with every project's parked approvals.
  */
-export function HomeWorkApprovals({ api, project, allProjects, actions, onOpenApproval }: {
+export function HomeWorkApprovals({ api, project, allProjects, actions, onOpenApproval, onCountChange }: {
   api: WorkApprovalStackProps["api"] & Pick<AveApi, "getWorkBoardItem">;
   /** The project the home shows (the default project when none is chosen); undefined until the project list has loaded. */
   project: ProjectIdentity | undefined;
   allProjects: boolean;
   actions: WorkApprovalActions;
   onOpenApproval: (key: string, projectRoot: string | undefined) => void;
+  /** The stack's own count (parked tool approvals included) and its oldest arrival, for the home's recommended starts. */
+  onCountChange?: WorkApprovalStackProps["onCountChange"];
 }) {
   const parked = useParkedToolApprovals(api, project);
   return (
@@ -27,6 +29,7 @@ export function HomeWorkApprovals({ api, project, allProjects, actions, onOpenAp
       showAllProjects={allProjects}
       parkedToolApprovals={parked}
       onOpenApproval={onOpenApproval}
+      onCountChange={onCountChange}
     />
   );
 }

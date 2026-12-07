@@ -79,34 +79,37 @@ describe("ProjectHomeView", () => {
     expect(onNewWorkItem).toHaveBeenCalledTimes(1);
   });
 
-  it("draws the schedule card as given on its plate, and the period control only with the recent chats, which it alone drives", () => {
-    const { rerender } = render(
+  it("lays out option A: the start band beside the recent chats, then 확인 필요, 자리 비운 사이 and 앞으로 24시간, then the routines, then what is open", () => {
+    render(
+      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
+        start={<p>start</p>} recentChats={<p>chats</p>} workApprovals={<p>stack</p>} away={<p>away</p>} nextDay={<p>next</p>} routines={<p>routines</p>} />,
+    );
+    const home = screen.getByTestId("project-home");
+    // The header, then the rows in order; no period control any more (the recent chats are every project's newest).
+    expect([...home.children].map((child) => child.getAttribute("data-testid"))).toEqual([
+      "project-home-header", "project-home-row-start", "project-home-planes", "project-home-routines", "project-home-surfaces",
+    ]);
+    expect(screen.queryByTestId("project-home-period")).toBeNull();
+    expect([...screen.getByTestId("project-home-row-start").children].map((child) => child.textContent)).toEqual(["start", "chats"]);
+    expect([...screen.getByTestId("project-home-planes").children].map((child) => child.textContent)).toEqual(["stack", "away", "next"]);
+    // The rows collapse to one column on a narrow pane: they size by the home's own width, not the window's.
+    expect(home.className).toContain("@container/home");
+    expect(screen.getByTestId("project-home-row-start").className).toContain("grid-cols-1");
+    expect(screen.getByTestId("project-home-row-start").className).toContain("@3xl/home:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]");
+    expect(screen.getByTestId("project-home-planes").className).toContain("@4xl/home:grid-cols-3");
+    for (const id of ["project-home-start", "project-home-recent", "project-home-away", "project-home-next-day", "project-home-routines"]) {
+      expect(screen.getByTestId(id).className).toContain("shadow-(--depth-plane)");
+    }
+  });
+
+  it("draws a row only with something to put in it", () => {
+    render(
       <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
         routines={<p>routines</p>} />,
     );
-    expect(screen.queryByTestId("project-home-period")).toBeNull();
+    expect(screen.queryByTestId("project-home-row-start")).toBeNull();
+    expect(screen.queryByTestId("project-home-planes")).toBeNull();
     expect(screen.getByTestId("project-home-routines").textContent).toBe("routines");
-    expect(screen.getByTestId("project-home-routines").className).toContain("shadow-(--depth-plane)");
-    rerender(
-      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
-        routines={<p>routines</p>} recentChats={(period) => <p>{`chats ${period}`}</p>} />,
-    );
-    const period = screen.getByRole("radiogroup", { name: "최근 대화 기간" });
-    expect(period.textContent).toBe("오늘7일30일");
-    fireEvent.click(screen.getByTestId("project-home-period-week"));
-    expect(screen.getByTestId("project-home-period-week").getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("project-home-routines").textContent).toBe("routines");
-  });
-
-  it("draws the recent chats under the plates for the same period, with the period control", () => {
-    const recentChats = vi.fn((period: string) => <p>{`chats ${period}`}</p>);
-    render(
-      <ProjectHomeView project={SHOP} projects={[SHOP]} projectName={nameOf} surfaces={[]} onOpenSurface={vi.fn()} onOpenView={vi.fn()}
-        recentChats={recentChats} />,
-    );
-    expect(screen.getByTestId("project-home").lastElementChild?.textContent).toBe("chats today");
-    fireEvent.click(screen.getByTestId("project-home-period-month"));
-    expect(screen.getByTestId("project-home").lastElementChild?.textContent).toBe("chats month");
   });
 
   it("puts its parts on plates: the plane's shadow, no border", () => {

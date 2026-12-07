@@ -896,6 +896,34 @@ export function normalizeLastViewByProject(raw: unknown): Record<string, Project
   return out;
 }
 
+/** A moment as ISO-8601 UTC; anything that is not a date is refused. */
+export function normalizeHomeSeenAt(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? new Date(at).toISOString() : undefined;
+}
+
+/** Keyed by `projectRootKey`, at most the project-list cap; an entry that is not an absolute root with a date is dropped. */
+export function normalizeHomeSeenAtByProject(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [root, value] of Object.entries(raw)) {
+    const key = projectRootKey(root);
+    const at = normalizeHomeSeenAt(value);
+    if (!key || !isAbsoluteHostPath(key) || at === undefined) continue;
+    // Two spellings of one root fold to one key, the later moment kept; only a new key counts toward the cap.
+    if (!(key in out)) {
+      if (count >= MAX_PROJECT_ROOT_LIST) continue;
+      count += 1;
+    } else if ((out[key] as string) > at) continue;
+    out[key] = at;
+  }
+  const dropped = Object.keys(raw).length - count;
+  if (dropped > 0) log.warn(`system.homeSeenAtByProject dropped ${dropped} entr${dropped === 1 ? "y" : "ies"} (not a date, a repeated root, or over ${MAX_PROJECT_ROOT_LIST})`);
+  return out;
+}
+
 /** Labels rename rows only, never disk folders; key them by shared project-root identity. */
 export function normalizeProjectLabels(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -987,6 +1015,8 @@ export function normalizeSystem(input: unknown): SystemSettings {
   acceptNormalizedField(result, "projectSelection", obj.projectSelection, normalizeProjectSelection, "system", STORED_FIELD);
   acceptNormalizedField(result, "recentProjectRoots", obj.recentProjectRoots, normalizeRecentProjectRoots, "system", STORED_FIELD);
   acceptNormalizedField(result, "lastViewByProject", obj.lastViewByProject, normalizeLastViewByProject, "system", STORED_FIELD);
+  acceptNormalizedField(result, "homeSeenAtByProject", obj.homeSeenAtByProject, normalizeHomeSeenAtByProject, "system", STORED_FIELD);
+  acceptNormalizedField(result, "homeSeenAtAll", obj.homeSeenAtAll, normalizeHomeSeenAt, "system", STORED_FIELD);
   acceptNormalizedField(result, "expandedProjectRoots", obj.expandedProjectRoots, normalizeExpandedProjectRoots, "system", STORED_FIELD);
   // Avoid acceptNormalizedField here: its rejected-value warning could expose page tokens.
   const storedLayout = normalizeMainLayout(obj.mainLayout);

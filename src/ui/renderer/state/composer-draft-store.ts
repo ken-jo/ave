@@ -12,6 +12,12 @@ export function isComposerDraftEmpty(draft: ComposerDraft): boolean {
   return draft.text.length === 0 && !draft.pendingAppDrafts?.length;
 }
 
+/** Text offered to a composer from outside it (the project home's continue-chat start) lands only in an empty composer: text the
+ * user left there, typed or parked, is theirs and is never replaced. Returns the draft the composer should hold. */
+export function offerComposerText(draft: ComposerDraft, text: string): { draft: ComposerDraft; filled: boolean } {
+  return isComposerDraftEmpty(draft) ? { draft: { text }, filled: true } : { draft, filled: false };
+}
+
 /** Park `text` for `sessionId`. Attachment markers are stripped because the attachments themselves are dropped with the
  * switch; an empty draft clears the entry. */
 export function parkComposerDraft(sessionId: string, text: string, appSource?: string, pendingAppDrafts?: AppComposerDraft[]): void {

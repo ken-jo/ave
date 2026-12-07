@@ -1,18 +1,17 @@
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Loader, useLoadingReveal } from "../../../../components/ui/loader.js";
 import { ArrowRight } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { InvalidRoutine, RoutineRecord } from "../../../../shared/routines-types.js";
-import type { AveApi } from "../../types.js";
 import { WorkingLoader } from "../AgentStatusGlyph.js";
 import { describeSchedule } from "../RoutinePanel.js";
 import { routineTitle } from "../schedule/ScheduleItemPopover.js";
-import { scheduleReadErrorText, useScheduleData } from "../schedule/use-schedule-data.js";
+import { scheduleReadErrorText, type ScheduleData } from "../schedule/use-schedule-data.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 import {
-  endOfToday, routineHomeStatus, routineRunCounts, routineRunMarks,
-  type RoutineHomeStatus, type RunMarkState,
+  routineHealth, routineHomeStatus, routineRunCounts, routineRunMarks,
+  type RoutineHealth, type RoutineHomeStatus, type RunMarkState,
 } from "./routine-runs.js";
 import { RunMarkShape, RunTrack } from "./run-track.js";
 
@@ -34,11 +33,13 @@ function needsYouText(status: Extract<RoutineHomeStatus, { kind: "needs-you" }>,
 }
 
 /**
- * A routine's status as a flat pill: words and a dot, never colour alone (docs/DESIGN.md, Depth: a pill is flat; Signal).
+ * A routine's one status pill: words and a dot, never colour alone (docs/DESIGN.md, Depth: a pill is flat; Signal). The pills
+ * keep `routineHomeStatus`'s order, failed, needs you, running, paused, ok, never run, and the health adds no pill of its own:
+ * a failure says how many of the latest fires broke in a row, and the success rate stands beside the pill as words.
  * Needing you is the signal pill, the wash with foreground words and the signal dot in its ring. A failure is destructive.
  * A run in progress is the neutral working tone with the working loader, as on the work board.
  */
-function StatusPill({ status, failedRuns, testId }: { status: RoutineHomeStatus; failedRuns: number; testId: string }) {
+function StatusPill({ status, failedStreak, testId }: { status: RoutineHomeStatus; failedStreak: number; testId: string }) {
   const { t } = useTranslation();
   const base = "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-micro font-medium";
   switch (status.kind) {
@@ -53,7 +54,7 @@ function StatusPill({ status, failedRuns, testId }: { status: RoutineHomeStatus;
       return (
         <span className={`${base} text-destructive`} title={reasonText(status.reason)} data-testid={testId} data-status="failed">
           <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
-          {failedRuns > 0 ? t("projectHome.statusFailedCount", { count: failedRuns }) : t("projectHome.statusFailed")}
+          {failedStreak > 1 ? t("projectHome.statusFailedStreak", { count: failedStreak }) : t("projectHome.statusFailed")}
         </span>
       );
     case "running":
@@ -75,6 +76,23 @@ function StatusPill({ status, failedRuns, testId }: { status: RoutineHomeStatus;
   }
 }
 
+/** The success rate over the runs the record holds, in words, with the counts behind it; nothing for a routine with no fire
+ * that ran. */
+function HealthRate({ health }: { health: RoutineHealth }) {
+  const { t } = useTranslation();
+  if (health.rate === null) return null;
+  return (
+    <span
+      className="shrink-0 whitespace-nowrap text-micro text-muted-foreground tabular-nums"
+      title={t("projectHome.healthRateTitle", { done: health.done, counted: health.counted })}
+      data-testid="home-routine-health"
+      data-rate={health.rate}
+    >
+      {t("projectHome.healthRate", { rate: health.rate })}
+    </span>
+  );
+}
+
 function RoutineRow({ routine, runningAt, occurrences, now, onOpenRoutine }: {
   routine: RoutineRecord;
   runningAt: string | undefined;
@@ -87,6 +105,7 @@ function RoutineRow({ routine, runningAt, occurrences, now, onOpenRoutine }: {
   const marks = routineRunMarks(source);
   // The summary and the failed pill state what the record holds, not what the track has room to draw.
   const counts = routineRunCounts(source);
+  const health = routineHealth(source);
   const title = routineTitle(routine);
   const drawnQueued = marks.filter((mark) => mark.state === "queued").length;
   const summary = marks.length === 0
@@ -111,7 +130,8 @@ function RoutineRow({ routine, runningAt, occurrences, now, onOpenRoutine }: {
       >
         {title}
       </button>
-      <StatusPill status={routineHomeStatus(routine, runningAt !== undefined)} failedRuns={counts.failed} testId="home-routine-status" />
+      <HealthRate health={health} />
+      <StatusPill status={routineHomeStatus(routine, runningAt !== undefined)} failedStreak={health.failedStreak} testId="home-routine-status" />
     </RowFrame>
   );
 }
@@ -152,34 +172,28 @@ function InvalidRoutineRow({ invalid, onOpenRoutine }: { invalid: InvalidRoutine
       >
         {invalid.id}
       </button>
-      <StatusPill status={{ kind: "needs-you", reason: invalid.reason }} failedRuns={0} testId="home-routine-status" />
+      <StatusPill status={{ kind: "needs-you", reason: invalid.reason }} failedStreak={0} testId="home-routine-status" />
     </RowFrame>
   );
 }
 
 /**
  * The project home's schedule card: one row per schedule item in the project (and one per item the host could not read), each
- * with its run track and status pill, and the way to the schedule. Each track holds the item's latest runs; the queue is the
- * rest of today. Until the first read it says it is loading; a read that fails says so, never an empty list.
+ * with its run track, its health and status pill, and the way to the schedule. Each track holds the item's latest runs; the
+ * queue is the rest of today. Until the first read it says it is loading; a read that fails says so, never an empty list.
+ * The home reads the schedule once (`useHomeSchedule`) and hands the same read to this card and its others.
  */
-export function HomeRoutineCard({ api, projectRoot, onOpenRoutine, onOpenSchedule, now = () => new Date() }: {
-  api: AveApi;
+export function HomeRoutineCard({ schedule, projectRoot, now, onOpenRoutine, onOpenSchedule }: {
+  schedule: ScheduleData;
   /** Undefined lists every project's items (the all-projects home). */
   projectRoot: string | undefined;
+  now: Date;
   onOpenRoutine: (routineId: string) => void;
   onOpenSchedule: () => void;
-  /** Injectable clock (tests). */
-  now?: () => Date;
 }) {
   const { t } = useTranslation();
-  const clock = now();
-  const day = clock.toDateString();
-  // The queue runs to the end of today; keyed by the day, the range (and the hook's read) stays put within it.
-  const range = useMemo(() => {
-    const start = new Date(day);
-    return { from: start, to: endOfToday(start) };
-  }, [day]);
-  const { records, invalid, occurrences, running, loaded, error } = useScheduleData(api, projectRoot, range);
+  const clock = now;
+  const { records, invalid, occurrences, running, loaded, error } = schedule;
   const loading = useLoadingReveal(!loaded);
   const body = (() => {
     if (loading === "waiting") return <div aria-busy="true" className="min-h-10" data-testid="home-routines-waiting" />;

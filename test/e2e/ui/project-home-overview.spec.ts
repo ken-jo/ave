@@ -1,14 +1,22 @@
 /**
- * The project home's overview in the running app (H PR6a), seeded with real routines and runs, at 1280x800, in github-light and
- * github-dark:
+ * The project home's overview in the running app (H PR6a, PR6b), seeded with real routines, runs, a work item and a chat, at
+ * 1280x800, in github-light and github-dark:
  * a. one row per schedule item, each with a run track (a sink a step into its plate) holding its runs as marks, the track's
  *    label stating the real counts, and a status pill that says the status in words;
  * b. a routine whose run was refused for want of an approval is the signal pill (needs you), a failure the destructive pill,
  *    a run in progress (held open at the model) the running mark and the working pill, and every mark state clears 3:1 on the
  *    track while every pill's words clear 4.5:1 on their ground;
  * c. each mark is at least 8px wide, and the track is one tab stop the arrow keys walk, with a tooltip on the focused mark;
- * d. the 확인 필요 plate hosts the approval stack, its head card on the signal halo, unclipped by the plate;
- * e. the recent chats are flat chips with a hairline, and under the pointer a chip takes the raise.
+ * d. the 확인 필요 plate hosts the approval stack, its head card on the signal halo, unclipped by the plate, its scope line in full;
+ * e. the recommended starts are flat chips with a hairline, and under the pointer a chip takes the raise;
+ * f. the first visit says so; once the home has been left, 자리 비운 사이 counts the seeded runs since then in words;
+ * g. 앞으로 24시간 draws the half-hourly routine as one band, a blocked routine's fire after midnight and a due work item as marks
+ *    on a sink strip, each labelled, each clearing 3:1 on the strip, and lists them, a time after midnight named as tomorrow;
+ * h. each routine row adds its success rate beside its one pill;
+ * i. the recent chats list every project's newest with the project's name; the start band's chips come from the seeded state,
+ *    a chip fills the input, the input opens a new chat with that text in its composer, and the latest-chat start reopens that
+ *    chat with a draft in its own composer;
+ * j. at 360px every plate stacks in one column, nothing runs past the home and the scope line reads in full.
  * The measured values go to the test's output as `project-home.json`.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -45,8 +53,13 @@ function seedRoutines(aveHome: string, now: number): void {
   const minutes = (count: number) => count * 60_000;
   const ago = (count: number) => iso(now - minutes(count));
   const later = iso(now + minutes(20));
-  // The daily items next fire tomorrow, so only the interval item has a queue today.
+  // The daily items next fire tomorrow, so only the interval item has a queue today. The blocked item fires just after midnight:
+  // outside today's queue, inside the next 24 hours.
   const tomorrow = iso(now + minutes(26 * 60));
+  // Past the next local midnight and inside the next 24 hours, whatever the time the test runs at.
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0);
+  const afterMidnight = iso(midnight.getTime() + Math.min(minutes(30), Math.floor((now + minutes(24 * 60) - midnight.getTime()) / 2)));
   const base = { trigger: "schedule", execution: "llm-session", prePrompt: "Summarize the project", createdAt: ago(600) };
   const runs = (id: string, statuses: readonly string[]) => statuses.map((status, index) => ({
     routineId: id, firedAt: ago((statuses.length - index) * 5),
@@ -64,10 +77,23 @@ function seedRoutines(aveHome: string, now: number): void {
     { ...base, id: "briefing", title: "아침 브리핑", schedule: { at: tomorrow, repeat: { kind: "daily" } }, lastFiredAt: briefing.at(-1)?.firedAt, runs: briefing },
     { ...base, id: "ledger", title: "정산 대사", schedule: { at: tomorrow, repeat: { kind: "daily" } }, lastFiredAt: ledger.at(-1)?.firedAt, runs: ledger,
       lastFailure: { kind: "error", reason: "provider timeout", firedAt: ledger.at(-1)?.firedAt, at: ledger.at(-1)?.firedAt } },
-    { ...base, id: "deps", title: "의존성 점검", schedule: { at: tomorrow, repeat: { kind: "daily" } }, lastFiredAt: deps.at(-1)?.firedAt, runs: deps,
+    { ...base, id: "deps", title: "의존성 점검", schedule: { at: afterMidnight, repeat: { kind: "daily" } }, lastFiredAt: deps.at(-1)?.firedAt, runs: deps,
       lastFailure: { kind: "error", reason: "routine-tool-calls-blocked", firedAt: deps.at(-1)?.firedAt, at: deps.at(-1)?.firedAt } },
     { ...base, id: "review", title: "PR 리뷰 요약", schedule: { at: later, repeat: { kind: "interval", intervalMs: minutes(30) } },
       lastFiredAt: review.at(-1)?.firedAt, runs: review },
+  ] }));
+}
+
+/** A planned work item due in five hours, and one whose run completed 30 minutes ago (counted as done while away). */
+function seedBoard(aveHome: string, now: number): void {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const created = iso(now - 86_400_000);
+  mkdirSync(join(aveHome, "work-board"), { recursive: true });
+  writeFileSync(join(aveHome, "work-board", "board.json"), JSON.stringify({ version: 1, nextId: 3, items: [
+    { id: 1, title: "문서 정리 작업 계획", status: "planned", priority: "medium", due_at: iso(now + 5 * 3_600_000), created_at: created, updated_at: created },
+    { id: 2, title: "릴리즈 노트 초안", status: "in_progress", priority: "medium", created_at: created, updated_at: iso(now - 1_800_000),
+      runStatus: "completed", runId: "run-2", runUpdatedAt: iso(now - 1_800_000),
+      runHistory: [{ runId: "run-2", startedAt: iso(now - 2_400_000), endedAt: iso(now - 1_800_000), status: "completed" }] },
   ] }));
 }
 
@@ -154,7 +180,29 @@ function probe(page: Page) {
         shadow: getComputedStyle(pill).boxShadow,
       };
     }
-    const chip = byId("home-recent-chat");
+    // The next-24-hours strip: each mark's painted colour against the strip's sink.
+    const strip = byId("home-next-day-strip");
+    const stripMarks: Record<string, number> = {};
+    for (const mark of Array.from(document.querySelectorAll<HTMLElement>("[data-testid='home-next-day-mark']"))) {
+      const shape = mark.querySelector<HTMLElement>("[data-mark-shape]");
+      const shapeName = shape?.getAttribute("data-mark-shape") ?? "";
+      const painted = [shape, ...Array.from(shape?.querySelectorAll<HTMLElement>("*") ?? [])]
+        .map((el) => (el ? parse(getComputedStyle(el).backgroundColor) : null)).filter((c): c is [number, number, number, number] => c !== null && c[3] > 0);
+      if (!strip || painted.length === 0) continue;
+      const onStrip = Math.min(...painted.map((c) => contrast(c.slice(0, 3), ground(strip))));
+      stripMarks[shapeName] = Math.min(stripMarks[shapeName] ?? Number.POSITIVE_INFINITY, onStrip);
+    }
+    // A frequent routine's band: its colour against the strip.
+    const bands = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='home-next-day-band']"))
+      .map((band) => (strip ? contrast(colourOf(getComputedStyle(band).backgroundColor), ground(strip)) : 0));
+    // The approval stack's scope line: never cut short.
+    const scopeLine = byId("work-approvals-scope") as HTMLElement | null;
+    const scope = scopeLine ? { clipped: scopeLine.scrollWidth - scopeLine.clientWidth, text: scopeLine.textContent ?? "" } : null;
+    const awayPills = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='home-away-row'] > span:first-child")).map((pill) => ({
+      text: contrast(colourOf(getComputedStyle(pill).color), ground(pill)),
+      dot: (() => { const dot = pill.querySelector<HTMLElement>("span[aria-hidden='true']"); return dot ? contrast(colourOf(getComputedStyle(dot).backgroundColor), ground(pill)) : null; })(),
+    }));
+    const chip = byId("home-start-chip");
     const head = byId("work-approval-head");
     const approvals = byId("project-home-work-approvals");
     const headBox = head?.getBoundingClientRect();
@@ -175,7 +223,15 @@ function probe(page: Page) {
     return {
       census: { unmarkedRecesses, nestedRecesses },
       recesses,
-      plates: { routines: plate("project-home-routines"), approvals: plate("project-home-work-approvals"), surfaces: plate("project-home-surfaces") },
+      plates: {
+        start: plate("project-home-start"), recent: plate("project-home-recent"), approvals: plate("project-home-work-approvals"),
+        away: plate("project-home-away"), nextDay: plate("project-home-next-day"), routines: plate("project-home-routines"), surfaces: plate("project-home-surfaces"),
+      },
+      strip: strip ? { sinkOnPlate: contrast(ground(strip), ground(strip.parentElement)), depth: strip.getAttribute("data-depth") } : null,
+      stripMarks,
+      bands,
+      scope,
+      awayPills,
       track: track ? { sinkOnPlate: contrast(ground(track), ground(track.parentElement)), shadow: getComputedStyle(track).boxShadow } : null,
       marks,
       pills,
@@ -200,7 +256,7 @@ test.afterEach(async () => {
   held = undefined;
 });
 
-test("the project home shows each routine's runs and status, the approval stack and the recent chats, in light and dark", async () => {
+test("the project home shows where to start, the recent chats, what needs you, what happened while away, the next 24 hours and each routine's runs and health, in light and dark", async () => {
   const testInfo = test.info();
   test.setTimeout(240_000);
   const model = await holdModel();
@@ -214,14 +270,41 @@ test("the project home shows each routine's runs and status, the approval stack 
     seedApiKey: true,
     sessionTitle: CHAT_TITLE,
     historyRows: [{ role: "user", content: "응답 지연 원인을 찾아줘", createdAt: seededAt - 60_000 }],
-    prepareHome: (aveHome) => seedRoutines(aveHome, seededAt),
+    prepareHome: (aveHome) => {
+      seedRoutines(aveHome, seededAt);
+      seedBoard(aveHome, seededAt);
+    },
   });
   context = first;
-  // routines.json was written outside Ave, so home trust holds it until the user approves it, then the store reads it on restart.
+  // Files written outside Ave are held by home trust until the user approves them; the stores read them on restart.
   const review = await openInlineSettings(first.app, first.page, "permissions");
   const pending = review.getByTestId("home-trust-row").filter({ hasText: "routine/routines.json" });
   await pending.getByTestId("home-trust-approve").click();
   await expect(pending).toHaveCount(0);
+  const board = review.getByTestId("home-trust-row").filter({ hasText: "work-board/board.json" });
+  if (await board.count() > 0) {
+    await board.getByTestId("home-trust-approve").click();
+    await expect(board).toHaveCount(0);
+  }
+  // f. The first visit says so, with no counts.
+  await first.page.getByTestId("sidebar-project-home").click();
+  const firstHome = first.page.getByTestId("project-home");
+  await expect(firstHome.getByTestId("home-away-first-visit")).toBeVisible({ timeout: 30_000 });
+  await expect(firstHome.getByTestId("home-away-row")).toHaveCount(0);
+  const projectRoot = (await firstHome.getByTestId("project-home-path").textContent()) ?? "";
+  expect(projectRoot).not.toBe("");
+  // Leaving the home records the visit; then the record is moved back three hours, before every seeded run, as if the user had
+  // last looked then.
+  await first.page.getByTestId("pane-close").first().click();
+  await expect(firstHome).toHaveCount(0);
+  const awaySince = new Date(seededAt - 3 * 3_600_000).toISOString();
+  await first.page.evaluate(async ({ root, at }) => {
+    const api = (window as unknown as { aveApi: { getSettings(): Promise<{ system?: { homeSeenAtByProject?: Record<string, string> } }>; updateSettings(patch: unknown): Promise<unknown> } }).aveApi;
+    const recorded = (await api.getSettings()).system?.homeSeenAtByProject ?? {};
+    const keys = Object.keys(recorded);
+    if (keys.length !== 1) throw new Error(`expected the one visit just recorded, got ${JSON.stringify(recorded)} for ${root}`);
+    await api.updateSettings({ system: { homeSeenAtByProject: { [keys[0] as string]: at } } });
+  }, { root: projectRoot, at: awaySince });
   await quitElectron(first.app);
   const app: ElectronApplication = await launchElectron({
     args: [MAIN_ENTRY, `--user-data-dir=${first.userDataDir}`, "--no-sandbox"],
@@ -239,9 +322,6 @@ test("the project home shows each routine's runs and status, the approval stack 
   await page.getByTestId("sidebar-project-home").click();
   const home = page.getByTestId("project-home");
   await expect(home.getByTestId("home-routine-row")).toHaveCount(4, { timeout: 30_000 });
-  // The period picks the recent chats only; the tracks keep each routine's latest runs whatever it is.
-  await home.getByTestId("project-home-period-month").click();
-  await expect(home.getByTestId("project-home-period-month")).toHaveAttribute("aria-checked", "true");
 
   // A run held open at the model: the routine is running until the app closes.
   const fired = await page.evaluate(() => (window as unknown as { aveApi: { triggerRoutineNow(id: string): Promise<{ ok: boolean }> } }).aveApi.triggerRoutineNow("review"));
@@ -257,7 +337,12 @@ test("the project home shows each routine's runs and status, the approval stack 
   // b. The statuses in words.
   await expect(row("deps").getByTestId("home-routine-status")).toHaveText("확인 필요");
   await expect(row("deps").getByTestId("home-routine-status")).toHaveAttribute("data-signal", "routine");
-  await expect(row("ledger").getByTestId("home-routine-status")).toHaveText("실패 2");
+  // h. One pill per row: the latest fire broke once (not twice in a row), so the pill says failed; the rate stands beside it.
+  await expect(row("ledger").getByTestId("home-routine-status")).toHaveText("실패");
+  await expect(row("ledger").getByTestId("home-routine-health")).toHaveText("성공 67%");
+  await expect(row("briefing").getByTestId("home-routine-health")).toHaveText("성공 100%");
+  // done, done and the blocked fire ran; the two skips did not.
+  await expect(row("deps").getByTestId("home-routine-health")).toHaveText("성공 67%");
   await expect(row("review").getByTestId("home-routine-status")).toHaveText("실행 중");
   await expect(row("briefing").getByTestId("home-routine-status")).toHaveText("정상");
   // d. The approval stack: the routine that needs you is its head card, the signal there as on its row; only the run that broke
@@ -268,8 +353,49 @@ test("the project home shows each routine's runs and status, the approval stack 
   await expect(stackChip("의존성 점검")).toHaveAttribute("data-signal", "routine");
   await expect(stackChip("의존성 점검")).toHaveText("루틴 주의");
   await expect(stackChip("정산 대사")).toHaveText("루틴 실패");
-  // e. The recent chats.
-  await expect(home.getByTestId("home-recent-chat").filter({ hasText: CHAT_TITLE })).toHaveCount(1);
+  // i. The recent chats: every project's newest, each with its project's name.
+  const recentChat = home.getByTestId("home-recent-chat").filter({ hasText: CHAT_TITLE });
+  await expect(recentChat).toHaveCount(1);
+  await expect(recentChat.getByTestId("home-recent-chat-project")).toHaveText("기본 프로젝트");
+  // f. 자리 비운 사이 since the record: 20 + 4 + 2 + 3 routine fires done and the work run completed, 2 that broke, 1 stopped for
+  // an approval.
+  const awayCard = home.getByTestId("project-home-away");
+  await expect(awayCard.locator("[data-testid='home-away-row'][data-away='completed']")).toHaveAttribute("data-count", "30");
+  await expect(awayCard.locator("[data-testid='home-away-row'][data-away='failed']")).toHaveAttribute("data-count", "2");
+  await expect(awayCard.locator("[data-testid='home-away-row'][data-away='needs-you']")).toHaveAttribute("data-count", "1");
+  await expect(awayCard.locator("[data-testid='home-away-row'][data-away='needs-you']")).toContainText("확인 필요 1");
+  // In the app's language, whatever the system's.
+  await expect(awayCard.getByTestId("home-away-since")).toHaveText(/^\d{4}\. \d{1,2}\. \d{1,2}\. .+ 이후$/);
+  // g. The next 24 hours: the half-hourly item's fires as one band (not a mark a half hour), the blocked item's fire after
+  // midnight (the signal, named as tomorrow), the due work item.
+  const nextDay = home.getByTestId("project-home-next-day");
+  const strip = nextDay.getByTestId("home-next-day-strip");
+  await expect(strip).toHaveAttribute("data-depth", "sink");
+  await expect(strip.getByTestId("home-next-day-band")).toHaveCount(1);
+  await expect(strip.getByTestId("home-next-day-band")).toHaveAttribute("data-id", "review");
+  await expect(strip.getByTestId("home-next-day-band")).toHaveAttribute("aria-label", /^PR 리뷰 요약: \d+회, \d\d:\d\d–(내일 )?\d\d:\d\d$/);
+  await expect(strip.getByTestId("home-next-day-mark")).toHaveCount(2);
+  await expect(strip.locator("[data-testid='home-next-day-mark'][data-needs-you='true']")).toHaveCount(1);
+  await expect(strip.locator("[data-testid='home-next-day-mark'][data-needs-you='true']")).toHaveAttribute("aria-label", /^내일 \d\d:\d\d 의존성 점검 · 확인 필요$/);
+  for (const label of await strip.getByTestId("home-next-day-mark").evaluateAll((marks) => marks.map((mark) => mark.getAttribute("aria-label") ?? ""))) {
+    expect(label, "every mark names what it holds").toMatch(/^(내일 )?\d\d:\d\d .+/);
+  }
+  const nextRows = nextDay.getByTestId("home-next-day-row");
+  await expect(nextRows.first()).toHaveAttribute("data-id", "deps");
+  // A time after midnight says tomorrow, so the list never reads as going backwards.
+  await expect(nextRows.first().getByTestId("home-next-day-when")).toHaveText(/^내일\d\d:\d\d$/);
+  await expect(nextDay.locator("[data-testid='home-next-day-row'][data-kind='due']")).toContainText("문서 정리 작업 계획");
+  await expect(nextDay.locator("[data-testid='home-next-day-row'][data-id='review']")).toContainText(/외 \d+회/);
+  await expect(nextDay.getByTestId("home-next-day-counts")).toHaveText(/^실행 \d+ · 마감 1$/);
+  // i. The recommended starts, from the seeded state, in their fixed order.
+  const chips = home.getByTestId("home-start-chip");
+  await expect(chips).toHaveCount(4);
+  expect(await chips.evaluateAll((all) => all.map((chip) => chip.getAttribute("data-chip")))).toEqual(["routine-failing", "approvals", "away", "latest-chat"]);
+  await expect(chips.nth(0)).toContainText("\"정산 대사\" 루틴이 실패하는 원인을 찾아 고쳐 줘");
+  await expect(chips.nth(0)).toContainText("최근 실행 실패");
+  await expect(chips.nth(2)).toContainText("자리 비운 사이 33건");
+  // The latest chat the user had: the suggestions session is newer, but it holds cards, not a conversation to continue.
+  await expect(chips.nth(3)).toContainText(`"${CHAT_TITLE}" 대화에서 하던 일을 이어서 하자`);
 
   // c. Keyboard: one tab stop per track, the arrow keys walk the marks, the focused mark names its run in a tooltip.
   const ledgerTrack = row("ledger").getByTestId("home-routine-track");
@@ -309,7 +435,7 @@ test("the project home shows each routine's runs and status, the approval stack 
     await applyScheme(page, mode, scheme);
     await page.waitForTimeout(400);
     const rest = await probe(page);
-    const chip = home.getByTestId("home-recent-chat").first();
+    const chip = home.getByTestId("home-start-chip").first();
     await chip.hover();
     await page.waitForTimeout(400);
     const hovered = await chip.evaluate((el) => ({ shadow: getComputedStyle(el).boxShadow, border: getComputedStyle(el).borderTopColor }));
@@ -318,14 +444,30 @@ test("the project home shows each routine's runs and status, the approval stack 
     measured[scheme] = { ...rest, chipHover: hovered };
 
     expect(rest.census, `${scheme}: depth census`).toEqual({ unmarkedRecesses: [], nestedRecesses: [] });
-    // The census sees the recesses it judges: the period track and the four run tracks at least.
-    expect(rest.recesses, `${scheme}: recesses found`).toBeGreaterThanOrEqual(5);
+    // The census sees the recesses it judges: the start input, the next-24-hours strip and the four run tracks at least.
+    expect(rest.recesses, `${scheme}: recesses found`).toBeGreaterThanOrEqual(6);
     for (const plate of Object.values(rest.plates)) {
       expect(plate, `${scheme}: plate`).not.toBeNull();
       expect(plate?.border, `${scheme}: plates draw no border`).toBe("0px");
       expect(plate?.shadow, `${scheme}: plates are shadow-only`).not.toBe("none");
     }
     expect(rest.track?.sinkOnPlate ?? 0, `${scheme}: track a step into its plate`).toBeGreaterThanOrEqual(1.06);
+    expect(rest.strip?.sinkOnPlate ?? 0, `${scheme}: strip a step into its plate`).toBeGreaterThanOrEqual(1.06);
+    // g. Every mark kind on the strip clears 3:1 on it (the due time's short bar and the needs-you diamond), and so does the band.
+    expect(Object.keys(rest.stripMarks).sort(), `${scheme}: strip mark kinds`).toEqual(["diamond", "short"]);
+    expect(rest.bands, `${scheme}: one band`).toHaveLength(1);
+    for (const band of rest.bands) expect(band, `${scheme}: band on the strip`).toBeGreaterThanOrEqual(3);
+    // d. The stack's scope line reads in full in the three-column row.
+    expect(rest.scope?.clipped, `${scheme}: scope line not cut short (${rest.scope?.text})`).toBeLessThanOrEqual(0);
+    expect(rest.scope?.text, `${scheme}: scope line`).toMatch(/^업무 승인 · 이 프로젝트 \d+ · 공통 \d+$/);
+    for (const [shape, onStrip] of Object.entries(rest.stripMarks)) {
+      expect(onStrip, `${scheme}: ${shape} strip mark on the strip`).toBeGreaterThanOrEqual(3);
+    }
+    expect(rest.awayPills, `${scheme}: away pills`).toHaveLength(3);
+    for (const pill of rest.awayPills) {
+      expect(pill.text, `${scheme}: away pill words`).toBeGreaterThanOrEqual(4.5);
+      if (pill.dot !== null) expect(pill.dot, `${scheme}: away pill dot`).toBeGreaterThanOrEqual(3);
+    }
     expect(Object.keys(rest.marks).sort(), `${scheme}: every mark state on screen`).toEqual(["done", "failed", "needs-you", "running", "skipped"].concat(
       Object.keys(rest.marks).includes("queued") ? ["queued"] : []).sort());
     for (const [state, mark] of Object.entries(rest.marks)) {
@@ -363,19 +505,22 @@ test("the project home shows each routine's runs and status, the approval stack 
   const narrow = await home.evaluate((root) => {
     const plate = root.querySelector<HTMLElement>("[data-testid='project-home-routines']");
     const planes = root.querySelector<HTMLElement>("[data-testid='project-home-planes']");
-    if (!plate || !planes) throw new Error("no routines plate");
+    const startRow = root.querySelector<HTMLElement>("[data-testid='project-home-row-start']");
+    if (!plate || !planes || !startRow) throw new Error("no routines plate");
     const inner = plate.getBoundingClientRect();
     const tracks = Array.from(plate.querySelectorAll<HTMLElement>("[data-testid='home-routine-track']")).map((track) => {
       const box = track.getBoundingClientRect();
       return { left: box.left - inner.left, right: inner.right - box.right, width: box.width, scroll: track.scrollWidth - track.clientWidth };
     });
-    const columns = getComputedStyle(planes).gridTemplateColumns.split(" ").length;
+    const columns = Math.max(getComputedStyle(planes).gridTemplateColumns.split(" ").length, getComputedStyle(startRow).gridTemplateColumns.split(" ").length);
     const name = root.querySelector<HTMLElement>("[data-testid='project-home-title']");
     const titleClipped = name ? name.scrollWidth - name.clientWidth : Number.NaN;
     const edge = root.getBoundingClientRect().right;
     const past = Array.from(root.querySelectorAll<HTMLElement>("*")).filter((el) => el.getBoundingClientRect().right > edge + 0.5)
       .map((el) => `${el.tagName}.${el.getAttribute("data-testid") ?? String(el.className).slice(0, 50)}:${Math.round(el.getBoundingClientRect().right - edge)}`).slice(0, 12);
-    return { plateWidth: inner.width, columns, tracks, plateOverflow: plate.scrollWidth - plate.clientWidth, homeOverflow: root.scrollWidth - root.clientWidth, past, rootWidth: root.clientWidth, titleClipped };
+    const scopeLine = root.querySelector<HTMLElement>("[data-testid='work-approvals-scope']");
+    const scopeClipped = scopeLine ? scopeLine.scrollWidth - scopeLine.clientWidth : Number.NaN;
+    return { scopeClipped, plateWidth: inner.width, columns, tracks, plateOverflow: plate.scrollWidth - plate.clientWidth, homeOverflow: root.scrollWidth - root.clientWidth, past, rootWidth: root.clientWidth, titleClipped };
   });
   measured.narrow = narrow;
   expect(narrow.columns, "one column at the narrowest window").toBe(1);
@@ -386,7 +531,49 @@ test("the project home shows each routine's runs and status, the approval stack 
     expect(track.right, `track inside its plate ${JSON.stringify(track)}`).toBeGreaterThanOrEqual(0);
     expect(track.scroll, "track does not clip its marks").toBeLessThanOrEqual(0);
   }
-  await page.screenshot({ path: join(out, "project-home-narrow.png") });
+  expect(narrow.scopeClipped, "the stack's scope line is not cut short at the narrowest window").toBeLessThanOrEqual(0);
+  for (const [mode, scheme] of [["light", "github-light"], ["dark", "github-dark"]] as const) {
+    await applyScheme(page, mode, scheme);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: join(out, `project-home-narrow-${scheme}.png`) });
+  }
+  await applyScheme(page, "light", "github-light");
+
+  // i. A chip fills the input and sends nothing; the input opens a new chat with the text in its composer.
+  await setWindowSize(app, 1280, 800, page);
+  const away = home.getByTestId("home-start-chip").filter({ hasText: "자리 비운 사이" });
+  await away.click();
+  const input = home.getByTestId("home-start-input");
+  await expect(input).toHaveValue("자리 비운 사이 끝난 일과 실패한 일을 요약해 줘");
+  await expect(input).toBeFocused();
+  await input.fill("정산 대사 실패 원인 정리해 줘");
+  await home.getByTestId("home-start-submit").click();
+  await expect(page.getByTestId("project-home")).toHaveCount(0);
+  await expect(page.getByTestId("composer-textarea").first()).toHaveValue("정산 대사 실패 원인 정리해 줘");
+
+  // i. The latest-chat start reopens that chat, not a new one, with a draft in its own composer, unsent.
+  await page.getByTestId("sidebar-project-home").click();
+  const again = page.getByTestId("project-home");
+  const chatId = await again.getByTestId("home-recent-chat").filter({ hasText: CHAT_TITLE }).getAttribute("data-session-id");
+  expect(chatId).toBeTruthy();
+  await again.locator("[data-testid='home-start-chip'][data-chip='latest-chat']").click();
+  await expect(page.getByTestId("project-home")).toHaveCount(0);
+  await expect(page.getByTestId(`sidebar-session-${chatId}`)).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("composer-textarea").first()).toHaveValue("하던 일을 이어서 하자.");
+
+  // A draft the user left in that chat is theirs: the start keeps it as it is and puts the caret there. The draft is written,
+  // then parked by starting another chat in the same tile, and restored when the start reopens the chat.
+  const composer = page.getByTestId("composer-textarea").first();
+  await composer.fill("내가 쓰던 초안: 환불 지연 재현 절차");
+  await page.getByTestId("sidebar-project-home").click();
+  await page.getByTestId("project-home").getByTestId("project-home-new-chat").click();
+  await expect(page.getByTestId(`sidebar-session-${chatId}`)).not.toHaveAttribute("aria-current", "page");
+  await expect(composer).toHaveValue("");
+  await page.getByTestId("sidebar-project-home").click();
+  await page.getByTestId("project-home").locator("[data-testid='home-start-chip'][data-chip='latest-chat']").click();
+  await expect(page.getByTestId(`sidebar-session-${chatId}`)).toHaveAttribute("aria-current", "page");
+  await expect(composer).toHaveValue("내가 쓰던 초안: 환불 지연 재현 절차");
+  await expect(composer).toBeFocused();
 
   writeFileSync(join(out, "project-home.json"), `${JSON.stringify(measured, null, 2)}\n`);
   console.log(`[project-home] ${JSON.stringify(measured)}`);

@@ -278,7 +278,9 @@ describe("확인 필요 — the plan card", () => {
     expect(waiting.textContent).toContain("Cover refunds");
     expect(waiting.textContent).toContain("2번째 계획");
     expect(within(waiting).queryByRole("button", { name: /승인/ })).toBeNull();
-    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(1));
+    await waitFor(() => expect(onCountChange.mock.lastCall?.[0]).toBe(1));
+    // The oldest arrival is the oldest counted item's: the re-planning plan arrived earlier but is not counted.
+    expect(onCountChange.mock.lastCall?.[1]).toBe("2026-06-15T12:05:00.000Z");
   });
 });
 
@@ -547,7 +549,7 @@ it("keeps a navigation-only replanning row in the replanning section and out of 
     const waiting = within(await screen.findByTestId("work-approvals-replanning"));
     expect(waiting.getByText(title)).toBeVisible();
     expect(screen.queryByTestId("work-approvals-empty")).toBeNull();
-    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(0));
+    await waitFor(() => expect(onCountChange.mock.lastCall?.[0]).toBe(0));
     fireEvent.click(waiting.getByRole("button", { name: t("workApprovals.openApproval") }));
     expect(onOpenApproval).toHaveBeenCalledExactlyOnceWith(key, CHECKOUT.projectRoot);
   } finally {
@@ -580,6 +582,6 @@ it("focuses the replanning row in the destination project alongside a pending ap
   const row = within(screen.getByTestId("work-approvals-replanning")).getByRole("listitem");
   expect(row).toHaveTextContent(title);
   expect(row).toHaveTextContent(t("workApprovals.replanningFooter"));
-  expect(onCountChange).toHaveBeenLastCalledWith(1);
+  expect(onCountChange.mock.lastCall?.[0]).toBe(1);
   await waitFor(() => expect(row).toHaveFocus());
 });

@@ -127,6 +127,8 @@ import {
   normalizeProjectSelection,
   normalizeRecentProjectRoots,
   normalizeLastViewByProject,
+  normalizeHomeSeenAtByProject,
+  normalizeHomeSeenAt,
   normalizeExpandedProjectRoots,
   SIDE_PANEL_SPLIT_KEYS,
   normalizeSystem,
@@ -671,6 +673,11 @@ export interface SystemSettings {
   recentProjectRoots?: string[];
   /** Where each project's window was last, keyed by `projectRootKey`, so switching back returns there. */
   lastViewByProject?: Record<string, ProjectLastView>;
+  /** When the user last left each project's home (ISO), keyed by `projectRootKey`: the home's 자리 비운 사이 card sums what
+   * happened since. Absent for a project whose home was never left: its first visit. */
+  homeSeenAtByProject?: Record<string, string>;
+  /** The same for the all-projects home. */
+  homeSeenAtAll?: string;
   /** The all-projects view's open groups, by root identity. A group not listed is folded. */
   expandedProjectRoots?: string[];
 }
@@ -1592,6 +1599,8 @@ export class SettingsService {
       acceptNormalizedField(next, "projectSelection", partial.system.projectSelection, normalizeProjectSelection, "system", PATCHED_FIELD);
       acceptNormalizedField(next, "recentProjectRoots", partial.system.recentProjectRoots, normalizeRecentProjectRoots, "system", PATCHED_FIELD);
       acceptNormalizedField(next, "lastViewByProject", partial.system.lastViewByProject, normalizeLastViewByProject, "system", PATCHED_FIELD);
+      acceptNormalizedField(next, "homeSeenAtByProject", partial.system.homeSeenAtByProject, normalizeHomeSeenAtByProject, "system", PATCHED_FIELD);
+      acceptNormalizedField(next, "homeSeenAtAll", partial.system.homeSeenAtAll, normalizeHomeSeenAt, "system", PATCHED_FIELD);
       acceptNormalizedField(next, "expandedProjectRoots", partial.system.expandedProjectRoots, normalizeExpandedProjectRoots, "system", PATCHED_FIELD);
       // The reason only is logged on refusal (`normalizeMainLayout`): the value holds page addresses that may carry tokens. A refused patch keeps the saved layout.
       const patchedLayout = normalizeMainLayout(partial.system.mainLayout);

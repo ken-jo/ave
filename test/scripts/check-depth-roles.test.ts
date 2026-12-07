@@ -24,6 +24,7 @@ const MAPPED_FILES = [
   "src/ui/renderer/components/ChatComposerDock.tsx", "src/ui/renderer/components/MessageQueuePanel.tsx", "src/ui/renderer/components/AskUserQuestionCard.tsx",
   "src/ui/renderer/components/sidebar/ProjectTree.tsx",
   "src/ui/renderer/components/project-home/run-track.tsx", "src/ui/renderer/components/project-home/HomeRoutineCard.tsx",
+  "src/ui/renderer/components/project-home/HomeAwayCard.tsx", "src/ui/renderer/components/project-home/HomeNextDayCard.tsx",
   "src/ui/renderer/components/schedule/BoardScheduleCards.tsx", "src/ui/renderer/components/schedule/ScheduleChatChip.tsx",
   "src/ui/renderer/components/schedule/ScheduleRecentRuns.tsx", "src/ui/renderer/components/schedule/SchedulePanel.tsx",
   "src/styles.css",

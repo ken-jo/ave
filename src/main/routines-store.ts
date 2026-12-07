@@ -34,7 +34,7 @@ export {
   type AddRoutineInput,
 } from "../shared/routines-types.js";
 
-import { MAX_ROUTINE_FAILURE_REASON_LENGTH } from "../shared/routines-types.js";
+import { MAX_ROUTINE_FAILURE_REASON_LENGTH, MAX_ROUTINE_RUNS, ROUTINE_RUN_RETENTION_MS } from "../shared/routines-types.js";
 import { maskSensitiveData } from "../shared/dlp.js";
 import { redactHomePathsInText } from "../audit/dlp-filter.js";
 import type {
@@ -356,9 +356,6 @@ export function routineRunFromOutcome(id: string, firedAt: string, outcome: Rout
   if (!isValidStoredRun(run, id)) throw new Error("Invalid routine run outcome");
   return run;
 }
-
-const ROUTINE_RUN_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
-const MAX_ROUTINE_RUNS = 500;
 
 function appendRoutineRun(record: RoutineRecord, run: RoutineRun): void {
   const cutoff = Date.now() - ROUTINE_RUN_RETENTION_MS;
