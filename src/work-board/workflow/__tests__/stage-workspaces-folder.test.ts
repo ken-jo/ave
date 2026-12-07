@@ -125,6 +125,12 @@ describe("folder stage workspaces", () => {
       .toBe(`[REDACTED:TOKEN]\n${join(base, "[REDACTED:TOKEN]", "report.txt")}`);
   });
 
+  it("keeps a numeric project hash intact in approval text", () => {
+    // This fixture hashes to a 16-digit sequence that passes Luhn validation.
+    const cwd = join(runRootOf(base, "/fixtures/project1026", 7, "numeric-project"), "s1");
+    expect(maskSensitiveData(cwd)).toEqual({ masked: cwd, detections: [] });
+  });
+
   it("copies nothing from a project while its workspace gate refuses", async () => {
     const handle = await start(project);
     const gate = vi.spyOn(hostWorkspaceGate, "isHostWorkspaceConsumable").mockReturnValue(false);
@@ -155,7 +161,7 @@ describe("folder stage workspaces", () => {
     // Both ends as they really are on disk: the home may be reached through a link.
     const under = (path: string): string[] => relative(realpathSync.native(aveHome()), realpathSync.native(path)).split(sep);
     const withProject = await start(project);
-    expect(under(withProject.runRoot)).toEqual(["worktrees", expect.stringMatching(/^workspace-[0-9a-f]{16}$/u), expect.stringMatching(/^[0-9a-f]{12}$/u)]);
+    expect(under(withProject.runRoot)).toEqual(["worktrees", expect.stringMatching(/^workspace_[0-9a-f]{16}$/u), expect.stringMatching(/^[0-9a-f]{12}$/u)]);
     expect(withProject.runRoot).not.toContain(withProject.run.runId);
     expect(under(await stageRoot(withProject, "s1"))).toHaveLength(4);
     const without = await start(undefined);

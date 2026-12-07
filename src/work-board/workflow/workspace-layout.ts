@@ -44,8 +44,8 @@ export function runBranch(runId: string): string {
 }
 
 export function runRootOf(aveHome: string, canonicalProjectRoot: string | undefined, itemId: number, runId: string): string {
-  // A project name can look like a credential when paired with a hash. Keep names out of physical stage paths.
-  const project = canonicalProjectRoot === undefined ? `board-${itemId}` : `workspace-${sha256(projectPathKey(canonicalProjectRoot)).slice(0, 16)}`;
+  // Keep project names out of stage paths and join the prefix and hash as one word so a numeric hash has no leading digit boundary.
+  const project = canonicalProjectRoot === undefined ? `board-${itemId}` : `workspace_${sha256(projectPathKey(canonicalProjectRoot)).slice(0, 16)}`;
   return join(aveHome, WORKTREES_DIR, project, runSlug(itemId, runId));
 }
 
