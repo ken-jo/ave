@@ -178,9 +178,12 @@ export function readOnlyGitArguments(argv: readonly string[], extended = false, 
     default: return null;
   }
   if (result === null) return null;
-  const globals = hooksPath === GIT_NULL_PATH ? GLOBAL_ARGUMENTS
+  return Object.freeze([...gitReadOnlyGlobalArguments(hooksPath), ...result]);
+}
+
+export function gitReadOnlyGlobalArguments(hooksPath: string): readonly string[] {
+  return hooksPath === GIT_NULL_PATH ? GLOBAL_ARGUMENTS
     : GLOBAL_ARGUMENTS.map(arg => arg === `core.hooksPath=${GIT_NULL_PATH}` ? `core.hooksPath=${hooksPath}` : arg);
-  return Object.freeze([...globals, ...result]);
 }
 
 /** Repository identity is supplied only by the host's metadata inspection. */

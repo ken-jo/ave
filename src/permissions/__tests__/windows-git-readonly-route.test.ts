@@ -12,7 +12,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
 import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
 import { isSupportedGitVersion } from "../rules/git-readonly-argv.js";
-import { prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution } from "../verified-shell-command.js";
+import { completeVerifiedShellRepositoryProbe, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution } from "../verified-shell-command.js";
 
 // The DACL walk and its worker are covered by windows-installation-proof-client.test.ts; here the proof answers ready
 // for the real install so the owned recipe runs against the real Git for Windows.
@@ -108,6 +108,7 @@ async function launch(command: string): Promise<{ stdout: string; stderr: string
   const identity = { command, dialect: "bash" as const, cwd: repo };
   const handle = await prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
   if (handle === undefined) throw new Error(`no verified plan for ${command}`);
+  if (await completeVerifiedShellRepositoryProbe(handle, () => true) === false) throw new Error(`repository probe refused ${command}`);
   const execution = verifiedShellExecution(handle, identity);
   if (execution?.bashExecutable === undefined) throw new Error(`no verified Git Bash for ${command}`);
   const env = verifiedShellEnvironment(handle, identity, hostileBase);

@@ -105,6 +105,7 @@ import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
+import * as hostGitProbe from "../../shared/host-git-probe.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
 
@@ -531,6 +532,47 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         for (const command of commands) await harness.run("git-extended-read", command);
         expect(harness.cards).toHaveLength(commands.length);
         expect(harness.execute).not.toHaveBeenCalled();
+      } finally {
+        harness.dispose();
+        await cleanupTmpDir(join(harness.project, ".git"));
+      }
+    },
+  );
+
+  it.skipIf(!PROVEN_WINDOWS_GIT).each(["denied", "proof changed"] as const)(
+    "stops repository probes for Windows Git status when %s", async condition => {
+      const harness = gitBashHarness();
+      try {
+        const git = (...args: string[]) => {
+          const result = spawnSync(WINDOWS_GIT, args, {
+            cwd: harness.project, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: testRoot },
+          });
+          expect(result.status, result.stderr).toBe(0);
+        };
+        git("init", "-q", "-b", "main");
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "first");
+        stabilizeFixtureAncestorStats(harness.project);
+        onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
+        windowsGitFacts.proven = true;
+        if (condition === "denied") harness.manager.setRules([{ pattern: "Bash(git status)", action: "deny" }]);
+        const probe = hostGitProbe.runWorkspaceGitProbe;
+        const launch = vi.spyOn(hostGitProbe, "runWorkspaceGitProbe").mockImplementation(async (...args) => {
+          const result = await probe(...args);
+          if (condition === "proof changed") windowsGitFacts.current = false;
+          return result;
+        });
+        onTestFinished(() => launch.mockRestore());
+
+        expect((await harness.run("git-status", "git status"))?.is_error).toBe(true);
+        expect(launch).toHaveBeenCalledTimes(condition === "denied" ? 0 : 1);
+        if (condition === "proof changed") {
+          expect(launch.mock.calls[0]?.[0]).toBe(WINDOWS_BASH);
+          expect(launch.mock.calls[0]?.[1].slice(0, 3)).toEqual(["--noprofile", "--norc", "-c"]);
+          expect(launch.mock.calls[0]?.[1][3]).toContain("core.hooksPath=");
+          expect(launch.mock.calls[0]?.[3]).toMatchObject({ GIT_OPTIONAL_LOCKS: "0", MSYS_NO_PATHCONV: "1" });
+        }
+        expect(harness.execute).not.toHaveBeenCalled();
+        expect(harness.cards).toHaveLength(condition === "denied" ? 0 : 1);
       } finally {
         harness.dispose();
         await cleanupTmpDir(join(harness.project, ".git"));

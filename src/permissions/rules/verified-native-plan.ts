@@ -10,6 +10,8 @@ export interface VerifiedNativePlan {
   readonly environment: Readonly<Record<string, string>>;
   readonly prepareEnvironment?: (base: Readonly<Record<string, string>>) => Record<string, string>;
   readonly available?: () => boolean;
+  /** Repository-aware preparation; runs only after the permission decision permits the verified read. */
+  readonly repositoryProbe?: (authorized: () => boolean) => Promise<boolean>;
   /** Post-run evidence check; resolves to a refusal message when the output must be discarded. */
   readonly resultRefusal?: () => Promise<string | undefined>;
   readonly proof:
