@@ -159,6 +159,7 @@
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
     | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
     | Expand / collapse (`.ave-anim-expand`) | named exception: `max-height` with an opacity fade | `slow` | `standard` |
+    | Composer grow (`.ave-composer-grow`) | named exception: the field's `height` follows its text, up to its cap; the first height is set at once | `fast` | `standard` |
     | Focus ring | never animated | `instant` | — |
 
   - Rules:
@@ -182,14 +183,14 @@
     - No expression: no scale above 1.06, no rotation but the loader, no confetti, bursts or shared-element screen
       transitions.
     - Layout properties do not animate. A width or height change happens in one step and the content moves; the
-      expand/collapse rule is the one named exception. Motion is `transform` and `opacity`, with box-shadow and the
+      expand/collapse rule and the composer grow are the two named exceptions. Motion is `transform` and `opacity`, with box-shadow and the
       plate ground only on the one element being pressed or selected.
     - `prefers-reduced-motion` is authoritative: every token but the loop period collapses (durations to 1ms so
       exits still end, curves to linear, stagger to 0), every loop stops in its own rule with a static cue, and the
       layout is the same.
   - Gates: `scripts/check-motion-tokens.mjs` fails `bun run build` on a literal or off-scale duration, a delay that is
     not the stagger step, a stock or arbitrary curve, the broad `transition`/`transition-all`, a transition of a layout
-    property outside the named exception, a spring on an effect, literal timings in stylesheets and served `<style>`
+    property outside the named exceptions, a spring on an effect, literal timings in stylesheets and served `<style>`
     blocks, and literal options beside `.animate()`. `loader.test.tsx` pins the reduced-motion collapse, the first-paint
     gate on every mount enter, the loop allowlist, and still signal marks. This motion system supersedes the earlier
     plan to keep motion at fades only (plan Q4, PR3 step 5).

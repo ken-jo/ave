@@ -1,0 +1,60 @@
+// @vitest-environment jsdom
+/**
+ * The composer field grows with its text up to its cap (Motion row 13, the named exception): its height follows the
+ * content, the first height is set at once (first paint never moves), and a later change starts from the height it had,
+ * so the `.ave-composer-grow` transition has somewhere to run from.
+ */
+import "../../../../../test/renderer/setup.js";
+import { useRef } from "react";
+import { render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useTextareaGrow } from "../use-textarea-grow.js";
+
+let contentHeight = 32;
+const scrollHeight = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get");
+afterEach(() => scrollHeight.mockReset());
+
+function Field({ text }: { text: string }) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  useTextareaGrow(ref, text);
+  return <textarea ref={ref} value={text} readOnly data-testid="field" />;
+}
+
+describe("useTextareaGrow", () => {
+  it("sets the content height at once on mount and moves from the old height on a change", () => {
+    const seen: string[] = [];
+    scrollHeight.mockImplementation(function (this: HTMLTextAreaElement) {
+      // The measure pass collapses the field to `auto` without a transition; it must read the content there.
+      seen.push(`${this.style.height}|${this.style.transition}`);
+      return contentHeight;
+    });
+    const { getByTestId, rerender } = render(<Field text="one" />);
+    const field = getByTestId("field") as HTMLTextAreaElement;
+    expect(field.style.height).toBe("32px");
+    expect(field.style.transition).toBe("");
+    expect(seen).toEqual(["auto|none"]);
+    expect(field.className).toBe("");
+
+    contentHeight = 84;
+    const heights: string[] = [];
+    const setter = vi.spyOn(field.style, "height", "set");
+    setter.mockImplementation(function (this: CSSStyleDeclaration, value: string) {
+      heights.push(value);
+      this.setProperty("height", value);
+    });
+    rerender(<Field text={"one\ntwo\nthree"} />);
+    // Collapse to measure, back to where it was (no transition), then to the new height with the transition on.
+    expect(heights).toEqual(["auto", "32px", "84px"]);
+    expect(field.style.height).toBe("84px");
+    expect(field.style.transition).toBe("");
+  });
+
+  it("does nothing when the text did not change the height", () => {
+    contentHeight = 32;
+    scrollHeight.mockImplementation(() => contentHeight);
+    const { getByTestId, rerender } = render(<Field text="a" />);
+    const field = getByTestId("field") as HTMLTextAreaElement;
+    rerender(<Field text="ab" />);
+    expect(field.style.height).toBe("32px");
+  });
+});

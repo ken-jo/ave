@@ -477,6 +477,11 @@
     --plate-top: hsl(var(--primary));
     --plate-bottom: hsl(var(--primary));
   }
+  /* Composer grow (Motion row 13, a named exception): the field's height follows its text (useTextareaGrow), and the
+     well grows with it. Only the height moves; reduced motion collapses the duration. */
+  .ave-composer-grow {
+    transition: height var(--motion-fast) var(--motion-ease-standard);
+  }
   /* A ghost pressable is flat until hovered, then raised; pressing still sinks. */
   .ave-press-ghost {
     --plate-top: transparent;

@@ -4,10 +4,11 @@ import { cva } from "class-variance-authority";
  * Shared frame for the composer, its notices, and conversation decisions. A raised surface is a plane (docs/DESIGN.md,
  * Depth): shadow only, its edge in the plane's own 1px, with the border slot kept transparent so a focus colour (the
  * composer's `focus-within:border-*`) still has somewhere to land and nothing shifts. Flat and floating surfaces keep
- * their drawn edge.
+ * their drawn edge. The composer is the one well (`elevation: "well"`): concave, on the sink ground (docs/DESIGN.md,
+ * Depth). The colour transition names its properties, so a focus outline is never in it.
  */
 export const chatSurface = cva(
-  "border bg-input-bar transition-colors duration-(--motion-fast) ease-enter motion-reduce:transition-none",
+  "border transition-[background-color,border-color,color] duration-(--motion-fast) ease-enter motion-reduce:transition-none",
   {
     variants: {
       edge: {
@@ -19,9 +20,10 @@ export const chatSurface = cva(
         chip: "rounded-full",
       },
       elevation: {
-        raised: "border-transparent shadow-(--depth-plane)",
-        floating: "shadow-[var(--elevation-floating)]",
-        flat: "shadow-none",
+        raised: "border-transparent bg-input-bar shadow-(--depth-plane)",
+        floating: "bg-input-bar shadow-[var(--elevation-floating)]",
+        flat: "bg-input-bar shadow-none",
+        well: "border-transparent bg-sink shadow-(--depth-sink)",
       },
     },
     compoundVariants: [
