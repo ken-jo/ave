@@ -731,6 +731,35 @@ describe("ApprovalDock", () => {
     }
   });
 
+  it("keeps a lane stacked above the card at its minimum height: the card covers the composer and shortens instead", () => {
+    // A 400px narrow pane with a 240px composer: stacking the card above the composer would leave the lane no height.
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, 420, 400);
+      if (this.dataset.testid === "floating-right-lane") return new DOMRect(16, 8, 388, 376);
+      if (this.dataset.testid === "lane-card") return new DOMRect(16, 8, 388, 300);
+      if (this.hasAttribute("data-composer-placement")) return new DOMRect(0, 160, 420, 240);
+      if (this.dataset.testid === TEST_IDS.approvalDock) return new DOMRect(12, 12, 396, 376);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    try {
+      const { getByTestId } = render(
+        <main data-testid="pane" data-approval-scope>
+          <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+          <div data-composer-placement="bottom"><textarea aria-label="Draft" /></div>
+          <ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} />
+        </main>,
+      );
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      // Lane room = lane top 8 + 10rem + gap 8 = 176px, so 400 - 240 - 176 cannot hold the card above the composer.
+      expect(dock).toHaveAttribute("data-approval-dock-placement", "over-composer");
+      expect(dock.style.maxHeight).toContain("- 176px");
+      // The lane ends above the card but keeps 10rem: its bottom inset is at most 400 - (8 + 160).
+      expect(getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve")).toBe("232px");
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it("keeps the lane above the taller of two docks sharing a pane, and each dock withdraws only its own reserve", () => {
     const tops: Record<string, number> = { "req-board": 300, "req-chat": 500 };
     const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
