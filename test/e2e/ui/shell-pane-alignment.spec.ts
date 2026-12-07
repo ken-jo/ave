@@ -19,7 +19,9 @@ async function measureShell(page: Page, testInfo: TestInfo, name: string) {
   const geometry = await page.evaluate(() => {
     const box = (element: Element) => {
       const { top, right, bottom, left, width, height } = element.getBoundingClientRect();
-      return { top, right, bottom, left, width, height };
+      const style = getComputedStyle(element);
+      const radii = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius];
+      return { top, right, bottom, left, width, height, radii };
     };
     const leadingEdge = (element: Element | null | undefined) => element ? element.getBoundingClientRect().left : null;
     const hit = (element: Element) => {
@@ -84,7 +86,7 @@ for (const [width, height] of [[950, 734], [1440, 900], [360, 734]]) {
           }, gap);
           const geometry = await measureShell(context.page, test.info(), `outside-${width}-${state}-${gap}`);
           expect(geometry.viewport).toEqual({ width, height });
-          expect(geometry.shell).toEqual({ left: 0, top: 0, right: width, bottom: height, width, height });
+          expect(geometry.shell).toEqual({ left: 0, top: 0, right: width, bottom: height, width, height, radii: ["0px", "0px", "0px", "0px"] });
           const pane = geometry.panes[0];
           expect((geometry.rail ?? pane).left).toBe(geometry.inset);
           expect(width - pane.right).toBe(geometry.inset);
@@ -106,7 +108,7 @@ for (const [width, height] of [[950, 734], [1440, 900], [360, 734]]) {
 }
 
 for (const state of ["expanded", "rail"] as const) {
-  test(`default ${state} shell keeps equal 8px window gaps and one bottom line`, async () => {
+  test(`default ${state} shell keeps equal 8px window gaps, one bottom line and 8px card corners`, async () => {
     const context = await launchSeededElectron({
       historyRows: [],
       settings: { ...buildLlmSettings(), system: { sidebarState: state } },
@@ -122,6 +124,8 @@ for (const state of ["expanded", "rail"] as const) {
       expect({ left: geometry.rail.left, right: width - pane.right, bottom: height - pane.bottom })
         .toEqual({ left: 8, right: 8, bottom: 8 });
       for (const card of [geometry.rail, geometry.card]) if (card) expect(card.bottom).toBe(pane.bottom);
+      // Every shell card shares one 8px curve at every corner.
+      for (const card of [geometry.rail, geometry.card, pane]) if (card) expect(card.radii).toEqual(["8px", "8px", "8px", "8px"]);
     } finally {
       await teardownSeededElectron(context, { terminate: true });
     }
@@ -156,16 +160,22 @@ test("a docked work panel is flush with its pane, and an overlay card keeps the 
       for (const gap of [4, 6]) {
         await page.evaluate((value) => document.documentElement.style.setProperty("--shell-card-gap", `${value}px`), gap);
         await measureShell(page, test.info(), `work-card-${mode}-${gap}`);
-        const insets = await column.evaluate((element) => {
+        const { insets, radii } = await column.evaluate((element) => {
           const card = element.querySelector("aside");
           if (!card) throw new Error("Expected work panel card");
           const outside = element.getBoundingClientRect();
           const inside = card.getBoundingClientRect();
-          return [inside.left - outside.left, outside.right - inside.right, inside.top - outside.top, outside.bottom - inside.bottom];
+          const style = getComputedStyle(card);
+          return {
+            insets: [inside.left - outside.left, outside.right - inside.right, inside.top - outside.top, outside.bottom - inside.bottom],
+            radii: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
+          };
         });
         // Docked, the panel is a region of the pane, edged by the pane alone (11fe4f19d): its column adds no air. Floating
         // over the conversation it is a raised card, the gap all round.
         expect(insets).toEqual(mode === "docked" ? [0, 0, 0, 0] : [gap, gap, gap, gap]);
+        // Docked, the pane's own 8px corner clips the panel; floating, the card carries the same 8px curve itself.
+        expect(radii).toEqual(mode === "docked" ? ["0px", "0px", "0px", "0px"] : ["8px", "8px", "8px", "8px"]);
       }
     }
   } finally {

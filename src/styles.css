@@ -1032,8 +1032,10 @@
     /* One corner for every shell card — the rail, the sidebar list, the chat
      * group's tiles and the docked side panel. px for the same reason as the
      * insets: the cards sit side by side and a corner that followed the type
-     * scale would round one card differently from the one beside it. */
-    --shell-card-radius: 12px;
+     * scale would round one card differently from the one beside it. 8px
+     * matches the 8px window gap, so every corner of every card is the same
+     * curve and the cards stay concentric with the window's own corner. */
+    --shell-card-radius: 8px;
     /* What the content surface reserves on its leading edge for the rail. px,
      * like the insets above. `COLLAPSED_RAIL_RESERVE` in shell-geometry.ts is
      * the same number for the band's arithmetic;
