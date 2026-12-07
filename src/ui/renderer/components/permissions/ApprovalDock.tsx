@@ -323,7 +323,7 @@ export function ApprovalDock({
       {...approvalKeyboard}
       tabIndex={-1}
       data-pip-reservation
-      className={`${chatSurface({ elevation: "floating" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-hidden text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-hidden text-input-bar-foreground`}
       style={{
         left: "max(0.75rem, env(safe-area-inset-left, 0px))",
         right: "max(0.75rem, env(safe-area-inset-right, 0px))",
@@ -332,6 +332,7 @@ export function ApprovalDock({
         maxHeight: "min(48dvh, 28rem, max(8rem, calc(100% - max(0.75rem, env(safe-area-inset-bottom, 0px)) - 0.75rem)))",
       }}
       data-testid={TEST_IDS.approvalDock}
+      data-signal="approval"
       data-overlay-position="bottom"
       data-approval-request-id={request.id}
       data-approval-tool-name={request.toolName}
@@ -429,9 +430,10 @@ export function ApprovalLaneCard({
   const remaining = Math.max(0, queue.length - 1);
   return (
     <section
-      className={`${chatSurface({ elevation: "floating" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-hidden @max-[14rem]:max-h-[min(60dvh,28rem)] @max-[14rem]:overflow-y-auto text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-hidden @max-[14rem]:max-h-[min(60dvh,28rem)] @max-[14rem]:overflow-y-auto text-input-bar-foreground`}
       {...approvalKeyboard}
       data-testid="approval-lane-card"
+      data-signal="approval"
       data-approval-request-id={request.id}
       data-approval-tool-name={request.toolName}
       data-approval-args={canonicalStringify(request.args)}

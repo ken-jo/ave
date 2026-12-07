@@ -50,6 +50,18 @@ describe("shell surfaces are shadow-only planes", () => {
     expect(frame.getAttribute("data-depth-role")).toBe("composer");
   });
 
+  it("draws the card that needs the user's answer as the plane with the signal halo: no border, no ring edge", () => {
+    const signal = classes(chatSurface({ elevation: "signal" }));
+    expect(signal).toEqual(expect.arrayContaining(["border-transparent", "bg-input-bar", "shadow-[var(--depth-plane),var(--signal-halo)]"]));
+    // The halo rides the shadow slot, so the focus ring still composes over it, and nothing on the card draws a ring.
+    expect(signal.filter((token) => /^ring|^outline|^border-(?!transparent$)/.test(token))).toEqual([]);
+    // The recipe itself is a glow: its first layer has no spread-only edge.
+    const css = readFileSync(join(__dirname, "../../../../styles.css"), "utf8");
+    const halo = /--signal-halo:\s*([^;]+);/.exec(css)?.[1] ?? "";
+    expect(halo).toMatch(/^0 0 18px 2px hsl\(var\(--signal-fill\)/);
+    expect(halo).not.toMatch(/(?:^|,)\s*0 0 0 \d+px/);
+  });
+
   it("gives the card primitive no border, only the plane", () => {
     const card = classes((render(<Card />).container.firstElementChild as HTMLElement).className);
     expect(card).toContain("shadow-(--depth-plane)");
