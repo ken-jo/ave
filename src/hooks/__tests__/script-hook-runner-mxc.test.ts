@@ -2,7 +2,7 @@
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -203,7 +203,7 @@ it("uses the ordinary consent path for a plugin hook with typed container absenc
   }
 });
 
-it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "PATH-resolved executable"])(
+it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "PATH-resolved executable", "oversized PATH-resolved executable"])(
   "asks again after a change to the hook's %s",
   async (change) => {
     const consent = await vi.importActual<typeof import("../../permissions/extension-start-consent.js")>("../../permissions/extension-start-consent.js");
@@ -212,7 +212,9 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
     const executable = join(home, "hook-runtime.exe");
     writeFileSync(script, "// original");
     writeFileSync(executable, "first image");
-    if (change === "PATH-resolved executable") vi.stubEnv("PATH", home);
+    const oversized = change === "oversized PATH-resolved executable";
+    const pathResolved = change === "PATH-resolved executable" || oversized;
+    if (pathResolved) vi.stubEnv("PATH", home);
     vi.stubEnv("AVE_HOME", home);
     vi.stubEnv("LANG", "en_US");
     capabilityState.setWindowsSandboxSubstrate(windowsSubstrateFor({
@@ -229,7 +231,7 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
       consent.setExtensionStartAsker({ ask, notify: vi.fn(), declinedStarts: createExtensionStartDeclineStore() });
       askExtensionStart.mockImplementation(consent.requestExtensionStartConsent);
     };
-    const command = change === "PATH-resolved executable" ? "hook-runtime" : executable;
+    const command = pathResolved ? "hook-runtime" : executable;
     const hook = { ...pluginHook([command, script]), fileDependencies: [script] };
     const run = (definition: RunnableHook) => turnExtensionPolicyContext.run({ allowExternalHooks: true },
       () => runOneHookScript(definition, PAYLOAD, { cwd: projectDir }));
@@ -244,9 +246,15 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
       if (change === "inherited environment") vi.stubEnv("LANG", "ko_KR");
       if (change === "script contents") writeFileSync(script, "// revised!");
       if (change === "PATH-resolved executable") writeFileSync(executable, "other image");
+      if (oversized) truncateSync(executable, 256 * 1024 * 1024 + 1);
       const definition = change === "declared environment" ? { ...hook, env: { HOOK_LEVEL: "normal" } } : hook;
       expect(await run(definition)).toMatchObject({ decision: "deny" });
       expect(ask).toHaveBeenCalledTimes(2);
+      if (oversized) {
+        boot();
+        expect(await run(hook)).toMatchObject({ decision: "deny" });
+        expect(ask).toHaveBeenCalledTimes(3);
+      }
       expect(state.holderSpawn).not.toHaveBeenCalled();
       expect(state.plainSpawn).not.toHaveBeenCalled();
     } finally {

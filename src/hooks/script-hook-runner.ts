@@ -6,7 +6,7 @@ import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtension
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { findHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
@@ -54,7 +54,8 @@ import { hashHookCommandFiles } from "./hook-config-trust.js";
 import type { HookCommandAuthorizer } from "./hook-command-policy.js";
 import { containerHolderStopMs, MAX_TIMER_DELAY_MS } from "../shared/tool-timeout-policy.js";
 import { dirname, extname, isAbsolute, resolve } from "node:path";
-import { closeSync, constants, fstatSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, read, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { promisify } from "node:util";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
@@ -78,33 +79,51 @@ function executableFileState(stat: BigIntStats): string {
   return [fileIdentityKey(stat), stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(":");
 }
 
-function hookExecutableEvidence(executable: string | null): { target: string; file: string; digest: string } | undefined {
+const MAX_HOOK_EXECUTABLE_EVIDENCE_BYTES = 256n * 1024n * 1024n;
+const readExecutableChunk = promisify(read);
+
+async function hookExecutableEvidence(executable: string | null, signal?: AbortSignal): Promise<{ target: string; file: string; digest: string } | undefined> {
   if (executable === null || !isAbsolute(executable)) return undefined;
   // An extensionless Windows spawn may select an image with a suffix.
   if (process.platform === "win32" && extname(executable) === "") return undefined;
   try {
-    return withLocalityDecision(() => {
+    const opened = withLocalityDecision(() => {
       const route = admitLocalRoute(executable);
       const target = localFs.realpathNative(route.verdict);
       const initial = statSync(target, { bigint: true });
-      if (!initial.isFile() || initial.ino === 0n) return undefined;
-      const file = executableFileState(initial);
+      if (!initial.isFile() || initial.ino === 0n || initial.size > MAX_HOOK_EXECUTABLE_EVIDENCE_BYTES) return undefined;
       const fd = localFs.open(route.verdict, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-      try {
-        if (executableFileState(fstatSync(fd, { bigint: true })) !== file) return undefined;
-        const bytes = readFileSync(fd);
-        if (BigInt(bytes.length) !== initial.size || executableFileState(fstatSync(fd, { bigint: true })) !== file
-          || localFs.realpathNative(route.verdict) !== target || executableFileState(statSync(target, { bigint: true })) !== file) return undefined;
-        return { target, file, digest: sha256Hex(bytes) };
-      } finally {
-        closeSync(fd);
-      }
+      return { fd, target, file: executableFileState(initial), size: Number(initial.size) };
     });
+    if (opened === undefined) return undefined;
+    const { fd, target, file, size } = opened;
+    try {
+      if (executableFileState(fstatSync(fd, { bigint: true })) !== file) return undefined;
+      const hash = createHash("sha256");
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      let offset = 0;
+      while (offset < size) {
+        signal?.throwIfAborted();
+        const { bytesRead } = await readExecutableChunk(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+        if (bytesRead === 0) return undefined;
+        hash.update(buffer.subarray(0, bytesRead));
+        offset += bytesRead;
+      }
+      if (executableFileState(fstatSync(fd, { bigint: true })) !== file) return undefined;
+      // Locality decisions are synchronous, so re-admit the pathname after reading the descriptor.
+      const matches = withLocalityDecision(() => {
+        const route = admitLocalRoute(executable);
+        return localFs.realpathNative(route.verdict) === target
+          && executableFileState(statSync(target, { bigint: true })) === file;
+      });
+      return matches ? { target, file, digest: hash.digest("hex") } : undefined;
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return undefined;
   }
 }
-
 export interface RunOneHookOptions {
   // Defaults to DEFAULT_HOOK_TIMEOUT_MS.
   timeoutMs?: number;
@@ -457,7 +476,8 @@ export async function runOneHookScript(
               const owner = runnable.pluginOwner;
               const files = hashHookCommandFiles(runnable.command, cwd);
               ordinaryExecutable = /[\\/]/u.test(spawnCmd) ? spawnCmd : findHostProgram(spawnCmd, spawnEnv);
-              const executable = hookExecutableEvidence(ordinaryExecutable);
+              const executable = await hookExecutableEvidence(ordinaryExecutable, abortSignal);
+              abortSignal?.throwIfAborted();
               const identity = extensionStartIdentity({
                 pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd,
                 spawnEnv, declaredEnv: runnable.env ?? {},
