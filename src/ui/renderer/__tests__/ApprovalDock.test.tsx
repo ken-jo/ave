@@ -652,7 +652,7 @@ describe("ApprovalDock", () => {
         <main data-testid="pane" data-approval-scope>
           <div data-composer-placement="bottom">
             <textarea aria-label="Draft" />
-            <QuestionOverlay api={api} requests={questions} onResolved={vi.fn()} />
+            <QuestionOverlay api={api as never} requests={questions} onResolved={vi.fn()} />
           </div>
           <ApprovalDock conversationLabel="conversation" queue={queue} onDecide={vi.fn()} />
         </main>
