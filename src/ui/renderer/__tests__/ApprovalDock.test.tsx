@@ -78,9 +78,9 @@ describe("ApprovalDock", () => {
     expect(lane.classList.contains("[&>*]:shrink-0")).toBe(true);
     expect(approval.classList.contains("max-h-[min(100%,60dvh,28rem)]")).toBe(true);
     expect(approval.classList.contains("@max-[14rem]:max-h-[min(60dvh,28rem)]")).toBe(true);
-    // At any width a lane height shorter than the header and footer scrolls the card whole instead of clipping its buttons.
+    // At any width a lane height shorter than the header and footer lets the footer overflow into the lane card's scroll instead of clipping it.
     expect(approval.classList.contains("overflow-y-auto")).toBe(true);
-    expect(panel.classList.contains("min-h-0")).toBe(false);
+    expect(panel.classList.contains("overflow-hidden")).toBe(false);
     expect(panel.classList.contains("@max-[14rem]:flex-none")).toBe(true);
     expect(body.classList.contains("@max-[14rem]:overscroll-auto")).toBe(true);
     expect(actions.classList.contains("@max-[14rem]:grid-cols-1")).toBe(true);
@@ -810,10 +810,9 @@ describe("ApprovalDock", () => {
       // The lane's bottom edge (242 - reserve) ends a gap above the card's top edge (102).
       const reserve = Number.parseFloat(getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve"));
       expect(242 - reserve).toBeLessThanOrEqual(102 - 8);
-      // A footer taller than the floor scrolls the card whole rather than clipping its buttons.
+      // The body shrinks first; a footer taller than what is left overflows into the dock's scroll instead of being clipped.
       expect(dock.className).toContain("overflow-y-auto");
-      expect(getByTestId("tool-approval-panel").className).not.toContain("min-h-0");
-      expect(getByTestId("tool-approval-card").className).not.toContain("min-h-0");
+      expect(getByTestId("tool-approval-panel").className).not.toContain("overflow-hidden");
     } finally {
       rects.mockRestore();
     }
