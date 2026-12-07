@@ -30,6 +30,7 @@ export function awaitSacrificialHostReady<T>(host: ChildProcess, timeoutMs: numb
       clearTimeout(timer);
       host.off("message", onMessage);
       host.off("exit", onExit);
+      host.off("disconnect", onDisconnect);
       finish();
     };
     const onMessage = (message: unknown) => {
@@ -40,10 +41,14 @@ export function awaitSacrificialHostReady<T>(host: ChildProcess, timeoutMs: numb
     };
     const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
       settle(() => reject(new Error(`The stand-in host exited (code ${code}, signal ${signal}) before it was ready; steps reached: ${trail()}`)));
+    const onDisconnect = () =>
+      settle(() => reject(new Error(`The stand-in host closed its IPC channel before it was ready; steps reached: ${trail()}`)));
     const timer = setTimeout(() => settle(() => reject(new Error(`The stand-in host was not ready within ${timeoutMs}ms; steps reached: ${trail()}`))), timeoutMs);
     if (host.exitCode !== null || host.signalCode !== null) return onExit(host.exitCode, host.signalCode);
+    if (!host.connected) return onDisconnect();
     host.on("message", onMessage);
     host.on("exit", onExit);
+    host.on("disconnect", onDisconnect);
   });
 }
 
