@@ -253,6 +253,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowSchedule.failed": "예약된 워크플로를 실행하지 못했습니다.",
   "workflowSchedule.runNow": "지금 실행",
   "reasonCodes.unattended-approval-denied": "이 작업에는 승인이 필요합니다. 대화에서 직접 실행해 주세요. 이 단계에서 다시 시도하지 마세요.",
+  "reasonCodes.routine-tool-calls-blocked": "이번 실행이 시도한 작업이 모두 차단되어 아무 작업도 하지 못했습니다.",
   "reasonCodes.unattended-not-read-only": "이 버전은 예약 실행을 할 수 없습니다. 모든 단계에 실행 권한 범위가 있는 버전을 확정하세요.",
   "reasonCodes.gate-check-unsupported": "명령의 종료 상태를 확인하는 게이트는 사용할 수 없습니다. 검토 게이트나 단계 결과를 사용하세요.",
   "reasonCodes.verdict-unreadable": "단계의 최종 메시지에는 형식에 맞는 판정 블록이 하나 있어야 합니다.",

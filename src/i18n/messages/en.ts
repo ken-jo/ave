@@ -251,6 +251,7 @@ export const en = {
   "workflowSchedule.failed": "The scheduled workflow could not run.",
   "workflowSchedule.runNow": "Run now",
   "reasonCodes.unattended-approval-denied": "This action requires approval. Run it in an interactive conversation. Do not retry in this stage.",
+  "reasonCodes.routine-tool-calls-blocked": "Every action this run tried was blocked, so none of its work was done.",
   "reasonCodes.unattended-not-read-only": "This version cannot run on a schedule. Confirm a version with a capability envelope for every stage.",
   "reasonCodes.gate-check-unsupported": "A gate that checks a command's exit status is not available. Use a review gate or the stage result.",
   "reasonCodes.verdict-unreadable": "The stage's final message needs one valid verdict block.",

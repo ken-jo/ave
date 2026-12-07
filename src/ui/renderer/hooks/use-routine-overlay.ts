@@ -13,6 +13,7 @@ import {
 } from "../components/chat-group-session-registry.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
 import { errorMessage } from "../../../shared/error-message.js";
+import { reasonText } from "./use-work-board-run.js";
 import { isSuggestionsSession } from "../../../shared/suggestions-session.js";
 import { parseSettingsPath, type SettingsPath } from "../../../shared/settings-tabs.js";
 import { parseStagedEnvelopePayload } from "../../../shared/staged-origins.js";
@@ -138,7 +139,7 @@ export function useRoutineOverlay({
         id: `${evt.routineId}-running`,
         source: { kind: "routine", routineId: evt.routineId, firedAt: failedAt },
         title: t("app.routineFailedTitle"),
-        summary: t("app.routineFailedSummary", { error: evt.error }),
+        summary: t("app.routineFailedSummary", { error: reasonText(evt.error) ?? evt.error }),
         running: false,
         createdAt: failedAt,
       });

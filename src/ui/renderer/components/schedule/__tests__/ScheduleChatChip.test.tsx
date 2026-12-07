@@ -203,6 +203,10 @@ describe("connected schedule results", () => {
       runs: [{ ...run, status: "done", sessionId: CHAT }],
     }, false, /완료/],
     ["failure", { runs: [{ ...run, status: "failed", reason: "429" }], lastFailure: { kind: "error", firedAt, at: firedAt, reason: "429" } }, false, /최근 실행 실패: 429/],
+    ["blocked", {
+      runs: [{ ...run, status: "failed", reason: "routine-tool-calls-blocked" }],
+      lastFailure: { kind: "error", firedAt, at: firedAt, reason: "routine-tool-calls-blocked" },
+    }, false, /최근 실행 실패: 이번 실행이 시도한 작업이 모두 차단되어/],
     ["skip", { runs: [{ ...run, status: "skipped", reason: { code: "chat-busy" } }] }, false, /건너뛰었습니다/],
     ["running", {}, true, /이 대화에서 실행 중/],
     ["never run", {}, false, /아직 실행하지 않았습니다/],

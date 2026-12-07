@@ -449,6 +449,17 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect(loop.cleanupSession).toHaveBeenCalledOnce();
   });
 
+  it.each([TARGET, undefined])("fails a fire whose every tool call the host refused, and only that fire (chat %s)", async (targetSessionId) => {
+    const turn = { text: "I could not write the file.", toolCalls: [{ name: "write_file" }, { name: "bash" }], route: "llm", stopReason: "end_turn" };
+    const loop = { ...makeLoop(), loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET) };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    const fire = () => engine.runRoutine({ id: "linked", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
+    loop.runTurn.mockResolvedValueOnce({ ...turn, allToolCallsRefused: true } as never);
+    expect(await fire()).toMatchObject({ failureReason: "routine-tool-calls-blocked" });
+    loop.runTurn.mockResolvedValueOnce(turn as never);
+    expect((await fire()).failureReason).toBeUndefined();
+  });
+
   it("skips without a turn when another conversation holds the chat", async () => {
     const loop = { ...makeLoop(), loadSession: vi.fn(async () => false) };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });

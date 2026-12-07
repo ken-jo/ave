@@ -16,7 +16,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { errorMessage } from "../shared/error-message.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
-import { routineTurnFailure } from "./routine-turn-outcome.js";
+import { routineToolsBlocked, routineTurnFailure } from "./routine-turn-outcome.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -362,7 +362,7 @@ export class RoutineEngine {
           ...(input.displayText !== undefined ? { displayText: input.displayText } : {}),
         });
         summary = extractSummaryTag(result.text ?? "");
-        if (input.targetSessionId) failureReason = routineTurnFailure(result);
+        failureReason = input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);
       } catch (err) {
         log.warn("runRoutine error (id=%s): %s", input.id, errorMessage(err));
         summary = t("be_routineEngine.runRoutineError", { message: errorMessage(err) });
