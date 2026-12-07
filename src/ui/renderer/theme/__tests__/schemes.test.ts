@@ -470,6 +470,9 @@ describe("curated color schemes", () => {
       for (const mark of ["ring", "destructive"] as const) {
         expect(contrastRatio(rgbHex(tokens[mark]), well), `${mark} outline around the steer field`).toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
       }
+      // The field sits in the panel's footer on the card ground: the sink is a depth step off it. (On the panel's own
+      // background it would not be: github-dark puts them 1.049 apart.)
+      expect(contrastRatio(well, rgbHex(tokens.card)), "steer field apart from the footer it sits in").toBeGreaterThanOrEqual(DEPTH_SEPARATION);
     });
     it(`${scheme.id} holds a pressed button on the canvas a visible step off the canvas`, () => {
       const { surfaces } = resolveTheme(scheme);

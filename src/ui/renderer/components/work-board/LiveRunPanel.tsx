@@ -872,7 +872,9 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2" data-testid="live-step-body">
             <StepLog entry={selected} approvalSurface={props.approvalSurface} renderApproval={props.renderApproval} />
           </div>
-          <footer className="shrink-0 space-y-2 border-t px-3 py-2">
+          {/* The footer is on the card ground: the steer field's sink is a depth step off the card in every scheme, where on the
+              panel's own background it is not (docs/DESIGN.md, Depth: a well is a step below what it sits in). */}
+          <footer className="shrink-0 space-y-2 border-t bg-card px-3 py-2">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
