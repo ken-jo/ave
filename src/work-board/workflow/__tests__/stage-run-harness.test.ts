@@ -102,8 +102,17 @@ it("reports exhausted attempts across restart and still lets the user stop a fai
   });
 });
 
-it("reports retry attention after the running sibling finishes", async () => {
-  const h = await stageRunHarness({ observeRunWork: true });
+it("reports retry attention after the parallel sibling finishes sealing", async () => {
+  const sealing = deferred<void>();
+  const release = deferred<void>();
+  const h = await stageRunHarness({
+    observeRunWork: true,
+    workspace: { seal: async () => {
+      sealing.resolve();
+      await release.promise;
+      return { ok: true };
+    } },
+  });
   try {
     const version = await h.confirm([stageOf("a"), autoStageOf("b")]);
     const id = await h.addItem(version);
@@ -120,12 +129,19 @@ it("reports retry attention after the running sibling finishes", async () => {
     expect(h.events.some(event => event.reasonCode === "stage-retry-needed")).toBe(false);
 
     for (const child of h.live()) child.finish();
+    await sealing.promise;
+    const [whileSealing] = await h.engine.projectTemplateRuns([await h.item(id)]);
+    expect(whileSealing.templateRunState).toBe("running");
+    expect(h.events.filter(event => event.reasonCode === "stage-retry-needed")).toHaveLength(0);
+
+    release.resolve();
     await started;
     await h.drainRunWork();
     const [blocked] = await h.engine.projectTemplateRuns([await h.item(id)]);
     expect(blocked.templateRunState).toBe("awaiting_retry");
     expect(h.events.filter(event => event.reasonCode === "stage-retry-needed")).toHaveLength(1);
   } finally {
+    release.resolve();
     for (const child of h.live()) child.finish();
     await h.drainRunWork();
     await h.cleanup();

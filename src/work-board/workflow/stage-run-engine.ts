@@ -249,6 +249,7 @@ interface RunState {
   /** Block admission as soon as a denial interrupts the child, until that stage's failed attempt is persisted. */
   endingOnDenials: Set<string>;
   sealOutcomes: Map<string, Promise<boolean>>;
+  sealsPending: number;
   integrating: Set<string>;
 }
 
@@ -401,7 +402,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       itemId, runId, ref: { itemId, runId, runKey: runKeyOf(itemId, runId), ...(projectRoot !== undefined ? { projectRoot } : {}) }, projectRoot, chain: Promise.resolve(), writes: Promise.resolve(), busy: 0, pendingStages: new Map(), waiters: new Set(),
       stopping: false, rowGone: false, removedAs: "item-removed", lost: false, faulted: null, refused: null, live: new Map(), due: new Set(), starting: new Set(), interruptAsked: new Set(),
       revoked: new Set(), results: new Map(), held: [], heldAgain: false, draining: false, boardUnread: false, parked,
-      endingOnDenials: new Set(), sealOutcomes: new Map(), integrating: new Set(),
+      endingOnDenials: new Set(), sealOutcomes: new Map(), sealsPending: 0, integrating: new Set(),
       effectsPending: 0, workspaceTails: new Map(), gateRetries: new Map(), gateTail: Promise.resolve(),
     };
     runs.set(itemId, state);
@@ -1138,6 +1139,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     const key = `${stageId}#${stage.attempt}`;
     const pending = state.sealOutcomes.get(key);
     if (pending) return pending;
+    state.sealsPending += 1;
     const seal = queueEffect(state, async () => {
       const authority = runAuthority(state.ref);
       if (!authority.aborted && !canAdmitRunEffect(state.ref, authority)) await store.runBoardSnapshot();
@@ -1156,7 +1158,13 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         await enqueue(state, () => handle(state, event)).catch(() => undefined);
       }
       return true;
-    }, [stageId]);
+    }, [stageId]).finally(() => {
+      state.sealsPending -= 1;
+      if (state.sealsPending !== 0) return;
+      detach(() => enqueue(state, () => runs.get(state.itemId) === state
+        ? reportRetryableRun(state, state.committed?.record ?? record, true)
+        : Promise.resolve()).catch(() => undefined));
+    });
     state.sealOutcomes.set(key, seal);
     return seal;
   }
@@ -1806,17 +1814,21 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
 
   function failedStagesNeedingAttention(state: RunState, record: RunRecord): WorkItemStageRun[] {
     if (record.settled !== undefined || isAwaitingStageReview(record)
+      || state.sealsPending > 0 || pendingSeals(state, record).length > 0
       || (record.stageJoins ?? []).some(join => join.status === "integrating")
       || committedScheduleOutcome(record, state) !== "failed") return [];
     return record.stageRuns.filter(stage => stage.status === "failed");
   }
 
-  async function reportRetryableRun(state: RunState, record: RunRecord): Promise<void> {
+  async function reportRetryableRun(state: RunState, record: RunRecord, sealFinished = false): Promise<void> {
     const authority = runAuthority(state.ref);
     if (authority.aborted) return;
     let recorded = false;
+    let exhausted = false;
     for (const stage of failedStagesNeedingAttention(state, record)) {
-      if (stageRetryRefusal(state, stage) !== null) continue;
+      const refusal = stageRetryRefusal(state, stage);
+      exhausted ||= refusal === "attempts_exhausted";
+      if (refusal !== null) continue;
       const added = await store.recordWorkflowRetry(record.itemId, record.runId, stage.stageId, stage.attempt)
         .catch((error: unknown) => {
           log.warn("workflow retry activity not recorded (id=%d): %s", record.itemId, errorMessage(error));
@@ -1826,8 +1838,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     }
     if (recorded && !authority.aborted) {
       emit({ itemId: record.itemId, phase: "executing", reasonCode: "stage-retry-needed" });
-      notifyItemChanged(record.itemId);
     }
+    if (!authority.aborted && (recorded || (sealFinished && exhausted))) notifyItemChanged(record.itemId);
   }
 
   async function readScheduledOutcome(record: RunRecord): Promise<ScheduledRunOutcome | null> {

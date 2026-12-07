@@ -129,7 +129,7 @@ describe("folder stage workspaces", () => {
   it("keeps generated project paths intact in approval text", () => {
     const home = join(sep, "ave-home");
     const runId = "12345678-1234-4234-8234-123456789abc";
-    const roots = [String.raw`D:\projects\project3225`, "/fixtures/project1026"];
+    const roots = [String.raw`d:\projects\project3225`, "/fixtures/project1026"];
     for (let index = 0; index < 10_000; index += 1) {
       roots.push(join(sep, "projects", randomBytes(16).toString("hex")));
     }
