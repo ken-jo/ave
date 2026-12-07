@@ -2,8 +2,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { isE2eTestRuntime, isPackagedElectronProcess, setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
-import { isDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
+import { isE2eTestRuntime, isConfigured, setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
 
 const runtime = vi.hoisted(() => ({ quitting: false, isPackaged: false, setActivationPolicy: vi.fn(), on: vi.fn(), exit: vi.fn() }));
 const stderr = vi.hoisted(() => vi.fn());
@@ -88,6 +87,7 @@ describe("background test windows", () => {
     runtime.isPackaged = packaged;
     setIsPackaged(packaged);
     vi.stubEnv("AVE_E2E", flag);
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", undefined);
     vi.stubEnv("NODE_ENV", env);
     vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", foreground ? "foreground" : "cdp");
     configureE2eWindowPolicy();
@@ -235,7 +235,7 @@ describe("background windows for source-run probes", () => {
     setIsPackaged(packaged);
     vi.stubEnv("AVE_E2E", "");
     vi.stubEnv("NODE_ENV", "development");
-    if (flag !== undefined) vi.stubEnv("AVE_BACKGROUND_WINDOWS", flag);
+    vi.stubEnv("AVE_BACKGROUND_WINDOWS", flag);
     configureE2eWindowPolicy();
     expect(isBackgroundWindowRuntime()).toBe(enabled);
     expect(runtime.setActivationPolicy.mock.calls).toEqual(enabled ? [["prohibited"]] : []);
@@ -261,21 +261,31 @@ describe("background windows for source-run probes", () => {
     expect(isE2eTestRuntime()).toBe(false);
   });
 
-  it("is a development-only switch that packaged boot scrubs and audits", () => {
-    expect(isDevelopmentOnlyEnvVar("AVE_BACKGROUND_WINDOWS")).toBe(true);
-  });
-
-  it("reads the same packaging fact before boot seeds it as the window policy does", () => {
+  it.each([false, true])("uses the process launch markers before boot seeds packaging (packaged=%s)", (packaged) => {
     setProcessPlatform("darwin");
     vi.stubEnv("AVE_E2E", "");
     vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
-    // Vitest runs under an unpackaged Electron, so the pre-boot fact must read as a source run.
-    const unpackaged = !isPackagedElectronProcess();
-    expect(unpackaged).toBe(true);
-    configureE2eWindowPolicy();
-    expect(isBackgroundWindowRuntime()).toBe(true);
-    expect(runtime.setActivationPolicy.mock.calls).toEqual([["prohibited"]]);
-    expect(presentWindow().showInactive).toHaveBeenCalledOnce();
+    vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", undefined);
+    runtime.isPackaged = packaged;
+    expect(isConfigured()).toBe(false);
+    const markers = [
+      [process.versions, "electron", "1.0.0"],
+      [process, "defaultApp", !packaged],
+    ] as const;
+    const originals = markers.map(([target, key]) => Object.getOwnPropertyDescriptor(target, key));
+    try {
+      for (const [target, key, value] of markers) Object.defineProperty(target, key, { configurable: true, value });
+      configureE2eWindowPolicy();
+      expect(isBackgroundWindowRuntime()).toBe(!packaged);
+      expect(runtime.setActivationPolicy.mock.calls).toEqual(packaged ? [] : [["prohibited"]]);
+      expect(presentWindow().showInactive).toHaveBeenCalledTimes(packaged ? 0 : 1);
+    } finally {
+      markers.forEach(([target, key], index) => {
+        const original = originals[index];
+        if (original) Object.defineProperty(target, key, original);
+        else Reflect.deleteProperty(target, key);
+      });
+    }
   });
 
   it("emulates page focus so probes and screenshots see a focused document", async () => {
@@ -292,6 +302,7 @@ describe("background windows for source-run probes", () => {
     listener({}, contents);
     contents.emit("dom-ready");
     await expect(whenFocusEmulated(contents as never)).resolves.toBe(true);
+    expect(debuggerApi.attach).toHaveBeenCalledExactlyOnceWith("1.3");
     expect(debuggerApi.sendCommand).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: true });
   });
 
@@ -305,12 +316,13 @@ describe("background windows for source-run probes", () => {
     setIsPackaged(false);
     vi.stubEnv("AVE_E2E", "");
     vi.stubEnv("AVE_BACKGROUND_WINDOWS", flag);
-    if (fixture) vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", fixture);
+    vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", fixture);
     configureE2eWindowPolicy();
     expect(stderr).toHaveBeenCalledExactlyOnceWith(2, expect.stringMatching(message));
     expect(stderr).toHaveBeenCalledBefore(runtime.exit);
     expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(runtime.setActivationPolicy.mock.calls).toEqual([["prohibited"]]);
+    expect(runtime.setActivationPolicy).toHaveBeenCalledBefore(runtime.exit);
     expect(runtime.on).not.toHaveBeenCalled();
   });
 
