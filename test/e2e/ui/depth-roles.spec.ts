@@ -163,7 +163,7 @@ test.describe("depth roles at runtime", () => {
       expect(await census(page), `${scheme} board`).toEqual({ a: [], b: [], c: [], e: [] });
 
       await sendRendererEvent(app, page, "ave:view:activate", { viewKey: "settings", settingsTab: "appearance" });
-      await page.locator("[data-setting-id='appearance.mode']").waitFor();
+      await page.locator("[role='radiogroup'][data-setting-id='appearance.mode']").waitFor();
       expect(await census(page), `${scheme} settings`).toEqual({ a: [], b: [], c: [], e: [] });
 
       // d. A raised button, focused from the keyboard: the raise stays and the 2px foreground outline is drawn.

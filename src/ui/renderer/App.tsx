@@ -31,8 +31,12 @@ import { McpAppFullscreenPanel } from "./components/McpAppFullscreenPanel.js";
 import { MemoryView } from "./components/MemoryView.js";
 import { MemoryViewWin32 } from "./components/MemoryViewWin32.js";
 import { SchedulePanel } from "./components/schedule/SchedulePanel.js";
-import { WorkBoardPanel } from "./components/WorkBoardPanel.js";
+import { WorkBoardPanel, type WorkBoardRequest } from "./components/WorkBoardPanel.js";
 import { ProjectHomeView } from "./components/ProjectHomeView.js";
+import { HomeRoutineCard } from "./components/project-home/HomeRoutineCard.js";
+import { HomeRecentChats, recentChats } from "./components/project-home/HomeRecentChats.js";
+import { HomeWorkApprovals } from "./components/project-home/HomeWorkApprovals.js";
+import { workApprovalActions } from "./components/work-approvals/approval-actions.js";
 import { StarredView } from "./components/StarredView.js";
 import { SettingsInlineView } from "./SettingsInlineView.js";
 import { PageShell } from "./components/PageShell.js";
@@ -1645,6 +1649,12 @@ export function App() {
     handleViewSelectWithDoctor("work-board");
     setWorkBoardFocusItemId(itemId);
   }, [handleViewSelectWithDoctor]);
+  // A request another surface hands the board, consumed once: the project home's 작업 추가 opens the board's own add dialog.
+  const [workBoardRequest, setWorkBoardRequest] = useState<WorkBoardRequest | null>(null);
+  const requestWorkBoard = useCallback((request: WorkBoardRequest) => {
+    handleViewSelectWithDoctor("work-board");
+    setWorkBoardRequest(request);
+  }, [handleViewSelectWithDoctor]);
 
   // 확인 필요 navigation targets are one-shot, like board items: the popover opens the stack and names the card to focus. A project item
   // opens in its own project's home, so the window switches to that project first; a shared item opens in the project being viewed.
@@ -1674,6 +1684,13 @@ export function App() {
     handleViewSelect("routines");
     setRoutineFocusId(routineId);
   }, [handleViewSelect]);
+  // The project home hosts the same 확인 필요 stack as the board, with the same actions; "추가하고 계획" hands the new item to the
+  // board, whose run state shows the run.
+  const homeApprovalActions = useMemo(() => workApprovalActions(api, {
+    afterAccept: async () => {},
+    runItem: (itemId) => requestWorkBoard({ kind: "run", itemId }),
+    openRoutine,
+  }), [api, requestWorkBoard, openRoutine]);
 
   /** Side-chat requests are one-shot events; nonce distinguishes repeated requests for the same ids. */
   const [openSubAgentSession, setOpenSubAgentSession] = useState<SessionSummary | null>(null);
@@ -2254,6 +2271,37 @@ export function App() {
           }))}
           onOpenSurface={(tabId) => { openWorkspaceSurface(tabId); }}
           onOpenView={handleViewSelect}
+          onNewChat={() => { void handleNewChat(); }}
+          onNewWorkItem={() => requestWorkBoard({ kind: "create" })}
+          workApprovals={(
+            <HomeWorkApprovals
+              api={api}
+              project={activeProject ?? defaultWorkspaceProject}
+              allProjects={projectSelection.selection?.kind === "all"}
+              actions={homeApprovalActions}
+              onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
+            />
+          )}
+          recentChats={(period) => (
+            <HomeRecentChats
+              loaded={sessionsLoaded}
+              chats={recentChats({ sessions, project: activeProject, projects: workspaceProjects, period, now: new Date() })}
+              onOpenSession={(sessionId) => {
+                void (async () => {
+                  const loaded = await handleLoadSessionAndRefresh(sessionId);
+                  if (loaded !== false) closePane();
+                })();
+              }}
+            />
+          )}
+          routines={(
+            <HomeRoutineCard
+              api={api}
+              projectRoot={activeProject?.projectRoot}
+              onOpenRoutine={openRoutine}
+              onOpenSchedule={() => handleViewSelect("routines")}
+            />
+          )}
         />
       ));
     }
@@ -2269,6 +2317,8 @@ export function App() {
           onOpenApproval={(key, projectRoot) => openWorkApprovals({ key, projectRoot })}
           focusItemId={workBoardFocusItemId}
           onFocusConsumed={() => setWorkBoardFocusItemId(null)}
+          request={workBoardRequest}
+          onRequestConsumed={() => setWorkBoardRequest(null)}
           approvalFocusKey={workApprovalFocusKey}
           onApprovalFocusConsumed={() => setWorkApprovalFocusKey(null)}
           approvalShowAll={workApprovalShowAll}

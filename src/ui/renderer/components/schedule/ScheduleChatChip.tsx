@@ -1,7 +1,7 @@
 // The chat header chip for the schedule items connected to this chat (routine case 15). Every action is the user's own and applies
 // at once; 삭제 is undone from the chip's own notice, not confirmed.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { AlarmClock, AlertCircle, CalendarDays, ChevronDown, Pause, Pencil, Play, Trash2, Unlink } from "lucide-react";
+import { AlarmClock, AlertCircle, CalendarDays, ChevronDown, CircleDot, Pause, Pencil, Play, Trash2, Unlink } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import {
   DropdownMenu,
@@ -10,7 +10,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../../../components/ui/dropdown-menu.js";
-import { scheduleRunKey, type RoutineRecord, type RoutineRun } from "../../../../shared/routines-types.js";
+import { routineFailureNeedsYou, routineRunDisplay, scheduleRunKey, type RoutineRecord, type RoutineRun } from "../../../../shared/routines-types.js";
 import { isRecord } from "../../../../shared/is-record.js";
 import { formatLocalClock, formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { AveApi } from "../../types.js";
@@ -165,24 +165,31 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
 
   const one = shown.length === 1 ? shown[0] : null;
   const anyRunning = shown.some((r) => running.has(r.id));
-  const anyFailed = shown.some((routine) => {
+  // The latest fire's unacknowledged failure, split as every surface splits it: one stopped for an approval or an allow rule
+  // needs the user (the signal), any other broke (danger).
+  const latestFailure = (routine: RoutineRecord) => {
     const last = routine.runs?.at(-1);
-    return failed(routine) && (!last || last.firedAt === routine.lastFailure?.firedAt);
-  });
+    return failed(routine) && (!last || last.firedAt === routine.lastFailure?.firedAt) ? routine.lastFailure : undefined;
+  };
+  const anyFailed = shown.some((routine) => { const failure = latestFailure(routine); return failure !== undefined && !routineFailureNeedsYou(failure); });
+  const anyNeedsYou = !anyFailed && shown.some((routine) => { const failure = latestFailure(routine); return failure !== undefined && routineFailureNeedsYou(failure); });
   const allPaused = shown.every((r) => r.pausedAt);
   const label = anyRunning ? t("schedulePanel.chipRunning")
     : anyFailed ? t("schedulePanel.chipFailed")
+    : anyNeedsYou ? t("schedulePanel.chipNeedsYou")
     : allPaused ? t("schedulePanel.chipPaused")
     : one ? t("schedulePanel.chip", { when: chipSchedule(one) })
     : t("schedulePanel.chipCount", { count: String(shown.length) });
+  const needsYouTone = anyNeedsYou && !anyRunning;
   const tone = anyFailed && !anyRunning ? "border-destructive/(--opacity-strong) text-destructive"
+    : needsYouTone ? "border-transparent bg-signal-wash text-foreground"
     : allPaused && !anyRunning ? "border-border text-muted-foreground"
     : "border-info/(--opacity-medium) bg-info/(--opacity-subtle) text-info";
   const latest = shown.flatMap((routine) => routine.runs?.at(-1) ?? []).sort((a, b) => b.firedAt.localeCompare(a.firedAt))[0];
-  const dot = !anyRunning && !anyFailed
+  const dot = !anyRunning && !anyFailed && !anyNeedsYou
     ? latest?.status === "done" ? "bg-success" : latest?.status === "skipped" ? "bg-warning" : undefined
     : undefined;
-  const Icon = anyFailed && !anyRunning ? AlertCircle : allPaused && !anyRunning ? Pause : AlarmClock;
+  const Icon = anyFailed && !anyRunning ? AlertCircle : needsYouTone ? CircleDot : allPaused && !anyRunning ? Pause : AlarmClock;
 
   return (
     <>
@@ -193,6 +200,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
             className={`flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-micro font-medium ${tone}`}
             aria-label={t("schedulePanel.chipAriaLabel", { label })}
             data-testid="schedule-chat-chip"
+            data-signal={needsYouTone ? "routine" : undefined}
           >
             <Icon className="h-3.5 w-3.5" aria-hidden />
             <span className="truncate">{label}</span>
@@ -291,8 +299,11 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
   const at = last?.firedAt ?? resultRunningAt ?? resultFailure?.firedAt ?? legacyTime;
   const failureReason = (last?.status === "failed" ? last.reason : undefined)
     ?? (resultFailure?.kind === "error" ? resultFailure.reason : undefined);
+  const needsYou = status === "failed"
+    && ((resultFailure !== undefined && routineFailureNeedsYou(resultFailure)) || (last !== undefined && routineRunDisplay(last) === "needs-you"));
   const label = resultRunningAt ? t("schedulePanel.runningSince", { when: formatMediumDateTime(resultRunningAt) })
     : resultFailure?.kind === "shutdown-timeout" ? t("schedulePanel.lastRunTimedOut")
+    : needsYou && failureReason ? t("schedulePanel.lastRunNeedsYou", { reason: reasonText(failureReason) ?? failureReason })
     : status === "failed" ? failureReason
       ? t("schedulePanel.lastRunFailed", { reason: reasonText(failureReason) ?? failureReason })
       : t("schedulePanel.lastRunFailedWithoutReason")
@@ -304,7 +315,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
     <div className="space-y-1 px-2 py-1.5" data-testid="schedule-last-result">
       <div className="text-micro font-medium text-muted-foreground">{t("schedulePanel.lastResult")}</div>
       <div className="flex items-start gap-1.5 break-words text-micro">
-        {status && <ScheduleRunIcon status={status} />}
+        {status && <ScheduleRunIcon status={needsYou ? "needs-you" : status} />}
         <span>
           {label}
           {at && status !== "running" && status !== "skipped" && <> · {formatMediumDateTime(at)}</>}
@@ -314,7 +325,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
       </div>
       {previousFailure && (
         <div className="flex items-start gap-1.5 break-words text-micro" data-testid="schedule-previous-failure">
-          <ScheduleRunIcon status="failed" />
+          <ScheduleRunIcon status={routineFailureNeedsYou(previousFailure) ? "needs-you" : "failed"} />
           <span>
             {t("schedulePanel.previousFailure", { when: formatMediumDateTime(previousFailure.firedAt) })}{" "}
             {previousFailure.kind === "error" ? reasonText(previousFailure.reason) ?? previousFailure.reason : t("schedulePanel.lastRunTimedOut")}

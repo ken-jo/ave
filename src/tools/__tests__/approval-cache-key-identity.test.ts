@@ -3,12 +3,13 @@ import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/re
  * Unscoped tools keep exact-argument memory, and recorded identity comes only from the host pending snapshot. */
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { createRationaleHostRuntime } from "../../__tests__/support/rationale-host-runtime.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { RuleBasedRiskClassifier, type ToolInvocationContext } from "../../permissions/reviewer/risk-classifier.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
@@ -17,6 +18,9 @@ import {
   approvalCacheKeyIdentity,
   canonicalStringify,
   captureApprovalWorkingDirectory,
+  dropSessionApprovals,
+  getUserApprovalGeneration,
+  lookupUserDecision,
   recordApproval,
 } from "../../permissions/user-approval-store.js";
 import { ToolUnavailableError, type ToolTrustOrigin } from "../types.js";
@@ -25,13 +29,15 @@ import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { ApplyPatchTool, DeleteFileTool, EditFileTool, MoveFileTool, MultiEditTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
 import { approvalIdentityFor } from "../pipeline/display-mask.js";
+import { createTestRequestAnchor } from "../pipeline/__tests__/rationale-fixtures.js";
 import { ToolRegistry } from "../registry.js";
 import { createRoutineScheduleTool } from "../routine-schedule.js";
 import { createWebFetchTool } from "../web-fetch.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { t } from "../../i18n/index.js";
+import { withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 
-type CardAnswer = "allow-once" | "allow-session" | "deny-exact";
+type CardAnswer = "allow-once" | "allow-session" | "allow-always" | "deny-once" | "deny-exact";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -67,7 +73,7 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
   function harness(
     tools: Tool[],
     answer: () => CardAnswer = () => "allow-session",
-    options: { reviewer?: boolean } = {},
+    options: { reviewer?: boolean; savedScope?: "persistent" | "global" } = {},
   ) {
     const registry = new ToolRegistry();
     for (const tool of tools) registry.register(tool);
@@ -100,11 +106,12 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
           const snapshot = gate.getRequestSnapshot(request.id)!;
           const choice = answer();
           const remember = choice === "deny-exact" || (choice === "allow-session" && snapshot.persistentAllowAllowed);
-          if (remember) await recordApproval(snapshot.toolName, canonicalStringify(snapshot.args), snapshot.source, {
+          const record = (guard?: Parameters<typeof recordApproval>[4]) => recordApproval(snapshot.toolName, canonicalStringify(snapshot.args), snapshot.source, {
             decision: choice === "deny-exact" ? "deny" : "allow",
-            scope: choice === "deny-exact" ? "persistent" : "session",
+            scope: choice === "allow-session" ? "session" : options.savedScope ?? "persistent",
             // As the record handler does: a session allow is the root conversation's.
-            ...(choice === "deny-exact" ? {} : { sessionId: snapshot.sessionId }),
+            ...(choice === "allow-session" ? { sessionId: snapshot.sessionId } : {}),
+            ...(choice === "allow-always" && options.savedScope !== "global" ? { projectCwd: snapshot.projectCwd } : {}),
             verdictAtApproval: snapshot.verdictAtApproval,
             nlJustification: null,
             trustOrigin: snapshot.trustOrigin,
@@ -113,10 +120,19 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
               workingDirectoryIdentity: snapshot.workingDirectoryIdentity,
               riskCeilingAtApproval: snapshot.riskCeilingAtApproval,
             }),
-          });
+          }, guard);
+          if (remember) await record();
+          if (choice === "allow-always") {
+            expect(snapshot.persistentAllowAllowed).toBe(true);
+            expect(gate.stageAllowSave(request.id, async (guard) => {
+              const from = getUserApprovalGeneration();
+              await record(guard);
+              return { ok: true, store: "exact", from, to: getUserApprovalGeneration(), scope: options.savedScope ?? "persistent" };
+            })).toBe(true);
+          }
           gate.resolveFromDesktopRenderer(request.id, {
             requestId: request.id,
-            choice: choice === "deny-exact" ? "deny-once" : "allow-once",
+            choice: choice === "deny-exact" || choice === "deny-once" ? "deny-once" : choice === "allow-always" ? choice : "allow-once",
             nonce: request.nonce,
             hmac: request.hmac,
           }, nativeWebContents as never);
@@ -131,13 +147,14 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
       name: string,
       input: Record<string, unknown>,
       trustOrigin: ToolTrustOrigin = "user-keyboard",
+      executionCwd = dir,
     ) => {
       const [result] = await executor.executeAll(
         [{ id: `call-${seq += 1}`, name, input }],
         {
           sessionId: "memory-scope",
-          executionCwd: dir,
-          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [dir] }),
+          executionCwd,
+          permissionContext: userPermissionContext({ trustOrigin, additionalDirectories: [executionCwd] }),
         },
       );
       await Promise.all(recordings);
@@ -145,8 +162,175 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
     };
     const reviewedUrls = () => classify.mock.calls.map(([ctx]) => (ctx.finalInput as { url?: string }).url);
     const reviewedTools = () => classify.mock.calls.map(([ctx]) => ctx.toolName);
-    return { cards, run, reviewedUrls, reviewedTools, approvalInputs, manager };
+    const runBatch = async (
+      name: string,
+      input: Record<string, unknown>,
+      { sessionId = "memory-scope", executionCwd = dir, ...permissionOverrides }: {
+        sessionId?: string;
+        executionCwd?: string;
+      } & Parameters<typeof userPermissionContext>[0] = {},
+    ) => {
+      seq += 1;
+      const id = `batch-call-${seq}`;
+      const { runtime } = createRationaleHostRuntime(createTestRequestAnchor({
+        sessionId, turnId: id, inputMessageId: id,
+      }));
+      const outcome = await executor.executeConversationBatch([{ id, name, input }], {
+        sessionId,
+        executionCwd,
+        permissionContext: userPermissionContext({
+          trustOrigin: "llm-tool-arg",
+          additionalDirectories: [executionCwd],
+          ...permissionOverrides,
+        }),
+        rationaleRuntime: runtime,
+      });
+      await Promise.all(recordings);
+      if (outcome.outcome !== "completed") throw new Error("The batch did not complete");
+      return outcome.results[0];
+    };
+    return { cards, run, runBatch, reviewedUrls, reviewedTools, approvalInputs, manager };
   }
+
+  const lowerDrive = (path: string) => path.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase());
+  const upperDrive = (path: string) => path.replace(/^[a-z]:/u, (drive) => drive.toUpperCase());
+
+  it.runIf(process.platform === "win32").each(["persistent", "global"] as const)(
+    "reuses a %s write approval when only the drive letter changes",
+    async (savedScope) => {
+      let first = true;
+      const { cards, run } = harness([new WriteFileTool()], () => {
+        if (!first) return "deny-once";
+        first = false;
+        return "allow-always";
+      }, { reviewer: false, savedScope });
+      const input = { path: "Note.txt", content: "approved content" };
+      expect((await run("write_file", input, "llm-tool-arg", lowerDrive(dir))).is_error).toBeUndefined();
+      expect(cards).toHaveLength(1);
+      __resetSessionStoreForTest();
+
+      expect((await run("write_file", input, "llm-tool-arg", upperDrive(dir))).is_error).toBeUndefined();
+      expect(cards).toHaveLength(1);
+      expect((await run("write_file", { ...input, path: "note.txt" }, "llm-tool-arg", upperDrive(dir))).is_error).toBe(true);
+      expect(cards).toHaveLength(2);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["persistent", "global"] as const)(
+    "reuses a saved %s write on its original key, with either saved deny taking precedence",
+    async (scope) => {
+      const cwd = lowerDrive(dir);
+      const input = { path: "Note.txt", content: "approved content" };
+      const tool = new WriteFileTool();
+      const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, input, cwd);
+      if (approvalMemory.kind !== "key") throw new Error("Expected file-write memory");
+      const args = canonicalStringify(input);
+      const trustOrigin = "llm-tool-arg";
+      const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
+      const original = { key: approvalCacheKey, memoryKey: approvalMemory.key };
+      const record = (decision: "allow" | "deny", key: typeof identity) => recordApproval(tool.name, args, tool.source, {
+        scope, decision, nlJustification: null, verdictAtApproval: "medium", trustOrigin, approvalCacheKey: key,
+        ...(scope === "persistent" ? { workingDirectoryIdentity: captureApprovalWorkingDirectory(cwd).identity } : {}),
+      });
+      const lookup = (project = cwd) => lookupUserDecision(tool.name, args, tool.source, trustOrigin, identity, project);
+
+      await record("allow", original);
+      __resetSessionStoreForTest();
+      expect(await lookup()).toMatchObject({ decision: "allow" });
+      await record("deny", identity);
+      __resetSessionStoreForTest();
+      expect(await lookup()).toMatchObject({ decision: "deny" });
+      await record("deny", original);
+      await record("allow", identity);
+      __resetSessionStoreForTest();
+      expect(await lookup()).toMatchObject({ decision: "deny" });
+      if (scope === "persistent") expect(await lookup(join(dir, "other-project"))).toBeNull();
+    },
+  );
+
+  it.each(["allow-always", "allow-session"] as const)("reuses a write approval saved with %s in anchored chat", async (choice) => {
+    let answer: CardAnswer = choice;
+    const { cards, runBatch, manager } = harness([new WriteFileTool(), new ReadFileTool()], () => answer);
+    const remembered = vi.spyOn(manager, "resolveRememberedPermission");
+    const sessionId = "approved-chat";
+    const executionCwd = lowerDrive(dir);
+    const input = { path: "Note.txt", content: "approved content" };
+    expect((await runBatch("write_file", input, { sessionId, executionCwd })).is_error).toBeUndefined();
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.reasonCode).toBe("file-write");
+    answer = "deny-once";
+
+    // The file now exists, so the overwrite also requires a fresh read.
+    expect((await runBatch("read_file", { path: input.path }, { sessionId, executionCwd })).is_error).toBeUndefined();
+    expect((await runBatch("write_file", input, { sessionId, executionCwd })).is_error).toBeUndefined();
+    expect(cards).toHaveLength(1);
+    expect(remembered).toHaveReturnedWith(expect.objectContaining({
+      decision: "allow", reasonCode: "remembered-approval",
+    }));
+
+    const expectFileWriteCard = async (nextInput: typeof input, options: Parameters<typeof runBatch>[2]) => {
+      const previousCount = cards.length;
+      expect((await runBatch("write_file", nextInput, options)).is_error).toBe(true);
+      expect(cards).toHaveLength(previousCount + 1);
+      expect(cards.at(-1)?.reasonCode).toBe("file-write");
+    };
+    if (choice === "allow-always") {
+      __resetSessionStoreForTest();
+      const reloadedCwd = upperDrive(dir);
+      expect((await runBatch("read_file", { path: input.path }, { sessionId, executionCwd: reloadedCwd })).is_error).toBeUndefined();
+      expect((await runBatch("write_file", input, { sessionId, executionCwd: reloadedCwd })).is_error).toBeUndefined();
+      expect(cards).toHaveLength(1);
+      if (process.platform === "win32") {
+        await expectFileWriteCard({ ...input, path: "note.txt" }, { sessionId, executionCwd: reloadedCwd });
+      }
+      const otherProject = join(dir, "other-project");
+      mkdirSync(otherProject);
+      await expectFileWriteCard(input, { sessionId, executionCwd: otherProject });
+    } else {
+      await expectFileWriteCard(input, { sessionId: "different-chat", executionCwd });
+      await expectFileWriteCard({ ...input, path: "different.txt" }, { sessionId, executionCwd });
+      const release = withholdSessionAuthorityFor(sessionId);
+      try {
+        await expectFileWriteCard(input, { sessionId, executionCwd });
+      } finally {
+        release();
+      }
+      expect(dropSessionApprovals(sessionId)).toBe(1);
+      await expectFileWriteCard(input, { sessionId, executionCwd });
+    }
+  });
+
+  it("keeps higher-priority decisions ahead of a matching anchored write approval", async () => {
+    let answer: CardAnswer = "allow-always";
+    const { cards, runBatch, manager } = harness([new WriteFileTool()], () => answer);
+    const input = { path: "approved.txt", content: "approved content" };
+    expect((await runBatch("write_file", input)).is_error).toBeUndefined();
+    expect(cards).toHaveLength(1);
+    answer = "deny-once";
+    const remembered = vi.spyOn(manager, "resolveRememberedPermission");
+
+    expect((await runBatch("write_file", input, { admissionDenial: {
+      code: "policy-unreadable", reason: "The permission policy is unreadable.",
+    } })).is_error).toBe(true);
+    expect((await runBatch("write_file", input, { headless: true })).is_error).toBe(true);
+    expect(cards).toHaveLength(1);
+
+    expect((await runBatch("write_file", input, { otherPrincipal: true })).is_error).toBe(true);
+    expect(cards).toHaveLength(2);
+    expect(cards.at(-1)).toMatchObject({ allowedChoices: ["allow-once", "deny-once"] });
+
+    expect((await runBatch("write_file", input, { manualRerun: true })).is_error).toBe(true);
+    expect(cards).toHaveLength(3);
+
+    manager.setRules([{ pattern: "write_file", action: "ask" }]);
+    expect((await runBatch("write_file", input)).is_error).toBe(true);
+    expect(cards).toHaveLength(4);
+    expect(cards.at(-1)?.explicitAskRule).toBe(true);
+    manager.setRules([{ pattern: "write_file", action: "deny" }]);
+    expect((await runBatch("write_file", input)).is_error).toBe(true);
+    expect(cards).toHaveLength(4);
+    expect(remembered).not.toHaveBeenCalled();
+  });
 
   /** The real web_fetch identity (keys + schema), with the network stubbed out. */
   function webFetch(execute = vi.fn(async () => ({ output: "ok", isError: false }))) {

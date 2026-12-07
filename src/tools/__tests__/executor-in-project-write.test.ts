@@ -181,6 +181,57 @@ describe("checkpointed project file writes", () => {
       },
     );
 
+    it.runIf(process.platform === "win32").each([
+      { scenario: "uppercase grant for lowercase target", targetDrive: "lower", allowDrive: "upper", allowed: true },
+      { scenario: "lowercase grant for uppercase target", targetDrive: "upper", allowDrive: "lower", allowed: true },
+      { scenario: "uppercase deny over lowercase grant", targetDrive: "lower", allowDrive: "lower", denyDrive: "upper", allowed: false },
+      { scenario: "lowercase deny over uppercase grant", targetDrive: "upper", allowDrive: "upper", denyDrive: "lower", allowed: false },
+      { scenario: "Everywhere grant", targetDrive: "lower", allowDrive: "upper", global: true, allowed: false },
+      { scenario: "different path segment case", targetDrive: "lower", allowDrive: "upper", path: "note.txt", allowed: false },
+      { scenario: "different project for the same target", targetDrive: "lower", allowDrive: "upper", otherProject: true, allowed: false },
+    ] as const)("checks W3 exact project authority with a $scenario", async (testCase) => {
+      manager.setMode("strict");
+      hasToolApprovalRecipient.mockReturnValue(false);
+      const drive = (path: string, spelling: "upper" | "lower") =>
+        path.replace(/^[a-z]:/iu, (prefix) => spelling === "upper" ? prefix.toUpperCase() : prefix.toLowerCase());
+      const target = join(project, "Note.txt");
+      const projectCwd = "otherProject" in testCase ? root : project;
+      const input = { path: drive(target, testCase.allowDrive), content: "approved content" };
+      const tool = new WriteFileTool();
+      const save = async (spelling: "upper" | "lower", decision: "allow" | "deny") => {
+        const savedInput = { ...input, path: drive(target, spelling) };
+        const { approvalCacheKey, approvalMemory } = await approvalIdentityFor(tool, savedInput, projectCwd);
+        if (approvalMemory.kind !== "key" || approvalMemory.scope.kind !== "path") throw new Error("Expected file-write memory");
+        expect(approvalMemory.scope.path).toBe(savedInput.path);
+        await recordApproval(tool.name, canonicalStringify(savedInput), tool.source, {
+          scope: "global" in testCase ? "global" : "persistent", decision,
+          ...("global" in testCase ? {} : { projectCwd, workingDirectoryIdentity: captureApprovalWorkingDirectory(projectCwd).identity }),
+          approvalCacheKey: { key: approvalCacheKey, memoryKey: approvalMemory.key },
+          verdictAtApproval: "high", nlJustification: null, trustOrigin: "llm-tool-arg",
+        });
+      };
+      await save(testCase.allowDrive, "allow");
+      if ("denyDrive" in testCase) await save(testCase.denyDrive, "deny");
+      __resetSessionStoreForTest();
+
+      const check = vi.spyOn(manager, "checkDetailed");
+      const path = drive(join(project, "path" in testCase ? testCase.path : "Note.txt"), testCase.targetDrive);
+      const [result] = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true), () =>
+        turn(() => run(tool.name, { path, content: "headless write" }, {
+          executionCwd: drive(project, testCase.targetDrive),
+          permissionContext: { headless: true, trustOrigin: "plugin-emitted" },
+        })));
+      expect(requestAndWait).not.toHaveBeenCalled();
+      if (testCase.allowed) {
+        expect(result.is_error, String(result.content)).toBeFalsy();
+        expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "standing-project-write-grant" });
+        expect(await readFile(target, "utf8")).toBe("headless write");
+      } else {
+        expect(result).toMatchObject({ is_error: true, hostRefused: true });
+        await expect(readFile(target)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+
     it.each(["same origin", "scheduled routine"] as const)("applies only the approved exact path set for a %s", async scenario => {
       manager.setMode("strict");
       const trustOrigin = scenario === "scheduled routine" ? "llm-tool-arg" : context.trustOrigin;

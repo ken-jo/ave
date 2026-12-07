@@ -597,10 +597,14 @@ export async function authorizeToolInvocation(
     // has no human approver. The manager preserves admission, floor and ask
     // precedence when it incorporates a matching grant.
     const ordinaryRequest = permissionResult.pipelineRequest;
+    // An anchored batch still uses memory for attended asks that do not start automatic review.
+    const canCheckBatchMemory = rationaleBatchContext === undefined ||
+      (permissionResult.decision === "ask" && ordinaryRequest?.headless === false &&
+        !(permissionResult.reviewer?.route === "foreground-auto" && permissionResult.reviewer.verdict === undefined));
     if (permissionResult.decision !== "allow" && ordinaryRequest !== undefined && !ordinaryRequest.unattended && !ordinaryRequest.admissionDenial &&
         !ordinaryRequest.floor && !ordinaryRequest.fileWrite?.headlessEdit && !(ordinaryRequest.headless && (ordinaryRequest.shell?.ordinaryHost || ordinaryRequest.shell?.headlessExecution)) && ordinaryRequest.rules?.deny === undefined && ordinaryRequest.rules?.ask === undefined && ordinaryRequest.ruleAnalysisAsk === undefined &&
         ordinaryRequest.manualRerun !== true && !context.hostTerminalReapproval && context.reviewedPermissionForCard === undefined && rationaleResumeContext === undefined &&
-        rationaleBatchContext === undefined && services.permissionManager !== undefined) {
+        canCheckBatchMemory && services.permissionManager !== undefined) {
       const memorySkip = await services.tryUserApprovalMemorySkip(
         toolUse.name,
         source,

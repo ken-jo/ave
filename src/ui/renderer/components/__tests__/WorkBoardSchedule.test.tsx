@@ -83,6 +83,35 @@ describe("Work Board — schedule cards", () => {
     vi.useRealTimers();
   });
 
+  it("counts a fire stopped on an approval or an allow rule as needing you, in the signal, apart from the runs that broke", async () => {
+    const { api } = stubApi();
+    const listOccurrences = (api as unknown as { listRoutineOccurrences: ReturnType<typeof vi.fn> }).listRoutineOccurrences;
+    listOccurrences.mockImplementation(async () => ({
+      ok: true, occurrences: [], running: [],
+      runs: [
+        { routineId: "deps", firedAt: iso("2026-11-02T13:00:00"), status: "failed", reason: "provider down" },
+        { routineId: "deps", firedAt: iso("2026-11-03T13:00:00"), status: "failed", reason: "routine-tool-calls-blocked" },
+        { routineId: "deps", firedAt: iso("2026-11-04T13:00:00"), status: "failed", reason: "routine-approval-needed" },
+      ],
+    }));
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT_A} />));
+    const bundle = await within(screen.getByTestId("work-board-column-completed")).findByTestId("board-schedule-week");
+    expect(within(bundle).getByTestId("board-schedule-week-needs-you").getAttribute("aria-label")).toBe(t("workBoard.scheduleNeedsYouCount", { count: "2" }));
+    expect(within(bundle).getByLabelText(t("workBoard.scheduleFailedCount", { count: "1" }))).toBeTruthy();
+    fireEvent.click(within(bundle).getByRole("button", { expanded: false }));
+    const row = within(bundle).getByTestId("board-schedule-week-row-deps");
+    expect(within(row).getByTestId("board-schedule-week-row-needs-you").textContent).toBe(t("workBoard.scheduleNeedsYouCount", { count: "2" }));
+    expect(within(row).getByTestId("board-schedule-week-row-needs-you").getAttribute("data-signal")).toBe("routine");
+    expect(row.textContent).toContain(t("workBoard.scheduleFailedCount", { count: "1" }));
+  });
+
+  it("says a failed schedule read on the board rather than showing no schedule", async () => {
+    const { api } = stubApi();
+    (api as unknown as { listRoutines: ReturnType<typeof vi.fn> }).listRoutines.mockRejectedValue(new Error("ipc down"));
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT_A} />));
+    expect((await screen.findByTestId("work-board-schedule-error")).textContent).toBe(t("schedulePanel.loadFailed", { reason: "ipc down" }));
+  });
+
   it("shows the next run in 예정, a run in progress in 진행 중, and this week's runs as one bundle in 완료", async () => {
     const { api, startRun } = stubApi();
     const onOpenSession = vi.fn();
@@ -109,6 +138,22 @@ describe("Work Board — schedule cards", () => {
     expect(within(bundle).getByText("Morning brief")).toBeTruthy();
     expect(within(bundle).getByTestId("board-schedule-week-row-deps").textContent).toContain(t("workBoard.scheduleFailedCount", { count: "1" }));
     expect(within(planned).getByTestId("work-board-column-planned-count").textContent).toBe(t("workBoard.columnCountWithSchedule", { items: "0", schedules: "1" }));
+  });
+
+  it("draws the schedule cards by depth: the next run flat and dashed, a running card and the week's bundle as plates", async () => {
+    const { api, startRun } = stubApi();
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT_A} />));
+    const next = await screen.findByTestId("board-schedule-card-deps");
+    expect(next.className.split(/\s+/)).toEqual(expect.arrayContaining(["border-dashed", "bg-transparent"]));
+    expect(next.className).not.toMatch(/shadow-e\d|depth-plane/);
+    startRun("brief", iso("2026-11-05T09:56:00"));
+    const live = await screen.findByTestId("board-schedule-running-brief");
+    const bundle = screen.getByTestId("board-schedule-week");
+    for (const plate of [live, bundle]) {
+      expect(plate.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-card", "shadow-(--depth-plane)"]));
+      // Running is the loader and its words, not a 2px foreground frame.
+      expect(plate.className).not.toMatch(/(?:^|\s)border(?:-|\s|$)|shadow-e\d/);
+    }
   });
 
   it("hides the cards when the toggle is off, and remembers that per project", async () => {

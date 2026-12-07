@@ -1851,7 +1851,9 @@ export class ApprovalGate {
       const shellRuleCwd = boundShellCwd ?? req.evaluationContext?.executionCwd;
       const workingDirectory = canRememberRequest
         ? verifiedApprovalBasis?.workingDirectory ?? (shellRuleCwd
-            ? captureApprovalWorkingDirectory(shellRuleCwd) : undefined)
+            ? captureApprovalWorkingDirectory(
+              shellRuleCwd, req.approvalMemory?.kind === "key" ? req.approvalMemory.key : undefined,
+            ) : undefined)
         : undefined;
       const persistentAllowAllowed = canRememberRequest && workingDirectory !== undefined;
       const readjudication = persistentAllowAllowed && verdictAtApproval === "high" &&

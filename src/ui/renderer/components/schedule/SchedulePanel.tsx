@@ -5,7 +5,7 @@ import { Loader } from "../../../../components/ui/loader.js";
 import { RunMetrics } from "./RunMetrics.js";
 import type { RoutineRunMetrics } from "../../../../shared/routines-types.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { AlarmClock, AlertCircle, ChevronLeft, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
+import { AlarmClock, AlertCircle, Check, ChevronLeft, CircleDot, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
 import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
@@ -16,7 +16,7 @@ import type {
   RoutineEditPatch,
   RoutineRecord,
 } from "../../../../shared/routines-types.js";
-import { MAX_PERSISTED_ROUTINES } from "../../../../shared/routines-types.js";
+import { MAX_PERSISTED_ROUTINES, routineRunDisplay } from "../../../../shared/routines-types.js";
 import { packageRoutineSource, type AgentPluginRoutineTemplate } from "../../../../shared/agent-plugin-routine-template.js";
 import { useInstalledContent } from "../../installed-content.js";
 import { useContainerNarrow } from "../../hooks/use-container-narrow.js";
@@ -24,10 +24,11 @@ import { usePaneActions } from "../PaneFrame.js";
 import { AddRoutineModal, InvalidRoutineRow } from "../RoutinePanel.js";
 import { ScheduleItemPopover, routineTitle, type ScheduleItemDraft } from "./ScheduleItemPopover.js";
 import { AttachWorkflowScheduleDialog } from "./AttachWorkflowScheduleDialog.js";
-import { useScheduleData } from "./use-schedule-data.js";
+import { scheduleReadErrorText, useScheduleData } from "./use-schedule-data.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { formatIpcError } from "../../format-ipc-error.js";
 import { CONNECTED_BAR, chatTitle, useProjectChats } from "./chat-link.js";
+import { SELECTED_ROW_RAISE } from "../sidebar/SelectionPlate.js";
 import { layoutDayChips, sameDay, scheduleRange, shiftAnchor, type ScheduleViewMode } from "./schedule-layout.js";
 
 const PX_PER_HOUR = 48;
@@ -46,7 +47,7 @@ const SCHEDULE_UNDO_MS = 6_000;
 const NARROW_ENTER = 760;
 const NARROW_EXIT = 820;
 
-type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "skipped" | "running";
+type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "needs-you" | "skipped" | "running";
 
 interface ScheduleEntry {
   key: string;
@@ -99,22 +100,35 @@ function rangeLabel(mode: ScheduleViewMode, days: readonly Date[], anchor: Date)
   });
 }
 
+/** A scheduled chip, and the legend's swatch for it: the same dashed edge. */
+const SCHEDULED_EDGE = "border-dashed border-border-strong bg-background text-foreground";
+
+/** A chip's look by status. Every chip names its status in its accessible name (the `aria-label`); a sighted user reads it
+ * from the chip's icon (StatusIcon: scheduled, done, running and paused each have their own) together with its edge, so an
+ * edge is never the only cue; no chip draws a full-foreground line (docs/DESIGN.md, Depth
+ * rule 7). Done is a settled tint, running is the loader in the neutral working tone, and the dashed and dotted edges of
+ * scheduled, paused and lost items take the strong border step. Danger (failed) and the approval colour (skipped, missed) keep
+ * their edges. A fire stopped on an approval or an allow rule (routineRunDisplay) needs the user: the signal wash and its dot
+ * icon, as on its popover, the home, the board and the chat. */
 function statusClass(status: EntryStatus): string {
   switch (status) {
-    case "done": return "border-foreground bg-foreground text-background";
+    case "done": return "border-transparent bg-muted text-foreground";
     case "failed": return "border-destructive bg-destructive/(--opacity-subtle) text-destructive";
+    case "needs-you": return "border-transparent bg-signal-wash text-foreground";
     case "skipped": return "border-warning bg-background text-warning";
-    case "running": return "border-2 border-primary bg-background text-foreground";
-    case "paused": return "border-dashed border-muted-foreground bg-muted text-muted-foreground";
+    case "running": return "border-border bg-background text-foreground";
+    case "paused": return "border-dashed border-border-strong bg-muted text-muted-foreground";
     case "missed": return "border-dotted border-warning bg-background text-warning";
-    case "orphaned": return "border-dotted border-muted-foreground bg-muted text-muted-foreground line-through";
-    default: return "border-dashed border-border bg-background text-foreground";
+    case "orphaned": return "border-dotted border-border-strong bg-muted text-muted-foreground line-through";
+    default: return SCHEDULED_EDGE;
   }
 }
 
 function StatusIcon({ status }: { status: EntryStatus }) {
   if (status === "running") return <Loader size={12} />;
+  if (status === "done") return <Check className="h-3 w-3 shrink-0" aria-hidden="true" />;
   if (status === "paused") return <Pause className="h-3 w-3 shrink-0" aria-hidden="true" />;
+  if (status === "needs-you") return <CircleDot className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />;
   if (status === "failed" || status === "skipped" || status === "missed" || status === "orphaned") return <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />;
   return <Repeat2 className="h-3 w-3 shrink-0" aria-hidden="true" />;
 }
@@ -172,7 +186,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
-  const { records, invalid, occurrences, runs, loaded, running, refresh } = useScheduleData(api, projectRoot, range, true, true);
+  const { records, invalid, occurrences, runs, loaded, error: readError, running, refresh } = useScheduleData(api, projectRoot, range, true, true);
   const chats = useProjectChats(api, projectRoot, records);
 
   // The delete commits when its undo window closes, and when the panel goes away: the user already chose it.
@@ -208,7 +222,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       if (!visible(run.routineId)) continue;
       const isRunning = running.get(run.routineId) === run.firedAt;
       out.push({ key: `run:${run.routineId}:${run.firedAt}`, routine: byId.get(run.routineId)!, atMs: Date.parse(run.firedAt),
-        status: isRunning ? "running" : run.status, ...(!isRunning && run.metrics ? { metrics: run.metrics } : {}), ...(run.sessionId ? { sessionId: run.sessionId } : {}) });
+        status: isRunning ? "running" : routineRunDisplay(run), ...(!isRunning && run.metrics ? { metrics: run.metrics } : {}), ...(run.sessionId ? { sessionId: run.sessionId } : {}) });
     }
     for (const [routineId, firedAt] of running) {
       if (!visible(routineId) || runs.some((r) => r.routineId === routineId && r.firedAt === firedAt)) continue;
@@ -251,9 +265,10 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     setSelected(openKey);
   }, [selected, openKey, pendingDelete, byId, dropDraft]);
   // Show the requested item once loaded: open its popover from its chip in view, or focus its attention row when no chip is
-  // drawn. A request for an item that is gone or outside the range is still consumed.
+  // drawn. A request for an item that is gone or outside the range is still consumed; a read that failed does not consume it,
+  // since the panel cannot say whether the item is there.
   useEffect(() => {
-    if (!focusRoutineId || !loaded || !container) return;
+    if (!focusRoutineId || !loaded || readError || !container) return;
     const selector = `[data-testid="schedule-chip"][data-routine-id="${CSS.escape(focusRoutineId)}"]`;
     const chipEl = container.querySelector<HTMLElement>(selector);
     const target = chipEl ?? container.querySelector<HTMLElement>(`[data-routine-id="${CSS.escape(focusRoutineId)}"]`);
@@ -263,7 +278,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     const key = chipEl?.getAttribute("data-selection-key");
     if (key) setSelected(key);
     onFocusConsumed?.();
-  }, [focusRoutineId, loaded, container, onFocusConsumed, byId]);
+  }, [focusRoutineId, loaded, readError, container, onFocusConsumed, byId]);
 
   const shutdownRecords = records.filter((r) => r.trigger === "shutdown" && visible(r.id));
   const visibleCount = records.filter((r) => visible(r.id)).length;
@@ -475,7 +490,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                 {/* The slot click is a pointer shortcut; keyboard users add through this button, shown when focused. */}
                 <button
                   type="button"
-                  className="pointer-events-none absolute left-1 top-1 z-20 rounded border bg-background px-2 py-1 text-micro opacity-0 shadow-e1 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                  className="pointer-events-none absolute left-1 top-1 z-20 rounded bg-popover px-2 py-1 text-micro opacity-0 shadow-[var(--elevation-floating)] focus-visible:pointer-events-auto focus-visible:opacity-100"
                   onClick={(e) => { e.stopPropagation(); setCreate({ at: new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9) }); }}
                   data-testid="schedule-day-add"
                 >
@@ -501,7 +516,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                     <PopoverTrigger asChild>
                       <button
                         type="button"
-                        className="absolute right-0.5 z-10 rounded border bg-background px-1 text-tiny font-semibold shadow-e1"
+                        className="absolute right-0.5 z-10 rounded bg-popover px-1 text-tiny font-semibold shadow-[var(--elevation-floating)]"
                         style={{ top: o.top + CHIP_PX + 2 }}
                         onClick={(e) => e.stopPropagation()}
                         data-testid="schedule-more"
@@ -640,7 +655,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
             <button key={m} type="button" role="tab" id={`${tabIds}-tab-${m}`} aria-selected={mode === m} aria-controls={`${tabIds}-panel`}
               tabIndex={mode === m ? 0 : -1}
               ref={(el) => { tabRefs.current[m] = el; }}
-              className={`rounded px-2 py-1 text-body-sm ${mode === m ? "border-b-2 border-foreground font-semibold" : "text-muted-foreground"}`}
+              className={`rounded px-2 py-1 text-body-sm ${mode === m ? `${SELECTED_ROW_RAISE} font-semibold text-foreground` : "text-muted-foreground hover:text-foreground"}`}
               onClick={() => setMode(m)}>
               {t(`schedulePanel.view_${m}`)}
             </button>
@@ -668,7 +683,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         <span className="rounded-full border px-2 text-micro text-muted-foreground" data-testid="schedule-count">{t("schedulePanel.count", { count: String(visibleCount) })}</span>
         {!narrow && mode !== "month" && <span className="min-w-0 truncate text-micro text-muted-foreground">{t("schedulePanel.slotHint")}</span>}
         <span className="ml-auto flex items-center gap-1 text-micro text-muted-foreground">
-          <span className="inline-block h-3 w-3 rounded-sm border border-dashed border-muted-foreground" aria-hidden="true" />
+          <span className={`inline-block h-3 w-3 rounded-sm border ${SCHEDULED_EDGE}`} aria-hidden="true" data-testid="schedule-legend-swatch" />
           {t("schedulePanel.legendScheduled")}
         </span>
       </div>
@@ -695,6 +710,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         </div>
       )}
 
+      {readError && (
+        <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro text-destructive" data-testid="schedule-load-error">
+          <span className="min-w-0 flex-1">{scheduleReadErrorText(readError)}</span>
+          <Button size="sm" variant="outline" className="h-7 shrink-0 px-2" onClick={() => void refresh()}>{t("common.retry")}</Button>
+        </div>
+      )}
+
       {templateRoutines.length > 0 && <div className="max-h-40 overflow-y-auto border-b">{templateRoutines.map(templateScheduleRow)}</div>}
 
       <div className="flex min-h-0 flex-1 overflow-hidden" role="tabpanel" id={`${tabIds}-panel`} aria-labelledby={`${tabIds}-tab-${mode}`}>
@@ -702,9 +724,10 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         {mode === "day" && !narrow && dayList(range.days[0]!)}
       </div>
 
-      {loaded && visibleCount === 0 && invalid.length === 0 && (
+      {/* A failed read is not an empty schedule: the alert above says so, and nothing offers to start one. */}
+      {loaded && !readError && visibleCount === 0 && invalid.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center" data-testid="schedule-empty">
-          <EmptyState align="center" className="pointer-events-auto max-w-sm rounded-lg border bg-background p-5 shadow-e3"
+          <EmptyState align="center" className="pointer-events-auto max-w-sm rounded-lg bg-popover p-5 shadow-[var(--elevation-floating)]"
             title={t("schedulePanel.emptyTitle")} description={t("schedulePanel.emptyHint")}
             action={{ label: t("schedulePanel.add"), icon: <Plus className="h-3.5 w-3.5" aria-hidden="true" />, onClick: () => setCreate({}) }} />
         </div>
@@ -717,7 +740,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         </div>
       )}
       {notice && (
-        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md border bg-background px-3 py-2 text-micro shadow-e3">
+        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md bg-popover px-3 py-2 text-micro shadow-[var(--elevation-floating)]">
           <span className="min-w-0 flex-1">{notice}</span>
           <button type="button" aria-label={t("routinePanel.closeAriaLabel")} onClick={() => setNotice("")}>✕</button>
         </div>

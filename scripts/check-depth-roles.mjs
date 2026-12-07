@@ -31,6 +31,10 @@ const ROLE_MAP = {
     // The plugin preparation bar, a determinate track.
     "src/ui/renderer/tabs/PluginConfigTab.tsx": "value-track",
     [`${RENDERER}/chat-surface.ts`]: "composer",
+    // The run's steer field in the live step panel.
+    [`${RENDERER}/work-board/LiveRunPanel.tsx`]: "input",
+    // The project home's run track: a routine's recent runs held in a well.
+    [`${RENDERER}/project-home/run-track.tsx`]: "run-track",
     [`${UI}/button.tsx`]: "pressed",
     "src/styles.css": "pressed",
   },
@@ -46,6 +50,10 @@ const ROLE_MAP = {
     [`${RENDERER}/sidebar/SelectionPlate.tsx`]: "selected",
     // The segmented control's thumb: the same sliding plate, on its value track.
     [`${UI}/segmented.tsx`]: "selected",
+    // A board card under the pointer: its plane lifted one step, the raise recipe stacked on it.
+    [`${RENDERER}/WorkBoardPanel.tsx`]: "hover-lift",
+    // The decision plate's lifted form, kept beside the plate it extends.
+    [`${RENDERER}/chat-surface.ts`]: "hover-lift",
     "src/styles.css": "pressable",
   },
   primary: {
@@ -57,8 +65,6 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "decision",
     [`${RENDERER}/WorkBoardPanel.tsx`]: "decision",
     [`${RENDERER}/PaneFrame.tsx`]: "decision",
-    // The approval card at the top of the stack; the queued rows behind it are pending slots.
-    [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "decision",
   },
   // The signal colours and the dot ring: the dot, badge, pill and text of an item that needs you.
   signal: {
@@ -84,6 +90,15 @@ const ROLE_MAP = {
     [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "needs-you",
     // The review step's question still unanswered.
     [`${RENDERER}/AskUserQuestionCard.tsx`]: "needs-you",
+    // The project home's routine whose run was stopped for an approval or an allow rule.
+    [`${RENDERER}/project-home/HomeRoutineCard.tsx`]: "needs-you",
+    // The same split on the run track, the board's schedule cards and the schedule's run icons and chat chip: a fire stopped
+    // for an approval or an allow rule is drawn as needing the user (routineRunDisplay).
+    [`${RENDERER}/project-home/run-track.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/BoardScheduleCards.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/ScheduleChatChip.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/ScheduleRecentRuns.tsx`]: "needs-you",
+    [`${RENDERER}/schedule/SchedulePanel.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",

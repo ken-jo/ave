@@ -6,6 +6,7 @@ import { connect as netConnect, isIP, isIPv4, type Socket } from "node:net";
 import { Readable } from "node:stream";
 import { connect as tlsConnect, getCACertificates } from "node:tls";
 import { NetworkGuardError, classifyAddress, type AddressCheckedFetch } from "../../core/network-guard.js";
+import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import { MarketplaceError } from "../errors.js";
 
 type ProxyKind = "DIRECT" | "PROXY" | "HTTPS" | "SOCKS5" | "SOCKS4";
@@ -16,8 +17,8 @@ export interface ProxyRoute {
 }
 
 export interface PinnedFetchOptions {
-  lookup?: (host: string) => Promise<readonly string[]>;
-  resolveProxy?: (url: string) => Promise<string>;
+  lookup?: (host: string, signal?: AbortSignal) => Promise<readonly string[]>;
+  resolveProxy?: (url: string, signal?: AbortSignal) => Promise<string>;
   /** Trust uses bundled roots plus the OS certificate store unless explicitly supplied. */
   ca?: () => readonly string[];
 }
@@ -199,7 +200,8 @@ function toResponse(response: IncomingMessage, method: string): Response {
   const status = response.statusCode ?? 0;
   const redirect = status >= 300 && status < 400 && status !== 304;
   const bodyless = method === "HEAD" || status === 204 || status === 205 || status === 304 || redirect;
-  if (bodyless) response.resume();
+  if (redirect && headers.has("location")) response.destroy();
+  else if (bodyless) response.resume();
   return new Response(bodyless ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>), {
     status,
     statusText: response.statusMessage ?? "",
@@ -236,7 +238,17 @@ function exchange(socket: Socket, url: URL, absoluteForm: boolean, init: Request
     request.once("response", (response) => {
       signal?.removeEventListener("abort", onAbort);
       // A later abort still stops the body.
-      signal?.addEventListener("abort", () => response.destroy(abortError()), { once: true });
+      const onBodyAbort = () => response.destroy(abortError());
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onBodyAbort);
+        response.off("end", cleanup);
+        response.off("close", cleanup);
+        response.off("error", cleanup);
+      };
+      response.once("end", cleanup);
+      response.once("close", cleanup);
+      response.once("error", cleanup);
+      signal?.addEventListener("abort", onBodyAbort, { once: true });
       resolve(toResponse(response, method));
     });
     request.once("error", (error) => {
@@ -252,9 +264,10 @@ export function createPinnedFetch(options: PinnedFetchOptions = {}): AddressChec
   const lookup = options.lookup ?? defaultLookup;
   const trust = options.ca ?? systemTrust;
 
-  const resolve = async (host: string): Promise<readonly string[]> => {
+  const resolve = async (host: string, signal: AbortSignal | undefined): Promise<readonly string[]> => {
+    signal?.throwIfAborted();
     const name = bare(host);
-    return isIP(name) !== 0 ? [name] : lookup(name);
+    return isIP(name) !== 0 ? [name] : raceWithAbort(lookup(name, signal), signal);
   };
 
   const connectFirst = async (addresses: readonly string[], port: number, signal: AbortSignal | undefined): Promise<Socket> => {
@@ -275,22 +288,24 @@ export function createPinnedFetch(options: PinnedFetchOptions = {}): AddressChec
     const https = url.protocol === "https:";
     const port = url.port ? Number(url.port) : https ? 443 : 80;
     const signal = init.signal ?? undefined;
-    const pac = options.resolveProxy ? await options.resolveProxy(url.href) : "DIRECT";
+    signal?.throwIfAborted();
+    const pac = options.resolveProxy ? await raceWithAbort(options.resolveProxy(url.href, signal), signal) : "DIRECT";
+    signal?.throwIfAborted();
     const entry = (pac.split(";")[0] ?? "").trim();
     const route = routeFromPac(pac, url.hostname);
 
     let socket: Socket;
     let absoluteForm = false;
     if (route.kind === "DIRECT") {
-      socket = await connectFirst(select(await resolve(url.hostname)), port, signal);
+      socket = await connectFirst(select(await resolve(url.hostname, signal)), port, signal);
     } else {
       const proxy = route.proxy!;
       // The target of SOCKS4 is resolved here and checked like a direct one; the others resolve it beyond the proxy.
-      const target = route.kind === "SOCKS4" ? select(await resolve(url.hostname)).filter((address) => isIPv4(address)) : null;
+      const target = route.kind === "SOCKS4" ? select(await resolve(url.hostname, signal)).filter((address) => isIPv4(address)) : null;
       if (target !== null && target.length === 0) {
         throw new MarketplaceError("SOURCE_UNREACHABLE", `${url.hostname} has no IPv4 address for the SOCKS4 proxy`, { detail: { reason: "dns", host: url.hostname } });
       }
-      socket = await connectFirst(proxyAnswers(proxy.host, await resolve(proxy.host)), proxy.port, signal);
+      socket = await connectFirst(proxyAnswers(proxy.host, await resolve(proxy.host, signal)), proxy.port, signal);
       try {
         if (route.kind === "HTTPS") socket = await tls(socket, proxy.host, trust(), signal);
         if (route.kind === "SOCKS5") await socks5(socket, url.hostname, port, entry, signal);

@@ -67,6 +67,42 @@ describe("SchedulePanel", () => {
     });
   });
 
+  it("floats its empty card and its day add button on the floating elevation alone, with no border beside the shadow", async () => {
+    const api = makeApi({ routines: [] });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    const empty = await view.findByTestId("schedule-empty");
+    const floating = [empty.firstElementChild, view.getAllByTestId("schedule-day-add")[0]];
+    for (const el of floating) {
+      if (!(el instanceof HTMLElement)) throw new Error("no floating element");
+      const tokens = el.className.split(/\s+/);
+      expect(tokens).toEqual(expect.arrayContaining(["bg-popover", "shadow-[var(--elevation-floating)]"]));
+      expect(tokens.filter((token) => /^border(?:-|$)|^shadow-e\d/.test(token))).toEqual([]);
+    }
+  });
+
+  it("draws a fire stopped on an approval or an allow rule as needing you in the signal, and a broken run as failed", async () => {
+    const api = makeApi({
+      routines: [routine()],
+      runs: [
+        { routineId: "build", firedAt: at(2, 9), status: "failed", reason: "provider down" },
+        { routineId: "build", firedAt: at(3, 9), status: "failed", reason: "routine-tool-calls-blocked" },
+        { routineId: "build", firedAt: at(4, 9), status: "failed", reason: "routine-approval-needed" },
+      ],
+    });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    await waitFor(() => expect(view.getAllByTestId("schedule-chip")).toHaveLength(3));
+    const [broken, blocked, approval] = view.getAllByTestId("schedule-chip") as [HTMLElement, HTMLElement, HTMLElement];
+    expect([broken, blocked, approval].map((c) => c.getAttribute("data-status"))).toEqual(["failed", "needs-you", "needs-you"]);
+    expect(broken.className).toContain("text-destructive");
+    expect(broken.getAttribute("aria-label")).toContain("실패");
+    for (const chip of [blocked, approval]) {
+      expect(chip.className).toContain("bg-signal-wash");
+      expect(chip.className).not.toContain("destructive");
+      expect(chip.getAttribute("aria-label")).toContain("확인 필요");
+      expect(chip.querySelector("svg.text-signal")).not.toBeNull();
+    }
+  });
+
   it("draws occurrences and past runs as chips with their status", async () => {
     const api = makeApi({
       routines: [routine()],
@@ -77,6 +113,33 @@ describe("SchedulePanel", () => {
     await waitFor(() => expect(view.getAllByTestId("schedule-chip")).toHaveLength(3));
     expect(view.getAllByTestId("schedule-chip").map((c) => c.getAttribute("data-status"))).toEqual(["done", "failed", "scheduled"]);
     expect(view.queryByTestId("schedule-empty")).toBeNull();
+  });
+
+  it("draws no chip with a foreground fill or frame, tells done from scheduled by its icon, and keys the legend to the scheduled edge", async () => {
+    const api = makeApi({
+      routines: [routine()],
+      occurrences: [{ routineId: "build", at: at(5, 9), status: "scheduled" }],
+      runs: [{ routineId: "build", firedAt: at(3, 9), status: "failed", sessionId: "s1" }, { routineId: "build", firedAt: at(2, 9), status: "done" }],
+    });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    await waitFor(() => expect(view.getAllByTestId("schedule-chip")).toHaveLength(3));
+    const chips: Record<string, HTMLElement> = Object.fromEntries(view.getAllByTestId("schedule-chip").map((c) => [c.getAttribute("data-status") ?? "", c]));
+    for (const [status, chip] of Object.entries(chips)) {
+      expect(chip.className, status).not.toMatch(/border-foreground|bg-foreground|border-primary|border-muted-foreground|border-2/);
+    }
+    // Done and scheduled no longer share an icon: the edge is not the only cue between them.
+    const icon = (status: string) => chips[status]?.querySelector("svg")?.getAttribute("class") ?? "";
+    expect(icon("done")).not.toBe(icon("scheduled"));
+    // The failed chip keeps its danger edge.
+    expect(chips.failed?.className).toContain("border-destructive");
+    const swatch = view.getByTestId("schedule-legend-swatch").className.split(/\s+/);
+    for (const token of ["border-dashed", "border-border-strong"]) {
+      expect(swatch).toContain(token);
+      expect(chips.scheduled?.className.split(/\s+/)).toContain(token);
+    }
+    // The open view is the raised plate, not a 2px underline.
+    const open = view.getAllByRole("tab").find((tab) => tab.getAttribute("aria-selected") === "true");
+    expect(open?.className.split(/\s+/)).toContain("shadow-(--depth-raise)");
   });
 
   it("edits from the chip popover; 저장 waits for a change", async () => {
@@ -394,6 +457,29 @@ describe("SchedulePanel focus target (확인 필요 → 스케줄에서 열기)"
     expect(within(detail).getByRole("button", { name: "저장" }).matches(":disabled")).toBe(true);
     expect(within(detail).queryByRole("button", { name: "일시정지" })).toBeNull();
     expect(onFocusConsumed).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a failed read instead of an empty schedule, offers no add, and keeps a focus request for the next read", async () => {
+    const api = makeApi({ routines: [] });
+    api.listRoutines.mockRejectedValueOnce(new Error("ipc down"));
+    const onFocusConsumed = vi.fn();
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} focusRoutineId="target-routine" onFocusConsumed={onFocusConsumed} />);
+    expect((await view.findByTestId("schedule-load-error")).textContent).toContain("스케줄을 불러오지 못했습니다: ipc down");
+    expect(view.queryByTestId("schedule-empty")).toBeNull();
+    expect(onFocusConsumed).not.toHaveBeenCalled();
+    // The retry reads again; a read that succeeds clears the error and settles the request.
+    fireEvent.click(within(view.getByTestId("schedule-load-error")).getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(view.queryByTestId("schedule-load-error")).toBeNull());
+    await waitFor(() => expect(onFocusConsumed).toHaveBeenCalledTimes(1));
+    expect(view.getByTestId("schedule-empty")).toBeTruthy();
+  });
+
+  it("says a refused occurrences read too, never an empty schedule", async () => {
+    const api = makeApi({ routines: [] });
+    api.listRoutineOccurrences.mockResolvedValue({ ok: false, error: "store-unavailable" } as never);
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    expect((await view.findByTestId("schedule-load-error")).getAttribute("role")).toBe("alert");
+    expect(view.queryByTestId("schedule-empty")).toBeNull();
   });
 
   it("consumes a request for an item that is gone without focusing anything", async () => {

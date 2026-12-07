@@ -26,6 +26,8 @@ import { requireRunGrantKey, runGrantKeyOfSession } from "./run-grants.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 
+const FILE_WRITE_TOOLS = ["write_file", "edit_file", "multi_edit", "apply_patch"];
+const FILE_WRITE_MEMORY_PREFIX = "file-write-path:";
 let persistentWrites = createSerialQueue();
 
 export interface UserApprovalEntry {
@@ -89,10 +91,17 @@ export function userApprovalFilePath(): string {
 // Bind approval identity to trust origin and semantic key as well as tool/args/source so low-trust calls cannot inherit another origin's approval. Canonical JSON hashing removes irrelevant object-key order differences.
 export { canonicalStringify } from "../shared/canonical-json.js";
 
+function uppercaseDriveLetter(path: string): string {
+  return path.replace(/^[a-z]:(?=[/\\])/u, (drive) => drive.toUpperCase());
+}
+
 // Capture once before approval display; persistence consumes the frozen identity.
-export function captureApprovalWorkingDirectory(executionCwd: string): { path: string; identity: string } {
+export function captureApprovalWorkingDirectory(executionCwd: string, memoryKey?: string): { path: string; identity: string } {
   if (!isAbsolute(executionCwd)) throw new Error("Approval working directory must be absolute");
-  const path = canonicalizePathForMatch(executionCwd);
+  const canonical = canonicalizePathForMatch(executionCwd);
+  const path = process.platform === "win32" && memoryKey?.startsWith(FILE_WRITE_MEMORY_PREFIX)
+    ? uppercaseDriveLetter(canonical) : canonical;
+  // The existing project digest already treats drive-letter case as equivalent.
   return Object.freeze({ path, identity: sha256Hex(caseFoldForMatch(path)) });
 }
 
@@ -100,6 +109,8 @@ export function captureApprovalWorkingDirectory(executionCwd: string): { path: s
 export interface ApprovalCacheKeyIdentity {
   readonly key?: string;
   readonly memoryKey?: string;
+  readonly canonicalMemoryKey?: string;
+  readonly lowercaseDriveMemoryKey?: string;
   /** Retains restrictive argument decisions written before this scope had a policy key. */
   readonly scopeKind?: "mcp-tool";
 }
@@ -126,9 +137,24 @@ export function approvalCacheKeyIdentity(
       throw new Error("Tool approval memory identity does not match its scope");
     }
   }
+  const fileWritePath = process.platform === "win32" && memory.scope.kind === "path"
+    && memory.key.startsWith(FILE_WRITE_MEMORY_PREFIX) ? memory.scope.path : undefined;
+  const canonicalPath = fileWritePath === undefined ? undefined : uppercaseDriveLetter(fileWritePath);
+  const canonicalMemoryKey = canonicalPath === undefined || canonicalPath === fileWritePath ? undefined
+    : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: canonicalPath }, executionPlan: null });
+  const lowercasePath = fileWritePath?.replace(/^[A-Z]:(?=[/\\])/u, (drive) => drive.toLowerCase());
+  const lowercaseDriveMemoryKey = lowercasePath === undefined || lowercasePath === fileWritePath ? undefined
+    : FILE_WRITE_MEMORY_PREFIX + canonicalStringify({ scope: { kind: "path", path: lowercasePath }, executionPlan: null });
   return Object.freeze({ ...(key === undefined ? {} : { key }), memoryKey: memory.key,
+    ...(canonicalMemoryKey === undefined ? {} : { canonicalMemoryKey }),
+    ...(lowercaseDriveMemoryKey === undefined ? {} : { lowercaseDriveMemoryKey }),
     ...(memory.scope.kind === "mcp-tool" ? { scopeKind: "mcp-tool" as const } : {}),
   });
+}
+
+function canonicalWriteIdentity(identity?: ApprovalCacheKeyIdentity): ApprovalCacheKeyIdentity | undefined {
+  if (identity?.canonicalMemoryKey === undefined) return identity;
+  return { ...identity, memoryKey: identity.canonicalMemoryKey };
 }
 
 // Exact input also requires the same tool: different native edits may interpret identical input fields differently.
@@ -170,7 +196,7 @@ function memoryEntryKey(
   workingDirectoryIdentity?: string,
 ): string {
   const identityTool = source === "builtin" && memoryKey.startsWith("file-write-path:")
-    && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(toolName)
+    && FILE_WRITE_TOOLS.includes(toolName)
     ? "file-write-path" : toolName;
   return scopeToWorkingDirectory(sha256Hex(canonicalStringify({
     version: "approval-memory-key/v2",
@@ -339,9 +365,11 @@ export async function recordApproval(
   }
   // A global decision is keyed without the working directory: it applies in every project.
   const exactArgs = entry.readjudication === undefined ? args : exactCanonicalStringify(JSON.parse(args));
+  const identity = entry.scope === "persistent" || entry.scope === "global"
+    ? canonicalWriteIdentity(entry.approvalCacheKey) : entry.approvalCacheKey;
   const exactKey = entry.scope === "global"
-    ? globalEntryKey(entryKey(toolName, exactArgs, source, entry.trustOrigin, entry.approvalCacheKey))
-    : entryKey(toolName, exactArgs, source, entry.trustOrigin, entry.approvalCacheKey, entry.workingDirectoryIdentity);
+    ? globalEntryKey(entryKey(toolName, exactArgs, source, entry.trustOrigin, identity))
+    : entryKey(toolName, exactArgs, source, entry.trustOrigin, identity, entry.workingDirectoryIdentity);
   const baseKey = entry.readjudication === undefined ? exactKey
     : readjudicationEntryKey(exactKey, entry.readjudication.pluginId);
   if (entry.scope === "global" && entry.projectCwd !== undefined) throw new Error("A global approval names no project");
@@ -440,7 +468,7 @@ export async function lookupUserDecision(
 ): Promise<UserApprovalEntry | null> {
   const workingDirectoryIdentity = executionCwd === undefined
     ? undefined
-    : captureApprovalWorkingDirectory(executionCwd).identity;
+    : captureApprovalWorkingDirectory(executionCwd, approvalCacheKey?.memoryKey).identity;
   const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey, workingDirectoryIdentity);
   // Rows that may only ever restrict this lookup, never allow it: - the unscoped key: existing unscoped denials retain their original scope and precedence; no legacy allow is migrated or widened. - for a target-wide identity, the rows the same invocation has under the args(+policy key) formula. An exact deny saved before the tool opted in keeps blocking; an old allow (identical-input only) is ignored.
   const denyOnlyKeys = new Set<string>();
@@ -449,7 +477,7 @@ export async function lookupUserDecision(
   if (approvalCacheKey?.memoryKey !== undefined) {
     // Old per-tool path denies remain restrictive; old allows never widen to the shared identity.
     if (source === "builtin" && approvalCacheKey.memoryKey.startsWith("file-write-path:")
-      && ["write_file", "edit_file", "multi_edit", "apply_patch"].includes(toolName)) {
+      && FILE_WRITE_TOOLS.includes(toolName)) {
       const legacyMemoryKey = toolName + approvalCacheKey.memoryKey.slice("file-write-path".length);
       const legacyUnscopedKey = memoryEntryKey(toolName, source, trustOrigin, legacyMemoryKey);
       denyOnlyKeys.add(legacyUnscopedKey);
@@ -481,11 +509,25 @@ export async function lookupUserDecision(
   }
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);
   const globalKey = globalEntryKey(unscopedKey);
-  const keys = [...denyOnlyKeys, key, globalKey];
-  const routineMemoryKey = projectAllowOnly === "routine-project" && source === "builtin" &&
+  const canonicalIdentity = canonicalWriteIdentity(approvalCacheKey);
+  // Keep the original project and global rows ahead of the drive-letter fallback.
+  const savedKeys = [key, globalKey];
+  if (canonicalIdentity !== approvalCacheKey) {
+    const canonicalUnscopedKey = entryKey(toolName, args, source, trustOrigin, canonicalIdentity);
+    const canonicalKey = scopeToWorkingDirectory(canonicalUnscopedKey, workingDirectoryIdentity);
+    if (canonicalUnscopedKey !== canonicalKey) denyOnlyKeys.add(canonicalUnscopedKey);
+    savedKeys.push(canonicalKey, globalEntryKey(canonicalUnscopedKey));
+  }
+  const projectWriteMemoryKey = projectAllowOnly && source === "builtin" &&
     workingDirectoryIdentity !== undefined && isProjectFileEdit({ name: toolName, source })
     ? approvalCacheKey?.memoryKey : undefined;
-  const file = routineMemoryKey !== undefined || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
+  const lowercaseDriveMemoryKey = projectWriteMemoryKey === undefined ? undefined : approvalCacheKey?.lowercaseDriveMemoryKey;
+  const lowercaseProjectKey = lowercaseDriveMemoryKey === undefined ? undefined
+    : memoryEntryKey(toolName, source, trustOrigin, lowercaseDriveMemoryKey, workingDirectoryIdentity);
+  const keys = [...denyOnlyKeys, ...savedKeys];
+  if (lowercaseProjectKey !== undefined) keys.push(lowercaseProjectKey);
+  const scanRoutineProject = projectAllowOnly === "routine-project" && projectWriteMemoryKey !== undefined;
+  const file = scanRoutineProject || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
     const entry = sessionStore.get(candidate) ?? file?.approvals[candidate];
     if (!entry || entry.revokedAt) return null;
@@ -499,38 +541,42 @@ export async function lookupUserDecision(
     const restrictive = readActive(candidate);
     if (restrictive?.decision === "deny") return restrictive;
   }
-  // A deny at any scope beats every allow. Among allows the narrower one answers (conversation, then project, then global); since all of them allow,
-  // the order only decides which row the hit reports.
-  const legacy = readActive(key);
-  if (legacy?.decision === "deny") return legacy;
-  const global = readActive(globalKey);
-  if (global?.decision === "deny") return global;
+  // Check saved denies for both spellings before selecting the row that supplies the allow's risk evidence.
+  const saved = savedKeys.map(readActive);
+  for (const entry of saved) {
+    if (entry?.decision === "deny") return entry;
+  }
+  const lowercaseProject = lowercaseProjectKey === undefined ? null : readActive(lowercaseProjectKey);
+  if (lowercaseProject?.scope === "persistent" && lowercaseProject.decision === "deny") return lowercaseProject;
   const conversation = sessionKey === undefined ? undefined : sessionStore.get(sessionKey);
   const withheld = sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
     && (withheld || projectAllowOnly ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
   if (projectAllowOnly) {
-    if (legacy?.scope === "persistent") return legacy;
-    if (routineMemoryKey === undefined || file === undefined) return null;
+    const [rawProject, , canonicalProject] = saved;
+    const projectApproval = [rawProject, canonicalProject, lowercaseProject].find((entry) => entry?.scope === "persistent") ?? null;
+    if (!scanRoutineProject || file === undefined) return projectApproval;
     // Check the project-scoped target key using the origin recorded when the owner approved it.
+    const routineMemoryKeys = [projectWriteMemoryKey, approvalCacheKey?.canonicalMemoryKey, lowercaseDriveMemoryKey];
     let routineApproval: UserApprovalEntry | null = null;
     for (const [candidate, entry] of Object.entries(file.approvals)) {
       if (entry.scope !== "persistent" ||
-          candidate !== memoryEntryKey(toolName, source, entry.trustOrigin, routineMemoryKey, workingDirectoryIdentity)) continue;
+          !routineMemoryKeys.some((memoryKey) => memoryKey !== undefined &&
+            candidate === memoryEntryKey(toolName, source, entry.trustOrigin, memoryKey, workingDirectoryIdentity))) continue;
       const active = readActive(candidate);
       if (active?.scope !== "persistent") continue;
       if (active.decision === "deny") return null;
       routineApproval ??= active;
     }
-    return routineApproval;
+    return projectApproval ?? routineApproval;
   }
   // "Allow for this run" (tree node R): read only by a live member of that attended run, after the conversation row and before the saved
   // ones. Every deny was returned above. A turn that inherits no session allows reads none of the run's either.
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);
   const run = runKey === undefined ? undefined : sessionStore.get(runEntryKey(unscopedKey, runKey));
   if (run && run.scope === "run" && run.runKey === runKey && run.decision === "allow" && !run.revokedAt && hasValidRiskProvenance(run)) return run;
-  return legacy ?? global;
+  return saved.find((entry) => entry !== null) ?? null;
 }
 
 /** Exact human re-adjudication memory. Evidence is historical; reuse checks identity and revocation only. */
@@ -600,17 +646,17 @@ export async function revokeApproval(
   approvalCacheKey?: ApprovalCacheKeyIdentity,
   executionCwd?: string,
 ): Promise<void> {
-  const key = entryKey(toolName, args, source, trustOrigin, approvalCacheKey,
-    executionCwd === undefined ? undefined : captureApprovalWorkingDirectory(executionCwd).identity);
+  const directory = executionCwd === undefined ? undefined
+    : captureApprovalWorkingDirectory(executionCwd, approvalCacheKey?.memoryKey).identity;
+  const keys = new Set([approvalCacheKey, canonicalWriteIdentity(approvalCacheKey)]
+    .map((identity) => entryKey(toolName, args, source, trustOrigin, identity, directory)));
 
-  // Evict from session store.
-  sessionStore.delete(key);
-
-  // Mark revoked on disk (if persistent entry exists).
+  for (const key of keys) sessionStore.delete(key);
   await mutatePersistentApprovals((file) => {
-    const existing = file.approvals[key];
-    if (!existing) return;
-    existing.revokedAt = new Date().toISOString();
+    for (const key of keys) {
+      const existing = file.approvals[key];
+      if (existing) existing.revokedAt = new Date().toISOString();
+    }
   });
   approvalGeneration += 1;
 }

@@ -18,6 +18,18 @@ type TemplateRoutineSkip =
   | { code: "attachment-replaced" }
   | { code: "outward-effect-tool" | "tool-effect-unknown"; tool: EnvelopeToolRef };
 
+/** A fire whose every tool call the host refused did none of its work, whatever the model then said. */
+export const ROUTINE_TOOL_CALLS_BLOCKED = "routine-tool-calls-blocked";
+/** A fire the host stopped because one of its calls needed an approval and no one was there to give it. */
+export const ROUTINE_APPROVAL_NEEDED = "routine-approval-needed";
+/** The recorded failures that wait on the user (an approval or an allow rule), not on a retry: the routine needs you. */
+const ROUTINE_NEEDS_YOU_FAILURES: readonly string[] = [ROUTINE_TOOL_CALLS_BLOCKED, ROUTINE_APPROVAL_NEEDED];
+
+/** A failure the user settles (an approval or an allow rule) rather than a run that broke: shown as needing you, not as red. */
+export function routineFailureNeedsYou(failure: RoutineFailure): boolean {
+  return failure.kind === "error" && ROUTINE_NEEDS_YOU_FAILURES.includes(failure.reason);
+}
+
 /** Bound a persisted failure reason so a long provider error cannot bloat routines.json. */
 export const MAX_ROUTINE_FAILURE_REASON_LENGTH = 500;
 
@@ -177,6 +189,17 @@ export type RoutineRun = {
   owningChatId?: string | null;
 }
   & ({ status: "done" } | { status: "failed"; reason?: string } | { status: "skipped"; reason: RoutineSkipReason });
+
+/**
+ * How a settled run reads on every surface: a fire stopped for an approval or an allow rule (`routineFailureNeedsYou`) needs the
+ * user rather than having broken. Display only: the record keeps `failed`, and the classification is the one the 확인 필요 stack,
+ * the project home, the board's schedule cards and the chat chip all read.
+ */
+export type RoutineRunDisplay = "done" | "failed" | "needs-you" | "skipped";
+
+export function routineRunDisplay(run: RoutineRun): RoutineRunDisplay {
+  return run.status === "failed" && run.reason !== undefined && ROUTINE_NEEDS_YOU_FAILURES.includes(run.reason) ? "needs-you" : run.status;
+}
 
 export function scheduleRunKey(routineId: string, firedAt: string): string {
   return `schedule-run:${routineId}:${firedAt}`;

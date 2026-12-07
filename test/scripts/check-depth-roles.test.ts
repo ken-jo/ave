@@ -23,6 +23,9 @@ const MAPPED_FILES = [
   "src/ui/renderer/components/ChatSidePanelLayout.tsx", "src/ui/renderer/components/SidebarPreview.tsx",
   "src/ui/renderer/components/ChatComposerDock.tsx", "src/ui/renderer/components/MessageQueuePanel.tsx", "src/ui/renderer/components/AskUserQuestionCard.tsx",
   "src/ui/renderer/components/sidebar/ProjectTree.tsx",
+  "src/ui/renderer/components/project-home/run-track.tsx", "src/ui/renderer/components/project-home/HomeRoutineCard.tsx",
+  "src/ui/renderer/components/schedule/BoardScheduleCards.tsx", "src/ui/renderer/components/schedule/ScheduleChatChip.tsx",
+  "src/ui/renderer/components/schedule/ScheduleRecentRuns.tsx", "src/ui/renderer/components/schedule/SchedulePanel.tsx",
   "src/styles.css",
 ];
 
@@ -57,6 +60,8 @@ describe("check-depth-roles", () => {
         "",
       ].join("\n"),
       "src/ui/renderer/components/WorkBoardPanel.tsx": `const lane = "bg-sink-soft shadow-(--depth-sink-soft)"; const needs = "shadow-[var(--depth-plane),var(--signal-halo)]";\n`,
+      // The live step panel's steer field is an input well.
+      "src/ui/renderer/components/work-board/LiveRunPanel.tsx": `const steer = "bg-sink shadow-(--depth-sink)"; const waiting = "bg-signal-fill";\n`,
       "src/ui/renderer/components/sidebar/SelectionPlate.tsx": `const plate = "from-raise-top to-raise-bottom shadow-depth-raise";\n`,
       "src/components/ui/segmented.tsx": `const track = "bg-sink shadow-(--depth-sink)"; const thumb = "from-raise-top to-raise-bottom shadow-(--depth-raise)";\n`,
       "src/ui/renderer/components/PaneFrame.tsx": `const dot = "bg-signal-fill shadow-(--signal-dot-ring)"; const label = "text-signal"; const badge = "text-signal-foreground"; const frame = "bg-surface-main shadow-(--depth-frost-edge)"; const asks = "shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]";\n`,
@@ -108,7 +113,7 @@ describe("check-depth-roles", () => {
     expect(result.stderr).not.toContain("src/ui/renderer/components/PaneFrame.tsx:1  bg-surface-main");
     expect(result.stderr).toContain("src/ui/renderer/components/Sidebar.tsx:1  bg-surface-main outside its roles (main-panel)");
     // The rows of a list stay flat: only the selection plate raises.
-    expect(result.stderr).toContain("src/ui/renderer/components/sidebar/Rail.tsx:1  from-raise-top outside its roles (pressable, selected)");
+    expect(result.stderr).toContain("src/ui/renderer/components/sidebar/Rail.tsx:1  from-raise-top outside its roles (pressable, selected, hover-lift)");
     for (const spelling of ["bg-sink", "bg-signal", "text-signal", "--depth-frost-edge", "bg-canvas", "border-raise-top"]) {
       expect(result.stderr).toContain(`src/ui/renderer/components/ChatView.tsx:1  ${spelling} outside its roles`);
     }

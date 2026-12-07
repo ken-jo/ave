@@ -28,6 +28,25 @@ function Harness({ onChange }: { onChange?: (value: string) => void }) {
   );
 }
 
+function Tabs({ onChange, refs }: { onChange?: (value: string) => void; refs?: Record<string, HTMLButtonElement | null> }) {
+  const [value, setValue] = useState<"day" | "week" | "month">("week");
+  return (
+    <Segmented
+      semantics="tabs"
+      aria-label="Stage"
+      value={value}
+      onValueChange={(next) => { setValue(next); onChange?.(next); }}
+      options={OPTIONS.map((option) => ({
+        ...option,
+        ref: (node: HTMLButtonElement | null) => { if (refs) refs[option.value] = node; },
+        attributes: { "data-drop-enabled": option.value !== "month", "data-drop-target": option.value === "day" || undefined },
+        className: "data-drop-target:ring-2",
+      }))}
+      data-testid="tabs"
+    />
+  );
+}
+
 const classes = (element: Element | null): string[] => (element ? Array.from(element.classList) : []);
 
 describe("Segmented", () => {
@@ -122,5 +141,54 @@ describe("Segmented", () => {
     rerender(<Segmented aria-label="Filter" value="a" onValueChange={() => {}} fill
       options={[{ value: "a", label: "All" }, { value: "b", label: "Changed" }]} data-testid="track" />);
     for (const radio of screen.getAllByRole("radio")) expect(classes(radio)).toEqual(expect.arrayContaining(["min-w-0", "overflow-hidden"]));
+  });
+
+  describe("in tab semantics", () => {
+    it("is a tab list of tabs with one selected tab and one tab stop, on the same recessed track and raised plate", () => {
+      render(<Tabs />);
+      const list = screen.getByRole("tablist", { name: "Stage" });
+      expect(list).toBe(screen.getByTestId("tabs"));
+      expect(screen.queryByRole("radiogroup")).toBeNull();
+      expect(list.getAttribute("data-depth")).toBe("sink");
+      expect(list.querySelector("[data-selection-plate]")?.getAttribute("data-depth")).toBe("raise");
+      const tabs = screen.getAllByRole("tab");
+      expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "true", "false"]);
+      expect(tabs.every((tab) => !tab.hasAttribute("aria-checked"))).toBe(true);
+      expect(tabs.map((tab) => tab.getAttribute("data-state"))).toEqual(["inactive", "active", "inactive"]);
+      expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1]);
+    });
+
+    it("moves, selects and takes focus with the arrow keys, Home and End", () => {
+      const onChange = vi.fn();
+      render(<Tabs onChange={onChange} />);
+      const week = screen.getByTestId("seg-week");
+      week.focus();
+      fireEvent.keyDown(week, { key: "ArrowRight" });
+      expect(onChange).toHaveBeenLastCalledWith("month");
+      expect(document.activeElement).toBe(screen.getByTestId("seg-month"));
+      expect(screen.getByTestId("seg-month").getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByTestId("seg-month").tabIndex).toBe(0);
+      fireEvent.keyDown(screen.getByTestId("seg-month"), { key: "ArrowRight" });
+      expect(onChange).toHaveBeenLastCalledWith("day");
+      fireEvent.keyDown(screen.getByTestId("seg-day"), { key: "End" });
+      expect(onChange).toHaveBeenLastCalledWith("month");
+      fireEvent.keyDown(screen.getByTestId("seg-month"), { key: "Home" });
+      expect(onChange).toHaveBeenLastCalledWith("day");
+    });
+
+    it("hands each option's element to its ref and merges its own marks and classes, keeping the primitive's", () => {
+      const refs: Record<string, HTMLButtonElement | null> = {};
+      render(<Tabs refs={refs} />);
+      expect(refs.day).toBe(screen.getByTestId("seg-day"));
+      expect(refs.month).toBe(screen.getByTestId("seg-month"));
+      const day = screen.getByTestId("seg-day");
+      expect(day.getAttribute("data-drop-target")).toBe("true");
+      expect(day.getAttribute("data-drop-enabled")).toBe("true");
+      expect(screen.getByTestId("seg-month").getAttribute("data-drop-enabled")).toBe("false");
+      expect(screen.getByTestId("seg-week").hasAttribute("data-drop-target")).toBe(false);
+      expect(classes(day)).toEqual(expect.arrayContaining(["data-drop-target:ring-2", "focus-visible:outline-ring"]));
+      expect(day.getAttribute("data-plate-id")).toBe("day");
+      expect(day.getAttribute("role")).toBe("tab");
+    });
   });
 });

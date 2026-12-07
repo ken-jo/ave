@@ -58,3 +58,23 @@ it("says in words that no item is added before the legacy board copy is finished
 it("shows any other refusal as the store sent it", async () => {
   expect((await submit("title exceeds 200 chars")).error).toBe("title exceeds 200 chars");
 });
+
+it("picks the priority on the segmented value track: a recess, the chosen one on its raised plate, no hairlines", () => {
+  render(<WorkItemCreateDialog api={{} as AveApi} onClose={vi.fn()} onCreated={vi.fn()} />);
+  const option = (p: string) => screen.getByTestId(`work-board-priority-${p}`);
+  const group = option("high").closest("[role=radiogroup]");
+  if (!(group instanceof HTMLElement)) throw new Error("no priority track");
+  expect(group.getAttribute("data-depth")).toBe("sink");
+  expect(group.getAttribute("data-depth-role")).toBe("track");
+  expect(group.querySelector("[data-selection-plate]")?.getAttribute("data-depth")).toBe("raise");
+  for (const p of ["high", "medium", "low"]) {
+    expect(option(p).getAttribute("role"), p).toBe("radio");
+    expect(option(p).className.split(/\s+/).filter((token) => /^(?:border|ring-|shadow)/.test(token)), p).toEqual([]);
+  }
+  const checked = () => ["high", "medium", "low"].filter((p) => option(p).getAttribute("aria-checked") === "true");
+  expect(checked().length).toBe(1);
+  fireEvent.click(option("low"));
+  expect(checked()).toEqual(["low"]);
+  fireEvent.keyDown(option("low"), { key: "ArrowLeft" });
+  expect(checked()).toEqual(["medium"]);
+});

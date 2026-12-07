@@ -2,6 +2,9 @@
 // panel and the work board's schedule cards read the same data, so they never disagree about an item's state.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AveApi } from "../../types.js";
+import { errorMessage } from "../../../../shared/error-message.js";
+import { t } from "../../../../i18n/runtime.js";
+import { formatIpcError } from "../../format-ipc-error.js";
 import type { InvalidRoutine, RoutineOccurrence, RoutineRecord, RoutineRun } from "../../../../shared/routines-types.js";
 
 /** Keep the time-based range current even when the schedule store is idle. */
@@ -13,9 +16,16 @@ export interface ScheduleData {
   occurrences: RoutineOccurrence[];
   runs: RoutineRun[];
   loaded: boolean;
+  /** Why the last read failed: the list or the occurrences call refused (its IPC code) or threw; null once a read succeeds. */
+  error: { code: string | undefined; message: string | undefined } | null;
   /** routineId → firedAt of the run in progress. */
   running: ReadonlyMap<string, string>;
   refresh: () => Promise<void>;
+}
+
+/** The sentence every reader of the schedule shows for a failed read, in place of an empty schedule. */
+export function scheduleReadErrorText(error: NonNullable<ScheduleData["error"]>): string {
+  return t("schedulePanel.loadFailed", { reason: formatIpcError(error.code, error.message) });
 }
 
 export function useScheduleData(
@@ -30,6 +40,7 @@ export function useScheduleData(
   const [occurrences, setOccurrences] = useState<RoutineOccurrence[]>([]);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<ScheduleData["error"]>(null);
   const [running, setRunning] = useState<Map<string, string>>(() => new Map());
   const mounted = useRef(true);
   const readSequence = useRef(0);
@@ -47,11 +58,21 @@ export function useScheduleData(
     if (!enabledRef.current) return;
     const sequence = ++readSequence.current;
     const filter = projectRoot ? { projectRoot } : undefined;
-    const [list, occ] = await Promise.all([
-      api.listRoutines(includeCompletedConnected ? { ...filter, includeCompletedConnected } : filter),
-      api.listRoutineOccurrences({ ...filter, from: fromIso, to: toIso }),
-    ]);
+    let list: Awaited<ReturnType<AveApi["listRoutines"]>>;
+    let occ: Awaited<ReturnType<AveApi["listRoutineOccurrences"]>>;
+    try {
+      [list, occ] = await Promise.all([
+        api.listRoutines(includeCompletedConnected ? { ...filter, includeCompletedConnected } : filter),
+        api.listRoutineOccurrences({ ...filter, from: fromIso, to: toIso }),
+      ]);
+    } catch (thrown) {
+      if (!mounted.current || !enabledRef.current || sequence !== readSequence.current) return;
+      setError({ code: undefined, message: errorMessage(thrown) });
+      setLoaded(true);
+      return;
+    }
     if (!mounted.current || !enabledRef.current || sequence !== readSequence.current) return;
+    setError(occ.ok ? null : { code: occ.error, message: undefined });
     setRecords(list.routines);
     setInvalid(list.invalid);
     if (occ.ok) {
@@ -94,5 +115,5 @@ export function useScheduleData(
     return () => { for (const unsub of unsubs) unsub?.(); };
   }, [api, refresh]);
 
-  return { records, invalid, occurrences, runs, loaded, running, refresh };
+  return { records, invalid, occurrences, runs, loaded, error, running, refresh };
 }

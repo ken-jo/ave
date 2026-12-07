@@ -1,7 +1,7 @@
 import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { BoardDragSurface, useBoardMove, useBoardDropTarget } from "./work-board/BoardDragSurface.js";
-import { BoardStageTab } from "./work-board/BoardStageTab.js";
+import { BoardStageTabs, type BoardStageKey } from "./work-board/BoardStageTab.js";
 import { BoardMoveDialog } from "./work-board/BoardMoveDialog.js";
 import type { WorkBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { ReviewInspector } from "./work-board/ReviewInspector.js";
@@ -23,6 +23,8 @@ import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
+import { Segmented } from "../../../components/ui/segmented.js";
+import { DECISION_PLATE, DECISION_PLATE_LIFTED } from "./chat-surface.js";
 import { Textarea } from "../../../components/ui/textarea.js";
 import {
   Dialog,
@@ -57,12 +59,13 @@ import { formatLocalClock } from "../../../shared/format-time.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { shortSessionId } from "../../../shared/session-lookup.js";
 import { usePaneActions } from "./PaneFrame.js";
-import { ApprovalDock, ApprovalLaneCard } from "./permissions/ApprovalDock.js";
+import { ApprovalDock } from "./permissions/ApprovalDock.js";
+import { ApprovalLanes, useParkedToolApprovals } from "./work-approvals/ApprovalLanes.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
 import { LiveRunPanel, LIVE_STEP_PANEL_ID, type LiveRunEntry } from "./work-board/LiveRunPanel.js";
-import { stageApprovalLanes, useBoardApprovals, useToolApprovalSurface, workBoardApprovalMatchesProject } from "./work-board/use-board-approvals.js";
+import { parkedApprovalsByItem, useBoardApprovals, useToolApprovalSurface } from "./work-board/use-board-approvals.js";
 import type { ApprovalRequest } from "../types.js";
-import { useScheduleData } from "./schedule/use-schedule-data.js";
+import { scheduleReadErrorText, useScheduleData } from "./schedule/use-schedule-data.js";
 import { boardScheduleCards, weekStart } from "./schedule/board-schedule.js";
 import { PlannedScheduleCardView, RunningScheduleCardView, ScheduleWeekBundle } from "./schedule/BoardScheduleCards.js";
 import {
@@ -81,6 +84,7 @@ import {
   type WorkItemRunState,
 } from "../hooks/use-work-board-run.js";
 import { WorkApprovalStack, type WorkApprovalActions } from "./work-approvals/WorkApprovalStack.js";
+import { workApprovalActions } from "./work-approvals/approval-actions.js";
 import { PlanDecisionControls } from "./work-approvals/PlanDecisionControls.js";
 
 export interface WorkBoardPanelProps {
@@ -94,6 +98,10 @@ export interface WorkBoardPanelProps {
    * its latest run transcript expanded, then reports the request consumed. */
   focusItemId?: number | null;
   onFocusConsumed?: () => void;
+  /** A request another surface hands the board (the project home's 작업 추가); the board acts on it once, then reports it
+   * consumed. */
+  request?: WorkBoardRequest | null;
+  onRequestConsumed?: () => void;
   /** A 확인 필요 item the title-bar popover asked the stack to show and focus; reported consumed once handled. */
   approvalFocusKey?: string | null;
   onApprovalFocusConsumed?: () => void;
@@ -107,6 +115,11 @@ export interface WorkBoardPanelProps {
   /** Opens the chat a running schedule item writes to. */
   onOpenSession?: (sessionId: string) => void;
 }
+
+/** What another surface may ask the board to do once it is shown: `create` opens its add dialog; `run` starts an item's plan →
+ * approve → execute run on the board's own run state, so its progress and any refusal show on the item's card (the project
+ * home's 확인 필요 "추가하고 계획"). */
+export type WorkBoardRequest = { kind: "create" } | { kind: "run"; itemId: number };
 
 /** Below this panel width the stack and the lanes become tabs instead of stacking (case board 17). */
 const NARROW_PANEL_WIDTH = 900;
@@ -180,18 +193,20 @@ const PRIORITY_FULL_LABEL: Record<WorkItemPriority, string> = {
   low: "priorityLowLabel",
 };
 
-const PRIORITY_OPTIONS: WorkItemPriority[] = ["high", "medium", "low"];
+const PRIORITY_OPTIONS: readonly WorkItemPriority[] = ["high", "medium", "low"];
+
+/** The priority badge is flat (docs/DESIGN.md, Depth): a tint or nothing, never an edge, except P1, whose danger lives in its
+ * own 1px edge and label in the destructive colour (a tint under the label would take it below 4.5:1). */
+const PRIORITY_CHIP_TONE: Record<WorkItemPriority, string> = {
+  high: "border-destructive text-destructive",
+  medium: "border-transparent bg-muted text-foreground",
+  low: "border-transparent text-muted-foreground",
+};
 
 function PriorityChip({ priority }: { priority: WorkItemPriority }) {
-  const cls =
-    priority === "high"
-      ? "border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) text-destructive"
-      : priority === "medium"
-        ? "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary"
-        : "text-muted-foreground";
   return (
     <span
-      className={`inline-flex items-center rounded px-1.5 py-0.5 text-tiny font-semibold leading-none border ${cls}`}
+      className={`inline-flex items-center rounded px-1.5 py-0.5 text-tiny font-semibold leading-none border ${PRIORITY_CHIP_TONE[priority]}`}
       title={t(`workBoard.${PRIORITY_FULL_LABEL[priority]}`)}
     >
       {t(`workBoard.${PRIORITY_CHIP_LABEL[priority]}`)}
@@ -326,7 +341,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
   const awaiting = phase === "awaiting_approval";
   const tone = awaiting
     ? "border-transparent bg-signal-wash text-foreground"
-    : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
+    : "border-transparent bg-muted text-foreground";
   return (
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border ${tone}`}
@@ -368,6 +383,35 @@ function liveChipLabel(phase: RunPhase | undefined): string | null {
   }
 }
 
+/**
+ * A card's depth (docs/DESIGN.md, Depth). A card is a plate on its column's well: shadow only, no border. A done card is
+ * settled, so it is flat, the well showing through inside its hairline. The card whose run waits on the user is the one
+ * decision, the decision plate, whatever its column: needing you wins over done, so a completed card with a waiting run is
+ * not flat. Overdue (drawn by the caller) is a 1px destructive edge beside the overdue badge.
+ *
+ * Under the pointer a plate lifts one step (owner decision on #876): the raise recipe stacked on its plane, so the drop only
+ * deepens, with the halo kept; the ground stays the same. The shadow eases on the fast motion step and holds still under
+ * reduced motion. A done card does not lift.
+ */
+const CARD_DEPTH = {
+  done: "bg-transparent shadow-(--depth-hairline)",
+  plate: "bg-card shadow-(--depth-plane) hover:shadow-[var(--depth-plane),var(--depth-raise)]",
+  decision: `bg-card ${DECISION_PLATE} ${DECISION_PLATE_LIFTED}`,
+} as const;
+const CARD_LIFT = "transition-shadow duration-(--motion-fast) ease-standard motion-reduce:transition-none";
+
+function cardDepth(needsYou: boolean, isCompleted: boolean): string {
+  if (needsYou) return `${CARD_DEPTH.decision} ${CARD_LIFT}`;
+  if (isCompleted) return CARD_DEPTH.done;
+  return `${CARD_DEPTH.plate} ${CARD_LIFT}`;
+}
+
+/** The run waits on the user: its plan, one of its tool calls, or its review. A run being stopped asks nothing any more. The
+ * card's halo and its chip's signal pill both read this, so they cannot disagree. */
+function runNeedsYou(run: WorkItemRunState, toolApprovalPending: boolean, reviewPending: boolean): boolean {
+  return !run.stopping && (toolApprovalPending || reviewPending || run.phase === "awaiting_approval");
+}
+
 /** "실행 중 · N턴째 · m:ss" — phase, the current phase's turn (once it took one), and the time since the run began (once the
  * listed item carries this run's start). The chip owns the 1s clock, so the tick re-renders only the chip, not the board or an
  * open detail dialog. */
@@ -394,21 +438,21 @@ function LiveRunChip({
   if (!run.stopping && !reviewPending && turn !== undefined) parts.push(t("workBoard.liveChipTurn", { turn }));
   if (!run.stopping && !toolApprovalPending && !reviewPending && Number.isFinite(startMs)) parts.push(formatElapsed(now - startMs));
   // A plan or a tool call waiting on the user is "needs you": the signal pill, as in the agent status slot.
-  const awaiting = toolApprovalPending || reviewPending || run.phase === "awaiting_approval";
+  const needsYou = runNeedsYou(run, toolApprovalPending, reviewPending);
   const tone = run.stopping
     ? "border-border bg-muted text-muted-foreground"
-    : awaiting
+    : needsYou
     ? "border-transparent bg-signal-wash text-foreground"
-    : "border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) text-primary";
+    : "border-transparent bg-muted text-foreground";
   return (
     <span
       className={`inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border ${tone}`}
       data-testid="work-board-live-chip"
       data-phase={reviewPending ? "awaiting_approval" : run.phase ?? "starting"}
       data-state={state}
-      data-signal={awaiting && !run.stopping ? "approval" : undefined}
+      data-signal={needsYou ? "approval" : undefined}
     >
-      {awaiting && !run.stopping ? (
+      {needsYou ? (
         <ShieldAlert className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
       ) : (
         <WorkingLoader size={12} />
@@ -459,6 +503,9 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
   const narration = templateRun ? undefined : latestTurn(live);
   const toolApproval = live ? actions.toolApprovals.get(item.id)?.[0] : undefined;
   const stepsShowing = actions.stepsShowingId === item.id;
+  const toolApprovalPending = toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id);
+  const reviewPending = item.templateRunState === "awaiting_review";
+  const needsYou = live !== undefined && runNeedsYou(live, toolApprovalPending, reviewPending);
   const narrationLine = (className: string) => (
     live?.heldNotice ? (
       <p role="status" className={className} data-testid="work-board-run-held">{live.heldNotice}</p>
@@ -508,9 +555,10 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-        overdue ? "border-destructive/(--opacity-half) bg-destructive/(--opacity-faint)" : "border-border/(--opacity-strong)"
+      className={`w-full rounded-lg p-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${cardDepth(needsYou, isCompleted)} ${
+        overdue ? "outline outline-destructive" : ""
       }`}
+      data-signal={needsYou ? "approval" : undefined}
       data-testid="work-board-card"
       onClick={() => onOpenDetail(item.id)}
       onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onOpenDetail(item.id); }}
@@ -519,8 +567,9 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <PriorityChip priority={item.priority} />
+            {/* The grip is a ghost pressable: flat at rest, raised on hover, sunk only while held; a locked grip stays flat. */}
             <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("workBoard.dragCard", { title: item.title })}
-              disabled={dragLocked} onClick={(event) => event.stopPropagation()} className="cursor-grab rounded p-1 text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default" data-testid="work-board-drag-handle">
+              disabled={dragLocked} onClick={(event) => event.stopPropagation()} className={`${dragLocked ? "" : "ave-press ave-press-ghost "}cursor-grab rounded p-1 text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default`} data-testid="work-board-drag-handle">
               <GripVertical className="h-3 w-3" />
             </button>
             <button type="button" onClick={(event) => { event.stopPropagation(); onOpenDetail(item.id); }} className={`min-w-0 line-clamp-1 text-left text-body-sm font-semibold leading-snug ${isCompleted ? "text-muted-foreground line-through" : "text-foreground"}`}>
@@ -539,15 +588,15 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
                 data-testid="work-board-live-row"
               >
                 {overdue && (
-                  <Badge variant="outline" className="shrink-0 border-destructive/(--opacity-half) text-destructive">
+                  <Badge variant="outline" className="shrink-0 border-destructive text-destructive">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
                 <LiveRunChip
                   run={live}
                   startedAt={runStartedAt(item)}
-                  toolApprovalPending={toolApproval !== undefined || actions.pendingOutputItemIds.has(item.id)}
-                  reviewPending={item.templateRunState === "awaiting_review"}
+                  toolApprovalPending={toolApprovalPending}
+                  reviewPending={reviewPending}
                 />
                 {/* A strut in the due line's type, so this row is exactly as tall as the due line it replaces. */}
                 <span aria-hidden="true" className="invisible w-0 text-dense">{"\u200b"}</span>
@@ -572,13 +621,13 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
               )}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {overdue && (
-                  <Badge variant="outline" className="border-destructive/(--opacity-half) text-destructive">
+                  <Badge variant="outline" className="border-destructive text-destructive">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
                 <span className="text-dense text-muted-foreground">{formatDue(item.due_at)}</span>
                 {runMissing ? (
-                  <Badge variant="outline" className="border-destructive/(--opacity-half) text-destructive" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
+                  <Badge variant="outline" className="border-destructive text-destructive" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
                     {t("workBoard.runRecordNotFound")}
                   </Badge>
                 ) : <RunIndicator run={run} item={item} />}
@@ -742,9 +791,14 @@ function BoardColumn({
   // The list takes whatever height the section is given and scrolls. Its floor belongs to the grid that sizes the
   // section (see WorkBoardPanel), not to the list: a min-height on the inner list left the section free to shrink to its
   // header while the list was clipped below it.
+  // A column holds cards and takes drops, so it is concave (docs/DESIGN.md, Depth): the soft well, a step darker than the
+  // main panel, with no border and no drop shadow. Its heading row is flat on the well's own ground. Held over, it stays the
+  // same well: the only addition is the drop ring, keyed to the `data-drop-target` mark, and the card in flight floats on e1.
   return (
-    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined} className={`flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border bg-muted/(--opacity-light) shadow-e1 ${!disabled && isOver ? "ring-2 ring-ring" : ""}`} data-testid={testId}>
-      <div className={`items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2 ${narrow ? "hidden" : "flex"}`}>
+    <section ref={setNodeRef} data-board-stage={stage} data-drop-enabled={!disabled} title={refusal ? t(`workBoard.${refusal}`) : undefined} data-drop-target={!disabled && isOver || undefined}
+      data-depth="sink-soft" data-depth-role="lane"
+      className="flex min-h-0 flex-col overflow-hidden rounded-lg bg-sink-soft shadow-(--depth-sink-soft) data-drop-target:ring-2 data-drop-target:ring-ring" data-testid={testId}>
+      <div className={`items-center justify-between px-3 pt-2 ${narrow ? "hidden" : "flex"}`}>
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{heading}</h3>
         <span
           className="flex h-5 min-w-[20px] items-center justify-center whitespace-nowrap rounded-full bg-muted px-1.5 text-tiny font-semibold text-muted-foreground"
@@ -753,18 +807,25 @@ function BoardColumn({
           {hasSchedule && schedule.count > 0 ? t(schedule.countKey, { items: String(items.length), schedules: String(schedule.count) }) : items.length}
         </span>
       </div>
-      <ScrollArea className="min-h-0 flex-1 px-2 pb-2" data-testid={`${testId}-list`}>
+      {/* The gutter is inside the scrolling viewport, which clips: a waiting card's halo spreads across it instead of being
+          cut at the card's edge. At the sides and the bottom the viewport ends where the well does. A wide column's viewport
+          ends at the top under the heading, inside the well, so its top gutter (the column's old gap folded in) is wide enough
+          for the halo to have faded there; a narrow column has no heading, its viewport starts at the well's top, and its top
+          gutter is the side gutter, so the first row's halo and overdue edge stand clear of the clip as they do at the sides. */}
+      <ScrollArea className="min-h-0 flex-1" data-testid={`${testId}-list`}>
+        <div className={narrow ? "px-2 pt-2 pb-2" : "px-2 pt-5 pb-2"}>
         {loading ? (
           <div className="py-8 text-center text-body-sm text-muted-foreground">{t("workBoard.loadingLabel")}</div>
         ) : items.length === 0 && !hasSchedule ? (
           <EmptyState align="center" className="px-0 py-8" title={emptyLabel} />
         ) : (
-          <div className={narrow ? "grid grid-cols-2 gap-2 pt-2" : "space-y-2"}>
+          <div className={narrow ? "grid grid-cols-2 gap-2" : "space-y-2"}>
             {columnOrder(items, hasSchedule ? schedule.cards : []).map((entry) => (entry.kind === "schedule" ? entry.node : (
               <WorkItemCard key={entry.item.id} item={entry.item} run={runState[entry.item.id]} actions={actions} />
             )))}
           </div>
         )}
+        </div>
       </ScrollArea>
     </section>
   );
@@ -779,29 +840,21 @@ function PriorityPicker({
   onChange: (p: WorkItemPriority) => void;
   disabled?: boolean;
 }) {
+  // A value picked in place, so it is the segmented value track (docs/DESIGN.md, Depth rule 9): the chosen priority on the
+  // track's one raised plate, the others flat, no hairlines.
   return (
-    <div className="flex gap-1" role="radiogroup" aria-label={t("workBoard.priorityLabel")}>
-      {PRIORITY_OPTIONS.map((opt) => {
-        const active = opt === value;
-        return (
-          <button
-            key={opt}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            disabled={disabled}
-            onClick={() => onChange(opt)}
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-micro transition-colors disabled:opacity-50 ${
-              active ? "border-primary bg-primary/(--opacity-subtle) font-medium" : "text-muted-foreground hover:bg-muted/(--opacity-strong)"
-            }`}
-            data-testid={`work-board-priority-${opt}`}
-          >
-            <PriorityChip priority={opt} />
-            <span>{t(`workBoard.${PRIORITY_FULL_LABEL[opt]}`)}</span>
-          </button>
-        );
-      })}
-    </div>
+    <Segmented
+      size="sm"
+      aria-label={t("workBoard.priorityLabel")}
+      value={value}
+      onValueChange={onChange}
+      options={PRIORITY_OPTIONS.map((opt) => ({
+        value: opt,
+        label: <><PriorityChip priority={opt} /><span>{t(`workBoard.${PRIORITY_FULL_LABEL[opt]}`)}</span></>,
+        testId: `work-board-priority-${opt}`,
+        disabled,
+      }))}
+    />
   );
 }
 
@@ -1027,7 +1080,9 @@ function PlanDecisionPanel({ api, item, onDecided }: { api: AveApi; item: WorkIt
   const approval = item.planApproval;
   if (item.runStatus !== "awaiting_approval" || approval?.status !== "pending" || !item.runId) return null;
   return (
-    <section className="space-y-2 rounded-md border border-primary/(--opacity-medium) p-2.5" data-testid="work-board-plan-decision">
+    // The plan waits on the user's decision: the one decision, the plate with the signal halo (docs/DESIGN.md, Signal), as on
+    // the board card it came from, not a foreground frame.
+    <section className={`space-y-2 rounded-md bg-card p-2.5 ${DECISION_PLATE}`} data-signal="approval" data-testid="work-board-plan-decision">
       <div className="flex items-baseline justify-between gap-2">
         <h4 className="text-micro font-semibold">{t("workBoard.planDecisionHeading")}</h4>
         {approval.revision > 0 && (
@@ -1106,7 +1161,7 @@ function RunHistorySection({
   };
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-run-history">
+    <section className="rounded-lg bg-card shadow-(--depth-plane)" data-testid="work-board-run-history">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
         <h4 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
           {t("workBoard.runHistoryHeading")}
@@ -1522,7 +1577,7 @@ function ReportsSection({ api, project }: { api: AveApi; project?: ProjectIdenti
   );
 
   return (
-    <section className="rounded-lg border bg-muted/(--opacity-light) shadow-e1" data-testid="work-board-reports">
+    <section className="rounded-lg bg-card shadow-(--depth-plane)" data-testid="work-board-reports">
       <div className="flex items-center justify-between rounded-t-lg border-b bg-muted/(--opacity-medium) px-4 py-2.5">
         <h3 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">{t("workBoard.reportsHeading")}</h3>
       </div>
@@ -1719,7 +1774,7 @@ function UnreadableRunCards({ runs, onDiscard }: { runs: readonly WorkItemUnread
 }
 
 export function WorkBoardPanel({
-  api, project, projects, allProjects, onOpenProject, onOpenApproval, focusItemId, onFocusConsumed, approvalFocusKey, onApprovalFocusConsumed, approvalShowAll, onApprovalShowAllConsumed,
+  api, project, projects, allProjects, onOpenProject, onOpenApproval, focusItemId, onFocusConsumed, request, onRequestConsumed, approvalFocusKey, onApprovalFocusConsumed, approvalShowAll, onApprovalShowAllConsumed,
   onOpenRoutine, onOpenSchedule, onOpenSession,
 }: WorkBoardPanelProps) {
   const projectRoot = project?.projectRoot;
@@ -1953,6 +2008,13 @@ export function WorkBoardPanel({
     : undefined;
   const visibleRunItems = useMemo(() => workflowItem && !workflowItemInBoard ? [...items, workflowItem] : items, [items, workflowItem, workflowItemInBoard]);
   const { runState, runItem, steer, stop } = useWorkBoardRun(api, visibleRunItems, refresh);
+  // A request handed in by another surface, acted on once.
+  useEffect(() => {
+    if (!request) return;
+    if (request.kind === "create") setShowCreate(true);
+    else runItem(request.itemId);
+    onRequestConsumed?.();
+  }, [request, onRequestConsumed, runItem]);
   const launchWorkflow = (item: WorkItemResolved, version: TemplateVersion) => {
     const existing = workflowDialog?.kind === "library" && workflowDialog.item !== undefined;
     if (existing) runItem(item.id, {
@@ -2067,32 +2129,11 @@ export function WorkBoardPanel({
     return api.onWorkApprovalsChanged(() => { void refresh(); });
   }, [api, refresh]);
 
-  // 확인 필요 actions. Proposals go through their own accept/dismiss channels; an accepted proposal becomes an ordinary item, and
-  // "추가하고 계획" hands its id to the host's plan → approve → execute run (the plugin supplied nothing executable).
-  const approvalActions = useMemo<WorkApprovalActions>(() => ({
-    acceptProposal: async (proposalId, projectRoot) => {
-      if (typeof api.acceptWorkProposal !== "function") return { ok: false, error: "no-store" };
-      const result = await api.acceptWorkProposal(proposalId, projectRoot);
-      if (mountedRef.current) await refresh();
-      if ("status" in result && result.status === "accepted") return { ok: true, itemId: result.itemId };
-      // The store's invalid reason is its own sentence (an item limit, a project refusal) or a refusal code with text; a missing proposal has a code of its own.
-      if ("status" in result && result.status === "invalid") return { ok: false, error: "proposal-refused", message: reasonText(result.reason) ?? result.reason };
-      if ("status" in result) return { ok: false, error: "proposal-not-found" };
-      return { ok: false, error: result.error };
-    },
-    dismissProposal: async (proposalId) => {
-      if (typeof api.dismissWorkProposal !== "function") return { ok: false, error: "no-store" };
-      const result = await api.dismissWorkProposal(proposalId);
-      if ("status" in result && result.status === "dismissed") return { ok: true };
-      if ("status" in result) return { ok: false, error: "proposal-not-found" };
-      return { ok: false, error: result.error };
-    },
+  // 확인 필요 actions (work-approvals/approval-actions.ts): an accept re-lists the board, and "추가하고 계획" starts the run here.
+  const approvalActions = useMemo<WorkApprovalActions>(() => workApprovalActions(api, {
+    afterAccept: async () => { if (mountedRef.current) await refresh(); },
     runItem: (itemId) => runItem(itemId),
     openRoutine: (routineId) => onOpenRoutine?.(routineId),
-    acknowledgeRoutineFailure: async (routineId, failureFiredAt) => {
-      if (typeof api.acknowledgeRoutineFailure !== "function") return { ok: false, error: "no-store" };
-      return api.acknowledgeRoutineFailure(routineId, failureFiredAt);
-    },
   }), [api, onOpenRoutine, refresh, runItem]);
 
   const onStart = useCallback((id: number) => void handleTransition(id, "in_progress"), [handleTransition]);
@@ -2135,7 +2176,7 @@ export function WorkBoardPanel({
   }), [onStart, onComplete, onReopen, onRun, clearRun, onOpenDetail, onOpenWorkflowRun, showSteps, stepsOpen, stepsItemId, toolApprovals, pendingOutputItemIds, approvalSurface]);
 
   // Below the narrow panel width the overview's columns become status tabs and the step panel docks below the board.
-  const [statusTab, setStatusTab] = useState<"planned" | "in-progress" | "review" | "completed">("in-progress");
+  const [statusTab, setStatusTab] = useState<BoardStageKey>("in-progress");
   // The board's share of a narrow pane; the docked panel takes the rest and needs room for its run list, log and composer.
   const [dockPercent, setDockPercent] = useState(40);
 
@@ -2218,47 +2259,15 @@ export function WorkBoardPanel({
   const decideHead = (head: ApprovalRequest) => (choice: Parameters<typeof approvalSurfaceValue.decide>[1], pattern?: string, extras?: Parameters<typeof approvalSurfaceValue.decide>[3]) => {
     void approvalSurfaceValue.decide(head.id, choice, pattern, extras);
   };
-  // One lane per stage session of the run: each stage's head card is drawn and answered on its own.
-  const renderApproval = (title: string, requests: readonly ApprovalRequest[]) => {
-    const lanes = stageApprovalLanes(requests);
-    if (lanes.length === 0) return null;
-    return lanes.map((lane) => {
-      const head = lane.requests[0];
-      return (
-        <div key={lane.stage?.stageId ?? "run"} className="space-y-1" data-testid="work-board-approval-lane" data-stage-id={lane.stage?.stageId ?? ""}>
-          {lane.stage ? (
-            <p className="truncate text-dense text-muted-foreground" data-testid="work-board-approval-lane-stage">
-              {t("toolApprovalDialog.runStage", { stage: lane.stage.stageName })}
-            </p>
-          ) : null}
-          <ApprovalLaneCard
-            queue={lane.requests}
-            conversationLabel={title}
-            proposedChoice={approvalSurfaceValue.proposal?.requestId === head.id ? approvalSurfaceValue.proposal.choice : null}
-            onDecide={decideHead(head)}
-            onOpenPermanentDeny={approvalSurfaceValue.openPermanentDeny}
-            interactionLocked={approvalSurfaceValue.lockedRequestId === head.id}
-            reviewerSuggestion={approvalSurfaceValue.reviewerSuggestion}
-          />
-        </div>
-      );
-    });
-  };
-  const parkedByItem = new Map<number, ApprovalRequest[]>();
-  for (const request of approvalSurfaceValue.queue) {
-    const route = request.workBoardProjectApproval;
-    if (!route?.parked || !workBoardApprovalMatchesProject(route, scopeRoot, project?.isDefault === true)) continue;
-    const requests = parkedByItem.get(route.itemId) ?? [];
-    requests.push(request);
-    parkedByItem.set(route.itemId, requests);
-  }
+  // One lane per stage session of the run, through the same decision path (shared with the project home's stack).
+  const renderApproval = (title: string, requests: readonly ApprovalRequest[]) => <ApprovalLanes title={title} requests={requests} />;
+  const parkedByItem = parkedApprovalsByItem(approvalSurfaceValue.queue, { allProjects: false, scopeRoot, isDefault: project?.isDefault === true });
   const workflowParkedApprovals = workflowItem ? parkedByItem.get(workflowItem.id) : undefined;
-  const parkedTools = [...parkedByItem].filter(([id]) => id !== workflowItem?.id).map(([id, requests]) => (
-    <div key={id} className="space-y-1">
-      {renderApproval(items.find(item => item.id === id)?.title ?? t("workApprovals.stageToolApprovals"), requests)}
-    </div>
-  ));
-  const parkedToolCount = [...parkedByItem.values()].reduce((count, requests) => count + requests.length, 0);
+  // The stack's parked approvals for its own mode, the same set the project home's stack draws; the open run's are drawn in it.
+  const parkedTools = useParkedToolApprovals(api, project, {
+    titleOf: (id) => items.find((item) => item.id === id)?.title,
+    drawnElsewhere: workflowItem?.id,
+  });
 
   // Dialog mode: one card over the board for every run's approvals, in the window queue's order.
   const workflowApprovals = workflowItem ? toolApprovals.get(workflowItem.id) ?? [] : [];
@@ -2290,16 +2299,8 @@ export function WorkBoardPanel({
 
   const columns = narrow ? (
     <div className="flex min-h-[20rem] flex-1 flex-col gap-2" data-testid="work-board-columns" data-layout="tabs">
-      <div role="tablist" aria-label={t("workBoard.panelTitle")} data-testid="work-board-status-tabs" className="flex shrink-0 gap-1">
-        {([
-          ["planned", t("workBoard.columnPlanned"), planned.length],
-          ["in-progress", t("workBoard.columnInProgress"), inProgress.length],
-          ["review", t("workBoard.columnReview"), review.length],
-          ["completed", t("workBoard.columnCompleted"), completed.length],
-        ] as const).map(([key, , count]) => (
-          <BoardStageTab key={key} stage={key === "in-progress" ? "in_progress" : key} selected={statusTab === key} count={count} onSelect={() => setStatusTab(key)} />
-        ))}
-      </div>
+      <BoardStageTabs value={statusTab} onValueChange={setStatusTab}
+        counts={{ planned: planned.length, "in-progress": inProgress.length, review: review.length, completed: completed.length }} />
       <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
         {statusTab === "planned" && renderColumn(t("workBoard.columnPlanned"), planned, t("workBoard.emptyPlanned"), "work-board-column-planned", plannedSchedule, true)}
         {statusTab === "in-progress" && renderColumn(t("workBoard.columnInProgress"), inProgress, t("workBoard.emptyInProgress"), "work-board-column-in-progress", runningSchedule, true)}
@@ -2357,7 +2358,7 @@ export function WorkBoardPanel({
               {t("workBoard.openSchedule")}
             </Button>
           )}
-          <Badge variant="outline" className="whitespace-nowrap" title={t("workBoard.panelTitle")} data-testid="work-board-item-count">
+          <Badge variant="secondary" className="whitespace-nowrap" title={t("workBoard.panelTitle")} data-testid="work-board-item-count">
             {t("workBoard.itemCount", { count: items.length })}
           </Badge>
         </div>
@@ -2366,6 +2367,10 @@ export function WorkBoardPanel({
       {writesRefused && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
       {pendingReview && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
       {entryError && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
+      {/* The schedule cards come from a read of their own; when it fails the board says so rather than show no schedule. */}
+      {showSchedule && scheduleData.error && (
+        <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-schedule-error">{scheduleReadErrorText(scheduleData.error)}</p>
+      )}
       {unreadableRows.length > 0 && <UnreadableRowCards rows={unreadableRows} onDelete={(row) => { void removeEntry({ invalidRow: { position: row.position, hash: row.hash } }, "workBoard.unreadableRowChanged", row.id); }} />}
       {unreadableRuns.length > 0 && <UnreadableRunCards runs={unreadableRuns} onDiscard={(run) => { void removeEntry({ runRecord: { position: run.position, hash: run.hash } }, "workBoard.unreadableRunChanged", run.itemId); }} />}
       <div className="@container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
@@ -2408,7 +2413,7 @@ export function WorkBoardPanel({
             showAllRequest={stackHidden ? undefined : approvalShowAll}
             onShowAllConsumed={onApprovalShowAllConsumed}
             onCountChange={setApprovalCount}
-            parkedToolApprovals={parkedToolCount > 0 ? { count: parkedToolCount, cards: parkedTools } : undefined}
+            parkedToolApprovals={parkedTools}
           />
         </div>
         {(!narrow || narrowTab === "overview") && (

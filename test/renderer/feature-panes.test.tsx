@@ -105,6 +105,18 @@ describe("a view's global actions live in the pane header", () => {
     });
   });
 
+  it("opens the board's own add dialog from the project home's 작업 추가", async () => {
+    const { container } = await openView("project-home", "project-home");
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-testid="project-home-new-work"]') as HTMLElement);
+    });
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="main-pane-shell"][data-view="work-board"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="work-board-create-dialog"]')).not.toBeNull();
+    });
+  });
+
   it("carries the schedule panel's add and refresh controls", async () => {
     const { container } = await openView("routines", "schedule-panel");
     const header = pane(container)?.querySelector('[data-testid="pane-header"]');
