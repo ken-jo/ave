@@ -36,7 +36,7 @@ import { isCanonicalBashTool, isCanonicalPowerShellTool } from "./shell-tools.js
 import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
-import { approvalCacheKeyIdentity, canonicalStringify, lookupUserDecision } from "../permissions/user-approval-store.js";
+import { approvalCacheKeyIdentity, canonicalStringify, getUserApprovalGeneration, lookupUserDecision } from "../permissions/user-approval-store.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
@@ -436,7 +436,7 @@ export async function authorizeToolInvocation(
       } else await services.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
     }
     const fileWritePolicy = context.fileWritePolicy;
-    let projectPathApproved: true | undefined;
+    let projectApprovalGeneration: string | undefined;
     let projectApprovalDenial: PermissionDecisionRequest["admissionDenial"];
     if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
         (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
@@ -444,10 +444,11 @@ export async function authorizeToolInvocation(
         invocationPermissionContext.approvalMemory?.kind === "key" &&
         invocationPermissionContext.approvalMemory.scope.kind === "path") {
       try {
+        const generation = getUserApprovalGeneration();
         const stored = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, invocationPermissionContext.trustOrigin,
           approvalCacheKeyIdentity(approvalCacheKey, invocationPermissionContext.approvalMemory), executionCwd, sessionId, true);
         if (stored?.decision === "deny") projectApprovalDenial = { code: "rule-deny", reason: "Tool decision for this target denied in permission settings." };
-        else if (stored?.scope === "persistent") projectPathApproved = true;
+        else if (stored?.scope === "persistent") projectApprovalGeneration = generation;
       } catch {
         projectApprovalDenial = { code: "policy-unreadable", reason: "The stored permission decisions could not be read." };
       }
@@ -462,7 +463,7 @@ export async function authorizeToolInvocation(
             ...invocationPermissionContext,
             ...(requireHuman ? { manualRerun: true as const } : {}),
             decisionOverride: metaOverride,
-            fileWritePolicy: fileWritePolicy && projectPathApproved ? { ...fileWritePolicy, projectPathApproved } : fileWritePolicy,
+            fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
             floor,
             ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
             admissionDenial: context.admissionDenial ?? projectApprovalDenial,

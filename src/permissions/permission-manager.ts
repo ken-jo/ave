@@ -103,6 +103,7 @@ import {
   lookupApproval,
   canonicalStringify,
   captureApprovalWorkingDirectory,
+  getUserApprovalGeneration,
 } from "./user-approval-store.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import {
@@ -265,7 +266,7 @@ export interface PermissionCheckContext {
   shellAnalysisLimited?: true;
   shellEscalated?: boolean;
   // Host-derived native file facts; never accepted from tool arguments.
-  fileWritePolicy?: { insideProject: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectPathApproved?: true };
+  fileWritePolicy?: { insideProject: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectApprovalGeneration?: string };
   disposableSubstrate?: DisposableSubstrate;
   // Effective guest cwd sealed by the executor; usable only with a live confirmed broker route.
   guestCwd?: string;
@@ -1810,6 +1811,8 @@ export class PermissionManager {
       remoteControllerAuthority: context.remoteControllerAuthority, headless: context.headless, approvalSurface: context.approvalSurface,
     }) : undefined;
     let { admissionDenial, floor } = hostTerminalContext ? this.hostTerminalEvidence(hostTerminalContext, evidence.admissionDenial, evidence.floor) : evidence;
+    const approvalGeneration = evidence.fileWrite?.headlessEdit?.approvalGeneration;
+    if (approvalGeneration !== undefined && approvalGeneration !== getUserApprovalGeneration()) admissionDenial ??= STALE_PERMISSION_POLICY;
     const browser = hostTerminalContext?.userOwnedBrowser;
     if (browser && (!isIssuedUserOwnedBrowserScope(browser) || browser.tabOpener !== "user" || typeof browser.tabId !== "string" || !Number.isInteger(browser.documentId) || !Number.isInteger(browser.controlGeneration))) {
       admissionDenial ??= { code: "invalid-browser-scope", reason: "The browser target is invalid or changed; nothing was done." };
@@ -1838,7 +1841,9 @@ export class PermissionManager {
       ...(evidence.exfiltration ? { exfiltration: Object.freeze({ ...evidence.exfiltration }) } : {}),
       ...(admissionDenial ? { admissionDenial: Object.freeze({ ...admissionDenial }) } : {}),
       ...(evidence.shell ? { shell: Object.freeze({ ...evidence.shell }) } : {}),
-      ...(evidence.fileWrite ? { fileWrite: Object.freeze({ ...evidence.fileWrite }) } : {}),
+      ...(evidence.fileWrite ? { fileWrite: Object.freeze({ ...evidence.fileWrite,
+        ...(evidence.fileWrite.headlessEdit ? { headlessEdit: Object.freeze({ ...evidence.fileWrite.headlessEdit }) } : {}),
+      }) } : {}),
       ...(evidence.pathFacts ? { pathFacts: Object.freeze({ ...evidence.pathFacts }) } : {}),
       ...(evidence.reviewer ? { reviewer: Object.freeze({ ...evidence.reviewer }) } : {}),
     });
@@ -2210,6 +2215,7 @@ export class PermissionManager {
     const rules: NonNullable<PermissionDecisionRequest["rules"]> = {};
     let ruleAnalysisAsk: string | undefined;
     let standingProjectGrant: string | undefined;
+    let standingApprovalGeneration: string | undefined;
     let savedHostProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
     let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions" | "gitBashExecutable"> | undefined;
     const networkRule = context.unattendedNetworkRule;
@@ -2283,10 +2289,12 @@ export class PermissionManager {
           savedHostProof = { cwdIdentity, persistedPolicyVersions: Object.freeze([this.userRulesVersion, projectPolicyVersion]) };
         }
       }
-      if (headlessEditTargetEligible && insideGrantScope && !floor && !secretRead && !exfiltration && rules.ask === undefined &&
+      if ((this.mode === "strict" || context.fileWritePolicy?.checkpointAvailable !== true) &&
+          headlessEditTargetEligible && insideGrantScope && !floor && !secretRead && !exfiltration && rules.ask === undefined &&
           scopedSubject?.kind === "edit" && scopedSubject.targets !== undefined && projectRuleState?.ok) {
-        if (context.fileWritePolicy?.projectPathApproved) {
+        if (context.fileWritePolicy?.projectApprovalGeneration !== undefined) {
           standingProjectGrant = "A saved project approval covers this file.";
+          standingApprovalGeneration = context.fileWritePolicy.projectApprovalGeneration;
         } else if (projectRulesCwd !== undefined) {
           const version = this.projectRuleScopes.policyVersionFor(projectRulesCwd);
           if (version && !version.withheld && isPersistedPolicyVersionCurrent(version)) {
@@ -2357,9 +2365,12 @@ export class PermissionManager {
       ...(pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
-      ...(context.fileWritePolicy || headlessProjectEdit ? { fileWrite: { ...context.fileWritePolicy,
+      ...(context.fileWritePolicy || headlessProjectEdit ? { fileWrite: {
         insideProject: context.fileWritePolicy?.insideProject === true, checkpointAvailable: context.fileWritePolicy?.checkpointAvailable === true,
-        ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant } } : {}) } } : {}),
+        directoryApproved: context.fileWritePolicy?.directoryApproved,
+        ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
+          ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
+        } } : {}) } } : {}),
       ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
