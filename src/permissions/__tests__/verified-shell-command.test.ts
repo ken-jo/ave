@@ -327,16 +327,16 @@ describe("asynchronous Git lookup", () => {
   const exit = Object.assign(new Error("Command failed: git --version"), { code: 128 });
 
   it.each([
-    ["non-zero exit", exit], ["timeout", timeout], ["output limit", oversize], ["launch failure", launch],
-    ["unparseable output", "not a version\n"], ["older engine", "git version 2.53.0\n"],
-  ] as const)("refuses on %s and caches the refusal for that executable", async (name, outcome) => {
+    ["non-zero exit", exit, false], ["timeout", timeout, false], ["output limit", oversize, false], ["launch failure", launch, false],
+    ["unparseable output", "not a version\n", false], ["older engine", "git version 2.53.0\n", true],
+  ] as const)("refuses on %s and caches only a confirmed version", async (name, outcome, cached) => {
     for (const dialect of ["bash", "powershell"] as const) {
       vi.mocked(resolveVerifiedExecutableAsync).mockResolvedValue({ executable: `/verified-git-probe-${dialect}-${name.replaceAll(" ", "-")}` });
       mockNativeProbe(outcome);
       expect(await prepareVerifiedShellCommand({ command: "git log", dialect, cwd })).toBeUndefined();
       expect(childProcess.execFile).toHaveBeenCalledTimes(1);
       expect(await prepareVerifiedShellCommand({ command: "git log", dialect, cwd })).toBeUndefined();
-      expect(childProcess.execFile).toHaveBeenCalledTimes(1);
+      expect(childProcess.execFile).toHaveBeenCalledTimes(cached ? 1 : 2);
     }
   });
 
