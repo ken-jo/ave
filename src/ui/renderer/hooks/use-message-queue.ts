@@ -136,11 +136,12 @@ export function useMessageQueue({
   // leaves its drain owed; the hold's release pays it.
   const chatSubmitBlockedRef = useRef(chatSubmitBlocked);
   chatSubmitBlockedRef.current = chatSubmitBlocked;
-  const heldDrainRef = useRef<"all" | ReadonlySet<string> | null>(null);
+  const owedDrainRef = useRef<{ epoch: number; itemIds?: ReadonlySet<string> } | null>(null);
 
   const startQueueTurn = useCallback(() => {
     turnEpochRef.current += 1;
     completedTurnEpochRef.current = null;
+    owedDrainRef.current = null;
     guideFlushBlockedRef.current = false;
   }, []);
 
@@ -176,7 +177,6 @@ export function useMessageQueue({
   );
   const resetQueue = useCallback(() => {
     messageQueueStore.clear();
-    heldDrainRef.current = null;
     queueDeliveryEpochRef.current += 1;
     queueAutoInflightRef.current = false;
     queueDeliveryInflightRef.current.clear();
@@ -190,25 +190,17 @@ export function useMessageQueue({
 
   useEffect(() => { resetQueue(); }, [currentSessionId, resetQueue]);
 
-  const drainPendingQueue = useCallback(function drainPendingQueue({ deferSend = true, itemIds, intent, composerItemId }: {
+  const drainPendingQueue = useCallback(function drainPendingQueue({ deferSend = true, itemIds: requestedIds, intent, composerItemId }: {
     deferSend?: boolean;
     itemIds?: ReadonlySet<string>;
     intent?: UserKeyboardIntentSnapshot;
     composerItemId?: string;
   } = {}) {
-    // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
-    if (!intent && chatSubmitBlockedRef.current) {
-      heldDrainRef.current = itemIds ?? heldDrainRef.current ?? "all";
-      return;
-    }
-    const handoff = guideFlushInflightRef.current;
-    if (!intent && (queueAutoInflightRef.current || handoff)) {
-      if (handoff) {
-        // The reservation can become pending at settlement. Capture it with the rows already owed at completion.
-        heldDrainRef.current ??= new Set([...handoff.itemIds, ...messageQueueStore.getPending().map((item) => item.id)]);
-      }
-      return;
-    }
+    const owed = intent ? null : owedDrainRef.current;
+    if (!intent && (!owed || chatSubmitBlockedRef.current || queueAutoInflightRef.current || guideFlushInflightRef.current)) return;
+    if (owed) owedDrainRef.current = null;
+    const drain = owed ?? { epoch: turnEpochRef.current, itemIds: requestedIds };
+    const { itemIds } = drain;
     const reserveGroup = () => {
       const pending = messageQueueStore.getPending().filter((item) => itemIds === undefined || itemIds.has(item.id));
       const group = groupQueueItems(pending)[0];
@@ -227,6 +219,7 @@ export function useMessageQueue({
           const group = reservation.items;
           const reservationId = reservation.id;
           startQueueTurn();
+          const deliveryTurnEpoch = turnEpochRef.current;
           const appSource = queueAppSource(group);
           const composerItem = group.find((item) => item.id === composerItemId);
           const queued = group.filter((item) => item !== composerItem);
@@ -267,12 +260,18 @@ export function useMessageQueue({
             // An adapter that returned without a disposition did not prove delivery.
             refuse();
           }
-          if (deliveryState.disposition !== "accepted") return;
+          if (deliveryState.disposition !== "accepted") {
+            // A trailing completion without admission cannot make a refused delivery eligible for retry.
+            if (owedDrainRef.current?.epoch === deliveryTurnEpoch) owedDrainRef.current = null;
+            return;
+          }
           lastDeliveryAccepted = true;
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
+          // A completion received during this send owns the next drain and its scope.
+          if (owedDrainRef.current) return;
           if (chatSubmitBlockedRef.current) {
-            heldDrainRef.current = itemIds ?? "all";
+            owedDrainRef.current = drain;
             return;
           }
           reservation = reserveGroup();
@@ -280,7 +279,7 @@ export function useMessageQueue({
       } finally {
         if (queueDeliveryEpochRef.current === deliveryEpoch) {
           queueAutoInflightRef.current = false;
-          if (intent && lastDeliveryAccepted && completedTurnEpochRef.current === turnEpochRef.current) drainPendingQueue();
+          if (lastDeliveryAccepted) drainPendingQueue();
         }
       }
     };
@@ -338,16 +337,10 @@ export function useMessageQueue({
         messageQueueStore.settleReservation(reservation.id);
         if (guideFlushInflightRef.current === handoff) {
           guideFlushInflightRef.current = null;
-          const completedTurnEpoch = completedTurnEpochRef.current;
-          if (completedTurnEpoch === turnEpoch || (heldDrainRef.current && completedTurnEpoch === turnEpochRef.current)) {
-            // The guide can also block the drain of a newer turn that finished before its reply arrived.
+          const owed = owedDrainRef.current;
+          if (owed) {
             queueMicrotask(() => {
-              if (turnEpochRef.current !== completedTurnEpoch || completedTurnEpochRef.current !== completedTurnEpoch) return;
-              const owed = heldDrainRef.current;
-              heldDrainRef.current = null;
-              if (completedTurnEpoch !== turnEpoch && !owed) return;
-              const itemIds = owed === "all" ? undefined : owed ?? (accepted ? batchIds : undefined);
-              drainPendingQueue({ deferSend: false, itemIds });
+              if (owedDrainRef.current === owed) drainPendingQueue({ deferSend: false });
             });
           } else if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
             queueMicrotask(() => flushQueueViaGuide(batchIds));
@@ -368,7 +361,6 @@ export function useMessageQueue({
         return;
       }
       if (ev.type === "user_message") {
-        heldDrainRef.current = null;
         startQueueTurn();
         return;
       }
@@ -406,14 +398,18 @@ export function useMessageQueue({
         return;
       }
       if (ev.type === "done") {
-        completedTurnEpochRef.current = turnEpochRef.current;
+        const epoch = turnEpochRef.current;
+        completedTurnEpochRef.current = epoch;
         // A refusal only blocks the rest of THAT turn; the next one starts clean and may use its brake points again.
         guideFlushBlockedRef.current = false;
-        // turn 종료 시 큐 잔존 항목 → 새 user message 로 자동 inject.
-        // inputOrigin "queue-auto" 사용 — chat.ts validator 가 userActivation
-        // 검사 우회 (IPC stream context = user gesture 밖).
-        // re-entrancy guard (critic Round 2 M4): inflight inject 중 재 done
-        // event 무시 — rapid done sequence 시 cascade race 방지.
+        if (owedDrainRef.current?.epoch !== epoch) {
+          const handoff = guideFlushInflightRef.current;
+          // Reserved rows can return when the guide settles. Include them with the rows pending at completion.
+          const itemIds = handoff
+            ? new Set([...handoff.itemIds, ...messageQueueStore.getPending().map((item) => item.id)])
+            : undefined;
+          owedDrainRef.current = { epoch, itemIds };
+        }
         drainPendingQueue();
       }
     });
@@ -421,10 +417,7 @@ export function useMessageQueue({
   }, [subscribeStream, flushQueueViaGuide, messageQueueStore, drainPendingQueue, startQueueTurn, isCurrentTurnEvent, resetQueue]);
 
   useEffect(() => {
-    const owed = heldDrainRef.current;
-    if (chatSubmitBlocked || !owed || (owed !== "all" && guideFlushInflightRef.current)) return;
-    heldDrainRef.current = null;
-    drainPendingQueue({ itemIds: owed === "all" ? undefined : owed });
+    if (!chatSubmitBlocked) drainPendingQueue();
   }, [chatSubmitBlocked, drainPendingQueue]);
 
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves

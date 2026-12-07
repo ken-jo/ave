@@ -951,6 +951,44 @@ describe("queue guide reply after turn completion", () => {
     expect(store.getPending().map((item) => item.text)).toEqual(lateRows);
   });
 
+  it.each([false, true])("drains the next completion after a scoped automatic send (approval hold: %s)", async (blocked) => {
+    const f = makeDeferredQueueGuide();
+    const store = f.result.current.messageQueueStore;
+    act(() => { store.remove(store.getPending()[1].id); });
+    f.emit({ type: "tool_end", streamId: 1 });
+    f.emit({ type: "done", streamId: 1 });
+    f.emit({ type: "user_message", streamId: 2 });
+    f.emit({ type: "done", streamId: 2 });
+
+    const delivery = deferred<void>();
+    f.onAsk.mockImplementationOnce(() => delivery.promise);
+    await act(async () => {
+      f.pending.resolve({ ok: false, error: "no-active-turn" });
+      await f.pending.promise;
+    });
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk.mock.calls[0][0]).toBe("first");
+    const sendRequestId = f.onAsk.mock.calls[0][2]?.queueDelivery?.sendRequestId;
+    if (!sendRequestId) throw new Error("Missing automatic delivery request ID");
+    f.emit({ type: "user_message", streamId: 3, sendRequestId });
+    act(() => { store.add("second"); });
+    expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
+    expect(f.onAsk).toHaveBeenCalledOnce();
+
+    f.rerender({ sessionId: "queue-session", blocked });
+    f.emit({ type: "done", streamId: 3 });
+    expect(f.onAsk).toHaveBeenCalledOnce();
+    await act(async () => { delivery.resolve(); await delivery.promise; });
+    if (blocked) {
+      expect(store.getPending().map((item) => item.text)).toEqual(["second"]);
+      expect(f.onAsk).toHaveBeenCalledOnce();
+      await act(async () => { f.rerender({ sessionId: "queue-session", blocked: false }); });
+    }
+    expect(f.onAsk).toHaveBeenCalledTimes(2);
+    expect(f.onAsk.mock.calls[1][0]).toBe("second");
+    expect(store.getItems()).toEqual([]);
+  });
+
   it("does not drain a replacement session until that session's own guide reply arrives", async () => {
     const f = makeDeferredQueueGuide();
     f.emit({ type: "tool_end" });
