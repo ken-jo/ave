@@ -2194,7 +2194,7 @@ describe("ChatView", () => {
       const card = container.querySelector('[data-testid="ask-user-question-card"]');
       expect(overlay).not.toBeNull();
       expect(overlay?.className).not.toContain("pb-3");
-      expect(card).toHaveClass("rounded-xl", "border-input-bar-border", "bg-input-bar");
+      expect(card).toHaveClass("rounded-xl", "border-transparent", "bg-input-bar");
     });
   });
 

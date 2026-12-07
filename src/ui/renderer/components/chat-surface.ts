@@ -3,8 +3,8 @@ import { cva } from "class-variance-authority";
 /**
  * Shared frame for the composer, its notices, and conversation decisions. A raised surface is a plane (docs/DESIGN.md,
  * Depth): shadow only, its edge in the plane's own 1px, with the border slot kept transparent so a focus colour (the
- * composer's `focus-within:border-*`) still has somewhere to land and nothing shifts. Flat and floating surfaces keep
- * their drawn edge. The composer is the one well (`elevation: "well"`): concave, on the sink ground (docs/DESIGN.md,
+ * composer's `focus-within:border-*`) still has somewhere to land and nothing shifts. A flat surface draws the base
+ * hairline (`border`); a floating one leaves its edge to `--elevation-floating`, which ends in an inset hairline. The composer is the one well (`elevation: "well"`): concave, on the sink ground (docs/DESIGN.md,
  * Depth). The colour transition names its properties, so a focus outline is never in it.
  */
 export const chatSurface = cva(
@@ -21,14 +21,14 @@ export const chatSurface = cva(
       },
       elevation: {
         raised: "border-transparent bg-input-bar shadow-(--depth-plane)",
-        floating: "bg-input-bar shadow-[var(--elevation-floating)]",
+        floating: "border-transparent bg-input-bar shadow-[var(--elevation-floating)]",
         flat: "bg-input-bar shadow-none",
         well: "border-transparent bg-sink shadow-(--depth-sink)",
       },
     },
     compoundVariants: [
-      { elevation: ["floating", "flat"], edge: "standard", class: "border-input-bar-border" },
-      { elevation: ["floating", "flat"], edge: "quiet", class: "border-border-subtle" },
+      { elevation: "flat", edge: "standard", class: "border-border" },
+      { elevation: "flat", edge: "quiet", class: "border-border-subtle" },
     ],
     defaultVariants: { edge: "standard", shape: "card", elevation: "raised" },
   },

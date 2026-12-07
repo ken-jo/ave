@@ -15,7 +15,7 @@ const COLOR_TOKEN_SOURCES = {
   "--ave-message-user-muted": "muted-foreground",
   "--ave-message-user-action": "message-user-fg", "--ave-message-user-emphasis": "message-user-fg",
   "--ave-input-bar-bg": "input-bar-bg", "--ave-input-bar-fg": "foreground",
-  "--ave-input-bar-border": "ui-line", "--ave-input-bar-focus": "ring",
+  "--ave-input-bar-border": "border", "--ave-input-bar-focus": "ring",
   "--ave-input-bar-subtle": "muted", "--ave-input-bar-action": "foreground",
 } as const satisfies Partial<Record<AveTokenName, keyof ResolvedTheme["tokens"]>>;
 

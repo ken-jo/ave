@@ -665,7 +665,8 @@
     --message-user-action: var(--message-user-fg);
     --input-bar-fg: var(--foreground);
     --input-bar-placeholder: hsl(var(--input-bar-fg) / 82%);
-    --input-bar-border: var(--ui-line);
+    /* The input bar's drawn edges (notices, chips, the attach pills) are the base hairline, not the stronger ui line. */
+    --input-bar-border: var(--border);
     --input-bar-focus: var(--ring);
     --input-bar-subtle: var(--muted);
     --input-bar-action: var(--foreground);

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Card } from "../../../../components/ui/card.js";
@@ -15,10 +17,17 @@ describe("shell surfaces are shadow-only planes", () => {
     expect(raised.join(" ")).not.toContain("elevation-raised");
   });
 
-  it("keeps the drawn edge on flat and floating surfaces, in both edge weights", () => {
-    expect(classes(chatSurface({ elevation: "floating" }))).toEqual(expect.arrayContaining(["border-input-bar-border", "shadow-[var(--elevation-floating)]"]));
+  it("draws a flat surface's edge as the base hairline, and leaves a floating one to its shadow's own hairline", () => {
+    // Exaggerated-edge sweep (T4): the `ui-line` edge read as a drawn line on every notice and chip.
+    expect(classes(chatSurface({ elevation: "flat" }))).toEqual(expect.arrayContaining(["border-border", "shadow-none"]));
     expect(classes(chatSurface({ elevation: "flat", edge: "quiet" }))).toEqual(expect.arrayContaining(["border-border-subtle", "shadow-none"]));
-    expect(classes(chatSurface({ elevation: "flat" }))).not.toContain("border-transparent");
+    // `--elevation-floating` already ends in an inset hairline; a drawn border on top doubled it.
+    expect(classes(chatSurface({ elevation: "floating" }))).toEqual(expect.arrayContaining(["border-transparent", "shadow-[var(--elevation-floating)]"]));
+    for (const elevation of ["raised", "floating", "flat", "well"] as const) {
+      expect(classes(chatSurface({ elevation })), elevation).not.toContain("border-input-bar-border");
+    }
+    const css = readFileSync(join(__dirname, "../../../../styles.css"), "utf8");
+    expect(css).toMatch(/--input-bar-border:\s*var\(--border\);/);
   });
 
   it("draws the composer well as the one recess, on the sink ground, with no colour transition the outline could ride", () => {
