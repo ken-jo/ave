@@ -3,7 +3,7 @@ import { globMatch } from "../lib/glob-matcher.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import type { StageGenerationTool } from "../shared/workflow-template-types.js";
-import type { PermissionDecisionRequest, PermissionPipelineDecision } from "./decision-pipeline.js";
+import { decideHeadlessContainedShell, isNativeShellRequest, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
 
 export type UnattendedDenyCode = "outside-envelope" | "forbidden-unattended" | "isolation-unproven" | "rule-ask" | "exfiltration-guardrail" | "reviewer-denied";
@@ -96,6 +96,9 @@ export function decideUnattended(request: PermissionDecisionRequest): Permission
     shell && (!request.shell?.sandboxed || request.shell.escalated)) return deny("forbidden-unattended");
   if (!insideEnvelope(request, request.unattended).inside) return deny("outside-envelope");
 
+  const contained = isNativeShellRequest(request.tool) ? decideHeadlessContainedShell(request) : undefined;
+  if (contained?.outcome === "deny") return contained;
+
   const checkpoint = request.paths?.some(path => path.effect === "write") || request.tool.kind === "file-write";
   const decision: PermissionPipelineDecision = {
     outcome: shell ? "sandbox-auto" : "allow",
@@ -105,7 +108,7 @@ export function decideUnattended(request: PermissionDecisionRequest): Permission
   };
   const review = (request.tool.kind !== "network" || request.unattendedNetwork?.connection !== true) &&
     (request.tool.source === "mcp" || request.tool.source === "plugin") ||
-    shell && (request.shell?.unproven || request.shell?.destructive);
+    shell && contained === undefined && (request.shell?.unproven || request.shell?.destructive);
   if (!review) return decision;
   const reviewer = request.reviewer;
   if (!reviewer) return { ...deny("reviewer-denied"), reviewRequired: true };

@@ -186,6 +186,45 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     rmSync(testRoot, { recursive: true, force: true });
   });
 
+
+  it.each([
+    { scenario: "proven contained read", available: true, command: "Get-Location", rule: undefined, attended: "runs", headless: "runs" },
+    { scenario: "unproven confinement", available: false, command: "Get-Location", rule: undefined, attended: "cards", headless: "denies" },
+    { scenario: "explicit ask", available: true, command: "Get-Location", rule: "powershell", attended: "cards", headless: "denies" },
+    { scenario: "protected target", available: true, command: "Set-Content -LiteralPath .git/config -Value fixture", rule: undefined, attended: "cards", headless: "denies" },
+  ] as const)("keeps the chat decision for $scenario when there is no approver", async ({ available, command, rule, attended, headless }) => {
+    partialWindowsSandbox();
+    const mxc = available ? { state: "available" as const } : { state: "unavailable" as const, reason: "container-unavailable" as const };
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc, windowsBuild: null }, "proxy-only"),
+      available ? mxcShellCapability() : undefined);
+    const manager = new PermissionManager(join(testRoot, "permissions.json"));
+    manager.setMode("default");
+    if (rule) manager.setRules([{ pattern: rule, action: "ask" }]);
+    const tool = new PowerShellTool();
+    const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    const { gate, send } = gateResolving("deny-once");
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+    try {
+      for (const noApprover of [false, true]) {
+        execute.mockClear();
+        send.mockClear();
+        const [result] = await executor.executeAll([{ id: noApprover ? "unattended" : "chat", name: tool.name, input: { command } }], {
+          sessionId: "contained-shell", executionCwd: testRoot, permissionContext: permissionContext({ headless: noApprover }),
+        });
+        const expectation = noApprover ? headless : attended;
+        expect(result?.is_error === true, result?.content).toBe(expectation !== "runs");
+        expect(execute).toHaveBeenCalledTimes(expectation === "runs" ? 1 : 0);
+        expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(expectation === "cards" ? 1 : 0);
+        if (expectation === "runs") expect(execute.mock.calls[0]?.[1].hostShellExecutionPlan).toMatchObject({ sandboxed: true, substrate: "mxc" });
+        if (expectation === "denies") expect(result?.content).toContain(NO_APPROVER_MESSAGE);
+      }
+    } finally {
+      gate.disposeAll();
+    }
+  });
+
   it.each([
     { scenario: "denied", context: {} },
     { scenario: "headless", context: { headless: true } },

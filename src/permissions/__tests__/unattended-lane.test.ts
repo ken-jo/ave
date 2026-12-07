@@ -76,6 +76,20 @@ const network: PermissionDecisionRequest = {
 };
 
 describe("unattended permission decisions", () => {
+  it("applies the chat mode to a contained command in the envelope", () => {
+    const strict = { ...shell, mode: "strict" as const };
+    expect(decidePermission({ ...strict, unattended: undefined }).outcome).toBe("ask");
+    expect(decidePermission(strict)).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+    expect(decidePermission({ ...strict, shell: { ...requiredValue(shell.shell), readOnlyProven: true } })).toMatchObject({ outcome: "sandbox-auto" });
+  });
+
+  it("does not use review to allow a contained command outside chat's automatic criteria", () => {
+    expect(decidePermission({
+      ...shell, mode: "auto", shell: { ...requiredValue(shell.shell), unproven: true },
+      reviewer: { status: "success", level: "low" },
+    })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+  });
+
   it("denies a conversation host plan even when the scheduled envelope names the command", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "darwin", requestedSandbox: true, conversationRoute: "host",
@@ -147,8 +161,6 @@ describe("unattended permission decisions", () => {
   });
 
   it.each([
-    { ...shell, shell: { ...requiredValue(shell.shell), unproven: true } },
-    { ...shell, shell: { ...requiredValue(shell.shell), destructive: true } },
     mcp,
     { ...mcp, tool: { ...mcp.tool, name: "sources_read" } },
     { ...mcp, tool: { ...mcp.tool, name: "assets_fetch", source: "plugin" } },

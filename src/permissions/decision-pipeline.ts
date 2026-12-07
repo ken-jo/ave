@@ -40,7 +40,7 @@ export interface PermissionDecisionRequest {
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean };
-  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true; verifiedHostRead?: true };
+  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
   agentBrowser?: true;
@@ -108,6 +108,24 @@ function applyMode(request: PermissionDecisionRequest, reasonCode: string, reaso
   return askHuman(request, "reviewer-human-required", "Automatic review requires human approval.");
 }
 
+export function isNativeShellRequest(tool: PermissionDecisionRequest["tool"]): boolean {
+  return tool.kind === "shell" && tool.source === "builtin" && (tool.name === "bash" || tool.name === "powershell");
+}
+
+export function decideContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision | undefined {
+  const shell = request.shell;
+  if (!shell?.sandboxed || shell.escalated || shell.unproven || shell.destructive) return undefined;
+  if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
+  if (request.mode !== "strict") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
+  return undefined;
+}
+
+export function decideHeadlessContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision {
+  const decision = !request.ruleAnalysisAsk && !request.exfiltration && !request.secretRead && !request.shell?.headlessTargetBlocked
+    ? decideContainedShell(request) : undefined;
+  return decision ?? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
+}
+
 /** Applies the ordered stages in docs/architecture/permission-decision-tree.md. */
 export function decidePermission(request: PermissionDecisionRequest): PermissionPipelineDecision {
   if (request.admissionDenial) {
@@ -162,6 +180,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
       : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
   }
+  if (request.headless && request.shell?.headlessExecution) return decideHeadlessContainedShell(request);
   if (request.ruleAnalysisAsk !== undefined) {
     return request.userOwnedSurface || request.agentBrowser
       ? askHuman(request, "rule-analysis-ask", request.ruleAnalysisAsk)
@@ -206,10 +225,8 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.tool.kind === "shell") {
     const shell = request.shell;
-    if (shell?.sandboxed && !shell.escalated && !shell.unproven && !shell.destructive) {
-      if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
-      if (request.mode !== "strict") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
-    }
+    const contained = decideContainedShell(request);
+    if (contained) return contained;
     if (!request.headless && request.mode !== "allow" && shell?.ordinaryHost && shell.verifiedHostRead) {
       return { outcome: "allow", reasonCode: VERIFIED_HOST_READ_REASON_CODE, reason: "The native launch is a verified local read." };
     }

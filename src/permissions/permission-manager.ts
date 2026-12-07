@@ -57,7 +57,7 @@ import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGT
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { decidePermission, isNativeShellRequest, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
@@ -107,6 +107,7 @@ import {
   isAdmissionDeniedPath,
   criticalDeleteTargetFor,
   createPermissionPathEvidence,
+  createProjectMembership,
   type PermissionPathEvidence,
   canonicalizePathForMatch,
   caseFoldForMatch,
@@ -1783,7 +1784,7 @@ export class PermissionManager {
     const unattended = evidence.unattended ?? registeredUnattendedStageOf(evidence.sessionId);
     if (unattended || turnExtensionPolicyContext.getStore()?.unattendedStage === true) {
       const { deny, ask } = evidence.rules ?? {};
-      evidence = { ...evidence, mode: unattended ? "default" : "strict", headless: true, rules: { deny, ask } };
+      evidence = { ...evidence, mode: unattended && isNativeShellRequest(evidence.tool) ? evidence.mode : unattended ? "default" : "strict", headless: true, rules: { deny, ask } };
       if (context) context = { ...context, headless: true, approvalSurface: "unavailable" };
     }
     if (unattended) {
@@ -1990,8 +1991,11 @@ export class PermissionManager {
       requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       context.disposableSubstrate === undefined && !context.disposableShellRoute &&
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
+    const autonomous = turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+    const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
+    const headlessShellExecution = nativeShell && (context.headless === true || context.ownerUnattended === true || autonomous);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
-      ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+      ordinaryHost && autonomous || headlessShellExecution;
     const hostCwd = gitBashHost || hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {
@@ -2030,6 +2034,11 @@ export class PermissionManager {
       if (evidence.effect === "read" && evidence.secret !== null) pathFacts.secretPattern ??= evidence.secret;
     };
     const shellExecution = context.shellExecution ?? { runsSandboxed: false };
+    const containedShellRoot = (headlessShellExecution || unattended && nativeShell) && shellExecution.runsSandboxed && !context.disposableSubstrate
+      ? unattended?.workspaceRoot ?? context.invocationCwd ?? projectRulesCwd ?? ruleSubject?.cwd : undefined;
+    const insideShellProject = containedShellRoot === undefined ? undefined : createProjectMembership(containedShellRoot);
+    let headlessTargetBlocked = insideShellProject !== undefined && ruleSubject?.cwd !== undefined &&
+      (!insideShellProject(ruleSubject.cwd) || !insideShellProject(resolveShellFilesystemPath(ruleSubject.cwd, containedShellRoot!)));
     const activeBrokerGuest = isActiveBrokerGuestSubstrate(context.disposableSubstrate);
     const brokerGuestRoute = category === "shell" && source === "builtin" && shellExecution.runsSandboxed && activeBrokerGuest;
     if (brokerGuestRoute && (typeof context.guestCwd !== "string" || !/^\/(?!\/)/u.test(context.guestCwd))) {
@@ -2134,6 +2143,11 @@ export class PermissionManager {
     for (const found of [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])]) {
       const evidence = withoutOwnStageFloor(found);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
+      if (insideShellProject !== undefined) {
+        headlessTargetBlocked ||= evidence.secret !== null || !insideShellProject(found.lexical) || !insideShellProject(found.canonical) ||
+          (!ownStagePath(found.lexical, found.runtimePath ?? found.canonical) &&
+            [found.lexical, found.canonical].some(path => protectedControlEntryFor(path) !== undefined));
+      }
       const deleteRoots = brokerGuestRoute
         ? [analysisCwd, getActiveWorkloadBrokerProjection()?.workload.home].filter((path): path is string => typeof path === "string" && /^\/(?!\/)/u.test(path) && !path.includes("\0"))
         : [projectRulesCwd ?? ruleSubject?.cwd ?? process.cwd()];
@@ -2289,7 +2303,7 @@ export class PermissionManager {
       ruleAnalysisAsk,
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
-      mode: unattended ? "default" : this.mode,
+      mode: this.mode,
       rationaleAvailable: !unattended && context.rationaleAvailable === true,
       ...(unattended ? {
         unattended, unattendedEffect: context.unattendedInvokedEffect,
@@ -2310,7 +2324,7 @@ export class PermissionManager {
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
       ...(context.fileWritePolicy ? { fileWrite: { ...context.fileWritePolicy, checkpointAvailable: context.fileWritePolicy.checkpointAvailable === true } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
     if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
