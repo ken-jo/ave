@@ -1070,6 +1070,14 @@ public static class NativeShortPath {
       // CREATOR OWNER passes down as the owner, and as itself to a directory.
       expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 0");
     });
+
+    it("files only an access-denied entry as one the repair may not change, and any other failure as failed", () => {
+      // STATUS_ACCESS_DENIED, STATUS_SHARING_VIOLATION, and an error with no NT status.
+      expect(native("$t=[HomeDirectoryDacl].GetNestedType('RepairLog',[System.Reflection.BindingFlags]::NonPublic); $l=[Activator]::CreateInstance($t,$true);" +
+        " $left=$t.GetMethod('Left'); foreach ($s in @(@('denied',-1073741790),@('shared',-1073741757))) { [void]$left.Invoke($l,@($s[0],[HomeDirectoryDacl+NtStatusException]::new($s[1],'x'))) };" +
+        " [void]$left.Invoke($l,@('io',[System.IO.IOException]::new('x')));" +
+        " ($t.GetField('Denied').GetValue($l) -join ',') + '|' + ($t.GetField('Failed').GetValue($l) -join ',')", home())).toBe("denied|shared,io");
+    });
   });
 
   describe("narrow root repair (owner decision 2026-11-02)", () => {

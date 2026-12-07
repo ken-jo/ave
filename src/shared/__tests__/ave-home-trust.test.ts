@@ -1408,7 +1408,11 @@ describe("stale inherited access across the home", () => {
     expect(existsSync(going)).toBe(false);
   }, 120_000);
 
-  it.runIf(process.platform === "win32")("names an entry that withholds the right to change its permissions as its own repair failure", async () => {
+  // An elevated token (a CI runner's built-in Administrator) changes permissions past the entry's DACL, so the refusal is real
+  // only for a standard user; ave-home-boundaries.windows.test.ts covers how the repair files an access-denied entry.
+  const elevated = process.platform === "win32" && /S-1-16-(12288|16384)\b/.test(execFileSync(win32SystemBinary("whoami"),
+    ["/groups", "/fo", "csv"], { encoding: "utf-8", windowsHide: true }));
+  it.runIf(process.platform === "win32" && !elevated)("names an entry that withholds the right to change its permissions as its own repair failure", async () => {
     const { root } = staleFixture();
     // OWNER RIGHTS with read only: the owner (this user) loses the implicit right to change the entry's permissions.
     const locked = put(root, "locked.txt", "x");
