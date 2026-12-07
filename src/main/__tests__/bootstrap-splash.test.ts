@@ -60,6 +60,31 @@ describe("bootstrap splash motion", () => {
   });
 });
 
+describe("bootstrap splash ground", () => {
+  it("leaves the window material clear at the edge under glass, as the app does, and keeps an opaque ground otherwise", async () => {
+    const { BOOTSTRAP_SPLASH } = await import("../bootstrap-splash.js");
+    const style = BOOTSTRAP_SPLASH.slice(BOOTSTRAP_SPLASH.indexOf("<style>"), BOOTSTRAP_SPLASH.indexOf("</style>"));
+    const rule = (selector: string) => {
+      const at = style.indexOf(`${selector}{`);
+      expect(at, `missing rule ${selector}`).toBeGreaterThanOrEqual(0);
+      return { at, body: style.slice(at + selector.length + 1, style.indexOf("}", at)) };
+    };
+    // Saved appearance without material: the scheme background, the ground main gives such a window.
+    const shell = rule("html[data-shell],html[data-shell] body,html[data-shell] .wrap");
+    expect(shell.body).toContain("background:hsl(var(--background))");
+    // Glass: clear to the window material, as the app's own ground is, so no opaque rectangle stops at the window edge.
+    const glass = rule("html[data-glass],html[data-glass] body,html[data-glass] .wrap");
+    expect(glass.body).toBe("background:transparent");
+    expect(glass.at).toBeGreaterThan(shell.at);
+    // Quiet lines read on the bare material with the full foreground.
+    expect(rule("html[data-glass] .status,html[data-glass] .version").body).toBe("color:hsl(var(--foreground))");
+    // Reduced transparency: the window paints no material, so the splash keeps its opaque ground.
+    const reducedAt = style.indexOf("@media (prefers-reduced-transparency: reduce)");
+    expect(reducedAt).toBeGreaterThan(glass.at);
+    expect(style.slice(reducedAt)).toMatch(/^@media \(prefers-reduced-transparency: reduce\)\{\s*html\[data-glass\],html\[data-glass\] body,html\[data-glass\] \.wrap\{background:hsl\(var\(--background\)\)\}/);
+  });
+});
+
 // `vi.mock` is hoisted above every const in this file, so the spy has to be created by `vi.hoisted` to exist when the factory runs.
 const { executeJavaScript } = vi.hoisted(() => ({
   executeJavaScript: vi.fn((_script: string) => Promise.resolve(undefined)),

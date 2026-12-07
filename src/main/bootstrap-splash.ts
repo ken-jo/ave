@@ -92,6 +92,15 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
   html[data-shell],html[data-shell] body,html[data-shell] .wrap{
     background:hsl(var(--background));color:hsl(var(--foreground))
   }
+  /* A window with material (data-glass) shows it at its edge, as the app document does: the splash leaves its ground
+     clear instead of drawing an opaque rectangle of its own up to the window edge. Over the bare material the quiet
+     lines take the full foreground, as the app's glass surfaces do. Reduced transparency keeps the opaque ground the
+     window itself then paints. */
+  html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:transparent}
+  html[data-glass] .status,html[data-glass] .version{color:hsl(var(--foreground))}
+  @media (prefers-reduced-transparency: reduce){
+    html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:hsl(var(--background))}
+  }
   html[data-shell] .status,html[data-shell] .version{color:hsl(var(--muted-foreground))}
 
   /* Reduced motion: nothing moves — the splash is simply there, and the dots hold still. */
