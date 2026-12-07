@@ -2,7 +2,7 @@
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,8 @@ import { registerMxcReleaseGateRefusal } from "../../permissions/windows-extensi
 import { deferred } from "../../__tests__/support/deferred.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { createExtensionStartDeclineStore } from "../../permissions/extension-start-declines.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const state = vi.hoisted(() => ({
@@ -39,7 +41,7 @@ vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
         : actual.startWindowsExtension(input, adapter),
   };
 });
-const askExtensionStart = vi.hoisted(() => vi.fn(async () => "denied" as const));
+const askExtensionStart = vi.hoisted(() => vi.fn<typeof import("../../permissions/extension-start-consent.js").requestExtensionStartConsent>(async () => "denied"));
 vi.mock("../../permissions/extension-start-consent.js", async (original) => ({
   ...await original<typeof import("../../permissions/extension-start-consent.js")>(),
   requestExtensionStartConsent: askExtensionStart,
@@ -200,6 +202,57 @@ it("uses the ordinary consent path for a plugin hook with typed container absenc
     capabilityState.__resetWindowsSandboxSubstrateForTest();
   }
 });
+
+it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents"])(
+  "asks again after a change to the hook's %s",
+  async (change) => {
+    const consent = await vi.importActual<typeof import("../../permissions/extension-start-consent.js")>("../../permissions/extension-start-consent.js");
+    const home = mkdtempSync(join(fixtureRoot, "declines-"));
+    const script = join(home, "hook.cjs");
+    writeFileSync(script, "// original");
+    vi.stubEnv("AVE_HOME", home);
+    vi.stubEnv("LANG", "en_US");
+    capabilityState.setWindowsSandboxSubstrate(windowsSubstrateFor({
+      shellRequested: false, workerRequested: true, windowsBuild: null,
+      mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
+    }, "none"));
+    state.selected = false;
+    state.startAllowed.mockImplementation(() => { throw new consent.ExtensionStartConsentRequiredError("no-backend"); });
+    const ask = vi.fn<NonNullable<Parameters<typeof consent.setExtensionStartAsker>[0]>["ask"]>(
+      async (starts) => new Map(starts.map(({ key }) => [key, "no"])),
+    );
+    const boot = () => {
+      consent.__resetExtensionStartsForTest();
+      consent.setExtensionStartAsker({ ask, notify: vi.fn(), declinedStarts: createExtensionStartDeclineStore() });
+      askExtensionStart.mockImplementation(consent.requestExtensionStartConsent);
+    };
+    const hook = { ...pluginHook([process.execPath, script]), fileDependencies: [script] };
+    const run = (definition: RunnableHook) => turnExtensionPolicyContext.run({ allowExternalHooks: true },
+      () => runOneHookScript(definition, PAYLOAD, { cwd: projectDir }));
+    try {
+      boot();
+      expect(await run(hook)).toMatchObject({ decision: "deny" });
+      expect(ask).toHaveBeenCalledTimes(1);
+      boot();
+      expect(await run(hook)).toMatchObject({ decision: "deny" });
+      expect(ask).toHaveBeenCalledTimes(1);
+      boot();
+      if (change === "inherited environment") vi.stubEnv("LANG", "ko_KR");
+      if (change === "script contents") writeFileSync(script, "// revised!");
+      const definition = change === "declared environment" ? { ...hook, env: { HOOK_LEVEL: "normal" } } : hook;
+      expect(await run(definition)).toMatchObject({ decision: "deny" });
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(state.holderSpawn).not.toHaveBeenCalled();
+      expect(state.plainSpawn).not.toHaveBeenCalled();
+    } finally {
+      consent.__resetExtensionStartsForTest();
+      askExtensionStart.mockReset();
+      askExtensionStart.mockResolvedValue("denied");
+      capabilityState.__resetWindowsSandboxSubstrateForTest();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 describe("plugin hook under a selected container backend", () => {
   it("runs as its own holder: JSON in on native stdin, decision JSON out, generation read, data write", async () => {

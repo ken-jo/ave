@@ -6,6 +6,7 @@ import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtension
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
+import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { resolveHostProgram } from "../shared/host-program-path.js";
@@ -48,6 +49,7 @@ import { hookEventName, hookJsonInput } from "./hook-contract.js";
 import { isRecord } from "../shared/is-record.js";
 import { MAX_HOOK_CONTEXT_CHARS } from "./script-hook-types.js";
 import { runHttpHook, type HttpHookDefinition, type HttpHookRuntime } from "./http-hook-runner.js";
+import { hashHookCommandFiles } from "./hook-config-trust.js";
 import type { HookCommandAuthorizer } from "./hook-command-policy.js";
 import { containerHolderStopMs, MAX_TIMER_DELAY_MS } from "../shared/tool-timeout-policy.js";
 import { dirname, resolve } from "node:path";
@@ -419,8 +421,15 @@ export async function runOneHookScript(
               if (!isExtensionStartConsentRequired(error)) throw error;
               // Nothing confines this hook: its own session is asked for this one run.
               const key = pluginHookStartKey(extensionPluginId, runnable.id);
-              // The command this run spawns is what the person answers for.
-              const identity = extensionStartIdentity({ pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd });
+              const owner = runnable.pluginOwner;
+              const files = hashHookCommandFiles(runnable.command, cwd);
+              const identity = extensionStartIdentity({
+                pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd,
+                spawnEnv, declaredEnv: runnable.env ?? {},
+                owner: owner && { generationId: owner.generationId, pluginVersion: owner.pluginVersion, fingerprint: owner.fingerprint },
+                // Keep the one-start question when the script cannot be bound to a stable receipt.
+                files: files.errors.length === 0 ? files.hash : randomUUID(),
+              });
               const authority = await requestExtensionStartConsent({ key, identity, kind: "plugin-hook",
                 label: `${extensionPluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
               if (typeof authority === "string") return deny(`sandbox unavailable: ${error.message} [approval=${authority}]`);
