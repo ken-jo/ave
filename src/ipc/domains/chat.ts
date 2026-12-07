@@ -1,7 +1,7 @@
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
 import { runRoutinePanelRequest } from "../../shared/routine-panel-request.js";
-import { routineTurnFailure } from "../../routines/routine-turn-outcome.js";
+import { routineFailureWithHostDenial, routineTurnFailure } from "../../routines/routine-turn-outcome.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { isAttendedSkillMemoryOwner, registerSkillMemoryHandlers } from "./skill-memory.js";
@@ -726,8 +726,13 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const holder = groupHolding(sessionId);
     if (!holder) return { status: "not-open" };
     if (holder.surfaceRuntime.activity.isBusy() || holder.loop.hasActiveTurn()) return { status: "busy" };
+    let needsApproval = false;
     const running = holder.surfaceRuntime.activity.tryTrackTurn(() => {
-      const completion = deferTurnCompletion(holder.buildSink(holder.turns.allocateStreamId()));
+      const sink = holder.buildSink(holder.turns.allocateStreamId());
+      const completion = deferTurnCompletion((event) => {
+        if (event.kind === "tool.completed" && event.isError && event.hostDenial === "no-approver") needsApproval = true;
+        sink(event);
+      });
       completion.publishAfterTurnSettles(holder.surfaceRuntime.activity.onTurnSettled);
       return runStreamedTurn(
         holder.loop,
@@ -738,7 +743,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       );
     });
     if (!running) return { status: "busy" };
-    const reason = routineTurnFailure(await running);
+    const reason = routineFailureWithHostDenial(routineTurnFailure(await running), needsApproval);
     return reason === undefined ? { status: "ran" } : { status: "failed", reason };
   });
   // Scope secondary tile ids by window so independently numbered renderers never share loops.

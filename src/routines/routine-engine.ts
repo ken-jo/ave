@@ -17,7 +17,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { errorMessage } from "../shared/error-message.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
-import { ROUTINE_TOOL_CALLS_BLOCKED, routineToolsBlocked, routineTurnFailure } from "./routine-turn-outcome.js";
+import { routineFailureWithHostDenial, routineToolsBlocked, routineTurnFailure } from "./routine-turn-outcome.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -371,9 +371,7 @@ export class RoutineEngine {
       }
 
       const denials = [...skippedHostCalls.values()];
-      if (denials.includes("no-approver") && (failureReason === undefined || failureReason === ROUTINE_TOOL_CALLS_BLOCKED)) {
-        failureReason = "routine-approval-needed";
-      }
+      failureReason = routineFailureWithHostDenial(failureReason, denials.includes("no-approver"));
       const notices = denials.map((denial) => denial === HEADLESS_HOST_RULE_REQUIRED_CODE
         ? t("be_executor.headlessHostRuleRequired") : t("be_executor.headlessNoApprover"));
       return {

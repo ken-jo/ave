@@ -6,15 +6,25 @@ import { createConversationSurfaceRuntime } from "../../../engine/conversation-s
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import { sessionAuthorityWithheld } from "../../../shared/turn-extension-policy.js";
 import { inScheduledWake as wake } from "../../../__tests__/support/scheduled-wake.js";
+import type { ConversationStreamEventSink } from "../../handlers/chat-stream.js";
 
 vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() } }));
 
 const streamed: Array<{ input: string; options: Record<string, unknown>; withheld: boolean }> = [];
+let refusal: { hostDenial?: "no-approver" } | undefined;
 vi.mock("../../handlers/chat-stream.js", async (original) => ({
   ...(await original<typeof import("../../handlers/chat-stream.js")>()),
-  runStreamedTurn: vi.fn(async (_loop: unknown, input: string, _sink: unknown, options: Record<string, unknown>) => {
+  runStreamedTurn: vi.fn(async (_loop: unknown, input: string, sink: ConversationStreamEventSink, options: Record<string, unknown>) => {
     await Promise.resolve();
     streamed.push({ input, options, withheld: sessionAuthorityWithheld() });
+    if (refusal) {
+      sink({
+        kind: "tool.completed", ...refusal,
+        tool: { name: "bash", groupId: "turn", toolUseId: "call", displayOrder: 0 },
+        isError: true, durationMs: 0, ownerDetail: { result: "Refused" },
+      });
+      return { text: "", toolCalls: [], route: "llm", stopReason: "end_turn", allToolCallsRefused: true };
+    }
     return { text: "", toolCalls: [], route: "llm" };
   }),
 }));
@@ -52,6 +62,7 @@ async function setup(activeTurn = false) {
 const turn = { input: "check the build", displayText: "Scheduled prompt · Build", scope: { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] } };
 
 afterEach(async () => {
+  refusal = undefined;
   (await import("../../../main/app-state.js")).setRoutineChatWaker(null);
 });
 
@@ -73,6 +84,16 @@ describe("waking a chat for a connected schedule", () => {
     (await import("../../../main/app-state.js")).resetMainWindowsForTests();
     expect(await wake(() => wakeRoutineChat(SESSION, turn))).toEqual({ status: "ran" });
     expect(streamed).toHaveLength(1);
+  });
+
+  it.each([
+    [{ hostDenial: "no-approver" } as const, "routine-approval-needed"],
+    [{}, "routine-tool-calls-blocked"],
+  ])("reports the refusal reason in a windowless main conversation (%s)", async (toolRefusal, reason) => {
+    const wakeRoutineChat = await setup();
+    (await import("../../../main/app-state.js")).resetMainWindowsForTests();
+    refusal = toolRefusal;
+    expect(await wake(() => wakeRoutineChat(SESSION, turn))).toEqual({ status: "failed", reason });
   });
 
   it("answers not-open for a chat no tile holds", async () => {
