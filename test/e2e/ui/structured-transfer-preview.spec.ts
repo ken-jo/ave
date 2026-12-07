@@ -51,7 +51,7 @@ test("changed files distinguish completed and cancelled transfer destinations", 
     // The one project tree (315307c02) files transfer destinations under "Changed"; "Session" lists only files the session read.
     const changedFilter = ctx.page.getByTestId("chat-side-panel-file-filter-changed");
     await changedFilter.click();
-    await expect(changedFilter).toHaveAttribute("aria-pressed", "true");
+    await expect(changedFilter).toHaveAttribute("aria-checked", "true");
     const files = ctx.page.getByTestId("chat-side-panel-file-tree");
     await expect(files).toBeVisible();
     await expect(files).toContainText("copied-assets");

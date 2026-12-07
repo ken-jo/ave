@@ -59,18 +59,17 @@ test('idle composer: the turn control is a quiet, icon-only send button', async 
 
 test('typing turns the quiet control solid', async ({ mainWindow }) => {
   const send = mainWindow.locator(MAIN + '[data-testid="composer-send-button"]');
-  const before = await send.evaluate((el) => getComputedStyle(el).backgroundColor);
+  // The send button is a press plate: its ground is the plate gradient (background-image), so the quiet-to-solid
+  // change shows there, not in background-color.
+  const ground = (el: Element) => `${getComputedStyle(el).backgroundColor} ${getComputedStyle(el).backgroundImage}`;
+  const before = await send.evaluate(ground);
 
   const textarea = mainWindow.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
   await textarea.click();
   await textarea.fill('포털 세션 유지 시간 확인할 수 있나?');
 
-  const after = await send.evaluate((el) => ({
-    background: getComputedStyle(el).backgroundColor,
-    borderWidth: getComputedStyle(el).borderTopWidth,
-  }));
-  expect(after.background).not.toBe(before);
-  expect(after.borderWidth).toBe('0px');
+  await expect.poll(() => send.evaluate(ground)).not.toBe(before);
+  expect(await send.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('0px');
 });
 
 test('message queue panel shares the composer frame edges and paints visible actions', async ({ mainWindow }) => {

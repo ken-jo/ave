@@ -11,7 +11,7 @@ export async function openDocumentSessionFiles(page: Page, directory: string): P
   await root.selectOption(realpathSync(directory));
   const session = page.getByTestId("chat-side-panel-file-filter-session");
   await session.click();
-  await expect(session).toHaveAttribute("aria-pressed", "true");
+  await expect(session).toHaveAttribute("aria-checked", "true");
 }
 
 /** Files shows tree and detail side by side only from FILE_WORKSPACE_COLUMNS_MIN_WIDTH; the default side panel is narrower, so a
