@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { t } from "../../../../i18n/runtime.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
-import type { ScheduleRunRecord } from "../../../../shared/routines-types.js";
+import { routineRunDisplay, type ScheduleRunRecord } from "../../../../shared/routines-types.js";
 import type { AveApi } from "../../types.js";
 import { formatIpcError } from "../../format-ipc-error.js";
 import { RunMetrics } from "./RunMetrics.js";
@@ -30,7 +30,7 @@ export function ScheduleRunRecordLine({ record, onRun, onOpen }: {
   };
   return (
     <div id={record.id} data-testid="schedule-run-record" className="mx-3 my-1 flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-muted/(--opacity-subtle) px-2 py-1 text-micro">
-      <ScheduleRunIcon status={run.status} />
+      <ScheduleRunIcon status={routineRunDisplay(run)} />
       <span className="min-w-0 flex-1 break-words">
         {record.title} · {scheduleRunLabel(run)} · {formatMediumDateTime(run.firedAt)}
         <RunMetrics metrics={run.metrics} />

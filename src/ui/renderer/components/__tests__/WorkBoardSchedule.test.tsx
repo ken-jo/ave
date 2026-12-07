@@ -83,6 +83,35 @@ describe("Work Board — schedule cards", () => {
     vi.useRealTimers();
   });
 
+  it("counts a fire stopped on an approval or an allow rule as needing you, in the signal, apart from the runs that broke", async () => {
+    const { api } = stubApi();
+    const listOccurrences = (api as unknown as { listRoutineOccurrences: ReturnType<typeof vi.fn> }).listRoutineOccurrences;
+    listOccurrences.mockImplementation(async () => ({
+      ok: true, occurrences: [], running: [],
+      runs: [
+        { routineId: "deps", firedAt: iso("2026-11-02T13:00:00"), status: "failed", reason: "provider down" },
+        { routineId: "deps", firedAt: iso("2026-11-03T13:00:00"), status: "failed", reason: "routine-tool-calls-blocked" },
+        { routineId: "deps", firedAt: iso("2026-11-04T13:00:00"), status: "failed", reason: "routine-approval-needed" },
+      ],
+    }));
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT_A} />));
+    const bundle = await within(screen.getByTestId("work-board-column-completed")).findByTestId("board-schedule-week");
+    expect(within(bundle).getByTestId("board-schedule-week-needs-you").getAttribute("aria-label")).toBe(t("workBoard.scheduleNeedsYouCount", { count: "2" }));
+    expect(within(bundle).getByLabelText(t("workBoard.scheduleFailedCount", { count: "1" }))).toBeTruthy();
+    fireEvent.click(within(bundle).getByRole("button", { expanded: false }));
+    const row = within(bundle).getByTestId("board-schedule-week-row-deps");
+    expect(within(row).getByTestId("board-schedule-week-row-needs-you").textContent).toBe(t("workBoard.scheduleNeedsYouCount", { count: "2" }));
+    expect(within(row).getByTestId("board-schedule-week-row-needs-you").getAttribute("data-signal")).toBe("routine");
+    expect(row.textContent).toContain(t("workBoard.scheduleFailedCount", { count: "1" }));
+  });
+
+  it("says a failed schedule read on the board rather than showing no schedule", async () => {
+    const { api } = stubApi();
+    (api as unknown as { listRoutines: ReturnType<typeof vi.fn> }).listRoutines.mockRejectedValue(new Error("ipc down"));
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT_A} />));
+    expect((await screen.findByTestId("work-board-schedule-error")).textContent).toBe(t("schedulePanel.loadFailed", { reason: "ipc down" }));
+  });
+
   it("shows the next run in 예정, a run in progress in 진행 중, and this week's runs as one bundle in 완료", async () => {
     const { api, startRun } = stubApi();
     const onOpenSession = vi.fn();

@@ -1,6 +1,6 @@
 // The work board's schedule cards, projected from the same occurrences and runs the schedule panel draws: each active item
 // once in 예정 at its next time, each run in progress in 진행 중, and this week's finished runs as one bundle in 완료.
-import type { RoutineOccurrence, RoutineRecord, RoutineRun } from "../../../../shared/routines-types.js";
+import { routineRunDisplay, type RoutineOccurrence, type RoutineRecord, type RoutineRun } from "../../../../shared/routines-types.js";
 
 export interface PlannedScheduleCard {
   routine: RoutineRecord;
@@ -16,7 +16,10 @@ export interface RunningScheduleCard {
 interface ScheduleWeekRow {
   routine: RoutineRecord;
   count: number;
+  /** Runs that broke. */
   failed: number;
+  /** Fires stopped for an approval or an allow rule (`routineRunDisplay`): recorded as failed, shown as needing the user. */
+  needsYou: number;
   latestRun?: RoutineRun;
 }
 
@@ -63,14 +66,16 @@ export function boardScheduleCards(input: {
     .sort((a, b) => Date.parse(a.nextAt) - Date.parse(b.nextAt));
 
   const fromMs = weekStart(input.now).getTime();
-  const counts = new Map<string, { count: number; failed: number; latestRun?: RoutineRun }>();
+  const counts = new Map<string, { count: number; failed: number; needsYou: number; latestRun?: RoutineRun }>();
   for (const run of input.runs) {
     if (Date.parse(run.firedAt) < fromMs || !byId.has(run.routineId)) continue;
     if (input.running.get(run.routineId) === run.firedAt) continue;
-    const entry = counts.get(run.routineId) ?? { count: 0, failed: 0 };
+    const entry = counts.get(run.routineId) ?? { count: 0, failed: 0, needsYou: 0 };
     entry.count += 1;
     if (!entry.latestRun || Date.parse(run.firedAt) > Date.parse(entry.latestRun.firedAt)) entry.latestRun = run;
-    if (run.status === "failed") entry.failed += 1;
+    const shown = routineRunDisplay(run);
+    if (shown === "failed") entry.failed += 1;
+    if (shown === "needs-you") entry.needsYou += 1;
     counts.set(run.routineId, entry);
   }
   const rows = input.records.flatMap((routine) => {
