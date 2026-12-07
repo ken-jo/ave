@@ -30,7 +30,19 @@ const state = vi.hoisted(() => ({
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
   beforeImageRead: vi.fn<() => Promise<void>>(),
+  beforeSyncRead: vi.fn<(target: unknown) => void>(),
 }));
+
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      state.beforeSyncRead(args[0]);
+      return Reflect.apply(actual.readFileSync, undefined, args);
+    },
+  };
+});
 
 vi.mock("../../shared/ave-home-authority.js", async (original) => {
   const actual = await original<typeof import("../../shared/ave-home-authority.js")>();
@@ -222,7 +234,7 @@ it("uses the ordinary consent path for a plugin hook with typed container absenc
   }
 });
 
-it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "script contents during an executable read", "PATH-resolved executable", "oversized PATH-resolved executable"])(
+it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited environment", "script contents", "script contents during an executable read", "PATH-resolved executable", "oversized PATH-resolved executable", "oversized explicit executable"])(
   "asks again after a change to the hook's %s",
   async (change) => {
     const consent = await vi.importActual<typeof import("../../permissions/extension-start-consent.js")>("../../permissions/extension-start-consent.js");
@@ -231,9 +243,10 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
     const executable = join(home, "hook-runtime.exe");
     writeFileSync(script, "// original");
     writeFileSync(executable, "first image");
-    const oversized = change === "oversized PATH-resolved executable";
+    const oversizedExplicit = change === "oversized explicit executable";
+    const oversized = change === "oversized PATH-resolved executable" || oversizedExplicit;
     const midReadEdit = change === "script contents during an executable read";
-    const pathResolved = change === "PATH-resolved executable" || oversized || midReadEdit;
+    const pathResolved = change === "PATH-resolved executable" || change === "oversized PATH-resolved executable" || midReadEdit;
     if (pathResolved) vi.stubEnv("PATH", home);
     vi.stubEnv("AVE_HOME", home);
     vi.stubEnv("LANG", "en_US");
@@ -267,6 +280,15 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
       if (change === "script contents") writeFileSync(script, "// revised!");
       if (change === "PATH-resolved executable") writeFileSync(executable, "other image");
       if (oversized) truncateSync(executable, 256 * 1024 * 1024 + 1);
+      const wholeImageRead = vi.fn();
+      if (oversizedExplicit) {
+        state.beforeSyncRead.mockImplementation(target => {
+          if (target === executable) {
+            wholeImageRead();
+            throw new Error("Executable evidence attempted a synchronous whole-image read");
+          }
+        });
+      }
       const definition = change === "declared environment" ? { ...hook, env: { HOOK_LEVEL: "normal" } } : hook;
       if (midReadEdit) {
         const reading = deferred<void>();
@@ -291,11 +313,13 @@ it.runIf(REAL_PLATFORM === "win32").each(["declared environment", "inherited env
         boot();
         expect(await run(hook)).toMatchObject({ decision: "deny" });
         expect(ask).toHaveBeenCalledTimes(3);
+        expect(wholeImageRead).not.toHaveBeenCalled();
       }
       expect(state.holderSpawn).not.toHaveBeenCalled();
       expect(state.plainSpawn).not.toHaveBeenCalled();
     } finally {
       state.beforeImageRead.mockReset();
+      state.beforeSyncRead.mockReset();
       consent.__resetExtensionStartsForTest();
       askExtensionStart.mockReset();
       askExtensionStart.mockResolvedValue("denied");

@@ -480,17 +480,24 @@ export async function runOneHookScript(
               // Nothing confines this hook: its own session is asked for this one run.
               const key = pluginHookStartKey(extensionPluginId, runnable.id);
               const owner = runnable.pluginOwner;
-              const initialFiles = hashHookCommandFiles(runnable.command, cwd);
-              ordinaryExecutable = /[\\/]/u.test(spawnCmd) ? spawnCmd : findHostProgram(spawnCmd, spawnEnv);
+              const explicitCommand = /[\\/]/u.test(spawnCmd);
+              // A legacy script is an operand of its interpreter even though it occupies argv[0].
+              const explicitImage = explicitCommand && !isLegacyShellScript(runnable.command);
+              const initialFiles = hashHookCommandFiles(runnable.command, cwd, explicitImage ? {} : undefined);
+              ordinaryExecutable = explicitCommand ? spawnCmd : findHostProgram(spawnCmd, spawnEnv);
               const executable = await hookExecutableEvidence(ordinaryExecutable, abortSignal);
               abortSignal?.throwIfAborted();
-              const files = executable !== undefined ? hashHookCommandFiles(runnable.command, cwd) : undefined;
+              const files = executable === undefined ? undefined
+                : hashHookCommandFiles(runnable.command, cwd, explicitImage ? { executable } : undefined);
+              const operandsMatch = explicitImage
+                ? files?.operandsHash !== undefined && files.operandsHash === initialFiles.operandsHash
+                : files?.hash === initialFiles.hash;
               const identity = extensionStartIdentity({
                 pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd,
                 spawnEnv, declaredEnv: runnable.env ?? {},
                 owner: owner && { generationId: owner.generationId, pluginVersion: owner.pluginVersion, fingerprint: owner.fingerprint },
                 // Only reuse a decline if the hook files stayed current throughout the image read.
-                files: files?.errors.length === 0 && initialFiles.errors.length === 0 && files.hash === initialFiles.hash
+                files: files?.errors.length === 0 && initialFiles.errors.length === 0 && operandsMatch
                   && executable !== undefined && ordinaryExecutable !== null && hookExecutableStillMatches(ordinaryExecutable, executable)
                   ? { commandFiles: files.hash, executable }
                   : randomUUID(),
