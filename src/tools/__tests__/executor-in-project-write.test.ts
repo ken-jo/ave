@@ -16,6 +16,7 @@ import { approvalCacheKeyFor, approvalIdentityFor, ARGS_APPROVAL_MEMORY } from "
 import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, revokeApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import type { ExecuteOptions } from "../executor-contract.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -24,6 +25,7 @@ describe("checkpointed project file writes", () => {
   let root: string, project: string, sessionId: string;
   let manager: PermissionManager, executor: ToolExecutor;
   const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "allow-once" as const }));
+  const hasToolApprovalRecipient = vi.fn<(sessionId: string | undefined) => boolean>();
   beforeEach(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-project-write-")));
     project = join(root, "project");
@@ -32,12 +34,13 @@ describe("checkpointed project file writes", () => {
     sessionId = randomUUID();
     __resetSessionStoreForTest();
     requestAndWait.mockClear();
+    hasToolApprovalRecipient.mockReset().mockReturnValue(true);
     const registry = new ToolRegistry();
     for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
     manager = new PermissionManager(join(root, "permissions.json"));
     // These checkpoint fixtures exercise Allow writes; fresh installs select Default.
     manager.setMode("default");
-    executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never, undefined);
+    executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait, hasToolApprovalRecipient } as never, undefined);
   });
   afterEach(async () => {  vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await rm(root, { recursive: true, force: true }); });
   const run = (name: string, input: Record<string, unknown>, opts: Partial<ExecuteOptions> = {}) => executor.executeAll([{ id: randomUUID(), name, input }], {
@@ -62,6 +65,25 @@ describe("checkpointed project file writes", () => {
     };
     const write = async (path: string, extra: Partial<NonNullable<ExecuteOptions["permissionContext"]>> = {}) =>
       (await turn(() => run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, ...extra } })))[0];
+
+    it.each([true, false])("requires fresh approval for a Strict routine wake write (live recipient %s)", async live => {
+      manager.setMode("strict");
+      hasToolApprovalRecipient.mockReturnValue(live);
+      const path = join(project, "notes.txt");
+      await remember(path, "session");
+      const result = await turnExtensionPolicyContext.run({
+        allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+      }, () => write(path, { headless: false, approvalSurface: "interactive" }));
+      if (live) {
+        expect(requestAndWait).toHaveBeenCalledTimes(1);
+        expect(result.is_error, String(result.content)).toBeFalsy();
+        expect(await readFile(path, "utf8")).toBe("headless write");
+      } else {
+        expect(requestAndWait).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+        await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
 
     it("writes with a saved project Edit rule", async () => {
       manager.setMode("strict");

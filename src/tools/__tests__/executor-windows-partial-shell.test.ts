@@ -242,15 +242,17 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const { gate, send } = gateResolving("deny-once");
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
     try {
-      for (const origin of ["chat", "headless", "routine"] as const) {
+      const hasRecipient = vi.spyOn(gate, "hasToolApprovalRecipient");
+      for (const origin of ["chat", "headless", "live routine", "detached routine"] as const) {
         execute.mockClear();
         send.mockClear();
+        hasRecipient.mockReturnValue(origin !== "detached routine");
         const run = () => executor.executeAll([{ id: origin, name: tool.name, input: { command } }], {
           sessionId: "contained-shell", executionCwd: testRoot, permissionContext: permissionContext({ headless: origin === "headless" }),
         });
-        const [result] = await (origin === "routine"
+        const [result] = await (origin.endsWith("routine")
           ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
-        const expectation = origin === "chat" ? attended : headless;
+        const expectation = origin === "chat" || origin === "live routine" ? attended : headless;
         expect(result?.is_error === true, result?.content).toBe(expectation !== "runs");
         expect(execute).toHaveBeenCalledTimes(expectation === "runs" ? 1 : 0);
         expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(expectation === "cards" ? 1 : 0);

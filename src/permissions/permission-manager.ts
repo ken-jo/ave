@@ -2040,8 +2040,8 @@ export class PermissionManager {
       !context.disposableShellRoute && !context.shellExecution?.runsSandboxed && isVerifiedGitBashReadPlan(hostPlan);
     const autonomousHost = ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
     const approvalUnavailable = context.headless === true || context.approvalSurface === "unavailable";
-    const headlessOwnerRun = context.headless === true || context.ownerUnattended === true && approvalUnavailable ||
-      turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
+    const headlessOwnerRun = context.headless === true || approvalUnavailable &&
+      (context.ownerUnattended === true || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true);
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
     const headlessProjectEdit = category === "write" &&

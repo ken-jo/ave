@@ -2,7 +2,8 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk } from "../permissions/decision-pipeline.js";
+import { isDirectRuleAsk, isProjectFileEdit } from "../permissions/decision-pipeline.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -1580,8 +1581,13 @@ async function runToolInvocationAttempt(
         : brokeredFileRouteSelected && brokeredFileCapability !== undefined
           ? { authority: "workload-broker", id: brokeredFileCapability.workload.id }
           : undefined;
-    const hasRemoteShellApprover = () => hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "plain" &&
-      hostShellExecutionPlan.executionRequest === "default" && !disposableShellRouteSelected() && !permissionContext.unattributedApproval &&
+    const routineWake = turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
+    const ownerAwayTurn = routineWake || permissionContext.ownerUnattended === true;
+    const checkFileAttendance = routineWake && isProjectFileEdit({ name: tool.name, source });
+    const checkShellAttendance = () => hostShellToolName !== undefined && !disposableShellRouteSelected() &&
+      (hostShellExecutionPlan?.mode === "plain" || ownerAwayTurn);
+    const hasRemoteShellApprover = () => checkShellAttendance() && hostShellExecutionPlan?.executionRequest === "default" &&
+      (hostShellExecutionPlan.mode === "plain" || hostShellExecutionPlan.sandboxed) && !permissionContext.unattributedApproval &&
       services.approvalGate?.hasRemoteToolApprovalRecipient?.(sessionId, permissionContext.remoteControllerAuthority) === true;
     const invocationPermissionContext: ToolPermissionContext = {
       ...permissionContext,
@@ -1589,7 +1595,7 @@ async function runToolInvocationAttempt(
       get headless() {
         if (hasRemoteShellApprover()) return false;
         if (permissionContext.headless === true) return true;
-        if (hostShellToolName === undefined || disposableShellRouteSelected() || hostShellExecutionPlan?.mode !== "plain") return false;
+        if (!checkFileAttendance && !checkShellAttendance()) return false;
         return services.approvalGate?.hasToolApprovalRecipient?.(permissionContext.unattributedApproval ? undefined : sessionId) === false;
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
