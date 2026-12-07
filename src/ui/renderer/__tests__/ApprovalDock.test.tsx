@@ -871,9 +871,17 @@ describe("ApprovalDock", () => {
       // The lane's bottom edge (242 - reserve) ends a gap above the card's top edge (102).
       const reserve = Number.parseFloat(getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve"));
       expect(242 - reserve).toBeLessThanOrEqual(102 - 8);
-      // The body shrinks first; a footer taller than what is left overflows into the dock's scroll instead of being clipped.
+      // The body shrinks first, down to a 5rem evidence viewport; past that the card (evidence and footer together) overflows
+      // into the dock's scroll instead of being clipped or squeezing the command out of view.
       expect(dock.className).toContain("overflow-y-auto");
       expect(getByTestId("tool-approval-panel").className).not.toContain("overflow-hidden");
+      const evidence = dock.querySelector('[data-testid="tool-approval-card"] > section') as HTMLElement;
+      expect(evidence.classList.contains("min-h-20")).toBe(true);
+      expect(evidence.classList.contains("min-h-0")).toBe(false);
+      // A wheel past the evidence's end reaches the dock's scroll, which stops it short of the transcript.
+      expect(evidence.classList.contains("overscroll-auto")).toBe(true);
+      expect(evidence.classList.contains("overscroll-contain")).toBe(false);
+      expect(dock.classList.contains("overscroll-contain")).toBe(true);
     } finally {
       rects.mockRestore();
     }

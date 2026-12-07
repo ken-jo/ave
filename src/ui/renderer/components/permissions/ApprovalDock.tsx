@@ -131,7 +131,7 @@ export function focusIsFreeFor(root: HTMLElement | null): boolean {
 /** The least room, in rem, a card needs above the composer, and the least it keeps for its scrolling body. A shorter pane
  * falls back to covering the composer. */
 const MIN_CARD_SPACE_REM = 8;
-const MIN_CARD_BODY_REM = 3;
+const MIN_CARD_BODY_REM = 5;
 /** The narrowest card, in rem, that still sits beside the scope's floating lane; a narrower pane stacks the lane above it. */
 const MIN_CARD_BESIDE_LANE_REM = 24;
 /** The height, in rem, a lane stacked above the card is given before the card shortens; the lane scrolls, so its own decisions
@@ -575,6 +575,7 @@ export function ApprovalDock({
         key={request.id}
         actionTitleVisible={false}
         scrollWhenShort
+        keepEvidenceViewport
         open
         request={request}
         conversationLabel={conversationLabel}
