@@ -2,15 +2,18 @@ import { projectRootEquals } from "../../../../shared/project-identity.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 
-/** How many rows a project's list shows before "이전 항목 N개 더 보기" (case 18). Surfaces count toward it like conversations. */
+/** How many recent rows a project's list shows before its "더 보기" row (case 18). Surfaces count like conversations; pinned
+ * conversations have their own section above and take none of these places. A selected, running or waiting row past them still
+ * shows. The list caps itself: main still projects a full page, which the window's other readers of the list (pane titles,
+ * the project chats view, search) rely on. */
+export const TREE_RECENT_LIMIT = 5;
+/** How many rows main projects for a project's list, and how many more each "더 보기" adds. */
 export const TREE_PAGE_SIZE = 20;
 /** The same, inside one all-projects group, so one long group cannot push its siblings below the fold (case 05). */
 export const GROUP_PAGE_SIZE = 6;
 
-const DAY_MS = 86_400_000;
-
-/** The time headers of a project's list, in display order. Pinned conversations come first under their own header. */
-export type TreeBucket = "pinned" | "last7Days" | "last30Days" | "older";
+/** The headers of a project's list, in display order: pinned conversations, then one recent section, newest first. */
+export type TreeBucket = "pinned" | "recent";
 
 export type TreeEntry =
   | { kind: "session"; key: string; session: SessionSummary; at: number; children?: TreeEntry[] }
@@ -37,14 +40,6 @@ function sessionTime(session: SessionSummary): number {
   return at;
 }
 
-/** By age, not by calendar: the last seven days are "지난 7일", the rest of the last thirty "지난 30일". */
-export function recencyBucket(at: number, now: number): Exclude<TreeBucket, "pinned"> {
-  const age = now - at;
-  if (age < 7 * DAY_MS) return "last7Days";
-  if (age < 30 * DAY_MS) return "last30Days";
-  return "older";
-}
-
 /**
  * One list of a project's conversations and open surfaces, newest first (case 18). Pinned conversations lead, in their own
  * recency order. Ties keep the order they arrived in, conversations before surfaces.
@@ -66,15 +61,14 @@ export function treeEntries({ sessions, surfaces, isPinned, surfaceAt }: {
     .map(({ entry }) => entry);
 }
 
-/** The entries under each time header, in order. Entries must already be in `treeEntries` order. */
+/** The entries under each header, in order. Entries must already be in `treeEntries` order, which puts pinned rows first. */
 export function bucketEntries(
   entries: readonly TreeEntry[],
-  now: number,
   isPinned: (sessionId: string) => boolean,
 ): Array<{ bucket: TreeBucket; entries: TreeEntry[] }> {
   const out: Array<{ bucket: TreeBucket; entries: TreeEntry[] }> = [];
   for (const entry of entries) {
-    const bucket: TreeBucket = entry.kind === "session" && isPinned(entry.session.id) ? "pinned" : recencyBucket(entry.at, now);
+    const bucket: TreeBucket = entry.kind === "session" && isPinned(entry.session.id) ? "pinned" : "recent";
     const last = out.at(-1);
     if (last?.bucket === bucket) last.entries.push(entry);
     else out.push({ bucket, entries: [entry] });
@@ -111,9 +105,13 @@ export function nestSessionEntries(entries: readonly TreeEntry[]): TreeEntry[] {
   return entries.filter((entry) => entry.kind !== "session" || !parentOf.has(entry.session.id)).map(nest);
 }
 
+/** The entry is, or holds below it, the selected conversation or one that is running or waiting on the user. */
+export function entryHoldsActive(entry: TreeEntry, selectedId: string | undefined, isRunning: (id: string) => boolean): boolean {
+  return entry.kind === "session" &&
+    (entry.session.id === selectedId || isRunning(entry.session.id) || (entry.children ?? []).some((child) => entryHoldsActive(child, selectedId, isRunning)));
+}
+
 /** A selected or running descendant must remain visible through every ancestor. */
 export function sessionBranchExpanded(entry: Extract<TreeEntry, { kind: "session" }>, selectedId: string | undefined, isRunning: (id: string) => boolean, requested?: boolean): boolean {
-  const containsActive = (child: TreeEntry): boolean => child.kind === "session" &&
-    (child.session.id === selectedId || isRunning(child.session.id) || (child.children ?? []).some(containsActive));
-  return (entry.children ?? []).some(containsActive) || (requested ?? entry.session.id === selectedId);
+  return (entry.children ?? []).some((child) => entryHoldsActive(child, selectedId, isRunning)) || (requested ?? entry.session.id === selectedId);
 }

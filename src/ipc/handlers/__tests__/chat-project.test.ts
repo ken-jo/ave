@@ -749,8 +749,10 @@ describe("authoritative sidebar projection", () => {
     expect(more.sidebar?.visibleSurfaceIds).toEqual(["new-surface", "zz-tied-surface"]);
     expect(more.sidebar?.hiddenRoots).toEqual({ "/default": 21 });
     const pinned = await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { ...sidebar, pinnedSessionIds: [root.id] } });
-    expect(pinned.sidebar?.rows.map((row) => row.id)).toEqual([root.id]);
+    // A pinned conversation has its own section above the recent ones, so it never takes one of the recent rows' places.
+    expect(pinned.sidebar?.rows.map((row) => row.id).sort()).toEqual([root.id, newest.id].sort());
     expect(pinned.sidebar?.visibleSurfaceIds).toEqual(["new-surface"]);
+    expect(pinned.sidebar?.hiddenRoots).toEqual({ "/default": 21 });
   });
 
   it("samples live activity after an awaited ancestor lookup", async () => {

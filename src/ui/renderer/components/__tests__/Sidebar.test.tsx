@@ -1565,7 +1565,7 @@ describe("Sidebar project tree paging", () => {
     }));
   }
 
-  it("requests the next main-projected page with conversation roots and surfaces", async () => {
+  it("shows five recent rows of the projected page, and pages the rest in from the list and from main", async () => {
     const conversations = manyConversations(22, "일반", inDefault.selectedProject);
     const mainSurfaces: MainSurface[] = [1, 2, 3].map((ordinal) => (
       { tabId: `terminal:0000000a-${ordinal}`, kind: "terminal", ordinal, url: null, projectRoot: DEFAULT_ROOT }
@@ -1581,16 +1581,30 @@ describe("Sidebar project tree paging", () => {
     });
     try {
       const rows = () => container.querySelectorAll('[role="treeitem"]:not([data-tree-key^="more:"])').length;
-      expect(rows()).toBe(20);
-      expect(countRenderedRows(conversations, queryByTestId)).toBe(17);
+      // Main still projects a full page of twenty: pane titles, the project chats view and search read the same list.
+      expect(onSessionListOptionsChange.mock.calls[0]?.[0]?.rootLimit).toBe(20);
+      expect(rows()).toBe(5);
       const more = getByTestId("sidebar-tree-more-project");
       expect(more.getAttribute("role")).toBe("treeitem");
-      expect(more.textContent).toBe("이전 항목 5개 더 보기");
+      // Fifteen projected rows the list holds back, and five main holds back.
+      expect(more.textContent).toBe("이전 항목 20개 더 보기");
       fireEvent.click(more);
-      expect(onSessionListOptionsChange.mock.calls.at(-1)?.[0]?.rootLimits?.[DEFAULT_ROOT]).toBe(40);
+      expect(onSessionListOptionsChange.mock.calls.at(-1)?.[0]?.rootLimits?.[DEFAULT_ROOT]).toBe(25);
       await waitFor(() => expect(rows()).toBe(25));
       expect(countRenderedRows(conversations, queryByTestId)).toBe(22);
       expect(queryByTestId("sidebar-tree-more-project")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the selected conversation in the recent section when it is older than the first five", () => {
+    const conversations = manyConversations(9, "일반", inDefault.selectedProject);
+    const { container, getByTestId, restore } = renderSidebar({ ...inDefault, sessions: conversations, currentSessionId: "일반-8" });
+    try {
+      const keys = [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.getAttribute("data-tree-key"));
+      expect(keys).toEqual([...[0, 1, 2, 3, 4, 8].map((index) => `session:일반-${index}`), "more:project"]);
+      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 3개 더 보기");
     } finally {
       restore();
     }
@@ -1637,14 +1651,15 @@ describe("Sidebar project tree paging", () => {
       rerenderSidebar({ sessions: conversations.slice(0, 20), hiddenRoots: { [DEFAULT_ROOT]: 4 } });
     });
     try {
-      // A page is a page of rows the reader can SEE: archived rows leave the list before it is paged.
-      expect(countRenderedRows(conversations, queryByTestId)).toBe(20);
+      // A page is a page of rows the reader can SEE: archived rows leave the list before it is paged. The list shows its five
+      // recent rows and counts the other fifteen projected rows with main's hidden one.
+      expect(countRenderedRows(conversations, queryByTestId)).toBe(5);
       expect(queryByTestId("sidebar-session-보관-1")).toBeNull();
-      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 1개 더 보기");
+      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 16개 더 보기");
       fireEvent.click(getByTestId("sidebar-toggle-archived"));
       await waitFor(() => expect(getByTestId("sidebar-session-보관-1")).toBeVisible());
-      expect(countRenderedRows(conversations, queryByTestId)).toBe(20);
-      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 4개 더 보기");
+      expect(countRenderedRows(conversations, queryByTestId)).toBe(5);
+      expect(getByTestId("sidebar-tree-more-project").textContent).toBe("이전 항목 19개 더 보기");
     } finally {
       restore();
     }
@@ -2494,27 +2509,32 @@ describe("Sidebar project tree (cases 05, 18, 19, 20)", () => {
     }
   });
 
-  it("interleaves conversations and terminals by recency under 지난 7일 and 지난 30일", () => {
+  it("interleaves conversations and terminals by recency under one 최근 대화 caption, pinned under their own", () => {
     const surfaceAt = Date.now();
     const { container, getByTestId, restore } = renderSidebar({
       ...inProject(DEFAULT_PROJECT),
       sessions: [
         sessionRow({ id: "new", title: "새 대화", modifiedAt: ago(1) }),
         sessionRow({ id: "old", title: "지난 대화", modifiedAt: ago(9) }),
+        sessionRow({ id: "pin", title: "고정 대화", modifiedAt: ago(40) }),
       ],
+      isSessionStarred: (sessionId: string) => (sessionId === "pin" ? "starred-id" : null),
       currentSessionId: "new",
       mainSurfaces: [{ tabId: "terminal:0000000b-1", kind: "terminal", ordinal: 1, url: null, projectRoot: DEFAULT_ROOT }],
     });
     try {
       expect(surfaceAt).toBeLessThanOrEqual(Date.now());
-      expect(treeRows(container).map(key)).toEqual(["surface:terminal:0000000b-1", "session:new", "session:old"]);
-      const last7 = getByTestId("sidebar-tree-header-last7Days");
-      const last30 = getByTestId("sidebar-tree-header-last30Days");
-      expect(last7.textContent).toBe("지난 7일");
-      expect(last30.textContent).toBe("지난 30일");
-      expect(last7.className).toContain("sticky");
+      expect(treeRows(container).map(key)).toEqual(["session:pin", "surface:terminal:0000000b-1", "session:new", "session:old"]);
+      const pinned = getByTestId("sidebar-tree-header-pinned");
+      const recent = getByTestId("sidebar-tree-header-recent");
+      expect(pinned.textContent).toBe("고정됨");
+      expect(recent.textContent).toBe("최근 대화");
+      // Age no longer splits the list: nine days ago sits in the same section as a minute ago.
+      expect(container.querySelectorAll('[data-testid^="sidebar-tree-header-"]')).toHaveLength(2);
+      // A caption on the card, not a band: no fill of its own and nothing that pins it over the rows.
+      expect(recent.className).not.toMatch(/\bbg-|\bsticky\b/);
       // The header sits right before the rows it heads.
-      expect(last30.nextElementSibling?.getAttribute("data-tree-key")).toBe("session:old");
+      expect(recent.nextElementSibling?.getAttribute("data-tree-key")).toBe("surface:terminal:0000000b-1");
     } finally {
       restore();
     }

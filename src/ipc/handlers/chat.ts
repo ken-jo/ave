@@ -752,6 +752,11 @@ function sidebarSessionRows(
     const key = query.projectRoots
       ? query.projectRoots.find((project) => projectRootEquals(root.projectRoot, project)) ?? query.defaultProjectRoot ?? ""
       : root.projectRoot ?? query.defaultProjectRoot ?? "";
+    // Pinned conversations have their own section above the recent ones, so they are always shown and take no place in the page.
+    if (root.pinned) {
+      visible.add(root.id);
+      continue;
+    }
     const count = counts.get(key) ?? 0;
     counts.set(key, count + 1);
     const requested = query.rootLimits && Object.hasOwn(query.rootLimits, key) ? query.rootLimits[key] : query.rootLimit;

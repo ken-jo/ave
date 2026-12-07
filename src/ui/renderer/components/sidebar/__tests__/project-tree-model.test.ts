@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../../hooks/use-sidebar-items.js";
-import { bucketEntries, nestSessionEntries, sessionBranchExpanded, recencyBucket, treeEntries } from "../project-tree-model.js";
+import { bucketEntries, nestSessionEntries, sessionBranchExpanded, TREE_RECENT_LIMIT, treeEntries } from "../project-tree-model.js";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 const DAY = 86_400_000;
@@ -24,17 +24,17 @@ describe("project tree model", () => {
     ]);
   });
 
-  it("files rows under 지난 7일, 지난 30일 and 이전 by age, with pinned rows under their own header", () => {
-    expect([recencyBucket(NOW - 6.9 * DAY, NOW), recencyBucket(NOW - 8 * DAY, NOW), recencyBucket(NOW - 29.9 * DAY, NOW), recencyBucket(NOW - 30 * DAY, NOW)])
-      .toEqual(["last7Days", "last30Days", "last30Days", "older"]);
+  it("files every unpinned row, whatever its age, under one 최근 대화 header, with pinned rows under their own header first", () => {
     const isPinned = (id: string) => id === "p";
     const entries = treeEntries({ sessions: [session("p", 40), session("a", 1), session("b", 10), session("c", 11), session("d", 50)], surfaces: [], isPinned, surfaceAt: () => NOW });
-    expect(bucketEntries(entries, NOW, isPinned).map(({ bucket, entries: rows }) => [bucket, rows.map((row) => row.key)])).toEqual([
+    expect(bucketEntries(entries, isPinned).map(({ bucket, entries: rows }) => [bucket, rows.map((row) => row.key)])).toEqual([
       ["pinned", ["session:p"]],
-      ["last7Days", ["session:a"]],
-      ["last30Days", ["session:b", "session:c"]],
-      ["older", ["session:d"]],
+      ["recent", ["session:a", "session:b", "session:c", "session:d"]],
     ]);
+  });
+
+  it("shows five recent rows before the more row", () => {
+    expect(TREE_RECENT_LIMIT).toBe(5);
   });
 
   it("refuses a conversation whose time cannot be read", () => {
