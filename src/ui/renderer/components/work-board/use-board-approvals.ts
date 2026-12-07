@@ -3,6 +3,7 @@ import type { AveApi, ApprovalRequest } from "../../types.js";
 import type { WorkBoardToolApprovalSurface, WorkItemResolved } from "../../../../shared/work-board-types.js";
 import { isWorkBoardToolApprovalSurface } from "../../../../shared/work-board-types.js";
 import { useApprovalSurface } from "../../hooks/use-approval.js";
+import { parksConversationTurn } from "../chat-group-session-registry.js";
 import { workflowOutputSessionPrefix } from "../../../../shared/workflow-run-view.js";
 import { projectRootEquals } from "../../../../shared/project-identity.js";
 import type { RunStateMap } from "../../hooks/use-work-board-run.js";
@@ -123,7 +124,7 @@ export function useBoardApprovals(
     for (const item of items) {
       if (!item.runId) continue;
       const prefix = workflowOutputSessionPrefix(item.id, item.runId);
-      if (queue.some(request => request.sessionId?.startsWith(prefix))) pending.add(item.id);
+      if (queue.some(request => parksConversationTurn(request) && request.sessionId?.startsWith(prefix))) pending.add(item.id);
     }
     return pending;
   }, [items, queue]);
@@ -164,7 +165,7 @@ export function useBoardApprovals(
     void claimsVersion;
     const map = new Map<number, ApprovalRequest[]>();
     for (const request of queue) {
-      if (request.workBoardProjectApproval?.parked || request.sessionId === undefined) continue;
+      if (request.workBoardProjectApproval?.parked || request.sessionId === undefined || !parksConversationTurn(request)) continue;
       const itemId = sessionToItem.get(request.sessionId);
       // Another board (a second pane) may hold the claim; only the owner draws.
       if (itemId === undefined || claims.ownerOf(request.sessionId) !== surfaceId) continue;

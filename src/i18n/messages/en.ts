@@ -607,6 +607,7 @@ export const en = {
   "approvalAttribution.unattributed": "No conversation (host request)",
   "approvalAttribution.headlessSession": "Conversation not open in any tile",
   "approvalAttribution.hostRequest": "Host request",
+  "approvalAttribution.extensionStart": "Extension start · no conversation turn waits on this",
   "approvalAttribution.pluginRequest": "Extension panel request · {plugin}",
   "approvalAttribution.paneConversation": "Request from the conversation behind this surface: {title}",
   "approvalAttribution.returnToConversation": "Return to conversation",

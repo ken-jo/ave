@@ -482,6 +482,8 @@ export function ToolApprovalContent({
   conversationLabel,
   actionTitleVisible = true,
   narrowLaneScroll = false,
+  scrollWhenShort = false,
+  keepEvidenceViewport = false,
   pendingCount = 1,
   onDecide,
   onOpenPermanentDeny,
@@ -498,6 +500,13 @@ export function ToolApprovalContent({
   actionTitleVisible?: boolean;
   /** Let a very narrow floating approval scroll as one card when its footer cannot fit. */
   narrowLaneScroll?: boolean;
+  /** The body shrinks first with the footer pinned; once it is gone the footer overflows into the scrolling container (the dock
+   * or lane card) instead of being clipped, so the decision buttons stay reachable at any height. */
+  scrollWhenShort?: boolean;
+  /** The body stops shrinking at a 5rem evidence viewport; past that the card overflows into its scrolling container, so the
+   * command and review evidence stay readable beside a tall decision footer. A wheel past the evidence's end carries on to
+   * that container, which holds the overscroll itself. */
+  keepEvidenceViewport?: boolean;
   pendingCount?: number;
   onDecide: (
     choice: ApprovalChoice,
@@ -1055,7 +1064,7 @@ export function ToolApprovalContent({
 
   return (
     <div
-      className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
+      className={`flex min-h-0 ${scrollWhenShort ? "" : "overflow-hidden "}min-w-0 flex-1 flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
       data-testid="tool-approval-panel"
       data-pending-count={pendingCount}
       data-approval-request-id={request.id}
@@ -1067,7 +1076,7 @@ export function ToolApprovalContent({
       onKeyDown={handlePanelKeyDown}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="tool-approval-card">
-        <section className={`min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
+        <section className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
           <div className="space-y-2">
             {actionTitleVisible ? <h3 className="break-words text-body-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
             {action.primary ? <pre className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}

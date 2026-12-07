@@ -9,7 +9,7 @@ import { formatAskUserAnswer } from "../../../lib/chat-stream-state.js";
 import { MAX_FREE_TEXT_LENGTH } from "../../../shared/ask-user-question-limits.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { t } from "../../../i18n/runtime.js";
-import { focusIsFreeFor } from "./permissions/ApprovalDock.js";
+import { blockingSurfaceCovers, focusIsFreeFor } from "./permissions/ApprovalDock.js";
 import type { AveApi } from "../types.js";
 
 interface AskUserQuestionItem {
@@ -158,6 +158,9 @@ export function AskUserQuestionCard({
       } else if (!focusIsFreeFor(cardRef.current)) {
         // Focus is outside this card's surface — a user typing in another tile — and a question they did not ask must not pull it
         // away.
+        return;
+      } else if (blockingSurfaceCovers(cardRef.current)) {
+        // An approval card in this surface (or a modal) stays the topmost decision; the dock hands focus here when it closes.
         return;
       }
       if (!questionFormRef.current?.focusFirstAnswer()) {

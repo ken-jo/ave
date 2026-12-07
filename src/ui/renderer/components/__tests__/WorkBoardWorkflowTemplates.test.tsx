@@ -448,6 +448,17 @@ it("puts the card on the decision plate and shows the tool approval chip while t
   expect(card).not.toHaveClass(DECISION_PLATE);
 });
 
+it("an extension-start consent raised by the current run's output leaves the card running: no turn waits on it", async () => {
+  const { setQueue } = mount([{ ...item, runPin: pin, templateRunState: "running" }]);
+  const chip = await screen.findByTestId("work-board-live-chip");
+  const output = approvalRequest({ toolName: "send", sessionId: `workflow-output:${item.id}:${item.runId}:invocation` }) as unknown as ApprovalRequest;
+  setQueue([{ ...output, kind: "extension-start" } as ApprovalRequest]);
+  expect(chip).toHaveAttribute("data-state", "executing");
+  expect(screen.getByTestId("work-board-card")).not.toHaveClass(DECISION_PLATE);
+  setQueue([output]);
+  expect(chip).toHaveAttribute("data-state", "tool-approval");
+});
+
 it("the gate card of a push to an https remote shows the help text, and the card of a push to an ssh remote does not", () => {
   const binding = { runId: "run-a", stageId: "summarize", attempt: 1, resultHash: graphHash, outputHash: "b".repeat(64) };
   const card = (url: string) => <WorkflowDecisionCard itemId={item.id} onChanged={vi.fn()}

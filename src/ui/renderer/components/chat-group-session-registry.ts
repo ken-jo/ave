@@ -210,6 +210,12 @@ export function sessionOwnedBy(
   return sessionId === currentSessionId || childSessionIds.has(sessionId);
 }
 
+/** Does this request park its conversation's turn? An extension-start consent names the turn's session, but nothing in that
+ * turn waits on it, so the focused pane's lane draws it, never the conversation's dock. */
+export function parksConversationTurn(request: Pick<ApprovalRequest, "kind">): boolean {
+  return request.kind !== "extension-start";
+}
+
 /** Where an overlay card renders, and whether it can still be acted on. */
 export interface OverlayCardPlacement {
   /** The one tile that shows the card, or `null` when no drawn pane can: the card is then held, undrawn, and the sidebar
@@ -372,8 +378,15 @@ export function pendingAnswers(input: PendingAnswerInput): PendingAnswers {
   };
 
   for (const request of input.approvals) {
-    if (request.sessionId === undefined) {
+    if (request.sessionId === undefined || !parksConversationTurn(request)) {
       unattributed.push(request);
+      // A consent that parks no turn still keeps its conversation's row marked until it is answered; with no extension
+      // entries in the sidebar, the row is the only lasting mark. Its pane is not, since no turn there waits.
+      if (request.sessionId !== undefined) {
+        const row = tileOwningSession(input.tiles, request.sessionId)?.sessionId
+          ?? (listed.has(request.sessionId) ? request.sessionId : undefined);
+        if (row !== undefined) sessionIds.add(row);
+      }
       continue;
     }
     const claimed = input.isClaimed(request.sessionId);

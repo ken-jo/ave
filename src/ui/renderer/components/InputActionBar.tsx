@@ -77,6 +77,8 @@ export interface InputActionBarProps {
   hasDraft: boolean;
   /** Send click (= Enter). intent capture lives in the caller. */
   onSend: () => void;
+  /** A turn-parking approval is pending: stop would abort (or inject the queue into) the turn the approval is holding. */
+  isStopDisabled?: boolean;
 
   onCancel: () => void;
 }
@@ -139,6 +141,7 @@ export function InputActionBar({
   isSendDisabled,
   hasDraft,
   onSend,
+  isStopDisabled,
   onCancel,
 }: InputActionBarProps) {
   return (
@@ -185,6 +188,7 @@ export function InputActionBar({
           hasDraft={hasDraft}
           isSendDisabled={isSendDisabled}
           onSend={onSend}
+          isStopDisabled={isStopDisabled}
           onCancel={onCancel}
         />
       </div>
@@ -198,6 +202,8 @@ interface TurnControlButtonProps {
   hasDraft: boolean;
   isSendDisabled: boolean;
   onSend: () => void;
+  /** See {@link InputActionBarProps.isStopDisabled}. */
+  isStopDisabled?: boolean;
   onCancel: () => void;
 }
 
@@ -208,6 +214,7 @@ export function TurnControlButton({
   hasDraft,
   isSendDisabled,
   onSend,
+  isStopDisabled = false,
   onCancel,
 }: TurnControlButtonProps) {
   const { t } = useTranslation();
@@ -215,9 +222,9 @@ export function TurnControlButton({
   const turnControlLabel = showStop
     ? t("bottomActionRow.cancelButton")
     : t("bottomActionRow.sendButton");
-  // Stop is always actionable; send is not whenever `isSendDisabled` says so; which covers BOTH "nothing to send" and the runtime blocks (no
-  // API key, runtime unavailable). One flag drives the `disabled` attribute and the quiet styling together, so the two can never disagree.
-  const turnControlInert = !showStop && isSendDisabled;
+  // Stop is actionable unless an approval holds the turn; send is not whenever `isSendDisabled` says so; which covers BOTH "nothing to send"
+  // and the runtime blocks (no API key, runtime unavailable). One flag drives the `disabled` attribute and the quiet styling together.
+  const turnControlInert = showStop ? isStopDisabled : isSendDisabled;
   return (
     <Button
       type="button"

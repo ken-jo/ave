@@ -29,7 +29,7 @@ import { useApprovalSurface } from "../hooks/use-approval.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { ApprovalDock } from "./permissions/ApprovalDock.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
-import { sessionOwnedBy } from "./chat-group-session-registry.js";
+import { parksConversationTurn, sessionOwnedBy } from "./chat-group-session-registry.js";
 import { attachmentRejectionMessage, formatIpcError } from "../format-ipc-error.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { DEFAULT_PROCESSING_DISPLAY_LEVEL } from "../../../shared/processing-display-level.js";
@@ -297,7 +297,7 @@ function SideChatSession({
     () => (!sessionOwned || sessionId === null
       ? []
       : approvals.queue.filter((req) =>
-        req.sessionId !== undefined && sessionOwnedBy(sessionId, NO_CHILD_SESSIONS, req.sessionId))),
+        req.sessionId !== undefined && parksConversationTurn(req) && sessionOwnedBy(sessionId, NO_CHILD_SESSIONS, req.sessionId))),
     [approvals.queue, sessionId, sessionOwned],
   );
   const approvalHead = pendingApprovals[0] ?? null;
@@ -466,6 +466,7 @@ function SideChatSession({
     setAttachments,
     onAsk: handleAsk,
     onAbort: abort,
+    chatSubmitBlocked: approvalHead !== null,
     // Same verdict the transcript uses. An interrupted turn's trailing `done`
     // reaches this channel after the replacement turn has started; without the
     // shared guard the queue would read it as "the turn ended" and drain a row
