@@ -507,6 +507,14 @@
     --plate-bottom: hsl(var(--raise-bottom));
     --tw-shadow: var(--depth-raise);
   }
+  /* A ghost that names its own hover background (`hover:bg-*`: the window close button's red, a calendar day, a danger
+     tint) keeps it: the plate never paints over a caller's state colour, at hover or while held. The press still moves
+     the button down. The doubled class outranks the held and canvas press rules above. */
+  .ave-press-ghost.ave-press-ghost[class*="hover:bg-"]:is(:hover, :active) {
+    --plate-top: transparent;
+    --plate-bottom: transparent;
+    --tw-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent, 0 0 0 0 transparent, inset 0 0 0 0 transparent, inset 0 0 0 0 transparent;
+  }
 
   /* Arrival ring for a settings deep link. Scrolling the section into view and
      focusing it moves the page but does not say WHICH block was meant; the
