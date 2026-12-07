@@ -292,7 +292,8 @@ export interface PermissionCheckContext {
   projectRulesCwd?: string;
   // Host-only per-invocation route; a missing shell route is plain (no sandbox). pathPolicyRelaxations comes from the selected execution plan (executionPlanPathPolicyRelaxations); missing means none.
   disposableShellRoute?: boolean;
-  shellExecution?: { runsSandboxed: boolean; nativeToolLaunch?: true; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>>; allowedDirectories?: readonly string[] };
+  nativeToolLaunch?: true;
+  shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>>; allowedDirectories?: readonly string[] };
   // Conversation the invocation belongs to: selects its "This session" shell rules (`addSessionRule`).
   sessionId?: string;
   // Host-detected approval-store corruption is an admission failure, naming the file.
@@ -1993,15 +1994,15 @@ export class PermissionManager {
       requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       context.disposableSubstrate === undefined && !context.disposableShellRoute &&
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
-    const autonomous = turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+    const autonomousHost = ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+    const ownerRun = context.headless === true || context.ownerUnattended === true ||
+      turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
-    const headlessShellExecution = context.shellExecution?.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute &&
-      (context.headless === true || context.ownerUnattended === true || autonomous);
+    const headlessShellExecution = ownerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
     const headlessProjectEdit = context.fileWritePolicy !== undefined && category === "write" &&
-      isProjectFileEdit({ name: toolName, source }) &&
-      (context.headless === true || context.ownerUnattended === true || autonomous || unattended !== undefined);
+      isProjectFileEdit({ name: toolName, source }) && (ownerRun || unattended !== undefined);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
-      ordinaryHost && autonomous || headlessShellExecution || headlessProjectEdit;
+      autonomousHost || headlessShellExecution || headlessProjectEdit;
     const hostCwd = gitBashHost || hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {

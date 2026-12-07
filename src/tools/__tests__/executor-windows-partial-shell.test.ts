@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 
 const childProcessMock = vi.hoisted(() => ({
   execFileSync: vi.fn(),
@@ -207,13 +208,15 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const { gate, send } = gateResolving("deny-once");
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
     try {
-      for (const noApprover of [false, true]) {
+      for (const origin of ["chat", "headless", "routine"] as const) {
         execute.mockClear();
         send.mockClear();
-        const [result] = await executor.executeAll([{ id: noApprover ? "unattended" : "chat", name: tool.name, input: { command } }], {
-          sessionId: "contained-shell", executionCwd: testRoot, permissionContext: permissionContext({ headless: noApprover }),
+        const run = () => executor.executeAll([{ id: origin, name: tool.name, input: { command } }], {
+          sessionId: "contained-shell", executionCwd: testRoot, permissionContext: permissionContext({ headless: origin === "headless" }),
         });
-        const expectation = noApprover ? headless : attended;
+        const [result] = await (origin === "routine"
+          ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
+        const expectation = origin === "chat" ? attended : headless;
         expect(result?.is_error === true, result?.content).toBe(expectation !== "runs");
         expect(execute).toHaveBeenCalledTimes(expectation === "runs" ? 1 : 0);
         expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(expectation === "cards" ? 1 : 0);

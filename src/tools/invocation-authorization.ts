@@ -414,7 +414,6 @@ export async function authorizeToolInvocation(
       ? {
           runsSandboxed: isConfinedHostShellExecution(hostShellExecutionPlan, invocationPermissionContext.disposableSubstrate)
             || invocationPermissionContext.disposableSubstrate !== undefined,
-          ...(invocationPermissionContext.disposableSubstrate === undefined ? { nativeToolLaunch: true as const } : {}),
           pathPolicyRelaxations: hostShellPathPolicyRelaxations ?? [],
           ...(shellDialect === "bash" && preparedShellInvocation !== undefined && !isWindowsContainerShell(hostShellExecutionPlan)
             && invocationPermissionContext.disposableSubstrate === undefined
@@ -441,7 +440,7 @@ export async function authorizeToolInvocation(
     let projectApprovalDenial: PermissionDecisionRequest["admissionDenial"];
     if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
         (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
-          turnExtensionPolicyContext.getStore()?.autonomousHostCommands || registeredUnattendedStageOf(sessionId)) &&
+          turnExtensionPolicyContext.getStore()?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
         invocationPermissionContext.approvalMemory?.kind === "key" &&
         invocationPermissionContext.approvalMemory.scope.kind === "path") {
       try {
@@ -485,6 +484,8 @@ export async function authorizeToolInvocation(
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
             ...(shellExecution === undefined ? {} : { shellExecution }),
+            ...(shellDialect !== undefined && hostShellExecutionPlan !== undefined && invocationPermissionContext.disposableSubstrate === undefined
+              ? { nativeToolLaunch: true as const } : {}),
             ...(sessionId !== undefined ? { sessionId } : {}),
             ...(scopedRuleSubject ? { ruleSubject: scopedRuleSubject } : {}),
             ...(projectRulesCwd !== undefined ? { projectRulesCwd } : {}),

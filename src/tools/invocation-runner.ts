@@ -1768,8 +1768,8 @@ async function runToolInvocationAttempt(
           ...(invocationCategory === "read" && blockReadsOutsideWorkingDirectories ? { admissionDenial: { code: "read-boundary", reason: "This read is outside the configured allowed directories." } } : {}),
           ...(invocationCategory === "shell" ? { ...(shellSubject ? { ruleSubject: shellSubject } : {}), hostShellExecutionPlan: hostShellExecutionPlan ?? hostTerminalFloorPlan,
             shellEscalated: true,
+            ...(hostShellExecutionPlan !== undefined && disposableSubstrate === undefined ? { nativeToolLaunch: true as const } : {}),
             shellExecution: { runsSandboxed: hostShellExecutionPlan !== undefined && isConfinedHostShellExecution(hostShellExecutionPlan, disposableSubstrate),
-              ...(hostShellExecutionPlan !== undefined && disposableSubstrate === undefined ? { nativeToolLaunch: true as const } : {}),
               ...(isCanonicalBashTool(tool) && preparedShellInvocation !== undefined && !isWindowsContainerShell(hostShellExecutionPlan)
                 && invocationPermissionContext.disposableSubstrate === undefined && !brokeredHostShellRouteSelected()
                 ? { environmentSnapshot: preparedShellFacts(preparedShellInvocation).environment,
