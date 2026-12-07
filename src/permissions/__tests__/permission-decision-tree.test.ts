@@ -23,3 +23,13 @@ it("retains the existing confined-read, attended host and general headless rows"
     "Not yet implemented: today headless denials from the egress relay and from tool results use their own wording |",
   );
 });
+
+it("records both unattended decisions and retains every other table row", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  const rows = tree.split("\n").filter(line => line.startsWith("|"));
+  const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
+  expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
+    .toBe("1f01dc32ce2b02d153a8848a2029e831e4c68432e9a1d376c8eca146b7949220");
+  expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
+  expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
+});
