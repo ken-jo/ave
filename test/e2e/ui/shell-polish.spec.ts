@@ -41,6 +41,19 @@ async function token(page: Page, name: string): Promise<string> {
   }, name);
 }
 
+/** The rows of the recent section, top to bottom, up to its more row. */
+async function recentRows(page: Page): Promise<string[]> {
+  return page.getByTestId('sidebar-tree-header-recent').evaluate((header) => {
+    const rows: string[] = [];
+    for (let next = header.nextElementSibling; next; next = next.nextElementSibling) {
+      const key = next.getAttribute('data-tree-key');
+      if (next.getAttribute('role') !== 'treeitem' || !key || key.startsWith('more:')) break;
+      rows.push(key);
+    }
+    return rows;
+  });
+}
+
 const hex = (rgb: string) => `#${(rgb.match(/[\d.]+/g) ?? []).slice(0, 3).map((channel) => Number(channel).toString(16).padStart(2, '0')).join('')}`;
 
 test('rail, recent section and bell badge hold in github light and dark, glass on and off', async () => {
@@ -84,6 +97,21 @@ test('rail, recent section and bell badge hold in github light and dark, glass o
     // The card is 46px (px, like every shell geometry token); the control is 2.25rem, so its side padding follows the type scale.
     expect.soft(padding.card, 'rail card width').toBe(46);
     expect.soft(Math.abs(padding.left - padding.right)).toBeLessThan(1);
+    // At the largest text scale the control grows to 40.5px and still leaves room for its 2px focus ring inside the card.
+    await page.evaluate(() => window.aveApi.updateSettings({ appearance: { font: { sizeScale: 1.125 } } }));
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ave-font-size-scale').trim())).toBe('1.125');
+    const large = await rail.evaluate((element) => {
+      const card = element.getBoundingClientRect();
+      return [...element.querySelectorAll('[data-testid="sidebar-project-button"], [data-testid^="sidebar-new-chat"], [data-testid="sidebar-web"], [data-testid="sidebar-terminal"], [data-testid="sidebar-folder"], [data-testid="sidebar-search"]')]
+        .map((button) => { const box = button.getBoundingClientRect(); return { id: button.getAttribute('data-testid'), width: box.width, left: box.left - card.left, right: card.right - box.right, card: card.width }; });
+    });
+    expect.soft(large.length).toBe(6);
+    for (const control of large) {
+      expect.soft(control.card, 'rail card width at 1.125').toBe(46);
+      expect.soft(Math.min(control.left, control.right), `${control.id}: ring room at 1.125`).toBeGreaterThanOrEqual(2);
+    }
+    expect.soft(large.find((control) => control.id === 'sidebar-new-chat')?.width, 'launcher at 1.125').toBeCloseTo(40.5, 1);
+    await page.evaluate(() => window.aveApi.updateSettings({ appearance: { font: { sizeScale: 0.875 } } }));
 
     // ── Item 3 runs once: it depends on the list, not on the scheme.
     await page.getByTestId('sidebar-project-home').click();
@@ -103,7 +131,31 @@ test('rail, recent section and bell badge hold in github light and dark, glass o
     });
     expect.soft(section.rows).toEqual([1, 2, 3, 4, 5].map((n) => `session:${recentId(n)}`));
     expect.soft(section.more).toBe('sidebar-tree-more-project');
+    // Seven recent conversations, five shown: the more row counts the other two.
+    await expect.soft(page.getByTestId('sidebar-tree-more-project')).toHaveText(/^(Show 2 earlier items|이전 항목 2개 더 보기)$/);
     await expect(page.getByTestId(`sidebar-row-session-${ACTIVE}`)).toBeVisible();
+
+    // A conversation past the first five stays in the list while it is selected, without opening the rest.
+    await page.getByTestId('sidebar-tree-more-project').click();
+    await page.getByTestId(`sidebar-session-${recentId(7)}`).click();
+    await expect(page.getByTestId(`sidebar-row-session-${recentId(7)}`)).toHaveAttribute('aria-selected', 'true');
+    // A fresh list after a reload starts at five again, and keeps the selected seventh. The probe times when the first rows
+    // and the seventh appear, to measure how late the selection arrives after the first paint of the list.
+    await page.addInitScript((key) => {
+      const marks: Record<string, number> = {};
+      (window as unknown as { __treeMarks: typeof marks }).__treeMarks = marks;
+      new MutationObserver(() => {
+        if (marks.first === undefined && document.querySelector('[data-tree-key^="session:"]')) marks.first = performance.now();
+        if (marks.selected === undefined && document.querySelector(`[data-tree-key="${key}"]`)) marks.selected = performance.now();
+      }).observe(document, { childList: true, subtree: true });
+    }, `session:${recentId(7)}`);
+    await page.reload();
+    await expect(page.getByTestId('sidebar-tree-header-recent')).toBeVisible();
+    await expect.poll(() => recentRows(page)).toEqual([1, 2, 3, 4, 5, 7].map((n) => `session:${recentId(n)}`));
+    await expect.soft(page.getByTestId('sidebar-tree-more-project')).toHaveText(/^(Show 1 earlier items?|이전 항목 1개 더 보기)$/);
+    await expect(page.getByTestId(`sidebar-row-session-${recentId(7)}`)).toHaveAttribute('aria-selected', 'true');
+    const marks = await page.evaluate(() => (window as unknown as { __treeMarks: Record<string, number> }).__treeMarks);
+    test.info().annotations.push({ type: 'restore-shift', description: `first rows ${marks.first?.toFixed(0)}ms, selected seventh ${marks.selected?.toFixed(0)}ms, late by ${((marks.selected ?? 0) - (marks.first ?? 0)).toFixed(0)}ms` });
 
     // ── Item 4: a count on the bell.
     await sendRendererEvent(app, page, CHANNELS.plugins.installResult, { slug: 'shell-polish-notice', success: true });
