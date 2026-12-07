@@ -417,6 +417,25 @@ describe("curated color schemes", () => {
       }
     }
   });
+  it("draws the user bubble's edge in the plane's edge ink, never the full foreground, in the stylesheet and for plugins", () => {
+    // Owner card 2026-12-07 (option A): the bubble is a shadow-only plate. The border alias and the plugin name stay, and
+    // take the plane's 1px edge (ink at the plane edge alpha); the muted alias is the muted text colour.
+    const css = readRepoFile("src/styles.css");
+    expect(css).toMatch(/--message-user-border:\s*var\(--depth-edge-ink\) \/ var\(--depth-a-edge\);/);
+    expect(css).toMatch(/--message-user-muted:\s*var\(--muted-foreground\);/);
+    // The light recipe block declares the edge alpha first, the dark shell override second.
+    const [lightAlpha, darkAlpha] = [...css.matchAll(/--depth-a-edge:\s*([\d.]+);/g)].map((match) => Number(match[1]));
+    expect(lightAlpha).toBeGreaterThan(0);
+    expect(darkAlpha).toBeGreaterThan(0);
+    for (const scheme of SCHEMES) {
+      const theme = resolveTheme(scheme);
+      const all: Record<string, string> = { ...theme.tokens, ...theme.surfaces };
+      const ink = all[scheme.shell === "dark" ? "depth-lip" : "shadow-ink"]!.split(" ").join(", ");
+      const plugin = schemeToHostTokens(theme);
+      expect(plugin["--ave-message-user-border"], scheme.id).toBe(`hsla(${ink}, ${scheme.shell === "dark" ? darkAlpha : lightAlpha})`);
+      expect(plugin["--ave-message-user-muted"], scheme.id).toBe(plugin["--ave-fg-muted"]);
+    }
+  });
   it("paints the glass tint and its opaque fallbacks with the same surface", () => {
     // At tint 100, under reduce-transparency and as an overlay the same element must be the same colour.
     const css = readRepoFile("src/styles.css");

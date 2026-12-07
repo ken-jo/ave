@@ -658,8 +658,10 @@
     --qr-module: 0 0% 0%;
 
     /* Static shape, typography and motion values are applied from theme/design-tokens.ts. */
-    --message-user-border: var(--message-user-fg);
-    --message-user-muted: var(--message-user-fg);
+    /* The user bubble is a shadow-only plate: its edge alias is the plane's edge (ink at the plane edge alpha, a triplet
+       plus alpha inside hsl()), and its muted alias the muted text colour. Neither is ever the full foreground. */
+    --message-user-border: var(--depth-edge-ink) / var(--depth-a-edge);
+    --message-user-muted: var(--muted-foreground);
     --message-user-action: var(--message-user-fg);
     --input-bar-fg: var(--foreground);
     --input-bar-placeholder: hsl(var(--input-bar-fg) / 82%);

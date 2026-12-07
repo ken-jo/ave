@@ -528,7 +528,7 @@ describe("TranscriptRenderer — processing detail", () => {
 
     const target = container.querySelector<HTMLElement>('[data-chat-entry-index="1"]');
     expect(target).toBeTruthy();
-    expect(target?.className).toContain("ring-2");
+    expect(target?.className).toContain("from-primary/(--opacity-light)");
     expect(container.querySelector('[data-chat-entry-index="4"]')).toBeNull();
   });
 
@@ -560,16 +560,16 @@ describe("TranscriptRenderer — processing detail", () => {
 
     const first = container.querySelector<HTMLElement>('[data-chat-entry-index="1"]');
     const second = container.querySelector<HTMLElement>('[data-chat-entry-index="2"]');
-    expect(first?.className).toContain("ring-2");
-    expect(second?.className).toContain("ring-1");
+    expect(first?.className).toContain("from-primary/(--opacity-light)");
+    expect(second?.className).toContain("from-primary/(--opacity-subtle)");
 
     rerender(renderWithSearchIndex(1));
 
     const updatedFirst = container.querySelector<HTMLElement>('[data-chat-entry-index="1"]');
     const updatedSecond = container.querySelector<HTMLElement>('[data-chat-entry-index="2"]');
-    expect(updatedFirst?.className).toContain("ring-1");
-    expect(updatedFirst?.className).not.toContain("ring-2");
-    expect(updatedSecond?.className).toContain("ring-2");
+    expect(updatedFirst?.className).toContain("from-primary/(--opacity-subtle)");
+    expect(updatedFirst?.className).not.toContain("from-primary/(--opacity-light)");
+    expect(updatedSecond?.className).toContain("from-primary/(--opacity-light)");
   });
 
   it.each(["reasoning", "full"] as const)(
@@ -595,7 +595,7 @@ describe("TranscriptRenderer — processing detail", () => {
 
       const target = container.querySelector<HTMLElement>('[data-chat-entry-index="0"]');
       expect(target).toBeTruthy();
-      expect(target?.className).toContain("ring-2");
+      expect(target?.className).toContain("from-primary/(--opacity-light)");
     },
   );
 
@@ -1105,5 +1105,48 @@ describe("TranscriptRenderer — entry motion plays only for live arrivals", () 
     } finally {
       delete document.documentElement.dataset.motion;
     }
+  });
+});
+
+describe("TranscriptRenderer — the user's bubbles are shadow-only plates (owner card 2026-12-07, option A)", () => {
+  const tokens = (element: Element | null) => (element?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  /** A plate: the card's `--depth-plane`, no drawn outline (an accent stripe on one side is not an outline). */
+  const expectPlate = (element: Element | null, label: string) => {
+    const cls = tokens(element);
+    expect(cls, label).toContain("shadow-(--depth-plane)");
+    expect(cls, label).not.toContain("shadow-e1");
+    expect(cls.filter((token) => /^border(?:$|-(?!l-))/.test(token)), label).toEqual([]);
+  };
+
+  it("draws the sent bubble on its own fill with the plane's edge, never the full-foreground outline", () => {
+    const view = renderCore(<TranscriptRenderer entries={[userEntry("Hello there")]} streaming={false} currentSessionId="s1" />);
+    const bubble = view.getByTestId("user-message-bubble");
+    expectPlate(bubble, "sent");
+    expect(tokens(bubble)).toContain("bg-message-user");
+  });
+
+  it("draws the sub-agent report and the answered and skipped question bubbles as plates", () => {
+    const entries: ChatEntry[] = [
+      ...historyToEntries([serializeHistoryMessage({
+        role: "user", content: "Host instruction", meta: { hostInjectionId: "report-delivery", displayText: "Page inspected", subAgentReport: {} },
+      }, 0)]),
+      { kind: "ask_user_answer", sourceToolUseId: "q1", rows: [{ label: "Pick", value: "A" }] },
+      { kind: "ask_user_answer", sourceToolUseId: "q2", dismissed: true, rows: [] },
+    ];
+    const view = renderCore(<TranscriptRenderer entries={entries} streaming={false} currentSessionId="s1" />);
+    expectPlate(view.getByTestId("subagent-report-bubble"), "report");
+    const [answered, skipped] = view.getAllByTestId("ask-user-answer-bubble");
+    expectPlate(answered ?? null, "answered");
+    expectPlate(skipped ?? null, "skipped");
+  });
+
+  it("draws a file location chip inside the bubble as a tint with no outline, and focuses it with the 2px outline", () => {
+    const reference = { path: "src/example.ts", startLine: 3, endLine: 5, turnId: "t", hunkId: "h" };
+    const view = renderCore(<TranscriptRenderer entries={[userEntry(`See ${formatFileMentionReference(1, reference)}`)]} streaming={false}
+      currentSessionId="s1" onPreviewTarget={vi.fn()} />);
+    const chip = tokens(view.getByRole("button", { name: "src/example.ts:3-5" }));
+    expect(chip.filter((token) => /^border/.test(token))).toEqual([]);
+    expect(chip).toEqual(expect.arrayContaining(["focus-visible:outline-2", "focus-visible:outline-ring"]));
+    expect(chip.filter((token) => /ring-/.test(token) && token !== "focus-visible:outline-ring")).toEqual([]);
   });
 });

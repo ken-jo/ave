@@ -242,13 +242,13 @@ test.describe('Chat surface contrast — WCAG AA across all shipped schemes', ()
         const userBubble = document.createElement('div');
         userBubble.id = '__ave_semantic_user_bubble__';
         userBubble.className =
-          'rounded-lg border border-message-user-border bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground';
+          'rounded-lg bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-(--depth-plane)';
         userBubble.textContent = '사용자 질문 대비 검증';
 
         const composerSurface = document.createElement('div');
         composerSurface.id = '__ave_semantic_composer_surface__';
         composerSurface.className =
-          'rounded-xl border border-input-bar-border bg-input-bar text-input-bar-foreground';
+          'rounded-xl border border-transparent bg-sink text-input-bar-foreground shadow-(--depth-sink)';
 
         const composerInput = document.createElement('textarea');
         composerInput.id = '__ave_semantic_composer_input__';

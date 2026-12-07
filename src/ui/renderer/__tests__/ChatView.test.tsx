@@ -2771,7 +2771,9 @@ describe("ChatView", () => {
     const finalBody = assistantBodies.find((el) => el.textContent?.includes("최종 답변")) as HTMLElement | undefined;
     const finalRingWrapper = finalBody?.parentElement?.parentElement;
 
-    expect(finalRingWrapper?.className).toContain("ring-1 ring-primary/(--opacity-medium)");
+    // A match is a tint laid over the entry's own ground (a background-image layer), never a drawn ring.
+    expect(finalRingWrapper?.className).toContain("bg-linear-to-b from-primary/(--opacity-subtle) to-primary/(--opacity-subtle)");
+    expect(finalRingWrapper?.className).not.toMatch(/(?:^|\s)ring-/);
   });
 
 });
