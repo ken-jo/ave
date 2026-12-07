@@ -29,7 +29,7 @@ import { isRunStageSession, requireRunGrantKey, runGrantKeyOfSession, runSession
 import { JudgeContractError, JudgeFailure, isSameOrStricter, type JudgeLane, type JudgeRequest } from "./judge/judge-contract.js";
 import { resolveJudge, type JudgeEngineDeps, type JudgeGate, type JudgeOutcome } from "./judge/judge-engine.js";
 import { DEFAULT_JUDGE_SETTINGS, type JudgeBreakerSettings } from "./judge/judge-settings.js";
-import { dirname, resolve } from "node:path";
+import { dirname, normalize, resolve } from "node:path";
 import { AGENTS_CUSTOM_DOC_NAME, AGENTS_DOC_NAME, AGENTS_MERGED_DOC_NAME } from "../shared/ave-home.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import { spendStandingAnswer, type StandingAnswer } from "./pending-answer-policy.js";
@@ -124,7 +124,7 @@ import { errorMessage } from "../shared/error-message.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { expandLeadingTilde } from "../shared/home-tilde.js";
+import { isLexicallyWithinSandbox } from "../sandbox/path-validator.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
@@ -2054,15 +2054,14 @@ export class PermissionManager {
       ? unattended?.workspaceRoot ?? context.invocationCwd ?? projectRulesCwd ?? ruleSubject?.cwd : undefined;
     const insideShellProject = containedShellRoot === undefined ? undefined : createProjectMembership(containedShellRoot);
     const additionalShellProjects = insideShellProject !== undefined && !unattended
-      // Keep the configured spelling only when the attended allow-list accepts its target.
       ? (context.projectDirectories ?? []).flatMap(configured =>
-          sanitizeAllowedDirectories([configured]).map(root => ({
-            lexical: createProjectMembership(expandLeadingTilde(configured), () => root),
-            canonical: createProjectMembership(root, () => root),
-          }))) : [];
-    const isApprovedShellOperand = (path: string, spelling: "lexical" | "canonical"): boolean =>
-      insideShellProject?.(path) === true || additionalShellProjects.some(project =>
-        project.canonical(path) || (spelling === "lexical" && project.lexical(path)));
+          sanitizeAllowedDirectories([configured]).map(root => ({ configured, root }))) : [];
+    const isApprovedShellOperand = (path: string, spelling: "lexical" | "canonical"): boolean => {
+      if (insideShellProject?.(path)) return true;
+      const operand = normalize(path);
+      return additionalShellProjects.some(({ configured, root }) =>
+        isLexicallyWithinSandbox(operand, root, spelling === "lexical" ? [configured] : []));
+    };
     let headlessTargetBlocked = insideShellProject !== undefined && containedShellRoot !== undefined && ruleSubject?.cwd !== undefined &&
       (!insideShellProject(ruleSubject.cwd) || !insideShellProject(resolveShellFilesystemPath(ruleSubject.cwd, containedShellRoot)));
     const activeBrokerGuest = isActiveBrokerGuestSubstrate(context.disposableSubstrate);

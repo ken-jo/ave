@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "
 import { ApprovalGate } from "../approval-gate.js";
 import { answeredApprovalDecision } from "../../__tests__/support/answering-approval-gate.js";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PermissionManager, isIssuedShellAllowRuleDecision, type PermissionCheckContext, type ReviewerDispatchResult } from "../permission-manager.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -344,7 +344,7 @@ describe("permission manager pipeline integration", () => {
     expect(check(targets)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
   });
 
-  it("checks contained shell operands against the approved project roots", () => {
+  it.each(["absolute", "relative", "dot segment"])("checks contained shell operands against an approved %s directory alias", (spelling) => {
     const cwd = join(directory, "project");
     const approved = join(directory, "approved");
     const outside = join(directory, "outside");
@@ -359,8 +359,9 @@ describe("permission manager pipeline integration", () => {
     symlinkSync(approved, alias, linkType);
     symlinkSync(approved, otherAlias, linkType);
     symlinkSync(outside, outsideLink, linkType);
+    const configuredAlias = spelling === "relative" ? `./${relative(process.cwd(), alias)}` : spelling === "dot segment" ? `${directory}/./approved-alias` : alias;
     const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
-      headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [alias],
+      headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [configuredAlias],
       ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
       shellExecution: { runsSandboxed: true, environmentSnapshot: {} },
     });
