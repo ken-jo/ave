@@ -6,6 +6,8 @@ import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { ApprovalDock, ApprovalLaneCard, blockingSurfaceCovers, unattributedRequestLabel } from "../components/permissions/ApprovalDock.js";
 import { FloatingRightLane } from "../components/FloatingRightLane.js";
+import { QuestionOverlay } from "../components/QuestionOverlay.js";
+import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import type { ApprovalRequest, PermissionEvaluationContext } from "../types.js";
 import { t, getLocale, setLocale } from "../../../i18n/runtime.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../../../shared/permission-reviewer-framework.js";
@@ -641,6 +643,30 @@ describe("ApprovalDock", () => {
       expect(onDecide).not.toHaveBeenCalled();
       expect(dock).toBeVisible();
       expect(composer).not.toHaveAttribute("inert");
+    });
+
+    it("keeps keyboard focus on a stacked card when a question arrives, then hands it to the question", async () => {
+      const { api } = makeMockAveApi();
+      const question = { id: "q-1", sessionId: "s-1", questions: [{ question: "Which day?", choices: ["Today", "Tomorrow"] }], createdAt: 1 };
+      const tree = (queue: ApprovalRequest[], questions: typeof question[]) => (
+        <main data-testid="pane" data-approval-scope>
+          <div data-composer-placement="bottom">
+            <textarea aria-label="Draft" />
+            <QuestionOverlay api={api} requests={questions} onResolved={vi.fn()} />
+          </div>
+          <ApprovalDock conversationLabel="conversation" queue={queue} onDecide={vi.fn()} />
+        </main>
+      );
+      const { getByTestId, rerender, getByRole } = render(tree([makeRequest()], []));
+      const dock = getByTestId(TEST_IDS.approvalDock);
+      await waitFor(() => expect(dock).toHaveAttribute("data-approval-dock-placement", "above-composer"));
+      await waitFor(() => expect(dock.contains(document.activeElement)).toBe(true));
+      rerender(tree([makeRequest()], [question]));
+      // Let the question card's own focus frame run.
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      expect(dock.contains(document.activeElement)).toBe(true);
+      rerender(tree([], [question]));
+      await waitFor(() => expect(document.activeElement).toBe(getByRole("option", { name: /Today/ })));
     });
 
     it("covers the composer only in a pane too short to hold both", async () => {
