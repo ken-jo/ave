@@ -1059,7 +1059,6 @@ export function Sidebar({
             icon={<ProjectMark project={selectedProject} name={shownName} size="md" />}
             aria-haspopup="dialog"
             data-testid="sidebar-project-button"
-            className="h-10 w-10"
           />
         </ProjectMenu>
       )}

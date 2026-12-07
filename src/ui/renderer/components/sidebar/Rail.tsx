@@ -64,7 +64,7 @@ export interface RailProps {
 }
 
 /**
- * The 52px rail (case 01–03): the project dropdown, the launchers, the views, and search and settings. It stays whenever the
+ * The 46px rail (case 01–03): the project dropdown, the launchers, the views, and search and settings. It stays whenever the
  * sidebar is not hidden; collapsing the sidebar folds only the list beside it (case 21).
  */
 export function Rail({ project, launchers, views, footer, selectedId }: RailProps) {

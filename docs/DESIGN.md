@@ -449,20 +449,20 @@ The band start and the rendered pane-header content start are separate measureme
 the navigation card's trailing edge plus `CONTENT_TITLE_INSET` (12px): the pane cell's 4px half-gutter
 and the header's 8px inline padding. The pane card's 1px border puts its rendered content (the glyph,
 then the title) 1px further in. With the list expanded at its default width in a 1243px window, the
-band starts at 312px and the rendered header content starts at 313px on every platform.
+band starts at 302px and the rendered header content starts at 303px on every platform.
 
 With the sidebar collapsed or overlaid, the navigation-derived baseline before applying the
-platform floor is 72px. The rendered header content starts at 73px. Window controls set the band start separately:
+platform floor is 66px. The rendered header content starts at 67px. Window controls set the band start separately:
 
 | Platform | Band start | Rendered header content start |
 | --- | --- | --- |
-| macOS | 80px | 73px |
-| Linux | 136px | 73px |
-| Windows | 72px | 73px |
+| macOS | 80px | 67px |
+| Linux | 136px | 67px |
+| Windows | 66px | 67px |
 
 The macOS traffic lights end at 76px; the 80px band floor leaves their 4px gap. Its accepted offset
-from the rendered header content is therefore **80 − 73 = 7px**. Linux reserves 136px for its leading
-window buttons. Windows places its controls at the trailing edge and uses the 72px reference line.
+from the rendered header content is therefore **80 − 67 = 13px**. Linux reserves 136px for its leading
+window buttons. Windows places its controls at the trailing edge and uses the 66px reference line.
 Hidden navigation retains the platform's band floor: 80px, 136px and 12px respectively.
 The visible sidebar-to-pane gap remains 4px in both expanded and collapsed layouts.
 

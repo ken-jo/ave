@@ -1041,11 +1041,11 @@
      * the same number for the band's arithmetic;
      * `check-shell-geometry-tokens.mjs` holds the two equal.
      *
-     * The rail card's width (52px) is derived from the reserve rather than
+     * The rail card's width (46px) is derived from the reserve rather than
      * declared beside it: the reserve minus its own card inset and one gutter
      * of air before the list or the content, so it cannot grow into either at a
      * larger type scale. */
-    --shell-collapsed-rail-reserve: 64px;
+    --shell-collapsed-rail-reserve: 58px;
     --shell-collapsed-rail-width: calc(var(--shell-collapsed-rail-reserve) - var(--shell-card-inset) - var(--shell-card-gap));
     /* Content and its first cell each contribute half the inter-card gap. */
     --shell-collapsed-rail-edge: calc(var(--shell-card-inset) + var(--shell-collapsed-rail-width));
