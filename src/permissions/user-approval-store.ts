@@ -12,6 +12,7 @@ import { projectRootKey } from "../shared/project-identity.js";
 import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { rethrowLocalityFailure } from "../shared/local-path-io.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
+import { isRecord } from "../shared/is-record.js";
 import type {
   ApprovalMemory,
   PluginReadjudicationEvidence,
@@ -453,7 +454,37 @@ async function recordRunApproval(
 }
 
 function fileWritePolicyPath(entry: UserApprovalEntry): string | undefined {
-  return entry.approvalCacheKey?.match(/^(?:write_file|edit_file|multi_edit):path:(.+)$/u)?.[1];
+  const key = entry.approvalCacheKey;
+  return typeof key === "string" ? key.match(/^(?:write_file|edit_file|multi_edit):path:(.+)$/u)?.[1] : undefined;
+}
+
+function patchPolicyPaths(entry: UserApprovalEntry): string[] | undefined {
+  const key = entry.approvalCacheKey;
+  const prefix = "apply_patch:";
+  if (typeof key !== "string" || !key.startsWith(prefix)
+    || (entry.toolName !== undefined && entry.toolName !== "apply_patch")) return undefined;
+  try {
+    const policy: unknown = JSON.parse(key.slice(prefix.length));
+    if (!isRecord(policy) || policy.operation !== "apply_patch" || Object.keys(policy).length !== 2
+      || !Array.isArray(policy.paths) || policy.paths.length === 0) return undefined;
+    return policy.paths.every((path): path is string =>
+      typeof path === "string" && !path.includes("\0") && isAbsolute(path) && resolve(path) === path)
+      ? policy.paths : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function patchCouldTouchFile(paths: readonly string[], target: string, targetKey: string | undefined): boolean {
+  if (targetKey === undefined || paths.some(path => projectRootKey(path) === targetKey)) return true;
+  try {
+    const nativeKey = projectRootKey(resolvePhysicalFilesystemPath(target, "", Number.POSITIVE_INFINITY));
+    return nativeKey === undefined || paths.some(path =>
+      projectRootKey(resolvePhysicalFilesystemPath(path, "", Number.POSITIVE_INFINITY)) === nativeKey);
+  } catch {
+    // An unproved path can only prevent reuse.
+    return true;
+  }
 }
 
 // Old rows store a digest as their map key. Path policy keys can show whether a deny targeted another file.
@@ -462,6 +493,7 @@ function couldBeLegacyFileWriteDeny(
   toolName: string,
   trustOrigin: string | undefined,
   sessionId: string | undefined,
+  target: string,
   targetKey: string | undefined,
 ): boolean {
   if (entry?.decision !== "deny" || entry.revokedAt ||
@@ -470,6 +502,8 @@ function couldBeLegacyFileWriteDeny(
       (entry.rememberBy === "args" && entry.toolName !== undefined && entry.toolName !== toolName) ||
       (entry.trustOrigin !== undefined && entry.trustOrigin !== trustOrigin) ||
       (entry.sessionId !== undefined && entry.sessionId !== sessionId)) return false;
+  const patchPaths = patchPolicyPaths(entry);
+  if (patchPaths !== undefined) return patchCouldTouchFile(patchPaths, target, targetKey);
   const deniedTarget = projectRootKey(fileWritePolicyPath(entry));
   return deniedTarget === undefined || targetKey === undefined || targetKey === deniedTarget;
 }
@@ -548,7 +582,7 @@ export async function lookupUserDecision(
   let unresolvedDeny = false;
   if (fileWritePath !== undefined) {
     const targetKey = projectRootKey(fileWritePath);
-    const couldRestrict = (entry: UserApprovalEntry) => couldBeLegacyFileWriteDeny(entry, toolName, trustOrigin, sessionId, targetKey);
+    const couldRestrict = (entry: UserApprovalEntry) => couldBeLegacyFileWriteDeny(entry, toolName, trustOrigin, sessionId, fileWritePath, targetKey);
     const candidates = [
       ...[...sessionStore.values()].filter(couldRestrict),
       ...Object.entries(file?.approvals ?? {}).filter(([candidate, entry]) => !sessionStore.has(candidate) && couldRestrict(entry)).map(([, entry]) => entry),

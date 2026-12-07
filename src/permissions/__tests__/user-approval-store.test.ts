@@ -651,6 +651,38 @@ describe("shared builtin file-write path memory", () => {
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, second, SESSION)).toBeNull();
   });
 
+  it.runIf(process.platform === "win32")("withholds a single-file allow only for overlapping patch targets", async () => {
+    const first = join(TEST_HOME, "first");
+    const second = join(TEST_HOME, "second");
+    await mkdir(first);
+    await mkdir(second);
+    const overlap = join(first, "target.txt");
+    const disjoint = join(second, "other.txt");
+    const paths = [overlap, join(first, "another.txt")].sort();
+    const patchKey = `apply_patch:${JSON.stringify({ operation: "apply_patch", paths })}`;
+    const patchScope = { kind: "paths" as const, paths };
+    const patchMemory = approvalCacheKeyIdentity(patchKey, {
+      kind: "key", key: `apply_patch:${canonicalStringify({ scope: patchScope, executionPlan: null })}`, scope: patchScope,
+    });
+    if (patchMemory === undefined) throw new Error("Fixture patch identity is unavailable");
+    const persistent = { ...allow, scope: "persistent" as const, sessionId: undefined };
+    await recordApproval("apply_patch", '{}', "builtin", {
+      ...persistent, decision: "deny", approvalCacheKey: patchMemory,
+      workingDirectoryIdentity: captureApprovalWorkingDirectory(first).identity,
+    });
+    const directory = captureFileWriteApprovalDirectory(second);
+    if (directory === undefined) throw new Error("Fixture directory identity is unavailable");
+    for (const path of [overlap, disjoint]) {
+      await recordApproval("write_file", '{}', "builtin", {
+        ...persistent, approvalCacheKey: pathMemory(path), workingDirectoryIdentity: directory.identity,
+      });
+    }
+    __resetSessionStoreForTest();
+    const lookup = (path: string) => lookupUserDecision("write_file", '{}', "builtin", "user-keyboard", pathMemory(path), second, SESSION);
+    expect(await lookup(overlap)).toBeNull();
+    expect(await lookup(disjoint)).toMatchObject({ scope: "persistent", decision: "allow" });
+  });
+
   it.each(["session", "persistent", "global"] as const)("preserves old per-tool path denies at %s scope", async (scope) => {
     const path = join(TEST_HOME, "target.txt");
     await recordApproval("edit_file", '{}', "builtin", {
