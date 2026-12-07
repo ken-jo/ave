@@ -441,6 +441,30 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("offers the conversation allow on a compound card only when every part passes the floors", async () => {
+    const harness = gitBashHarness();
+    try {
+      harness.setAnswer("conversation");
+      expect((await harness.run("compound", "sort -r && sort -f"))?.is_error).toBeUndefined();
+      const card = defined(harness.cards[0], "compound card");
+      expect(card.shellRule).toMatchObject({ conversationAllowed: true, exactRule: null, exactRuleUnavailable: "compound" });
+      harness.setAnswer("deny");
+      expect((await harness.run("compound", "sort -r && sort -f"))?.is_error).toBeUndefined();
+      expect(harness.cards).toHaveLength(1);
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      // One excluded part keeps the whole command once-only.
+      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r && sort ../x", "sort -r | cat ~/.ssh/id_rsa",
+        "sort -r && rm -rf sub", "sort -r; sort $(echo x)"]) {
+        expect((await harness.run("compound", command))?.is_error, command).toBe(true);
+        expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
+      }
+      expect(harness.execute).toHaveBeenCalledTimes(2);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
   it.skipIf(ORIGINAL_PLATFORM !== "win32")("offers the conversation allow on a runtime-evaluation card, never past a retained floor", async () => {
     const harness = gitBashHarness();
     try {
