@@ -180,6 +180,18 @@ function useComposerClearance(rootRef: { readonly current: HTMLElement | null },
 const MIN_CARD_BESIDE_LANE_REM = 24;
 /** Set on the scope while the lane must end above the card; FloatingRightLane reads it as its bottom inset. */
 const LANE_RESERVE_PROPERTY = "--approval-dock-lane-reserve";
+/** Each dock's lane reserve per scope: a routed board's dock and its conversation's dock can share one pane. */
+const laneReserveClaims = new WeakMap<HTMLElement, Map<object, number>>();
+
+/** Records `owner`'s reserve (`null` withdraws it) and sets the scope's property to the largest one still claimed. */
+function claimLaneReserve(scope: HTMLElement, owner: object, reserve: number | null): void {
+  const claims = laneReserveClaims.get(scope) ?? new Map<object, number>();
+  if (reserve === null) claims.delete(owner);
+  else claims.set(owner, reserve);
+  laneReserveClaims.set(scope, claims);
+  if (claims.size === 0) scope.style.removeProperty(LANE_RESERVE_PROPERTY);
+  else scope.style.setProperty(LANE_RESERVE_PROPERTY, `${Math.max(...claims.values())}px`);
+}
 
 /** Keeps the card and its scope's floating lane (host and extension cards) apart by layout. In a wide pane the card ends left
  * of the lane, keeping its left edge in line with the composer; in a narrow one the lane ends above the card. Returns the
@@ -192,11 +204,8 @@ function useLaneAvoidance(rootRef: { readonly current: HTMLElement | null }, act
     if (!active || !root || !scope) return;
     const box = (root.offsetParent as HTMLElement | null) ?? root.parentElement;
     if (!box) return;
-    let reserved = false;
-    const release = () => {
-      if (reserved) scope.style.removeProperty(LANE_RESERVE_PROPERTY);
-      reserved = false;
-    };
+    const owner = {};
+    const release = () => claimLaneReserve(scope, owner, null);
     const measure = () => {
       const lane = scope.querySelector<HTMLElement>('[data-testid="floating-right-lane"]');
       const occupants = lane
@@ -210,7 +219,8 @@ function useLaneAvoidance(rootRef: { readonly current: HTMLElement | null }, act
       const maxWidth = Number.parseFloat(getComputedStyle(root).maxWidth);
       const naturalWidth = Math.min(Number.isFinite(maxWidth) ? maxWidth : Number.POSITIVE_INFINITY, boxRect.width - 2 * inset);
       const naturalRight = boxRect.left + (boxRect.width + naturalWidth) / 2;
-      if (!lane || occupants.length === 0 || naturalRight + gap <= laneLeft) {
+      const rootRect = root.getBoundingClientRect();
+      if (!lane || occupants.length === 0 || rootRect.height === 0 || naturalRight + gap <= laneLeft) {
         release();
         setInsets(null);
         return;
@@ -224,9 +234,7 @@ function useLaneAvoidance(rootRef: { readonly current: HTMLElement | null }, act
       }
       setInsets(null);
       const laneBox = (lane.offsetParent as HTMLElement | null) ?? lane.parentElement ?? lane;
-      const reserve = Math.max(0, Math.round(laneBox.getBoundingClientRect().bottom - root.getBoundingClientRect().top + gap));
-      scope.style.setProperty(LANE_RESERVE_PROPERTY, `${reserve}px`);
-      reserved = true;
+      claimLaneReserve(scope, owner, Math.max(0, Math.round(laneBox.getBoundingClientRect().bottom - rootRect.top + gap)));
     };
     measure();
     let frame = 0;

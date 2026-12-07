@@ -731,6 +731,34 @@ describe("ApprovalDock", () => {
     }
   });
 
+  it("keeps the lane above the taller of two docks sharing a pane, and each dock withdraws only its own reserve", () => {
+    const tops: Record<string, number> = { "req-board": 300, "req-chat": 500 };
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "pane") return new DOMRect(0, 0, 420, 800);
+      if (this.dataset.testid === "lane-card") return new DOMRect(16, 8, 388, 200);
+      const id = this.dataset.approvalRequestId;
+      if (id !== undefined && tops[id] !== undefined) return new DOMRect(0, tops[id], 420, 800 - tops[id]);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    const tree = (board: boolean) => (
+      <main data-testid="pane" data-approval-scope>
+        <div data-testid="floating-right-lane"><section data-testid="lane-card">extension start</section></div>
+        {board ? <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} /> : null}
+        <ApprovalDock conversationLabel="conversation" queue={[makeRequest({ id: "req-chat" })]} onDecide={vi.fn()} />
+      </main>
+    );
+    try {
+      const { getByTestId, rerender } = render(tree(true));
+      const reserve = () => getByTestId("pane").style.getPropertyValue("--approval-dock-lane-reserve");
+      // The board dock starts higher, so its reserve wins although the conversation dock measured last.
+      expect(reserve()).toBe(`${800 - 300 + 8}px`);
+      rerender(tree(false));
+      expect(reserve()).toBe(`${800 - 500 + 8}px`);
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it("blockingSurfaceCovers: a card in the composer's own surface covers it, one in another surface does not, a modal always does", () => {
     render(
       <main data-testid={TEST_IDS.routeCanvas}>
