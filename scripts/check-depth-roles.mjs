@@ -82,6 +82,8 @@ const ROLE_MAP = {
     // The count badges of what waits on the user: a conversation's pending suggestions and the approval stack's total.
     [`${RENDERER}/sidebar/ProjectTree.tsx`]: "needs-you",
     [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "needs-you",
+    // The review step's question still unanswered.
+    [`${RENDERER}/AskUserQuestionCard.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",

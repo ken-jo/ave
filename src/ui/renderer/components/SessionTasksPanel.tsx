@@ -20,10 +20,12 @@ const STATUS_BADGE: Record<SessionTaskStatus, { labelKey: string; cls: string; d
     cls: "bg-muted text-muted-foreground",
     dot: "bg-muted-foreground/(--opacity-medium)",
   },
+  // Working is activity, the neutral working tone (docs/DESIGN.md, Status): never warning, which is approval risk. It
+  // stands apart from pending by its full-strength words and dot.
   in_progress: {
     labelKey: "sessionTasksPanel.statusInProgress",
-    cls: "bg-warning/(--opacity-soft) text-warning",
-    dot: "bg-warning",
+    cls: "bg-muted text-foreground",
+    dot: "bg-muted-foreground",
   },
   completed: {
     labelKey: "sessionTasksPanel.statusCompleted",

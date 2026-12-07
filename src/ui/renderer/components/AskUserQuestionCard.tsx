@@ -40,7 +40,7 @@ export interface AskUserQuestionRequest {
   createdAt: number;
 }
 
-interface DraftAnswer {
+export interface DraftAnswer {
   choice?: string;
   /** Index in the question's `choices` array of the selected chip. Carried alongside `choice` so selection and keyboard
    * movement stay bound to the ordered choice slot instead of mutable rendered text. */
@@ -784,7 +784,8 @@ const QuestionForm = forwardRef<QuestionFormHandle, QuestionFormProps>(function 
   );
 });
 
-function ConfirmReview({
+/** The review step: each question with its drafted answer. Exported for its test; the card is its only caller. */
+export function ConfirmReview({
   request,
   drafts,
   onJumpTo,
@@ -810,8 +811,12 @@ function ConfirmReview({
                 onClick={() => onJumpTo(i)}
               >
                 <div className="text-dense text-muted-foreground">{label}</div>
+                {/* A question still unanswered needs the user: the signal, never the approval-risk warning. The words
+                    ("(no answer)") are the cue; the colour only repeats them. */}
                 <div
-                  className={`text-body-sm ${isAnswerComplete(item, drafts[i]) ? "" : "text-warning"}`}
+                  className={`text-body-sm ${isAnswerComplete(item, drafts[i]) ? "" : "text-signal"}`}
+                  data-signal={isAnswerComplete(item, drafts[i]) ? undefined : "answer"}
+                  data-testid="ask-user-question-review-answer"
                 >
                   {describeAnswer(item, drafts[i])}
                 </div>
