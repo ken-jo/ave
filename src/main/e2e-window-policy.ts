@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { app } from "electron";
 import { assertBackgroundWindowRequest, beginFocusEmulation, isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { isAppQuitRequested } from "./app-quit-intent.js";
@@ -16,7 +17,7 @@ export function configureE2eWindowPolicy(): void {
   } catch (error) {
     // A thrown boot error opens a modal dialog that activates the app; the caller asked for the background, so refuse it there instead.
     if (process.platform === "darwin") app.setActivationPolicy("prohibited");
-    console.error(error instanceof Error ? error.message : error);
+    writeSync(2, `${error instanceof Error ? error.message : error}\n`);
     app.exit(1);
     return;
   }

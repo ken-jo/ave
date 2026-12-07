@@ -6,6 +6,8 @@ import { isE2eTestRuntime, isPackagedElectronProcess, setIsPackaged, _resetForTe
 import { isDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 
 const runtime = vi.hoisted(() => ({ quitting: false, isPackaged: false, setActivationPolicy: vi.fn(), on: vi.fn(), exit: vi.fn() }));
+const stderr = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>(), writeSync: stderr }));
 vi.mock("electron", () => ({ app: runtime }));
 vi.mock("../app-quit-intent.js", () => ({ isAppQuitRequested: () => runtime.quitting }));
 import { configureE2eWindowPolicy } from "../e2e-window-policy.js";
@@ -304,17 +306,12 @@ describe("background windows for source-run probes", () => {
     vi.stubEnv("AVE_E2E", "");
     vi.stubEnv("AVE_BACKGROUND_WINDOWS", flag);
     if (fixture) vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", fixture);
-    const report = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      configureE2eWindowPolicy();
-      expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(message));
-      expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
-      // Refused without activating: no error dialog, and the app cannot come forward while it exits.
-      expect(runtime.setActivationPolicy.mock.calls).toEqual([["prohibited"]]);
-      expect(runtime.on).not.toHaveBeenCalled();
-    } finally {
-      report.mockRestore();
-    }
+    configureE2eWindowPolicy();
+    expect(stderr).toHaveBeenCalledExactlyOnceWith(2, expect.stringMatching(message));
+    expect(stderr).toHaveBeenCalledBefore(runtime.exit);
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.setActivationPolicy.mock.calls).toEqual([["prohibited"]]);
+    expect(runtime.on).not.toHaveBeenCalled();
   });
 
   it("leaves a packaged build alone whatever the flag says", () => {
