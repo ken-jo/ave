@@ -50,7 +50,7 @@ import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
-import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, parsePowerShellCommand, powerShellRuleShape } from "./rules/powershell-exfiltration.js";
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, parsePowerShellCommand, powerShellRuleShape } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
@@ -2329,7 +2329,9 @@ export class PermissionManager {
       admissionDenial === undefined && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
       !exfiltration && !secretRead && !shellAnalysisLimited && !ruleProofLimited && !context.manualRerun && !competingFloor &&
       shellPaths?.unproven == null && powerShellPaths?.unproven !== true &&
-      (floor === undefined || floor.code === "sandbox-unavailable" && exactRulePassesUnsandboxedShellAsk(context.hostShellExecutionPlan)) &&
+      // Inside the sandbox-unavailable floor only the Git Bash host plan qualifies, as for its saved exact rules: any other fallback
+      // from a requested sandbox to the host keeps its forced card (consent to run outside the sandbox).
+      (floor === undefined || floor.code === "sandbox-unavailable" && isGitBashHostPlan(context.hostShellExecutionPlan) && exactRulePassesUnsandboxedShellAsk(context.hostShellExecutionPlan)) &&
       (toolName === "powershell" ? parsedPowerShell !== undefined && !parsedPowerShell.analysisLimited
         : shellShape?.ok === true && shellShape.hidden.length === 0 &&
           shellShape.commands.every(leaf => typeof leaf.argv[0] === "string" && !RUNS_OTHER_CODE.has(leaf.argv[0])));
@@ -2338,9 +2340,12 @@ export class PermissionManager {
       route: { plan: context.hostShellExecutionPlan?.identity ?? null, sandboxed: shellExecution.runsSandboxed,
         substrate: context.disposableSubstrate?.authority ?? null, disposable: context.disposableShellRoute === true },
     })) : undefined;
-    const inProjectReadOnly = conversationEligible && toolName === "bash" &&
-      (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed) &&
-      isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {}) &&
+    const inProjectReadOnly = conversationEligible && (toolName === "bash"
+      ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed) &&
+        isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {})
+      // `pwd` and `echo` are aliases a profile could redefine: only a pinned startup proves the built-in commands.
+      : parsedPowerShell !== undefined && isPowerShellStartupPinned(context.hostShellExecutionPlan?.platform ?? process.platform, context.hostShellExecutionPlan) &&
+        isLiteralPowerShellPwdOrEcho(parsedPowerShell)) &&
       insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
     const request: PermissionDecisionRequest = {
       ...(shellConversationSubject === undefined ? {} : { shellConversationSubject,

@@ -257,8 +257,8 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
     ? !exactRulePassesUnsandboxedShellAsk(input.plan) || allowRuleAuthorization.floorPlanIdentity !== input.plan.identity
     : allowRuleAuthorization.floorPlanIdentity !== undefined)) return undefined;
   // A floor session allow answers only the marked plan it was approved under. A conversation allow or card-free in-project read
-  // also answers the Git Bash plan, and only on a plan with verified home privacy.
-  if (floorSessionAuthorized && (floorSessionKind === undefined ? input.plan.fallbackReason === "git-bash-host" : !exactRulePassesUnsandboxedShellAsk(input.plan))) return undefined;
+  // answers only the Git Bash plan, and only with verified home privacy; another host fallback keeps its forced card.
+  if (floorSessionAuthorized && (floorSessionKind === undefined ? input.plan.fallbackReason === "git-bash-host" : input.plan.fallbackReason !== "git-bash-host" || !exactRulePassesUnsandboxedShellAsk(input.plan))) return undefined;
   if (floorSessionAuthorized && (!requiresUnsandboxedShellAsk(input.plan) || input.plan.identity !== input.binding.planIdentity)) return undefined;
   if (
     input.binding.plan !== input.plan ||
