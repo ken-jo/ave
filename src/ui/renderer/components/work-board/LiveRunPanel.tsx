@@ -121,7 +121,8 @@ function rowStatus(entry: LiveRunEntry): { text: string; tone: "live" | "attenti
 
 const TONE_TEXT: Record<ReturnType<typeof rowStatus>["tone"], string> = {
   live: "text-muted-foreground",
-  attention: "text-warning",
+  // A waiting plan or tool approval needs the user: signal text, with its words (docs/DESIGN.md, Signal).
+  attention: "text-signal",
   neutral: "text-muted-foreground",
   danger: "text-destructive",
   success: "text-success",
@@ -247,7 +248,7 @@ const SEGMENT_BAR: Record<Segment["state"], string> = {
   done: "bg-foreground",
   active: "bg-foreground ave-working-pulse",
   idle: "bg-border",
-  attention: "bg-warning",
+  attention: "bg-signal-fill",
   stopping: "bg-muted-foreground",
   danger: "bg-destructive",
   stopped: "bg-muted-foreground",
@@ -257,11 +258,11 @@ function StepBar({ entry }: { entry: LiveRunEntry }) {
   return (
     <ol className="mt-2 grid grid-cols-3 gap-1.5" data-testid="live-step-bar">
       {segments(entry).map((segment, index) => (
-        <li key={index} className="min-w-0" data-state={segment.state}>
+        <li key={index} className="min-w-0" data-state={segment.state} data-signal={segment.state === "attention" ? "approval" : undefined}>
           <span aria-hidden="true" className={`block h-0.5 rounded-full ${SEGMENT_BAR[segment.state]}`} />
           <span
             className={`mt-1 block truncate text-tiny ${
-              segment.state === "attention" ? "text-warning" : segment.state === "danger" ? "text-destructive" : segment.state === "idle" ? "text-muted-foreground" : "font-medium text-foreground"
+              segment.state === "attention" ? "text-signal" : segment.state === "danger" ? "text-destructive" : segment.state === "idle" ? "text-muted-foreground" : "font-medium text-foreground"
             }`}
           >
             {segment.label}
@@ -450,8 +451,8 @@ function StepLog({ entry, approvalSurface, renderApproval }: Pick<LiveRunPanelPr
         <PlanningLog run={run} />
       )}
       {phase === "awaiting_approval" && (
-        <p className="flex items-center gap-1.5 text-dense text-warning" data-testid="live-step-plan-awaiting">
-          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning" />
+        <p className="flex items-center gap-1.5 text-dense text-signal" data-testid="live-step-plan-awaiting" data-signal="approval">
+          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" />
           {t("workBoard.livePlanAwaiting")}
         </p>
       )}
@@ -481,7 +482,7 @@ function StepLog({ entry, approvalSurface, renderApproval }: Pick<LiveRunPanelPr
       )}
       {showApproval && (
         <div className="space-y-1.5" data-testid="live-step-approval">
-          <p className="text-dense text-warning">{t("workBoard.liveApprovalWaiting")}</p>
+          <p className="text-dense text-signal" data-signal="approval">{t("workBoard.liveApprovalWaiting")}</p>
           {renderApproval(entry)}
         </div>
       )}
@@ -835,7 +836,8 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
                   >
                     <RowIcon entry={entry} />
                     <span className="min-w-0 flex-1 truncate">{entry.item.title}</span>
-                    <span className={`shrink-0 text-tiny ${TONE_TEXT[status.tone]}`}>{status.text}</span>
+                    <span className={`shrink-0 text-tiny ${TONE_TEXT[status.tone]}`}
+                      data-signal={status.tone === "attention" ? "approval" : undefined}>{status.text}</span>
                   </button>
                 </li>
               );

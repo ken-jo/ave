@@ -47,6 +47,12 @@ import type {
   WorkItemResolved,
 } from "../../main/work-board-store.js";
 import { resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
+import { nativeProjectRootEquals } from "../../shared/project-identity.js";
+import { realpath, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, sameShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
+import { isLocalityFailure, windowsSharePath, withLocalityDecision } from "../../shared/local-path-io.js";
+import { isWorkloadBrokerActive } from "../../workload/runtime.js";
 
 const log = createLogger("work-board-ipc");
 const NO_STORE = { ok: false, error: "no-store" as const };
@@ -86,6 +92,56 @@ function normalizeCreateInputProject(input: WorkItemCreateInput):
       projectName: resolved.project.projectName,
     },
   };
+}
+
+async function shareDirectoryIdentity(path: string) {
+  try {
+    const resolved = await realpath(path);
+    const physical = await stat(resolved, { bigint: true });
+    const requested = await stat(path, { bigint: true });
+    if (!physical.isDirectory() || !requested.isDirectory() || physical.ino === 0n
+      || physical.dev !== requested.dev || physical.ino !== requested.ino || await realpath(path) !== resolved) return undefined;
+    return { realpath: resolved, dev: physical.dev, ino: physical.ino };
+  } catch {
+    return undefined;
+  }
+}
+
+function createAndRunProjectMatches(root: string, inputRoot: string, launchRoot: string): boolean | Promise<boolean> {
+  // The broker binds a guest path. Host filesystem evidence applies only to host projects.
+  if (isWorkloadBrokerActive()) {
+    const windows = process.platform === "win32";
+    return nativeProjectRootEquals(inputRoot, root, windows) && nativeProjectRootEquals(launchRoot, root, windows);
+  }
+  if (!isAbsolute(root) || !isAbsolute(inputRoot) || !isAbsolute(launchRoot)) return false;
+  try {
+    const match = withLocalityDecision(() => {
+      const share = process.platform === "win32" ? windowsSharePath(root) : undefined;
+      if (share !== undefined) {
+        const inputShare = windowsSharePath(inputRoot);
+        const launchShare = windowsSharePath(launchRoot);
+        // Only the authorized share root may be probed during project binding.
+        if (inputShare === undefined || launchShare === undefined
+          || !nativeProjectRootEquals(inputShare, share, true) || !nativeProjectRootEquals(launchShare, share, true)) return false;
+        return { share, inputShare, launchShare };
+      }
+      const identity = captureShellWorkingDirectoryIdentity(root);
+      return identity !== undefined &&
+        matchesShellWorkingDirectoryIdentity(inputRoot, identity) &&
+        matchesShellWorkingDirectoryIdentity(launchRoot, identity);
+    });
+    if (typeof match === "boolean") return match;
+    return (async () => {
+      const identity = await shareDirectoryIdentity(match.share);
+      const inputIdentity = await shareDirectoryIdentity(match.inputShare);
+      const launchIdentity = await shareDirectoryIdentity(match.launchShare);
+      return identity !== undefined && inputIdentity !== undefined && launchIdentity !== undefined
+        && sameShellWorkingDirectoryIdentity(inputIdentity, identity) && sameShellWorkingDirectoryIdentity(launchIdentity, identity);
+    })();
+  } catch (error) {
+    if (isLocalityFailure(error)) return false;
+    throw error;
+  }
 }
 
 function isAuthorizedStoredWorkItem(item: WorkItemResolved): boolean {
@@ -303,21 +359,41 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
   handle(WORK_BOARD.add, async (e, input: WorkItemCreateInput, launch?: unknown, intent?: unknown, skillOwnerInput?: unknown) => {
     if (!admitHostRendererSender(e, WORK_BOARD.add)) return UNAUTHORIZED_FRAME;
     if (!workBoardStore) return NO_STORE;
-    const normalized = normalizeCreateInputProject(input);
-    if (!normalized.ok) return normalized.result;
-    let source: RunAuthoritySource | undefined;
+    const inputRoot = input?.projectRoot;
+    if (launch !== undefined && inputRoot !== undefined && typeof inputRoot !== "string") {
+      return { status: "invalid", reason: "invalid-input" };
+    }
+    let tuple: ReturnType<typeof parseTemplateRunTuple> = null;
     if (launch !== undefined) {
       if (!isBoardOwnerFrame(e)) {
         auditUnauthorized(WORK_BOARD.add);
         return UNAUTHORIZED_FRAME;
       }
-      const tuple = parseTemplateRunTuple(launch);
-      if (!tuple || tuple.pin.templateId !== input.templateId || tuple.projectRoot !== normalized.input.projectRoot) {
+      tuple = parseTemplateRunTuple(launch);
+      if (!tuple || tuple.pin.templateId !== input.templateId || tuple.projectRoot === undefined) {
         return { status: "invalid", reason: "invalid-input" };
       }
       if (!spendDecisionIntent(e, WORK_BOARD.add, input, launch, intent)) return { status: "invalid", reason: "user-gesture-required" };
+    }
+    const normalized = normalizeCreateInputProject(input);
+    if (!normalized.ok) return normalized.result;
+    let source: RunAuthoritySource | undefined;
+    if (tuple?.projectRoot !== undefined) {
+      const root = normalized.input.projectRoot;
+      if (root === undefined) return { status: "invalid", reason: "invalid-input" };
+      const match = createAndRunProjectMatches(root, inputRoot ?? root, tuple.projectRoot);
+      if (!(typeof match === "boolean" ? match : await match)) {
+        return { status: "invalid", reason: "invalid-input" };
+      }
+      if (typeof match !== "boolean") {
+        // The share lookup yields to changes in the authorized project registry.
+        const current = resolveAuthorizedWorkspaceProject(inputRoot);
+        if (isWorkloadBrokerActive() || !current.authorized || current.project?.projectRoot !== root) {
+          return { status: "invalid", reason: PROJECT_NOT_ALLOWED_REASON };
+        }
+      }
       if (!workBoardEngine) return NO_ENGINE;
-      source = { kind: "local-create-and-run", pin: tuple.pin, projectRoot: tuple.projectRoot };
+      source = { kind: "local-create-and-run", pin: tuple.pin, projectRoot: normalized.input.projectRoot };
     }
     const skillMemory = skillOwnerInput === true ? deps.conversationLoop.deps?.skillMemory : undefined;
     const verifiedDetail = skillMemory && typeof input.detail === "string" && isBoardOwnerFrame(e)

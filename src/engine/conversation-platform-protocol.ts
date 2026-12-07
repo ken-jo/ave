@@ -114,7 +114,7 @@ export type PlatformConversationEvent =
     readonly tool: ConversationToolReference;
     readonly isError: boolean;
     readonly cancelled?: boolean;
-    readonly hostDenial?: "headless-host-rule-required";
+    readonly hostDenial?: "headless-host-rule-required" | "no-approver";
     readonly durationMs: number;
     readonly ownerDetail: ConversationToolEndOwnerDetail;
   }
@@ -327,7 +327,7 @@ export function createPlatformConversationEventSink(
 export type SharedConversationProjectionEvent =
   | { readonly kind: "turn.started" }
   | { readonly kind: "assistant.text.delta"; readonly text: string }
-  | { readonly kind: "tool.state"; readonly state: "running" | "completed" | "failed" | "cancelled"; readonly hostDenial?: "headless-host-rule-required" }
+  | { readonly kind: "tool.state"; readonly state: "running" | "completed" | "failed" | "cancelled"; readonly hostDenial?: "headless-host-rule-required" | "no-approver" }
   | {
     readonly kind: "approval.waiting-local";
     // Share only grammar-valid tool identifiers, never arguments, paths, or review reasons.
@@ -357,7 +357,7 @@ export function projectSharedConversationEvent(
       return {
         kind: "tool.state",
         state: event.cancelled ? "cancelled" : event.isError ? "failed" : "completed",
-        ...(event.isError && !event.cancelled && event.hostDenial === "headless-host-rule-required" ? { hostDenial: event.hostDenial } : {}),
+        ...(event.isError && !event.cancelled && event.hostDenial !== undefined ? { hostDenial: event.hostDenial } : {}),
       };
     case "tool.output.delta":
       // Owner-only: command output never crosses the shared projection, and

@@ -101,6 +101,48 @@ describe("Work Board — 확인 필요 stack", () => {
     expect(screen.getByTestId("work-approvals-tool-note")).toBeTruthy();
   });
 
+  it("lifts the card on the signal halo, sinks the queue into grip-less pending slots and states the average wait", async () => {
+    const { api } = stubApi([routine(), proposal()]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));
+    const head = await screen.findByTestId("work-approval-head");
+    const headClasses = head.className.split(/\s+/);
+    expect(headClasses).toContain("shadow-[var(--depth-plane),var(--signal-halo)]");
+    // No border and no resting ring: the focus ring is the card's only ring.
+    expect(headClasses.filter((token) => /^(?:border|ring|shadow-e)/.test(token))).toEqual([]);
+    expect(head.getAttribute("data-signal")).toBe("approval");
+    const row = screen.getByTestId("work-approval-row");
+    expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-sink-soft", "shadow-(--depth-sink-soft)"]));
+    expect(row.getAttribute("data-depth")).toBe("sink-soft");
+    expect(row.getAttribute("data-depth-role")).toBe("pending");
+    // The slot alone marks the wait: no drag grip on rows that do not drag.
+    expect(within(row).queryByTestId("work-approval-row-grip")).toBeNull();
+    expect(row.querySelector("svg.lucide-grip-vertical")).toBeNull();
+    // The queued failed routine keeps its danger bar and a solid danger chip; the other kinds are plain words. No chip
+    // draws a foreground edge.
+    expect(row.className).toContain("border-l-destructive");
+    const routineChip = within(row).getByTestId("work-approval-kind").className.split(/\s+/);
+    expect(routineChip).toEqual(expect.arrayContaining(["bg-destructive", "text-destructive-foreground"]));
+    expect(routineChip.filter((token) => token.includes("/"))).toEqual([]);
+    const headChip = within(head).getByTestId("work-approval-kind").className;
+    expect(headChip).not.toMatch(/border-primary/);
+    expect(headChip.split(/\s+/).filter((token) => token.startsWith("bg-"))).toEqual([]);
+    expect(screen.getByTestId("work-approvals-average-wait").textContent).toMatch(/^평균 대기 \d+(?:분|시간|일)$|^평균 대기 1분 미만$/);
+    expect(screen.getByTestId("work-approvals-footer").textContent).toContain(screen.getByTestId("work-approvals-keyboard-legend").textContent);
+    // The total is the filled signal badge, named in words.
+    const count = screen.getByTestId("work-approvals-count");
+    expect(count.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-signal-fill", "text-signal-foreground"]));
+    expect(count.getAttribute("data-signal")).toBe("approval");
+    expect(count.getAttribute("aria-label")).toBe("확인 필요 2");
+  });
+
+  it("leaves the average wait out when no listed item carries an arrival time", async () => {
+    const { api } = stubApi([routine({ arrivedAt: null })]);
+    render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));
+    await screen.findByTestId("work-approval-head");
+    expect(screen.queryByTestId("work-approvals-average-wait")).toBeNull();
+    expect(screen.getByTestId("work-approvals-footer").textContent).toBe(screen.getByTestId("work-approvals-keyboard-legend").textContent);
+  });
+
   it("names a briefing proposal as the briefing's, not a plugin's", async () => {
     const { api } = stubApi([proposal({ proposalId: "ave.briefing:follow-up:abc", pluginLabel: "Briefing" })]);
     render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));

@@ -24,7 +24,7 @@ vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => imp
 
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
-import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
@@ -107,6 +107,8 @@ import type { TerminalObservedCommand } from "../../shared/agent-observation.js"
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
+import * as childProcess from "node:child_process";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
 import * as hostGitProbe from "../../shared/host-git-probe.js";
@@ -294,9 +296,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it.skipIf(ORIGINAL_PLATFORM !== "win32").each([
-    { scenario: "reuses the saved prefix only with verified NTFS identity", refused: false },
-    { scenario: "asks again after the launch guard refuses", refused: true },
-  ])("saves the executable from the approval card and $scenario", async ({ refused }) => {
+    { scenario: "reuses the saved prefix headless", pattern: "GitBashPrefix(sort -r)", command: "sort -r -f", headless: true, refused: false },
+    { scenario: "reuses the saved exact rule headless", pattern: "GitBash(sort -r)", command: "sort -r", headless: true, refused: false },
+    { scenario: "asks again after the launch guard refuses", pattern: "GitBashPrefix(sort -r)", command: "sort -r -f", headless: false, refused: true },
+  ])("saves the executable from the approval card and $scenario", async ({ pattern, command, headless, refused }) => {
     partialWindowsSandbox();
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
@@ -318,7 +321,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const tool = new BashTool();
     const registry = new ToolRegistry();
     registry.register(tool);
-    vi.spyOn(tool, "execute").mockImplementation(async (_input, ctx) => {
+    const executeShell = vi.spyOn(tool, "execute").mockImplementation(async (_input, ctx) => {
       execute(ctx);
       return refused && execute.mock.calls.length === 2
         ? markShellExecutableRefusal({ output: "Executable changed", isError: true }) : { output: "executed", isError: false };
@@ -340,7 +343,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           if (snapshot === null) throw new Error("Approval request snapshot is missing");
           const token = gate.beginApprovalRuleSave(request.id, manager.getPolicyEpoch());
           const saved = await saveApprovalCardRule(snapshot,
-            { action: "allow", scope: "project", pattern: "GitBashPrefix(sort -r)" },
+            { action: "allow", scope: "project", pattern },
             { decision: "allow", scope: "persistent", displayedVerdictAtApproval: snapshot.verdictAtApproval }, manager);
           saves.push(saved);
           gate.completeApprovalRuleSave(token, manager.getPolicyEpoch(), saved.ok ? saved.scope : undefined);
@@ -352,25 +355,106 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const gate = new ApprovalGate(webContents as never);
     try {
       const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
-      const run = (id: string, command: string) => executor.executeAll([{ id, name: "bash", input: { command } }], {
-        sessionId: id, executionCwd: project, permissionContext: permissionContext(),
+      const onToolEnd = vi.fn();
+      const run = (id: string, command: string, context: Parameters<typeof permissionContext>[0] = {}) => executor.executeAll([{ id, name: "bash", input: { command } }], {
+        sessionId: id, executionCwd: project, permissionContext: permissionContext(context), callbacks: { onToolEnd },
       });
+      if (headless) {
+        const [missing] = await run("missing-rule", command, { headless: true });
+        expect.soft(missing).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+        expect.soft(onToolEnd).toHaveBeenCalledExactlyOnceWith("bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true,
+          expect.objectContaining({ hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE }), undefined, expect.any(Number));
+        expect(cards).toHaveLength(0);
+        expect(execute).not.toHaveBeenCalled();
+      }
+      if (headless && pattern.startsWith("GitBashPrefix")) {
+        for (const mode of ["allow", "auto"] as const) {
+          manager.setMode(mode);
+          const [blocked] = await run(mode, command, { headless: true });
+          expect(blocked).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+        }
+        manager.setMode("strict");
+        manager.addSessionRule("conversation-allow", "Bash(sort *)");
+        const [conversation] = await run("conversation-allow", command, { headless: true });
+        expect(conversation).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+        await manager.addAlwaysAllowedPersist("bash", "write");
+        const [remembered] = await run("remembered-approval", command, { headless: true });
+        expect(remembered).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+        expect(execute).not.toHaveBeenCalled();
+        expect(cards).toHaveLength(0);
+      }
       const [approved] = await run("approve-shell", "sort -r");
       expect(saves).toEqual([expect.objectContaining({ ok: true, scope: "project" })]);
       expect(approved?.is_error).toBeUndefined();
-      const [reused] = await run("reuse-shell", "sort -r -f");
+      const [reused] = await run("reuse-shell", command, { headless });
       expect(reused?.is_error).toBe(refused ? true : undefined);
       expect(cards).toHaveLength(refused ? 2 : 1);
       if (refused) expect(cards[1]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
       expect(saves).toHaveLength(1);
       expect(execute).toHaveBeenCalledTimes(2);
 
+      if (headless && pattern.startsWith("GitBashPrefix")) {
+        const blockedCases = [
+          { id: "secret", command: "sort -r .env" },
+          { id: "ave-home", command: "sort -r .ave/settings.json" },
+          { id: "protected-name", command: "sort -r > .git/config" },
+          { id: "outside-project", command: "sort -r ../outside.txt" },
+          { id: "critical-delete", command: "sort -r; rm -rf .git" },
+          { id: "builtin", command: "printf ready" },
+          { id: "other-code", command: "command sort -r" },
+          { id: "other-principal", context: { otherPrincipal: true } },
+          { id: "agent-message", context: { trustOrigin: "agent-message" } },
+          { id: "tailnet", context: { trustOrigin: "tailnet-surface" } },
+          { id: "bridge", context: { trustOrigin: "platform-bridge" } },
+          { id: "owner-unattended", context: { ownerUnattended: true } },
+          { id: "remote", context: { remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
+        ] as const;
+        for (const entry of blockedCases) {
+          const [blocked] = await run(entry.id, "command" in entry ? entry.command : command,
+            { headless: true, ...("context" in entry ? entry.context : {}) });
+          expect(blocked?.is_error, entry.id).toBe(true);
+        }
+        const stageId = "template-stage";
+        registerUnattendedStage(stageId, {
+          runKey: "run", stageId: "stage", workspaceRoot: project, isolation: { proven: true },
+          envelope: {
+            tools: ["bash"], readRoots: [], writePaths: [], commands: [command], network: [],
+            mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [],
+            outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 },
+          },
+        });
+        try {
+          const [stage] = await turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true },
+            () => run(stageId, command, { headless: true }));
+          expect(stage?.is_error).toBe(true);
+        } finally {
+          endUnattendedStage(stageId);
+        }
+        for (const action of ["ask", "deny"] as const) {
+          const competingRule = { pattern: "Bash(sort -r *)", action };
+          await manager.addRulePersist(competingRule, { kind: "user" });
+          try {
+            const [blocked] = await run(action, command, { headless: true });
+            expect(blocked?.is_error, action).toBe(true);
+          } finally {
+            await manager.removeRulePersist(competingRule, { kind: "user" });
+          }
+        }
+        expect(cards).toHaveLength(1);
+        expect(execute).toHaveBeenCalledTimes(2);
+      }
+
       if (!refused) {
         const pin = windowsPathFacts.pinWindowsPaths;
         const lookup = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
           pin(paths, options).map((facts, index) => paths[index] === executable ? { ...facts, fileSystemName: "ReFS" } : facts));
         try {
-          const [denied] = await run("require-local-approval", "sort -r -f");
+          if (headless) {
+            const [denied] = await run("unverified-ntfs", command, { headless: true });
+            expect(denied?.is_error).toBe(true);
+            expect(execute).toHaveBeenCalledTimes(2);
+          }
+          const [denied] = await run("require-local-approval", command);
           expect(lookup).toHaveBeenCalledWith([executable]);
           expect(denied?.is_error).toBe(true);
           expect(execute).toHaveBeenCalledTimes(2);
@@ -381,6 +465,39 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain("NTFS");
         } finally {
           lookup.mockRestore();
+        }
+      }
+      if (headless) {
+        writeFileSync(executable, "changed executable");
+        const [changed] = await run("changed-executable-hash", command, { headless: true });
+        expect(changed?.is_error).toBe(true);
+        expect(execute).toHaveBeenCalledTimes(2);
+        writeFileSync(executable, "fixture");
+
+        setAveHomePrivacyAtBoot({ enforcement: "none", home: testRoot, category: "read-back-failed", reason: "fixture" });
+        const [unverified] = await run("unverified-home", command, { headless: true });
+        expect(unverified?.is_error).toBe(true);
+        expect(execute).toHaveBeenCalledTimes(2);
+        setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: testRoot, sid: "S-1-5-21-1" });
+
+        // Exercise the real tool and launch handoff, then intercept process creation.
+        executeShell.mockRestore();
+        const spawnFailure = "fixture stopped process creation";
+        const originalSpawn = childProcess.spawn;
+        const spawn = vi.spyOn(childProcess, "spawn");
+        spawn.mockImplementation((file, args, options) => {
+          if (file === interpreter || Array.isArray(args) && args.includes(interpreter)) throw new Error(spawnFailure);
+          return originalSpawn(file, args, options);
+        });
+        try {
+          const context = pattern.startsWith("GitBashPrefix")
+            ? { headless: true } as const : { approvalSurface: "unavailable" } as const;
+          const [attempted] = await run("headless-spawn", command, context);
+          expect(attempted?.content).toContain(spawnFailure);
+          expect(spawn.mock.calls.filter(([file, args]) => file === interpreter || Array.isArray(args) && args.includes(interpreter))).toHaveLength(1);
+          expect(cards).toHaveLength(2);
+        } finally {
+          spawn.mockRestore();
         }
       }
     } finally {

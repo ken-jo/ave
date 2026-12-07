@@ -53,6 +53,7 @@ import type {
   TrustOriginWithUnknown,
 } from "../shared/chat-origin.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import type {
   HostShellExecutionPermitBinding,
@@ -1763,7 +1764,8 @@ export class ApprovalGate {
     }
     const executionPlanAudit = boundExecutionPlan ?? suppliedExecutionPlan;
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
-    if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless || req.ownerUnattended ||
+    if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
+        (ownerUnattended || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true) && !this.hasToolApprovalRecipient(req.sessionId) ||
         remoteControllerAuthority !== undefined || req.trustOrigin === "tailnet-surface" || req.trustOrigin === "platform-bridge")) {
       return rejectBeforeAnswer(NO_APPROVER_MESSAGE, request, executionPlanAudit);
     }

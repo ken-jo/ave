@@ -14,7 +14,7 @@ const mark = <svg data-testid="mark" aria-hidden="true" />;
 /** The owner's mapping (DESIGN.md, "Agent status slot"): what each state draws in the square and in its corner. */
 const TABLE: ReadonlyArray<{ badge: AgentStatusBadge | null; tone: string | null; label: string | null }> = [
   { badge: null, tone: null, label: null },
-  { badge: "waiting", tone: "bg-warning", label: "답변 대기 중" },
+  { badge: "waiting", tone: "bg-signal-fill", label: "답변 대기 중" },
   { badge: "blocked", tone: "bg-destructive", label: "막힘" },
   { badge: "error", tone: "bg-destructive", label: "오류" },
   { badge: "exited", tone: "bg-muted-foreground", label: "중지됨" },
@@ -63,14 +63,24 @@ describe("AgentStatusGlyph — the state-to-rendering table", () => {
         expect(badge.getAttribute("aria-label")).toBe(row.label);
         expect(badge.getAttribute("title")).toBe(row.label);
         expect(agentStatusLabels(t, working, row.badge)).toEqual(working ? ["작업 중", row.label] : [row.label]);
+        // Only "needs you" is the signal, and it says so; blocked, error and exited keep their status tones and cut-out ring.
+        if (row.badge === "waiting") {
+          expect(badge.getAttribute("data-signal")).toBe("answer");
+          expect(badge.className).toContain("shadow-(--signal-dot-ring)");
+          expect(badge.className).not.toMatch(/\bring-/);
+        } else {
+          expect(badge.hasAttribute("data-signal")).toBe(false);
+          expect(badge.className).toContain("ring-2 ring-card");
+        }
       });
     }
   }
 
-  it("warning belongs to waiting alone", () => {
+  it("the signal belongs to waiting alone, and no state is drawn in the approval colour", () => {
     for (const row of TABLE) {
-      if (row.badge === "waiting" || row.badge === null) continue;
       expect(row.tone).not.toBe("bg-warning");
+      if (row.badge === "waiting" || row.badge === null) continue;
+      expect(row.tone).not.toContain("signal");
     }
   });
 
@@ -116,17 +126,19 @@ describe("the shared status dot", () => {
     );
     const control = screen.getByTestId("control");
     expect(control.className).toContain("h-[9px] w-[9px]");
-    expect(control.className).toContain("bg-warning");
+    expect(control.className).toContain("bg-signal-fill");
+    expect(control.getAttribute("data-signal")).toBe("answer");
     expect(control.className).toContain("pointer-events-none absolute right-0.5 top-0.5");
     expect(control.getAttribute("aria-label")).toBe("답변 대기 중");
     expect(screen.getByTestId("inline").className).not.toContain("absolute");
   });
 
-  it("draws the terminal's unread notice as the same dot in primary, with the message as its tooltip", () => {
+  it("draws a terminal that asked for the user as the same signal dot, with the message as its tooltip", () => {
     render(<TerminalAttentionDot testId="term" message="build done" />);
     const dot = screen.getByTestId("term");
     expect(dot.className).toContain("h-[9px] w-[9px]");
-    expect(dot.className).toContain("bg-primary");
+    expect(dot.className).toContain("bg-signal-fill shadow-(--signal-dot-ring)");
+    expect(dot.getAttribute("data-signal")).toBe("terminal");
     expect(dot.getAttribute("aria-label")).toBe(t("mainPanels.terminalUnread"));
     expect(dot.getAttribute("title")).toBe(`${t("mainPanels.terminalUnread")}: build done`);
   });

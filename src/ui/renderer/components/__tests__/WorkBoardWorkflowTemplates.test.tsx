@@ -169,6 +169,47 @@ it("creates and launches a board item in one request with the displayed template
   expect(run.getByRole("list", { name: t("workflowTemplates.stageGraph") })).toHaveTextContent("Gather sources");
 });
 
+it("lists, offers and launches a project template whose stored root the board spells another way", async () => {
+  // The host keeps a project in its registry spelling; the board's project list may spell the same folder otherwise.
+  const registry = `${project.projectRoot}/`;
+  const scoped = { ...template, scope: { kind: "project" as const, projectRoot: registry } };
+  const { api } = mount([], [scoped]);
+  api.getWorkflowTemplate.mockResolvedValue({ ok: true, value: { template: scoped, versions: [older, version] } });
+  api.addWorkBoardItem.mockResolvedValue({ status: "created", itemId: 8, item: { ...item, ...project, projectRoot: registry } });
+  const library = await templates();
+  fireEvent.click(await library.findByRole("button", { name: template.name }));
+  fireEvent.click(await library.findByRole("button", { name: t("workflowTemplates.startRun") }));
+  expect(library.getByLabelText(t("workflowTemplates.scope"))).toHaveValue(project.projectRoot);
+  fireEvent.change(library.getByLabelText(t("workflowTemplates.workTitle")), { target: { value: "Wednesday report" } });
+  fireEvent.click(library.getByRole("button", { name: t("workflowTemplates.createAndRun") }));
+  await screen.findByRole("dialog", { name: "Wednesday report" });
+  expect(screen.queryByText(t("workflowTemplates.runFailed"))).toBeNull();
+});
+
+it("keeps templates for a distinct POSIX project out of the selected project's library", async () => {
+  const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  try {
+    const other = { ...template, scope: { kind: "project" as const, projectRoot: "/workspace\\Report" } };
+    const { api } = mount([], [other]);
+    const library = await templates();
+    await vi.waitFor(() => expect(api.listWorkflowTemplates).toHaveBeenCalled());
+    expect(library.queryByRole("button", { name: template.name })).toBeNull();
+  } finally {
+    platform.mockRestore();
+  }
+});
+
+it("says why the host refused to add the launched item", async () => {
+  const { api } = mount();
+  api.addWorkBoardItem.mockResolvedValue({ status: "invalid", reason: "invalid-input" } as never);
+  const library = await templates();
+  fireEvent.click(await library.findByRole("button", { name: template.name }));
+  fireEvent.click(await library.findByRole("button", { name: t("workflowTemplates.startRun") }));
+  fireEvent.change(library.getByLabelText(t("workflowTemplates.workTitle")), { target: { value: "Wednesday report" } });
+  fireEvent.click(library.getByRole("button", { name: t("workflowTemplates.createAndRun") }));
+  expect(await library.findByRole("alert")).toHaveTextContent(t("workflowTemplates.addFailedWithReason", { reason: t("reasonCodes.invalid-input") }));
+});
+
 it("asks to open the target project before attaching a cross-project launch", async () => {
   const target = { projectRoot: "/workspace/other", projectName: "Other workspace" };
   const { api, openProject } = mount([], [template], [], [project, target]);
@@ -581,7 +622,8 @@ it("shows the review waiting chip when a template run parks at a human gate", as
   finish({ itemId: item.id, status: "awaiting_approval", at });
   const chip = await screen.findByTestId("work-board-live-chip");
   expect(chip).toHaveAttribute("data-state", "awaiting-review");
-  expect(chip).toHaveClass("text-warning");
+  expect(chip).toHaveClass("bg-signal-wash", "text-foreground");
+  expect(chip).toHaveAttribute("data-signal", "approval");
   expect(chip).toHaveTextContent(t("workBoard.liveChipAwaitingReview"));
   expect(chip).not.toHaveTextContent(t("workBoard.liveChipExecuting"));
 });

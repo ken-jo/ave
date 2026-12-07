@@ -211,12 +211,15 @@ describe("PaneFrame", () => {
     expect(frame().className).not.toContain("inset-ring");
   });
 
-  it("rings attention on a pane shown alone as well as among several", () => {
+  it("haloes attention on a pane shown alone as well as among several, with no ring of its own", () => {
     for (const amongSeveral of [false, true]) {
       const view = render(pane({ attention: "build done", amongSeveral }));
       const frame = view.container.querySelector('[data-testid="pane"]');
       if (!frame) throw new Error("Expected pane frame");
-      expect(frame.className.split(/\s+/)).toEqual(expect.arrayContaining(["inset-ring", "inset-ring-primary", "ring-2"]));
+      const cls = frame.className.split(/\s+/);
+      expect(cls).toContain("shadow-[var(--depth-frost-edge),var(--signal-halo-gap)]");
+      expect(cls).not.toContain("shadow-(--depth-frost-edge)");
+      expect(cls.filter((token) => /^(?:inset-)?ring/.test(token))).toEqual([]);
       view.unmount();
     }
   });
@@ -243,20 +246,28 @@ describe("PaneFrame", () => {
     }
   });
 
-  it("rings a pane whose content asks for attention, over focus, and names the request in the header", () => {
-    const view = render(pane({ focused: true, attention: "build done", meta: { text: "app", title: "/repo/app" } }));
+  it("haloes a pane whose content asks for attention, keeps the focus cue, and names the request in the header", () => {
+    const view = render(pane({ focused: true, amongSeveral: true, attention: "build done", meta: { text: "app", title: "/repo/app" } }));
     const frame = view.container.querySelector('[data-testid="pane"]')!;
     expect(frame.getAttribute("data-attention")).toBe("true");
-    expect(frame.className).toContain("ring-2");
-    expect(frame.className).not.toContain("border-primary/(--opacity-half)");
+    expect(frame.className).toContain("var(--signal-halo-gap)");
+    expect(frame.className).not.toContain("ring-2");
+    // Focus still has its own quiet inner cue; the halo is a glow in the shadow slot, not on it.
+    expect(frame.className).toContain("inset-ring-primary/(--opacity-soft)");
     expect(view.container.querySelector("h2")!.getAttribute("title")).toBe("build done");
+    // Never the colour alone: a worded signal cue in the header.
+    const cue = screen.getByTestId("pane-attention");
+    expect(cue.getAttribute("data-signal")).toBe("terminal");
+    expect(cue.textContent).toBe("확인 요청");
+    expect(cue.getAttribute("title")).toBe("build done");
     const meta = screen.getByTestId("pane-header-meta");
     expect(meta.textContent).toBe("app");
     expect(meta.getAttribute("title")).toBe("/repo/app");
 
     view.rerender(pane({ focused: true }));
     expect(frame.getAttribute("data-attention")).toBeNull();
-    expect(frame.className).not.toContain("ring-2");
+    expect(frame.className).not.toContain("signal-halo");
+    expect(screen.queryByTestId("pane-attention")).toBeNull();
     expect(screen.queryByTestId("pane-header-meta")).toBeNull();
   });
 

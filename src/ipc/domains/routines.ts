@@ -80,10 +80,10 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
           (owningChatId === undefined ? sessionId : owningChatId) === targetSessionId);
         const ownsLatestFire = runs.some(({ firedAt }) => firedAt === routine.lastFiredAt);
         const ownsFailure = runs.some(({ firedAt }) => firedAt === routine.lastFailure?.firedAt);
-        const { lastFiredAt, lastSkippedReason, lastRoutineSessionId, lastFailure, ...details } = routine;
+        const { lastFiredAt, oneShotSlotConsumed, lastSkippedReason, lastRoutineSessionId, lastFailure, ...details } = routine;
         return {
           ...details, runs,
-          ...(ownsLatestFire ? { lastFiredAt, lastSkippedReason, lastRoutineSessionId } : {}),
+          ...(ownsLatestFire ? { lastFiredAt, ...(oneShotSlotConsumed === undefined ? {} : { oneShotSlotConsumed }), lastSkippedReason, lastRoutineSessionId } : {}),
           ...(ownsFailure ? { lastFailure } : {}),
         };
       });

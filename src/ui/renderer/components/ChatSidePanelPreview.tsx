@@ -91,9 +91,10 @@ export function tabIcon(kind: WorkspaceTabKind): LucideIcon {
   }
 }
 
+/** A target's status word. Running is activity, drawn in the neutral working tone and never warning (docs/DESIGN.md,
+ * "Agent status slot"); only an error takes a status colour. */
 export function statusTone(status: ChatPreviewTarget["status"] | WorkspaceFileItem["status"]): string {
   if (status === "error") return "text-destructive";
-  if (status === "running") return "text-warning";
   return "text-muted-foreground";
 }
 

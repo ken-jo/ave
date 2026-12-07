@@ -1949,13 +1949,13 @@ describe("ChatSidePanel", () => {
     expect(slot().getAttribute("data-agent-status")).toBe("working");
     const badge = screen.getByTestId("chat-side-panel-tab-side-chat-pending-answer");
     expect(slot().contains(badge)).toBe(true);
-    expect(badge.className).toContain("bg-warning");
+    expect(badge.className).toContain("bg-signal-fill");
     expect(badge.getAttribute("title")).toBe("답변 대기 중");
   });
 
   it.each([
     { status: "running", working: true, badge: null, label: "실행 중", tone: "text-muted-foreground" },
-    { status: "waiting", working: false, badge: "waiting", label: "대기 중", tone: "text-warning" },
+    { status: "waiting", working: false, badge: "waiting", label: "대기 중", tone: "text-signal" },
     { status: "error", working: false, badge: "error", label: "오류", tone: "text-destructive" },
     { status: "interrupted", working: false, badge: "exited", label: "중단됨", tone: "text-muted-foreground" },
     { status: "done", working: false, badge: null, label: "완료", tone: "text-muted-foreground" },
@@ -1974,8 +1974,8 @@ describe("ChatSidePanel", () => {
     // The status text names the state, so the slot stays out of the accessible name.
     expect(slot.getAttribute("aria-hidden")).toBe("true");
     expect(within(row).getByText(label).className).toContain(tone);
-    // Warning is "needs your answer" only: a running agent never draws in it.
-    if (status === "running") expect(row.innerHTML).not.toContain("text-warning");
+    // The signal is "needs your answer" only, and warning is no agent state: a running agent draws in neither.
+    if (status === "running") expect(row.innerHTML).not.toMatch(/text-signal|text-warning/);
   });
 
   it("subagent tab: renders a localized status label, not the raw enum", () => {
@@ -2009,7 +2009,7 @@ describe("ChatSidePanel", () => {
     fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("subagent")));
     const row = screen.getByTestId("chat-side-panel-subagent-row");
     expect(row.textContent).toContain("대기 중");
-    expect(within(row).getByText("대기 중").className).toContain("text-warning");
+    expect(within(row).getByText("대기 중").className).toContain("text-signal");
     expect(row.textContent).not.toContain("완료");
     expect(row.textContent).not.toContain("waiting");
   });

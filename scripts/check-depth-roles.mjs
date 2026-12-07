@@ -57,12 +57,33 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "decision",
     [`${RENDERER}/WorkBoardPanel.tsx`]: "decision",
     [`${RENDERER}/PaneFrame.tsx`]: "decision",
+    // The approval card at the top of the stack; the queued rows behind it are pending slots.
+    [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "decision",
   },
   // The signal colours and the dot ring: the dot, badge, pill and text of an item that needs you.
   signal: {
     [`${RENDERER}/chat-surface.ts`]: "needs-you",
     [`${RENDERER}/WorkBoardPanel.tsx`]: "needs-you",
     [`${RENDERER}/PaneFrame.tsx`]: "needs-you",
+    // The shared status dot's "needs you" tone: the pending-answer dot and a terminal that asked for the user.
+    [`${RENDERER}/PendingAnswerDot.tsx`]: "needs-you",
+    // A terminal row's notice in the sidebar.
+    [`${RENDERER}/sidebar/SurfaceRow.tsx`]: "needs-you",
+    // A run waiting on its plan or a tool approval.
+    [`${RENDERER}/work-board/LiveRunPanel.tsx`]: "needs-you",
+    // A sub-agent waiting on its answer, and a side-chat target waiting on an approval.
+    [`${RENDERER}/ChatSidePanel.tsx`]: "needs-you",
+    [`${RENDERER}/ChatSidePanelLayout.tsx`]: "needs-you",
+    // The hover card's "awaiting your answer" pill.
+    [`${RENDERER}/SidebarPreview.tsx`]: "needs-you",
+    // The band above the composer naming the tools that wait on an approval, and the queue it holds.
+    [`${RENDERER}/ChatComposerDock.tsx`]: "needs-you",
+    [`${RENDERER}/MessageQueuePanel.tsx`]: "needs-you",
+    // The count badges of what waits on the user: a conversation's pending suggestions and the approval stack's total.
+    [`${RENDERER}/sidebar/ProjectTree.tsx`]: "needs-you",
+    [`${RENDERER}/work-approvals/WorkApprovalStack.tsx`]: "needs-you",
+    // The review step's question still unanswered.
+    [`${RENDERER}/AskUserQuestionCard.tsx`]: "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",
@@ -88,7 +109,7 @@ const PRESS_UTILITY = { raise: /\.ave-press\b/, sink: /\.ave-press\b[^,{]*:activ
 // Every gated name and the ROLE_MAP key it belongs to; `ink` has no key and is read only by the token source.
 const NAMES = {
   "depth-sink-soft": "sink-soft", "depth-sink": "sink", "depth-raise": "raise", "depth-primary": "primary",
-  "depth-frost-edge": "frost-edge", "signal-halo": "signal-halo", "signal-dot-ring": "signal",
+  "depth-frost-edge": "frost-edge", "signal-halo-gap": "signal-halo", "signal-halo": "signal-halo", "signal-dot-ring": "signal",
   "sink-soft": "sink-soft", "canvas-sink": "sink", sink: "sink", "raise-top": "raise", "raise-bottom": "raise", "selection-plate": "raise",
   "surface-main": "surface-main", canvas: "canvas",
   "glass-signal-foreground": "signal", "glass-signal-fill": "signal", "glass-signal": "signal",
@@ -96,8 +117,8 @@ const NAMES = {
   "shadow-ink": "ink", "depth-lip": "ink", "depth-edge-ink": "ink",
 };
 const NAME_ALTERNATION = `${Object.keys(NAMES).sort((a, b) => b.length - a.length).join("|")}|depth-a-[a-z-]+`;
-const COLOUR_NAMES = Object.keys(NAMES).filter((name) => !/^depth-|^shadow-ink$|^signal-halo$|^signal-dot-ring$/.test(name));
-const SHADOW_NAMES = Object.keys(NAMES).filter((name) => /^depth-(?:sink|raise|primary|frost)|^signal-halo$|^signal-dot-ring$/.test(name));
+const COLOUR_NAMES = Object.keys(NAMES).filter((name) => !/^depth-|^shadow-ink$|^signal-halo(?:-gap)?$|^signal-dot-ring$/.test(name));
+const SHADOW_NAMES = Object.keys(NAMES).filter((name) => /^depth-(?:sink|raise|primary|frost)|^signal-halo(?:-gap)?$|^signal-dot-ring$/.test(name));
 const longestFirst = (names) => [...names].sort((a, b) => b.length - a.length).join("|");
 const UTILITY = "bg|from|via|to|text|border|border-[xytrblse]|ring|ring-offset|outline|divide|fill|stroke|decoration|caret|accent|placeholder";
 // `--sink`/`--depth-sink` in a stylesheet; `var(--x)`, `hsl(var(--x))` and `shadow-(--x)` in any file (a bare `"--signal"`

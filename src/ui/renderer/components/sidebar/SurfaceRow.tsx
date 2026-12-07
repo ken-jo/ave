@@ -133,11 +133,13 @@ export function SurfaceRow({
         <span
           className={[
             "flex shrink-0 items-center gap-1 pr-1 text-tiny group-hover:hidden group-focus-within:hidden",
-            status.tone === "attention" ? "text-warning" : "text-muted-foreground",
+            status.tone === "attention" ? "text-signal" : "text-muted-foreground",
           ].join(" ")}
           data-testid={`sidebar-surface-status-${surface.tabId}`}
+          // A terminal that asked for the user is "needs you": the signal dot with its words (docs/DESIGN.md, Signal).
+          data-signal={status.tone === "attention" ? "terminal" : undefined}
         >
-          {status.tone === "attention" ? <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" /> : null}
+          {status.tone === "attention" ? <span className="h-1.5 w-1.5 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" aria-hidden="true" /> : null}
           {status.text}
         </span>
       ) : null}

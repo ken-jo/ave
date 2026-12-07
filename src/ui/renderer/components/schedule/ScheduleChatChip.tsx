@@ -317,7 +317,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
           <ScheduleRunIcon status="failed" />
           <span>
             {t("schedulePanel.previousFailure", { when: formatMediumDateTime(previousFailure.firedAt) })}{" "}
-            {previousFailure.kind === "error" ? previousFailure.reason : t("schedulePanel.lastRunTimedOut")}
+            {previousFailure.kind === "error" ? reasonText(previousFailure.reason) ?? previousFailure.reason : t("schedulePanel.lastRunTimedOut")}
           </span>
         </div>
       )}

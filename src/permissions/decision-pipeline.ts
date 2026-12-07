@@ -14,6 +14,8 @@ export interface PermissionDecisionRequest {
   tool: { name: string; source: ToolSource; kind: ToolCategory | "mcp" | "file-write"; readOnlyHint?: boolean };
   mode: "strict" | "default" | "auto" | "allow";
   headless: boolean;
+  // A headless Git Bash route with verified home privacy can report a missing saved rule.
+  headlessGitBashHost?: true;
   unattended?: UnattendedStageEntry;
   unattendedEffect?: ToolEffectEvidence;
   unattendedInputSummary?: string;
@@ -140,13 +142,20 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.unattended) return decideUnattended(request);
   if (request.floor) {
-    if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
-    if (request.floor.code === "sandbox-unavailable" && request.rules?.gitBashHostRule !== undefined &&
-      request.competingFloor === undefined && request.rules.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun &&
+    if (request.floor.code === "sandbox-unavailable" && request.competingFloor === undefined &&
+      request.rules?.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun &&
       !request.exfiltration && !request.secretRead && request.automationPause === undefined) {
-      return { outcome: "allow", reasonCode: GIT_BASH_HOST_RULE_REASON_CODE,
-        reason: `Saved project rule ${request.rules.gitBashHostRule} allows this command outside the sandbox.` };
+      const savedRule = request.rules?.gitBashHostRule;
+      const headlessHostEligible = !request.userOwnedSurface && !request.agentBrowser;
+      if (savedRule !== undefined && (!request.headless || headlessHostEligible)) {
+        return { outcome: "allow", reasonCode: GIT_BASH_HOST_RULE_REASON_CODE,
+          reason: `Saved project rule ${savedRule} allows this command outside the sandbox.` };
+      }
+      if (request.headless && request.headlessGitBashHost && headlessHostEligible) {
+        return { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE };
+      }
     }
+    if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (request.floor.code === "sandbox-unavailable" && request.competingFloor === undefined && request.rules?.ask === undefined &&
       request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration && !request.secretRead && request.automationPause === undefined) {
       if (request.inProjectReadOnly) {

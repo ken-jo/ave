@@ -56,7 +56,8 @@ describe("sidebar preview cards", () => {
     const { rerender } = render(<SidebarPreviewCard id="conversation" preview={{ ...conversation, waiting: true }} />);
     const pill = screen.getByTestId("sidebar-preview-waiting");
     expect(pill.textContent).toMatch(/Awaiting your answer|답변 대기 중/);
-    expect(pill.className).toContain("text-warning");
+    expect(pill.className.split(" ")).toEqual(expect.arrayContaining(["bg-signal-wash", "text-foreground"]));
+    expect(pill.getAttribute("data-signal")).toBe("answer");
     rerender(<SidebarPreviewCard id="conversation" preview={conversation} />);
     expect(screen.queryByTestId("sidebar-preview-waiting")).toBeNull();
   });

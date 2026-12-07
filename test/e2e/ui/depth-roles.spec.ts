@@ -15,7 +15,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
-  buildLlmSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron,
+  applyScheme, buildLlmSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron,
   type SeededElectronContext,
 } from "./seeded-electron.js";
 import { sendRendererEvent } from "./renderer-events.js";
@@ -55,12 +55,6 @@ async function launch(): Promise<SeededElectronContext> {
   await setWindowSize(context.app, 1280, 800);
   await context.page.getByTestId("composer-textarea").first().waitFor({ timeout: 60_000 });
   return context;
-}
-
-async function applyScheme(page: Page, mode: "light" | "dark", scheme: string): Promise<void> {
-  await page.evaluate(({ mode, scheme }) => (window as unknown as { aveApi: { updateSettings(patch: unknown): Promise<unknown> } })
-    .aveApi.updateSettings({ appearance: { mode, [mode === "dark" ? "darkScheme" : "lightScheme"]: scheme } }), { mode, scheme });
-  await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-scheme"))).toBe(scheme);
 }
 
 /** Runs the census in the page; returns the offenders of a, b, c and e. */

@@ -714,6 +714,9 @@ function toEventMessage(
     case "turn.started":
       return statusMessage(event.cursor, "turn-started");
     case "tool.state":
+      if (event.event.state === "failed" && event.event.hostDenial === "no-approver") {
+        return { kind: "text", cursor: event.cursor, text: t("be_executor.headlessNoApprover") };
+      }
       if (event.event.state === "failed" && event.event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
         return { kind: "text", cursor: event.cursor, text: t("be_executor.headlessHostRuleRequired") };
       }

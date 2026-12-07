@@ -81,10 +81,10 @@ import { matchesShortcut, shortcutHint, useShortcutSettings } from "../hooks/use
 const drawsNoCard = (): boolean => false;
 
 /** Status tone for the sub-agent list row badge. */
-/** The label's tone follows the status slot's badge: warning only for "needs your answer", never for a running agent. */
+/** The label's tone follows the status slot's badge: the signal only for "needs your answer", never for a running agent. */
 function subAgentStatusTone(status: SubAgentSpawn["status"]): string {
   if (status === "error") return "text-destructive";
-  if (status === "waiting") return "text-warning";
+  if (status === "waiting") return "text-signal";
   return "text-muted-foreground";
 }
 

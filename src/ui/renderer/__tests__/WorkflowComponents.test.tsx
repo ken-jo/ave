@@ -307,6 +307,44 @@ describe("SessionTasksPanel", () => {
     expect(list.textContent).not.toContain("수정");
   });
 
+  it("draws the task in progress in the neutral working tone, never the warning colour", async () => {
+    const api = fakeApi({
+      listSessionTasks: () =>
+        Promise.resolve([
+          { id: "t1", content: "step 1", status: "pending" },
+          { id: "t2", content: "step 2", status: "in_progress" },
+        ]),
+    });
+    const { container } = render(<SessionTasksPanel api={api} sessionId="session-tasks" />);
+    await screen.findByTestId("session-tasks-panel");
+    await openPanel(container);
+    const list = await screen.findByTestId("session-tasks-list");
+    const row = list.querySelector('[data-status="in_progress"]');
+    if (!row) throw new Error("Expected the in-progress row");
+    const tokens = Array.from(row.querySelectorAll("span")).flatMap((span) => span.className.split(/\s+/));
+    expect(tokens.filter((token) => token.includes("warning"))).toEqual([]);
+    expect(tokens).toEqual(expect.arrayContaining(["bg-muted", "text-foreground", "bg-muted-foreground"]));
+    // Still apart from pending, whose words and dot are muted.
+    const pending = list.querySelector('[data-status="pending"]');
+    expect(Array.from(pending?.querySelectorAll("span") ?? []).flatMap((span) => span.className.split(/\s+/))).not.toContain("text-foreground");
+  });
+
+  it("draws the plan chip in the neutral working tone, closed and open, never the warning colour", async () => {
+    const api = fakeApi({
+      listSessionTasks: () => Promise.resolve([{ id: "t1", content: "step 1", status: "in_progress" }]),
+    });
+    const { container } = render(<SessionTasksPanel api={api} sessionId="session-tasks" />);
+    const chip = await screen.findByTestId("session-tasks-panel");
+    const tokens = () => chip.className.split(/\s+/);
+    expect(tokens()).toContain("text-foreground");
+    expect(tokens().filter((token) => token.includes("warning"))).toEqual([]);
+    expect(tokens()).not.toContain("bg-muted");
+    await openPanel(container);
+    expect(chip.getAttribute("aria-expanded")).toBe("true");
+    expect(tokens()).toContain("bg-muted");
+    expect(tokens().filter((token) => token.includes("warning"))).toEqual([]);
+  });
+
   it("numbers rows from 1 in list order, keeps completed rows listed and struck through, and counts completed/total on the chip", async () => {
     const api = fakeApi({
       listSessionTasks: () => Promise.resolve(completedAndPendingTasks()),
