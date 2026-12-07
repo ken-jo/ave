@@ -124,6 +124,7 @@ import { errorMessage } from "../shared/error-message.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
@@ -2053,9 +2054,14 @@ export class PermissionManager {
       ? unattended?.workspaceRoot ?? context.invocationCwd ?? projectRulesCwd ?? ruleSubject?.cwd : undefined;
     const insideShellProject = containedShellRoot === undefined ? undefined : createProjectMembership(containedShellRoot);
     const additionalShellProjects = insideShellProject !== undefined && !unattended
-      ? sanitizeAllowedDirectories(context.projectDirectories).map(root => createProjectMembership(root)) : [];
-    const isApprovedShellOperand = (path: string): boolean =>
-      insideShellProject?.(path) === true || additionalShellProjects.some(contains => contains(path));
+      // Keep the configured spelling only when the attended allow-list accepts its target.
+      ? (context.projectDirectories ?? []).flatMap(configured =>
+          sanitizeAllowedDirectories([configured]).map(root => ({
+            lexical: createProjectMembership(expandLeadingTilde(configured), () => root),
+            canonical: createProjectMembership(root, () => root),
+          }))) : [];
+    const isApprovedShellOperand = (path: string, spelling: "lexical" | "canonical"): boolean =>
+      insideShellProject?.(path) === true || additionalShellProjects.some(project => project[spelling](path));
     let headlessTargetBlocked = insideShellProject !== undefined && containedShellRoot !== undefined && ruleSubject?.cwd !== undefined &&
       (!insideShellProject(ruleSubject.cwd) || !insideShellProject(resolveShellFilesystemPath(ruleSubject.cwd, containedShellRoot)));
     const activeBrokerGuest = isActiveBrokerGuestSubstrate(context.disposableSubstrate);
@@ -2176,7 +2182,7 @@ export class PermissionManager {
       const evidence = withoutOwnStageFloor(found);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
       if (insideShellProject !== undefined) {
-        headlessTargetBlocked ||= evidence.secret !== null || !isApprovedShellOperand(found.lexical) || !isApprovedShellOperand(found.canonical) ||
+        headlessTargetBlocked ||= evidence.secret !== null || !isApprovedShellOperand(found.lexical, "lexical") || !isApprovedShellOperand(found.canonical, "canonical") ||
           (!ownStagePath(found.lexical, found.runtimePath ?? found.canonical) &&
             [found.lexical, found.canonical].some(path => protectedControlEntryFor(path) !== undefined));
       }

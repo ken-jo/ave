@@ -1,5 +1,5 @@
 import { ok } from "node:assert/strict";
-import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { ApprovalGate } from "../approval-gate.js";
 import { answeredApprovalDecision } from "../../__tests__/support/answering-approval-gate.js";
 import { tmpdir } from "node:os";
@@ -352,14 +352,24 @@ describe("permission manager pipeline integration", () => {
       mkdirSync(root);
       writeFileSync(join(root, "notes.txt"), "fixture");
     }
+    const alias = join(directory, "approved-alias");
+    const otherAlias = join(directory, "other-alias");
+    const escape = join(approved, "escape");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(approved, alias, linkType);
+    symlinkSync(approved, otherAlias, linkType);
+    symlinkSync(outside, escape, linkType);
     const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
-      headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [approved],
+      headless, nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [alias],
       ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
       shellExecution: { runsSandboxed: true, environmentSnapshot: {} },
     });
-    expect(check(approved, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(alias, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(alias, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
     expect(check(approved, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(otherAlias, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     expect(check(outside, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(check(join(alias, "escape"), true)).toMatchObject({ decision: "deny" });
   });
 
   it("asks once for outside writes and accepts the invocation folder approval", () => {
