@@ -476,7 +476,7 @@ describe("RuleBasedRiskClassifier — disposable guest substrate", () => {
     expect(manager.checkDetailed("bash", "builtin", "shell", null, context))
       .toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
     expect(manager.checkDetailed("bash", "builtin", "shell", null, { ...context, headless: true }))
-      .toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+      .toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     manager.setMode("auto");
     const automatic = manager.checkDetailed("bash", "builtin", "shell", null, context);
     expect(automatic).toMatchObject({ decision: "ask", reviewer: { route: "foreground-auto" } });

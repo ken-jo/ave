@@ -2,7 +2,7 @@ import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite
 import { configureHostResources } from "../../main/host-resources.js";
 import { t } from "../../i18n/index.js";
 import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { ToolExecutor } from "../executor.js";
@@ -12,7 +12,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { markCodeCheckpointUnavailable, restoreCodeCheckpoint, trackCodeCheckpointChild, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
-import { approvalCacheKeyFor, ARGS_APPROVAL_MEMORY } from "../pipeline/display-mask.js";
+import { approvalCacheKeyFor, approvalIdentityFor, ARGS_APPROVAL_MEMORY } from "../pipeline/display-mask.js";
 import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import type { ExecuteOptions } from "../executor-contract.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -44,6 +44,80 @@ describe("checkpointed project file writes", () => {
     sessionId, executionCwd: project, permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [] }, ...opts,
   });
   const turn = <T>(fn: () => Promise<T>) => withCodeCheckpoint({ sessionId, messageId: "turn" }, fn);
+
+
+  describe("headless project edits", () => {
+    const context = { trustOrigin: "user-keyboard" as const, headless: true };
+    const savedEdit = async () => manager.addRulePersist({ action: "allow", pattern: "Edit(**)" },
+      { kind: "project", projectCwd: project });
+    const remember = async (path: string, scope: "persistent" | "session") => {
+      const input = { path, content: scope === "session" || !path.startsWith(project) ? "headless write" : "approved" };
+      const identity = await approvalIdentityFor(new WriteFileTool(), input, project, undefined, sessionId);
+      await recordApproval("write_file", canonicalStringify(input), "builtin", {
+        scope, ...(scope === "persistent" ? { projectCwd: project } : { sessionId }),
+        workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
+        approvalCacheKey: approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory),
+        verdictAtApproval: "high", nlJustification: null, trustOrigin: context.trustOrigin,
+      });
+    };
+    const write = async (path: string, extra: Partial<NonNullable<ExecuteOptions["permissionContext"]>> = {}) =>
+      (await turn(() => run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, ...extra } })))[0];
+
+    it("writes with a saved project Edit rule", async () => {
+      manager.setMode("strict");
+      await savedEdit();
+      const path = join(project, "notes.txt");
+      expect((await write(path)).is_error).toBeFalsy();
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("writes with a persistent project path approval", async () => {
+      manager.setMode("strict");
+      const path = join(project, "notes.txt");
+      await remember(path, "persistent");
+      const review = vi.spyOn(manager, "dispatchReviewer");
+      expect((await write(path)).is_error).toBeFalsy();
+      expect(review).not.toHaveBeenCalled();
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: "no grant", mode: "strict", conversation: false },
+      { label: "mode alone", mode: "default", conversation: false },
+      { label: "automatic review", mode: "auto", conversation: false },
+      { label: "conversation approval alone", mode: "strict", conversation: true },
+    ] as const)("denies with $label", async ({ mode, conversation }) => {
+      manager.setMode(mode);
+      const path = join(project, "notes.txt");
+      if (conversation) await remember(path, "session");
+      const review = vi.spyOn(manager, "dispatchReviewer");
+      expect(await write(path)).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: "protected path", target: ".git/config" },
+      { label: "instruction file", target: "AGENTS.md" },
+      { label: "application home", target: ".ave/notes.txt" },
+      { label: "outside path", target: "../outside.txt" },
+      { label: "secret", target: ".env" },
+      { label: "tainted turn", target: "tainted.txt", otherPrincipal: true },
+      { label: "link out", target: "escape/linked.txt", link: true },
+    ])("denies $label even with a project grant", async ({ target, otherPrincipal, link }) => {
+      const path = join(project, target);
+      if (link) await symlink(root, join(project, "escape"), "junction");
+      else await mkdir(dirname(path), { recursive: true });
+      await savedEdit();
+      if (target === "../outside.txt") await remember(path, "persistent");
+      expect(await write(path, { additionalDirectories: [root], otherPrincipal })).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+  });
 
   it.each(["default", "auto"] as const)("%s writes and rewinds without a card", async (mode) => {
     manager.setMode(mode);

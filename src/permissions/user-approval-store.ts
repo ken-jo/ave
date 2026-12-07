@@ -435,6 +435,7 @@ export async function lookupUserDecision(
   approvalCacheKey?: ApprovalCacheKeyIdentity,
   executionCwd?: string,
   sessionId?: string,
+  projectAllowOnly = false,
 ): Promise<UserApprovalEntry | null> {
   const workingDirectoryIdentity = executionCwd === undefined
     ? undefined
@@ -504,7 +505,8 @@ export async function lookupUserDecision(
   const withheld = sessionAuthorityWithheld(sessionId, sessionId === undefined ? undefined : approvalConversationRoot(sessionId));
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
-    && (withheld ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
+    && (withheld || projectAllowOnly ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
+  if (projectAllowOnly) return legacy?.scope === "persistent" ? legacy : null;
   // "Allow for this run" (tree node R): read only by a live member of that attended run, after the conversation row and before the saved
   // ones. Every deny was returned above. A turn that inherits no session allows reads none of the run's either.
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);

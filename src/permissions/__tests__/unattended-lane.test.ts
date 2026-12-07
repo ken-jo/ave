@@ -43,7 +43,7 @@ const read: PermissionDecisionRequest = {
 const write: PermissionDecisionRequest = {
   ...read, tool: { name: "write_file", kind: "file-write", source: "builtin" },
   paths: [{ canonical: output, lexical: output, runtimePath: output, effect: "write" }],
-  fileWrite: { checkpointAvailable: true, insideProject: true },
+  fileWrite: { checkpointAvailable: true, insideProject: true, standingProjectGrantRequired: true, standingProjectGrant: "Project Edit rule" },
 };
 
 it.runIf(process.platform === "win32")("accepts lexical case aliases only with a native target inside the declared root", () => {
@@ -174,12 +174,12 @@ describe("unattended permission decisions", () => {
     }
   });
 
-  it("gives every mode the same outcome and does not consult allow authority", () => {
+  it("requires a standing project grant for an enveloped write in every mode", () => {
     const getGrant = vi.fn(() => "*");
     for (const mode of ["strict", "default", "auto", "allow"] as const) {
       expect(decidePermission({
-        ...write, mode, rules: { get allow() { return getGrant(); }, get remembered() { return getGrant(); }, get floorSession() { return getGrant(); } },
-      }).outcome).toBe("allow");
+        ...write, fileWrite: { ...requiredValue(write.fileWrite), standingProjectGrant: undefined }, mode, rules: { get allow() { return getGrant(); }, get remembered() { return getGrant(); }, get floorSession() { return getGrant(); } },
+      }).outcome).toBe("deny");
     }
     expect(getGrant).not.toHaveBeenCalled();
   });

@@ -3,6 +3,9 @@ import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permiss
 import type { ToolEffectEvidence } from "./tool-effect-evidence.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
 import { decideUnattended } from "./unattended-lane.js";
+import { decideContainedShell, decideHeadlessContainedShell, decideStandingProjectWrite, NO_APPROVER_MESSAGE } from "./headless-decisions.js";
+
+export { NO_APPROVER_MESSAGE } from "./headless-decisions.js";
 
 export type PermissionPipelineOutcome = "allow" | "sandbox-auto" | "ask" | "ask-forced" | "deny";
 export type PermissionFloorCode = "protected-path" | "critical-delete" | "project-escape" | "other-principal" | "sandbox-unavailable" | "shell-analysis-limit";
@@ -39,7 +42,7 @@ export interface PermissionDecisionRequest {
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
-  fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean };
+  fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; standingProjectGrantRequired?: true; standingProjectGrant?: string };
   shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
@@ -71,7 +74,6 @@ export const HEADLESS_HOST_RULE_REQUIRED_CODE = "headless-host-rule-required";
 export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.";
 
 export const RULE_ASK_NO_APPROVER_CODE = "rule-ask-no-approver";
-export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
 
 export function isNoApproverDenial(reasonCode: string | undefined): boolean {
   return reasonCode === "no-approver" || reasonCode === RULE_ASK_NO_APPROVER_CODE;
@@ -108,22 +110,8 @@ function applyMode(request: PermissionDecisionRequest, reasonCode: string, reaso
   return askHuman(request, "reviewer-human-required", "Automatic review requires human approval.");
 }
 
-export function isNativeShellRequest(tool: PermissionDecisionRequest["tool"]): boolean {
-  return tool.kind === "shell" && tool.source === "builtin" && (tool.name === "bash" || tool.name === "powershell");
-}
-
-export function decideContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision | undefined {
-  const shell = request.shell;
-  if (!shell?.sandboxed || shell.escalated || shell.unproven || shell.destructive) return undefined;
-  if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
-  if (request.mode !== "strict") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
-  return undefined;
-}
-
-export function decideHeadlessContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision {
-  const decision = !request.ruleAnalysisAsk && !request.exfiltration && !request.secretRead && !request.shell?.headlessTargetBlocked
-    ? decideContainedShell(request) : undefined;
-  return decision ?? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
+export function isProjectFileEdit(tool: Pick<PermissionDecisionRequest["tool"], "name" | "source">): boolean {
+  return tool.source === "builtin" && (tool.name === "write_file" || tool.name === "edit_file");
 }
 
 /** Applies the ordered stages in docs/architecture/permission-decision-tree.md. */
@@ -203,6 +191,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     if (request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
     return { outcome: "allow", reasonCode: "agent-browser-tool", reason: "Browser tool use is allowed; site loads require separate consent." };
   }
+  if (request.fileWrite?.standingProjectGrantRequired) return decideStandingProjectWrite(request);
   if (request.rules?.allow !== undefined) {
     return { outcome: "allow", reasonCode: "rule-allow", reason: request.rules.allow };
   }

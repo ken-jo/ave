@@ -1792,7 +1792,8 @@ async function runToolInvocationAttempt(
       }
       const memoryRequest = directoryPermission.pipelineRequest;
       if (behavior === undefined && directoryPermission.decision !== "allow" && memoryRequest && !memoryRequest.unattended && !memoryRequest.admissionDenial && !memoryRequest.floor
-        && !memoryRequest.rules?.deny && !memoryRequest.rules?.ask && !memoryRequest.manualRerun && !rationaleResumeContext) {
+        && !memoryRequest.rules?.deny && !memoryRequest.rules?.ask && !memoryRequest.manualRerun && !rationaleResumeContext
+        && !memoryRequest.fileWrite?.standingProjectGrantRequired && !memoryRequest.shell?.headlessExecution) {
         const remembered = await services.tryUserApprovalMemorySkip(toolUse.name, source, invocationCategory, reviewerPathFields,
           finalInput, executionCwd, directoryScope, [], invocationPermissionContext, approvalCacheKey, {},
           JSON.stringify([meta.groupId, meta.toolUseId]), tool.mcpServerId, tool.workerId, tool.pluginId, hostShellExecutionPlan, auditInput, sessionId);
@@ -2873,9 +2874,9 @@ async function runToolInvocationAttempt(
         savedEditAllowed = withLocalityDecision(() => {
           assertFileTargetsUnchanged();
           const editDecision = manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, {
-            ...invocationPermissionContext, ruleSubject: editSubject, projectRulesCwd: executionCwd,
+            ...invocationPermissionContext, ruleSubject: editSubject, projectRulesCwd: executionCwd, fileWritePolicy,
             ...(registeredUnattendedStageOf(sessionId) !== undefined ? {
-              sessionId, fileWritePolicy, unattendedInvokedEffect: tool.unattendedEffect ?? "unknown", reportUnattendedDenials: false,
+              sessionId, unattendedInvokedEffect: tool.unattendedEffect ?? "unknown", reportUnattendedDenials: false,
             } : {}),
           });
           return editDecision.decision === "allow" && manager.checkScopedRules(editSubject, executionCwd).decision === "allow";
