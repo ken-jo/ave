@@ -6,8 +6,8 @@ import {
   createNamespacedSessionId,
   dlpSafeCandidate,
   isSafeStructuralId,
-  SESSION_ID_NAMESPACE_KINDS,
 } from "../dlp-safe-id.js";
+import { SESSION_ID_NAMESPACE_KINDS } from "../session-id.js";
 import { UUID_PATTERN } from "../uuid.js";
 
 const SAFE_UUID = "abcdefab-cdef-4abc-8def-abcdefabcdef";
