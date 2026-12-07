@@ -24,7 +24,20 @@ describe("Kbd", () => {
     const key = container.querySelector("kbd");
     expect(key?.textContent).toBe("⌘K");
     const cls = key?.getAttribute("class") ?? "";
-    for (const token of ["h-4", "text-tiny", "font-mono", "bg-kbd", "border-kbd-border", "rounded-sm"]) expect(cls).toContain(token);
+    for (const token of ["h-4", "text-tiny", "font-mono", "bg-kbd", "rounded-sm"]) expect(cls).toContain(token);
+  });
+
+  it("is flat: no drawn side edge, only the faint lip under it (docs/DESIGN.md, Depth: keycap hints are flat)", () => {
+    const cls = (render(<Kbd>⌘K</Kbd>).container.querySelector("kbd")?.getAttribute("class") ?? "").split(/\s+/);
+    expect(cls).toContain("shadow-(--kbd-lip)");
+    expect(cls.filter((token) => /^border(?:-|$)/.test(token) && token !== "border-0")).toEqual([]);
+    expect(cls.filter((token) => /depth|inset/.test(token))).toEqual([]);
+    // The stylesheet's own <kbd> rule agrees: no border, the same lip.
+    const css = readFileSync(join(__dirname, "../../../styles.css"), "utf8");
+    const rule = /\n {2}kbd \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).not.toMatch(/\bborder:/);
+    expect(rule).toMatch(/box-shadow:\s*var\(--kbd-lip\)/);
+    expect(css).toMatch(/--kbd-lip:\s*0 1px 0 0 hsl\(var\(--kbd-border\)\)/);
   });
 
   it("stands on its own at the md size", () => {
@@ -39,7 +52,7 @@ describe("Kbd", () => {
     expect(inherit).toContain("text-current");
     expect(inherit).not.toContain("bg-kbd");
     const plain = render(<Kbd tone="plain">⌘0</Kbd>).container.querySelector("kbd")?.getAttribute("class") ?? "";
-    expect(plain).toContain("border-transparent");
+    expect(plain).toContain("shadow-none");
     expect(plain).not.toContain("bg-kbd");
   });
 

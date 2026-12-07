@@ -742,6 +742,8 @@
      * on light, ~9% white on dark, so it reads the same weight over any scheme's
      * surface and over glass. The depth recipes keep their own hairline kind. */
     --hairline: rgb(9 9 11 / 0.07);
+    /* A keycap's only edge: a faint lip under it, in its own 18% step (kept apart from the keycap ground). */
+    --kbd-lip: 0 1px 0 0 hsl(var(--kbd-border));
     --surface-hairline-strong: inset 0 0 0 1px hsl(var(--ui-line) / 0.42);
     /* A resting card or plate is the depth plane, `--depth-plane` (docs/DESIGN.md, Depth); this is the overlay's. */
     --elevation-floating:
@@ -1154,13 +1156,12 @@
     display: inline-block;
     padding: 0.05rem 0.35rem;
     background-color: hsl(var(--kbd-bg));
-    border: 1px solid hsl(var(--kbd-border));
     border-radius: 0.25rem;
     font-family: var(--font-mono, ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace);
     font-size: 0.85em;
     line-height: 1.2;
     color: hsl(var(--foreground));
-    box-shadow: 0 1px 0 0 hsl(var(--kbd-border));
+    box-shadow: var(--kbd-lip);
   }
 
   /* ── Keyboard focus — themed default ring ─────────────────────────────
