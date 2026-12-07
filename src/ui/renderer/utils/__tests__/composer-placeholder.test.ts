@@ -52,6 +52,17 @@ describe("computeComposerPlaceholder", () => {
     ).toBe("메시지 큐에 추가됩니다 (즉시 인터럽트는 Ctrl+Enter)");
   });
 
+  it("승인 카드가 composer 를 덮으면 큐 안내 대신 승인 대기 안내", () => {
+    expect(
+      computeComposerPlaceholder({
+        hasApiKey: true,
+        streaming: true,
+        awaitingApproval: true,
+        suggestedReplies: EMPTY,
+      }),
+    ).toBe("승인 카드에 답할 때까지 메시지는 대기합니다");
+  });
+
   it("suggested-replies 가 활성 (text != null, !dismissed) 이면 placeholder 가 빈 문자열", () => {
     expect(
       computeComposerPlaceholder({

@@ -1,8 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { rm, mkdir, readFile, writeFile } from "node:fs/promises";
+import { rm, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
+
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 // Point AVE_HOME at an isolated temp dir so tests don't touch ~/.ave
 const TEST_HOME = join(tmpdir(), `ave-test-ua-${randomBytes(4).toString("hex")}`);
@@ -644,6 +648,61 @@ describe("shared builtin file-write path memory", () => {
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, first, SESSION)).not.toBeNull();
     expect(await lookupApproval("apply_patch", '{}', "builtin", "user-keyboard", memory, second, SESSION)).toBeNull();
   });
+
+  it.runIf(process.platform === "win32")("prefers the original project approval and its risk evidence", async () => {
+    const path = join(TEST_HOME, "Note.txt").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
+    const identity = pathMemory(path);
+    if (identity.memoryKey === undefined) throw new Error("Fixture write identity is unavailable");
+    const originalArgs = '{"content":"project approval"}';
+    await recordApproval("write_file", originalArgs, "builtin", {
+      ...allow, scope: "persistent", sessionId: undefined,
+      approvalCacheKey: { memoryKey: identity.memoryKey },
+      workingDirectoryIdentity: captureApprovalWorkingDirectory(TEST_HOME).identity,
+      verdictAtApproval: "medium", riskCeilingAtApproval: "low",
+    });
+    await recordApproval("write_file", '{"content":"everywhere approval"}', "builtin", {
+      ...allow, scope: "global", sessionId: undefined, approvalCacheKey: identity,
+      verdictAtApproval: "medium",
+    });
+    __resetSessionStoreForTest();
+    const hit = await lookupUserDecision("write_file", originalArgs, "builtin", "user-keyboard", identity, TEST_HOME, SESSION);
+    expect(hit).toMatchObject({ scope: "persistent", verdictAtApproval: "medium", riskCeilingAtApproval: "low" });
+    expect(hit && isExactArgsDecision(hit, originalArgs, "write_file")).toBe(true);
+  });
+
+  it.runIf(process.platform === "win32").each(["case-distinct", "unresolvable"] as const)(
+    "reuses a write approval with a %s patch deny target",
+    async (targetKind) => {
+      const path = join(TEST_HOME, "note.txt");
+      await writeFile(path, "original");
+      const deniedPath = join(TEST_HOME, targetKind === "case-distinct" ? "Note.txt" : "removed-directory-link");
+      if (targetKind === "unresolvable") {
+        const directory = join(TEST_HOME, "removed-directory");
+        await mkdir(directory);
+        await symlink(directory, deniedPath, "junction");
+        await rm(directory, { recursive: true });
+      }
+      const paths = [deniedPath, join(TEST_HOME, "another.txt")].sort();
+      const patchKey = `apply_patch:${JSON.stringify({ operation: "apply_patch", paths })}`;
+      const patchScope = { kind: "paths" as const, paths };
+      const patchMemory = approvalCacheKeyIdentity(patchKey, {
+        kind: "key", key: `apply_patch:${canonicalStringify({ scope: patchScope, executionPlan: null })}`, scope: patchScope,
+      });
+      if (patchMemory === undefined) throw new Error("Fixture patch identity is unavailable");
+      const persistent = {
+        ...allow, scope: "persistent" as const, sessionId: undefined,
+        workingDirectoryIdentity: captureApprovalWorkingDirectory(TEST_HOME).identity,
+      };
+      await recordApproval("apply_patch", '{}', "builtin", {
+        ...persistent, decision: "deny", approvalCacheKey: patchMemory,
+      });
+      const writeMemory = pathMemory(path);
+      await recordApproval("write_file", '{}', "builtin", { ...persistent, approvalCacheKey: writeMemory });
+      __resetSessionStoreForTest();
+      const hit = await lookupUserDecision("write_file", '{}', "builtin", "user-keyboard", writeMemory, TEST_HOME, SESSION);
+      expect(hit).toMatchObject({ scope: "persistent", decision: "allow" });
+    },
+  );
 
   it.each(["session", "persistent", "global"] as const)("preserves old per-tool path denies at %s scope", async (scope) => {
     const path = join(TEST_HOME, "target.txt");
