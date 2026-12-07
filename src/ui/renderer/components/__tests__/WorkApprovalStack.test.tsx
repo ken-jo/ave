@@ -101,7 +101,7 @@ describe("Work Board — 확인 필요 stack", () => {
     expect(screen.getByTestId("work-approvals-tool-note")).toBeTruthy();
   });
 
-  it("lifts the card on the signal halo, sinks the queue into pending slots and states the average wait", async () => {
+  it("lifts the card on the signal halo, sinks the queue into grip-less pending slots and states the average wait", async () => {
     const { api } = stubApi([routine(), proposal()]);
     render(withApprovalSurface(<WorkBoardPanel api={api} project={PROJECT} />));
     const head = await screen.findByTestId("work-approval-head");
@@ -114,9 +114,9 @@ describe("Work Board — 확인 필요 stack", () => {
     expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-sink-soft", "shadow-(--depth-sink-soft)"]));
     expect(row.getAttribute("data-depth")).toBe("sink-soft");
     expect(row.getAttribute("data-depth-role")).toBe("pending");
-    const grip = within(row).getByTestId("work-approval-row-grip");
-    expect(grip.getAttribute("class")).toContain("text-muted-foreground");
-    expect(grip.getAttribute("aria-hidden")).toBe("true");
+    // The slot alone marks the wait: no drag grip on rows that do not drag.
+    expect(within(row).queryByTestId("work-approval-row-grip")).toBeNull();
+    expect(row.querySelector("svg.lucide-grip-vertical")).toBeNull();
     // The queued failed routine keeps its danger bar; the kind chip is a flat tint with no foreground edge.
     expect(row.className).toContain("border-l-destructive");
     expect(within(head).getByTestId("work-approval-kind").className).not.toMatch(/border-primary/);

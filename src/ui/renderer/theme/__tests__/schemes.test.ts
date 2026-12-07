@@ -465,13 +465,6 @@ describe("curated color schemes", () => {
         .toBeGreaterThanOrEqual(ROLE_FLOOR.text);
       expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens["signal-wash"])), "pill text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
     });
-    it(`${scheme.id} keeps a queued approval's grip visible in its pending slot, selected or not`, () => {
-      // WorkApprovalStack: the grip is `muted-foreground` on the `sink-soft` slot, or on `accent` for the row shown beside it.
-      const { tokens, surfaces } = resolveTheme(scheme);
-      const grip = rgbHex(tokens["muted-foreground"]);
-      expect(contrastRatio(grip, rgbHex(surfaces["sink-soft"])), "grip on sink-soft").toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
-      expect(contrastRatio(grip, rgbHex(tokens.accent)), "grip on accent").toBeGreaterThanOrEqual(ROLE_FLOOR.graphic);
-    });
     it(`${scheme.id} keeps "needs you" out of the plugin token set`, () => {
       const theme = resolveTheme(scheme);
       const host = schemeToHostTokens(theme);

@@ -7,7 +7,7 @@ import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader } from "../../../../components/ui/loader.js";
 import { Segmented } from "../../../../components/ui/segmented.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { CheckSquare, GripVertical } from "lucide-react";
+import { CheckSquare } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 import { Badge } from "../../../../components/ui/badge.js";
@@ -536,7 +536,8 @@ function QueuedRow({
       onKeyDown={onKeyDown}
       data-approval-key={item.key}
       data-testid="work-approval-row"
-      // A queued item waits its turn in a pending slot: concave, the grip marking the slot (docs/DESIGN.md, Depth).
+      // A queued item waits its turn in a pending slot: concave, nothing more (docs/DESIGN.md, Depth). No grip: the rows do
+      // not drag, so a drag handle would promise what they cannot do.
       data-depth="sink-soft"
       data-depth-role="pending"
       aria-label={item.title}
@@ -547,7 +548,6 @@ function QueuedRow({
         selected && "bg-accent",
       )}
     >
-      <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" data-testid="work-approval-row-grip" />
       <KindChip item={item} />
       <button
         type="button"
