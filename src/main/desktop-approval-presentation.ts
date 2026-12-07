@@ -5,10 +5,7 @@ import type {
 } from "electron";
 import { APPROVAL_REQUEST_CHANNEL, CHANNELS } from "../contract/app-contract.js";
 import { type ApprovalCardPresenters, presentApproval, presentRequiredApproval } from "../permissions/approval-presentation.js";
-import { createLogger } from "../lib/logger.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
-
-const log = createLogger("desktop-approval-presentation");
 
 export const desktopApprovalCardPresenters: ApprovalCardPresenters = {
   presentApprovalCard(target, card) {
@@ -21,28 +18,30 @@ export const desktopApprovalCardPresenters: ApprovalCardPresenters = {
 
 type DialogArgs<Options> = [options: Options] | [parent: BaseWindow, options: Options];
 
-function presentNativeDialog<T>(
+async function presentNativeDialog<T>(
   kind: string,
-  present: () => T,
+  present: () => Promise<T>,
   reportInBackground?: () => void,
-): T | undefined {
-  return presentApproval(() => {
+): Promise<T | undefined> {
+  return presentApproval(async () => {
     if (!isBackgroundWindowRuntime()) return present();
-    log.info({ kind }, "Native dialog skipped in background window mode");
+    // Early boot and worker setup import the card presenters before configuration access is needed.
+    const { createLogger } = await import("../lib/logger.js");
+    createLogger("desktop-approval-presentation").info({ kind }, "Native dialog skipped in background window mode");
     reportInBackground?.();
     return undefined;
   });
 }
 
 export async function pickNativeFiles(...args: DialogArgs<OpenDialogOptions>): Promise<OpenDialogReturnValue> {
-  return presentNativeDialog("open", async () => {
+  return await presentNativeDialog("open", async () => {
     const { dialog } = await import("electron");
     return args.length === 1 ? dialog.showOpenDialog(args[0]) : dialog.showOpenDialog(args[0], args[1]);
   }) ?? { canceled: true, filePaths: [] };
 }
 
 export async function pickNativeSavePath(...args: DialogArgs<SaveDialogOptions>): Promise<SaveDialogReturnValue> {
-  return presentNativeDialog("save", async () => {
+  return await presentNativeDialog("save", async () => {
     const { dialog } = await import("electron");
     return args.length === 1 ? dialog.showSaveDialog(args[0]) : dialog.showSaveDialog(args[0], args[1]);
   }) ?? { canceled: true, filePath: "" };
