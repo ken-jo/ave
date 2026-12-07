@@ -768,6 +768,56 @@ describe("ApprovalDock", () => {
       expect(document.activeElement).toBe(draft);
     });
 
+    describe("leaves focus the user moved before the handoff frame", () => {
+      // The board card is one element across renders, so it stays covered until its own remeasure reveals it, as in the app.
+      const setup = ({ board }: { board: boolean }) => {
+        const { api } = makeMockAveApi();
+        const question = { id: "q-1", sessionId: "s-1", questions: [{ question: "Which day?", choices: ["Today", "Tomorrow"] }], createdAt: 1 };
+        const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+          return this.dataset.testid === TEST_IDS.approvalDock ? new DOMRect(12, 300, 600, 200) : new DOMRect(0, 0, 0, 0);
+        });
+        onTestFinished(() => rects.mockRestore());
+        const boardDock = <ApprovalDock conversationLabel="board" queue={[makeRequest({ id: "req-board" })]} onDecide={vi.fn()} />;
+        const tree = (chat: ApprovalRequest[]) => (
+          <div>
+            <main data-testid="pane" data-approval-scope>
+              <button type="button">Board toolbar</button>
+              <QuestionOverlay api={api as never} requests={[question]} onResolved={vi.fn()} />
+              {board ? boardDock : null}
+              <ApprovalDock conversationLabel="conversation" queue={chat} onDecide={vi.fn()} />
+            </main>
+            <section data-approval-scope>
+              <textarea aria-label="Other tile draft" />
+            </section>
+          </div>
+        );
+        const view = render(tree([makeRequest({ id: "req-chat" })]));
+        const chatDock = () => view.getAllByTestId(TEST_IDS.approvalDock).find((dock) => dock.dataset.approvalRequestId === "req-chat") as HTMLElement;
+        const frames = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))); });
+        return { ...view, tree, chatDock, frames };
+      };
+
+      it("a toolbar button in the pane", async () => {
+        const { getByRole, rerender, tree, chatDock, frames } = setup({ board: true });
+        await waitFor(() => expect(chatDock().contains(document.activeElement)).toBe(true));
+        const toolbar = getByRole("button", { name: "Board toolbar" });
+        rerender(tree([]));
+        toolbar.focus();
+        await frames();
+        expect(document.activeElement).toBe(toolbar);
+      });
+
+      it("another tile's draft, while a question waits in the pane", async () => {
+        const { getByLabelText, rerender, tree, chatDock, frames } = setup({ board: false });
+        await waitFor(() => expect(chatDock().contains(document.activeElement)).toBe(true));
+        const otherDraft = getByLabelText("Other tile draft");
+        rerender(tree([]));
+        otherDraft.focus();
+        await frames();
+        expect(document.activeElement).toBe(otherDraft);
+      });
+    });
+
     it("covers the composer only in a pane too short to hold both", async () => {
       paneHeight = 250;
       const { getByTestId, container } = render(pane([makeRequest()]));

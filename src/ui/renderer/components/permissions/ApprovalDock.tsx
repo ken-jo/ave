@@ -415,11 +415,19 @@ export function ApprovalDock({
         const completeFocusHandoff = (attempt: number) => {
           returnFocusFrameRef.current = null;
           if (activeRequestIdRef.current !== null) return;
+          // Focus the user moved anywhere since the card closed stays where it is.
+          const active = document.activeElement;
+          if (active !== null && active !== document.body && rootRef.current?.contains(active) !== true) return;
           if (focusRemainingDock(scope)) return;
+          // A covered dock takes focus once it is revealed; the question behind it waits.
+          if (coveredDockIn(scope)) {
+            if (attempt < 3) returnFocusFrameRef.current = requestAnimationFrame(() => completeFocusHandoff(attempt + 1));
+            return;
+          }
           // A question can arrive while its composer subtree is inert beneath the approval overlay. Its one-shot mount
           // focus cannot run again, so hand focus to the now-visible question before restoring the older composer/route target.
           if (focusPendingQuestion(scope)) return;
-          if (attempt < 3 && (pendingQuestionIn(scope) !== null || coveredDockIn(scope))) {
+          if (attempt < 3 && pendingQuestionIn(scope) !== null) {
             returnFocusFrameRef.current = requestAnimationFrame(
               () => completeFocusHandoff(attempt + 1),
             );
