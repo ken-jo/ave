@@ -13,6 +13,40 @@ export function spawnSacrificialHost(source: string, args: readonly string[], en
   });
 }
 
+/** A step a stand-in host reported over its IPC channel, with the milliseconds since the wait began. */
+export interface SacrificialHostPhase { readonly phase: string; readonly atMs: number }
+
+/**
+ * Wait for a stand-in host's readiness: its `{ ready: value }` IPC message. Its `{ phase }` messages name the steps it
+ * finished. It fails at once when the host exits or its channel closes first, and at `timeoutMs` it names the last step
+ * the host reached, so a failure says which step did not happen instead of only that a result is missing.
+ */
+export function awaitSacrificialHostReady<T>(host: ChildProcess, timeoutMs: number): Promise<{ readonly value: T; readonly phases: readonly SacrificialHostPhase[] }> {
+  const started = performance.now();
+  const phases: SacrificialHostPhase[] = [];
+  const trail = () => phases.length === 0 ? "none" : phases.map(({ phase, atMs }) => `${phase} @${Math.round(atMs)}ms`).join(", ");
+  return new Promise((resolve, reject) => {
+    const settle = (finish: () => void) => {
+      clearTimeout(timer);
+      host.off("message", onMessage);
+      host.off("exit", onExit);
+      finish();
+    };
+    const onMessage = (message: unknown) => {
+      if (typeof message !== "object" || message === null) return;
+      if ("phase" in message && typeof message.phase === "string") phases.push({ phase: message.phase, atMs: performance.now() - started });
+      if ("failed" in message) settle(() => reject(new Error(`The stand-in host failed after ${trail()}: ${String(message.failed)}`)));
+      if ("ready" in message) settle(() => resolve({ value: message.ready as T, phases }));
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
+      settle(() => reject(new Error(`The stand-in host exited (code ${code}, signal ${signal}) before it was ready; steps reached: ${trail()}`)));
+    const timer = setTimeout(() => settle(() => reject(new Error(`The stand-in host was not ready within ${timeoutMs}ms; steps reached: ${trail()}`))), timeoutMs);
+    if (host.exitCode !== null || host.signalCode !== null) return onExit(host.exitCode, host.signalCode);
+    host.on("message", onMessage);
+    host.on("exit", onExit);
+  });
+}
+
 export async function waitForFixture<T>(phase: string, probe: () => T | undefined | Promise<T | undefined>, deadline: number): Promise<T> {
   let remaining = deadline - performance.now();
   while (remaining > 0) {
