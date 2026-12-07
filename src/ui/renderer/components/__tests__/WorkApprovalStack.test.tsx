@@ -117,9 +117,15 @@ describe("Work Board — 확인 필요 stack", () => {
     // The slot alone marks the wait: no drag grip on rows that do not drag.
     expect(within(row).queryByTestId("work-approval-row-grip")).toBeNull();
     expect(row.querySelector("svg.lucide-grip-vertical")).toBeNull();
-    // The queued failed routine keeps its danger bar; the kind chip is a flat tint with no foreground edge.
+    // The queued failed routine keeps its danger bar and a solid danger chip; the other kinds are plain words. No chip
+    // draws a foreground edge.
     expect(row.className).toContain("border-l-destructive");
-    expect(within(head).getByTestId("work-approval-kind").className).not.toMatch(/border-primary/);
+    const routineChip = within(row).getByTestId("work-approval-kind").className.split(/\s+/);
+    expect(routineChip).toEqual(expect.arrayContaining(["bg-destructive", "text-destructive-foreground"]));
+    expect(routineChip.filter((token) => token.includes("/"))).toEqual([]);
+    const headChip = within(head).getByTestId("work-approval-kind").className;
+    expect(headChip).not.toMatch(/border-primary/);
+    expect(headChip.split(/\s+/).filter((token) => token.startsWith("bg-"))).toEqual([]);
     expect(screen.getByTestId("work-approvals-average-wait").textContent).toMatch(/^평균 대기 \d+(?:분|시간|일)$|^평균 대기 1분 미만$/);
     expect(screen.getByTestId("work-approvals-footer").textContent).toContain(screen.getByTestId("work-approvals-keyboard-legend").textContent);
     // The total is the filled signal badge, named in words.

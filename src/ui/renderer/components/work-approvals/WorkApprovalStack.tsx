@@ -113,9 +113,10 @@ function KindChip({ item }: { item: WorkApprovalView }) {
     <Badge
       variant="outline"
       className={cn(
-        // A flat tint chip: the words carry the kind, no foreground edge (exaggerated-edge sweep). A failed routine stays danger.
+        // The words carry the kind, with no foreground edge (exaggerated-edge sweep). A failed routine stays danger: a solid
+        // danger fill with its own ink, so its words keep 4.5:1 whatever row or card the chip sits on.
         "shrink-0 border-transparent text-dense",
-        item.kind === "routine-attention" ? "bg-destructive/(--opacity-subtle) text-destructive" : "bg-muted text-foreground",
+        item.kind === "routine-attention" ? "bg-destructive text-destructive-foreground" : "text-foreground",
       )}
       data-testid="work-approval-kind"
     >

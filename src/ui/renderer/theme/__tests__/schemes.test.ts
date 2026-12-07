@@ -465,6 +465,20 @@ describe("curated color schemes", () => {
         .toBeGreaterThanOrEqual(ROLE_FLOOR.text);
       expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens["signal-wash"])), "pill text").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
     });
+    it(`${scheme.id} keeps a failed routine's kind chip readable on the card, the pending slot and an accent row`, () => {
+      // The chip is a solid danger fill with its own ink, so its words never take their contrast from the ground below.
+      const { tokens, surfaces, glassStatus } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      for (const ground of ["card", "sink-soft", "accent"] as const) {
+        const under = rgbHex(all[ground]);
+        // Opaque fill: what is painted is the fill, whatever the ground.
+        const fill = over(rgbHex(tokens.destructive), under, 1);
+        expect(contrastRatio(rgbHex(tokens["destructive-foreground"]), fill), `chip words on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+        const glassFill = over(rgbHex(glassStatus.destructive), under, 1);
+        expect(contrastRatio(rgbHex(glassStatus["destructive-foreground"]), glassFill), `glass chip words on ${ground}`)
+          .toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+    });
     it(`${scheme.id} keeps "needs you" out of the plugin token set`, () => {
       const theme = resolveTheme(scheme);
       const host = schemeToHostTokens(theme);
