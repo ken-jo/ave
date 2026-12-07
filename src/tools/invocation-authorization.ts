@@ -444,14 +444,18 @@ export async function authorizeToolInvocation(
     let projectApprovalDenial: PermissionDecisionRequest["admissionDenial"];
     const approvalMemory = invocationPermissionContext.approvalMemory;
     const approvalScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
+    const turnPolicy = turnExtensionPolicyContext.getStore();
     if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
         (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
-          turnExtensionPolicyContext.getStore()?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
+          turnPolicy?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
         (approvalScope?.kind === "path" || approvalScope?.kind === "paths" && tool.name === "apply_patch")) {
       try {
         const generation = getUserApprovalGeneration();
+        const routineProjectLookup = invocationPermissionContext.headless === true && sessionId !== undefined &&
+          (turnPolicy?.routineProjectApprovalSessionId === sessionId ||
+            turnPolicy?.withholdSessionAuthority === true && turnPolicy.autonomousHostCommands === true);
         const stored = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, invocationPermissionContext.trustOrigin,
-          approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, sessionId, true);
+          approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, sessionId, routineProjectLookup ? "routine-project" : true);
         if (stored?.decision === "deny") projectApprovalDenial = { code: "rule-deny", reason: "Tool decision for this target denied in permission settings." };
         else if (stored?.scope === "persistent") {
           if (approvalScope.kind === "path") projectApprovalGeneration = generation;

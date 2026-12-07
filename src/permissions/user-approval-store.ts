@@ -21,6 +21,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld } from "../shared/turn-extension-policy.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
+import { isProjectFileEdit } from "./decision-pipeline.js";
 import { requireRunGrantKey, runGrantKeyOfSession } from "./run-grants.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
@@ -435,7 +436,7 @@ export async function lookupUserDecision(
   approvalCacheKey?: ApprovalCacheKeyIdentity,
   executionCwd?: string,
   sessionId?: string,
-  projectAllowOnly = false,
+  projectAllowOnly: boolean | "routine-project" = false,
 ): Promise<UserApprovalEntry | null> {
   const workingDirectoryIdentity = executionCwd === undefined
     ? undefined
@@ -481,7 +482,10 @@ export async function lookupUserDecision(
   const sessionKey = sessionId === undefined ? undefined : conversationEntryKey(key, sessionId);
   const globalKey = globalEntryKey(unscopedKey);
   const keys = [...denyOnlyKeys, key, globalKey];
-  const file = keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
+  const routineMemoryKey = projectAllowOnly === "routine-project" && source === "builtin" &&
+    workingDirectoryIdentity !== undefined && isProjectFileEdit({ name: toolName, source })
+    ? approvalCacheKey?.memoryKey : undefined;
+  const file = routineMemoryKey !== undefined || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
     const entry = sessionStore.get(candidate) ?? file?.approvals[candidate];
     if (!entry || entry.revokedAt) return null;
@@ -506,7 +510,21 @@ export async function lookupUserDecision(
   // A scheduled wake turn reads only a conversation deny: it does not inherit the conversation's allows.
   if (conversation && !conversation.revokedAt && !Object.hasOwn(conversation, "readjudication")
     && (withheld || projectAllowOnly ? conversation.decision === "deny" : hasValidRiskProvenance(conversation))) return conversation;
-  if (projectAllowOnly) return legacy?.scope === "persistent" ? legacy : null;
+  if (projectAllowOnly) {
+    if (legacy?.scope === "persistent") return legacy;
+    if (routineMemoryKey === undefined || file === undefined) return null;
+    // Check the project-scoped target key using the origin recorded when the owner approved it.
+    let routineApproval: UserApprovalEntry | null = null;
+    for (const [candidate, entry] of Object.entries(file.approvals)) {
+      if (entry.scope !== "persistent" ||
+          candidate !== memoryEntryKey(toolName, source, entry.trustOrigin, routineMemoryKey, workingDirectoryIdentity)) continue;
+      const active = readActive(candidate);
+      if (active?.scope !== "persistent") continue;
+      if (active.decision === "deny") return null;
+      routineApproval ??= active;
+    }
+    return routineApproval;
+  }
   // "Allow for this run" (tree node R): read only by a live member of that attended run, after the conversation row and before the saved
   // ones. Every deny was returned above. A turn that inherits no session allows reads none of the run's either.
   const runKey = withheld ? undefined : runGrantKeyOfSession(sessionId);

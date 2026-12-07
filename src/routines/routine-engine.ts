@@ -355,7 +355,7 @@ export class RoutineEngine {
       const skippedHostCalls = new Map<string, string>();
       let needsApproval = false;
       try {
-        const result = await loop.runTurn(input.prePrompt, {
+        const runTurn = () => loop.runTurn(input.prePrompt, {
           onToolEnd: (name, _result, isError, meta) => {
             if (!isError || !meta.hostDenial || skippedHostCalls.has(meta.toolUseId)) return;
             if (meta.hostDenial === "no-approver") needsApproval = true;
@@ -367,6 +367,10 @@ export class RoutineEngine {
           inputOrigin: "plugin-emitted",
           ...(input.displayText !== undefined ? { displayText: input.displayText } : {}),
         });
+        const policy = turnExtensionPolicyContext.getStore();
+        const result = await (input.trigger === "schedule" ? turnExtensionPolicyContext.run(Object.freeze({
+          ...policy, allowExternalHooks: policy?.allowExternalHooks ?? true, routineProjectApprovalSessionId: sessionId,
+        }), runTurn) : runTurn());
         summary = extractSummaryTag(result.text ?? "");
         failureReason = input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);
       } catch (err) {

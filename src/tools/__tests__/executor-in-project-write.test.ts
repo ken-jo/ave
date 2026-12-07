@@ -16,7 +16,8 @@ import { approvalCacheKeyFor, approvalIdentityFor, ARGS_APPROVAL_MEMORY } from "
 import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, revokeApproval, __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import type { ExecuteOptions } from "../executor-contract.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { RoutineEngine } from "../../routines/routine-engine.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -53,15 +54,18 @@ describe("checkpointed project file writes", () => {
     const context = { trustOrigin: "user-keyboard" as const, headless: true };
     const savedEdit = async () => manager.addRulePersist({ action: "allow", pattern: "Edit(**)" },
       { kind: "project", projectCwd: project });
-    const remember = async (path: string, scope: "persistent" | "session") => {
+    const remember = async (path: string, scope: "persistent" | "session",
+      trustOrigin: "user-keyboard" | "llm-tool-arg" = context.trustOrigin, decision: "allow" | "deny" = "allow") => {
       const input = { path, content: scope === "session" || !path.startsWith(project) ? "headless write" : "approved" };
       const identity = await approvalIdentityFor(new WriteFileTool(), input, project, undefined, sessionId);
+      const key = approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory);
       await recordApproval("write_file", canonicalStringify(input), "builtin", {
-        scope, ...(scope === "persistent" ? { projectCwd: project } : { sessionId }),
+        decision, scope, ...(scope === "persistent" ? { projectCwd: project } : { sessionId }),
         workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
-        approvalCacheKey: approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory),
-        verdictAtApproval: "high", nlJustification: null, trustOrigin: context.trustOrigin,
+        approvalCacheKey: key,
+        verdictAtApproval: "high", nlJustification: null, trustOrigin,
       });
+      return { args: canonicalStringify(input), key };
     };
     const write = async (path: string, extra: Partial<NonNullable<ExecuteOptions["permissionContext"]>> = {}) =>
       (await turn(() => run("write_file", { path, content: "headless write" }, { permissionContext: { ...context, ...extra } })))[0];
@@ -105,8 +109,57 @@ describe("checkpointed project file writes", () => {
       expect(requestAndWait).not.toHaveBeenCalled();
     });
 
-    it("applies only the exact path set covered by a live project approval and clear targets", async () => {
+    it("uses a chat-saved project approval in a standalone scheduled routine", async () => {
       manager.setMode("strict");
+      const path = join(project, "scheduled.txt");
+      await remember(path, "persistent", "llm-tool-arg");
+      const engine = new RoutineEngine({ createConversationLoop: () => ({
+        startRoutineConversation: async () => sessionId,
+        runTurn: () => turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true), async () => {
+          const result = await write(path, { trustOrigin: "plugin-emitted" });
+          expect(result.is_error, String(result.content)).toBeFalsy();
+          return { text: "<summary>Finished</summary>" };
+        }),
+        cleanupSession: async () => {},
+      }) as never });
+      expect((await engine.runRoutine({ id: "project-update", trigger: "schedule", prePrompt: "Update notes" })).summary).toBe("Finished");
+      expect(await readFile(path, "utf8")).toBe("headless write");
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it.each(["approved", "grantless", "revoked", "protected", "tainted", "deny rule", "saved denial", "different target", "plain headless"] as const)(
+      "checks the chat-saved project approval before writing under %s", async scenario => {
+        manager.setMode("strict");
+        hasToolApprovalRecipient.mockReturnValue(false);
+        const path = join(project, scenario === "protected" ? "AGENTS.md" : "notes.txt");
+        if (scenario !== "grantless") {
+          const { args, key } = await remember(scenario === "different target" ? join(project, "other.txt") : path, "persistent", "llm-tool-arg");
+          if (scenario === "revoked") await revokeApproval("write_file", args, "builtin", "llm-tool-arg", key, project);
+        }
+        if (scenario === "deny rule") manager.setRules([{ action: "deny", pattern: "write_file" }]);
+        if (scenario === "saved denial") await remember(path, "persistent", "user-keyboard", "deny");
+        const check = vi.spyOn(manager, "checkDetailed");
+        const runWrite = () => write(path, {
+          trustOrigin: "plugin-emitted", otherPrincipal: scenario === "tainted", headless: scenario === "plain headless",
+        });
+        const result = await (scenario === "plain headless" ? runWrite() : turnExtensionPolicyContext.run({
+          allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true,
+        }, runWrite));
+        expect(requestAndWait).not.toHaveBeenCalled();
+        if (scenario === "approved") {
+          expect(result.is_error, String(result.content)).toBeFalsy();
+          expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "standing-project-write-grant" });
+          expect(await readFile(path, "utf8")).toBe("headless write");
+        } else {
+          expect(result).toMatchObject({ is_error: true, hostRefused: true });
+          await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      },
+    );
+
+    it.each(["same origin", "scheduled routine"] as const)("applies only the approved exact path set for a %s", async scenario => {
+      manager.setMode("strict");
+      const trustOrigin = scenario === "scheduled routine" ? "llm-tool-arg" : context.trustOrigin;
       const tool = new ApplyPatchTool();
       const patch = (...paths: string[]) => ({
         patch: ["*** Begin Patch", ...paths.map(path => `*** Add File: ${path}\n+updated`), "*** End Patch"].join("\n"),
@@ -115,13 +168,17 @@ describe("checkpointed project file writes", () => {
         const identity = await approvalIdentityFor(tool, input, project, undefined, sessionId);
         const key = approvalCacheKeyIdentity(identity.approvalCacheKey, identity.approvalMemory);
         await recordApproval(tool.name, canonicalStringify(input), "builtin", {
-          scope: "persistent", projectCwd: project, trustOrigin: context.trustOrigin,
+          scope: "persistent", projectCwd: project, trustOrigin,
           workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
           approvalCacheKey: key, verdictAtApproval: "high", nlJustification: null,
         });
         return key;
       };
-      const apply = async (input: { patch: string }) => (await run(tool.name, input, { permissionContext: context }))[0];
+      const apply = async (input: { patch: string }) => {
+        if (scenario === "same origin") return (await run(tool.name, input, { permissionContext: context }))[0];
+        return turnExtensionPolicyContext.run({ allowExternalHooks: true, routineProjectApprovalSessionId: sessionId }, async () =>
+          (await run(tool.name, input, { permissionContext: { ...context, trustOrigin: "plugin-emitted" } }))[0]);
+      };
       const approved = patch("notes.txt", "summary.txt");
       const key = await rememberPatch(approved);
       const accepted = await apply(patch("summary.txt", "notes.txt"));
@@ -133,7 +190,7 @@ describe("checkpointed project file writes", () => {
       const protectedPatch = patch("notes.txt", "AGENTS.md");
       await rememberPatch(protectedPatch);
       expect(await apply(protectedPatch)).toMatchObject({ is_error: true, hostRefused: true });
-      await revokeApproval(tool.name, canonicalStringify(approved), "builtin", context.trustOrigin, key, project);
+      await revokeApproval(tool.name, canonicalStringify(approved), "builtin", trustOrigin, key, project);
       expect(await apply(approved)).toMatchObject({ is_error: true, hostRefused: true });
     });
 
