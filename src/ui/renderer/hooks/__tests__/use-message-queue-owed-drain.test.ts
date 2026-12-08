@@ -9,13 +9,18 @@ import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 type SendOptions = NonNullable<Parameters<UseMessageQueueParams["onAsk"]>[2]>;
 type GuideResult = { ok: true } | { ok: false; error: string };
 type Outcome = "accept" | "refuse" | "reject";
+/** Host refusal codes a queue send can meet. `streaming-active`: the send handler's lease admission while a turn, a session
+ * mutation or a transition holds the lease. `invalid-input`: the send payload check. A `reject` outcome has no host code: the
+ * renderer adapter or the transport failed the send. */
+type HostRefusal = "streaming-active" | "invalid-input";
+const BUSY: HostRefusal = "streaming-active";
 
 interface Attempt {
   text: string;
   opts: SendOptions | undefined;
   auto: boolean;
   state: "pending" | "accepted" | "refused";
-  settle?: (outcome: Outcome) => void;
+  settle?: (outcome: Outcome, code?: HostRefusal) => void;
 }
 
 /** Drives the hook with scripted stream frames, guide replies, holds and adapter dispositions, and checks the
@@ -66,14 +71,15 @@ function makeHarness() {
     let resolveDelivery!: () => void;
     let rejectDelivery!: (reason: Error) => void;
     const delivery = new Promise<void>((resolve, reject) => { resolveDelivery = resolve; rejectDelivery = reject; });
-    attempt.settle = (outcome) => {
+    attempt.settle = (outcome, code) => {
+      if (outcome === "refuse" && code === undefined) throw new Error("a host refusal names its code");
       if (outcome === "accept") {
         if (attempt.state === "pending") attempt.state = "accepted";
         opts?.onAccepted?.();
         resolveDelivery();
       } else if (outcome === "refuse") {
         if (attempt.state === "pending") attempt.state = "refused";
-        opts?.onRefused?.();
+        opts?.onRefused?.(code);
         resolveDelivery();
       } else {
         if (attempt.state === "pending") attempt.state = "refused";
@@ -203,7 +209,9 @@ function makeHarness() {
     replaceSession: () => step(() => { sessionId = `${sessionId}-next`; render(); }),
     pendNext: () => { nextPolicy = "pend"; },
     /** Settles the newest pending send; a no-op when none is pending. */
-    settle: (outcome: Outcome) => step(() => { livePending().at(-1)?.settle?.(outcome); }),
+    settle: (outcome: Outcome, code?: HostRefusal) => step(() => { livePending().at(-1)?.settle?.(outcome, code); }),
+    /** The host reports the group's conversation lease free (a turn, a session mutation or a transition released it). */
+    hostIdle: () => emit({ type: "activity_idle" }),
     sendNow: (key: string) => step(() => {
       const row = store().getPending().find((item) => item.text === rows.get(key));
       if (row) result.current.handleMessageQueueSendNow(row);
@@ -349,7 +357,7 @@ const rows: Row[] = [
     script: async (h) => {
       await olderGuideBehindNewerTurn(h); await h.setStreaming(false);
       h.pendNext(); await h.guide("refuse");
-      h.mark("early"); await h.foreignStartWithRefresh(); await h.settle("refuse");
+      h.mark("early"); await h.foreignStartWithRefresh(); await h.settle("refuse", BUSY);
       // No retry across the foreign start: at most the first attempt, and none at its admission.
       const attempts = h.attemptCount();
       expect(attempts).toBeLessThanOrEqual(1);
@@ -369,7 +377,7 @@ const rows: Row[] = [
     script: async (h) => {
       await olderGuideBehindNewerTurn(h); await h.setStreaming(false);
       h.pendNext(); await h.guide("refuse");
-      await h.foreignStartWithRefresh(); await h.settle("refuse"); await h.setStreaming(false); await h.refresh();
+      await h.foreignStartWithRefresh(); await h.settle("refuse", BUSY); await h.setStreaming(false); await h.refresh();
       h.mark("beforeAdmission");
       await h.admitForeign(); await h.done();
     },
@@ -378,15 +386,15 @@ const rows: Row[] = [
     pending: [],
     marks: { beforeAdmission: 0 },
   },
-  // rv3 review P3: the early launch is cancelled by a foreign start that ends unadmitted; the payment is refused once and a
-  // callback refresh retries it.
+  // rv3 review P3: the early launch is cancelled by a foreign start that ends unadmitted; the payment is refused as busy, and the
+  // lease's release (the host idle signal) pays it before the callback refresh.
   {
     name: "older guide drain: cancelled by a foreign start that falls, refused, then callback refresh",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
       await h.guideThenBeforeSend("accept", "B", "foreignRise");
       expect(h.attemptCount()).toBe(0);
-      h.pendNext(); await h.setStreaming(false); await h.settle("refuse"); await h.refresh();
+      h.pendNext(); await h.setStreaming(false); await h.settle("refuse", BUSY); await h.hostIdle(); await h.refresh();
     },
     main: ["B"],
     expected: ["B"],
@@ -450,7 +458,7 @@ const rows: Row[] = [
       await olderGuideBehindNewerTurn(h, ["B"]); await h.removeRow("B"); await h.streamFallWithRefresh();
       h.pendNext(); await h.guide("refuse");
       h.mark("settled");
-      await h.foreignStartWithRefresh(); await h.settle("refuse"); await h.setStreaming(false);
+      await h.foreignStartWithRefresh(); await h.settle("refuse", BUSY); await h.setStreaming(false);
       h.mark("beforeAdmission");
       await h.admitForeign(); await h.done();
     },
@@ -466,8 +474,8 @@ const rows: Row[] = [
       h.pendNext(); await h.guide("accept");
       h.mark("settled");
       h.pendNext(); await h.foreignStartWithRefresh();
-      h.pendNext(); await h.settle("refuse");
-      await h.setStreaming(false); await h.settle("refuse");
+      h.pendNext(); await h.settle("refuse", BUSY);
+      await h.setStreaming(false); await h.settle("refuse", BUSY);
       h.mark("beforeAdmission");
       await h.admitForeign(); await h.done();
     },
@@ -476,18 +484,18 @@ const rows: Row[] = [
     pending: [],
     marks: { settled: 1, beforeAdmission: 1 },
   },
-  // rv6 review P2: a same-session host mutation holds the lease with no turn frames; the early payment's own optimistic render
-  // is not a wake-up, so the refresh after the lease clears still pays main's held drain.
+  // rv6 review P2: a same-session host mutation holds the lease with no turn frames. No render pays the busy-refused early
+  // payment; the host's idle signal when the mutation ends does.
   {
     name: "older guide accept with B pending: busy through the early send, own render, refresh after the lease clears",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.streamFallWithRefresh();
       h.pendNext(); await h.guide("accept");
       await h.ownOptimisticRender();
-      h.pendNext(); await h.settle("refuse"); await h.settle("refuse");
+      h.pendNext(); await h.settle("refuse", BUSY); await h.settle("refuse", BUSY);
       await h.setStreaming(false);
       h.mark("beforeRelease");
-      await h.refresh();
+      await h.hostIdle(); await h.refresh();
     },
     main: ["B"],
     expected: ["B"],
@@ -502,11 +510,11 @@ const rows: Row[] = [
       h.pendNext(); await h.guide("accept");
       await h.ownOptimisticRender();
       if (order === "before") { h.pendNext(); await h.ownTeardownRender(); }
-      h.pendNext(); await h.settle("refuse");
+      h.pendNext(); await h.settle("refuse", BUSY);
       if (order === "after") { h.pendNext(); await h.ownTeardownRender(); }
-      await h.settle("refuse");
+      await h.settle("refuse", BUSY);
       h.mark("beforeRelease");
-      await h.refresh();
+      await h.hostIdle(); await h.refresh();
     },
     main: ["B"],
     expected: ["B"],
@@ -577,7 +585,7 @@ const rows: Row[] = [
       if (held) await h.hold(true);
       await h.done();
       if (held) await h.hold(false);
-      await h.settle("refuse");
+      await h.settle("refuse", BUSY);
     },
     main: ["A+B"],
     expected: ["A+B"],
@@ -588,7 +596,7 @@ const rows: Row[] = [
     script: async (h) => {
       await h.add("A"); await h.add("B");
       h.pendNext(); await h.sendNow("A");
-      await h.hold(true); await h.done(); await h.settle("refuse"); await h.hold(false);
+      await h.hold(true); await h.done(); await h.settle("refuse", BUSY); await h.hold(false);
     },
     main: ["A+B"],
     expected: ["A+B"],
@@ -598,7 +606,7 @@ const rows: Row[] = [
     script: async (h) => {
       await h.admitForeign(); await h.add("A"); await h.add("B");
       h.pendNext(); await h.sendNow("A");
-      await h.hold(true); await h.done(); await h.settle("refuse"); await h.hold(false);
+      await h.hold(true); await h.done(); await h.settle("refuse", BUSY); await h.hold(false);
     },
     main: ["A+B"],
     expected: ["A+B"],
@@ -618,7 +626,10 @@ const rows: Row[] = [
     name: `rv6: resumed send ${outcome === "refuse" ? "refused" : "failed"}, then callback refresh`,
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
-      h.pendNext(); await h.guide("accept"); await h.settle(outcome); await h.refresh();
+      h.pendNext(); await h.guide("accept"); await h.settle(outcome, outcome === "refuse" ? BUSY : undefined);
+      // A busy refusal's lease frees before main's refresh admits B.
+      if (outcome === "refuse") await h.hostIdle();
+      await h.refresh();
     },
     main: ["B"],
     expected: ["B"],
@@ -628,7 +639,10 @@ const rows: Row[] = [
     name: `rv7: callback refresh during the resumed send, then ${outcome === "refuse" ? "refusal" : "failure"}`,
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
-      h.pendNext(); await h.guide("accept"); await h.refresh(); await h.settle(outcome);
+      h.pendNext(); await h.guide("accept");
+      // A busy refusal's lease frees before main's refresh admits B, while the refused send is still in flight.
+      if (outcome === "refuse") await h.hostIdle();
+      await h.refresh(); await h.settle(outcome, outcome === "refuse" ? BUSY : undefined);
     },
     main: ["B"],
     expected: ["B"],
@@ -637,7 +651,7 @@ const rows: Row[] = [
     name: "rv7: the resumed send's own rising streaming edge, refusal, then callback refresh",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
-      h.pendNext(); await h.guide("accept"); h.mark("early"); await h.setStreaming(true); await h.settle("refuse"); await h.refresh();
+      h.pendNext(); await h.guide("accept"); h.mark("early"); await h.setStreaming(true); await h.settle("refuse", BUSY); await h.hostIdle(); await h.refresh();
       // The refused send's optimistic stream ends (the adapter finishes its streaming request on every outcome).
       await h.setStreaming(false);
       h.mark("retry");
@@ -651,7 +665,7 @@ const rows: Row[] = [
     name: "rv7: the resumed send's own rising streaming edge, callback refresh, then refusal",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
-      h.pendNext(); await h.guide("accept"); h.mark("early"); await h.setStreaming(true); await h.refresh(); await h.settle("refuse");
+      h.pendNext(); await h.guide("accept"); h.mark("early"); await h.setStreaming(true); await h.hostIdle(); await h.refresh(); await h.settle("refuse", BUSY);
       await h.setStreaming(false);
       h.mark("retry");
     },
@@ -665,7 +679,7 @@ const rows: Row[] = [
     name: "rv8: newer turn finishes during the resumed send, then refusal",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
-      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.done(); await h.settle("refuse");
+      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.done(); await h.settle("refuse", BUSY);
     },
     main: ["B"],
     expected: ["B"],
@@ -674,7 +688,7 @@ const rows: Row[] = [
     name: "rv8: newer turn still running at refusal, then finishes",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
-      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.settle("refuse"); await h.done();
+      h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.settle("refuse", BUSY); await h.done();
     },
     main: ["B"],
     expected: ["B"],
@@ -693,7 +707,7 @@ const rows: Row[] = [
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
       h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.hold(true); await h.done();
-      await h.settle("refuse"); await h.hold(false);
+      await h.settle("refuse", BUSY); await h.hold(false);
     },
     main: ["B"],
     expected: ["B"],
@@ -716,20 +730,52 @@ const rows: Row[] = [
     name: "bound: a refused resumed send is retried once, not on every callback refresh",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
-      h.pendNext(); await h.guide("accept"); await h.settle("refuse");
-      h.pendNext(); await h.refresh(); await h.settle("refuse");
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse", BUSY);
+      h.pendNext(); await h.refresh(); await h.settle("refuse", BUSY);
       await h.refresh(); await h.refresh();
     },
     main: [],
     expected: [],
     maxAttempts: 2,
   },
+  // Residual: a turn is admitted between the idle signal and the payment it starts; the payment waits for the next idle
+  // signal instead of retrying on callback refreshes.
+  {
+    name: "residual: busy again after the idle signal waits for the next one",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse", BUSY);
+      h.pendNext(); await h.hostIdle(); await h.settle("refuse", BUSY);
+      h.mark("waiting");
+      await h.refresh(); await h.refresh(); await h.refresh();
+      h.mark("afterRefreshes");
+      await h.hostIdle();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 3,
+    marks: { waiting: 2, afterRefreshes: 2 },
+  },
+  // A non-busy host refusal is not owed again: the same input would be refused the same way.
+  {
+    name: "non-busy refusal of the resumed send is not retried",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse", "invalid-input");
+      h.pendNext(); await h.refresh(); await h.settle("refuse", "invalid-input");
+      await h.hostIdle(); await h.refresh();
+    },
+    main: [],
+    expected: [],
+    maxAttempts: 1,
+    pending: ["B"],
+  },
   {
     name: "rv8: session replaced before refusal",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
       h.pendNext(); await h.guide("accept"); await h.admitForeign(); await h.replaceSession(); await h.done();
-      await h.settle("refuse");
+      await h.settle("refuse", BUSY);
     },
     main: [],
     expected: [],
