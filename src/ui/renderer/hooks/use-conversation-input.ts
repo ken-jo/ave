@@ -50,6 +50,7 @@ interface ConversationInputParams {
     onError(message: string): void;
   };
   onAbort: () => void | Promise<void>;
+  onQueueInterrupt?: (state: "requested" | "refused") => void;
   interceptSubmit?: (text: string) => boolean;
   chatSubmitBlocked?: boolean;
 }
@@ -57,7 +58,7 @@ interface ConversationInputParams {
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, streaming, busyEnterMode = "steer",
-  setQuestion, setAttachments, onAsk, guide, onAbort, interceptSubmit, chatSubmitBlocked, otherModeShortcut,
+  setQuestion, setAttachments, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, otherModeShortcut,
 }: ConversationInputParams) {
   const { t } = useTranslation();
   const [state, setState] = useState<ConversationInputState>();
@@ -189,14 +190,16 @@ export function useConversationInput({
         captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });
       return;
     }
+    if (streaming) onQueueInterrupt?.("requested");
     void mutate({
       kind: "interrupt",
       ids,
       ...(text ? { draft: { text, ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) } } : {}),
     }, captureComposerKeyboardIntent()).then(accepted => {
+      if (!accepted && streaming) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
     });
-  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAbort, onAsk, mutate, streaming]);
+  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAbort, onAsk, mutate, streaming, onQueueInterrupt]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

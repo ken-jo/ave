@@ -72,14 +72,30 @@ describe("ChatGroupSession accessibility signals", () => {
   it("stays silent for a turn an interrupting send cut short, then hears the next turn", async () => {
     const app = await renderBackgroundApp();
     await app.startTurn();
+    const snapshot = await app.api.chatQueueInput.mock.results[0]?.value;
+    expect(snapshot).toMatchObject({ ok: true, snapshot: expect.any(Object) });
+    app.api.chatQueueInput.mockResolvedValueOnce(snapshot);
     await app.interrupt("new direction");
-    await waitFor(() => expect(app.api.chatSend).toHaveBeenCalledTimes(2));
+    expect(app.api.chatQueueInput).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "interrupt", draft: { text: "new direction" } }),
+      expect.objectContaining({ inputOrigin: "user-keyboard" }),
+    );
     await act(async () => { app.emitChatStream({ type: "done", streamId: 1 }); });
     expect(app.play).not.toHaveBeenCalled();
     await act(async () => {
+      app.emitChatStream({ type: "user_message", streamId: 2, text: "new direction", origin: "user-keyboard", hostSubmitted: true });
       app.emitChatStream({ type: "text_delta", streamId: 2, text: "new answer" });
       app.emitChatStream({ type: "done", streamId: 2 });
     });
+    expect(app.play.mock.calls).toEqual([["turnFinished"]]);
+  });
+
+  it("still hears a turn whose queue interrupt is refused", async () => {
+    const app = await renderBackgroundApp();
+    await app.startTurn();
+    app.api.chatQueueInput.mockResolvedValueOnce({ ok: false, error: "queue-blocked" });
+    await app.interrupt("unadmitted draft");
+    await act(async () => { app.emitChatStream({ type: "done", streamId: 1 }); });
     expect(app.play.mock.calls).toEqual([["turnFinished"]]);
   });
 

@@ -543,6 +543,10 @@ export function ChatGroupSession({
     turnSignalTracker.clearUserStop();
     unmarkLastAssistantInterrupted();
   }, [turnSignalTracker, unmarkLastAssistantInterrupted]);
+  const handleQueueInterrupt = useCallback((state: "requested" | "refused") => {
+    if (state === "requested") markInterruptedBySend();
+    else unmarkInterruptedBySend();
+  }, [markInterruptedBySend, unmarkInterruptedBySend]);
   const canSend = useCallback(
     () => currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
     [currentSessionId, isSessionChangePending],
@@ -1146,6 +1150,7 @@ export function ChatGroupSession({
         onContinueFromLastUser={handleContinueFromLastUser}
         isEntryStarred={isEntryStarred}
         onAbort={handleAbort}
+        onQueueInterrupt={handleQueueInterrupt}
         onGuide={handleGuide}
         onGuideError={(msg) => appendSystemEntry(t("app.guideErrorMessage", { msg }))}
         onFeedback={handleFeedback}
