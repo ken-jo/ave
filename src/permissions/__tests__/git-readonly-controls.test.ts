@@ -607,7 +607,7 @@ describe("native repository read controls", () => {
       configure(key, helper.helper);
       const env = { CONTROL_MARKER: helper.marker };
       const nativeOpt = key === "diff.fixture.textconv" ? "--textconv" : "--ext-diff";
-      succeed(native(["--attr-source=HEAD", "show", nativeOpt, "HEAD"], env));
+      succeed(native(["--attr-source=HEAD", "show", nativeOpt, "HEAD", "--", "alpha.txt"], env));
       expect(existsSync(helper.marker)).toBe(true);
       unlinkSync(helper.marker);
 
