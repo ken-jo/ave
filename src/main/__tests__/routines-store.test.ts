@@ -401,6 +401,88 @@ describe("RoutinesStore v2 — execution validation", () => {
 });
 
 describe("RoutinesStore v2 — LLM session sub-cap", () => {
+  const llmInput = { ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "run a briefing" } as const;
+
+  async function addRecurringRoutines(store: RoutinesStore, count: number): Promise<void> {
+    for (let i = 0; i < count; i++) {
+      await store.add({ ...llmInput, schedule: { at: futureIso(), repeat: { kind: "daily" } } });
+    }
+  }
+
+  it.each(["failed", "missed"] as const)(
+    "re-arms a %s one-shot only when a slot is available",
+    (outcome) => withRoutinesStore(async ({ store, dir }) => {
+      await addRecurringRoutines(store, MAX_LLM_SESSION_ROUTINES - 1);
+      const oneShot = await store.add({ ...llmInput, schedule: { at: pastIso() } });
+      if (outcome === "failed") {
+        const fired = await store.markFired(oneShot.id, [], { scheduled: true });
+        if (!fired?.lastFiredAt) throw new Error("Expected the due one-shot to fire");
+        await store.recordRunOutcome(oneShot.id, fired.lastFiredAt, { ok: false, kind: "error", reason: "briefing failed" });
+      } else {
+        await store.pause(oneShot.id, "user");
+        await store.resume(oneShot.id);
+      }
+      const replacement = await store.add({ ...llmInput, schedule: { at: futureIso() } });
+      const retained = store.list().find((routine) => routine.id === oneShot.id);
+      expect(retained).toBeDefined();
+      const patch = { title: "New briefing", schedule: { at: futureIso(3_600_000) } };
+      await expect(store.edit(oneShot.id, patch)).rejects.toThrow(/LLM session routine cap/);
+      expect(store.list().find((routine) => routine.id === oneShot.id)).toEqual(retained);
+      const reloaded = new RoutinesStore(join(dir, "routines.json"));
+      await reloaded.load();
+      expect(reloaded.list().find((routine) => routine.id === oneShot.id)).toEqual(retained);
+
+      expect(await store.remove(replacement.id)).toBe(true);
+      const edited = await store.edit(oneShot.id, patch);
+      expect(edited).toMatchObject(patch);
+      expect(edited?.lastFiredAt).toBeUndefined();
+      expect(edited?.oneShotSlotConsumed).toBeUndefined();
+      expect(edited?.resumedAt).toBeUndefined();
+      await expect(store.add({ ...llmInput, schedule: { at: futureIso() } })).rejects.toThrow(/LLM session routine cap/);
+    })(),
+  );
+
+  it("allows editing a live routine without adding a slot at the cap", withRoutinesStore(async ({ store }) => {
+    await addRecurringRoutines(store, MAX_LLM_SESSION_ROUTINES - 1);
+    const live = await store.add({ ...llmInput, schedule: { at: futureIso() } });
+    await expect(store.edit(live.id, { title: "Updated briefing" })).resolves.toMatchObject({ title: "Updated briefing" });
+  }));
+
+  it("rejects converting a notification-only routine to LLM execution at the cap", withRoutinesStore(async ({ store }) => {
+    await addRecurringRoutines(store, MAX_LLM_SESSION_ROUTINES - 1);
+    const last = await store.add({ ...llmInput, schedule: { at: futureIso() } });
+    const notification = await store.add({
+      ...TEST_OWNER,
+      trigger: "schedule",
+      execution: "notification-only",
+      schedule: { at: futureIso() },
+      notificationTitle: "Briefing",
+    });
+    const patch = { execution: "llm-session", prePrompt: llmInput.prePrompt } as const;
+    await expect(store.edit(notification.id, patch)).rejects.toThrow(/LLM session routine cap/);
+    expect(store.list().find((routine) => routine.id === notification.id)?.execution).toBe("notification-only");
+    expect(await store.remove(last.id)).toBe(true);
+    await expect(store.edit(notification.id, patch)).resolves.toMatchObject(patch);
+  }));
+
+  it.each(["shutdown", "paused recurring", "missing-plugins one-shot"] as const)(
+    "counts a %s routine toward the cap",
+    (kind) => withRoutinesStore(async ({ store }) => {
+      await addRecurringRoutines(store, MAX_LLM_SESSION_ROUTINES - 1);
+      if (kind === "shutdown") {
+        await store.add({ ...llmInput, trigger: "shutdown" });
+      } else if (kind === "paused recurring") {
+        const recurring = await store.add({ ...llmInput, schedule: { at: futureIso(), repeat: { kind: "daily" } } });
+        expect(await store.pause(recurring.id, "user")).toHaveProperty("pausedAt");
+      } else {
+        const oneShot = await store.add({ ...llmInput, schedule: { at: pastIso() } });
+        const skipped = await store.markPluginsMissing(oneShot.id, ["briefing-plugin"], new Date().toISOString(), undefined, true);
+        expect(skipped?.routine.lastSkippedReason).toBe("plugins-missing");
+      }
+      await expect(store.add({ ...llmInput, schedule: { at: futureIso() } })).rejects.toThrow(/LLM session routine cap/);
+    })(),
+  );
+
   it(`rejects LLM session routine after ${MAX_LLM_SESSION_ROUTINES} live recurring LLM routines`, withRoutinesStore(async ({ store }) => {
     for (let i = 0; i < MAX_LLM_SESSION_ROUTINES; i++) {
       await store.add({ ...TEST_OWNER,
