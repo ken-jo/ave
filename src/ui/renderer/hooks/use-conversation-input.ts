@@ -147,6 +147,17 @@ export function useConversationInput({
     if (clearAttachments) setAttachments(value => value === submitted.attachments ? [] : value);
   }, [setQuestion, setAttachments]);
 
+  const sendDraft = useCallback((draft: typeof draftRef.current, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => {
+    submittedDrafts.current.add(draft);
+    void (async () => {
+      try {
+        await onAsk(draft.question, intent, options);
+      } finally {
+        submittedDrafts.current.delete(draft);
+      }
+    })();
+  }, [onAsk]);
+
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
     if (blocked || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
@@ -165,14 +176,17 @@ export function useConversationInput({
   const submitOtherMode = useCallback(() => {
     const draft = draftRef.current;
     if (submittedDrafts.current.has(draft)) return;
-    if (draft.appSource === undefined && interceptSubmit?.(draft.question)) clearSubmittedDraft(draft);
-    else enqueue(busyEnterMode === "steer" ? "queue" : "steer");
+    if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
+      submittedDrafts.current.add(draft);
+      clearSubmittedDraft(draft);
+    } else enqueue(busyEnterMode === "steer" ? "queue" : "steer");
   }, [enqueue, busyEnterMode, interceptSubmit, clearSubmittedDraft]);
 
   const handleComposerSend = useCallback((intent: UserKeyboardIntentSnapshot) => {
     const draft = draftRef.current;
     if (submittedDrafts.current.has(draft) || (!draft.question.trim() && draft.attachments.length === 0)) return;
     if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
+      submittedDrafts.current.add(draft);
       clearSubmittedDraft(draft);
       return;
     }
@@ -180,17 +194,19 @@ export function useConversationInput({
     if (streaming) {
       enqueue(busyEnterMode);
     } else if (draft.appSource === undefined) {
-      void onAsk(draft.question, intent);
+      sendDraft(draft, intent);
     } else {
-      void onAsk(draft.question, undefined, { appSource: draft.appSource });
+      sendDraft(draft, undefined, { appSource: draft.appSource });
     }
-  }, [interceptSubmit, blocked, streaming, enqueue, busyEnterMode, onAsk, clearSubmittedDraft]);
+  }, [interceptSubmit, blocked, streaming, enqueue, busyEnterMode, sendDraft, clearSubmittedDraft]);
 
   const pending = useMemo(() => rows.filter(row => row.handedOffAs === undefined && row.handoffReservationId === undefined), [rows]);
   const interrupt = useCallback((ids: string[], includeDraft = false) => {
     const draft = draftRef.current;
+    if (includeDraft && submittedDrafts.current.has(draft)) return;
     if (includeDraft && draft.appSource === undefined
       && !pending.some(row => ids.includes(row.id) && row.appSource !== undefined) && interceptSubmit?.(draft.question.trim())) {
+      submittedDrafts.current.add(draft);
       clearSubmittedDraft(draft);
       return;
     }
@@ -201,10 +217,11 @@ export function useConversationInput({
     }
     const text = includeDraft ? draft.question.trim() : "";
     if (ids.length === 0 && (!streaming || !stateRef.current || !text || text.startsWith("/") || draft.attachments.length > 0)) {
-      if (includeDraft && (text || draft.attachments.length)) void onAsk(draft.question,
+      if (includeDraft && (text || draft.attachments.length)) sendDraft(draft,
         captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });
       return;
     }
+    if (text) submittedDrafts.current.add(draft);
     if (streaming) onQueueInterrupt?.("requested");
     void mutate({
       kind: "interrupt",
@@ -213,8 +230,9 @@ export function useConversationInput({
     }, captureComposerKeyboardIntent()).then(accepted => {
       if (!accepted && streaming) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
+      if (!accepted && text) submittedDrafts.current.delete(draft);
     });
-  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAsk, mutate, streaming, onComposerWarning, onQueueInterrupt, t]);
+  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, sendDraft, mutate, streaming, onComposerWarning, onQueueInterrupt, t]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -235,12 +253,20 @@ export function useConversationInput({
         const draft = draftRef.current;
         if (!draft.question.trim() || blocked) return;
         event.preventDefault();
+        if (submittedDrafts.current.has(draft)) return;
+        submittedDrafts.current.add(draft);
         const input = augmentFileReferenceMarkers(draft.question.trim(), draft.attachments);
         void guide.inject(input, draft.appSource === undefined ? captureComposerKeyboardIntent() : undefined, draft.appSource)
           .then(result => {
             if (result.ok) clearSubmittedDraft(draft);
-            else guide.onError(t("chatView.guideErrorFailed", { error: result.error ?? "" }));
-          }, () => guide.onError(t("chatView.guideErrorFailed", { error: "" })));
+            else {
+              submittedDrafts.current.delete(draft);
+              guide.onError(t("chatView.guideErrorFailed", { error: result.error ?? "" }));
+            }
+          }, () => {
+            submittedDrafts.current.delete(draft);
+            guide.onError(t("chatView.guideErrorFailed", { error: "" }));
+          });
       }
     };
     window.addEventListener("keydown", handleKeyDown);

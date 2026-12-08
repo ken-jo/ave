@@ -1,6 +1,7 @@
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import type { ConversationInputCommand } from "../../../../shared/conversation-input-command.js";
 import type { ComposerHandle } from "../../components/Composer.js";
@@ -43,6 +44,42 @@ describe("queue Send Now with composer attachments", () => {
       expect(setQuestion).not.toHaveBeenCalled();
       expect(setAttachments).not.toHaveBeenCalled();
       expect(onComposerWarning).toHaveBeenCalledOnce();
+    } finally {
+      textarea.remove();
+    }
+  });
+});
+
+describe("conversation input draft claims", () => {
+  it.each(["Send Now", "Guide"] as const)("delivers a busy draft once when followed by %s", async action => {
+    const textarea = document.createElement("textarea");
+    document.body.append(textarea);
+    try {
+      const queue = new ConversationInputQueue();
+      const snapshot = { ok: true as const, snapshot: queue.snapshot(), held: false, revision: 1 };
+      const delayed = deferred<typeof snapshot>();
+      const command = vi.fn(async (input: ConversationInputCommand) => input.kind === "add" ? delayed.promise : snapshot);
+      const guide = action === "Guide" ? { inject: vi.fn(async () => ({ ok: true })), onError: vi.fn() } : undefined;
+      const attachments: Attachment[] = [];
+      const { result, rerender } = renderHook(({ question }) => useConversationInput({
+        command, composerRef: { current: { textarea: () => textarea } as ComposerHandle }, currentSessionId: "session",
+        question, attachments, streaming: true, busyEnterMode: "queue", setQuestion: vi.fn(), setAttachments: vi.fn(),
+        onAsk: vi.fn(), onAbort: vi.fn(), guide,
+      }), { initialProps: { question: "Original draft" } });
+      await act(async () => {});
+      const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+      const shortcut = action === "Guide" ? { key: "k", code: "KeyK" } : { key: "Enter", code: "Enter" };
+      await act(async () => {
+        result.current.handleComposerSend({} as Parameters<typeof result.current.handleComposerSend>[0]);
+        fireEvent.keyDown(textarea, { ...shortcut, ...primary });
+      });
+      expect(command.mock.calls.map(([input]) => input.kind)).toEqual(["snapshot", "add"]);
+      expect(guide?.inject.mock.calls ?? []).toHaveLength(0);
+      rerender({ question: "Edited draft" });
+      await act(async () => { fireEvent.keyDown(textarea, { ...shortcut, ...primary }); });
+      if (guide) expect(guide.inject).toHaveBeenCalledWith("Edited draft", expect.anything(), undefined);
+      else expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "interrupt", draft: { text: "Edited draft" } }), expect.anything());
+      await act(async () => { delayed.resolve(snapshot); });
     } finally {
       textarea.remove();
     }
