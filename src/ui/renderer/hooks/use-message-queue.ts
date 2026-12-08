@@ -182,6 +182,9 @@ export function useMessageQueue({
   const turnEpochRef = useRef(0);
   const completedTurnEpochRef = useRef<number | null>(null);
   const previousStreamingRef = useRef(streaming);
+  /** The send callback committed with this queue's own optimistic stream start; that render is not a drain wake-up. */
+  const ownRenderCallbackRef = useRef<UseMessageQueueParams["onAsk"] | null>(null);
+  const wasSubmitBlockedRef = useRef(chatSubmitBlocked);
   // A turn-parking approval (the turn's own or an owned child's) holds automatic delivery too. A turn that ends meanwhile
   // leaves its drain owed; the hold's release pays it.
   const chatSubmitBlockedRef = useRef(chatSubmitBlocked);
@@ -381,13 +384,14 @@ export function useMessageQueue({
       // cannot have started one.
       const state = drainRef.current;
       if (state.phase !== "in-flight" || state.requests.size === 0) foreignStartRef.current = { ...foreignStartRef.current, active: true };
+      else ownRenderCallbackRef.current = onAsk;
       startQueueTurn();
     } else if (!streaming && previousStreamingRef.current && foreignStartRef.current.active) {
       foreignStartRef.current = { ...foreignStartRef.current, active: false };
       drain.pump();
     }
     previousStreamingRef.current = streaming;
-  }, [streaming, startQueueTurn, drain]);
+  }, [streaming, onAsk, startQueueTurn, drain]);
 
   // dev/e2e runtime test hook — Playwright launches production-built renderer assets, so this must use preload runtime env
   // instead of build-time NODE_ENV.
@@ -615,7 +619,10 @@ export function useMessageQueue({
   // Hold release and a refreshed send callback are drain triggers; automatic sends use the latest committed callback.
   useEffect(() => {
     onAskRef.current = onAsk;
-    if (!chatSubmitBlocked) drain.pump({ wake: true });
+    const holdReleased = wasSubmitBlockedRef.current && !chatSubmitBlocked;
+    wasSubmitBlockedRef.current = chatSubmitBlocked;
+    // The queue's own optimistic render carries a fresh callback too; only main's wake-ups (another refresh, a hold release) count.
+    if (!chatSubmitBlocked) drain.pump({ wake: holdReleased || onAsk !== ownRenderCallbackRef.current });
   }, [chatSubmitBlocked, onAsk, drain]);
 
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves
