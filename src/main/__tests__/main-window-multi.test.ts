@@ -379,6 +379,7 @@ describe("main windows", () => {
       osRelease.value = release;
     }
     afterEach(() => {
+      vi.useRealTimers();
       Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
       osRelease.value = null;
       electronMock.nativeTheme.prefersReducedTransparency = false;
@@ -467,8 +468,77 @@ describe("main windows", () => {
       expect(win.contentView.setBackgroundColor).toHaveBeenCalledExactlyOnceWith("#66000000");
     });
 
+    it("paints at most once per interval per window using the last preview received", () => {
+      asWindows("10.0.22621");
+      vi.useFakeTimers();
+      electronMock.nativeTheme.shouldUseDarkColors = true;
+      const first = open();
+      const second = open();
+      const channel = CHANNELS.settings.previewGlassTint;
+      const firstEvent = appearanceEvent(first);
+      const firstPaint = first.contentView.setBackgroundColor;
+      const secondPaint = second.contentView.setBackgroundColor;
+      firstPaint.mockClear();
+      secondPaint.mockClear();
+
+      for (const alpha of [0.1, 0.2, null, 0.6]) dispatchAppearance(channel, firstEvent, alpha);
+      dispatchAppearance(channel, appearanceEvent(second), 0.8);
+      vi.advanceTimersByTime(15);
+      dispatchAppearance(channel, firstEvent, 0.5);
+      expect(firstPaint).not.toHaveBeenCalled();
+      expect(secondPaint).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(firstPaint).toHaveBeenCalledExactlyOnceWith("#80000000");
+      expect(secondPaint).toHaveBeenCalledExactlyOnceWith("#cc000000");
+
+      for (const alpha of [0.2, 0.4, 0.6]) dispatchAppearance(channel, firstEvent, alpha);
+      vi.advanceTimersByTime(15);
+      expect(firstPaint).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(firstPaint.mock.calls).toEqual([["#80000000"], ["#99000000"]]);
+      expect(secondPaint).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["cancel", "commit", "did-navigate", "render-process-gone"])("discards a queued preview on %s", (action) => {
+      asWindows("10.0.22621");
+      vi.useFakeTimers();
+      electronMock.nativeTheme.shouldUseDarkColors = true;
+      const win = open();
+      const event = appearanceEvent(win);
+      const channel = CHANNELS.settings.previewGlassTint;
+      const paint = win.contentView.setBackgroundColor;
+      dispatchAppearance(channel, event, 0.2);
+      vi.advanceTimersByTime(16);
+      expect(paint).toHaveBeenLastCalledWith("#33000000");
+      paint.mockClear();
+      dispatchAppearance(channel, event, 0.8);
+
+      if (action === "cancel") dispatchAppearance(channel, event, null);
+      else if (action === "commit") applyMainWindowGlassTint(60);
+      else for (const listener of win.contentsListeners.get(action) ?? []) listener();
+
+      vi.advanceTimersByTime(32);
+      expect(paint).toHaveBeenCalledExactlyOnceWith(action === "commit" ? "#99000000" : "#66000000");
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("clears the pending preview timer when its window closes", () => {
+      asWindows("10.0.22621");
+      vi.useFakeTimers();
+      const win = open();
+      const paint = win.contentView.setBackgroundColor;
+      dispatchAppearance(CHANNELS.settings.previewGlassTint, appearanceEvent(win), 0.8);
+      expect(vi.getTimerCount()).toBe(1);
+      appState.setTray(null);
+      expect(win.close()).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(16);
+      expect(paint).toHaveBeenCalledExactlyOnceWith("#00000000");
+    });
+
     it("coalesces slider previews in the owner and applies a saved tint in both windows", async () => {
       asWindows("10.0.22621");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       electronMock.nativeTheme.shouldUseDarkColors = true;
       const first = open();
       const owner = open();
@@ -495,6 +565,7 @@ describe("main windows", () => {
         const callback = frames.shift();
         assertPresent(callback);
         callback(0);
+        vi.advanceTimersByTime(16);
       });
       try {
         const view = render(jsx(SavedToastProvider, { value: () => {}, children:

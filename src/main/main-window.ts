@@ -82,6 +82,7 @@ function readCurrentAppearance() {
 // a window created opaque stays opaque until a new window is opened.
 const glassStates = new WeakMap<WebContents, InitialGlassState>();
 
+const MICA_PREVIEW_INTERVAL_MS = 16;
 const micaTintUpdates = new WeakMap<MainWindow, {
   commit: (tint: number) => void;
   preview: (alpha: number | null) => void;
@@ -198,6 +199,8 @@ export function createWindow(
   if (glass && glassMaterial === "mica") {
     let tint = appearance.glassTint ?? DEFAULT_GLASS_TINT;
     let previewAlpha: number | null = null;
+    let pendingPreviewAlpha: number | null = null;
+    let previewTimer: ReturnType<typeof setTimeout> | undefined;
     const syncMicaWash = (): void => {
       if (win.isDestroyed()) return;
       const alpha = nativeTheme.shouldUseDarkColors && !nativeTheme.prefersReducedTransparency && !nativeTheme.inForcedColorsMode
@@ -206,20 +209,42 @@ export function createWindow(
       const alphaHex = Math.round(255 * alpha).toString(16).padStart(2, "0");
       win.contentView.setBackgroundColor(`#${alphaHex}000000`);
     };
-    const preview = (alpha: number | null): void => {
+    const paintPreview = (alpha: number | null): void => {
       if (previewAlpha === alpha) return;
       previewAlpha = alpha;
       syncMicaWash();
     };
+    const clearPreviewTimer = (): void => {
+      clearTimeout(previewTimer);
+      previewTimer = undefined;
+    };
+    const resetPreview = (): void => {
+      clearPreviewTimer();
+      paintPreview(null);
+    };
     micaTintUpdates.set(win, {
-      commit: (value) => { tint = value; syncMicaWash(); },
-      preview,
+      commit: (value) => {
+        clearPreviewTimer();
+        previewAlpha = null;
+        tint = value;
+        syncMicaWash();
+      },
+      preview: (alpha) => {
+        // Clears share the preview cadence so alternating values and clears stay bounded.
+        pendingPreviewAlpha = alpha;
+        if (alpha === previewAlpha) return;
+        previewTimer ??= setTimeout(() => {
+          previewTimer = undefined;
+          paintPreview(pendingPreviewAlpha);
+        }, MICA_PREVIEW_INTERVAL_MS);
+      },
     });
-    win.webContents.on("did-navigate", () => preview(null));
-    win.webContents.on("render-process-gone", () => preview(null));
+    win.webContents.on("did-navigate", resetPreview);
+    win.webContents.on("render-process-gone", resetPreview);
     syncMicaWash();
     nativeTheme.on("updated", syncMicaWash);
     win.once("closed", () => {
+      clearPreviewTimer();
       micaTintUpdates.delete(win);
       nativeTheme.removeListener("updated", syncMicaWash);
     });
