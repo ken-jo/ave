@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, read
 import { dirname, isAbsolute, join } from "node:path";
 import { admitLocalRoute, admitRouteAncestor, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
-import { isOrdinaryFileHandle, verifiedFileIdentity as metadataIdentity } from "../../shared/verified-file-identity.js";
+import { isOrdinaryFileHandle, verifiedFileIdentity as metadataIdentity, windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 import { validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
 import { admitObligations, consumeObligations, windowsObligationsApply } from "../admitted-obligation.js";
 
@@ -44,6 +44,8 @@ const CONTENT_METADATA_PATHS = new Set([
   "bisect_start", "rebase-merge/head-name", "rebase-merge/onto", "rebase-apply/head-name", "rebase-apply/onto",
 ]);
 const FORBIDDEN_METADATA_PATHS = new Set(["objects/info/alternates", "objects/info/http-alternates"]);
+const FILE_ATTRIBUTE_DIRECTORY = 0x10;
+const FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
 
 function hasSupportedConfig(contents: Buffer): boolean {
   const text = contents.toString("utf8");
@@ -109,6 +111,19 @@ function readControlFingerprint(path: string, expectedIdentity: string, maxBytes
   }
 }
 
+// The stage provider pins each registration's `ave.id` with a second, home-side name.
+// Git can resolve the exact slot as the ref `worktrees/<reg>/ave.id` (argv, symref,
+// upstream config). The zero-byte marker itself supplies no OID or symref target;
+// Git may still resolve another candidate name, but only from inspected metadata.
+// Size and link count are part of the identity evidence, so growth fails the
+// consistency sweep and launch recheck; a write after the final check is the same
+// use-time race the sweep below already accepts. Never read.
+// Tests: "lets $route reach only an empty pinned marker", "stops the launch when
+// the pinned marker grows after the decision".
+function isEmptyAveMarker(relative: string, stat: BigIntStats): boolean {
+  return /^worktrees\/[^/]+\/ave\.id$/.test(relative) && stat.isFile() && stat.nlink === 2n && stat.size === 0n;
+}
+
 function needsContentEvidence(path: string): boolean {
   // readOnlyGitArguments admits revision/history, branch listing and tree diffs.
   // Their mutable inputs are root refs/config, refs, shallow and info controls.
@@ -141,7 +156,7 @@ function areOrdinaryWindowsPaths(paths: readonly string[]): boolean {
   return true;
 }
 
-function admitGitPaths(paths: readonly string[]): readonly string[] | undefined {
+function admitGitPaths(paths: readonly string[], pins?: Map<string, string>): readonly string[] | undefined {
   const set = admitObligations({
     purpose: "git-pin", principal: "host-lookup",
     rows: paths.map(path => ({
@@ -150,7 +165,21 @@ function admitGitPaths(paths: readonly string[]): readonly string[] | undefined 
   });
   const entries = consumeObligations(set, "git-pin");
   if (entries.length !== paths.length || entries.some(entry => entry.kind === "missing" || !entry.followCapable)) return undefined;
+  for (const entry of pins === undefined ? [] : entries) {
+    if (entry.identity !== null) pins?.set(entry.target, `${entry.identity.volumeSerial}:${entry.identity.fileId}`);
+  }
   return entries.map(entry => entry.target);
+}
+
+/**
+ * Binds the walk's pin verdict (no reparse) to the stat the marker evidence records: one no-follow,
+ * metadata-only handle must see the pinned object as an ordinary file with that stat's dev, ino, size and links.
+ */
+function isBoundWindowsMarker(path: string, stat: BigIntStats, pinned: string | undefined): boolean {
+  const handle = windowsHandleMetadata(path);
+  return handle !== undefined && pinned === `${handle.volumeSerial}:${handle.fileId}`
+    && (handle.attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) === 0
+    && handle.dev === stat.dev && handle.ino === stat.ino && handle.nlink === stat.nlink && handle.size === stat.size;
 }
 
 /** Bounded evidence for pre/post comparison; metadata is not atomically sealed. */
@@ -217,6 +246,9 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
   let controlBytes = 0;
   let statusSupported = true;
   let remoteListingSupported = true;
+  // Pinned object identities by path, and markers admitted on Windows that the final sweep binds again.
+  const pins = new Map<string, string>();
+  const windowsMarkers = new Set<string>();
   const inspect = (path: string, relative: string, depth: number): boolean => {
     const registration = /^worktrees\/[^/]+\/(.+)$/i.exec(relative)?.[1];
     const metadataPath = (registration ?? relative).toLowerCase();
@@ -228,7 +260,11 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
     const route = nativeWindows ? ordinaryLocalRoute(path) : undefined;
     const stat = route === undefined ? lstatSync(path, { bigint: true }) : localFs.lstatBigint(route.verdict);
     if (stat === undefined || stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())
-      || (stat.isFile() && stat.nlink !== 1n) || !admitted(path, stat)) return false;
+      || (stat.isFile() && stat.nlink !== 1n && !isEmptyAveMarker(relative, stat)) || !admitted(path, stat)) return false;
+    if (stat.isFile() && stat.nlink !== 1n && process.platform === "win32") {
+      if (!isBoundWindowsMarker(path, stat, pins.get(path))) return false;
+      windowsMarkers.add(path);
+    }
     const identity = metadataIdentity(stat);
     if (relative === "" && !stat.isDirectory()) return false;
     if (/^worktrees(?:\/[^/]+)?$/i.test(relative)) {
@@ -270,7 +306,7 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
     }
     const children = names.map(name => join(path, name));
     if (nativeWindows) {
-      const admitted = admitGitPaths(children);
+      const admitted = admitGitPaths(children, pins);
       if (admitted === undefined || admitted.some((target, index) => target !== children[index])) return false;
     } else if (process.platform === "win32" && !areOrdinaryWindowsPaths(children)) return false;
     for (const name of names) {
@@ -301,8 +337,11 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
     if (stat === undefined || metadataIdentity(stat) !== identity) return null;
   }
   for (const [relative, identity] of evidence) {
-    const stat = readStat(join(metadataRoot, relative));
+    const path = join(metadataRoot, relative);
+    const stat = readStat(path);
     if (stat === undefined || metadataIdentity(stat) !== identity) return null;
+    // The handle must agree with this same stat, which still carries the recorded empty two-link identity.
+    if (windowsMarkers.has(path) && !isBoundWindowsMarker(path, stat, pins.get(path))) return null;
   }
   evidence.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
   const stateFingerprint = createHash("sha256").update(JSON.stringify([provenance, gitDirectory, commonDirectory, markerFingerprint?.hash, evidence])).digest("hex");
