@@ -57,7 +57,7 @@ function makeHarness() {
   /** The invariants at the moment a send reaches IPC. */
   const checkDispatch = (text: string, auto: boolean, self?: Attempt) => {
     if (auto && blocked) violations.push(`automatic send under hold: ${label(text)}`);
-    if (auto && turnRunning) violations.push(`automatic send into a newer turn: ${label(text)}`);
+    if (auto && turnRunning && !foreignTurn) violations.push(`automatic send into the queue's own turn: ${label(text)}`);
     if (auto && foreignTurn) violations.push(`automatic send into a foreign turn: ${label(text)}`);
     if (!mounted) violations.push(`send after unmount: ${label(text)}`);
     for (const row of label(text).split("+")) if (guided.has(row)) violations.push(`row ${row} sent after guide delivery`);
@@ -279,6 +279,7 @@ function makeHarness() {
       return {
         delivered, pending, violations, attempts: dispatched(), marks, guided: [...guided],
         autoDispatches: autoAttempts.length, autoAccepted: autoAttempts.filter((attempt) => attempt.state === "accepted").length,
+        autoRefused: autoAttempts.filter((attempt) => attempt.state === "refused").length,
       };
     },
   };
@@ -1050,11 +1051,12 @@ describe("queue owed-drain harness", () => {
 });
 
 /** Seeded random orders over the harness's events. The host is up, down (uncoded failures) or busy (it refuses while another
- * turn holds the lease, and admits only when free). Each order ends with recovery: guide replies arrive, the hold lifts, the
- * host is up, the running turn ends and independent refreshes follow; any row still queued is then sent manually. Deliveries
- * against main are compared outside CI by replaying the same seeds on main's hook; here every order must keep the invariants,
- * deliver every row once in the end, and fail at most MAX_SPECULATIVE_FAILURES + 1 automatic sends per debt (main's counts
- * are not known here; the rows check max(main, 1) + 2). */
+ * turn holds the lease, and admits only when free). Outage orders start after a guide reply with the host down and use only
+ * events that can chain failed sends. Each order ends with recovery: guide replies arrive, the hold lifts, the host is up, the
+ * running turn ends and independent refreshes follow; any row still queued is then sent manually. Deliveries against main are
+ * compared outside CI by replaying seeds on main's hook; here every order must keep the invariants, deliver every row once in
+ * the end, and fail at most MAX_SPECULATIVE_FAILURES + 1 automatic sends between two events that can open a debt (main's
+ * counts are not known here; the rows check max(main, 1) + 2). */
 describe("queue owed-drain seeded orders", () => {
   const OPS = [
     "settle", "settle", "settle", "refresh", "refresh", "ownOptimistic", "ownTeardown", "idle", "idle",
@@ -1063,20 +1065,34 @@ describe("queue owed-drain seeded orders", () => {
   ] as const;
   type Op = (typeof OPS)[number];
   const SEED = 20261208;
-  const CASES = 2000;
+  const CASES = 1200;
   const LENGTH = 14;
+  /** Failed automatic sends for one debt: its speculative allowance, then the held payment. */
+  const WINDOW_BOUND = MAX_SPECULATIVE_FAILURES + 1;
   const random = (seed: number) => {
     let x = seed >>> 0 || 1;
     return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 0x100000000; };
   };
-  const orderFor = (seed: number): Op[] => { const next = random(seed); return Array.from({ length: LENGTH }, () => OPS[Math.floor(next() * OPS.length)] ?? "settle"); };
+  /** Outage orders: only the triggers and settlements that can chain failed sends, with the host down at the start. */
+  const OUTAGE_OPS = ["settle", "settle", "refresh", "ownOptimistic", "ownTeardown", "idle", "down", "busy"] as const satisfies readonly Op[];
+  const OUTAGE_CASES = 400;
+  const orderFor = (seed: number, pool: readonly Op[] = OPS): Op[] => {
+    const next = random(seed);
+    return Array.from({ length: LENGTH }, () => pool[Math.floor(next() * pool.length)] ?? "settle");
+  };
 
-  async function run(ops: readonly Op[]) {
+  async function run(ops: readonly Op[], outage = false) {
     const h = makeHarness();
-    let host: "up" | "down" | "busy" = "up";
+    let host: "up" | "down" | "busy" = outage ? "down" : "up";
     const keys = ["A", "B"];
-    /** Turn ends, guide replies and hold releases: each can open or merge one debt. */
-    let debtEvents = 2;
+    /** Failed automatic sends since the last event that can open a debt (a turn end, a guide reply or a hold release). */
+    let since = 0;
+    let worst = 0;
+    const track = async (opensDebt: boolean, event: () => Promise<void>) => {
+      if (opensDebt) since = h.report().autoRefused;
+      await event();
+      worst = Math.max(worst, h.report().autoRefused - since);
+    };
     const settle = async () => {
       if (host === "up" && h.foreignTurnRunning()) await h.settle("refuse", BUSY);
       else if (host === "up") { await h.admitPending(); await h.settle("accept"); }
@@ -1084,47 +1100,49 @@ describe("queue owed-drain seeded orders", () => {
       else await h.settle("reject");
     };
     await olderGuideBehindNewerTurn(h, ["B"]);
+    if (outage) { h.pendNext(); await track(true, () => h.guide("accept")); }
     for (const op of ops) {
       h.pendNext();
-      if (op === "settle") await settle();
-      else if (op === "refresh") await h.refresh();
-      else if (op === "ownOptimistic") await h.ownOptimisticRender();
-      else if (op === "ownTeardown") await h.ownTeardownRender();
-      else if (op === "idle") await h.hostIdle();
-      else if (op === "up" || op === "down" || op === "busy") host = op;
-      else if (op === "sendNow") await h.sendNow(keys.at(-1) ?? "B");
-      else if (op === "done") { debtEvents += 1; await h.done(); }
-      else if (op === "admitForeign") await h.admitForeign();
-      else if (op === "add") { const key = `C${keys.length}`; keys.push(key); await h.add(key); }
-      else if (op === "guideAccept" || op === "guideRefuse" || op === "guideReject") {
-        debtEvents += 1; await h.guide(op === "guideAccept" ? "accept" : op === "guideRefuse" ? "refuse" : "reject");
-      } else if (op === "holdOn") await h.hold(true);
-      else if (op === "holdOff") { debtEvents += 1; await h.hold(false); }
-      else await h.toolEnd();
+      const opensDebt = op === "done" || op === "guideAccept" || op === "guideRefuse" || op === "guideReject" || op === "holdOff";
+      await track(opensDebt, async () => {
+        if (op === "settle") await settle();
+        else if (op === "refresh") await h.refresh();
+        else if (op === "ownOptimistic") await h.ownOptimisticRender();
+        else if (op === "ownTeardown") await h.ownTeardownRender();
+        else if (op === "idle") await h.hostIdle();
+        else if (op === "up" || op === "down" || op === "busy") host = op;
+        else if (op === "sendNow") await h.sendNow(keys.at(-1) ?? "B");
+        else if (op === "done") await h.done();
+        else if (op === "admitForeign") await h.admitForeign();
+        else if (op === "add") { const key = `C${keys.length}`; keys.push(key); await h.add(key); }
+        else if (op === "guideAccept" || op === "guideRefuse" || op === "guideReject") {
+          await h.guide(op === "guideAccept" ? "accept" : op === "guideRefuse" ? "refuse" : "reject");
+        } else if (op === "holdOn") await h.hold(true);
+        else if (op === "holdOff") await h.hold(false);
+        else await h.toolEnd();
+      });
     }
     host = "up";
     for (let i = 0; i < 3; i += 1) {
-      debtEvents += 3;
-      await h.guide("accept"); await h.guide("accept");
-      await h.hold(false); await settle(); await h.done(); await settle();
-      await h.refresh(); await settle(); await h.hostIdle(); await settle();
+      await track(true, () => h.guide("accept")); await track(true, () => h.guide("accept"));
+      await track(true, () => h.hold(false)); await track(false, settle); await track(true, () => h.done()); await track(false, settle);
+      for (const event of [() => h.refresh(), settle, () => h.hostIdle(), settle]) await track(false, event);
     }
-    const automatic = h.report();
     for (const key of h.report().pending.flatMap((entry) => entry.split("+"))) { await h.sendNow(key); await settle(); }
-    return { automatic, final: h.report(), debtEvents };
+    return { final: h.report(), worst };
   }
 
-  it(`keeps the invariants on ${CASES} seeded orders`, async () => {
+  it(`keeps the invariants on ${CASES + OUTAGE_CASES} seeded orders`, async () => {
     const failures: string[] = [];
-    for (let i = 0; i < CASES; i += 1) {
+    for (let i = 0; i < CASES + OUTAGE_CASES; i += 1) {
       const seed = SEED + i;
-      const { automatic, final, debtEvents } = await run(orderFor(seed));
-      // The queue sending its next group into the turn it just started is main's behaviour; a foreign turn is the newer turn.
-      const violations = final.violations.filter((violation) => !violation.startsWith("automatic send into a newer turn"));
-      const failed = automatic.autoDispatches - automatic.autoAccepted;
+      const outage = i >= CASES;
+      const { final, worst } = await run(orderFor(seed, outage ? OUTAGE_OPS : OPS), outage);
+      // A row added while the queue's own send is in flight goes out right after that send is admitted, as on main.
+      const violations = final.violations.filter((violation) => !violation.startsWith("automatic send into the queue's own turn"));
       if (violations.length > 0) failures.push(`seed ${seed}: ${violations.join("; ")}`);
       if (final.pending.length > 0) failures.push(`seed ${seed}: still queued after manual Send: ${final.pending.join(",")}`);
-      if (failed > (MAX_SPECULATIVE_FAILURES + 1) * debtEvents) failures.push(`seed ${seed}: ${failed} failed automatic dispatches`);
+      if (worst > WINDOW_BOUND) failures.push(`seed ${seed}: ${worst} failed automatic sends for one debt`);
     }
     expect(failures).toEqual([]);
   }, 120_000);
