@@ -143,6 +143,7 @@ export function projectWorkflowRun(
         ...(stage.toolchainReadRoots?.length && { toolchainReadRoots: stage.toolchainReadRoots.map(maskWorkflowText) }),
         ...(stage.blocked && { blocked: { ...stage.blocked } }),
         ...(stage.failureReason !== undefined && { failureReason: stage.failureReason }),
+        ...(stage.workspace?.gitLfsScanWarning && { gitLfsScanWarning: stage.workspace.gitLfsScanWarning }),
         ...(stage.deniedCalls?.length ? { deniedCalls: stage.deniedCalls.map(({ toolName, code }) => ({ toolName: maskWorkflowText(toolName), code })) } : {}),
         ...(output !== undefined && { result: maskWorkflowText(output) }), resultHash, ...sessionFacts?.(stage),
       };

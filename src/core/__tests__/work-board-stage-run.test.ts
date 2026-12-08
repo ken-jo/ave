@@ -9,7 +9,7 @@ import { stageRunHarness } from "../../work-board/workflow/__tests__/stage-run-h
 import { WorkflowTemplateError } from "../../work-board/template-graph.js";
 import { OwnedFsError } from "../../work-board/workflow/owned-fs.js";
 import { RUN_FILE_REFUSALS } from "../../work-board/workflow/stage-run-engine.js";
-import { WORKSPACE_REFUSALS } from "../../work-board/workflow/stage-workspace.js";
+import { WORKSPACE_REFUSALS } from "../../shared/workflow-template-types.js";
 import type { RunAuthorityVerdict } from "../../work-board/workflow/run-authority.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
 import type { StreamEvent } from "../../engine/llm/types.js";
@@ -574,7 +574,12 @@ it("a retry whose stage folder is no longer the run's own fails the stage there 
   try {
     expect(await h.engine.retryStage(id, { runId: item.runId ?? "", stageId: "a", attempt: 1 })).toEqual({ ok: true });
     const ended = await h.until(id, current => current.stageRuns.some(stage => stage.stageId === "a" && stage.attempt === 2 && stage.status === "failed"));
-    expect(ended.stageRuns.find(stage => stage.stageId === "a")).toMatchObject({ attempt: 2, status: "failed", failure: "error" });
+    expect(ended.stageRuns.find(stage => stage.stageId === "a")).toMatchObject({
+      attempt: 2, status: "failed", failure: "error", failureReason: "reasonCodes.workspace-identity-changed",
+    });
+    expect(await h.engine.projectTemplateRuns([ended], {})).toMatchObject([{
+      workflowRun: { stages: [{ failureReason: "reasonCodes.workspace-identity-changed" }] },
+    }]);
     expect(warned.mock.calls.flat().map(String).some(text => text.includes("workspace-missing: workspace-identity-changed"))).toBe(true);
   } finally {
     warned.mockRestore();
@@ -691,7 +696,7 @@ it("has the text of every code a template start can be refused with in both cata
   };
   const codes = [
     ...Object.keys(verdicts), ...WORKSPACE_REFUSALS, ...RUN_FILE_REFUSALS,
-    "outputs-unavailable", "template-run-not-shown", "template-run-unavailable", "work-item-completed", "workspace-identity-changed",
+    "outputs-unavailable", "template-run-not-shown", "template-run-unavailable", "work-item-completed",
     // The run handler's own refusals of a template start.
     "user-gesture-required", "invalid-input",
   ];

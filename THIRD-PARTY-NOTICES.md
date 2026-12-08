@@ -402,10 +402,12 @@ License texts and the native API header notices embedded by the FFI and terminal
 ## microsoft/vscode (Code - OSS)
 
 - **Source:** `src/vs/base/common/filters.ts` and `src/vs/base/common/objects.ts` at commit `6659689e6b03ec062f5b7bcea9850b4c59045807`
+- **Additional source:** `src/vs/platform/agentHost/node/chatContributions/worktreeGitLfs/worktreeGitLfsContribution.ts` at commit `0b25cc730fb3ae93e9a3d113634217fe28e4bafd`
 - **License:** MIT
 - **Ave files containing adapted code:**
   - `src/ui/renderer/settings-text-match.ts`
   - `src/ui/renderer/settings-modified.ts`
+  - `src/work-board/workflow/stage-prompt.ts` (Git LFS pointer instruction)
 
 ```text
 MIT License
