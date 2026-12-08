@@ -182,8 +182,10 @@ export function useMessageQueue({
   const turnEpochRef = useRef(0);
   const completedTurnEpochRef = useRef<number | null>(null);
   const previousStreamingRef = useRef(streaming);
-  /** The send callback committed with this queue's own optimistic stream start; that render is not a drain wake-up. */
+  /** The send callback committed with this queue's own send's stream rise or fall; those renders are not drain wake-ups. */
   const ownRenderCallbackRef = useRef<UseMessageQueueParams["onAsk"] | null>(null);
+  /** The stream is up for this queue's own send. */
+  const ownStreamRef = useRef(false);
   const wasSubmitBlockedRef = useRef(chatSubmitBlocked);
   // A turn-parking approval (the turn's own or an owned child's) holds automatic delivery too. A turn that ends meanwhile
   // leaves its drain owed; the hold's release pays it.
@@ -384,11 +386,19 @@ export function useMessageQueue({
       // cannot have started one.
       const state = drainRef.current;
       if (state.phase !== "in-flight" || state.requests.size === 0) foreignStartRef.current = { ...foreignStartRef.current, active: true };
-      else ownRenderCallbackRef.current = onAsk;
+      else {
+        ownRenderCallbackRef.current = onAsk;
+        ownStreamRef.current = true;
+      }
       startQueueTurn();
-    } else if (!streaming && previousStreamingRef.current && foreignStartRef.current.active) {
-      foreignStartRef.current = { ...foreignStartRef.current, active: false };
-      drain.pump();
+    } else if (!streaming && previousStreamingRef.current) {
+      // The own send's rollback or finish commits a fresh callback too.
+      if (ownStreamRef.current) ownRenderCallbackRef.current = onAsk;
+      ownStreamRef.current = false;
+      if (foreignStartRef.current.active) {
+        foreignStartRef.current = { ...foreignStartRef.current, active: false };
+        drain.pump();
+      }
     }
     previousStreamingRef.current = streaming;
   }, [streaming, onAsk, startQueueTurn, drain]);
@@ -621,7 +631,7 @@ export function useMessageQueue({
     onAskRef.current = onAsk;
     const holdReleased = wasSubmitBlockedRef.current && !chatSubmitBlocked;
     wasSubmitBlockedRef.current = chatSubmitBlocked;
-    // The queue's own optimistic render carries a fresh callback too; only main's wake-ups (another refresh, a hold release) count.
+    // The queue's own send's rise and fall carry a fresh callback too; only main's wake-ups (another refresh, a hold release) count.
     if (!chatSubmitBlocked) drain.pump({ wake: holdReleased || onAsk !== ownRenderCallbackRef.current });
   }, [chatSubmitBlocked, onAsk, drain]);
 
