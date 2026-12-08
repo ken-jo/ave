@@ -17,6 +17,7 @@ function ChatControls() {
   return <ChatTab
     autoCompact={settings.chat.autoCompact} setAutoCompact={vi.fn()}
     processingDisplayLevel={settings.chat.processingDisplayLevel} setProcessingDisplayLevel={vi.fn()}
+    busyEnterMode={settings.chat.busyEnterMode ?? "steer"} setBusyEnterMode={vi.fn()}
     streamSmoothing={settings.llm.streamSmoothing} setStreamSmoothing={vi.fn()}
     idlePreferenceRefresh={requiredFixture(settings.features).idlePreferenceRefresh} setIdlePreferenceRefresh={vi.fn()}
     idleMemoryConsolidation={requiredFixture(settings.features).idleMemoryConsolidation} setIdleMemoryConsolidation={vi.fn()}
@@ -112,7 +113,7 @@ describe("rendered settings control registration", () => {
     const view = setup(settings, "chat");
     await view.findByTestId("subagent-max-rounds-input");
     await waitFor(() => expect(_unregisteredSettingsControlsForTest(view.container)).toEqual([]));
-    for (const id of ["chat.autoCompact", "llm.streamSmoothing", "chat.processingDisplayLevel", "features.idlePreferenceRefresh", "features.idleMemoryConsolidation", "features.subAgentAutonomousWake", "chat.subAgentMaxRounds", "privacy.piiRedactEnabled"]) {
+    for (const id of ["chat.autoCompact", "chat.busyEnterMode", "llm.streamSmoothing", "chat.processingDisplayLevel", "features.idlePreferenceRefresh", "features.idleMemoryConsolidation", "features.subAgentAutonomousWake", "chat.subAgentMaxRounds", "privacy.piiRedactEnabled"]) {
       expect(view.container.querySelector(`[data-setting-id="${id}"]:not([data-setting-registered])`), id).toBeTruthy();
       expect(view.container.querySelector(`[data-setting-registered="true"][data-setting-id="${id}"]`), id).toBeTruthy();
     }

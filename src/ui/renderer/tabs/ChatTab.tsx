@@ -14,6 +14,8 @@ import {
 } from "../../../shared/subagent-policy.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { useTranslation } from "../../../i18n/react.js";
+import type { BusyEnterMode } from "../hooks/use-settings-orchestration.js";
+import { busyEnterOtherShortcutLabel } from "../utils/composer-placeholder.js";
 
 import {
   PROCESSING_DISPLAY_LEVELS,
@@ -32,12 +34,24 @@ const PROCESSING_DISPLAY_HINT_KEYS: Record<ProcessingDisplayLevel, string> = {
   full: "chatTab.processingDisplayDetailedHint",
 };
 
+const BUSY_ENTER_MODES: readonly BusyEnterMode[] = ["steer", "queue"];
+const BUSY_ENTER_LABEL_KEYS: Record<BusyEnterMode, string> = {
+  steer: "chatTab.busyEnterSteer",
+  queue: "chatTab.busyEnterQueue",
+};
+const BUSY_ENTER_HINT_KEYS: Record<BusyEnterMode, string> = {
+  steer: "chatTab.busyEnterSteerHint",
+  queue: "chatTab.busyEnterQueueHint",
+};
+
 
 export interface ChatTabProps {
   autoCompact: boolean;
   setAutoCompact: (updater: boolean | ((prev: boolean) => boolean)) => void;
   processingDisplayLevel: ProcessingDisplayLevel;
   setProcessingDisplayLevel: (value: ProcessingDisplayLevel) => void;
+  busyEnterMode: BusyEnterMode;
+  setBusyEnterMode: (value: BusyEnterMode) => void;
   streamSmoothing: "none" | "word" | "char";
   setStreamSmoothing: (v: "none" | "word" | "char") => void;
   idlePreferenceRefresh?: boolean;
@@ -62,6 +76,8 @@ export function ChatTab({
   setAutoCompact,
   processingDisplayLevel,
   setProcessingDisplayLevel,
+  busyEnterMode,
+  setBusyEnterMode,
   streamSmoothing,
   setStreamSmoothing,
   idlePreferenceRefresh,
@@ -79,7 +95,7 @@ export function ChatTab({
   settingsLoaded,
   onImmediateChange,
 }: ChatTabProps) {
-  useAppSettingsControls(["chat-optimization", "chat-stream-smoothing", "chat-processing-display", "chat-experimental"]);
+  useAppSettingsControls(["chat-optimization", "chat-busy-enter", "chat-stream-smoothing", "chat-processing-display", "chat-experimental"]);
   const { t } = useTranslation();
   const [roundDraft, setRoundDraft] = useState(String(subAgentMaxRounds ?? SUBAGENT_MAX_ROUNDS_DEFAULT));
   const [roundError, setRoundError] = useState(false);
@@ -119,6 +135,34 @@ export function ChatTab({
             <p className="text-body-sm font-medium">{t("chatTab.autoCompactLabel")}</p>
             <p className="text-dense text-muted-foreground">{t("chatTab.autoCompactHint")}</p>
           </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        data-settings-section="chat-busy-enter"
+        title={t("chatTab.busyEnterTitle")}
+        description={t("chatTab.busyEnterDescription")}
+      >
+        <div className="space-y-3 rounded-md border px-3 py-3">
+          <RadioGroup data-setting-id="chat.busyEnterMode" value={busyEnterMode} disabled={!settingsLoaded}
+            aria-label={t("chatTab.busyEnterAriaLabel")}
+            className="flex flex-wrap gap-4"
+            onValueChange={(value) => {
+              if (!BUSY_ENTER_MODES.includes(value as BusyEnterMode)) return;
+              setBusyEnterMode(value as BusyEnterMode);
+              onImmediateChange?.();
+            }}>
+            {BUSY_ENTER_MODES.map((mode) => <Label key={mode} className="flex items-center gap-2">
+              <RadioGroupItem value={mode} aria-label={t(BUSY_ENTER_LABEL_KEYS[mode])} />
+              {t(BUSY_ENTER_LABEL_KEYS[mode])}
+            </Label>)}
+          </RadioGroup>
+          <p className="text-dense text-muted-foreground" data-testid="busy-enter-mode-hint">
+            {t(BUSY_ENTER_HINT_KEYS[busyEnterMode])}
+          </p>
+          <p className="text-dense text-muted-foreground" data-testid="busy-enter-other-hint">
+            {t("chatTab.busyEnterOtherHint", { shortcut: busyEnterOtherShortcutLabel() })}
+          </p>
         </div>
       </SettingsSection>
 

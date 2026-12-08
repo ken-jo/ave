@@ -486,6 +486,32 @@ describe("useSettingsOrchestration", () => {
     expect(result.current.processingDisplayLevel).toBe("reasoning");
   });
 
+  it("saves only the busy Enter mode in the chat patch and follows later broadcasts", async () => {
+    const settings = makeSettings();
+    const saved = structuredClone(settings);
+    saved.chat.busyEnterMode = "queue";
+    const api = makeSettingsApi({ settings }, {
+      updateSettings: vi.fn(async () => saved),
+    });
+    const { result } = renderHook(() => useSettingsOrchestration(api as unknown as AveApi, vi.fn()));
+    await waitFor(() => expect(result.current.settingsLoaded).toBe(true));
+    expect(result.current.busyEnterMode).toBe("steer");
+    const broadcast = settingsBroadcast(api);
+
+    act(() => result.current.setBusyEnterMode("queue"));
+    act(() => broadcast(settings));
+    expect(result.current.busyEnterMode).toBe("queue");
+    await act(async () => {
+      await result.current.save("chat");
+    });
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ chat: { busyEnterMode: "queue" } });
+
+    const external = structuredClone(saved);
+    external.chat.busyEnterMode = "steer";
+    act(() => broadcast(external));
+    expect(result.current.busyEnterMode).toBe("steer");
+  });
+
   it("reconciles an authoritative save result after a broadcast arrived while the draft was dirty", async () => {
     const settings = makeSettings();
     settings.chat.processingDisplayLevel = "full";

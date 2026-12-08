@@ -1916,6 +1916,14 @@ export const en = {
   "chatTab.processingDisplayBriefHint": "Show tool calls only.",
   "chatTab.processingDisplayStandardHint": "Show tool calls and model-provided thinking.",
   "chatTab.processingDisplayDetailedHint": "Show tool calls, model-provided thinking, and intermediate responses.",
+  "chatTab.busyEnterTitle": "Enter while a response is running",
+  "chatTab.busyEnterDescription": "Choose what Enter does while Ave is still responding.",
+  "chatTab.busyEnterAriaLabel": "Enter while a response is running",
+  "chatTab.busyEnterSteer": "Steer the current response",
+  "chatTab.busyEnterQueue": "Send after the response ends",
+  "chatTab.busyEnterSteerHint": "Your message reaches Ave at the next safe point of the running response.",
+  "chatTab.busyEnterQueueHint": "Your message waits in the queue and is sent as a new message when the response ends.",
+  "chatTab.busyEnterOtherHint": "The other option stays one step away: press {shortcut} or use the button next to Send.",
   "chatTab.experimentalTitle": "Sub-agents and background tasks",
   "chatTab.experimentalBadge": "Experimental",
   "chatTab.experimentalDescription": "Changes take effect immediately.",
@@ -4093,8 +4101,6 @@ export const en = {
   "messageQueuePanel.heldByApprovalHint": "held until the pending approval is answered",
   "messageQueuePanel.paused": "Paused",
   "messageQueuePanel.resume": "Resume",
-  "settings.chatBusyEnterMode": "Enter while busy",
-  "settings.chatBusyEnterModeDescription": "Choose whether Enter steers the current turn or sends after it.",
 
   // messageQueueStore
   "messageQueueStore.queueInjectHeader": "The user requested the following additional items:\n",

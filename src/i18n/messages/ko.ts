@@ -1918,6 +1918,14 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatTab.processingDisplayBriefHint": "도구 호출만 표시합니다.",
   "chatTab.processingDisplayStandardHint": "도구 호출과 모델이 제공한 생각을 표시합니다.",
   "chatTab.processingDisplayDetailedHint": "도구 호출, 모델이 제공한 생각, 중간 답변을 모두 표시합니다.",
+  "chatTab.busyEnterTitle": "응답 중 Enter 동작",
+  "chatTab.busyEnterDescription": "Ave가 응답하는 동안 Enter를 누르면 할 동작을 선택합니다.",
+  "chatTab.busyEnterAriaLabel": "응답 중 Enter 동작",
+  "chatTab.busyEnterSteer": "진행 중인 응답에 바로 반영",
+  "chatTab.busyEnterQueue": "응답이 끝난 뒤 보내기",
+  "chatTab.busyEnterSteerHint": "메시지가 진행 중인 응답의 다음 안전한 지점에서 Ave에 전달됩니다.",
+  "chatTab.busyEnterQueueHint": "메시지가 대기열에 있다가 응답이 끝나면 새 메시지로 전송됩니다.",
+  "chatTab.busyEnterOtherHint": "다른 동작은 {shortcut} 또는 보내기 버튼 옆 버튼으로 바로 쓸 수 있습니다.",
   "chatTab.experimentalTitle": "하위 에이전트 및 백그라운드 작업",
   "chatTab.experimentalBadge": "실험 기능",
   "chatTab.experimentalDescription": "설정 즉시 반영됩니다.",
@@ -4095,8 +4103,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "messageQueuePanel.heldByApprovalHint": "대기 중인 승인에 답할 때까지 보류됩니다",
   "messageQueuePanel.paused": "일시 중지",
   "messageQueuePanel.resume": "계속 보내기",
-  "settings.chatBusyEnterMode": "응답 중 Enter",
-  "settings.chatBusyEnterModeDescription": "Enter로 현재 응답에 안내를 추가할지 응답이 끝난 뒤 보낼지 선택합니다.",
 
   // messageQueueStore
   "messageQueueStore.queueInjectHeader": "사용자가 다음 항목을 추가 요청했습니다:\n",

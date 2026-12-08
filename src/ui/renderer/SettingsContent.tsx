@@ -617,6 +617,8 @@ export function SettingsContent({
               setAutoCompact={s.setAutoCompact}
               processingDisplayLevel={s.processingDisplayLevel}
               setProcessingDisplayLevel={s.setProcessingDisplayLevel}
+              busyEnterMode={s.busyEnterMode}
+              setBusyEnterMode={s.setBusyEnterMode}
               streamSmoothing={s.streamSmoothing}
               setStreamSmoothing={s.setStreamSmoothing}
               idlePreferenceRefresh={s.idlePreferenceRefresh}

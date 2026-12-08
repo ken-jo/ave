@@ -46,6 +46,7 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
   appearance: ["appearance-language", "appearance-theme", "appearance-font", "appearance-terminal", "appearance-zoom"],
   chat: [
     "chat-optimization",
+    "chat-busy-enter",
     "chat-stream-smoothing",
     "chat-processing-display",
     "chat-experimental",

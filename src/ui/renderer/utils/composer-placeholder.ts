@@ -3,6 +3,11 @@ import { isDarwin } from "../api-client.js";
 import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
 import { shortcutHint } from "../hooks/use-shortcuts.js";
 
+/** Alt+Enter sends with the mode Enter does not use while a turn runs. */
+export function busyEnterOtherShortcutLabel(): string {
+  return isDarwin() ? "⌥Enter" : "Alt+Enter";
+}
+
 export function hasActiveSuggestedReplies(suggestedReplies: SuggestedRepliesSnapshot): boolean {
   return !suggestedReplies.isDismissed && suggestedReplies.text !== null;
 }

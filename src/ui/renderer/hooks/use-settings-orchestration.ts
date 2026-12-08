@@ -49,6 +49,12 @@ type PendingSave =
     resolve: (ok: boolean) => void;
   };
 
+export type BusyEnterMode = NonNullable<AppSettings["chat"]["busyEnterMode"]>;
+
+function busyEnterModeOf(settings: AppSettings): BusyEnterMode {
+  return settings.chat.busyEnterMode === "queue" ? "queue" : "steer";
+}
+
 type LiveSettingsValues = {
   idlePreferenceRefresh: boolean;
   idleMemoryConsolidation: boolean;
@@ -86,6 +92,8 @@ export interface SettingsOrchestrationState {
   setAutoCompact: (updater: boolean | ((prev: boolean) => boolean)) => void;
   processingDisplayLevel: ProcessingDisplayLevel;
   setProcessingDisplayLevel: (value: ProcessingDisplayLevel) => void;
+  busyEnterMode: BusyEnterMode;
+  setBusyEnterMode: (value: BusyEnterMode) => void;
   enableThinking: boolean;
   setEnableThinking: (v: boolean) => void;
   thinkingBudget: number;
@@ -163,6 +171,7 @@ export function useSettingsOrchestration(
   const [model, setModelState] = useState("");
   const [hasKey, setHasKey] = useState(false);
   const [autoCompact, setAutoCompactState] = useState(true);
+  const [busyEnterMode, setBusyEnterModeState] = useState<BusyEnterMode>("steer");
   const [processingDisplayLevel, setProcessingDisplayLevelState] = useState<ProcessingDisplayLevel>(
     DEFAULT_PROCESSING_DISPLAY_LEVEL,
   );
@@ -252,11 +261,15 @@ export function useSettingsOrchestration(
     llmDraftRef.current.fallback++;
     setFallbackChainState(value);
   }, []);
-  const chatDraftRef = useRef({ autoCompact: 0, streamSmoothing: 0, pii: 0 });
-  const chatSavedRevisionRef = useRef({ autoCompact: 0, streamSmoothing: 0, pii: 0 });
+  const chatDraftRef = useRef({ autoCompact: 0, busyEnterMode: 0, streamSmoothing: 0, pii: 0 });
+  const chatSavedRevisionRef = useRef({ autoCompact: 0, busyEnterMode: 0, streamSmoothing: 0, pii: 0 });
   const setAutoCompact = useCallback((value: boolean | ((previous: boolean) => boolean)) => {
     chatDraftRef.current.autoCompact++;
     setAutoCompactState(value);
+  }, []);
+  const setBusyEnterMode = useCallback((value: BusyEnterMode) => {
+    chatDraftRef.current.busyEnterMode++;
+    setBusyEnterModeState(value);
   }, []);
   const setStreamSmoothing = useCallback((value: "none" | "word" | "char") => {
     chatDraftRef.current.streamSmoothing++;
@@ -323,6 +336,7 @@ export function useSettingsOrchestration(
       hydrateVendorBlock(block, providerPresetId);
       setStreamSmoothingState(s.llm.streamSmoothing);
       setAutoCompactState(s.chat.autoCompact ?? true);
+      setBusyEnterModeState(busyEnterModeOf(s));
       processingDisplayLevelDraftRef.current.dirty = false;
       setProcessingDisplayLevelState(
         s.chat.processingDisplayLevel ?? DEFAULT_PROCESSING_DISPLAY_LEVEL,
@@ -355,6 +369,7 @@ export function useSettingsOrchestration(
       if (!next.llm.retiredProvider) providerSelectionRef.current = false;
       setSettingsSnapshot(next);
       if (chatDraftRef.current.autoCompact === chatSavedRevisionRef.current.autoCompact) setAutoCompactState(next.chat.autoCompact);
+      if (chatDraftRef.current.busyEnterMode === chatSavedRevisionRef.current.busyEnterMode) setBusyEnterModeState(busyEnterModeOf(next));
       if (chatDraftRef.current.streamSmoothing === chatSavedRevisionRef.current.streamSmoothing) setStreamSmoothingState(next.llm.streamSmoothing);
       if (chatDraftRef.current.pii === chatSavedRevisionRef.current.pii) setPiiRedactEnabledState(next.privacy.piiRedactEnabled);
       const draft = llmDraftRef.current;
@@ -560,6 +575,7 @@ export function useSettingsOrchestration(
     const webProviderBroadcastSequence = webProviderBroadcastRef.current.sequence;
     const chatDirty = {
       autoCompact: chatRevisions.autoCompact !== chatSavedRevisionRef.current.autoCompact,
+      busyEnterMode: chatRevisions.busyEnterMode !== chatSavedRevisionRef.current.busyEnterMode,
       streamSmoothing: chatRevisions.streamSmoothing !== chatSavedRevisionRef.current.streamSmoothing,
       pii: chatRevisions.pii !== chatSavedRevisionRef.current.pii,
       processing: processingDisplayLevelDraftRef.current.dirty,
@@ -593,8 +609,9 @@ export function useSettingsOrchestration(
             : tab === "chat"
               ? {
                 ...(chatDirty.streamSmoothing ? { llm: { streamSmoothing } } : {}),
-                ...(chatDirty.autoCompact || chatDirty.processing ? { chat: {
+                ...(chatDirty.autoCompact || chatDirty.busyEnterMode || chatDirty.processing ? { chat: {
                   ...(chatDirty.autoCompact ? { autoCompact } : {}),
+                  ...(chatDirty.busyEnterMode ? { busyEnterMode } : {}),
                   ...(chatDirty.processing ? { processingDisplayLevel } : {}),
                 } } : {}),
                 ...(chatDirty.pii ? { privacy: { piiRedactEnabled } } : {}),
@@ -623,6 +640,7 @@ export function useSettingsOrchestration(
         if (tab === "chat") {
           chatSavedRevisionRef.current = chatRevisions;
           if (chatDirty.autoCompact && chatDraftRef.current.autoCompact === chatRevisions.autoCompact) setAutoCompactState(updateResult.chat.autoCompact);
+          if (chatDirty.busyEnterMode && chatDraftRef.current.busyEnterMode === chatRevisions.busyEnterMode) setBusyEnterModeState(busyEnterModeOf(updateResult));
           if (chatDirty.streamSmoothing && chatDraftRef.current.streamSmoothing === chatRevisions.streamSmoothing) setStreamSmoothingState(updateResult.llm.streamSmoothing);
           if (chatDirty.pii && chatDraftRef.current.pii === chatRevisions.pii) setPiiRedactEnabledState(updateResult.privacy.piiRedactEnabled);
         }
@@ -650,6 +668,10 @@ export function useSettingsOrchestration(
         if (chatDirty.autoCompact && chatDraftRef.current.autoCompact === chatRevisions.autoCompact) {
           chatSavedRevisionRef.current.autoCompact = chatRevisions.autoCompact;
           setAutoCompactState(authoritative.chat.autoCompact);
+        }
+        if (chatDirty.busyEnterMode && chatDraftRef.current.busyEnterMode === chatRevisions.busyEnterMode) {
+          chatSavedRevisionRef.current.busyEnterMode = chatRevisions.busyEnterMode;
+          setBusyEnterModeState(busyEnterModeOf(authoritative));
         }
         if (chatDirty.streamSmoothing && chatDraftRef.current.streamSmoothing === chatRevisions.streamSmoothing) {
           chatSavedRevisionRef.current.streamSmoothing = chatRevisions.streamSmoothing;
@@ -852,6 +874,7 @@ export function useSettingsOrchestration(
     model, setModel,
     hasKey, setHasKey,
     autoCompact, setAutoCompact,
+    busyEnterMode, setBusyEnterMode,
     processingDisplayLevel, setProcessingDisplayLevel,
     enableThinking, setEnableThinking,
     thinkingBudget: effectiveThinkingBudget, setThinkingBudget,
