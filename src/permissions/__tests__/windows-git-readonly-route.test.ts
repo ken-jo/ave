@@ -1,4 +1,4 @@
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import * as nodeFs from "node:fs";
 import { canReadVerifiedShellPaths } from "../../tools/shell-path-policy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -17,6 +17,7 @@ import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-cl
 import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
 import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
 import { completeVerifiedShellRepositoryProbe, holdVerifiedShellInputs, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellResultRefusal } from "../verified-shell-command.js";
+import { consumeObligations } from "../admitted-obligation.js";
 
 // The DACL walk and its worker are covered by windows-installation-proof-client.test.ts; here the proof answers ready
 // for the real install so the owned recipe runs against the real Git for Windows.
@@ -30,6 +31,7 @@ vi.mock("../rules/windows-installation-proof-client.js", () => ({
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs", { spy: true });
 vi.mock("../rules/verified-read-inputs.js", { spy: true });
+vi.mock("../admitted-obligation.js", { spy: true });
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 withSourceHostResources();
 
@@ -114,8 +116,8 @@ afterEach(async () => {
   if (root !== undefined) await cleanupTmpDir(root);
 });
 
-async function launch(command: string): Promise<{ stdout: string; stderr: string; status: number | null; bash: string; args: readonly string[]; env: Record<string, string> }> {
-  const identity = { command, dialect: "bash" as const, cwd: repo };
+async function launch(command: string, cwd = repo): Promise<{ stdout: string; stderr: string; status: number | null; bash: string; args: readonly string[]; env: Record<string, string> }> {
+  const identity = { command, dialect: "bash" as const, cwd };
   const handle = await prepareVerifiedShellCommand(identity, undefined, undefined, { approvedRoots: [root], canRead: () => true });
   if (handle === undefined) throw new Error(`no verified plan for ${command}`);
   if (await completeVerifiedShellRepositoryProbe(handle, () => true) === false) throw new Error(`repository probe refused ${command}`);
@@ -123,7 +125,7 @@ async function launch(command: string): Promise<{ stdout: string; stderr: string
   if (execution?.bashExecutable === undefined) throw new Error(`no verified Git Bash for ${command}`);
   const env = verifiedShellEnvironment(handle, identity, hostileBase);
   const args = ["--noprofile", "--norc", "-c", execution.command];
-  const result = spawnSync(execution.bashExecutable, args, { cwd: repo, encoding: "utf8", env });
+  const result = spawnSync(execution.bashExecutable, args, { cwd, encoding: "utf8", env });
   return { stdout: result.stdout, stderr: result.stderr, status: result.status, bash: execution.bashExecutable, args, env };
 }
 
@@ -355,5 +357,164 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
       .filter(Boolean).map(origin => origin.replaceAll("\\", "/"));
     expect(new Set(origins)).toEqual(new Set([`file:${hostFilesystemPath(join(repo, ".git", "config"))}`]));
     expect(fired()).toEqual([]);
+  });
+});
+
+describe.runIf(process.platform === "win32")("Ave registration marker slot on the real Git for Windows", () => {
+  const plan = (command: string, cwd: string) =>
+    prepareVerifiedShellCommand({ command, dialect: "bash", cwd }, undefined, undefined, { approvedRoots: [root], canRead: () => true });
+  /** A stage registration whose `ave.id` has a second, home-side pin name, as the stage provider leaves it. */
+  function registerStage(name: string, branch: string): { checkout: string; admin: string; slot: string; pin: string } {
+    const checkout = join(root, name);
+    fixtureGit(["-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "-b", branch, checkout]);
+    const admin = join(repo, ".git", "worktrees", name);
+    const slot = join(admin, "ave.id");
+    const pin = join(root, `${name}.pin`);
+    writeFileSync(slot, "");
+    linkSync(slot, pin);
+    return { checkout, admin, slot, pin };
+  }
+
+  it("runs stage git status and git log -n 3 beside pinned empty Ave registration markers", async () => {
+    const stage = registerStage("stage", "stage-branch");
+    registerStage("_join", "join-branch");
+    for (const command of ["git status", "git log -n 3"]) {
+      const identity = { command, dialect: "bash" as const, cwd: stage.checkout };
+      const handle = await plan(command, stage.checkout);
+      expect(handle, command).toBeDefined();
+      expect(await verifiedShellLaunchRefusal(handle, identity)).toBeUndefined();
+      const hold = await holdVerifiedShellInputs(handle, identity);
+      expect(hold?.isHeld()).toBe(true);
+      await hold?.release();
+      expect(await verifiedShellResultRefusal(handle, identity)).toBeUndefined();
+    }
+    const status = await launch("git status", stage.checkout);
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toContain("On branch stage-branch");
+    const log = await launch("git log -n 3", stage.checkout);
+    expect(log.status, log.stderr).toBe(0);
+    expect(log.stdout).toContain("second");
+    const main = await launch("git log -n 3");
+    expect(main.status, main.stderr).toBe(0);
+  });
+
+  const ROUTES = [
+    { route: "an argv revision", at: "stage", command: "git log -n 1 --oneline worktrees/stage/ave.id", empty: /ignoring broken ref/ },
+    { route: "a case-variant argv revision", at: "stage", command: "git log -n 1 --oneline WORKTREES/stage/AVE.ID", empty: /ignoring broken ref/ },
+    { route: "a symref in a ref file", at: "stage", command: "git log -n 1 --oneline linked-fixture", empty: /dangling symref/,
+      setup: () => writeFileSync(join(repo, ".git", "refs", "heads", "linked-fixture"), "ref: worktrees/stage/ave.id\n") },
+    { route: "a symref in a root file", at: "main", command: "git log -n 1 --oneline FIXTURE", empty: /dangling symref/,
+      setup: () => writeFileSync(join(repo, ".git", "FIXTURE"), "ref: worktrees/stage/ave.id\n") },
+    { route: "a branch merge setting", at: "stage", command: "git status", empty: /upstream is gone/,
+      setup: () => { fixtureGit(["config", "branch.stage-branch.remote", "."]); fixtureGit(["config", "branch.stage-branch.merge", "worktrees/stage/ave.id"]); } },
+    { route: "a glob fetch refspec", at: "stage", command: "git status", empty: /upstream is gone/,
+      setup: () => {
+        fixtureGit(["config", "remote.fixture.url", "https://example.invalid/fixture.git"]);
+        fixtureGit(["config", "remote.fixture.fetch", "+refs/heads/*:worktrees/stage/*"]);
+        fixtureGit(["config", "branch.stage-branch.remote", "fixture"]);
+        fixtureGit(["config", "branch.stage-branch.merge", "refs/heads/ave.id"]);
+      } },
+  ] as const;
+
+  it.each(ROUTES)("lets $route reach only an empty pinned marker and asks for any other marker", async (route) => {
+    const stage = registerStage("stage", "stage-branch");
+    if ("setup" in route) route.setup();
+    const cwd = route.at === "stage" ? stage.checkout : repo;
+    // The marker itself supplies no OID or symref target. No other candidate names these revisions here, so the
+    // route ends at a broken or dangling ref; a separate candidate could still resolve from inspected metadata.
+    const empty = await launch(route.command, cwd);
+    expect(`${empty.stdout}${empty.stderr}`).toMatch(route.empty);
+    expect(empty.stdout).not.toMatch(/[0-9a-f]{7,}|ahead of|behind/);
+    const third = join(root, "third-name");
+    linkSync(stage.slot, third);
+    expect(await plan(route.command, cwd)).toBeUndefined();
+    unlinkSync(third);
+    writeFileSync(stage.pin, `${fixtureGit(["rev-parse", "HEAD"]).trim()}\n`);
+    expect(await plan(route.command, cwd)).toBeUndefined();
+  });
+
+  it.each(["index", "HEAD", "gitdir", "commondir", "ref", "object"])("still asks for a foreign hard link at the %s beside a pinned marker", async (target) => {
+    const stage = registerStage("stage", "stage-branch");
+    expect(await plan("git status", stage.checkout)).toBeDefined();
+    const object = fixtureGit(["rev-parse", "HEAD"]).trim();
+    const path = target === "ref" ? join(repo, ".git", "refs", "heads", "main")
+      : target === "object" ? join(repo, ".git", "objects", object.slice(0, 2), object.slice(2))
+      : join(stage.admin, target);
+    linkSync(path, join(root, "foreign-name"));
+    expect(await plan("git status", stage.checkout)).toBeUndefined();
+  });
+
+  it("stops the launch when the pinned marker grows after the decision", async () => {
+    const stage = registerStage("stage", "stage-branch");
+    const identity = { command: "git log -n 3", dialect: "bash" as const, cwd: stage.checkout };
+    const handle = await plan(identity.command, identity.cwd);
+    expect(handle).toBeDefined();
+    expect(await verifiedShellLaunchRefusal(handle, identity)).toBeUndefined();
+    appendFileSync(stage.pin, "x");
+    expect(await verifiedShellLaunchRefusal(handle, identity)).toMatch(/repository metadata changed/);
+  });
+
+  it("still asks for an empty two-link marker spelled AVE.ID", async () => {
+    const stage = registerStage("stage", "stage-branch");
+    expect(await plan("git status", stage.checkout)).toBeDefined();
+    unlinkSync(stage.slot);
+    writeFileSync(join(stage.admin, "AVE.ID"), "");
+    linkSync(join(stage.admin, "AVE.ID"), join(root, "upper-pin"));
+    expect(readdirSync(stage.admin)).toContain("AVE.ID");
+    expect(await plan("git status", stage.checkout)).toBeUndefined();
+  });
+
+  it("asks when the marker's metadata read observes another object than its walk pin", async () => {
+    const stage = registerStage("stage", "stage-branch");
+    expect(await plan("git log -n 3", repo)).toBeDefined();
+    // From the walk's first post-pin read on, the slot reports an ordinary empty two-link file with another
+    // identity, as after a replacement that left the directory evidence unchanged. Only the pin binding sees it.
+    const native = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const slot = stage.slot.toLowerCase();
+    const pinned = () => vi.mocked(consumeObligations).mock.calls.some((call, index) => call[1] === "git-pin"
+      && (vi.mocked(consumeObligations).mock.results[index]?.value as readonly { target: string }[] | undefined)
+        ?.some(entry => entry.target.toLowerCase() === slot));
+    vi.mocked(consumeObligations).mockClear();
+    const previous = vi.mocked(nodeFs.lstatSync).getMockImplementation() ?? native.lstatSync;
+    let replaced = false;
+    vi.mocked(nodeFs.lstatSync).mockImplementation(((path: nodeFs.PathLike, options?: nodeFs.StatSyncOptions) => {
+      const stat = previous(path, options);
+      if (!String(path).toLowerCase().endsWith(slot)) return stat;
+      replaced ||= pinned();
+      if (!replaced || typeof stat?.ino !== "bigint") return stat;
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: stat.ino + 1n });
+    }) as typeof nodeFs.lstatSync);
+    expect(await plan("git log -n 3", repo)).toBeUndefined();
+    expect(replaced).toBe(true);
+  });
+
+  it.each(["size", "link count"])("asks when the marker's %s changes on the same object during the final sweep", async (change) => {
+    const stage = registerStage("stage", "stage-branch");
+    expect(await plan("git log -n 3", repo)).toBeDefined();
+    // Right after the sweep's evidence read of the slot (the second read since its pin), the same object
+    // changes; that evidence read still matches the recorded identity, so only the handle binding can see it.
+    const native = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const slot = stage.slot.toLowerCase();
+    const pins = () => vi.mocked(consumeObligations).mock.calls.filter((call, index) => call[1] === "git-pin"
+      && (vi.mocked(consumeObligations).mock.results[index]?.value as readonly { target: string }[] | undefined)
+        ?.some(entry => entry.target.toLowerCase() === slot)).length;
+    vi.mocked(consumeObligations).mockClear();
+    const previous = vi.mocked(nodeFs.lstatSync).getMockImplementation() ?? native.lstatSync;
+    let seen = 0;
+    let reads = 0;
+    let changed = false;
+    vi.mocked(nodeFs.lstatSync).mockImplementation(((path: nodeFs.PathLike, options?: nodeFs.StatSyncOptions) => {
+      const stat = previous(path, options);
+      if (changed || !String(path).toLowerCase().endsWith(slot) || typeof stat?.ino !== "bigint") return stat;
+      const current = pins();
+      if (current !== seen) [seen, reads] = [current, 0];
+      if (current === 0 || ++reads !== 2) return stat;
+      changed = true;
+      if (change === "size") native.appendFileSync(stage.pin, "x");
+      else native.linkSync(stage.slot, join(root, "third-name"));
+      return stat;
+    }) as typeof nodeFs.lstatSync);
+    expect(await plan("git log -n 3", repo)).toBeUndefined();
+    expect(changed).toBe(true);
   });
 });

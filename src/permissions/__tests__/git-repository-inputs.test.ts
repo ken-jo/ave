@@ -10,6 +10,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { gitReadOnlyEnvironment } from "../rules/git-readonly-argv.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";
+import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 
 withSourceHostResources();
 
@@ -459,6 +460,42 @@ describe("checked repository metadata inputs", () => {
   it("refuses a hard-linked registration file", () => {
     const { admin } = registerLinkedWorktree();
     fs.linkSync(join(admin, "gitdir"), join(root, "backlink-alias"));
+    expect(inspectGitRepository(cwd)).toBeNull();
+  });
+
+  it("admits an empty two-link Ave marker at a registration's ave.id slot", () => {
+    // A Windows marker is bound to its pin identity, so the simulated pin reports each object's real FILE_ID_INFO.
+    const simulatedPin = vi.mocked(windowsPathFacts.pinWindowsPaths).getMockImplementation();
+    if (process.platform === "win32" && simulatedPin !== undefined) {
+      vi.mocked(windowsPathFacts.pinWindowsPaths).mockImplementation(paths => simulatedPin(paths).map((row, index) => {
+        const path = paths[index];
+        const handle = path === undefined ? undefined : windowsHandleMetadata(path);
+        return handle === undefined ? row : { ...row, volumeSerial: handle.volumeSerial, fileId: handle.fileId };
+      }));
+    }
+    const { admin, checkout } = registerLinkedWorktree();
+    fs.writeFileSync(join(admin, "ave.id"), "");
+    fs.linkSync(join(admin, "ave.id"), join(root, "marker-pin"));
+    const before = inspectGitRepository(checkout);
+    expect(before).toMatchObject({ gitDirectory: admin, workTree: checkout });
+    expect(inspectGitRepository(cwd)).toMatchObject({ hasWorktreeAdministration: true });
+    fs.appendFileSync(join(root, "marker-pin"), "x");
+    expect(inspectGitRepository(checkout)).toBeNull();
+  });
+
+  it.each(["three links", "upper-case name", "nested slot", "metadata root slot", "junction"])("refuses an Ave marker with %s", variant => {
+    const { admin } = registerLinkedWorktree();
+    const slot = variant === "upper-case name" ? join(admin, "AVE.ID") : variant === "nested slot" ? join(admin, "logs", "ave.id")
+      : variant === "metadata root slot" ? join(cwd, ".git", "ave.id") : join(admin, "ave.id");
+    fs.mkdirSync(dirname(slot), { recursive: true });
+    if (variant === "junction") {
+      fs.mkdirSync(join(root, "marker-target"));
+      fs.symlinkSync(join(root, "marker-target"), slot, "junction");
+    } else {
+      fs.writeFileSync(slot, "");
+      fs.linkSync(slot, join(root, "marker-pin"));
+      if (variant === "three links") fs.linkSync(slot, join(root, "marker-third"));
+    }
     expect(inspectGitRepository(cwd)).toBeNull();
   });
 
