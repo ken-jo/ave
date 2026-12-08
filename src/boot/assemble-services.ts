@@ -136,6 +136,7 @@ export function assembleAppServices(
         attempt(() => ctx.idleScheduler?.stop());
         attempt(() => ctx.a2aRemoteRuntime?.dispose());
         attempt(() => ctx.routinesScheduler.stop());
+        attempt(() => ctx.disposeStageWorkspaces?.());
         attempt(() => ctx.stopWorkBoardDueSoon?.());
         attempt(() => ctx.alertsService.stop());
 

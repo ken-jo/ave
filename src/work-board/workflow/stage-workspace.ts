@@ -1,4 +1,5 @@
 import type { RunWorkspace, StageWorkspace, TemplateStage, WorkspaceRefusal } from "../../shared/workflow-template-types.js";
+import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { JoinConflict } from "./shipped-shapes.js";
 
 /** `projectRoot`: the project the caller has the run open on, as the caller holds it now; none for a run of no project, and none
@@ -20,10 +21,10 @@ export interface StageWorkspaceProvider {
   open(run: RunRef, projectRoot: string | undefined): Promise<{ ok: true; workspace: RunWorkspace } | { ok: false; code: WorkspaceRefusal }>;
   /** Reopens the same workspace for a run/stage/attempt; repetition never creates another attempt.
    * A queued launch can expire before or during preparation. */
-  prepare(run: RunRef, stage: TemplateStage, attempt: number, isCurrent?: () => boolean): Promise<{ ok: true; workspace: StageWorkspace } | { ok: false; code: WorkspaceRefusal }>;
+  prepare(run: RunRef, stage: TemplateStage, attempt: number, isCurrent?: () => boolean): Promise<{ ok: true; workspace: StageWorkspace; seedFailures?: WorktreeSeedFailure[] } | { ok: false; code: WorkspaceRefusal }>;
   /** Freeze one immutable result for the passed attempt. Repetition returns the same seal, without another snapshot.
    * A non-idempotent implementation must commit its receipt atomically with the freeze. */
-  seal(run: RunRef, stageId: string): Promise<{ ok: true; sealCommit?: string } | { ok: false; code: WorkspaceRefusal }>;
+  seal(run: RunRef, stageId: string): Promise<{ ok: true; sealCommit?: string; seedFailures?: WorktreeSeedFailure[] } | { ok: false; code: WorkspaceRefusal }>;
   /** Install one immutable result per run/join from the stage seals; repetition returns that result without another merge.
    * A non-idempotent implementation must commit its receipt atomically with the integration. The engine passes the run's `authority`
    * (WorkBoardStore.runAuthority): queued behind other calls of the run, the integration rejects with its reason, merging and collecting

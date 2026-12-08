@@ -1,7 +1,8 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { getIsPackaged, isConfigured, isPackagedElectronProcess } from "../../boot/dev-flags.js";
 import { createLogger } from "../../lib/logger.js";
 import { forceKillManagedChildProcess } from "../../main/managed-child-processes.js";
@@ -66,14 +67,16 @@ const OWN_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_ALLOW_P
 interface HostGitResult { code: number; stdout: string; stderr: string }
 /** `worktree`: the registration and the folder git works on, given to it outright; it then reads no `.git` file to find them.
  * `exact`: the answer holds names the caller compares, looks up on disk or hands back to git, so it must be text as it stands: one
- * that is not would be read as other names, and is refused as `not-text`. `repository`: verified routing for an isolated call; the caller
+ * that is not would be read as other names, and is refused as `not-text` when `exact` is true. Use `"latin1"` to preserve each stdout
+ * byte as a code unit for binary classification. `repository`: verified routing for an isolated call; the caller
  * checks the supplied object directory for on-disk alternates. `paths`: the paths the call is about, each given to git as
  * that one path and never as a pattern; an argument list carries none. `deadline` is a `performance.now()` timestamp for preflight and launch.
  * `bytes`: git runs in the C locale, so a pattern it is given matches a name byte for byte; in the host's own locale, one whose
  * characters the name's bytes are not would match no part of it. */
 interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
   refreshLaunch?: () => Promise<boolean>; canLaunch?: () => boolean;
-  [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean; bytes?: boolean;
+  [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean | "latin1"; bytes?: boolean;
+  staging?: { index: string; alternate: string }; objectDirectory?: string; stdinFd?: number;
   repository?: { gitDir: string; commonDir: string; objectDirectory: string; workTree?: string };
   committedAttributes?: { emptyFile: string };
   worktree?: { gitDir: string; workTree: string }; paths?: readonly string[]; requiresFloor?: boolean; deadline?: number }
@@ -173,13 +176,26 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       GIT_NO_REPLACE_OBJECTS: "1",
     };
     const chosen = call[WORKFLOW_PUSH] ? pushEnv : call.isolated === true ? isolated : env;
-    return call.bytes === true ? byteLocaleEnv(chosen) : chosen;
+    const locale = call.bytes === true ? byteLocaleEnv(chosen) : chosen;
+    return {
+      ...locale,
+      ...(call.objectDirectory !== undefined && { GIT_OBJECT_DIRECTORY: call.objectDirectory }),
+      ...(call.staging !== undefined && {
+        GIT_INDEX_FILE: call.staging.index,
+        // Git accepts a C-quoted path so a path-list delimiter in a directory stays literal.
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: `"${call.staging.alternate.replace(/["\\]/gu, "\\$&")}"`,
+      }),
+    };
   };
 
   /** What git wrote, as the bytes it wrote. */
   async function raw(cwd: string, args: readonly string[], call: HostGitCall = {}): Promise<{ code: number; stdout: Buffer; stderr: Buffer }> {
     call.signal?.throwIfAborted();
     if (args.includes("--")) throw new Error("a path reaches git only as one of the call's paths");
+    if (call.stdinFd !== undefined && (call.stdin !== undefined || call.holdPreparedRef !== undefined)) throw new Error("Git stdin has two owners");
+    if (call.repository !== undefined && (call.staging !== undefined || call.objectDirectory !== undefined || call.worktree !== undefined)) {
+      throw new Error("Git repository routing has two owners");
+    }
     const { deadline } = call;
     const resolve = resolver(call.requiresFloor === true);
     checkDeadline(deadline);
@@ -228,10 +244,11 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       if (timeLeft() <= 0) return reject(gitTimedOut());
       call.signal?.throwIfAborted();
       if (call.canLaunch && !call.canLaunch()) return reject(new HostGitError("authority-revoked", "Git launch authority was revoked"));
-      const started = spawnHostGitIfWorkspaceFree(cwd, git.path, args, { cwd, env: programEnv(launchEnv(call), git), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }, call.deadline);
+      const started = spawnHostGitIfWorkspaceFree(cwd, git.path, args, { cwd, env: programEnv(launchEnv(call), git), windowsHide: true,
+        stdio: [call.stdinFd ?? "pipe", "pipe", "pipe"] }, call.deadline);
       if (started === "held") return reject(new HostGitError("held", "the workspace is held by a sandboxed command"));
       if (started === "no-folder") return reject(new HostGitError("unavailable", "the folder git would run in does not exist"));
-      const child = started as ChildProcessWithoutNullStreams;
+      const child = started as ChildProcessByStdio<Writable | null, Readable, Readable>;
       const out: Buffer[] = [];
       const err: Buffer[] = [];
       let size = 0;
@@ -261,7 +278,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       // reach, would otherwise hold the caller, and with it the run's queue, for good.
       const abandon = (): void => {
         abandoning ??= setTimeout(() => {
-          for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
+          for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
           settleAfterPreparedWork(() => reject(failure ?? new HostGitError("terminated", "git ended and left its pipes open")));
         }, teardownMs);
       };
@@ -287,7 +304,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
           const release = (): void => {
             if (lock.signal.aborted) return;
             releasing = true;
-            child.stdin.end("abort\n");
+            child.stdin?.end("abort\n");
           };
           preparedWork = Promise.resolve().then(() => hold(lock.signal)).then(release, release);
         }
@@ -309,15 +326,15 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
           else resolve({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
         });
       });
-      child.stdin.on("error", () => undefined);
-      if (call.holdPreparedRef) child.stdin.write(call.stdin ?? "");
-      else child.stdin.end(call.stdin ?? "");
+      child.stdin?.on("error", () => undefined);
+      if (call.holdPreparedRef) child.stdin?.write(call.stdin ?? "");
+      else child.stdin?.end(call.stdin ?? "");
     });
   }
 
   async function run(cwd: string, args: readonly string[], call: HostGitCall = {}): Promise<HostGitResult> {
     const { code, stdout, stderr } = await raw(cwd, args, call);
-    if (call.exact !== true) return { code, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8") };
+    if (call.exact !== true) return { code, stdout: stdout.toString(call.exact === "latin1" ? "latin1" : "utf8"), stderr: stderr.toString("utf8") };
     try { return { code, stdout: STRICT_TEXT.decode(stdout), stderr: stderr.toString("utf8") }; } catch { throw new HostGitError("not-text", "git's answer holds a name that is no text"); }
   }
 

@@ -176,6 +176,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     // Plugin-worker confinement: plugin workers, out-of-process plugin children, plugin script hooks and external MCP stdio servers run under the sandbox runtime exactly when this is on, whatever the shell sandbox above says. Its own setting (owner
     // 2026-10-16) so that the shell sandbox default can be on without confining workers whose manifests under-declare the domains they reach. OFF everywhere; `loadSettings` derives it from a stored `osToolSandbox: true` when a file predates the split.
     pluginWorkerConfinement: false,
+    worktreeIncludeFiles: [],
+    worktreeSymlinkFolders: [],
     // Shell egress asks: a sandboxed shell's connection to a host no grant covers asks the person (denied when
     // nobody can answer). Off denies such connections outright. On with the proxy-egress ask (design B, PR 4).
     shellEgressAsk: true,

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -31,7 +31,9 @@ const gitRun: Lifecycle = async (fx, git, stop) => {
   if (!open.ok) { stop(); return { recordsGone: true, registrations: 0 }; }
   let conflictFiles: number | undefined;
   try {
-    write(await stageRoot(handle, "s1"), "a.txt", "from s1\n");
+    const first = await stageRoot(handle, "s1");
+    write(first, "a.txt", "from s1\n");
+    unlinkSync(join(first, "b.txt"));
     write(await stageRoot(handle, "s2"), "a.txt", "from s2\n");
     await sealed(handle, "s1");
     await sealed(handle, "s2");

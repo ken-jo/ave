@@ -693,3 +693,21 @@ it("keeps a localized held notice through active updates and clears it on recove
   expect(result.current.runState[4]?.heldNotice).toBeUndefined();
   expect(result.current.runState[4]?.phase).toBe("executing");
 });
+
+it("keeps each stage attempt's workspace seed warning apart from the run's held notice and from other stages", () => {
+  const { api, emit } = harness();
+  const { result } = renderHook(() => useWorkBoardRun(api, [runningItem()]));
+  const gather = [{ code: "ignore-changed", kind: "copy", path: "settings.local" }] as const;
+  const build = [{ code: "materialization-failed", kind: "link", path: "node_modules/" }] as const;
+  emit({ itemId: 4, phase: "executing", stageId: "gather", attempt: 1, reasonCode: "workspace-seed-warning", seedFailures: [...gather], message: "Could not copy." });
+  emit({ itemId: 4, phase: "executing", stageId: "build", attempt: 1, reasonCode: "workspace-seed-warning", seedFailures: [...build], message: "Could not link." });
+  emit({ itemId: 4, phase: "executing", stageId: "build", attempt: 1, runSessionId: "stage-session" });
+  expect(result.current.runState[4]).toMatchObject({
+    seedWarnings: {
+      "gather:1": { stageId: "gather", attempt: 1, failures: gather },
+      "build:1": { stageId: "build", attempt: 1, failures: build },
+    },
+    stageUpdates: { build: { sessionId: "stage-session" } },
+  });
+  expect(result.current.runState[4]?.heldNotice).toBeUndefined();
+});

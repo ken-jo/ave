@@ -1,8 +1,9 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { chmodSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fstatSync, mkdirSync, openSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import { protectedReadDenyMatcher } from "../os-sandbox.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import {
   SENSITIVE_PATH_PATTERNS,
   SENSITIVE_PATH_ENTRIES,
@@ -376,6 +377,25 @@ describe("isSensitivePath — Permission policy P2.5 OS sensitive paths", () => 
   }
   const restoreInspectionRoots: Array<() => void> = [];
   afterEach(() => { for (const restore of restoreInspectionRoots.splice(0)) restore(); });
+
+  describe("key inspection through an open descriptor", () => {
+    withSourceHostResources();
+
+    it("requires the granted name to still identify the caller's file", () => {
+      const dir = keyFixtures();
+      const certificate = join(dir, "certs", "chain.pem");
+      const publicKey = join(dir, "certs", "public.key");
+      const fd = openSync(certificate, "r");
+      try {
+        const match = createSensitivePathMatcher("read", undefined, undefined, { keyMaterialDescriptor: fd });
+        expect(match(certificate)).toBeNull();
+        expect(match(publicKey)).toBe("**/*.key");
+        expect(fstatSync(fd).isFile()).toBe(true);
+      } finally {
+        closeSync(fd);
+      }
+    });
+  });
 
   it("judges a key-extension file outside the registered projects on its name, not on what it holds", () => {
     const project = keyFixtures();

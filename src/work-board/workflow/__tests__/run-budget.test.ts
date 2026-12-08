@@ -684,6 +684,45 @@ function childOf(h: Harness, id: string) {
   return child;
 }
 
+it("retains a prepared attempt's seed warning in Run Details when unattended admission refuses", async () => {
+  const failure = { kind: "copy", code: "materialization-failed", path: "settings.local" } as const;
+  let admitted = false;
+  const h = await stageRunHarness({
+    observeRunWork: true,
+    workspace: {
+      prepare: async (run, stage, attempt) => {
+        const root = join(h.dir, "runs", run.runId, stage.id);
+        mkdirSync(root, { recursive: true });
+        return { ok: true, workspace: { kind: "folder", root }, ...(attempt === 1 && { seedFailures: [failure] }) };
+      },
+    },
+    workflow: { lane: {
+      admit: async () => admitted ? { ok: true } : { ok: false, code: "isolation-unproven" },
+      onDenied: () => () => undefined, sessionLinked: () => undefined, sessionEnded: () => undefined,
+    } },
+  });
+  await h.runThenEnd(async () => {
+    const { itemId, result } = await startScheduled(h);
+    await expect(result).resolves.toMatchObject({ status: "awaiting_approval", reasonCode: "stage-failed" });
+    expect(h.children).toEqual([]);
+    const refused = await h.item(itemId);
+    const runId = refused.record?.runId;
+    if (!runId) throw new Error("Expected a persisted run");
+    const [item] = await h.engine.projectTemplateRuns([refused], { runId });
+    const seedAttempts = [{ attempt: 1, failures: [failure] }];
+    expect(item.workflowRun?.stages[0]).toMatchObject({ status: "failed", blocked: { code: "isolation-unproven" }, seedAttempts });
+    admitted = true;
+    expect(await h.engine.retryStage(itemId, { runId, stageId: "report", attempt: 1 })).toEqual({ ok: true });
+    (await h.untilLive(1, itemId))[0].finish();
+    await h.drainRunWork();
+    const completed = await h.item(itemId);
+    expect(completed.record?.settled).toMatchObject({ status: "completed" });
+    h.makeEngine();
+    const [retried] = await h.engine.projectTemplateRuns([completed], { runId });
+    expect(retried.workflowRun?.stages[0]).toMatchObject({ status: "passed", attempt: 2, seedAttempts });
+  });
+});
+
 it.each(["stage failure", "write fault"])("reports a pre-link lane refusal as %s while a sibling seal is blocked", async expected => {
   const admitting = deferred<void>();
   const refuse = deferred<void>();

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -132,6 +132,47 @@ it("starts the stage and records an unknown LFS scan for a Latin-1 filter name",
       workflowRun: { stages: [{ gitLfsScanWarning: GIT_LFS_SCAN_WARNING }] },
     }]);
   });
+});
+
+it.each([
+  { pointerPath: "z.bin", failure: "a vanished file" },
+  { pointerPath: "a.bin", failure: "a replaced parent" },
+])("reports the LFS pointer at $pointerPath alongside a warning for $failure", async ({ pointerPath, failure }) => {
+  await withGitRun(async (fixture, harness, projectRoot) => {
+    writeUnder(fixture.repo, ".gitattributes", "*.bin filter=lfs\n");
+    for (const path of ["a.bin", "mid/input.bin", "z.bin"]) {
+      writeUnder(fixture.repo, path, path === pointerPath ? POINTER : "fixture\n");
+    }
+    fixture.commitAll("track LFS candidates");
+    const version = await harness.confirm([stageOf("inspect")], { scope: { kind: "project", projectRoot } });
+    const id = await harness.addItem(version, projectRoot);
+    const started = harness.start(id, harness.local(version, projectRoot));
+    const [child] = await harness.untilLive(1, id);
+    child.finish();
+    await started;
+    expect(child.input.instructions).toContain("<git_lfs_pointer_files>");
+    expect((await harness.stageRun(id, "inspect")).workspace).toMatchObject({
+      gitLfsPointerFiles: true,
+      gitLfsScanWarning: GIT_LFS_SCAN_WARNING,
+    });
+    expect(await harness.engine.projectTemplateRuns([await harness.item(id)], {})).toMatchObject([{
+      workflowRun: { stages: [{ gitLfsScanWarning: GIT_LFS_SCAN_WARNING }] },
+    }]);
+  }, git => ({
+    ...git,
+    run: async (cwd, args, options) => {
+      const result = await git.run(cwd, args, options);
+      if (args[0] === "check-attr" && options?.committedAttributes !== undefined && result.code === 0) {
+        if (failure === "a vanished file") {
+          unlinkSync(join(cwd, "mid", "input.bin"));
+        } else {
+          renameSync(join(cwd, "mid"), join(cwd, "saved-dir"));
+          writeUnder(cwd, "mid", "fixture\n");
+        }
+      }
+      return result;
+    },
+  }));
 });
 
 it("reports an unknown LFS scan without asking Git to read from an alternate object store", async () => {

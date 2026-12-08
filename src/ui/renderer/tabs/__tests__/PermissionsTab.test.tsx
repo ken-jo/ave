@@ -2086,7 +2086,10 @@ describe("PermissionsTab — failures never put raw text on screen", () => {
     expect(screen.getByTestId("permissions-load-error-approval-dialog")).toBeTruthy();
     // So does the work board approval place, which the same read carries.
     expect(screen.getByTestId("permissions-load-error-work-board-approvals")).toBeTruthy();
-    expect(document.querySelectorAll('[data-testid^="permissions-load-error"]')).toHaveLength(3);
+    // And the stage workspace patterns.
+    expect(screen.getByTestId("permissions-load-error-work-board-worktrees")).toBeTruthy();
+    expect(screen.queryByTestId("work-board-worktree-include-files")).toBeNull();
+    expect(document.querySelectorAll('[data-testid^="permissions-load-error"]')).toHaveLength(4);
     expect(document.querySelector('[data-settings-section="permissions-policy"] [role="radiogroup"]')).toBeTruthy();
     expectNoRaw();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("load failed"), "settings", "Error", RAW);
@@ -2392,6 +2395,29 @@ describe("PermissionsTab unified permission rules", () => {
   });
 });
 
+
+describe("stage workspace seed patterns in the permissions tab", () => {
+  it("shows the stored lists from the tab's settings read", async () => {
+    installApi([[]]);
+    (window.aveApi as unknown as { getSettings: ReturnType<typeof vi.fn> }).getSettings.mockResolvedValue({
+      features: { worktreeIncludeFiles: [".env", "!keep.txt"], worktreeSymlinkFolders: ["node_modules/"] },
+    });
+    await renderPermissionsTab();
+    await waitFor(() => expect(screen.getByTestId("work-board-worktree-include-files")).toHaveValue(".env\n!keep.txt"));
+    expect(screen.getByTestId("work-board-worktree-symlink-folders")).toHaveValue("node_modules/");
+    expect(screen.queryByTestId("work-board-worktree-seed-invalid")).toBeNull();
+  });
+
+  it("reports a malformed saved list, which main reads as null, as unreadable instead of an empty list", async () => {
+    installApi([[]]);
+    (window.aveApi as unknown as { getSettings: ReturnType<typeof vi.fn> }).getSettings.mockResolvedValue({
+      features: { worktreeIncludeFiles: null, worktreeSymlinkFolders: ["node_modules/"] },
+    });
+    await renderPermissionsTab();
+    await waitFor(() => expect(screen.getByTestId("work-board-worktree-seed-invalid").getAttribute("role")).toBe("alert"));
+    expect(screen.queryByTestId("work-board-worktree-include-files")).toBeNull();
+  });
+});
 
 describe("owner-away approval auto-skip", () => {
   function settingsApi() {
