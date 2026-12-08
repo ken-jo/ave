@@ -2407,7 +2407,8 @@ async function runToolInvocationAttempt(
       const hostRead = !disposableShellRouteSelected()
         && (isOrdinaryHostShellPlan(hostShellExecutionPlan) || hostShellToolName === "bash" && isVerifiedGitBashReadPlan(hostShellExecutionPlan))
         && !invocationPermissionContext.headless && finalInput.run_in_background !== true
-        ? { sessionId, canRead: (paths: readonly VerifiedReadPath[]) => canReadVerifiedShellPaths(paths, executionCwd,
+        ? { sessionId, approvedRoots: [executionCwd, ...invocationRuntimeAllowedDirectories],
+          canRead: (paths: readonly VerifiedReadPath[]) => canReadVerifiedShellPaths(paths, executionCwd,
           invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories) }
         : undefined;
       verifiedShellCommand = await prepareVerifiedShellCommand({ command: finalInput.command, dialect: hostShellToolName,

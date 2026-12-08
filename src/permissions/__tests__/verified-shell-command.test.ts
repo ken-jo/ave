@@ -117,7 +117,7 @@ it.each(["darwin", "linux"] as const)("defers linked status probes until the per
   const identity = { command: "git status", dialect: "bash" as const, cwd: checkout };
   const probe = vi.mocked(runWorkspaceGitProbe);
   probe.mockClear();
-  const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
+  const prepare = (approvedRoots = [cwd]) => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true, approvedRoots });
   const admitRead: typeof inspectVerifiedReadInputs = async (path, _targets, _canRead, _signal, _skipRootGitMetadata, captureEntries) => {
     const identity = captureShellWorkingDirectoryIdentity(path);
     return identity === undefined ? undefined : { cwd: identity, fingerprint: identity.realpath,
@@ -126,6 +126,8 @@ it.each(["darwin", "linux"] as const)("defers linked status probes until the per
   // Use the host's fixture paths while exercising each POSIX route, including on Windows.
   await vi.mocked(inspectVerifiedReadInputs).withImplementation(admitRead, async () => {
     await vi.mocked(holdShellWorkingDirectory).withImplementation(() => () => {}, async () => {
+      expect(await prepare([checkout, join(cwd, ".git")])).toBeUndefined();
+      expect(probe).not.toHaveBeenCalled();
       const refused = await prepare();
       expect(refused).toBeDefined();
       expect(probe).not.toHaveBeenCalled();
