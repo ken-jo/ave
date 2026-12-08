@@ -462,6 +462,33 @@ describe("checked repository metadata inputs", () => {
     expect(inspectGitRepository(cwd)).toBeNull();
   });
 
+  it("admits an empty two-link Ave marker at a registration's ave.id slot", () => {
+    const { admin, checkout } = registerLinkedWorktree();
+    fs.writeFileSync(join(admin, "ave.id"), "");
+    fs.linkSync(join(admin, "ave.id"), join(root, "marker-pin"));
+    const before = inspectGitRepository(checkout);
+    expect(before).toMatchObject({ gitDirectory: admin, workTree: checkout });
+    expect(inspectGitRepository(cwd)).toMatchObject({ hasWorktreeAdministration: true });
+    fs.appendFileSync(join(root, "marker-pin"), "x");
+    expect(inspectGitRepository(checkout)).toBeNull();
+  });
+
+  it.each(["three links", "upper-case name", "nested slot", "metadata root slot", "junction"])("refuses an Ave marker with %s", variant => {
+    const { admin } = registerLinkedWorktree();
+    const slot = variant === "upper-case name" ? join(admin, "AVE.ID") : variant === "nested slot" ? join(admin, "logs", "ave.id")
+      : variant === "metadata root slot" ? join(cwd, ".git", "ave.id") : join(admin, "ave.id");
+    fs.mkdirSync(dirname(slot), { recursive: true });
+    if (variant === "junction") {
+      fs.mkdirSync(join(root, "marker-target"));
+      fs.symlinkSync(join(root, "marker-target"), slot, "junction");
+    } else {
+      fs.writeFileSync(slot, "");
+      fs.linkSync(slot, join(root, "marker-pin"));
+      if (variant === "three links") fs.linkSync(slot, join(root, "marker-third"));
+    }
+    expect(inspectGitRepository(cwd)).toBeNull();
+  });
+
   it("binds a valid linked checkout to both inspected git directories", () => {
     const { admin, checkout, common } = registerLinkedWorktree();
     const repository = inspectGitRepository(checkout);

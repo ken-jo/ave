@@ -109,6 +109,17 @@ function readControlFingerprint(path: string, expectedIdentity: string, maxBytes
   }
 }
 
+// The stage provider pins each registration's `ave.id` with a second, home-side name.
+// Git can resolve the exact slot as the ref `worktrees/<reg>/ave.id` (argv, symref,
+// upstream config), but a zero-byte file supplies no input: every route ends at a
+// broken or dangling ref. Size and link count are part of the identity evidence, so
+// growth fails the consistency sweep and launch recheck; a write after the final
+// check is the documented decision-time race. Never read. Tests: "lets %s reach only
+// an empty pinned marker", "stops the launch when the pinned marker grows".
+function isEmptyAveMarker(relative: string, stat: BigIntStats): boolean {
+  return /^worktrees\/[^/]+\/ave\.id$/.test(relative) && stat.isFile() && stat.nlink === 2n && stat.size === 0n;
+}
+
 function needsContentEvidence(path: string): boolean {
   // readOnlyGitArguments admits revision/history, branch listing and tree diffs.
   // Their mutable inputs are root refs/config, refs, shallow and info controls.
@@ -228,7 +239,7 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
     const route = nativeWindows ? ordinaryLocalRoute(path) : undefined;
     const stat = route === undefined ? lstatSync(path, { bigint: true }) : localFs.lstatBigint(route.verdict);
     if (stat === undefined || stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())
-      || (stat.isFile() && stat.nlink !== 1n) || !admitted(path, stat)) return false;
+      || (stat.isFile() && stat.nlink !== 1n && !isEmptyAveMarker(relative, stat)) || !admitted(path, stat)) return false;
     const identity = metadataIdentity(stat);
     if (relative === "" && !stat.isDirectory()) return false;
     if (/^worktrees(?:\/[^/]+)?$/i.test(relative)) {
