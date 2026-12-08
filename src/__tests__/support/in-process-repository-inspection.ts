@@ -12,8 +12,9 @@ export async function inProcessRepositoryInspectionModule() {
     inspectGitRepositoryAsync: vi.fn(async (cwd: string, authorizeCommon?: AuthorizeGitCommonDirectory) => {
       const result = inspectGitRepository(cwd, null);
       if (result === null || "stateFingerprint" in result) return result;
-      if (!await authorizeCommon?.(result)) return null;
-      const checked = inspectGitRepository(cwd, result.commonDirectory);
+      const entries = await authorizeCommon?.(result);
+      if (!entries) return null;
+      const checked = inspectGitRepository(cwd, { ...result, entries });
       return checked !== null && "stateFingerprint" in checked ? checked : null;
     }),
   };

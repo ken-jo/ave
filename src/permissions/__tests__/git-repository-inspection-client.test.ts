@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setEnvironmentData, Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIXTURE_ANCESTOR_STATS_KEY } from "../../__tests__/support/fixture-ancestor-stat-snapshot.js";
+import { admittedGitFixtureEntries } from "../../__tests__/support/admitted-git-fixture-entries.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { buildMainBoundaryBundle, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { configureHostResources, type HostResources } from "../../main/host-resources.js";
@@ -63,7 +64,7 @@ function standInWorker(behaviour: string): string {
 
 async function inspectInBothThreads(path: string) {
   const expected = inspectGitRepository(path);
-  const actual = await client.inspectGitRepositoryAsync(path, async () => true);
+  const actual = await client.inspectGitRepositoryAsync(path, async ({ commonDirectory }) => admittedGitFixtureEntries(commonDirectory));
   return { actual, expected };
 }
 
@@ -140,7 +141,7 @@ describe("repository inspection worker", () => {
     writeFileSync(join(gitDirectory, "commondir"), "../..\n");
     writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/main\n");
     const sent = vi.spyOn(Worker.prototype, "postMessage");
-    const denyCommon = vi.fn(async () => false);
+    const denyCommon = vi.fn(async () => undefined);
     try {
       expect(await client.inspectGitRepositoryAsync(checkout, denyCommon)).toBeNull();
       expect(denyCommon).toHaveBeenCalledExactlyOnceWith({ commonDirectory, workTree: checkout });

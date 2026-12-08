@@ -159,14 +159,15 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const metadata = hostRead && await inspectVerifiedReadInputs(cwd, GIT_METADATA_TARGET, hostRead.canRead, signal);
   if (legacyArgs === null && !metadata || signal?.aborted || !isHostGitWorkspaceAvailable(cwd)) return undefined;
   const inspectCommon = (commonDirectory: string) =>
-    inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal);
+    inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal, false, true);
   let commonFingerprint: string | undefined;
   const repository = await inspectGitRepositoryAsync(cwd, async ({ commonDirectory, workTree }) => {
     if (!metadata || !hostRead || signal?.aborted || !VERIFIED_WORKTREE_COMMANDS.has(argv[1] ?? "")
-      || gitHomeLocation(commonDirectory) !== "outside") return false;
-    if (gitHomeLocation(workTree) !== "outside" && !(isStageWorktreeGitRead(argv) && isOwnStageWorkspacePath(hostRead.sessionId, workTree))) return false;
-    commonFingerprint = (await inspectCommon(commonDirectory))?.fingerprint;
-    return commonFingerprint !== undefined;
+      || gitHomeLocation(commonDirectory) !== "outside") return undefined;
+    if (gitHomeLocation(workTree) !== "outside" && !(isStageWorktreeGitRead(argv) && isOwnStageWorkspacePath(hostRead.sessionId, workTree))) return undefined;
+    const common = await inspectCommon(commonDirectory);
+    commonFingerprint = common?.fingerprint;
+    return common?.admittedEntries;
   });
   if (signal?.aborted || repository === null) return undefined;
   const commonDirectory = repository.commonDirectory;
@@ -238,9 +239,11 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const resultRefusal = async () => {
     if (index && (await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, undefined, true))?.fingerprint !== statusFiles?.fingerprint) return VERIFIED_READ_REFUSAL;
     const current = commonDirectory === undefined ? await inspectGitRepositoryAsync(cwd)
-      : await inspectGitRepositoryAsync(cwd, async candidate => candidate.commonDirectory === commonDirectory
-        && candidate.workTree === repository.workTree && available() &&
-        (await inspectCommon(candidate.commonDirectory))?.fingerprint === commonFingerprint);
+      : await inspectGitRepositoryAsync(cwd, async candidate => {
+        if (candidate.commonDirectory !== commonDirectory || candidate.workTree !== repository.workTree || !available()) return undefined;
+        const common = await inspectCommon(candidate.commonDirectory);
+        return common?.fingerprint === commonFingerprint ? common?.admittedEntries : undefined;
+      });
     if (current?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
     if (index && (await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint) return VERIFIED_READ_REFUSAL;
     return undefined;

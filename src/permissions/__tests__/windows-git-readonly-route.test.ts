@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import * as nodeFs from "node:fs";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
@@ -14,6 +14,7 @@ import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS
 import { isSupportedGitVersion } from "../rules/git-readonly-argv.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
 import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
+import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
 import { completeVerifiedShellRepositoryProbe, holdVerifiedShellInputs, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellResultRefusal } from "../verified-shell-command.js";
 
 // The DACL walk and its worker are covered by windows-installation-proof-client.test.ts; here the proof answers ready
@@ -27,6 +28,7 @@ vi.mock("../rules/windows-installation-proof-client.js", () => ({
 }));
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs", { spy: true });
+vi.mock("../rules/verified-read-inputs.js", { spy: true });
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 withSourceHostResources();
 
@@ -184,17 +186,57 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     });
   });
 
-  it("reads only bounded pointer files when the linked common directory is outside every approved root", async () => {
+  it("opens no files below a linked common directory outside every approved root", async () => {
     const checkout = join(root, "linked");
     fixtureGit(["worktree", "add", "--detach", checkout]);
     const common = join(repo, ".git");
-    const admin = join(common, "worktrees", "linked");
     vi.mocked(nodeFs.openSync).mockClear();
     const result = await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
       undefined, undefined, { canRead: paths => paths.every(({ physical }) => physical === checkout || physical.startsWith(checkout + sep)) });
     expect(result).toBeUndefined();
     const opened = vi.mocked(nodeFs.openSync).mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(common + sep));
-    expect(opened.sort()).toEqual([join(admin, "commondir"), join(admin, "gitdir")].sort());
+    expect(opened).toEqual([]);
+  });
+
+  it("refuses a hard-linked registration pointer before reading its handle", async () => {
+    const checkout = join(root, "linked");
+    fixtureGit(["worktree", "add", "--detach", checkout]);
+    const backlink = join(repo, ".git", "worktrees", "linked", "gitdir");
+    linkSync(backlink, join(root, "shared-backlink"));
+    const opened = vi.mocked(nodeFs.openSync);
+    const closed = vi.mocked(nodeFs.closeSync);
+    const read = vi.mocked(nodeFs.readSync);
+    opened.mockClear();
+    closed.mockClear();
+    read.mockClear();
+    expect(await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
+      undefined, undefined, { canRead: () => true })).toBeUndefined();
+    const index = opened.mock.calls.findIndex(([path]) => path === backlink);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const fd = opened.mock.results[index]?.value;
+    const openOrder = opened.mock.invocationCallOrder[index]!;
+    const closeOrder = closed.mock.invocationCallOrder.find((order, i) => order > openOrder && closed.mock.calls[i]?.[0] === fd);
+    expect(closeOrder).toBeDefined();
+    expect(read.mock.invocationCallOrder.some((order, i) =>
+      order > openOrder && order < closeOrder! && read.mock.calls[i]?.[0] === fd)).toBe(false);
+  });
+
+  it("does not open a denied ref first seen after the common policy walk", async () => {
+    const checkout = join(root, "linked");
+    fixtureGit(["worktree", "add", "--detach", checkout]);
+    const denied = join(repo, ".git", "refs", "heads", "unapproved-fixture");
+    const inspect = await vi.importActual<typeof import("../rules/verified-read-inputs.js")>("../rules/verified-read-inputs.js");
+    await vi.mocked(inspectVerifiedReadInputs).withImplementation(async (...args) => {
+      const proof = await inspect.inspectVerifiedReadInputs(...args);
+      if (proof?.admittedEntries) writeFileSync(denied, `${"0".repeat(40)}\n`);
+      return proof;
+    }, async () => {
+      vi.mocked(nodeFs.openSync).mockClear();
+      expect(await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
+        undefined, undefined, { canRead: paths => paths.every(({ physical }) => physical !== denied) })).toBeUndefined();
+      expect(existsSync(denied)).toBe(true);
+      expect(vi.mocked(nodeFs.openSync).mock.calls.some(([path]) => path === denied)).toBe(false);
+    });
   });
 
   it.each(["ordinary", "linked"])("rechecks %s metadata after installation validation and before repository access", async (layout) => {

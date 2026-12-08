@@ -3,7 +3,7 @@ import { Worker } from "node:worker_threads";
 import { getHostResources } from "../../main/host-resources.js";
 import { mainDir } from "../../main/main-paths.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import type { GitRepositoryCommonCandidate, GitRepositoryInputs } from "./git-repository-inputs.js";
+import type { GitRepositoryCommonApproval, GitRepositoryCommonCandidate, GitRepositoryInputs } from "./git-repository-inputs.js";
 
 /** Built next to main.js by scripts/build-main-esbuild.mjs and listed in MAIN_BUNDLE_ROOT_FILES. */
 export const GIT_REPOSITORY_INSPECTION_WORKER_FILE = "git-repository-inspection-worker.js";
@@ -14,7 +14,7 @@ export const MAX_PENDING_GIT_REPOSITORY_INSPECTIONS = 16;
 export type GitRepositoryInspectionRefusal = "queue-full" | "worker-unavailable" | "worker-entry-missing" | "worker-failed" | "malformed-reply" | "timeout";
 
 type InspectionResult = GitRepositoryInputs | GitRepositoryCommonCandidate | null;
-export type AuthorizeGitCommonDirectory = (candidate: GitRepositoryCommonCandidate) => Promise<boolean>;
+export type AuthorizeGitCommonDirectory = (candidate: GitRepositoryCommonCandidate) => Promise<ReadonlyMap<string, string> | undefined>;
 interface PendingInspection {
   readonly worker: Worker;
   readonly timer: NodeJS.Timeout;
@@ -111,13 +111,14 @@ export async function inspectGitRepositoryAsync(cwd: string, authorizeCommon?: A
   const result = await requestInspection(cwd, null);
   if (result === null) return null;
   if ("stateFingerprint" in result) return result.commonDirectory === undefined ? result : null;
-  if (!await authorizeCommon?.(result)) return null;
-  const checked = await requestInspection(cwd, result.commonDirectory);
+  const entries = await authorizeCommon?.(result);
+  if (!entries) return null;
+  const checked = await requestInspection(cwd, { ...result, entries });
   return checked !== null && "stateFingerprint" in checked
     && checked.commonDirectory === result.commonDirectory && checked.workTree === result.workTree ? checked : null;
 }
 
-function requestInspection(cwd: string, approvedCommon: string | null): Promise<InspectionResult> {
+function requestInspection(cwd: string, approvedCommon: GitRepositoryCommonApproval | null): Promise<InspectionResult> {
   if (pending.size >= MAX_PENDING_GIT_REPOSITORY_INSPECTIONS) {
     lastRefusal = "queue-full";
     return Promise.resolve(null);

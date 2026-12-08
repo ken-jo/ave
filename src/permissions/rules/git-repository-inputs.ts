@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, read
 import { dirname, isAbsolute, join } from "node:path";
 import { admitLocalRoute, admitRouteAncestor, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
+import { isOrdinaryFileHandle, verifiedFileIdentity as metadataIdentity } from "../../shared/verified-file-identity.js";
 import { validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
 import { admitObligations, consumeObligations, windowsObligationsApply } from "../admitted-obligation.js";
 
@@ -20,6 +21,10 @@ export interface GitRepositoryInputs {
 export interface GitRepositoryCommonCandidate {
   readonly commonDirectory: string;
   readonly workTree: string;
+}
+
+export interface GitRepositoryCommonApproval extends GitRepositoryCommonCandidate {
+  readonly entries: ReadonlyMap<string, string>;
 }
 
 const MAX_METADATA_ENTRIES = 4096;
@@ -66,16 +71,13 @@ function hasSupportedConfig(contents: Buffer): boolean {
   return true;
 }
 
-function metadataIdentity(stat: BigIntStats): string {
-  return [stat.dev, stat.ino, stat.mode, stat.uid, stat.gid, stat.size, stat.nlink, stat.mtimeNs, stat.ctimeNs].join(":");
-}
-
-function readControlFingerprint(path: string, expectedIdentity: string, maxBytes: number, control: "config" | "commondir" | "fingerprint", nativeWindows: boolean): { hash: string; bytes: number; statusSupported: boolean; remoteListingSupported: boolean } | null {
+function readControlFingerprint(path: string, expectedIdentity: string, maxBytes: number, control: "config" | "commondir" | "fingerprint", nativeWindows: boolean, pointer = false): { hash: string; bytes: number; statusSupported: boolean; remoteListingSupported: boolean } | null {
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   const descriptor = nativeWindows ? localFs.open(ordinaryLocalRoute(path).verdict, flags) : openSync(path, flags);
   try {
     const stat = fstatSync(descriptor, { bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(maxBytes) || metadataIdentity(stat) !== expectedIdentity) return null;
+    if (pointer && !isOrdinaryFileHandle(descriptor, stat)) return null;
     const contents = Buffer.alloc(CONTROL_READ_BUFFER_BYTES);
     const hash = createHash("sha256");
     // Keep bytes only for controls that need syntax validation.
@@ -153,8 +155,8 @@ function admitGitPaths(paths: readonly string[]): readonly string[] | undefined 
 
 /** Bounded evidence for pre/post comparison; metadata is not atomically sealed. */
 export function inspectGitRepository(cwd: string): GitRepositoryInputs | null;
-export function inspectGitRepository(cwd: string, approvedCommon: string | null): GitRepositoryInputs | GitRepositoryCommonCandidate | null;
-export function inspectGitRepository(cwd: string, approvedCommon?: string | null): GitRepositoryInputs | GitRepositoryCommonCandidate | null {
+export function inspectGitRepository(cwd: string, approvedCommon: GitRepositoryCommonApproval | null): GitRepositoryInputs | GitRepositoryCommonCandidate | null;
+export function inspectGitRepository(cwd: string, approvedCommon?: GitRepositoryCommonApproval | null): GitRepositoryInputs | GitRepositoryCommonCandidate | null {
   if (!isAbsolute(cwd) || cwd.includes("\0")) return null;
   try {
     return withLocalityDecision(() => inspectRepositoryInDecision(cwd, approvedCommon));
@@ -163,7 +165,7 @@ export function inspectGitRepository(cwd: string, approvedCommon?: string | null
   }
 }
 
-function inspectRepositoryInDecision(cwd: string, approvedCommon: string | null | undefined): GitRepositoryInputs | GitRepositoryCommonCandidate | null {
+function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryCommonApproval | null | undefined): GitRepositoryInputs | GitRepositoryCommonCandidate | null {
   const nativeWindows = windowsObligationsApply();
   if (!nativeWindows && process.platform === "win32" && !areOrdinaryWindowsPaths([cwd])) return null;
   const workTree = nativeWindows ? admitGitPaths([cwd])?.[0] : realpathSync(cwd);
@@ -195,14 +197,16 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: string | null 
     ? localFs.lstatBigint(ordinaryLocalRoute(path).verdict) : lstatSync(path, { bigint: true });
   const markerStat = readStat(marker);
   if (!markerStat || markerStat.isSymbolicLink()) return null;
+  if (approvedCommon && approvedCommon.workTree !== workTree) return null;
+  const admitted = (path: string, stat: BigIntStats) => !approvedCommon || approvedCommon.entries.get(path) === metadataIdentity(stat);
   const linked = markerStat.isFile() && markerStat.nlink === 1n
-    ? validateLinkedWorktreeGitdir(cwd, approvedCommon === null ? { pointerChainOnly: true }
-      : approvedCommon === undefined ? undefined : { expectedCommon: approvedCommon }) : undefined;
+    ? validateLinkedWorktreeGitdir(cwd, approvedCommon === null ? { candidateOnly: true }
+      : approvedCommon === undefined ? undefined : { expectedCommon: approvedCommon.commonDirectory, admitted }) : undefined;
   if (!markerStat.isDirectory() && !linked?.ok) return null;
   const gitDirectory = linked?.ok ? linked.gitdir : marker;
   const commonDirectory = linked?.ok ? linked.common : undefined;
   if (commonDirectory !== undefined && approvedCommon === null) return { commonDirectory, workTree };
-  if (typeof approvedCommon === "string" && commonDirectory !== approvedCommon) return null;
+  if (approvedCommon && commonDirectory !== approvedCommon.commonDirectory) return null;
   if (commonDirectory !== undefined && !recordAncestors(gitDirectory)) return null;
   const metadataRoot = commonDirectory ?? gitDirectory;
   // The common walk covers the active gitdir as well as its siblings, under one budget.
@@ -223,7 +227,8 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: string | null 
     // The caller pinned this path, alone for the root and with its siblings otherwise.
     const route = nativeWindows ? ordinaryLocalRoute(path) : undefined;
     const stat = route === undefined ? lstatSync(path, { bigint: true }) : localFs.lstatBigint(route.verdict);
-    if (stat === undefined || stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()) || (stat.isFile() && stat.nlink !== 1n)) return false;
+    if (stat === undefined || stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())
+      || (stat.isFile() && stat.nlink !== 1n) || !admitted(path, stat)) return false;
     const identity = metadataIdentity(stat);
     if (relative === "" && !stat.isDirectory()) return false;
     if (/^worktrees(?:\/[^/]+)?$/i.test(relative)) {
@@ -235,11 +240,12 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: string | null 
     const isConfig = isActiveMetadata && (metadataPath === "config" || metadataPath === "config.worktree");
     if (stat.isFile()) {
       let contentHash = "";
-      if (isCommonPointer || registration?.toLowerCase() === "gitdir" || needsContentEvidence(metadataPath)) {
+      const pointer = isCommonPointer || registration?.toLowerCase() === "gitdir";
+      if (pointer || needsContentEvidence(metadataPath)) {
         const maxFileBytes = isCommonPointer ? WORKTREE_COMMONDIR_LF.length : MAX_CONTROL_FILE_BYTES;
         const fingerprint = readControlFingerprint(path, identity,
           Math.min(maxFileBytes, MAX_CONTROL_TOTAL_BYTES - controlBytes),
-          isCommonPointer ? "commondir" : isConfig ? "config" : "fingerprint", nativeWindows);
+          isCommonPointer ? "commondir" : isConfig ? "config" : "fingerprint", nativeWindows, pointer);
         if (fingerprint === null) return false;
         controlBytes += fingerprint.bytes;
         statusSupported &&= fingerprint.statusSupported;
@@ -274,7 +280,7 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: string | null 
   };
   const markerIdentity = metadataIdentity(markerStat);
   const markerFingerprint = commonDirectory === undefined ? undefined
-    : readControlFingerprint(marker, markerIdentity, 4096, "fingerprint", nativeWindows);
+    : readControlFingerprint(marker, markerIdentity, 4096, "fingerprint", nativeWindows, true);
   if (markerFingerprint === null) return null;
   if (markerFingerprint !== undefined) {
     entries += 1;
@@ -282,7 +288,7 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: string | null 
   }
   if (!inspect(metadataRoot, "", 0)) return null;
   if (commonDirectory !== undefined) {
-    const checked = validateLinkedWorktreeGitdir(cwd, { expectedCommon: commonDirectory });
+    const checked = validateLinkedWorktreeGitdir(cwd, { expectedCommon: commonDirectory, admitted });
     const currentMarker = readStat(marker);
     if (!checked.ok || checked.gitdir !== gitDirectory || checked.common !== commonDirectory
       || !currentMarker || metadataIdentity(currentMarker) !== markerIdentity) return null;

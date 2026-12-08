@@ -1,4 +1,5 @@
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
+import { admittedGitFixtureEntries } from "../../__tests__/support/admitted-git-fixture-entries.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, renameSync, symlinkSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,9 +118,10 @@ it.each(["darwin", "linux"] as const)("defers linked status probes until the per
   const probe = vi.mocked(runWorkspaceGitProbe);
   probe.mockClear();
   const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
-  const admitRead = async (path: string) => {
+  const admitRead: typeof inspectVerifiedReadInputs = async (path, _targets, _canRead, _signal, _skipRootGitMetadata, captureEntries) => {
     const identity = captureShellWorkingDirectoryIdentity(path);
-    return identity === undefined ? undefined : { cwd: identity, fingerprint: identity.realpath };
+    return identity === undefined ? undefined : { cwd: identity, fingerprint: identity.realpath,
+      ...(captureEntries ? { admittedEntries: admittedGitFixtureEntries(path) } : {}) };
   };
   // Use the host's fixture paths while exercising each POSIX route, including on Windows.
   await vi.mocked(inspectVerifiedReadInputs).withImplementation(admitRead, async () => {
