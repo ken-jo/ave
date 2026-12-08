@@ -26,6 +26,20 @@ import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { makeConversationPermissionDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { noRetirementEvidence } from "../llm/model-wire-gate.js";
+import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
+import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
+import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
+import { mxcShellCapability, windowsSubstrateFor } from "../../boot/steps/windows-sandbox-plan.js";
+import {
+  __resetActiveSandboxCapabilityForTest,
+  __resetSandboxRequestedAtBootForTest,
+  __resetWindowsSandboxSubstrateForTest,
+  setShellSandboxRequestedAtBoot,
+  setWindowsSandboxSubstrate,
+} from "../../permissions/sandbox-capability.js";
+import { partialWindowsSandbox } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import * as shellResolver from "../../lib/shell-resolver.js";
 
 // Real filesystem I/O can schedule lock retries after fake time has advanced.
 const retrySleep = vi.hoisted(() => ({ skip: false }));
@@ -118,6 +132,82 @@ function visibleToolSchemas(toolRegistry: ToolRegistry): ToolSchema[] {
     inputSchema: schema.input_schema as ToolSchema["inputSchema"],
   }));
 }
+
+it("keeps shell choice guidance current on the wire across tool rounds", async () => {
+  const model = "gpt-4.1";
+  const fetchResponse = vi.fn<typeof fetch>(async () => {
+    const firstRound = fetchResponse.mock.calls.length === 1;
+    const chunk = {
+      id: "fixture-shell-guidance", model,
+      choices: [{
+        index: 0,
+        delta: firstRound
+          ? { tool_calls: [{ index: 0, id: "read", type: "function", function: { name: "read_value", arguments: "{}" } }] }
+          : { content: "answer" },
+        finish_reason: firstRound ? "tool_calls" : "stop",
+      }],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  const toolRegistry = new ToolRegistry();
+  toolRegistry.registerBatch([new BashTool(), new PowerShellTool(), createDynamicTool({
+    name: "read_value", description: "Read the value.", source: "builtin", category: "read",
+    jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
+    execute: async () => {
+      setShellSandboxRequestedAtBoot(false);
+      return { output: "value", isError: false };
+    },
+  })]);
+
+  const originalPlatform = process.platform;
+  const interpreter = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+    cmd: "bash.exe", windowsFlavor: "msys", shellArgs: () => [],
+  });
+  try {
+    partialWindowsSandbox();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({
+      shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null,
+    }, "proxy-only"), mxcShellCapability());
+    const loop = createLoopWithRegistry(
+      new VercelUnifiedProvider("openai", "fixture-key", "https://provider.invalid/v1", fetchResponse, { getRetiredModelId: noRetirementEvidence }),
+      toolRegistry,
+      {
+        settingsService: { get: () => fakeLlmSettings({ model }), getSecret: () => "fixture-key" } as never,
+        systemPromptBuilder: new SystemPromptBuilder({ memoryManager: makePromptMemorySource(), toolRegistry }),
+        disableSessionPersistence: true,
+      },
+    );
+    expect((await loop.runTurn("Report the value.", undefined, undefined, userKeyboardTurn())).text).toBe("answer");
+    expect(fetchResponse).toHaveBeenCalledTimes(2);
+
+    for (const [index, [, init]] of fetchResponse.mock.calls.entries()) {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: { role: string; content: string }[];
+        tools: { function: { name: string; description: string } }[];
+      };
+      const prompt = body.messages.find((message) => message.role === "system")?.content;
+      expect(prompt).toContain("<available-tools>");
+      for (const [name, base, guidance] of [
+        ["bash", "Run a non-interactive shell command", "Git Bash runs on the host"],
+        ["powershell", "Run a non-interactive PowerShell command", "Get-Location"],
+      ]) {
+        const description = body.tools.find((tool) => tool.function.name === name)?.function.description;
+        expect(description).toContain(base);
+        expect(description?.includes(guidance)).toBe(index === 0);
+        expect(prompt).toContain(`**${name}**: ${base}`);
+        expect.soft(prompt, `System prompt on request ${index + 1}`).not.toContain(guidance);
+      }
+    }
+  } finally {
+    setProcessPlatform(originalPlatform);
+    __resetActiveSandboxCapabilityForTest();
+    __resetSandboxRequestedAtBootForTest();
+    __resetWindowsSandboxSubstrateForTest();
+    interpreter.mockRestore();
+  }
+});
 
 describe("ConversationLoop onTurnSummary", () => {
   it("emits the aggregate footer with step count, token usage, and per-tool breakdown", async () => {

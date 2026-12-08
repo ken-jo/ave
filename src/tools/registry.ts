@@ -55,10 +55,10 @@ function offeredInSession(tool: Tool, sessionId: string | undefined): boolean {
   return sessionId !== undefined && tool.offeredInSession(sessionId);
 }
 
-function schemaEntryForTool(tool: Tool, inputSchema: unknown): ToolSchemaEntry {
+function schemaEntryForTool(tool: Tool, inputSchema: unknown, forSystemPrompt: boolean): ToolSchemaEntry {
   return {
     name: tool.name,
-    get description() { return tool.description; },
+    get description() { return (forSystemPrompt ? tool.systemPromptDescription : undefined) ?? tool.description; },
     input_schema: inputSchema,
     source: tool.source,
     category: tool.category,
@@ -430,9 +430,9 @@ export class ToolRegistry {
     return this.getVisibleTools().filter((tool) => isModelExposedTool(tool) && (tool.availableInWorkspace?.(workspace) ?? true));
   }
 
-  getToolSchemas(workspace?: string): ToolSchemaEntry[] {
+  getToolSchemas(workspace?: string, forSystemPrompt = false): ToolSchemaEntry[] {
     return this.getModelVisibleTools(workspace).filter((tool) => offeredInSession(tool, undefined)).map((tool) =>
-      schemaEntryForTool(tool, tool.toJsonSchema()),
+      schemaEntryForTool(tool, tool.toJsonSchema(), forSystemPrompt),
     );
   }
 
@@ -447,7 +447,7 @@ export class ToolRegistry {
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
-  }): ToolSchemaEntry[] {
+  }, forSystemPrompt = false): ToolSchemaEntry[] {
     const active = scope.activePluginIds instanceof Set
       ? scope.activePluginIds
       : new Set(scope.activePluginIds);
@@ -489,7 +489,7 @@ export class ToolRegistry {
       .map((tool) => {
         // Warn and drop malformed schemas without failing the whole turn's tool scope.
         try {
-          return schemaEntryForTool(tool, tool.toJsonSchema());
+          return schemaEntryForTool(tool, tool.toJsonSchema(), forSystemPrompt);
         } catch (err) {
           log.warn(`toJsonSchema failed for '${tool.name}': %s`, (err as Error).message);
           return null;

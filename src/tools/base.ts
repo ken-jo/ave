@@ -78,6 +78,8 @@ export interface Tool {
   readonly offeredInSession?: (sessionId: string) => boolean;
   readonly name: string;
   readonly description: string;
+  /** Stable description for the per-turn system prompt when the live schema adds request-specific guidance. */
+  readonly systemPromptDescription?: string;
   readonly source: ToolSource;
   readonly category: ToolCategory;
   /** This tool needs attended stage authority, such as a foreground session. */

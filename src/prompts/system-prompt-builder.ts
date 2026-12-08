@@ -605,8 +605,8 @@ export class SystemPromptBuilder {
       build: () => {
         const scope = this.toolScope;
         const schemas = scope
-          ? toolRegistry.getToolSchemasForScope(scope)
-          : toolRegistry.getToolSchemas();
+          ? toolRegistry.getToolSchemasForScope(scope, true)
+          : toolRegistry.getToolSchemas(undefined, true);
         if (schemas.length === 0) return "";
         const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.navigate)
           ? deps.getBrowserPaneGuidance(this.activeSessionId)
