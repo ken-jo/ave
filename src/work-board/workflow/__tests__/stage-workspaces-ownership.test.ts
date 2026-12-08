@@ -626,8 +626,8 @@ it("every commit and ref git is given comes after the end of its options", async
   const branch = runBranch(handle.run.runId);
   const revision = (arg: string): boolean => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(arg) || arg === branch || arg.startsWith(`refs/heads/${branch}`);
   const given = calls.filter(args => args.some(revision));
-  // The branch's making and removal, both worktrees' making, the branch head's reading, and the join's ancestry test, merge and comparison.
-  expect(new Set(given.map(args => args[0]))).toEqual(new Set(["update-ref", "worktree", "rev-parse", "merge-base", "merge", "diff"]));
+  // Branch and worktree setup, committed file listing, and join ancestry, merge and comparison.
+  expect(new Set(given.map(args => args[0]))).toEqual(new Set(["update-ref", "worktree", "rev-parse", "ls-tree", "merge-base", "merge", "diff"]));
   for (const args of given) expect(args.slice(0, args.findIndex(revision)), args.join(" ")).toContain("--end-of-options");
 });
 

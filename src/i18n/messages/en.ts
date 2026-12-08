@@ -7438,6 +7438,7 @@ export const en = {
   "workflowTemplates.budgetCostNotEnforced": "Declared cost limit: USD {costUsd} (not enforced)",
   "workflowTemplates.deniedCalls": "Denied tool calls",
   "workflowTemplates.toolchainReadRoots": "Read-only tool folders",
+  "workflowTemplates.gitLfsScanWarning": "The workspace is ready, but Ave could not check for Git LFS pointer files.",
   "workflowTemplates.stageBlock.envelope-missing": "This stage has no capability envelope. Confirm a new template version.",
   "workflowTemplates.stageBlock.isolation-unproven": "Isolation could not be verified for this stage.",
   "workflowTemplates.stageBlock.lane-unavailable": "This scheduled stage could not verify its run and template version.",

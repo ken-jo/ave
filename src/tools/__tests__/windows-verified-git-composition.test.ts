@@ -157,6 +157,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           for (const [command, output] of [
             ["git status", "On branch main"], ["git log -n 3", "first"],
             ["git show --no-patch HEAD", "second"], [`git diff --name-status ${firstCommit} HEAD`, "M\ta.txt"],
+            ["git show HEAD~1", "+first"], ["git diff --stat HEAD~1 HEAD", "1 file changed"],
           ] as const) {
             check.mockClear();
             const result = await run(command);
@@ -166,7 +167,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
             expect(result?.content, command).toContain(output);
           }
           expect(permissionLog.events.filter(event => event.event === "permission_decision" && event.decision === "allow"))
-            .toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
+            .toEqual(Array.from({ length: 6 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
         }
         expect(cards).toHaveLength(1);
         expect(readFileSync(join(project, ".git", "index"))).toEqual(index);
@@ -178,7 +179,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           expect(result?.is_error, command).toBe(true);
           expect(cards, `${command}: ${String(result?.content)}`).toHaveLength(previousCards + 1);
         };
-        for (const command of ["git log -3", "git diff", `git diff --stat ${firstCommit} HEAD`, "git show HEAD"]) await keepsCard(command);
+        for (const command of ["git log -3", "git diff", "git diff --cached", "git diff --stat HEAD~1", "git show"]) await keepsCard(command);
         await keepsCard("git status", { name: "powershell" });
         await keepsCard("git status", { context: { trustOrigin: "agent-message" } });
         const previousCards = cards.length;

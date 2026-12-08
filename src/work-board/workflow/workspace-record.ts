@@ -35,6 +35,7 @@ export interface StageEntry {
   base?: string;
   link?: string;
   sealCommit?: string;
+  gitLfsPointerFiles?: true;
   /** Folder: the output globs, what was seeded (path → sha256) and the sealed manifest. */
   outputs?: string[];
   seeded?: Record<string, string>;
@@ -124,6 +125,7 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
       && optional(pending.registration, text) && entry.ready === false)
     && optional(entry.removalAnchor, anchor => isFolderId(anchor, stageMarkerOf(runId, id)) && anchor.startsWith(`${String(entry.dir)}+`))
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
+    && optional(entry.gitLfsPointerFiles, flag => flag === true && value.kind === "git" && entry.ready === true)
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));
 }
 

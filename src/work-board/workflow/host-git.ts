@@ -66,13 +66,16 @@ const OWN_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_ALLOW_P
 interface HostGitResult { code: number; stdout: string; stderr: string }
 /** `worktree`: the registration and the folder git works on, given to it outright; it then reads no `.git` file to find them.
  * `exact`: the answer holds names the caller compares, looks up on disk or hands back to git, so it must be text as it stands: one
- * that is not would be read as other names, and is refused as `not-text`. `paths`: the paths the call is about, each given to git as
+ * that is not would be read as other names, and is refused as `not-text`. `repository`: verified routing for an isolated call; the caller
+ * checks the supplied object directory for on-disk alternates. `paths`: the paths the call is about, each given to git as
  * that one path and never as a pattern; an argument list carries none. `deadline` is a `performance.now()` timestamp for preflight and launch.
  * `bytes`: git runs in the C locale, so a pattern it is given matches a name byte for byte; in the host's own locale, one whose
  * characters the name's bytes are not would match no part of it. */
 interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
   refreshLaunch?: () => Promise<boolean>; canLaunch?: () => boolean;
   [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean; bytes?: boolean;
+  repository?: { gitDir: string; commonDir: string; objectDirectory: string; workTree?: string };
+  committedAttributes?: { emptyFile: string };
   worktree?: { gitDir: string; workTree: string }; paths?: readonly string[]; excludePaths?: readonly string[]; ignorePathCase?: boolean; requiresFloor?: boolean; deadline?: number }
 /** Bytes as the text they are and nothing else: no byte replaced, no leading mark dropped. Throws for bytes that are no text. */
 const STRICT_TEXT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -159,6 +162,16 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
   const teardownMs = options.teardownMs ?? GIT_TEARDOWN_MS;
 
   const launchEnv = (call: HostGitCall): NodeJS.ProcessEnv => {
+    if (call.repository) return {
+      ...isolated,
+      GIT_DIR: call.repository.gitDir,
+      GIT_COMMON_DIR: call.repository.commonDir,
+      GIT_OBJECT_DIRECTORY: call.repository.objectDirectory,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: "",
+      ...call.repository.workTree === undefined ? {} : { GIT_WORK_TREE: call.repository.workTree },
+      ...call.committedAttributes === undefined ? {} : { GIT_ATTR_NOSYSTEM: "1" },
+      GIT_NO_REPLACE_OBJECTS: "1",
+    };
     const chosen = call[WORKFLOW_PUSH] ? pushEnv : call.isolated === true ? isolated : env;
     return call.bytes === true ? byteLocaleEnv(chosen) : chosen;
   };
@@ -172,6 +185,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
     checkDeadline(deadline);
     const config = call[WORKFLOW_PUSH] ? WORKFLOW_PUSH_CONFIG : HARDENED_CONFIG;
     const configArgs = [...config.flatMap(entry => ["-c", entry]), ...(call.drivers ?? [])];
+    if (call.committedAttributes) configArgs.push("-c", `core.attributesFile=${call.committedAttributes.emptyFile}`);
     const full = [
       ...call.worktree === undefined ? [] : [`--git-dir=${call.worktree.gitDir}`, `--work-tree=${call.worktree.workTree}`],
       ...args,
