@@ -698,6 +698,14 @@ export function finalizeStreamingAssistant(
   return next;
 }
 
+/** Keep the last completed answer in place when a steering continuation produces no replacement. */
+export function promoteGuidanceFallback(entries: ChatEntry[], messageId: string | undefined): ChatEntry[] {
+  if (messageId === undefined) return entries;
+  return entries.map(entry => entry.kind === "assistant" && entry.messageId === messageId
+    ? { ...entry, phase: "final" }
+    : entry);
+}
+
 export function setAssistantError(
   entries: ChatEntry[],
   message: string,

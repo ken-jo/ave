@@ -1,3 +1,5 @@
+import { classifyTurnEntries } from "../../utils/classify-turn-entries.js";
+import { shouldShowAssistantEntry } from "../../utils/processing-display-policy.js";
 /** Remote user_message frames create a user row; renderer-origin turns must not echo twice. */
 import "../../../../../test/renderer/setup.js";
 import { describe, it, expect } from "vitest";
@@ -34,6 +36,32 @@ describe("useChatState — remote-origin turn rendering", () => {
     dispatch({ type: "done", streamId: 1 });
     expect(result.current.entries).toContainEqual(expect.objectContaining({ kind: "assistant", text: "Steered reply" }));
     expect(result.current.entries.find(row => row.kind === "user")).not.toHaveProperty("injectHint");
+  });
+
+
+  it.each(["error", "disconnect", "empty"] as const)("keeps the initial answer visible after a %s steering continuation", async terminal => {
+    const { result, dispatch } = setup();
+    dispatch({ type: "user_message", streamId: 1, text: "Start", origin: "platform-bridge" });
+    dispatch({ type: "assistant_round", streamId: 1, stopReason: "end_turn", continuesForGuidance: true,
+      text: "Initial answer", messageId: "initial-answer" });
+    expect(result.current.entries.find(row => row.kind === "assistant")).toMatchObject({ phase: "work" });
+    dispatch({ type: "guidance_injected", streamId: 1, text: "Keep it short", steering: true });
+    if (terminal === "empty") {
+      dispatch({ type: "assistant_round", streamId: 1, stopReason: "end_turn", text: "", messageId: "empty-answer" });
+    }
+    dispatch(terminal === "error"
+      ? { type: "error", streamId: 1, error: "Provider failed" }
+      : { type: "done", streamId: 1 });
+    const { entries } = result.current;
+    const index = entries.findIndex(row => row.kind === "assistant" && row.text === "Initial answer");
+    const answer = entries[index];
+    const entryClass = classifyTurnEntries(entries, false).entryClassMap.get(index);
+    expect(entryClass).toBe("final");
+    if (answer?.kind !== "assistant") throw new Error("Missing initial answer");
+    expect(answer.messageId).toBe("initial-answer");
+    for (const level of ["full", "reasoning", "tools"] as const) {
+      expect(shouldShowAssistantEntry(answer, entryClass, level)).toBe(true);
+    }
   });
 
   it("renders a bridge turn as user bubble + live assistant stream, like a local turn", () => {
