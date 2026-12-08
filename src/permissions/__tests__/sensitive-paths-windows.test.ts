@@ -77,6 +77,7 @@ it.each(["mapped", "unavailable"] as const)("refuses a seal when a candidate dri
   const scan = sensitiveStagePaths;
   let queries = 0;
   const probeFailure = new Error("Drive classifier stopped answering");
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     const handle = fx.start();
     expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
@@ -109,8 +110,17 @@ it.each(["mapped", "unavailable"] as const)("refuses a seal when a candidate dri
     });
     expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
     expect(queries).toBe(2);
-    if (change === "unavailable") expect(observed).toHaveBeenCalledWith(probeFailure);
-    else expect(observed).toHaveBeenCalledWith(expect.objectContaining({ message: "Sensitive path evidence changed during the scan" }));
+    if (change === "unavailable") {
+      expect(observed).toHaveBeenCalledWith(probeFailure);
+      expect(warned).toHaveBeenCalledWith(
+        expect.stringContaining("Sensitive path evidence recheck failed"),
+        { errorClass: "Error", drive: "M:" },
+      );
+      expect(warned.mock.calls.flat()).not.toContain(probeFailure.message);
+    } else {
+      expect(observed).toHaveBeenCalledWith(expect.objectContaining({ message: "Sensitive path evidence changed during the scan" }));
+      expect(warned).toHaveBeenCalledWith(expect.stringContaining("Sensitive path evidence changed"));
+    }
     expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
   } finally {
     vi.restoreAllMocks();

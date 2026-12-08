@@ -34,6 +34,7 @@ import { basename, dirname, isAbsolute, join, parse, sep, resolve as pathResolve
 import { isDeepStrictEqual } from "node:util";
 import { fileIdentityKey, sameFileIdentity } from "../lib/file-identity.js";
 import { globMatch } from "../lib/glob-matcher.js";
+import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
 import type { PathEffect } from "./allowed-directories.js";
@@ -41,7 +42,7 @@ import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { compileSensitivePathGlob } from "./sensitive-path-glob.js";
 import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
-  admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
+  admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
   type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLocalityDecision,
 } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
@@ -1321,7 +1322,9 @@ function readSensitivityEvidence() {
   return { roots: { session, keys }, application, fingerprint: { configuredHome, configuredKey, session, keys, targets } };
 }
 
-export class SensitiveReadEvidenceChangedError extends Error {
+const sensitivityLog = createLogger("sensitive-paths");
+
+class SensitiveReadEvidenceChangedError extends Error {
   constructor() { super("Sensitive path evidence changed during the scan"); }
 }
 
@@ -1334,13 +1337,24 @@ export function filterSensitiveReadPaths(root: string, paths: readonly string[],
     const sensitive = paths.filter(path => match(join(root, path)) !== null);
     return { sensitive, fingerprint: evidence.fingerprint, recheckDrives: captureDriveLocality() };
   }, openLocalityDecision());
-  _beforeRecheckForTest?.();
-  const unchanged = withLocalityDecision(() => {
-    const drivesUnchanged = scanned.recheckDrives();
-    const { fingerprint } = readSensitivityEvidence();
-    return drivesUnchanged && isDeepStrictEqual(scanned.fingerprint, fingerprint);
-  }, openLocalityDecision());
-  if (!unchanged) throw new SensitiveReadEvidenceChangedError();
+  const recheck = openLocalityDecision();
+  let unchanged: boolean;
+  try {
+    _beforeRecheckForTest?.();
+    unchanged = withLocalityDecision(() => {
+      const drivesUnchanged = scanned.recheckDrives();
+      const { fingerprint } = readSensitivityEvidence();
+      return drivesUnchanged && isDeepStrictEqual(scanned.fingerprint, fingerprint);
+    }, recheck);
+  } catch (error) {
+    sensitivityLog.warn({ errorClass: error instanceof Error ? error.constructor.name : typeof error, drive: failedLocalityDrive(recheck) },
+      "Sensitive path evidence recheck failed");
+    throw error;
+  }
+  if (!unchanged) {
+    sensitivityLog.warn("Sensitive path evidence changed during the scan");
+    throw new SensitiveReadEvidenceChangedError();
+  }
   return scanned.sensitive;
 }
 

@@ -244,7 +244,7 @@ work-board/workflow/stage-workspaces.ts#scanLfsCandidates: scan(), worktreeLfsPo
 work-board/workflow/stage-workspaces.ts#scanLfsPointers: runScanGit()(), runScanGit()(), scan(), scanLfsCandidates(), at.run.remove()
 work-board/workflow/stage-workspaces.ts#seal: sealGit(), sealFolder()
 work-board/workflow/stage-workspaces.ts#sealFolder: listSeedFiles(), hashSeedFile()
-work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(), driversIn(), out(), recoverPrivateStageIndexes(), withPrivateStageIndex(), runIgnoreRulesIn(), out(), assertRepository(), out(), inStage(), assertRepository(), out(), out()
+work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(), driversIn(), recoverPrivateStageIndexes(), stageGit(), runIgnoreRulesIn(), stageWorktreeChanges(), stageGit(), assertRepository(), stageGit(), stageGit(), assertRepository(), commitGit(), commitGit()
 work-board/workflow/stage-workspaces.ts#sourceGitIn: assertRepository(), git.run(), git.run()
 work-board/workflow/stage-workspaces.ts#sweep: options.removable().catch(), serial().catch(), clearIgnoreFolders(), recoverStageIndexes(), serial().catch(), removableNow().catch(), dropWhole()
 work-board/workflow/stage-workspaces.ts#unmerged: inJoin()

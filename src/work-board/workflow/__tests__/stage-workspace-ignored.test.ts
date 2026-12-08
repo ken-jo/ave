@@ -527,7 +527,7 @@ it("seals a stage with no seeds through the plain add", async () => {
   expect(fx.userGit(root, "show", "HEAD:Generated.txt")).toBe("stage output");
 });
 
-it.each(["an empty inventory", "a pre-feature record"] as const)("uses the main add call for %s with a split index", async evidence => {
+it.each(["an empty inventory", "a pre-feature record"] as const)("stages %s privately with a split index", async evidence => {
   fx.userGit(fx.repo, "config", "core.splitIndex", "true");
   const run = vi.fn<HostGit["run"]>((cwd, args, call) => fx.git.run(cwd, args, call));
   const handle = fx.start({ git: { ...fx.git, run } });
@@ -553,10 +553,51 @@ it.each(["an empty inventory", "a pre-feature record"] as const)("uses the main 
   expect(sharedIndex).not.toMatch(/sharedindex\.0+$/u);
   run.mockClear();
   expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: true });
-  expect(run.mock.calls.filter(([, args]) => args[0] === "add").map(call => JSON.stringify(call))).toEqual([JSON.stringify(mainCall)]);
-  expect(run.mock.calls.some(([, args, call]) =>
-    args[0] === "index-pack" || args[0] === "pack-objects" || call?.staging !== undefined || call?.objectDirectory !== undefined)).toBe(false);
+  expect(run.mock.calls.filter(([, args]) => args[0] === "add")).toEqual([[root, ["add", "-A"],
+    expect.objectContaining({ worktree, requiresFloor: true, staging: expect.objectContaining({
+      index: expect.stringMatching(/ave-seal-[^/\\]+[/\\]index$/u),
+    }) })]]);
+  expect(run.mock.calls.some(([, args]) => args[0] === "index-pack" || args[0] === "pack-objects")).toBe(false);
   expect(fx.userGit(root, "rev-parse", "--shared-index-path")).toBe(sharedIndex);
+});
+
+it("keeps the live index and worktree when Git refuses the seal commit", async () => {
+  const run: HostGit["run"] = (cwd, args, call) => args[0] === "commit"
+    ? Promise.resolve({ code: 1, stdout: "", stderr: "fixture commit failure" })
+    : fx.git.run(cwd, args, call);
+  const handle = fx.start({ git: { ...fx.git, run } });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const head = fx.userGit(root, "rev-parse", "HEAD");
+  const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const before = readFileSync(index);
+  writeUnder(root, "a.txt", "ordinary output");
+  expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+  expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+  expect(readFileSync(index).equals(before)).toBe(true);
+  expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("ordinary output");
+});
+
+it("keeps the live index when writing the seal record fails and reuses the commit on retry", async () => {
+  const run: HostGit["run"] = async (cwd, args, call) => {
+    const result = await fx.git.run(cwd, args, call);
+    if (args[0] === "commit" && result.code === 0) mkdirSync(join(dirname(cwd), `${RUN_FILE}.tmp`));
+    return result;
+  };
+  const handle = fx.start({ git: { ...fx.git, run } });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const before = readFileSync(index);
+  writeUnder(root, "a.txt", "ordinary output");
+  expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+  expect(readFileSync(index).equals(before)).toBe(true);
+  expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("ordinary output");
+  const commit = fx.userGit(root, "rev-parse", "HEAD");
+  expect(fx.userGit(root, "show", "HEAD:a.txt")).toBe("ordinary output");
+  renameSync(join(dirname(root), `${RUN_FILE}.tmp`), join(fx.base, "blocked-record"));
+  expect(await sealed(handle, "s1")).toBe(commit);
+  expect(fx.userGit(root, "diff", "--cached", "--name-only")).toBe("");
 });
 
 it("pins the stage name rules when a seed is present", async () => {
@@ -862,19 +903,32 @@ it("seals the same outputs as one sensitivity check per staged name", async () =
   }
 });
 
-it.each(["retargeted", "replaced"] as const)("refuses a seal when an application anchor is %s after scanning", async change => {
+it.each([
+  { change: "retargeted", seeded: false },
+  { change: "retargeted", seeded: true },
+  { change: "replaced", seeded: false },
+])("preserves the stage index when an application anchor is $change after scanning (seeded: $seeded)", async ({ change, seeded }) => {
   const initial = join(fx.base, "initial-target");
   mkdirSync(initial);
   const anchor = join(aveHome(), "subscription-runtimes");
   const link = (target: string) => symlinkSync(target, anchor, "junction");
   link(initial);
   let changeAnchor: (() => void) | undefined;
-  const recheck = { _beforeSensitivityRecheckForTest: () => changeAnchor?.() };
+  const recheck = {
+    _beforeSensitivityRecheckForTest: () => changeAnchor?.(),
+    ...(seeded && { seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) }),
+  };
   try {
     const handle = fx.start(recheck);
     expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
     const root = await stageRoot(handle, "s1");
     const head = fx.userGit(root, "rev-parse", "HEAD");
+    if (seeded) expect(readFileSync(join(root, "keep.local"), "utf8")).toBe("included");
+    writeUnder(root, "previously-staged.txt", "existing index entry");
+    fx.userGit(root, "add", "previously-staged.txt");
+    writeUnder(root, "previously-staged.txt", "unstaged edit");
+    const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const before = readFileSync(index);
     writeUnder(root, "generated/output.txt", "ordinary output");
     changeAnchor = vi.fn(() => {
       if (change === "retargeted") {
@@ -888,6 +942,9 @@ it.each(["retargeted", "replaced"] as const)("refuses a seal when an application
     expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
     expect(changeAnchor).toHaveBeenCalledOnce();
     expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(join(root, "generated/output.txt"), "utf8")).toBe("ordinary output");
+    expect(readFileSync(join(root, "previously-staged.txt"), "utf8")).toBe("unstaged edit");
+    expect(readFileSync(index).equals(before)).toBe(true);
   } finally {
     unlinkSync(anchor);
   }

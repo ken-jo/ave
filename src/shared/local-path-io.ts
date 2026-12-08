@@ -68,6 +68,12 @@ export function openLocalityDecision(resourcePath?: string): LocalityDecision {
   return new Decision(false, resourcePath);
 }
 
+/** The drive whose failed probe poisoned this decision, for diagnostics only. */
+export function failedLocalityDrive(decision: LocalityDecision): string | undefined {
+  if (!(decision instanceof Decision)) throw new TypeError("Unknown locality decision");
+  return decision.failure?.drive;
+}
+
 /**
  * A yes/no judgment for a caller that has no decision of its own (a timer, an event callback): a failed drive query
  * answers no. Inside a running decision the failure propagates to that decision instead.

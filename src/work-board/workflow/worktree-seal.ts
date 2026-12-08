@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, futimesSync, linkSync, lstatSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, constants, futimesSync, linkSync, lstatSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { createLogger } from "../../lib/logger.js";
 import { filterSensitiveReadPaths } from "../../permissions/sensitive-paths.js";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
@@ -15,6 +16,7 @@ const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 const SEAL_PREFIX = "ave-seal-";
 const LOCK_MARKER = "index-lock.json";
+const log = createLogger("worktree-seal");
 
 function indexMetadata(admin: OwnedDir) {
   admin.check();
@@ -55,11 +57,12 @@ export async function recoverPrivateStageIndexes(admin: OwnedDir): Promise<void>
   }
 }
 
-/** Stage and validate privately, then publish the pack and replace the index under its lock. */
-export async function withPrivateStageIndex(
-  admin: OwnedDir, shared: OwnedDir, git: GitOutput, drivers: readonly string[],
-  stage: (git: GitOutput, scratch: OwnedDir) => Promise<WorktreeSeedFailure[]>,
-): Promise<WorktreeSeedFailure[]> {
+/** Stage and commit with a private index, then publish it and record the seal under the live lock. */
+export async function withPrivateStageIndex<Staged, Result>(
+  admin: OwnedDir, shared: OwnedDir, git: GitOutput,
+  stage: (git: GitOutput, scratch: OwnedDir) => Promise<Staged>,
+  finish: (git: GitOutput, staged: Staged, publishIndex: (recordSeal: () => void) => void) => Promise<Result>,
+): Promise<Result> {
   // The index replacement and the exclusive lock link need to be on the registration's volume.
   const scratch = admin.makeTemp(SEAL_PREFIX);
   try {
@@ -69,15 +72,18 @@ export async function withPrivateStageIndex(
     if (!sameIndex(before, indexMetadata(admin)) || (before === undefined) !== (initial === undefined) ||
         (initial !== undefined && before?.size !== BigInt(initial.length))) throw new Error("The stage index changed while copying it");
     const initialHash = initial === undefined ? undefined : createHash("sha256").update(initial).digest("hex");
-    if (before !== undefined && initial !== undefined) {
+    const copyInitialIndex = (name: string) => {
+      if (before === undefined || initial === undefined) return undefined;
       // Round down so Git does not trust a cached stat entry that was ambiguous in the original index.
       const indexTime = Number(before.mtimeNs / 1_000_000_000n);
-      const copy = scratch.createFile("index");
+      const copy = scratch.createFile(name);
       try {
         writeFileSync(copy.fd, initial);
         futimesSync(copy.fd, indexTime, indexTime);
       } finally { closeSync(copy.fd); }
-    }
+      return copy.id;
+    };
+    copyInitialIndex("index");
     const staging = { index: join(scratch.path, "index"), alternate: shared.path };
     const check = () => {
       scratch.check();
@@ -86,16 +92,10 @@ export async function withPrivateStageIndex(
     };
     const privateGit: GitOutput = (args, call) => {
       check();
-      return git(args, { ...call, staging, objectDirectory: objects.path, drivers: [...drivers, "-c", "core.splitIndex=false", "-c", "pack.packSizeLimit=0"],
+      return git(args, { ...call, staging, objectDirectory: objects.path, drivers: [...call?.drivers ?? [], "-c", "pack.packSizeLimit=0"],
         canLaunch: () => { check(); return true; } });
     };
-    const failures = await stage(privateGit, scratch);
-    const indexId = scratch.entryId("index", "single-link-file");
-    if (indexId === undefined) {
-      // An empty worktree can have no index, even after a successful add.
-      if (initial === undefined) return failures;
-      throw new Error("The private stage index disappeared");
-    }
+    const staged = await stage(privateGit, scratch);
 
     // A plain add writes loose objects. Pack exactly that private store's objects, with no walk through the shared history.
     const ids = objects.list().flatMap(prefix => {
@@ -142,12 +142,48 @@ export async function withPrivateStageIndex(
         await git(["index-pack", "--stdin"], { stdinFd: pack, objectDirectory: shared.path, canLaunch: () => { checkLock(); return true; } });
       } finally { closeSync(pack); }
     }
-    admin.replaceFileFrom("index", scratch, "index", indexId, verifyIndex);
-    return failures;
+    verifyIndex();
+    const commitGit: GitOutput = (args, call) => {
+      checkLock();
+      return git(args, { ...call, staging, objectDirectory: shared.path, canLaunch: () => { checkLock(); return true; } });
+    };
+    return await finish(commitGit, staged, recordSeal => {
+      const indexId = scratch.entryId("index", "single-link-file");
+      if (indexId === undefined) {
+        // An empty worktree can have no index, even after a successful add.
+        verifyIndex();
+        if (initial !== undefined) throw new Error("The private stage index disappeared");
+        recordSeal();
+        return;
+      }
+      const backupId = copyInitialIndex("previous-index");
+      admin.replaceFileFrom("index", scratch, "index", indexId, verifyIndex);
+      try {
+        recordSeal();
+      } catch (error) {
+        // A retry can reuse the commit. Restore only the index we published, while still holding the lock.
+        const verifyPublishedIndex = () => {
+          checkLock();
+          if (admin.entryId("index", "single-link-file") !== indexId) throw new Error("The published stage index changed");
+        };
+        if (backupId === undefined) {
+          verifyPublishedIndex();
+          unlinkSync(join(admin.path, "index"));
+        } else {
+          admin.replaceFileFrom("index", scratch, "previous-index", backupId, verifyPublishedIndex);
+        }
+        throw error;
+      }
+    });
   } finally {
-    if (admin.entryId(basename(scratch.path)) === scratch.id) {
-      await retireSealLock(admin, scratch);
-      await admin.remove(basename(scratch.path), scratch.id);
+    try {
+      if (admin.entryId(basename(scratch.path)) === scratch.id) {
+        await retireSealLock(admin, scratch);
+        await admin.remove(basename(scratch.path), scratch.id);
+      }
+    } catch {
+      // Recovery can retire the remaining scratch entries without changing the result of this attempt.
+      log.warn("Stage index scratch cleanup failed");
     }
   }
 }
