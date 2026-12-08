@@ -22,6 +22,43 @@ function minuteKeyUTC(now: Date): string {
   ).toISOString().slice(0, 16) + "Z";
 }
 
+class PausedOneShotMissObserver {
+  private enabled = false;
+  private pending = false;
+  private rerunAt: Date | undefined;
+  private inFlight: Promise<void> | undefined;
+
+  constructor(private readonly store: RoutinesStore) {}
+
+  start(): void {
+    this.enabled = true;
+  }
+
+  async stop(): Promise<void> {
+    this.enabled = false;
+    this.rerunAt = undefined;
+    await this.inFlight;
+  }
+
+  readonly observe = (now = new Date()): void => {
+    if (!this.enabled) return;
+    if (this.pending) {
+      // A later deadline observed in this batch still counts if the clock rolls back.
+      if (!this.rerunAt || now > this.rerunAt) this.rerunAt = now;
+      return;
+    }
+    this.pending = true;
+    // A rollback before any observation or Resume sees the deadline leaves no miss to record.
+    this.inFlight = this.store.recordPausedOneShotMisses(now, () => {
+      this.pending = false;
+      const rerunAt = this.rerunAt;
+      this.rerunAt = undefined;
+      // The file queue runs this follow-up after the current transaction.
+      if (rerunAt) this.observe(rerunAt);
+    }).catch((err) => log.warn("could not record missed routines: %s", (err as Error).message));
+  };
+}
+
 export class RoutinesScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly llmHandlers = new Set<LlmSessionHandler>();
@@ -29,7 +66,7 @@ export class RoutinesScheduler {
   private readonly notificationHandlers = new Set<NotificationHandler>();
   private readonly templateRunHandlers = new Set<(event: TemplateRoutineFire) => void>();
   private inFlight = false;
-  private scanRequested = false;
+  private readonly missObserver: PausedOneShotMissObserver;
   // routineId → firedAt of each LLM run in progress, so a view opened mid-run can show it without having seen the start event.
   private readonly runningRuns = new Map<string, string>();
 
@@ -37,43 +74,42 @@ export class RoutinesScheduler {
     private readonly store: RoutinesStore,
     private readonly getInstalledPluginIds: () => Promise<readonly string[]>,
     private readonly powerMonitor?: Pick<PowerMonitorLike, "on" | "removeListener">,
-  ) {}
+  ) {
+    this.missObserver = new PausedOneShotMissObserver(store);
+  }
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(this.scan, POLL_INTERVAL_MS);
+    this.missObserver.start();
+    this.timer = setInterval(this.tick, POLL_INTERVAL_MS);
     if (typeof (this.timer as { unref?: () => void }).unref === "function") {
       (this.timer as { unref: () => void }).unref();
     }
-    this.powerMonitor?.on("resume", this.requestScan);
-    this.requestScan();
+    this.powerMonitor?.on("resume", this.observeWake);
+    this.tick();
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
-      this.scanRequested = false;
-      this.powerMonitor?.removeListener?.("resume", this.requestScan);
+      this.powerMonitor?.removeListener?.("resume", this.observeWake);
     }
+    return this.missObserver.stop();
   }
 
-  private readonly requestScan = (): void => {
-    this.scanRequested = true;
-    this.scan();
+  private readonly observeWake = (): void => {
+    this.missObserver.observe();
   };
 
-  private readonly scan = (): void => {
-    const now = new Date();
-    const observation = this.observeMisses(now);
+  private readonly tick = (): void => {
+    this.missObserver.observe();
     if (this.inFlight) return;
-    this.scanRequested = false;
     this.inFlight = true;
-    void this.dispatchDueRoutines(now, observation)
+    void this.checkAndFire()
       .catch((err) => log.warn("routine scan error: %s", (err as Error).message))
       .finally(() => {
         this.inFlight = false;
-        if (this.scanRequested) this.scan();
       });
   };
 
@@ -96,25 +132,10 @@ onNotification(handler: NotificationHandler): () => void {
     return () => this.templateRunHandlers.delete(handler);
   }
 
-  private async observeMisses(now: Date): Promise<void> {
-    // If the clock rolls back before any scan or Resume observes the deadline, the miss is undetectable.
-    // Any remaining extra fire that requires a backward clock change across a deadline falls within this limit.
-    try {
-      await this.store.recordPausedOneShotMisses(now);
-    } catch (err) {
-      log.warn("could not record missed routines: %s", (err as Error).message);
-    }
-  }
-
   // Visible for tests — invoke a single polling pass to verify firing behaviour without waiting for the 30s interval.
-  checkAndFire(): Promise<void> {
+  async checkAndFire(): Promise<void> {
     const now = new Date();
-    return this.dispatchDueRoutines(now, this.observeMisses(now));
-  }
-
-  private async dispatchDueRoutines(now: Date, observation: Promise<void>): Promise<void> {
     const active = this.store.listActive();
-    await observation;
     for (const routine of active) {
       try {
         const due = this.isDue(routine, now);

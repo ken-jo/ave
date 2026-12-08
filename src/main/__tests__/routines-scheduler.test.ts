@@ -3,6 +3,7 @@ import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
 import { RoutinesScheduler } from "../routines-scheduler.js";
@@ -38,7 +39,8 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
           const scheduler = new RoutinesScheduler(store, async () => []);
           const onFire = vi.fn();
           scheduler.onLlmSession(onFire);
-          await scheduler.checkAndFire();
+          scheduler.start();
+          await scheduler.stop();
           expect(onFire).not.toHaveBeenCalled();
           const missed = store.list().find(({ id }) => id === oneShot.id);
           expect(missed).toMatchObject({ pausedAt: new Date(start).toISOString(), missedAt: at });
@@ -101,7 +103,7 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
       await vi.waitFor(() => expect(store.list().find(({ id }) => id === wake.id)?.missedAt).toBe(wake.schedule?.at));
       expect(onFire).not.toHaveBeenCalled();
     } finally {
-      scheduler.stop();
+      await scheduler.stop();
       vi.useRealTimers();
     }
     expect(powerMonitor.listenerCount("resume")).toBe(0);
@@ -151,7 +153,7 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
       await addDaily();
       vi.setSystemTime(start);
       const resumed = await store.resume(oneShot.id);
-      scheduler.stop();
+      await scheduler.stop();
       releasePluginCheck.resolve();
       expect(await dispatched.promise).toBe(busy.id);
 
@@ -168,8 +170,8 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
         .toEqual({ missedAt: at, originalFired: false, dispatches: MAX_LLM_SESSION_ROUTINES });
       expect(occurrences).toContainEqual({ routineId: oneShot.id, at, status: "missed" });
     } finally {
-      scheduler.stop();
       releasePluginCheck.resolve();
+      await scheduler.stop();
       if (dispatchStarted) await dispatched.promise;
       vi.useRealTimers();
     }
@@ -209,7 +211,144 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
   }));
 });
 
+describe("RoutinesScheduler — independent miss observation", () => {
+  it("queues a due dispatch while an observation waits for the file queue", withRoutinesStore(async ({ store, dir }) => {
+    const due = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+      prePrompt: "Briefing", schedule: { at: pastIso() },
+      scope: { pluginIds: { mode: "allow", ids: ["calendar"] }, directories: [], forcedPluginIds: [] },
+    });
+    const release = deferred<void>();
+    const held = withInProcessFileQueue(join(dir, "routines.json"), () => release.promise);
+    const markFired = vi.spyOn(store, "markFired");
+    const dispatched = vi.fn();
+    const scheduler = new RoutinesScheduler(store, async () => ["calendar"]);
+    scheduler.onLlmSession(dispatched);
+    try {
+      scheduler.start();
+      await vi.waitFor(() => expect(markFired).toHaveBeenCalledExactlyOnceWith(due.id, [], { scheduled: true }));
+      expect(dispatched).not.toHaveBeenCalled();
+      release.resolve();
+      await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(1));
+    } finally {
+      release.resolve();
+      await held;
+      await scheduler.stop();
+      await withInProcessFileQueue(join(dir, "routines.json"), async () => {});
+    }
+  }));
+
+  it("coalesces ticks and wakes into one pending observation and one follow-up", withRoutinesStore(async ({ store, dir }) => {
+    const start = Date.parse("2026-12-08T12:00:00Z");
+    const at = "2026-12-08T12:01:00.000Z";
+    const powerMonitor = new EventEmitter();
+    const scheduler = new RoutinesScheduler(store, async () => [], powerMonitor);
+    const observe = vi.spyOn(store, "recordPausedOneShotMisses");
+    const release = deferred<void>();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let held: Promise<void> | undefined;
+    try {
+      vi.setSystemTime(start);
+      const routine = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only",
+        notificationTitle: "Reminder", schedule: { at },
+      });
+      await store.pause(routine.id, "user");
+      held = withInProcessFileQueue(join(dir, "routines.json"), () => release.promise);
+      scheduler.start();
+      vi.advanceTimersByTime(30_000);
+      powerMonitor.emit("resume");
+      vi.advanceTimersByTime(30_000);
+      powerMonitor.emit("resume");
+      vi.setSystemTime(start);
+      powerMonitor.emit("resume");
+      expect(observe).toHaveBeenCalledTimes(1);
+      release.resolve();
+      await vi.waitFor(() => expect(store.list().find(({ id }) => id === routine.id)?.missedAt).toBe(at));
+      expect(observe.mock.calls.map(([observedAt]) => observedAt.toISOString())).toEqual([
+        new Date(start).toISOString(),
+        at,
+      ]);
+    } finally {
+      release.resolve();
+      await held;
+      await scheduler.stop();
+      vi.useRealTimers();
+    }
+  }));
+
+  it("drains the queued observation on stop and drops its follow-up", withRoutinesStore(async ({ store, dir }) => {
+    const powerMonitor = new EventEmitter();
+    const scheduler = new RoutinesScheduler(store, async () => [], powerMonitor);
+    const observe = vi.spyOn(store, "recordPausedOneShotMisses");
+    const release = deferred<void>();
+    const held = withInProcessFileQueue(join(dir, "routines.json"), () => release.promise);
+    const stopped = vi.fn();
+    try {
+      scheduler.start();
+      powerMonitor.emit("resume");
+      const stopping = scheduler.stop().then(stopped);
+      await nextTurn();
+      expect(stopped).not.toHaveBeenCalled();
+      expect(powerMonitor.listenerCount("resume")).toBe(0);
+      release.resolve();
+      await stopping;
+      expect(observe).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+      await held;
+      await scheduler.stop();
+    }
+  }));
+});
+
 describe("RoutinesScheduler — notification-only dispatch", () => {
+  it("dispatches the 12:01 cron minute once after first-chat provisioning releases the file queue", withRoutinesStore(async ({ store, dir }) => {
+    const start = Date.parse("2026-12-08T11:59:45Z");
+    const minute = "2026-12-08T12:01Z";
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const scheduler = new RoutinesScheduler(store, async () => []);
+    const onFire = vi.fn();
+    scheduler.onNotification(onFire);
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let provisioning: Promise<string> | undefined;
+    try {
+      vi.setSystemTime(start);
+      const reminder = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only",
+        notificationTitle: "Reminder", schedule: { repeat: { kind: "cron", expression: "1 12 * * *" } },
+      });
+      const firstChat = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+        prePrompt: "Briefing", schedule: { at: "2026-12-08T13:00:00.000Z" },
+      });
+      await store.markFired(firstChat.id);
+      scheduler.start();
+      await withInProcessFileQueue(join(dir, "routines.json"), async () => {});
+      await nextTurn();
+      provisioning = store.createScheduleChat(firstChat.id, async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      await entered.promise;
+      for (let tick = 0; tick < 4; tick++) {
+        vi.advanceTimersByTime(30_000);
+        await nextTurn();
+      }
+      expect(onFire).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(15_000);
+      release.resolve();
+      await provisioning;
+      await vi.waitFor(() => expect(onFire).toHaveBeenCalledTimes(1));
+      vi.advanceTimersByTime(15_000);
+      await withInProcessFileQueue(join(dir, "routines.json"), async () => {});
+      expect(onFire).toHaveBeenCalledTimes(1);
+      expect(store.list().find(({ id }) => id === reminder.id)?.lastFiredMinuteUTC).toBe(minute);
+    } finally {
+      release.resolve();
+      await provisioning;
+      await scheduler.stop();
+      vi.useRealTimers();
+    }
+  }));
+
   it("records a miss when Pause queues before the deadline scan", withRoutinesStore(async ({ store, dir }) => {
     const start = Date.now();
     const slot = start + 60_000;
@@ -228,9 +367,10 @@ describe("RoutinesScheduler — notification-only dispatch", () => {
       const held = withInProcessFileQueue(join(dir, "routines.json"), () => releaseQueue.promise);
       vi.setSystemTime(slot);
       const pause = store.pause(routine.id, "user");
-      const scan = scheduler.checkAndFire();
+      scheduler.start();
       releaseQueue.resolve();
-      await Promise.all([held, pause, scan]);
+      await Promise.all([held, pause, scheduler.stop()]);
+      await withInProcessFileQueue(join(dir, "routines.json"), async () => {});
 
       const paused = store.list().find(({ id }) => id === routine.id);
       expect(paused?.pausedAt).toBe(at);

@@ -1341,10 +1341,11 @@ export class RoutinesStore {
     return this.mutate(id, r => pauseRoutine(r, by), { skipDismissed: true });
   }
 
-  async recordPausedOneShotMisses(observedAt: Date): Promise<void> {
-    const nowMs = observedAt.getTime();
-    const now = observedAt.toISOString();
+  async recordPausedOneShotMisses(observedAt: Date, onStart: () => void): Promise<void> {
     await withInProcessFileQueue(this.filePath, async () => {
+      onStart();
+      const nowMs = observedAt.getTime();
+      const now = observedAt.toISOString();
       const file = await readFileOrEmpty(this.filePath);
       let changed = false;
       for (const routine of file.routines) {

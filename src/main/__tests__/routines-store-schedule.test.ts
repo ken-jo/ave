@@ -125,7 +125,7 @@ describe("RoutinesScheduler — state changed during a scan", () => {
     return { opened, open };
   }
 
-  it("records paused misses before waiting for another routine's plugin check", withRoutinesStore(async ({ store }) => {
+  it("records paused misses while another routine's plugin check is blocked", withRoutinesStore(async ({ store }) => {
     const start = Date.now();
     const at = new Date(start + HOUR).toISOString();
     const input = { ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "p", schedule: { at } } as const;
@@ -143,14 +143,18 @@ describe("RoutinesScheduler — state changed during a scan", () => {
         await pluginCheck.opened;
         return ["calendar"];
       });
-      const scan = scheduler.checkAndFire();
+      const dispatched = vi.fn();
+      scheduler.onLlmSession(dispatched);
+      scheduler.start();
       try {
         await pluginCheckStarted.opened;
         vi.setSystemTime(start);
         expect((await store.resume(paused.id))?.missedAt).toBe(at);
       } finally {
+        vi.setSystemTime(start + HOUR);
         pluginCheck.open();
-        await scan;
+        await scheduler.stop();
+        await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(1));
       }
     } finally {
       vi.useRealTimers();
