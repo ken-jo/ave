@@ -1,10 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { inspectFile } from "../../__tests__/test-helpers.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { expectAtomicFileRewrite } from "../../__tests__/test-helpers.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JsonlRecordFile, parseJsonlLines } from "../../lib/jsonl-record-file.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
 
 describe("parseJsonlLines", () => {
   it("drops blank lines and a trailing CR, and keeps line bytes otherwise", () => {
@@ -57,14 +62,8 @@ describe("JsonlRecordFile", () => {
 
   it("rewrite lands through temp+rename and leaves no temp file behind", async () => {
     await file.append({ id: "a" });
-    const before = statSync(path);
-    await file.rewrite([{ id: "z" }]);
-    const after = inspectFile(path);
-    expect(after.ino).not.toBe(before.ino);
-    expect(after.text).toBe('{"id":"z"}\n');
-    expect(readdirSync(join(dir, "nested"))).toEqual(["rows.jsonl"]);
-    await file.rewrite([]);
-    expect(inspectFile(path).text).toBe("");
+    await expectAtomicFileRewrite(path, '{"id":"z"}\n', () => file.rewrite([{ id: "z" }]));
+    await expectAtomicFileRewrite(path, "", () => file.rewrite([]));
   });
 
   it("creates the file owner-only", async () => {

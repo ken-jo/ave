@@ -1,9 +1,9 @@
 // Cache invalidation is selective by context; high-risk verdicts remain cacheable and valid cold-start rows survive.
-import { afterEach, describe, it, expect, beforeEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { inspectFile } from "../../__tests__/test-helpers.js";
+import { expectAtomicFileRewrite } from "../../__tests__/test-helpers.js";
 import { dirname, join } from "node:path";
 import { _resetAveHomePrivacyForTest, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import {
@@ -17,6 +17,11 @@ import {
 } from "../reviewer/verdict-cache.js";
 import type { RiskVerdict } from "../reviewer/risk-classifier.js";
 import { PermissionTestResources } from "./test-resources.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
 
 const resources = new PermissionTestResources();
 
@@ -259,13 +264,11 @@ describe("VerdictCache lookup states", () => {
 
   it("expired-entry rewrite replaces the file through temp+rename", async () => {
     writeFileSync(path, expiredCacheLine() + "\n", "utf-8");
-    const before = statSync(path);
     cache = resources.makeVerdictCache(path);
-    expect(cache.lookup(LOOKUP, CTX).reason).toBe("miss-expired");
-    await cache.flush();
-    const after = inspectFile(path);
-    expect(after.ino).not.toBe(before.ino);
-    expect(after.text).toBe("");
+    await expectAtomicFileRewrite(path, "", async () => {
+      expect(cache.lookup(LOOKUP, CTX).reason).toBe("miss-expired");
+      await cache.flush();
+    });
   });
 
   it("flush waits for the expired-entry rewrite", async () => {
