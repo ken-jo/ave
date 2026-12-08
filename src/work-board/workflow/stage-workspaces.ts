@@ -673,6 +673,18 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (id !== undefined) await at.run.remove(name, id, "verify-reparse", signal);
   }
 
+  /** A stop after a stage row was deleted, before its receipt was unlinked, leaves the receipt of a finished removal. It is unlinked as
+   * one file, and only while it is this record's and no stage row names it. */
+  async function clearCompletedReceipts(at: Held, signal: AbortSignal): Promise<void> {
+    for (const name of at.run.list()) {
+      const stageId = /^_remove-(.+)\.json$/u.exec(name)?.[1];
+      if (stageId === undefined || !isStageId(stageId) || at.file.stages[stageId] !== undefined) continue;
+      let owner: unknown;
+      try { owner = (JSON.parse(exactText(at.run.readFile(name)) ?? "") as unknown[])[0]; } catch { continue; }
+      if (owner === ownerOf(at.file)) await clearReceipt(at, name, signal);
+    }
+  }
+
   async function anchorStage(at: Held, stageId: string, stage: OwnedDir): Promise<void> {
     const entry = at.file.stages[stageId];
     if (entry === undefined || entry.removalAnchor !== undefined) return;
@@ -1539,6 +1551,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const slug = basename(at.runRoot);
     const receipt = finalRecord(at.runRoot);
     await clearReceipt(at, `${RUN_FILE}.tmp`, signal);
+    await clearCompletedReceipts(at, signal);
     if (at.run.list().some(name => name !== RUN_MARK && name !== RUN_FILE)) {
       throw new OwnedFsError("changed", "unverified entries were left in the run workspace");
     }

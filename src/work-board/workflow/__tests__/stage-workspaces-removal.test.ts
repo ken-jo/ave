@@ -8,7 +8,7 @@ import { holdDir, type OwnedDir, OwnedFsError } from "../owned-fs.js";
 import { createStageRemovalRetry } from "../stage-removal-retry.js";
 import type { RunRef } from "../stage-workspace.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { ADMIN_MARK, adminPinOf, JOIN_DIR, RUN_FILE, stageMarkerOf } from "../workspace-layout.js";
+import { ADMIN_MARK, adminPinOf, JOIN_DIR, RUN_FILE, stageMarkerOf, stagePinOf } from "../workspace-layout.js";
 import type { WorkspaceRecord } from "../workspace-record.js";
 import { removeTree, stageOf } from "./stage-fixtures.js";
 import { gitFixture } from "./stage-git-fixture.js";
@@ -688,6 +688,34 @@ it.each([true, false])("acknowledges recovery only after final run removal, with
   }
   expect(existsSync(root)).toBe(false);
   expect(existsSync(retired)).toBe(false);
+  expect(ack).toHaveBeenCalledTimes(1);
+});
+
+it("finishes a provisional run after a stop right after its last stage row was committed", async () => {
+  const provider = startProvider();
+  const opened = await provider.open(run, undefined);
+  if (!opened.ok) throw new Error("open refused");
+  const root = opened.workspace.runRoot;
+  expect(await provider.prepare(run, stage, 1)).toMatchObject({ ok: true });
+  const owned = Object.getPrototypeOf(holdDir(root)) as OwnedDir;
+  const remove = owned.remove;
+  const stopped = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
+    // The first removal after the stage row is gone from the record.
+    if (name === stagePinOf(basename(root), stage.id)) return Promise.reject(new Error("stopped after the stage row commit"));
+    return remove.call(this, name, id, reparse, signal, pin);
+  });
+  const ack = vi.fn();
+  const recovery = { projects: new Map([[run.runId, { itemId: run.itemId, projectRoot: base }]]), onVerified: ack };
+  await provider.sweep([], undefined, recovery);
+  stopped.mockRestore();
+  provider.dispose();
+  const record = JSON.parse(readFileSync(join(root, RUN_FILE), "utf8")) as WorkspaceRecord;
+  expect(record.stages[stage.id]).toBeUndefined();
+  expect(existsSync(join(root, `_remove-${stage.id}.json`))).toBe(true);
+  expect(ack).not.toHaveBeenCalled();
+
+  await startProvider().sweep([], undefined, recovery);
+  expect(existsSync(root)).toBe(false);
   expect(ack).toHaveBeenCalledTimes(1);
 });
 
