@@ -1,0 +1,205 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { randomUUID } from "node:crypto";
+import { isAppMessageOrigin } from "../shared/mcp-app-message-source.js";
+import { groupQueueItems } from "../shared/conversation-input-grouping.js";
+
+export type ConversationInputMode = "steer" | "queue";
+
+type Delivery =
+  | { readonly state: "pending" }
+  | { readonly state: "reserved"; readonly requestId: string }
+  | { readonly state: "handed-off"; readonly turnId: string; readonly handoffId: string }
+  | { readonly state: "paused"; readonly reason: string };
+
+export interface ConversationInputRow {
+  readonly id: string;
+  readonly text: string;
+  readonly appSource?: string;
+  readonly mode: ConversationInputMode;
+  readonly selected: boolean;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly delivery: Delivery;
+}
+
+export interface ConversationInputClaim {
+  readonly requestId: string;
+  readonly rows: readonly ConversationInputRow[];
+  readonly turnId?: string;
+}
+
+const MAX_ITEMS = 50;
+const MAX_ITEM_CHARS = 8000;
+const TTL_MS = 30 * 60 * 1000;
+const PENDING = { state: "pending" } as const;
+
+/** Created and retired by the authorized conversation holder, once per session generation. */
+export class ConversationInputQueue {
+  readonly generation = randomUUID();
+  private rows: readonly ConversationInputRow[] = [];
+  private claim: ConversationInputClaim | undefined;
+  private paused = false;
+  private retired = false;
+  private lastRefusedSteeringTurn: string | undefined;
+
+  snapshot() {
+    return { generation: this.generation, retired: this.retired, paused: this.paused, rows: this.rows };
+  }
+
+  add(text: string, mode: ConversationInputMode, appSource?: string): string | undefined {
+    if (this.retired) return;
+    this.prune();
+    const value = text.trim();
+    if (!value || value.length > MAX_ITEM_CHARS || this.rows.length >= MAX_ITEMS) return;
+    if (appSource !== undefined && !isAppMessageOrigin(appSource)) return;
+    const now = Date.now();
+    const id = randomUUID();
+    this.rows = [...this.rows, {
+      id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
+      createdAt: now, expiresAt: now + TTL_MS, delivery: PENDING,
+    }];
+    return id;
+  }
+
+  edit(id: string, text: string): void {
+    const value = text.trim();
+    if (!value || value.length > MAX_ITEM_CHARS) return;
+    this.update(id, row => ({ ...row, text: value, delivery: PENDING }));
+  }
+
+  select(id: string, selected: boolean): void {
+    this.update(id, row => ({ ...row, selected }));
+  }
+
+  remove(id: string): void {
+    this.rows = this.rows.filter(row => row.id !== id || !this.isEditable(row));
+  }
+
+  move(id: string, direction: -1 | 1): void {
+    this.prune();
+    const index = this.rows.findIndex(row => row.id === id);
+    const target = index + direction;
+    if (index < 0 || !this.rows[target] || !this.isEditable(this.rows[index]) || !this.isEditable(this.rows[target])) return;
+    const rows = [...this.rows];
+    [rows[index], rows[target]] = [rows[target], rows[index]];
+    this.rows = rows;
+  }
+
+  resume(): void {
+    this.paused = false;
+  }
+
+  pause(): void {
+    this.paused = true;
+  }
+
+  retire(): void {
+    this.retired = true;
+    this.rows = [];
+    this.claim = undefined;
+  }
+
+  /** The adapter checks authorization, holds and readiness, then acquires its lease in this call. */
+  tryClaim(
+    acquire: (claim: ConversationInputClaim) => boolean,
+    intent: { readonly ids?: ReadonlySet<string>; readonly turnId?: string } = {},
+  ): boolean {
+    if (this.retired || this.claim || (this.paused && intent.ids === undefined)) return false;
+    this.prune();
+    if (this.rows.some(row => row.delivery.state === "handed-off")) return false;
+    if (intent.turnId !== undefined && this.lastRefusedSteeringTurn === intent.turnId) return false;
+
+    const eligible = intent.ids === undefined
+      ? this.rows.filter(row => row.delivery.state === "pending")
+      : this.rows.filter(row => this.isEditable(row) && intent.ids?.has(row.id));
+    const steering = eligible.filter(row => row.mode === "steer");
+    const rows = intent.ids !== undefined || steering.length > 0 || intent.turnId !== undefined
+      ? groupQueueItems(intent.ids !== undefined ? eligible : steering)[0]
+      : eligible.slice(0, 1);
+    if (!rows?.length) return false;
+
+    const claim: ConversationInputClaim = {
+      requestId: randomUUID(), rows, ...(intent.turnId === undefined ? {} : { turnId: intent.turnId }),
+    };
+    const previous = new Map(rows.map(row => [row.id, row]));
+    this.claim = claim;
+    this.rows = this.rows.map(row => previous.has(row.id)
+      ? { ...row, delivery: { state: "reserved", requestId: claim.requestId } }
+      : row);
+    let acquired = false;
+    try {
+      acquired = acquire(claim);
+      return acquired;
+    } finally {
+      if (!acquired && this.claim === claim) {
+        this.claim = undefined;
+        this.rows = this.rows.map(row => previous.get(row.id) ?? row);
+      }
+    }
+  }
+
+  admit(requestId: string): boolean {
+    if (this.claim?.requestId !== requestId || this.claim.turnId !== undefined) return false;
+    this.consume(this.claim.rows);
+    this.claim = undefined;
+    return true;
+  }
+
+  handOff(requestId: string, handoffId: string): boolean {
+    const turnId = this.claim?.turnId;
+    if (turnId === undefined) return false;
+    return this.finishClaim(requestId, { state: "handed-off", turnId, handoffId });
+  }
+
+  refuse(requestId: string, reason?: string): boolean {
+    const claim = this.claim;
+    if (!claim || claim.requestId !== requestId) return false;
+    if (claim.turnId !== undefined) this.lastRefusedSteeringTurn = claim.turnId;
+    return this.finishClaim(requestId, reason === undefined ? PENDING : { state: "paused", reason });
+  }
+
+  settleHandoff(turnId: string, handoffId: string, consumed: boolean): void {
+    const rows = this.rows.filter(({ delivery }) => delivery.state === "handed-off"
+      && delivery.turnId === turnId && delivery.handoffId === handoffId);
+    if (consumed) {
+      this.consume(rows);
+      return;
+    }
+    if (rows.length === 0) return;
+    this.lastRefusedSteeringTurn = turnId;
+    const ids = new Set(rows.map(row => row.id));
+    this.rows = this.rows.map(row => ids.has(row.id) ? { ...row, delivery: PENDING } : row);
+  }
+
+  private consume(rows: readonly ConversationInputRow[]): void {
+    const ids = new Set(rows.map(row => row.id));
+    this.rows = this.rows.filter(row => !ids.has(row.id));
+  }
+
+  private finishClaim(requestId: string, delivery: Delivery): boolean {
+    if (this.claim?.requestId !== requestId) return false;
+    this.rows = this.rows.map(row => row.delivery.state === "reserved" && row.delivery.requestId === requestId
+      ? { ...row, delivery }
+      : row);
+    this.claim = undefined;
+    return true;
+  }
+
+  private isEditable(row: ConversationInputRow): boolean {
+    return row.delivery.state === "pending" || row.delivery.state === "paused";
+  }
+
+  private update(id: string, fn: (row: ConversationInputRow) => ConversationInputRow): void {
+    this.prune();
+    this.rows = this.rows.map(row => row.id === id && this.isEditable(row) ? fn(row) : row);
+  }
+
+  private prune(): void {
+    const now = Date.now();
+    this.rows = this.rows.filter(row => !this.isEditable(row) || row.expiresAt > now);
+  }
+}

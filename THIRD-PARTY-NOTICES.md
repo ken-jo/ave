@@ -135,6 +135,7 @@ SOFTWARE.
   - `src/ui/renderer/components/terminal-resize-debouncer.ts`
     (`TerminalResizeDebouncer`, from
     `src/vs/workbench/contrib/terminal/browser/terminalResizeDebouncer.ts`)
+- **Additional sources:** `src/vs/platform/agentHost/node/chatContributions/queueDrain/queueDrainContribution.ts` and `src/vs/platform/agentHost/common/state/protocol/channels-chat/reducer.ts` at commit `23b94fbe23629aac2378d692c7e7d6f698ac19fb`
 - **License:** MIT
 - **Copyright:** Copyright (c) 2015 - present Microsoft Corporation
 - **Repository:** https://github.com/microsoft/vscode
@@ -408,6 +409,7 @@ License texts and the native API header notices embedded by the FFI and terminal
   - `src/ui/renderer/settings-text-match.ts`
   - `src/ui/renderer/settings-modified.ts`
   - `src/work-board/workflow/stage-prompt.ts` (Git LFS pointer instruction)
+  - `src/engine/conversation-input-queue.ts` (selection and admission by ID)
 
 ```text
 MIT License

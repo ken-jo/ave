@@ -1,0 +1,25 @@
+interface QueueInputSource {
+  readonly appSource?: string;
+}
+
+/** Mixed batches retain app provenance for the whole delivery; text is enveloped by the host send boundary. */
+export function queueAppSource(items: readonly QueueInputSource[]): string | undefined {
+  const sources = new Set(items.flatMap((item) => item.appSource === undefined ? [] : [item.appSource]));
+  if (sources.size > 1) throw new Error("Queue delivery contains different app sources");
+  return sources.values().next().value;
+}
+
+/** Preserve queue order and stop a batch before a different app's text. User text keeps the group's app provenance. */
+export function groupQueueItems<T extends QueueInputSource>(items: readonly T[]): T[][] {
+  const groups: T[][] = [];
+  let source: string | undefined;
+  for (const item of items) {
+    if (groups.length === 0 || (source !== undefined && item.appSource !== undefined && source !== item.appSource)) {
+      groups.push([]);
+      source = undefined;
+    }
+    groups[groups.length - 1].push(item);
+    source ??= item.appSource;
+  }
+  return groups;
+}
