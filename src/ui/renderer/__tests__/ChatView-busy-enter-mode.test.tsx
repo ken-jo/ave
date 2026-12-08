@@ -217,9 +217,13 @@ describe("busy Enter setting across chat surfaces", () => {
     expect(other.getAttribute("aria-label")).toBe(byTestId(app.container, "composer-busy-enter-other").getAttribute("aria-label"));
 
     type("Enter draft");
-    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    if (primary === "queue") expect(textarea.value).toBe("");
+    await act(async () => {});
     type("shortcut draft");
-    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: true }); });
+    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+    if (opposite === "queue") expect(textarea.value).toBe("");
+    await act(async () => {});
     type("button draft");
     await act(async () => { fireEvent.click(other); });
 

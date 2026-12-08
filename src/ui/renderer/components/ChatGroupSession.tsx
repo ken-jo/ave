@@ -1074,6 +1074,9 @@ export function ChatGroupSession({
   );
 
   const dismissMemoryFix = useCallback(() => setMemoryFix(null), []);
+  const restoreAppDraft = useCallback((text: string, appSource: string) => {
+    setComposerDraft(current => current.text ? current : { ...current, text, appSource });
+  }, [setComposerDraft]);
   const chatContextValue = useMemo<ChatContextValue>(() => ({
     entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
@@ -1124,6 +1127,7 @@ export function ChatGroupSession({
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}
         onMessageRevealHandled={onMessageRevealHandled}
+        restoreAppDraft={restoreAppDraft}
         onAsk={(q, intent, opts) => {
           // The fix card has done its job once the request is sent; keeping it would refocus the composer on every return.
           if (memoryFix?.sessionId === currentSessionId) setMemoryFix(null);
@@ -1134,7 +1138,7 @@ export function ChatGroupSession({
               ...opts,
               onRefused: () => {
                 opts?.onRefused?.();
-                setComposerDraft((current) => current.text ? current : { ...current, text: q, appSource });
+                restoreAppDraft(q, appSource);
               },
             });
           }

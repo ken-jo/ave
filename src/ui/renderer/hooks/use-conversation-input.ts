@@ -51,6 +51,7 @@ interface ConversationInputParams {
   registerQueueTestSeam?: boolean;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
+  restoreAppDraft?: (text: string, appSource: string) => void;
   onAsk: (text: string, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => void | Promise<void>;
   guide?: {
     inject(text: string, intent?: UserKeyboardIntentSnapshot, appSource?: string): Promise<{ ok: boolean; error?: string }>;
@@ -66,7 +67,7 @@ interface ConversationInputParams {
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, streaming, busyEnterMode = "steer",
-  setQuestion, setAttachments, onAsk, guide, onAbort, onComposerWarning, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
+  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onComposerWarning, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t } = useTranslation();
   const [state, setState] = useState<ConversationInputState>();
@@ -79,6 +80,7 @@ export function useConversationInput({
     draftRef.current = { currentSessionId, draftIdentity, appSource, attachments, question };
   }
   const submittedDrafts = useRef(new WeakSet<typeof draftRef.current>());
+  const queueSubmissionCount = useRef(0);
 
   useEffect(() => {
     const attachment = { sessionId: currentSessionId };
@@ -167,18 +169,38 @@ export function useConversationInput({
 
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
-    if (blocked || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    if (blocked || !command || !stateRef.current || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
     submittedDrafts.current.add(draft);
-    void mutate({
+    const mutation = {
       kind: "add",
       mode,
       text: augmentFileReferenceMarkers(draft.question, draft.attachments),
       ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
-    }).then(accepted => {
+    } satisfies ConversationInputMutation;
+    if (mode === "queue") {
+      const attachment = attachmentRef.current;
+      // Start the next draft in this input event, before the host acknowledges the queue row.
+      const submission = ++queueSubmissionCount.current;
+      clearSubmittedDraft(draft, true);
+      let refusal: string | undefined;
+      void mutate(mutation, undefined, error => { refusal = error; }).then(accepted => {
+        if (accepted || attachmentRef.current !== attachment) return;
+        const current = draftRef.current;
+        if (current.currentSessionId !== draft.currentSessionId) return;
+        if (queueSubmissionCount.current === submission && !current.question && current.attachments.length === 0) {
+          if (draft.appSource === undefined) setQuestion(draft.question);
+          else restoreAppDraft?.(draft.question, draft.appSource);
+          setAttachments(draft.attachments);
+        }
+        onComposerWarning?.(formatIpcError(refusal, undefined));
+      });
+      return;
+    }
+    void mutate(mutation).then(accepted => {
       if (accepted) clearSubmittedDraft(draft, true);
       else submittedDrafts.current.delete(draft);
     });
-  }, [blocked, mutate, clearSubmittedDraft]);
+  }, [blocked, command, mutate, clearSubmittedDraft, setQuestion, setAttachments, restoreAppDraft, onComposerWarning]);
 
   const submitOtherMode = useCallback(() => {
     const draft = draftRef.current;

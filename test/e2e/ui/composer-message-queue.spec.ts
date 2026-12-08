@@ -134,10 +134,13 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
 });
 
-for (const mode of ["queue", "steer"] as const) {
-test(mode === "queue"
-  ? 'queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "↪ 큐에서" hint 로 표시'
-  : "busy Enter steers verbatim and renders the reply in the running turn", async ({ mainWindow, t }, testInfo) => {
+const QUEUE_CASES = {
+  queue: 'queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "↪ 큐에서" hint 로 표시',
+  steer: "busy Enter steers verbatim and renders the reply in the running turn",
+  rapidQueue: "two consecutive Alt+Enter submissions queue separate drafts",
+};
+for (const mode of ["queue", "steer", "rapidQueue"] as const) {
+test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
   const initialText = "Start the first response";
   const queuedText = "끝나면 요약";
   type ModelRequest = {
@@ -231,8 +234,18 @@ test(mode === "queue"
     await expect.poll(() => typeof finishInitialTurn).toBe("function");
     await expect(mainWindow.locator(MAIN + '[data-testid="composer-cancel-button"]')).toBeVisible();
     await textarea.fill(queuedText);
-    await textarea.press(mode === "queue" ? "Alt+Enter" : "Enter");
-    await expect(mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]')).toHaveText(queuedText);
+    await textarea.press(mode === "steer" ? "Enter" : "Alt+Enter");
+    const queueRows = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');
+    if (mode === "rapidQueue") {
+      const secondDraft = "Second after-turn draft";
+      await textarea.focus();
+      await mainWindow.keyboard.insertText(secondDraft);
+      await mainWindow.keyboard.press("Alt+Enter");
+      await expect(queueRows).toHaveText([queuedText, secondDraft]);
+      expect(requests).toHaveLength(1);
+      return;
+    }
+    await expect(queueRows).toHaveText(queuedText);
     // Enqueuing must not send a second provider request before the first turn ends.
     expect(requests.filter((body) => lastUserText(body) === initialText)).toHaveLength(1);
     expect(requests.filter((body) => lastUserText(body) === queuedText)).toHaveLength(0);
