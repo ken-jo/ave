@@ -487,4 +487,34 @@ describe.runIf(process.platform === "win32")("Ave registration marker slot on th
     expect(await plan("git log -n 3", repo)).toBeUndefined();
     expect(replaced).toBe(true);
   });
+
+  it.each(["size", "link count"])("asks when the marker's %s changes on the same object during the final sweep", async (change) => {
+    const stage = registerStage("stage", "stage-branch");
+    expect(await plan("git log -n 3", repo)).toBeDefined();
+    // Right after the sweep's evidence read of the slot (the second read since its pin), the same object
+    // changes; that evidence read still matches the recorded identity, so only the handle binding can see it.
+    const native = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const slot = stage.slot.toLowerCase();
+    const pins = () => vi.mocked(consumeObligations).mock.calls.filter((call, index) => call[1] === "git-pin"
+      && (vi.mocked(consumeObligations).mock.results[index]?.value as readonly { target: string }[] | undefined)
+        ?.some(entry => entry.target.toLowerCase() === slot)).length;
+    vi.mocked(consumeObligations).mockClear();
+    const previous = vi.mocked(nodeFs.lstatSync).getMockImplementation() ?? native.lstatSync;
+    let seen = 0;
+    let reads = 0;
+    let changed = false;
+    vi.mocked(nodeFs.lstatSync).mockImplementation(((path: nodeFs.PathLike, options?: nodeFs.StatSyncOptions) => {
+      const stat = previous(path, options);
+      if (changed || !String(path).toLowerCase().endsWith(slot) || typeof stat?.ino !== "bigint") return stat;
+      const current = pins();
+      if (current !== seen) [seen, reads] = [current, 0];
+      if (current === 0 || ++reads !== 2) return stat;
+      changed = true;
+      if (change === "size") native.appendFileSync(stage.pin, "x");
+      else native.linkSync(stage.slot, join(root, "third-name"));
+      return stat;
+    }) as typeof nodeFs.lstatSync);
+    expect(await plan("git log -n 3", repo)).toBeUndefined();
+    expect(changed).toBe(true);
+  });
 });

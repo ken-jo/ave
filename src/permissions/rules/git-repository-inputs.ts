@@ -248,7 +248,7 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
   let remoteListingSupported = true;
   // Pinned object identities by path, and markers admitted on Windows that the final sweep binds again.
   const pins = new Map<string, string>();
-  const windowsMarkers: string[] = [];
+  const windowsMarkers = new Set<string>();
   const inspect = (path: string, relative: string, depth: number): boolean => {
     const registration = /^worktrees\/[^/]+\/(.+)$/i.exec(relative)?.[1];
     const metadataPath = (registration ?? relative).toLowerCase();
@@ -263,7 +263,7 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
       || (stat.isFile() && stat.nlink !== 1n && !isEmptyAveMarker(relative, stat)) || !admitted(path, stat)) return false;
     if (stat.isFile() && stat.nlink !== 1n && process.platform === "win32") {
       if (!isBoundWindowsMarker(path, stat, pins.get(path))) return false;
-      windowsMarkers.push(path);
+      windowsMarkers.add(path);
     }
     const identity = metadataIdentity(stat);
     if (relative === "" && !stat.isDirectory()) return false;
@@ -337,12 +337,11 @@ function inspectRepositoryInDecision(cwd: string, approvedCommon: GitRepositoryC
     if (stat === undefined || metadataIdentity(stat) !== identity) return null;
   }
   for (const [relative, identity] of evidence) {
-    const stat = readStat(join(metadataRoot, relative));
-    if (stat === undefined || metadataIdentity(stat) !== identity) return null;
-  }
-  for (const path of windowsMarkers) {
+    const path = join(metadataRoot, relative);
     const stat = readStat(path);
-    if (stat === undefined || !isBoundWindowsMarker(path, stat, pins.get(path))) return null;
+    if (stat === undefined || metadataIdentity(stat) !== identity) return null;
+    // The handle must agree with this same stat, which still carries the recorded empty two-link identity.
+    if (windowsMarkers.has(path) && !isBoundWindowsMarker(path, stat, pins.get(path))) return null;
   }
   evidence.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
   const stateFingerprint = createHash("sha256").update(JSON.stringify([provenance, gitDirectory, commonDirectory, markerFingerprint?.hash, evidence])).digest("hex");
