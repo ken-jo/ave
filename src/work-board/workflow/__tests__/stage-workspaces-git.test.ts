@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { aveHome } from "../../../shared/ave-home.js";
 import { type HostGit, HostGitError } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { JOIN_DIR, RUN_FILE, runBranch } from "../workspace-layout.js";
+import { JOIN_DIR, RUN_FILE, runBranch, stageMarkerOf } from "../workspace-layout.js";
 import { removeLink, removeTree, stageOf, writeUnder as write } from "./stage-fixtures.js";
 import { type GitFixture, gitFixture, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
@@ -79,7 +79,7 @@ describe("git stage workspaces", () => {
     }
     swap = undefined;
     const stage = await stageRoot(handle, "s1");
-    expect(readdirSync(stage).sort()).toEqual([".git", "a.txt", "b.txt", "conf"]);
+    expect(readdirSync(stage).sort()).toEqual([stageMarkerOf(handle.run.runId, "s1"), ".git", "a.txt", "b.txt", "conf"]);
     expect(readdirSync(join(stage, "conf"))).toEqual([]);
   });
 
@@ -101,6 +101,7 @@ describe("git stage workspaces", () => {
 
     write(first, "from-s1.txt", "s1\n");
     await sealed(handle, "s1");
+    expect(userGit(first, "ls-tree", "--name-only", "HEAD").split("\n")).not.toContain(stageMarkerOf(handle.run.runId, "s1"));
     expect(await handle.provider.integrate(handle.run, "j1", ["s1"])).toEqual({ ok: true });
     // A stage prepared after the join starts from what the join collected.
     const third = await stageRoot(handle, "s3");

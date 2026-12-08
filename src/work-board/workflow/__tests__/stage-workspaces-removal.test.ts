@@ -1,18 +1,26 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import { holdDir, type OwnedDir } from "../owned-fs.js";
 import { createStageRemovalRetry } from "../stage-removal-retry.js";
 import type { RunRef } from "../stage-workspace.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { RUN_FILE } from "../workspace-layout.js";
+import { RUN_FILE, stageMarkerOf } from "../workspace-layout.js";
 import type { WorkspaceRecord } from "../workspace-record.js";
 import { removeTree, stageOf } from "./stage-fixtures.js";
 import { gitFixture } from "./stage-git-fixture.js";
 
-withSourceHostResources();
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, unlinkSync: vi.fn(fs.unlinkSync) };
+});
+
+vi.mock("../../../shared/windows-path-facts.js", async importOriginal => {
+  const facts = await importOriginal<typeof import("../../../shared/windows-path-facts.js")>();
+  return { ...facts, pinWindowsPaths: vi.fn(facts.pinWindowsPaths) };
+});
 
 let base: string;
 const providers: ReturnType<typeof createStageWorkspaceProvider>[] = [];
@@ -50,17 +58,18 @@ async function deferRemoval({ provider, run: ref } = { provider: startProvider()
   const remove = owned.remove;
   let locked = true;
   const calls = vi.fn<typeof remove>();
-  vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, identity, reparse) {
+  vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, identity, reparse, signal, pin) {
     if (this.path === runRoot && name === stage.id) {
       calls(name, identity);
       if (locked) return Promise.reject(busy);
     }
-    return remove.call(this, name, identity, reparse);
+    return remove.call(this, name, identity, reparse, signal, pin);
   });
   vi.useFakeTimers();
   await expect(provider.release(ref, [stage.id])).rejects.toBe(busy);
-  const identity = dir.entryId(stage.id);
   const record = () => JSON.parse(readFileSync(join(runRoot, RUN_FILE), "utf8")) as WorkspaceRecord;
+  const identity = record().stages[stage.id]?.pendingRemoval?.id;
+  expect(identity?.split("+")[0]).toBe(dir.entryId(stage.id));
   expect(record().stages[stage.id]?.pendingRemoval).toMatchObject({ name: stage.id, id: identity });
   return { provider, folder, runRoot, identity, calls, record, unlock: () => { locked = false; } };
 }
@@ -94,6 +103,67 @@ it("backs off from 30 seconds to one hour and debounces bursts for three seconds
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("requires the original pinned stage anchor even if the directory ID still matches", async () => {
+  const deferred = await deferRemoval();
+  const originalId = holdDir(deferred.folder).id;
+  const marker = join(deferred.folder, stageMarkerOf(run.runId, stage.id));
+  if (existsSync(marker)) unlinkSync(marker);
+  deferred.provider.dispose();
+  deferred.unlock();
+  startProvider();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(deferred.calls).toHaveBeenCalledTimes(1);
+  expect(holdDir(deferred.folder).id).toBe(originalId);
+  expect(deferred.record().stages[stage.id]?.pendingRemoval).toBeUndefined();
+});
+
+it("preserves the complete stage if the deletion record cannot be committed", async () => {
+  const provider = startProvider();
+  expect(await provider.open(run, undefined)).toMatchObject({ ok: true });
+  const prepared = await provider.prepare(run, stage, 1);
+  if (!prepared.ok) throw new Error(prepared.code);
+  const folder = prepared.workspace.root;
+  const data = join(folder, "data");
+  writeFileSync(data, "before removal");
+  const owned = Object.getPrototypeOf(holdDir(dirname(folder))) as OwnedDir;
+  const write = owned.writeFileAtomic;
+  vi.spyOn(owned, "writeFileAtomic").mockImplementation(function (this: OwnedDir, name, value) {
+    if (name === RUN_FILE && (JSON.parse(value) as WorkspaceRecord).stages[stage.id]?.pendingRemoval !== undefined) {
+      throw new Error("interrupted write");
+    }
+    return write.call(this, name, value);
+  });
+  await expect(provider.release(run, [stage.id])).rejects.toThrow("interrupted write");
+  expect(readFileSync(data, "utf8")).toBe("before removal");
+  expect(await provider.prepare(run, stage, 1)).toEqual(prepared);
+});
+
+it.each(["keep", "drop"] as const)("restarts whole-run cleanup with its original %s output decision", async output => {
+  const provider = createStageWorkspaceProvider({ removable: async () => () => true });
+  providers.push(provider);
+  expect(await provider.open(run, undefined)).toMatchObject({ ok: true });
+  const first = await provider.prepare(run, stage, 1);
+  const second = await provider.prepare(run, stageOf("second"), 1);
+  if (!first.ok || !second.ok) throw new Error("prepare refused");
+  const root = dirname(first.workspace.root);
+  const owned = Object.getPrototypeOf(holdDir(root)) as OwnedDir;
+  const remove = owned.remove;
+  let locked = true;
+  vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, identity, reparse, signal, pin) {
+    return this.path === root && name === stage.id && locked ? Promise.reject(busy) : remove.call(this, name, identity, reparse, signal, pin);
+  });
+  vi.useFakeTimers();
+  await expect(output === "keep" ? provider.release(run, "all") : provider.discard(new Map())).rejects.toBe(busy);
+  expect(existsSync(second.workspace.root)).toBe(true);
+  provider.dispose();
+  locked = false;
+  const restarted = startProvider();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await restarted.release(run, []);
+  expect(existsSync(second.workspace.root)).toBe(false);
+  expect(existsSync(root)).toBe(output === "keep");
+});
+
 it("retains a locked stage and clears its entry after retrying with the recorded identity", async () => {
   const deferred = await deferRemoval();
   expect(await deferred.provider.prepare(run, stage, 2)).toEqual({ ok: false, code: "workspace-unavailable" });
@@ -105,6 +175,28 @@ it("retains a locked stage and clears its entry after retrying with the recorded
   expect(deferred.calls).toHaveBeenLastCalledWith(stage.id, deferred.identity);
   expect(existsSync(deferred.folder)).toBe(false);
   expect(deferred.record().stages[stage.id]).toBeUndefined();
+});
+
+it("disposal aborts a provider retry sleeping between busy unlink attempts", async () => {
+  const deferred = await deferRemoval();
+  const file = join(deferred.folder, "busy-file");
+  writeFileSync(file, "kept");
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const blocked = vi.fn(() => { throw busy; });
+  const unlink = vi.mocked(unlinkSync);
+  unlink.mockImplementation(path => path.toString() === file ? blocked() : fs.unlinkSync(path));
+  try {
+    deferred.unlock();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(blocked).toHaveBeenCalledTimes(1);
+    deferred.provider.dispose();
+    unlink.mockImplementation(fs.unlinkSync);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readFileSync(file, "utf8")).toBe("kept");
+    expect(deferred.record().stages[stage.id]?.pendingRemoval).toBeDefined();
+  } finally {
+    unlink.mockImplementation(fs.unlinkSync);
+  }
 });
 
 it("picks up pending removal on construction after the old provider is disposed", async () => {
@@ -166,9 +258,14 @@ it("finishes removing the Git registration after the stage folder goes", async (
     if (registration === undefined) throw new Error("missing worktree registration");
     expect(existsSync(registration.admin)).toBe(true);
     deferred.unlock();
+    // A trusted call binds the queued job before the startup scan sees it.
+    handle.provider.dispose();
+    const restarted = createStageWorkspaceProvider({ git: git.git });
+    providers.push(restarted);
+    await restarted.release(handle.run, []);
     await vi.advanceTimersByTimeAsync(30_000);
     // Wait behind the timer's filesystem work in the same run queue.
-    await handle.provider.release(handle.run, []);
+    await restarted.release(handle.run, []);
     expect(existsSync(deferred.folder)).toBe(false);
     expect(existsSync(registration.admin)).toBe(false);
     expect(deferred.record().registrations[stage.id]).toBeUndefined();
@@ -176,6 +273,45 @@ it("finishes removing the Git registration after the stage folder goes", async (
   } finally {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    await git.done();
+  }
+});
+
+it.skipIf(process.platform !== "win32")("applies opaque reparse checks on the first stage attempt and on registration cleanup", async () => {
+  const git = gitFixture();
+  const handle = git.start();
+  providers.push(handle.provider);
+  const native = await vi.importActual<typeof import("../../../shared/windows-path-facts.js")>("../../../shared/windows-path-facts.js");
+  const pin = vi.mocked(pinWindowsPaths);
+  try {
+    const { provider, run: ref } = handle;
+    expect(await provider.open(ref, ref.projectRoot)).toMatchObject({ ok: true });
+    const prepared = await provider.prepare(ref, stage, 1);
+    if (!prepared.ok) throw new Error(prepared.code);
+    const folder = prepared.workspace.root;
+    const record = JSON.parse(readFileSync(join(dirname(folder), RUN_FILE), "utf8")) as WorkspaceRecord;
+    const registration = record.registrations[stage.id];
+    if (registration === undefined) throw new Error("missing registration");
+    const outside = join(base, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "keep"), "outside");
+    const stageOpaque = join(folder, "opaque");
+    const adminOpaque = join(registration.admin, "opaque");
+    for (const opaque of [stageOpaque, adminOpaque]) {
+      mkdirSync(opaque);
+      writeFileSync(join(opaque, "keep"), "child");
+    }
+    let opaquePath = realpathSync.native(stageOpaque);
+    pin.mockImplementation((paths, options) => native.pinWindowsPaths(paths, options)
+      .map((facts, index) => paths[index] === opaquePath ? { ...facts, reparseTag: 1 } : facts));
+    await expect(provider.release(ref, [stage.id])).rejects.toThrow();
+    expect(readFileSync(join(stageOpaque, "keep"), "utf8")).toBe("child");
+    opaquePath = realpathSync.native(adminOpaque);
+    await expect(provider.release(ref, "all")).rejects.toThrow();
+    expect(readFileSync(join(adminOpaque, "keep"), "utf8")).toBe("child");
+    expect(readFileSync(join(outside, "keep"), "utf8")).toBe("outside");
+  } finally {
+    pin.mockImplementation(native.pinWindowsPaths);
     await git.done();
   }
 });

@@ -7,6 +7,7 @@ const DEBOUNCE_MS = 3_000;
 
 interface RemovalJob {
   work: () => Promise<boolean>;
+  bound: boolean;
   due: number;
   delay: number;
 }
@@ -47,15 +48,18 @@ export function createStageRemovalRetry() {
   }
 
   return {
-    schedule(key: string, work: RemovalJob["work"]): void {
+    schedule(key: string, work: RemovalJob["work"], bound = false): void {
       if (disposed) return;
       const existing = jobs.get(key);
       if (existing !== undefined) {
-        existing.work = work;
+        if (bound || !existing.bound) {
+          existing.work = work;
+          existing.bound = bound;
+        }
         return;
       }
       const now = Date.now();
-      jobs.set(key, { work, due: now + INITIAL_DELAY_MS, delay: INITIAL_DELAY_MS });
+      jobs.set(key, { work, bound, due: now + INITIAL_DELAY_MS, delay: INITIAL_DELAY_MS });
       debounceUntil = now + DEBOUNCE_MS;
       arm();
     },

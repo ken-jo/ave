@@ -1,11 +1,23 @@
-import { chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { holdDir, nodeIdOf, OwnedFsError, openSource, realWithin } from "../owned-fs.js";
 
 let base: string;
 let outside: string;
+withSourceHostResources();
+
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, unlinkSync: vi.fn(fs.unlinkSync) };
+});
+vi.mock("../../../shared/windows-path-facts.js", async importOriginal => {
+  const facts = await importOriginal<typeof import("../../../shared/windows-path-facts.js")>();
+  return { ...facts, pinWindowsPaths: vi.fn(facts.pinWindowsPaths) };
+});
 
 /** A directory link that needs no privilege: a junction on Windows. */
 const linkDir = (target: string, path: string): void => symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
@@ -23,9 +35,75 @@ beforeEach(() => {
   mkdirSync(join(base, "home", "run"), { recursive: true });
 });
 
-afterEach(() => rmSync(base, { recursive: true, force: true }));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  rmSync(base, { recursive: true, force: true });
+});
 
 describe("owned folders", () => {
+  it("cancels an inner busy delay before it can retry an unlink", async () => {
+    const run = holdDir(join(base, "home", "run"));
+    const stage = run.make("stage");
+    const data = join(stage.path, "data");
+    writeFileSync(data, "kept");
+    const abort = new AbortController();
+    vi.useFakeTimers();
+    vi.mocked(unlinkSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    });
+    const removal = run.remove("stage", stage.id, "verify-reparse", abort.signal);
+    const outcome = expect(removal).rejects.toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(1);
+    abort.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    await outcome;
+    expect(readFileSync(data, "utf8")).toBe("kept");
+  });
+
+  it.skipIf(process.platform !== "win32")("classifies a wide directory in bounded Windows helper batches", async () => {
+    const run = holdDir(join(base, "home", "run"));
+    const stage = run.make("stage");
+    const count = 1024;
+    for (let index = 0; index < count; index += 1) stage.make(`entry-${index}`);
+    const pin = vi.mocked(pinWindowsPaths);
+    const native = await vi.importActual<typeof import("../../../shared/windows-path-facts.js")>("../../../shared/windows-path-facts.js");
+    pin.mockClear();
+    let launches = 0;
+    pin.mockImplementation((paths, options) => {
+      if (paths.length > 0 && ++launches > 17) throw new Error("Windows helper launch budget exceeded");
+      return native.pinWindowsPaths(paths, options);
+    });
+    try {
+      await run.remove("stage", stage.id, "verify-reparse");
+    } finally {
+      pin.mockImplementation(native.pinWindowsPaths);
+    }
+    const calls = pin.mock.calls.filter(([paths]) => paths.length > 0);
+    expect(calls.length).toBeLessThanOrEqual(17);
+    expect(calls.every(([paths]) => paths.length <= 64)).toBe(true);
+    expect(existsSync(stage.path)).toBe(false);
+  });
+
+  it.skipIf(process.platform !== "win32")("does not visit children of an opaque Windows reparse directory", async () => {
+    const run = holdDir(join(base, "home", "run"));
+    const stage = run.make("stage");
+    const opaque = stage.make("opaque");
+    const data = join(opaque.path, "data");
+    writeFileSync(data, "kept");
+    const original = await vi.importActual<typeof import("../../../shared/windows-path-facts.js")>("../../../shared/windows-path-facts.js");
+    const pin = vi.mocked(pinWindowsPaths);
+    pin.mockImplementation((paths, options) => original.pinWindowsPaths(paths, options)
+      .map((facts, index) => paths[index] === opaque.path ? { ...facts, reparseTag: 1 } : facts));
+    try {
+      await expect(run.remove("stage", stage.id, "verify-reparse")).rejects.toThrow();
+      expect(readFileSync(data, "utf8")).toBe("kept");
+      expect(readFileSync(join(outside, "victim.txt"), "utf8")).toBe("outside\n");
+    } finally {
+      pin.mockImplementation(original.pinWindowsPaths);
+    }
+  });
   it("make refuses a link where the new folder would be", () => {
     const run = holdDir(join(base, "home")).ensure("run");
     linkDir(outside, join(run.path, "s1"));

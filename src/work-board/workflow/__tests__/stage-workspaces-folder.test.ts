@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,8 @@ import { createHostGit, type HostGit, HostGitError } from "../host-git.js";
 import { holdDir, nodeIdOf } from "../owned-fs.js";
 import type { RunRef } from "../stage-workspace.js";
 import { createStageWorkspaceProvider, type StageWorkspaceOptions } from "../stage-workspaces.js";
-import { OUT_DIR, RUN_FILE, RUN_MARK, runRootOf } from "../workspace-layout.js";
+import { OUT_DIR, RUN_FILE, RUN_MARK, runRootOf, stageMarkerOf } from "../workspace-layout.js";
+import { isWorkspaceRecord } from "../workspace-record.js";
 import { copySeedFiles, isInside, listSeedFiles } from "../workspace-seed.js";
 import { removeLink, removeTree, setPath, stageOf, writeUnder as write } from "./stage-fixtures.js";
 
@@ -40,9 +41,16 @@ const opened: Handle[] = [];
 interface Handle { provider: ReturnType<typeof createStageWorkspaceProvider>; run: RunRef; runRoot: string; out: string }
 
 const read = (root: string, path: string): string => readFileSync(join(root, path), "utf8");
-/** Every file under `root`, as sorted `/` paths. */
-const tree = (root: string, prefix = ""): string[] => readdirSync(join(root, prefix), { withFileTypes: true })
-  .flatMap(entry => entry.isDirectory() ? tree(root, `${prefix}${entry.name}/`) : [`${prefix}${entry.name}`]).sort();
+/** The content under `root`, as sorted `/` paths, excluding the host's stage ownership marker. */
+function tree(root: string, prefix = ""): string[] {
+  const recordPath = join(dirname(root), RUN_FILE);
+  const record: unknown = prefix === "" && existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, "utf8")) : undefined;
+  const owned = isWorkspaceRecord(record) && record.stages[basename(root)]?.removalAnchor !== undefined;
+  const marker = owned ? stageMarkerOf(record.runId, basename(root)) : undefined;
+  return readdirSync(join(root, prefix), { withFileTypes: true })
+    .filter(entry => entry.name !== marker)
+    .flatMap(entry => entry.isDirectory() ? tree(root, `${prefix}${entry.name}/`) : [`${prefix}${entry.name}`]).sort();
+}
 /** Which entry a path names, as the provider reads it off the disk. */
 const diskId = (path: string): string | undefined => {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -262,7 +270,7 @@ describe("folder stage workspaces", () => {
     expect(open).toEqual({ ok: false, code: "git-unavailable" });
   });
 
-  it("a stage holding names that are no text is taken apart whole", async () => {
+  it("does not recurse under a name the filesystem cannot classify losslessly", async () => {
     const handle = await start(project);
     const root = await stageRoot(handle, "s1");
     // On Windows a lone surrogate, elsewhere a byte that is no UTF-8: either, listed as text, reads back as another name.
@@ -278,7 +286,13 @@ describe("folder stage workspaces", () => {
     mkdirSync(at(odd));
     writeFileSync(at(odd, odd), "inside\n");
     writeFileSync(at(Buffer.concat([odd, Buffer.from(".txt")])), "beside\n");
-    expect(readdirSync(root, { encoding: "buffer" })).toHaveLength(2);
+    expect(readdirSync(root, { encoding: "buffer" }).filter(name => !name.equals(Buffer.from(stageMarkerOf(handle.run.runId, "s1"))))).toHaveLength(2);
+    if (process.platform === "win32") {
+      await expect(handle.provider.release(handle.run, "all")).rejects.toThrow("could not be verified");
+      expect(readFileSync(at(odd, odd), "utf8")).toBe("inside\n");
+      unlinkSync(at(odd, odd));
+      rmdirSync(at(odd));
+    }
     await handle.provider.release(handle.run, "all");
     expect(existsSync(root)).toBe(false);
   });

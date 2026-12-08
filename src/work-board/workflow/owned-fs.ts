@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { replaceStagedFile } from "../../lib/atomic-file.js";
-import { pinWindowsPaths } from "../../shared/windows-path-facts.js";
+import { pinWindowsPaths, type WindowsPathFacts } from "../../shared/windows-path-facts.js";
 
 /**
  * Every host change under a run folder goes through here. A folder is held by its device and file id, made one component at a time, and
@@ -26,6 +27,7 @@ export type NodeId = string;
 export type FolderId = string;
 /** Where an anchor's pin is: a name in a folder the host alone writes, on the anchor's volume. */
 export interface Pin { readonly dir: OwnedDir; readonly name: string }
+type RemovalPin = Pin & { preserve?: string };
 const ANCHORED = /^(\d+:[1-9]\d*)\+([._a-z-]+):([1-9]\d*)$/u;
 /** A folder id; with `anchor`, one held by that anchor. */
 export const isFolderId = (value: unknown, anchor?: string): value is FolderId => typeof value === "string"
@@ -81,7 +83,21 @@ async function linksIn(dir: OwnedDir, name: string): Promise<boolean> {
 /** A junction or any other link is no real directory. */
 const realDir = (stat: BigIntStats | undefined): stat is BigIntStats => stat?.isDirectory() === true && !stat.isSymbolicLink();
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
-const delay = (ms: number): Promise<void> => new Promise(done => setTimeout(done, ms));
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    if (signal !== undefined) timer.unref();
+    function abort(): void {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
 
 export function nodeIdOf(path: string): NodeId | undefined {
   const stat = stats(path);
@@ -124,15 +140,14 @@ function unlinkEntry(path: string | Buffer): void {
 }
 
 /** The native pin classifies even reparse tags the runtime reports as ordinary directories. */
-function windowsReparsePoint(path: string | undefined, stat: BigIntStats): boolean {
-  if (path === undefined) return false;
-  const [facts] = pinWindowsPaths([path]);
+function windowsReparsePoint(facts: WindowsPathFacts | undefined, stat: BigIntStats): boolean {
   if (facts?.exists !== true || facts.volumeSerialNumber === null || facts.fileIndex === null
     || BigInt(facts.volumeSerialNumber) !== stat.dev || BigInt(facts.fileIndex) !== stat.ino) {
     throw new OwnedFsError("changed", "the entry could not be verified for removal");
   }
   return facts.reparseTag !== 0 || (facts.attributes & 0x400) !== 0;
 }
+const REMOVAL_BATCH_SIZE = 64;
 export interface SourceRoot { readonly path: string; readonly id: NodeId }
 
 /** One level of a chain: `own` checks that level alone, `check` every level from the root down. */
@@ -206,7 +221,7 @@ export interface OwnedDir {
   /** Hash a regular file by identity without following links. Undefined for a missing or non-file entry. */
   hashFile(name: string): { sha256: string; size: number } | undefined;
   /** Removes one entry and everything below it without following a link. With `expect`, only while the entry is what that id names. */
-  remove(name: string, expect?: FolderId, reparse?: "verify-reparse"): Promise<void>;
+  remove(name: string, expect?: FolderId, reparse?: "verify-reparse", signal?: AbortSignal, pin?: RemovalPin): Promise<void>;
   removeSelfIfEmpty(): boolean;
 }
 
@@ -421,7 +436,8 @@ class Dir implements OwnedDir {
     }
   }
 
-  async remove(name: string, expect?: FolderId, reparse?: "verify-reparse"): Promise<void> {
+  async remove(name: string, expect?: FolderId, reparse?: "verify-reparse", signal?: AbortSignal, pin?: RemovalPin): Promise<void> {
+    signal?.throwIfAborted();
     const path = join(this.path, entryName(name));
     this.check();
     const stat = stats(path);
@@ -434,13 +450,20 @@ class Dir implements OwnedDir {
       while (root.parent !== undefined) root = root.parent;
       windowsPath = join(realpathSync.native(root.path), relative(root.path, path));
     }
-    await this.removeEntry(Buffer.from(path), stat, { own: () => this.own(), check: () => this.check() }, reparse === "verify-reparse", windowsPath);
+    const redirect = windowsPath !== undefined && realDir(stat) && windowsReparsePoint(pinWindowsPaths([windowsPath])[0], stat);
+    const anchor = reparse === "verify-reparse" && expect !== undefined ? ANCHORED.exec(expect)?.[2] : undefined;
+    if (anchor !== undefined && pin !== undefined && this.child(name, expect as FolderId)?.mark(anchor, pin) !== expect) {
+      throw new OwnedFsError("changed", "the entry's anchor is not the one that was pinned");
+    }
+    await this.removeEntry(Buffer.from(path), stat, { own: () => this.own(), check: () => this.check() }, reparse === "verify-reparse", redirect, windowsPath, signal,
+      anchor === undefined || pin === undefined ? undefined : { name: anchor, pin, id: expect as FolderId });
   }
 
   /** One removal system call, repeated a few times while the entry is busy; `act` checks before it acts. `level` holds the entry. */
-  private async retried(path: Buffer, level: Level, act: () => void, canChmod?: (stat: BigIntStats) => boolean): Promise<void> {
+  private async retried(path: Buffer, level: Level, act: () => void, canChmod?: (stat: BigIntStats) => boolean, signal?: AbortSignal): Promise<void> {
     let writable = false;
     for (let attempt = 0; ; attempt += 1) {
+      signal?.throwIfAborted();
       try { act(); return; } catch (error) {
         const code = codeOf(error);
         if (code === "ENOENT") return;
@@ -453,7 +476,7 @@ class Dir implements OwnedDir {
           continue;
         }
         if ((code !== "EBUSY" && code !== "ENOTEMPTY" && code !== "EPERM") || attempt >= 3) throw error;
-        await delay(100 * (attempt + 1));
+        await delay(100 * (attempt + 1), signal);
         level.check();
       }
     }
@@ -461,8 +484,9 @@ class Dir implements OwnedDir {
 
   /** Below a held folder every name is taken as the bytes it was listed as: one an agent wrote need not be text, and read as text it
    * would name another entry, or none. */
-  private async removeEntry(path: Buffer, stat: BigIntStats, parent: Level, verifyReparse: boolean, windowsPath?: string): Promise<void> {
-    const link = stat.isSymbolicLink() || (stat.isDirectory() && windowsReparsePoint(windowsPath, stat));
+  private async removeEntry(path: Buffer, stat: BigIntStats, parent: Level, verifyReparse: boolean, redirect: boolean, windowsPath?: string, signal?: AbortSignal, anchor?: { name: string; pin: RemovalPin; id: FolderId }): Promise<void> {
+    signal?.throwIfAborted();
+    const link = stat.isSymbolicLink() || redirect;
     if (!stat.isDirectory() || link) {
       await this.retried(path, parent, () => {
         parent.own();
@@ -473,7 +497,8 @@ class Dir implements OwnedDir {
           if (idOf(current) !== idOf(stat)) throw new OwnedFsError("changed", "the entry is not the one that was recorded");
         }
         if (link) unlinkEntry(path); else unlinkSync(path);
-      }, verifyReparse ? found => !link && idOf(found) === idOf(stat) && !windowsReparsePoint(windowsPath, found) : undefined);
+      }, verifyReparse ? found => !link && idOf(found) === idOf(stat)
+        && (windowsPath === undefined || !windowsReparsePoint(pinWindowsPaths([windowsPath])[0], found)) : undefined, signal);
       return;
     }
     const id = idOf(stat);
@@ -481,24 +506,75 @@ class Dir implements OwnedDir {
     const now = stats(path);
     if (now === undefined) return;
     if (!realDir(now) || idOf(now) !== id) throw new OwnedFsError("changed", "the entry is not the folder that was recorded");
-    const own = (): void => {
+    if (windowsPath !== undefined && now.ctimeNs !== stat.ctimeNs) {
+      throw new OwnedFsError("changed", "the directory changed since its reparse check");
+    }
+    const ownDirectory = (): void => {
       const held = stats(path);
       if (!realDir(held) || idOf(held) !== id) throw new OwnedFsError("moved", "a held folder is no longer the one that was held");
+      if (windowsPath !== undefined && realpathSync.native(path.toString()).toLowerCase() !== windowsPath.toLowerCase()) {
+        throw new OwnedFsError("moved", "a held folder now resolves to another path");
+      }
+    };
+    const folder = new Dir(this, path.toString(), id);
+    const own = (): void => {
+      ownDirectory();
+      if (anchor !== undefined && folder.mark(anchor.name, anchor.pin) !== anchor.id) {
+        throw new OwnedFsError("changed", "the entry's anchor changed during removal");
+      }
     };
     const level: Level = { own, check: () => { parent.check(); own(); } };
-    for (const entry of readdirSync(path, { encoding: "buffer" })) {
-      const at = Buffer.concat([path, Buffer.from(sep), entry]);
-      const found = stats(at);
-      if (found === undefined) continue;
-      // On Windows a folder name that ends in a dot or a space would be another entry.
-      if (found.isDirectory() && process.platform === "win32" && (entry.at(-1) === 0x2e || entry.at(-1) === 0x20)) throw new OwnedFsError("not-plain", "not a single name");
-      own();
-      await this.removeEntry(at, found, level, verifyReparse, windowsPath === undefined ? undefined : join(windowsPath, entry.toString()));
+    own();
+    const entries = readdirSync(path, { encoding: "buffer" }).filter(entry => anchor === undefined
+      || (!entry.equals(Buffer.from(anchor.name)) && entry.toString() !== anchor.pin.preserve));
+    for (let offset = 0; offset < entries.length; offset += REMOVAL_BATCH_SIZE) {
+      if (offset > 0 && verifyReparse) await yieldToHost(undefined, { signal, ref: signal === undefined });
+      signal?.throwIfAborted();
+      level.check();
+      const children = entries.slice(offset, offset + REMOVAL_BATCH_SIZE).flatMap(entry => {
+        const at = Buffer.concat([path, Buffer.from(sep), entry]);
+        const found = stats(at);
+        if (found === undefined) return [];
+        // On Windows a folder name that ends in a dot or a space would be another entry.
+        if (found.isDirectory() && process.platform === "win32" && (entry.at(-1) === 0x2e || entry.at(-1) === 0x20)) throw new OwnedFsError("not-plain", "not a single name");
+        return [{ at, found, native: windowsPath === undefined ? undefined : join(windowsPath, entry.toString()) }];
+      });
+      const paths = children.flatMap(child => child.native !== undefined && realDir(child.found) ? [child.native] : []);
+      const facts = pinWindowsPaths(paths, { batch: true });
+      let index = 0;
+      for (const child of children) {
+        const redirect = child.native !== undefined && realDir(child.found) && windowsReparsePoint(facts[index++], child.found);
+        own();
+        await this.removeEntry(child.at, child.found, level, verifyReparse, redirect, child.native, signal);
+      }
     }
     await this.retried(path, parent, () => {
       level.check();
-      rmdirSync(path);
-    });
+      if (anchor === undefined) {
+        rmdirSync(path);
+        return;
+      }
+      const marker = join(folder.path, anchor.name);
+      const preserve = anchor.pin.preserve;
+      const previous = preserve === undefined ? undefined : folder.readFile(preserve);
+      unlinkSync(marker);
+      try {
+        if (preserve !== undefined && previous !== undefined) unlinkSync(join(folder.path, preserve));
+        rmdirSync(path);
+      } catch (error) {
+        if (codeOf(error) !== "ENOENT") {
+          parent.check();
+          ownDirectory();
+          anchor.pin.dir.check();
+          linkSync(join(anchor.pin.dir.path, anchor.pin.name), marker);
+          if (preserve !== undefined && previous !== undefined && folder.entryId(preserve) === undefined) {
+            const { fd } = folder.createFile(preserve);
+            try { writeFileSync(fd, previous); } finally { closeSync(fd); }
+          }
+        }
+        throw error;
+      }
+    }, undefined, signal);
   }
 
   removeSelfIfEmpty(): boolean {

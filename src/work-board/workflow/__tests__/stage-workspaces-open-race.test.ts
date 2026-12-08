@@ -6,7 +6,7 @@ import { aveHome } from "../../../shared/ave-home.js";
 import { createHostGit, type HostGit, HostGitError } from "../host-git.js";
 import type { OwnedDir } from "../owned-fs.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { ADMIN_MARK, JOIN_DIR, OUT_DIR, RUN_FILE, runRootOf, runSlug } from "../workspace-layout.js";
+import { ADMIN_MARK, JOIN_DIR, OUT_DIR, RUN_FILE, runRootOf, runSlug, stagePinOf } from "../workspace-layout.js";
 import { removeLink, stageOf } from "./stage-fixtures.js";
 import { type GitFixture, type GitHandle, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
@@ -55,7 +55,9 @@ vi.mock("node:fs", async (original) => {
   const real = await original<typeof import("node:fs")>();
   const native = (path: string): string => {
     const found = real.realpathSync.native(path);
-    return between.share !== undefined && (between.share.run === path || between.share.git === found) ? between.share.root + found.slice(between.share.volume.length) : found;
+    const share = between.share;
+    return share !== undefined && (share.run === path || share.git === found || (share.git !== undefined && found.startsWith(`${share.git}${sep}`)))
+      ? share.root + found.slice(share.volume.length) : found;
   };
   const lstatSync = ((path: string, options?: object) => {
     if (between.unread !== undefined && String(path).toLowerCase() === between.unread.toLowerCase()) throw Object.assign(new Error("fixture: the path cannot be read"), { code: "EACCES" });
@@ -98,7 +100,10 @@ vi.mock("../owned-fs.js", async (original) => {
     get(target, key) {
       if (key === "ensure") return (name: string) => held(target.ensure(name), depth + 1);
       if (key === "existing") return (name: string) => { const found = target.existing(name); return found === undefined ? undefined : held(found, depth + 1); };
-      if (key === "remove") return async (name: string, expect?: string) => { await target.remove(name, expect); between.removed?.(join(target.path, name)); };
+      if (key === "remove") return async (...args: Parameters<OwnedDir["remove"]>) => {
+        await target.remove(...args);
+        between.removed?.(join(target.path, args[0]));
+      };
       if (key === "make" && depth === 2) return (name: string) => { between.act?.(target.path); return target.make(name); };
       if (key === "list" && between.unlisted === basename(target.path)) return () => { throw Object.assign(new Error("fixture: the folder cannot be listed"), { code: "EACCES" }); };
       if (key === "child") return (name: string, id: string) => { const found = target.child(name, id); between.child?.(found?.path); return found; };
@@ -130,6 +135,18 @@ vi.mock("../owned-fs.js", async (original) => {
     },
     nodeIdOf: (path: string) => answer(path, real.nodeIdOf),
     realDirId: (path: string, unread?: "known") => answer(path, at => real.realDirId(at, unread)),
+  };
+});
+
+vi.mock("../../../shared/windows-path-facts.js", async original => {
+  const native = await original<typeof import("../../../shared/windows-path-facts.js")>();
+  return {
+    ...native,
+    pinWindowsPaths: (paths: readonly string[], options?: { batch?: boolean }) => {
+      const share = between.share;
+      return native.pinWindowsPaths(paths.map(path => share !== undefined && path.toLowerCase().startsWith(share.root)
+        ? share.volume + path.slice(share.root.length) : path), options);
+    },
   };
 });
 
@@ -962,7 +979,7 @@ it("a repository on another device than the home keeps its registrations' pins i
     const slug = basename(open.workspace.runRoot);
     await stageRoot(handle, "s1");
     const pins = join(fx.repo, ".git", "ave-pins");
-    expect(listing(projectFolder)).toEqual([slug, `${slug}.pin`].sort());
+    expect(listing(projectFolder)).toEqual([slug, `${slug}.pin`, stagePinOf(slug, "s1")].sort());
     expect(listing(pins)).toEqual([`${slug}._join.pin`, `${slug}.s1.pin`]);
     await handle.provider.release(handle.run, "all");
     expect([existsSync(pins), listing(join(fx.repo, ".git", "worktrees")), existsSync(projectFolder)]).toEqual([false, [], false]);

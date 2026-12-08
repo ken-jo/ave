@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { UUID_PATTERN } from "../../shared/uuid.js";
 import { isStageId } from "../template-graph.js";
 import { type FolderId, isFolderId, type NodeId, realDirId } from "./owned-fs.js";
-import { ADMIN_MARK, JOIN_DIR, legacyRunRootsOf, RUN_MARK, runBranch, runRootOf, stageDirName } from "./workspace-layout.js";
+import { ADMIN_MARK, JOIN_DIR, legacyRunRootsOf, RUN_MARK, runBranch, runRootOf, stageDirName, stageMarkerOf } from "./workspace-layout.js";
 
 export interface OutputFile { path: string; sha256: string; size: number }
 
@@ -29,6 +29,7 @@ export interface StageEntry {
   attempt: number;
   /** Which directory the stage folder is, written right after the host made it. */
   dir?: NodeId;
+  removalAnchor?: FolderId;
   /** Git: the commit the worktree started from, and the worktree link file as the host wrote it. */
   base?: string;
   link?: string;
@@ -67,6 +68,7 @@ export interface WorkspaceRecord {
   joinDir?: NodeId;
   outDir?: NodeId;
   stages: Record<string, StageEntry>;
+  wholeRemoval?: { output: "keep" | "drop"; recover: boolean };
   /** Git: the seal commit a host merge is in the middle of. */
   merging?: string;
   /** Folder: the joins already collected, and who put each file into the output folder. */
@@ -99,6 +101,8 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
   if (!optional(value.project, project => located(project, "root")) || !optional(value.repo, repo => located(repo, "gitDir"))) return false;
   if (![value.branch, value.baseCommit].every(field => optional(field, text)) || !optional(value.merging, commit) || !optional(value.ignoreRules, flag => typeof flag === "boolean")) return false;
   if (!optional(value.joinDir, isNodeId) || !optional(value.outDir, isNodeId)) return false;
+  if (!optional(value.wholeRemoval, entry => isObject(entry) && (entry.output === "keep" || entry.output === "drop")
+    && typeof entry.recover === "boolean")) return false;
   if (!Array.isArray(value.refs) || !isObject(value.registrations) || !isObject(value.stages) || !isObject(value.joins) || !isObject(value.out)) return false;
   const given = (...fields: unknown[]): boolean => fields.some(field => field !== undefined);
   if (value.kind === "git") {
@@ -109,9 +113,11 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
     ? typeof ref.creation === "string" && UUID_PATTERN.test(ref.creation)
     : commit(ref.oid) && ref.creation === undefined))) return false;
   if (!Object.entries(value.registrations).every(([key, entry]) => (key === JOIN_DIR || isStageId(key)) && isObject(entry) && absolute(entry.admin) && isFolderId(entry.id, ADMIN_MARK) && absolute(entry.gitdir))) return false;
+  const { runId } = value;
   return Object.entries(value.stages).every(([id, entry]) => isStageId(id) && isObject(entry) && typeof entry.ready === "boolean" && Number.isInteger(entry.attempt)
     && optional(entry.pendingRemoval, pending => isObject(pending) && pending.name === stageDirName(id)
-      && isFolderId(pending.id) && pending.id === entry.dir && typeof pending.repo === "boolean" && entry.ready === false)
+      && isFolderId(pending.id) && pending.id === (entry.removalAnchor ?? entry.dir) && typeof pending.repo === "boolean" && entry.ready === false)
+    && optional(entry.removalAnchor, anchor => isFolderId(anchor, stageMarkerOf(runId, id)) && anchor.startsWith(`${String(entry.dir)}+`))
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));
 }
