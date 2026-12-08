@@ -244,18 +244,20 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
   it("does not open a denied ref first seen after the common policy walk", async () => {
     const checkout = join(root, "linked");
     fixtureGit(["worktree", "add", "--detach", checkout]);
-    const denied = join(repo, ".git", "refs", "heads", "unapproved-fixture");
+    const common = join(repo, ".git");
+    const denied = join(common, "refs", "heads", "unapproved-fixture");
     const inspect = await vi.importActual<typeof import("../rules/verified-read-inputs.js")>("../rules/verified-read-inputs.js");
     await vi.mocked(inspectVerifiedReadInputs).withImplementation(async (...args) => {
       const proof = await inspect.inspectVerifiedReadInputs(...args);
-      if (proof?.admittedEntries) writeFileSync(denied, `${"0".repeat(40)}\n`);
+      if (args[0] === common && proof) writeFileSync(denied, `${"0".repeat(40)}\n`);
       return proof;
     }, async () => {
       vi.mocked(nodeFs.openSync).mockClear();
-      expect(await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
-        undefined, undefined, { approvedRoots: [root], canRead: paths => paths.every(({ physical }) => physical !== denied) })).toBeUndefined();
+      const result = await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
+        undefined, undefined, { approvedRoots: [root], canRead: paths => paths.every(({ physical }) => physical !== denied) });
       expect(existsSync(denied)).toBe(true);
       expect(vi.mocked(nodeFs.openSync).mock.calls.some(([path]) => path === denied)).toBe(false);
+      expect(result).toBeUndefined();
     });
   });
 
