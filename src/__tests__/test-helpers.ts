@@ -1,7 +1,7 @@
 import { refuseNamespaceFileCreation } from "./support/feature-namespace.js";
-import { afterAll, afterEach, vi } from "vitest";
+import { afterAll, afterEach, expect, vi } from "vitest";
 import { createServer as createNetServer } from "node:net";
-import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -276,15 +276,33 @@ export function parseJsonRecord(output: string): Record<string, unknown> {
   return JSON.parse(output) as Record<string, unknown>;
 }
 
-/** Read identity and bytes through one handle so replacement races cannot mix files. */
-export function inspectFile(path: string): { ino: number; mode: number; text: string } {
-  const fd = openSync(path, "r");
+/** Requires a passthrough mock of renameSync so the real rename can be observed. */
+export async function expectAtomicFileRewrite(path: string, replacement: string, rewrite: () => Promise<void>): Promise<void> {
+  const parent = dirname(path);
+  const original = readFileSync(path, "utf8");
+  const entries = readdirSync(parent).sort();
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const rename = vi.mocked(renameSync);
+  let renamed = false;
+
+  rename.mockImplementation((from, to) => {
+    if (to !== path) return fs.renameSync(from, to);
+    expect(from).not.toBe(path);
+    expect(dirname(String(from))).toBe(parent);
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(readFileSync(from, "utf8")).toBe(replacement);
+    fs.renameSync(from, to);
+    renamed = true;
+  });
   try {
-    const stat = fstatSync(fd);
-    return { ino: stat.ino, mode: stat.mode & 0o777, text: readFileSync(fd, "utf-8") };
+    await rewrite();
   } finally {
-    closeSync(fd);
+    rename.mockRestore();
   }
+
+  expect(renamed).toBe(true);
+  expect(readFileSync(path, "utf8")).toBe(replacement);
+  expect(readdirSync(parent).sort()).toEqual(entries);
 }
 
 /** Expose in-memory persisted state and a deterministic clock to test restart behavior. */
