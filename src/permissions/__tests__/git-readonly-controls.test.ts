@@ -587,6 +587,15 @@ describe("native repository read controls", () => {
     expect(cases.map(({ args }) => succeed(guarded(checked(args))))).toEqual(baseline);
   }));
 
+  it.each(["diff.noprefix", "diff.mnemonicPrefix"])(
+    "pins patch prefixes with local %s enabled", control((key) => {
+      configure(key, "true");
+      const output = succeed(guarded(checked(["show", "HEAD"])));
+      expect(output).toContain("diff --git a/alpha.txt b/alpha.txt");
+      expect(output).toContain("--- a/alpha.txt\n+++ b/alpha.txt");
+    }),
+  );
+
   it.each(["diff.fixture.textconv", "diff.fixture.command", "diff.external"])(
     "disables %s for patch and stat output with committed attributes", control((key) => {
       const helper = script("attribute-driver", 'printf "executed\\n" > "$CONTROL_MARKER"\ncat "$1"');

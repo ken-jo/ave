@@ -46,7 +46,9 @@ describe("closed repository read arguments", () => {
     { inputs: ["--stat", "HEAD"], revision: "HEAD", output: "--stat" },
   ])("owns show $inputs with output $output", ({ inputs, revision, output }) => {
     expect(readOnlyGitArguments(["git", "show", ...inputs]))
-      .toEqual([...GLOBAL_ARGUMENTS, `--attr-source=${revision}`, "show", ...HISTORY_ARGUMENTS.map(arg => arg === "--no-patch" ? output : arg), "--format=medium", revision, "--"]);
+      .toEqual([...GLOBAL_ARGUMENTS, `--attr-source=${revision}`, "show",
+        ...(output === "--patch" ? ["--src-prefix=a/", "--dst-prefix=b/"] : []),
+        ...HISTORY_ARGUMENTS.map(arg => arg === "--no-patch" ? output : arg), "--format=medium", revision, "--"]);
   });
   it.each([
     { input: ["git", "log"], output: ["log", ...HISTORY_ARGUMENTS, "--format=medium", "--"] },

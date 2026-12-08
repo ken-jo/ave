@@ -86,7 +86,9 @@ function historyArguments(command: "log" | "show", args: readonly string[]): rea
   if (command === "show" && ((!noPatch && revision === undefined) || (noPatch && stat))) return null;
   const output = command === "log" || noPatch ? "--no-patch" : stat ? "--stat" : "--patch";
   const attributeSource = revision !== undefined && output !== "--no-patch" ? [`--attr-source=${revision.value}`] : [];
-  return [...attributeSource, command, ...DIFF_ARGUMENTS, "--no-show-signature", output, "--no-use-mailmap",
+  return [...attributeSource, command,
+    ...(output === "--patch" ? ["--src-prefix=a/", "--dst-prefix=b/"] : []),
+    ...DIFF_ARGUMENTS, "--no-show-signature", output, "--no-use-mailmap",
     "--no-notes", "--no-decorate", "--date=default", "--encoding=UTF-8",
     ...(oneline ? ["--format=oneline", "--abbrev-commit"] : ["--format=medium"]),
     ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revision === undefined ? [] : [revision.value]), "--"];
