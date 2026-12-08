@@ -484,9 +484,9 @@ describe("git stage workspaces", () => {
     execFileSync("git", ["checkout", "--", "a.txt"], { cwd: repo, env });
     expect(existsSync(marker)).toBe(true);
     rmSync(marker);
-    const fills: Parameters<HostGit["run"]>[2][] = [];
+    const calls: { command: string; options: Parameters<HostGit["run"]>[2] }[] = [];
     const handle = fx.start({ git: { ...git, run: (cwd, args, call) => {
-      if (args[0] === "reset" && args.includes("--hard")) fills.push(call);
+      calls.push({ command: args[0], options: call });
       return git.run(cwd, args, call);
     } } });
     const open = await handle.provider.open(handle.run, repo);
@@ -504,18 +504,39 @@ describe("git stage workspaces", () => {
       expect(readFileSync(join(root, "pointer.bin"), "utf8")).toBe(lfsPointer);
       expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("one\n");
     }
+    const lfsDisabled = { requiresFloor: true, drivers: expect.arrayContaining([
+      "-c", "filter.lfs.clean=", "filter.lfs.smudge=", "filter.lfs.process=", "filter.lfs.required=false",
+    ]) };
+    const fills = calls.filter(({ command }) => command === "reset");
     expect(fills).toHaveLength(2);
-    for (const fill of fills) {
-      expect(fill).toMatchObject({ requiresFloor: true, drivers: expect.arrayContaining([
-        "-c", "filter.lfs.clean=", "filter.lfs.smudge=", "filter.lfs.process=", "filter.lfs.required=false",
-      ]) });
+    for (const { options } of fills) expect(options).toMatchObject(lfsDisabled);
+    expect(existsSync(marker)).toBe(false);
+    // Admission and checkout used the stock config. Give the LFS process a marker for the conversion calls that follow.
+    const lfsMarker = join(base, "lfs-filter-ran");
+    const lfsScript = join(base, "mark-lfs.sh").replace(/\\/g, "/");
+    writeFileSync(lfsScript, `echo ran > '${lfsMarker.replace(/\\/g, "/")}'\nexit 1\n`);
+    appendFileSync(join(base, "system.cfg"), `[filter "lfs"]\n\tprocess = sh '${lfsScript}'\n`);
+    expect((await git.run(repo, ["hash-object", "--path=pointer.bin", "pointer.bin"])).code).not.toBe(0);
+    expect(existsSync(lfsMarker)).toBe(true);
+    rmSync(lfsMarker);
+    const updatedPointer = lfsPointer.replace("a".repeat(64), "b".repeat(64));
+    write(prepared.workspace.root, "pointer.bin", updatedPointer);
+    calls.length = 0;
+    const seal = await handle.provider.seal(handle.run, "s1");
+    expect(existsSync(lfsMarker), "seal started the LFS filter").toBe(false);
+    expect(seal).toMatchObject({ ok: true, sealCommit: expect.any(String) });
+    const sealCommands = ["add", "diff", "commit"];
+    expect(calls.map(({ command }) => command)).toEqual(expect.arrayContaining(sealCommands));
+    for (const { command, options } of calls) {
+      if (sealCommands.includes(command)) expect(options, command).toMatchObject(lfsDisabled);
     }
-    const pointerBlob = userGit(repo, "rev-parse", "HEAD:pointer.bin");
-    write(prepared.workspace.root, "b.txt", "updated\n");
-    await sealed(handle, "s1");
-    expect(await handle.provider.integrate(handle.run, "j1", ["s1"])).toEqual({ ok: true });
-    expect(userGit(joinDir, "rev-parse", "HEAD:pointer.bin")).toBe(pointerBlob);
-    expect(readFileSync(join(joinDir, "b.txt"), "utf8")).toBe("updated\n");
+    calls.length = 0;
+    const integration = await handle.provider.integrate(handle.run, "j1", ["s1"]).finally(() => {
+      expect(existsSync(lfsMarker), "integration started the LFS filter").toBe(false);
+    });
+    expect(integration).toEqual({ ok: true });
+    expect(calls).toContainEqual({ command: "merge", options: expect.objectContaining(lfsDisabled) });
+    expect(readFileSync(join(joinDir, "pointer.bin"), "utf8")).toBe(updatedPointer);
     expect(existsSync(marker)).toBe(false);
   });
 
