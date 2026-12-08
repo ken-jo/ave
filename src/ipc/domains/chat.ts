@@ -694,6 +694,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
     unsubscribeStream: () => void;
+    unsubscribeIdle: () => void;
   }
   const groupContexts = new Map<string, ChatGroupContext>();
   const isPrimaryGroup = (group: ChatGroupContext): boolean =>
@@ -784,6 +785,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       : createConversationCommandPort(groupDeps, surfaceRuntime);
     const legacyStreamAdapter = createPlatformConversationLegacyStreamAdapter(
       surfaceRuntime.timeline,
+      { ownerActivity: true },
     );
     // The semantic timeline is canonical; stamp the group before adapting frames for the renderer.
     const unsubscribeStream = legacyStreamAdapter.subscribe((channel, payload) => {
@@ -798,6 +800,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
         ...(streamId === undefined ? {} : { turnId: createPlatformTurnId(streamId) }),
       });
     const turns = createGroupTurns(loop, surfaceRuntime, buildGroupSink, groupDeps);
+    // The renderer's queue learns that a refused send may go again from the lease itself, never from renders.
+    const unsubscribeIdle = surfaceRuntime.activity.onIdle(() => buildGroupSink()({ kind: "activity.idle" }));
     const context: ChatGroupContext = {
       owner,
       rendererGroupId,
@@ -809,6 +813,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       buildSink: buildGroupSink,
       turns,
       unsubscribeStream,
+      unsubscribeIdle,
     };
     groupContexts.set(chatGroupId, context);
     registerGroupApprovalOwner(context);
@@ -896,6 +901,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       await quiesce(context, reason, admission.owner);
       return await context.loop.runSessionTransition("chat-group-release", async (lease) => {
         await context.loop.cleanupSession(lease);
+        context.unsubscribeIdle();
         context.unsubscribeStream();
         updateApprovalSurface({ kind: "release", sessionId: context.loop.getSessionId() });
         groupContexts.delete(id);

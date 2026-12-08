@@ -21,6 +21,8 @@ export interface LegacyChatStreamProjectionOptions {
   readonly sendRequestId?: string;
   readonly streamChannel?: string;
   readonly fallbackChannel?: string;
+  /** Forward the owner-only lease signal; only the desktop renderer's group stream sets it. */
+  readonly ownerActivity?: true;
 }
 
 interface LegacyChatStreamFrame {
@@ -174,6 +176,13 @@ function projectPlatformConversationEventToLegacyChatFrame(
         count: event.count,
         byKind: event.byKind,
       });
+    case "activity.idle":
+      // Turn-less, no payload; SSE and side-chat frames omit it.
+      return options.ownerActivity ? streamFrame(streamChannel, { type: "activity_idle" }) : undefined;
+    default: {
+      const unhandled: never = event;
+      throw new TypeError(`Unprojected conversation event: ${(unhandled as { kind: string }).kind}`);
+    }
   }
 }
 
@@ -194,6 +203,7 @@ export function createLegacyChatStreamEventSink(
 // Display adapters may subscribe to the semantic timeline but cannot publish to it.
 export function createPlatformConversationLegacyStreamAdapter(
   timeline: PlatformConversationTimeline,
+  adapterOptions: { readonly ownerActivity?: true } = {},
 ): LegacyChatStreamEventSource {
   const broadcaster = createStreamBroadcaster();
   let unsubscribeTimeline: (() => void) | undefined;
@@ -210,6 +220,7 @@ export function createPlatformConversationLegacyStreamAdapter(
   const deliver = (envelope: PlatformConversationEventEnvelope) => {
     const frame = projectPlatformConversationEventToLegacyChatFrame(envelope.event, {
       streamId: readStreamIdFromTurnId(envelope.turnId),
+      ...adapterOptions,
     });
     if (!frame) return;
     broadcaster.sink(frame.channel, frame.payload);

@@ -195,6 +195,17 @@ describe("platform conversation legacy adapter", () => {
     });
   });
 
+  it("projects the turn-less activity idle signal only to an owner-activity adapter", () => {
+    const timeline = createPlatformConversationTimeline();
+    const owner = vi.fn();
+    const other = vi.fn();
+    createPlatformConversationLegacyStreamAdapter(timeline, { ownerActivity: true }).subscribe(owner);
+    createPlatformConversationLegacyStreamAdapter(timeline).subscribe(other);
+    timeline.publish({ conversationId: "session-1", event: { kind: "activity.idle" } });
+    expect(owner).toHaveBeenCalledExactlyOnceWith(CHANNELS.chat.stream, { type: "activity_idle" });
+    expect(other).not.toHaveBeenCalled();
+  });
+
   it("unsubscribes from the timeline when no owner surface remains", () => {
     const timeline = createPlatformConversationTimeline();
     const adapter = createPlatformConversationLegacyStreamAdapter(timeline);

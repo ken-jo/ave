@@ -141,6 +141,15 @@ describe("SharedConversationProjectionStore", () => {
     expect(JSON.stringify({ replay, snapshot })).not.toContain("private reasoning");
   });
 
+  it("keeps the owner-only activity idle signal off shared surfaces", () => {
+    const timeline = createPlatformConversationTimeline();
+    const store = createSharedConversationProjectionStore(timeline);
+    store.start();
+    timeline.publish({ conversationId: CONVERSATION_ID, event: { kind: "turn.started" } });
+    timeline.publish({ conversationId: CONVERSATION_ID, event: { kind: "activity.idle" } });
+    expect(store.read(CONVERSATION_ID).events.map((event) => event.cursor)).toEqual([1]);
+  });
+
   it("requires a new snapshot when a requested cursor predates the bounded safe tail", () => {
     const timeline = createPlatformConversationTimeline();
     const store = createSharedConversationProjectionStore(timeline, {

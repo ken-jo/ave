@@ -183,7 +183,9 @@ export type PlatformConversationEvent =
     readonly kind: "privacy.redacted";
     readonly count: number;
     readonly byKind: Readonly<Record<string, number>>;
-  };
+  }
+  /** Owner-only, turn-less: the surface's conversation lease has just freed. */
+  | { readonly kind: "activity.idle" };
 
 interface PlatformConversationEventInput {
   readonly conversationId: string;
@@ -388,6 +390,9 @@ export function projectSharedConversationEvent(
     }
     case "turn.completed":
       return { kind: "turn.completed" };
+    case "activity.idle":
+      // Owner lease timing; shared surfaces have no queue to drain.
+      return undefined;
     default:
       return undefined;
   }

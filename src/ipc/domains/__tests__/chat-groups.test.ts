@@ -881,6 +881,55 @@ describe("ave:chat:* with chat groups", () => {
     expect(groups.get("group-2")).toBeUndefined();
   });
 
+  describe("activity idle signal for a busy-refused send", () => {
+    const idleKinds = (runtime: (typeof runtimes)[number]) => {
+      const kinds: string[] = [];
+      onTestFinished(runtime.timeline.subscribe((envelope) => {
+        if (envelope.event.kind === "activity.idle") kinds.push(envelope.conversationId);
+      }).unsubscribe);
+      return kinds;
+    };
+    const send = (invoke: (channel: string, ...args: unknown[]) => unknown) =>
+      invoke(CHANNELS.chat.send, { input: "queued", ...KEYBOARD_GESTURE }, "group-2");
+
+    it.each(["turn", "mutation"] as const)("publishes idle on the refusing group's timeline when a foreign %s lease frees", async (lease) => {
+      const { invoke, groups } = await registerWithGroups();
+      invoke(CHANNELS.chat.hasProvider, "group-2");
+      const [primary, groupRuntime] = runtimes;
+      if (!primary || !groupRuntime) throw new Error("Expected two conversation runtimes");
+      const primaryIdle = idleKinds(primary);
+      const groupIdle = idleKinds(groupRuntime);
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => { free = resolve; });
+      const owner = lease === "turn" ? groupRuntime.activity.tryTrackTurn(() => held) : groupRuntime.activity.trackMutation(() => held);
+      expect(owner).not.toBeNull();
+
+      expect(await send(invoke)).toEqual({ error: "streaming-active" });
+      expect(groupIdle).toEqual([]);
+      free();
+      await owner;
+      await vi.waitFor(() => expect(groupIdle).toEqual([groups.get("group-2")?.getSessionId()]));
+      expect(primaryIdle).toEqual([]);
+    });
+
+    it("stops publishing idle once the group is released", async () => {
+      const { invoke } = await registerWithGroups();
+      invoke(CHANNELS.chat.hasProvider, "group-2");
+      const groupRuntime = runtimes[1];
+      if (!groupRuntime) throw new Error("Expected the group runtime");
+      const groupIdle = idleKinds(groupRuntime);
+      await expect(invoke(CHANNELS.chat.groupRelease, "group-2")).resolves.toEqual({ ok: true, released: true });
+      groupIdle.length = 0;
+
+      const mutation = groupRuntime.activity.trackMutation(async () => undefined);
+      expect(mutation).not.toBeNull();
+      await mutation;
+      await Promise.resolve();
+      expect(groupRuntime.activity.isBusy()).toBe(false);
+      expect(groupIdle).toEqual([]);
+    });
+  });
+
   it("drains a real chat.new transition owner before releasing the group", async () => {
     const { invoke, groups } = await registerWithGroups();
     invoke(CHANNELS.chat.hasProvider, "group-2");
