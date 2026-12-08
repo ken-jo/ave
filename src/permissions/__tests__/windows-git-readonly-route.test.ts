@@ -1,5 +1,6 @@
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import * as nodeFs from "node:fs";
+import { canReadVerifiedShellPaths } from "../../tools/shell-path-policy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -112,7 +113,7 @@ afterEach(async () => {
 
 async function launch(command: string): Promise<{ stdout: string; stderr: string; status: number | null; bash: string; args: readonly string[]; env: Record<string, string> }> {
   const identity = { command, dialect: "bash" as const, cwd: repo };
-  const handle = await prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
+  const handle = await prepareVerifiedShellCommand(identity, undefined, undefined, { approvedRoots: [root], canRead: () => true });
   if (handle === undefined) throw new Error(`no verified plan for ${command}`);
   if (await completeVerifiedShellRepositoryProbe(handle, () => true) === false) throw new Error(`repository probe refused ${command}`);
   const execution = verifiedShellExecution(handle, identity);
@@ -142,7 +143,7 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     const versionLaunches = vi.mocked(execFile);
     versionLaunches.mockClear();
     const identity = { command: "git status", dialect: "bash" as const, cwd: repo };
-    const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
+    const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { approvedRoots: [root], canRead: () => true });
 
     await lookup.withImplementation(async (candidates) => {
       const image = await defaultLookup(candidates);
@@ -186,16 +187,34 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     });
   });
 
-  it("opens no files below a linked common directory outside every approved root", async () => {
+  it("opens no files below a linked common directory denied by the host policy", async () => {
     const checkout = join(root, "linked");
     fixtureGit(["worktree", "add", "--detach", checkout]);
     const common = join(repo, ".git");
     vi.mocked(nodeFs.openSync).mockClear();
     const result = await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
-      undefined, undefined, { canRead: paths => paths.every(({ physical }) => physical === checkout || physical.startsWith(checkout + sep)) });
+      undefined, undefined, { approvedRoots: [root], canRead: paths => paths.every(({ physical }) => physical === checkout || physical.startsWith(checkout + sep)) });
     expect(result).toBeUndefined();
     const opened = vi.mocked(nodeFs.openSync).mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(common + sep));
     expect(opened).toEqual([]);
+  });
+
+  it("requires an approved common directory even with the read fence off", async () => {
+    const checkout = join(root, "linked");
+    fixtureGit(["worktree", "add", "--detach", checkout]);
+    const common = join(repo, ".git");
+    const identity = { command: "git log -n 3", dialect: "bash" as const, cwd: checkout };
+    const prepare = (extraRoots: readonly string[]) => prepareVerifiedShellCommand(identity, undefined, undefined, {
+      approvedRoots: [checkout, ...extraRoots],
+      canRead: paths => canReadVerifiedShellPaths(paths, checkout, extraRoots, false),
+    });
+    expect(canReadVerifiedShellPaths([{ lexical: common, physical: common }], checkout, [], false)).toBe(true);
+    const opened = vi.mocked(nodeFs.openSync);
+    opened.mockClear();
+    const unapproved = await prepare([]);
+    expect(opened.mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(common + sep))).toEqual([]);
+    expect(unapproved).toBeUndefined();
+    expect(await prepare([repo])).toBeDefined();
   });
 
   it("refuses a hard-linked registration pointer before reading its handle", async () => {
@@ -210,7 +229,7 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     closed.mockClear();
     read.mockClear();
     expect(await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
-      undefined, undefined, { canRead: () => true })).toBeUndefined();
+      undefined, undefined, { approvedRoots: [root], canRead: () => true })).toBeUndefined();
     const index = opened.mock.calls.findIndex(([path]) => path === backlink);
     expect(index).toBeGreaterThanOrEqual(0);
     const fd = opened.mock.results[index]?.value;
@@ -234,7 +253,7 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     }, async () => {
       vi.mocked(nodeFs.openSync).mockClear();
       expect(await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
-        undefined, undefined, { canRead: paths => paths.every(({ physical }) => physical !== denied) })).toBeUndefined();
+        undefined, undefined, { approvedRoots: [root], canRead: paths => paths.every(({ physical }) => physical !== denied) })).toBeUndefined();
       expect(existsSync(denied)).toBe(true);
       expect(vi.mocked(nodeFs.openSync).mock.calls.some(([path]) => path === denied)).toBe(false);
     });
@@ -257,7 +276,7 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
         return true;
       } } : image;
     }, async () => {
-      const hostRead = { canRead: () => true };
+      const hostRead = { approvedRoots: [root], canRead: () => true };
       const log = { command: "git log -n 3", dialect: "bash" as const, cwd: checkout };
       const status = { ...log, command: "git status" };
       const logHandle = await prepareVerifiedShellCommand(log, undefined, undefined, hostRead);

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { validateSandboxPaths } from "../sandbox/path-validator.js";
 import { aveHome } from "../shared/ave-home.js";
 import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isHostGitWorkspaceAvailable } from "../shared/host-git.js";
@@ -26,7 +27,7 @@ import { proveVerifiedLauncherArgv } from "./rules/verified-launcher-argv.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { encodedPowerShellExecutionReason } from "./rules/powershell-encoded-command.js";
 import { isOwnStageWorkspacePath } from "./stage-workspace-binding.js";
-import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory } from "./shell-working-directory-identity.js";
+import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, pinShellWorkingDirectory } from "./shell-working-directory-identity.js";
 import type { VerifiedInputHold, VerifiedNativePlan } from "./rules/verified-native-plan.js";
 
 export interface VerifiedShellIdentity { readonly command: string; readonly dialect: "bash" | "powershell"; readonly cwd: string }
@@ -156,8 +157,11 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (windows && !windowsRoute || signal?.aborted) return undefined;
   const metadata = hostRead && await inspectVerifiedReadInputs(cwd, GIT_METADATA_TARGET, hostRead.canRead, signal);
   if (legacyArgs === null && !metadata || signal?.aborted || !isHostGitWorkspaceAvailable(cwd)) return undefined;
-  const inspectCommon = (commonDirectory: string) =>
-    inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal, false, true);
+  const [firstApprovedRoot, ...otherApprovedRoots] = hostRead?.approvedRoots ?? [];
+  const inspectCommon = (commonDirectory: string) => {
+    if (firstApprovedRoot === undefined || !validateSandboxPaths([commonDirectory], firstApprovedRoot, otherApprovedRoots)) return undefined;
+    return inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal, false, true);
+  };
   let commonFingerprint: string | undefined;
   const repository = await inspectGitRepositoryAsync(cwd, windows ? async ({ commonDirectory, workTree }) => {
     if (!metadata || !hostRead || signal?.aborted || !VERIFIED_WORKTREE_COMMANDS.has(argv[1] ?? "")
