@@ -64,8 +64,13 @@ export function useConversationInput({
   const [state, setState] = useState<ConversationInputState>();
   const stateRef = useRef<ConversationInputState>(undefined);
   const attachmentRef = useRef<object>(null);
-  const draftRef = useRef({ draftIdentity, appSource, attachments, question });
-  draftRef.current = { draftIdentity, appSource, attachments, question };
+  const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
+  const previousDraft = draftRef.current;
+  if (previousDraft.currentSessionId !== currentSessionId || previousDraft.draftIdentity !== draftIdentity
+    || previousDraft.appSource !== appSource || previousDraft.attachments !== attachments || previousDraft.question !== question) {
+    draftRef.current = { currentSessionId, draftIdentity, appSource, attachments, question };
+  }
+  const submittedDrafts = useRef(new WeakSet<typeof draftRef.current>());
 
   useEffect(() => {
     const attachment = { sessionId: currentSessionId };
@@ -132,15 +137,15 @@ export function useConversationInput({
   const blocked = chatSubmitBlocked || held;
 
   const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
-    const current = draftRef.current;
-    if (current.question !== submitted.question || current.draftIdentity !== submitted.draftIdentity || current.appSource !== submitted.appSource) return;
+    if (draftRef.current !== submitted) return;
     setQuestion(value => value === submitted.question ? "" : value);
     if (clearAttachments) setAttachments(value => value === submitted.attachments ? [] : value);
   }, [setQuestion, setAttachments]);
 
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
-    if (blocked || !draft.question.trim()) return;
+    if (blocked || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    submittedDrafts.current.add(draft);
     void mutate({
       kind: "add",
       mode,
@@ -148,18 +153,20 @@ export function useConversationInput({
       ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
     }).then(accepted => {
       if (accepted) clearSubmittedDraft(draft, true);
+      else submittedDrafts.current.delete(draft);
     });
   }, [blocked, mutate, clearSubmittedDraft]);
 
   const submitOtherMode = useCallback(() => {
     const draft = draftRef.current;
+    if (submittedDrafts.current.has(draft)) return;
     if (draft.appSource === undefined && interceptSubmit?.(draft.question)) clearSubmittedDraft(draft);
     else enqueue(busyEnterMode === "steer" ? "queue" : "steer");
   }, [enqueue, busyEnterMode, interceptSubmit, clearSubmittedDraft]);
 
   const handleComposerSend = useCallback((intent: UserKeyboardIntentSnapshot) => {
     const draft = draftRef.current;
-    if (!draft.question.trim() && draft.attachments.length === 0) return;
+    if (submittedDrafts.current.has(draft) || (!draft.question.trim() && draft.attachments.length === 0)) return;
     if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
       clearSubmittedDraft(draft);
       return;

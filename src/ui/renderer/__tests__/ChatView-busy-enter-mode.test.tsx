@@ -84,6 +84,46 @@ describe("main chat busy Enter mode", () => {
     await act(async () => { fireEvent.click(other); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "steer", text: "steer it" }));
   });
+
+  it("claims one busy draft across Enter, Send and the alternate action until the host replies", async () => {
+    const app = await renderBusyChat("queue");
+    const add = app.api.chatQueueInput.getMockImplementation();
+    if (!add) throw new Error("Missing queue fixture");
+    const refused = Promise.withResolvers<void>();
+    const accepted = Promise.withResolvers<void>();
+    app.api.chatQueueInput.mockImplementation(async command => {
+      if (command.kind === "add" && command.text === "first draft") {
+        await refused.promise;
+        return { ok: false, error: "invalid-input" };
+      }
+      if (command.kind === "add") await accepted.promise;
+      return add(command);
+    });
+    const added = () => app.api.chatQueueInput.mock.calls.map(([command]) => command).filter(command => command.kind === "add");
+    const enter = () => fireEvent.keyDown(app.textarea, { key: "Enter" });
+    app.type("first draft");
+    await act(async () => {
+      enter();
+      fireEvent.click(byTestId(app.container, "composer-send-button"));
+      fireEvent.click(byTestId(app.container, "composer-busy-enter-other"));
+    });
+    expect(added()).toHaveLength(1);
+    await act(async () => { refused.resolve(); });
+    expect(app.textarea.value).toBe("first draft");
+    await act(async () => { enter(); });
+    expect(added()).toHaveLength(2);
+
+    app.type("second draft");
+    await act(async () => { enter(); enter(); });
+    app.type("third draft");
+    await act(async () => { enter(); });
+    expect(added()).toMatchObject([
+      { text: "first draft" }, { text: "first draft" }, { text: "second draft" }, { text: "third draft" },
+    ]);
+    await act(async () => { accepted.resolve(); });
+    expect(app.textarea.value).toBe("");
+  });
+
   it.each(["Stop", "Escape"] as const)("keeps after-turn rows queued when %s cancels", async (action) => {
     const app = await renderBusyChat("queue");
     app.type("send after the turn");
