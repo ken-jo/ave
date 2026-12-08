@@ -18,7 +18,7 @@ import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DI
 import { isRecordFilePath, isSeedEvidence, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type SeedEvidence, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
 import { maskWorkflowText } from "./run-read-projection.js";
 import { recoverPrivateStageIndexes, stageWorktreeChanges, withPrivateStageIndex } from "./worktree-seal.js";
-import { gitNameConfig, hashSeedBlobs, readGitNameRules, runIgnored, runIgnoreRulesIn, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
+import { gitNameConfig, readGitNameRules, runIgnored, runIgnoreRulesIn, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
@@ -711,7 +711,6 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const sourceGit = await sourceGitIn(at);
         const stageGit = gitIn(at, stage.id, held);
         const nameRules = await readGitNameRules(stageGit);
-        const seedDrivers = (await driversIn(at, stage.id, held)).config;
         const sourceNames = await readGitNameRules(sourceGit);
         seeds = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, sourceGit,
           { source: sourceNames, stage: nameRules }, tracked, patterns, () => {
@@ -719,7 +718,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
             throw new Error("the stage worktree source is no longer available");
           }
           held.check();
-        }, path => hashSeedBlobs(held, path, stageGit, seedDrivers));
+        });
         const [first, ...rest] = seeds.entries;
         if (first !== undefined) seedEvidence = { entries: [first, ...rest], nameRules };
       }
@@ -881,8 +880,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       await recoverPrivateStageIndexes(admin);
       const names = evidence.nameRules;
       if (names === undefined) throw new Error("The seeded stage has no Git name rules");
-      // A writer still running after the child returns can change bytes between hashing and validation so that neither
-      // the identity nor the blob matches a seed. Main's seal has the same concurrent-writer exposure for ordinary files.
+      // The seal excludes seeded copies and links from staging at their original paths and after renames or hardlinking.
+      // Files the child writes elsewhere are ordinary stage output, including bytes it read from a seed.
+      // A writer still running after the child returns can swap an entry between Git reading it and validation,
+      // so validation can see a different entry from the one Git staged. Sealing an unseeded worktree shares this limit.
       failures = await withPrivateStageIndex(admin, sharedObjects, out, [...drivers, ...gitNameConfig(names)], async (stageGit, scratch) => {
         const rules = await runIgnoreRulesIn(git, scratch, names);
         return stageWorktreeChanges(stage, evidence.entries, stageGit, paths => runIgnored(git, stage, rules, paths));

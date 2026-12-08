@@ -28,9 +28,11 @@ function sameIndex(left: ReturnType<typeof indexMetadata>, right: ReturnType<typ
   return left?.id === right?.id && left?.size === right?.size && left?.mtimeNs === right?.mtimeNs;
 }
 
-async function removeSealLock(admin: OwnedDir, scratch: OwnedDir): Promise<void> {
+async function retireSealLock(admin: OwnedDir, scratch: OwnedDir): Promise<void> {
+  const markerId = scratch.entryId(LOCK_MARKER);
+  if (markerId === undefined) return;
   const bytes = scratch.readFile(LOCK_MARKER);
-  if (bytes === undefined) return;
+  if (bytes === undefined) throw new Error("The stage index lock marker disappeared");
   const marker = JSON.parse(bytes.toString("utf8"));
   if (typeof marker?.token !== "string" || !/^[a-f0-9-]{36}$/u.test(marker.token) ||
       typeof marker.id !== "string" || scratch.entryId(marker.token) !== marker.id) {
@@ -38,6 +40,8 @@ async function removeSealLock(admin: OwnedDir, scratch: OwnedDir): Promise<void>
   }
   // The hard link in scratch keeps the inode from being recycled if unrelated Git takes the lock name.
   if (admin.entryId("index.lock") === marker.id) await admin.remove("index.lock", marker.id);
+  // Unlink the marker first so interrupted cleanup cannot leave it pointing to a missing receipt.
+  await scratch.remove(LOCK_MARKER, markerId);
 }
 
 export async function recoverPrivateStageIndexes(admin: OwnedDir): Promise<void> {
@@ -45,7 +49,7 @@ export async function recoverPrivateStageIndexes(admin: OwnedDir): Promise<void>
     if (!name.startsWith(SEAL_PREFIX)) continue;
     const scratch = admin.existing(name);
     if (scratch === undefined) continue;
-    await removeSealLock(admin, scratch);
+    await retireSealLock(admin, scratch);
     await admin.remove(name, scratch.id);
   }
 }
@@ -141,7 +145,7 @@ export async function withPrivateStageIndex(
     return failures;
   } finally {
     if (admin.entryId(basename(scratch.path)) === scratch.id) {
-      await removeSealLock(admin, scratch);
+      await retireSealLock(admin, scratch);
       await admin.remove(basename(scratch.path), scratch.id);
     }
   }
@@ -172,7 +176,7 @@ function pathIds(stage: OwnedDir, path: string): NodeId[] {
 
 /**
  * Stage the changes of a passed stage that was seeded, with `git add -A` as for any stage. Seeds are chosen only where the stage's own committed rules ignore them, so the
- * add passes them over by itself. Two things can still put seed bytes in its way, and each is held out by an exclude pathspec:
+ * add passes them over by itself. Two things can still put seeded entries in its way, and each is held out by an exclude pathspec:
  * - the stage changed a `.gitignore` file, so a recorded spelling is no longer ignored (`ignoredInRun` asks the stage's rules again);
  * - Git lists a seed under another name: a rename, a hard link, a link entry a directory-only rule does not match, or a case or
  *   Unicode spelling the file system resolves to a recorded location although Git's name rules keep them apart. Only the file
@@ -181,7 +185,6 @@ function pathIds(stage: OwnedDir, path: string): NodeId[] {
  */
 export async function stageWorktreeChanges(stage: OwnedDir, entries: readonly SeedIdentity[], git: GitOutput,
   ignoredInRun: (paths: readonly string[]) => Promise<ReadonlySet<string>>): Promise<WorktreeSeedFailure[]> {
-  const seedOids = new Set(entries.flatMap(entry => entry.kind === "copy" ? entry.blobOids : []));
   const reachable = entries.map(seed => seed.path).filter(path => reachableIn(stage, path));
   const stillIgnored = await ignoredInRun(reachable);
   const excluded = new Set(reachable.filter(path => !stillIgnored.has(path)));
@@ -204,7 +207,7 @@ export async function stageWorktreeChanges(stage: OwnedDir, entries: readonly Se
   }
   const locations = seedLocations();
   const candidates = gitPaths(await git(["ls-files", "--others", "--modified", "--deleted", "--exclude-standard", "--deduplicate", "-z"], { exact: true }));
-  const staged = gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true }));
+  const staged = new Set(gitPaths(await git(["diff", "--cached", "--ita-visible-in-index", ...DIFF_PATHS, "HEAD"], { exact: true })));
   stage.check();
   const failures: WorktreeSeedFailure[] = [];
   for (const listed of new Set([...candidates, ...staged])) {
@@ -224,31 +227,21 @@ export async function stageWorktreeChanges(stage: OwnedDir, entries: readonly Se
     }
     return excluded.has(path);
   };
-  const reset = staged.filter(isExcluded);
+  const reset = [...staged].filter(isExcluded);
   if (reset.length) await git(["reset", "-q", "HEAD", ...PATHSPEC_FILE], { stdin: reset.map(path => `:(literal)${path}\0`).join("") });
   if (excluded.size === 0) await git(["add", "-A"]);
   else await git(["add", "-A", ...PATHSPEC_FILE], { stdin: `.\0${[...excluded].map(path => `:(exclude,literal)${path}\0`).join("")}` });
   const published = gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true }));
   const present = new Set(gitPaths(await git(["diff", "--cached", "--diff-filter=AMT", ...DIFF_PATHS, "HEAD"], { exact: true })));
-  if (seedOids.size > 0) {
-    const paths = [...present];
-    // Read OIDs separately so long path names and OIDs do not share the Git response budget.
-    for (let offset = 0; offset < paths.length; offset += 20) {
-      const batch = paths.slice(offset, offset + 20);
-      const oids = gitPaths(await git(["ls-files", "-z", "--format=%(objectname)"], { paths: batch, exact: true }));
-      if (oids.length !== batch.length || oids.some(oid => !OBJECT_ID.test(oid) || seedOids.has(oid))) {
-        throw new Error("A staged object overlaps a worktree seed or could not be verified");
-      }
-    }
-  }
-  // A deletion has no staged object and can legitimately have no worktree entry.
-  const ignored = await ignoredInRun(published.filter(path => reachableIn(stage, path)));
+  // Additions relative to HEAD can already be tracked in the original index.
+  const additions = gitPaths(await git(["diff", "--cached", "--diff-filter=A", ...DIFF_PATHS, "HEAD"], { exact: true }));
+  const ignored = await ignoredInRun(additions.filter(path => !staged.has(path) && reachableIn(stage, path)));
   stage.check();
   for (const location of seedLocations()) locations.add(location);
   for (const path of published) {
     const ids = pathIds(stage, path);
     if (present.has(path) && ids.length !== path.split("/").length) throw new Error("A staged file disappeared");
-    if (isExcluded(path) || (present.has(path) && ignored.has(path)) || heldPrefix(path, ids, locations) !== undefined) {
+    if (isExcluded(path) || ignored.has(path) || heldPrefix(path, ids, locations) !== undefined) {
       throw new Error("A held-out seed path was staged");
     }
   }

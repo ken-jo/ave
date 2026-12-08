@@ -88,8 +88,7 @@ const commit = (value: unknown): boolean => typeof value === "string" && OBJECT_
 /** A file of a stage folder or of the output folder as a seal lists it: names joined by `/`, none of them empty, `.` or `..`, and none
  * holding `:`, `\` or NUL. So it is relative, stays below its folder and names no drive, share or stream. */
 export const isRecordFilePath = (value: unknown): boolean => typeof value === "string" && value.split("/").every(name => name !== "" && name !== "." && name !== ".." && !/[:\\\0]/u.test(name));
-export type SeedIdentity = { path: string; id: NodeId } &
-  ({ kind: "copy"; blobOids: [string, ...string[]] } | { kind: "link" });
+export type SeedIdentity = { path: string; id: NodeId; kind: "copy" | "link" };
 export interface GitNameRules { ignoreCase: boolean; precomposeUnicode: boolean }
 /** What a git stage was seeded with, and the Git name rules its seeds were chosen and its seal is staged under. */
 export type SeedEvidence = { entries: []; nameRules?: GitNameRules }
@@ -99,8 +98,7 @@ export function isSeedEvidence(value: unknown): value is SeedEvidence {
   const rules = value.nameRules;
   if (value.entries.length === 0 && rules === undefined) return true;
   return isObject(rules) && typeof rules.ignoreCase === "boolean" && typeof rules.precomposeUnicode === "boolean" && value.entries.every(entry =>
-    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "link" || (entry.kind === "copy" && Array.isArray(entry.blobOids) &&
-      entry.blobOids.length > 0 && entry.blobOids.every(commit))));
+    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "link" || entry.kind === "copy"));
 }
 const located = (value: unknown, path: string): boolean => isObject(value) && absolute(value[path]) && isNodeId(value.id);
 
