@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { aveHome } from "../../../shared/ave-home.js";
-import { type HostGit, HostGitError } from "../host-git.js";
+import { createHostGit, type HostGit, HostGitError } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
 import { JOIN_DIR, RUN_FILE, runBranch } from "../workspace-layout.js";
 import { removeLink, removeTree, stageOf, writeUnder as write } from "./stage-fixtures.js";
@@ -449,12 +449,115 @@ describe("git stage workspaces", () => {
   const requiredAs = [["a word", "required = true"], ["no value", "required"], ["a number", "required = 2"]] as const;
   const needFilter = (required: string): string => `[filter "need"]\n\tclean = cat\n\tsmudge = cat\n\t${required}\n`;
 
-  async function expectNoGitWorkspace(): Promise<void> {
-    const handle = start();
+  async function expectNoGitWorkspace(handle = start()): Promise<void> {
     expect(await handle.provider.open(handle.run, repo)).toEqual({ ok: false, code: "git-unavailable" });
     expect(userGit(repo, "branch", "--list", "ave/*")).toBe("");
     expect(userGit(repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
   }
+
+  const stockLfs = '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n';
+  const lfsPointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+
+  function systemLfsEnv(config = stockLfs): NodeJS.ProcessEnv {
+    write(repo, "pointer.bin", lfsPointer);
+    write(repo, ".gitattributes", "pointer.bin filter=lfs -text\na.txt filter=sentinel\nb.txt filter=need\n");
+    commitAll("record an LFS pointer");
+    const marker = join(base, "filter-ran").replace(/\\/g, "/");
+    const script = join(base, "mark.sh").replace(/\\/g, "/");
+    writeFileSync(script, `echo ran > '${marker}'\ncat\n`);
+    const sentinel = `[filter "sentinel"]\n\tsmudge = sh '${script}'\n`;
+    const system = join(base, "system.cfg");
+    writeFileSync(system, config + sentinel);
+    const global = join(base, "global.cfg");
+    writeFileSync(global, "[core]\n\tautocrlf = false\n");
+    const env: NodeJS.ProcessEnv = { ...fx.env, GIT_CONFIG_SYSTEM: system, GIT_CONFIG_GLOBAL: global };
+    delete env.GIT_CONFIG_NOSYSTEM;
+    return env;
+  }
+
+  it("admits stock system LFS on Windows and prepares pointer bytes without running filters", async () => {
+    const env = systemLfsEnv();
+    const git = createHostGit({ env });
+    expect((await git.run(repo, ["config", "--show-scope", "--type=bool", "--get", "filter.lfs.required"])).stdout.trim()).toBe("system\ttrue");
+    expect((await git.run(repo, ["config", "--local", "--get-regexp", "^filter\\.lfs\\."])).code).toBe(1);
+    const marker = join(base, "filter-ran");
+    rmSync(join(repo, "a.txt"));
+    execFileSync("git", ["checkout", "--", "a.txt"], { cwd: repo, env });
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+    const calls: { command: string; options: Parameters<HostGit["run"]>[2] }[] = [];
+    const handle = fx.start({ git: { ...git, run: (cwd, args, call) => {
+      calls.push({ command: args[0], options: call });
+      return git.run(cwd, args, call);
+    } } });
+    const open = await handle.provider.open(handle.run, repo);
+    if (process.platform !== "win32") {
+      expect(open).toEqual({ ok: false, code: "git-unavailable" });
+      return;
+    }
+    expect(open).toMatchObject({ ok: true, workspace: { kind: "git" } });
+    if (!open.ok) return;
+    const joinDir = join(open.workspace.runRoot, JOIN_DIR);
+    const prepared = await handle.provider.prepare(handle.run, stageOf("s1"), 1);
+    expect(prepared).toMatchObject({ ok: true, workspace: { kind: "git", gitLfsPointerFiles: true } });
+    if (!prepared.ok) return;
+    for (const root of [joinDir, prepared.workspace.root]) {
+      expect(readFileSync(join(root, "pointer.bin"), "utf8")).toBe(lfsPointer);
+      expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("one\n");
+    }
+    const lfsDisabled = { requiresFloor: true, drivers: expect.arrayContaining([
+      "-c", "filter.lfs.clean=", "filter.lfs.smudge=", "filter.lfs.process=", "filter.lfs.required=false",
+    ]) };
+    const fills = calls.filter(({ command }) => command === "reset");
+    expect(fills).toHaveLength(2);
+    for (const { options } of fills) expect(options).toMatchObject(lfsDisabled);
+    expect(existsSync(marker)).toBe(false);
+    // Admission and checkout used the stock config. Give the LFS process a marker for the conversion calls that follow.
+    const lfsMarker = join(base, "lfs-filter-ran");
+    const lfsScript = join(base, "mark-lfs.sh").replace(/\\/g, "/");
+    writeFileSync(lfsScript, `echo ran > '${lfsMarker.replace(/\\/g, "/")}'\nexit 1\n`);
+    appendFileSync(join(base, "system.cfg"), `[filter "lfs"]\n\tprocess = sh '${lfsScript}'\n`);
+    expect((await git.run(repo, ["hash-object", "--path=pointer.bin", "pointer.bin"])).code).not.toBe(0);
+    expect(existsSync(lfsMarker)).toBe(true);
+    rmSync(lfsMarker);
+    const updatedPointer = lfsPointer.replace("a".repeat(64), "b".repeat(64));
+    write(prepared.workspace.root, "pointer.bin", updatedPointer);
+    calls.length = 0;
+    const seal = await handle.provider.seal(handle.run, "s1");
+    expect(existsSync(lfsMarker), "seal started the LFS filter").toBe(false);
+    expect(seal).toMatchObject({ ok: true, sealCommit: expect.any(String) });
+    const sealCommands = ["add", "diff", "commit"];
+    expect(calls.map(({ command }) => command)).toEqual(expect.arrayContaining(sealCommands));
+    for (const { command, options } of calls) {
+      if (sealCommands.includes(command)) expect(options, command).toMatchObject(lfsDisabled);
+    }
+    calls.length = 0;
+    const integration = await handle.provider.integrate(handle.run, "j1", ["s1"]).finally(() => {
+      expect(existsSync(lfsMarker), "integration started the LFS filter").toBe(false);
+    });
+    expect(integration).toEqual({ ok: true });
+    expect(calls).toContainEqual({ command: "merge", options: expect.objectContaining(lfsDisabled) });
+    expect(readFileSync(join(joinDir, "pointer.bin"), "utf8")).toBe(updatedPointer);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("refuses system LFS with a custom command", async () => {
+    const env = systemLfsEnv(stockLfs.replace("git-lfs filter-process", "custom-lfs process"));
+    await expectNoGitWorkspace(fx.start({ git: createHostGit({ env }) }));
+  });
+
+  it.each(["local required", "local command", "global command", "linked required", "another filter"])("refuses stock system LFS alongside %s", async (override) => {
+    const env = systemLfsEnv();
+    if (override === "local required") userGit(repo, "config", "filter.lfs.required", "true");
+    if (override === "local command") userGit(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f");
+    if (override === "global command") execFileSync("git", ["config", "--global", "filter.lfs.smudge", "git-lfs smudge -- %f"], { cwd: repo, env });
+    if (override === "linked required") {
+      writeFileSync(join(repo, ".git", "linked.cfg"), '[filter "lfs"]\n\trequired = true\n');
+      userGit(repo, "config", "includeIf.gitdir:**/worktrees/**.path", "linked.cfg");
+    }
+    if (override === "another filter") appendFileSync(join(repo, ".git", "config"), needFilter("required = true"));
+    await expectNoGitWorkspace(fx.start({ git: createHostGit({ env }) }));
+  });
 
   it.each(requiredAs)("a filter that only a linked worktree's configuration requires, by %s, gets no git workspace", async (_form, required) => {
     writeFileSync(join(repo, ".git", "linked.cfg"), needFilter(required));
