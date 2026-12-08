@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { UUID_PATTERN } from "../../shared/uuid.js";
 import { isStageId } from "../template-graph.js";
 import { type FolderId, isFolderId, type NodeId, realDirId } from "./owned-fs.js";
-import { ADMIN_MARK, JOIN_DIR, legacyRunRootsOf, RUN_MARK, runBranch, runRootOf, stageDirName, stageMarkerOf } from "./workspace-layout.js";
+import { ADMIN_MARK, JOIN_DIR, legacyRunRootsOf, RUN_MARK, runBranch, runRootOf, stageDirName } from "./workspace-layout.js";
 
 export interface OutputFile { path: string; sha256: string; size: number }
 
@@ -16,16 +16,9 @@ export interface Registration {
   gitdir: string;
 }
 
-/** A stage removal that failed and is retried later: the folder by the marker pinned when it failed, and its recorded registration. */
-export interface PendingStageRemoval {
-  name: string;
-  id: FolderId;
-  repo: boolean;
-  registration?: string;
-}
-
 export interface StageEntry {
-  pendingRemoval?: PendingStageRemoval;
+  /** A removal of the folder that failed and is run again later, by `dir`; `repo` false leaves the repository as it is. */
+  pendingRemoval?: { repo: boolean };
   /** False while the folder is being made; such a folder is made again. */
   ready: boolean;
   attempt: number;
@@ -112,10 +105,8 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
     ? typeof ref.creation === "string" && UUID_PATTERN.test(ref.creation)
     : commit(ref.oid) && ref.creation === undefined))) return false;
   if (!Object.entries(value.registrations).every(([key, entry]) => (key === JOIN_DIR || isStageId(key)) && isObject(entry) && absolute(entry.admin) && isFolderId(entry.id, ADMIN_MARK) && absolute(entry.gitdir))) return false;
-  const { runId } = value;
   return Object.entries(value.stages).every(([id, entry]) => isStageId(id) && isObject(entry) && typeof entry.ready === "boolean" && Number.isInteger(entry.attempt)
-    && optional(entry.pendingRemoval, pending => isObject(pending) && pending.name === stageDirName(id) && isFolderId(pending.id, stageMarkerOf(runId, id))
-      && pending.id.startsWith(`${String(entry.dir)}+`) && typeof pending.repo === "boolean" && optional(pending.registration, text) && entry.ready === false)
+    && optional(entry.pendingRemoval, pending => isObject(pending) && typeof pending.repo === "boolean" && entry.ready === false && entry.dir !== undefined)
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
     && optional(entry.gitLfsPointerFiles, flag => flag === true && value.kind === "git" && entry.ready === true)
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));

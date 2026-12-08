@@ -1,18 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { aveHome } from "../../../shared/ave-home.js";
-import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import type { HostGit } from "../host-git.js";
 import { holdDir, type OwnedDir } from "../owned-fs.js";
 import { createStageRemovalRetry } from "../stage-removal-retry.js";
 import type { RunRef } from "../stage-workspace.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { ADMIN_MARK, adminPinOf, JOIN_DIR, RUN_FILE, runRootOf, stageMarkerOf, stagePinOf } from "../workspace-layout.js";
-import type { WorkspaceRecord } from "../workspace-record.js";
+import { JOIN_DIR, RUN_FILE, runRootOf } from "../workspace-layout.js";
+import { isWorkspaceRecord, type WorkspaceRecord } from "../workspace-record.js";
 import { removeTree, stageOf } from "./stage-fixtures.js";
 import { gitFixture } from "./stage-git-fixture.js";
 
@@ -21,22 +20,95 @@ vi.mock("node:fs", async importOriginal => {
   return { ...fs, rmdirSync: vi.fn(fs.rmdirSync), unlinkSync: vi.fn(fs.unlinkSync) };
 });
 
-vi.mock("../../../shared/windows-path-facts.js", async importOriginal => {
-  const facts = await importOriginal<typeof import("../../../shared/windows-path-facts.js")>();
-  return { ...facts, pinWindowsPaths: vi.fn(facts.pinWindowsPaths) };
-});
-
 let base: string;
 const providers: ReturnType<typeof createStageWorkspaceProvider>[] = [];
 const run: RunRef = { runId: "deferred-removal", runKey: "key", itemId: 1 };
 const stage = stageOf("stage");
 const busy = Object.assign(new Error("folder is busy"), { code: "EBUSY" });
+const stopped = () => new Error("host stopped");
+
+/** The host file system every case runs on. `crash` stops it at the first run-record write it matches: that write and every later write,
+ * removal, unlink, rmdir and Git call fail. `busy` fails a removal as a file another process holds open would. */
+const host = {
+  crash: undefined as ((file: WorkspaceRecord) => boolean) | undefined,
+  dead: false,
+  busy: undefined as ((dir: string, name: string) => boolean) | undefined,
+  removed: undefined as ((dir: OwnedDir, name: string) => void) | undefined,
+};
+
+/** Checked at every run-record write and removal of every case: the record written parses; the watched stage holds nothing but what the
+ * case put there; a retry, which only a timer runs, takes a stage with a recorded registration only after reading that registration. */
+const probe = { stage: undefined as string | undefined, made: new Set<string>(), retrying: false, guarded: false, writes: 0, violations: [] as string[] };
+
+function watchStage(folder: string): void {
+  probe.stage = folder;
+  probe.made = new Set(readdirSync(folder));
+}
+
+function checkStage(at: string): void {
+  if (probe.stage === undefined || !existsSync(probe.stage)) return;
+  for (const name of readdirSync(probe.stage)) if (!probe.made.has(name)) probe.violations.push(`${at}: the stage holds ${name}`);
+}
+
+function observeWrite(value: string): void {
+  probe.writes++;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { parsed = undefined; }
+  if (!isWorkspaceRecord(parsed)) probe.violations.push(`a run record that does not parse: ${value}`);
+  checkStage("record write");
+}
+
+function observeRemove(dir: OwnedDir, name: string): void {
+  checkStage("removal");
+  if (name !== stage.id || !probe.retrying) return;
+  const path = join(dir.path, RUN_FILE);
+  const file = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as WorkspaceRecord : undefined;
+  if (file?.registrations[stage.id] !== undefined && !probe.guarded) probe.violations.push("a retry removed the stage before reading its registration");
+  probe.guarded = false;
+}
+
+/** Runs the timers, where every retry runs. */
+async function tick(ms: number): Promise<void> {
+  probe.retrying = true;
+  probe.guarded = false;
+  try {
+    await vi.advanceTimersByTimeAsync(ms);
+  } finally {
+    probe.retrying = false;
+  }
+}
 
 withSourceHostResources();
 
-beforeEach(() => {
+beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), "stage-removal-"));
   vi.stubEnv("AVE_HOME", base);
+  Object.assign(host, { crash: undefined, dead: false, busy: undefined, removed: undefined });
+  Object.assign(probe, { stage: undefined, made: new Set(), retrying: false, guarded: false, writes: 0, violations: [] });
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const owned = Object.getPrototypeOf(holdDir(base)) as OwnedDir;
+  const { writeFileAtomic: write, remove, readFile: read } = owned;
+  vi.spyOn(owned, "writeFileAtomic").mockImplementation(function (this: OwnedDir, name, value) {
+    if (name === RUN_FILE) {
+      observeWrite(String(value));
+      if (!host.dead && host.crash?.(JSON.parse(String(value)) as WorkspaceRecord) === true) host.dead = true;
+    }
+    if (host.dead) throw stopped();
+    return write.call(this, name, value);
+  });
+  vi.spyOn(owned, "remove").mockImplementation(async function (this: OwnedDir, ...args) {
+    if (host.dead) throw stopped();
+    observeRemove(this, args[0]);
+    if (host.busy?.(this.path, args[0]) === true) throw busy;
+    await remove.apply(this, args);
+    host.removed?.(this, args[0]);
+  });
+  vi.spyOn(owned, "readFile").mockImplementation(function (this: OwnedDir, name) {
+    if (name === "gitdir") probe.guarded = true;
+    return read.call(this, name);
+  });
+  vi.mocked(unlinkSync).mockImplementation(path => { if (host.dead) throw stopped(); fs.unlinkSync(path); });
+  vi.mocked(rmdirSync).mockImplementation(path => { if (host.dead) throw stopped(); fs.rmdirSync(path); });
 });
 
 afterEach(() => {
@@ -45,6 +117,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   removeTree(base);
+  expect(probe.violations).toEqual([]);
 });
 
 function startProvider() {
@@ -53,34 +126,36 @@ function startProvider() {
   return provider;
 }
 
-async function deferRemoval({ provider, run: ref } = { provider: startProvider(), run }) {
+/** Prepares the stage, puts a result in it, and lets its release fail busy; `edit` changes the ready row's record before the release. */
+async function deferRemoval({ provider, run: ref } = { provider: startProvider(), run }, edit?: (file: WorkspaceRecord) => void) {
   expect(await provider.open(ref, ref.projectRoot)).toMatchObject({ ok: true });
   const prepared = await provider.prepare(ref, stage, 1);
   if (!prepared.ok) throw new Error(`prepare refused: ${prepared.code}`);
   const folder = prepared.workspace.root;
   const runRoot = dirname(folder);
-  const dir = holdDir(runRoot);
-  const owned = Object.getPrototypeOf(dir) as OwnedDir;
-  const remove = owned.remove;
+  writeFileSync(join(folder, "result"), "stage output");
+  watchStage(folder);
+  const record = () => JSON.parse(readFileSync(join(runRoot, RUN_FILE), "utf8")) as WorkspaceRecord;
+  if (edit !== undefined) {
+    const file = record();
+    edit(file);
+    writeFileSync(join(runRoot, RUN_FILE), JSON.stringify(file));
+  }
+  const dir = record().stages[stage.id]?.dir;
   let locked = true;
-  const calls = vi.fn<typeof remove>();
-  vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, identity, reparse, signal, pin) {
-    if (this.path === runRoot && name === stage.id) {
-      calls(name, identity);
-      if (locked) return Promise.reject(busy);
-    }
-    return remove.call(this, name, identity, reparse, signal, pin);
-  });
+  const calls = vi.fn<(name: string) => void>();
+  host.busy = (path, name) => {
+    if (path !== runRoot || name !== stage.id) return false;
+    calls(name);
+    return locked;
+  };
   vi.useFakeTimers();
   await expect(provider.release(ref, [stage.id])).rejects.toBe(busy);
-  const record = () => JSON.parse(readFileSync(join(runRoot, RUN_FILE), "utf8")) as WorkspaceRecord;
-  const identity = record().stages[stage.id]?.pendingRemoval?.id;
-  expect(identity?.split("+")[0]).toBe(dir.entryId(stage.id));
-  expect(record().stages[stage.id]?.pendingRemoval).toMatchObject({ name: stage.id, id: identity });
-  return { provider, folder, runRoot, identity, calls, record, unlock: () => { locked = false; } };
+  expect(record().stages[stage.id]).toMatchObject({ ready: false, dir, pendingRemoval: { repo: true } });
+  return { provider, folder, runRoot, dir, calls, record, unlock: () => { locked = false; } };
 }
 
-it("backs off from 30 seconds to one hour and debounces bursts for three seconds", async () => {
+it("backs off from 30 seconds to one hour, debounces bursts for three seconds and stops after eight attempts", async () => {
   vi.useFakeTimers();
   const retry = createStageRemovalRetry();
   const first = vi.fn(async () => false);
@@ -97,32 +172,20 @@ it("backs off from 30 seconds to one hour and debounces bursts for three seconds
   expect(second).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(33_000);
   expect(first).toHaveBeenCalledTimes(2);
-  for (const [index, delay] of [120, 240, 480, 960, 1920, 3600, 3600].entries()) {
+  for (const [index, delay] of [120, 240, 480, 960, 1920, 3600].entries()) {
     await vi.advanceTimersByTimeAsync(delay * 1000 - 1);
     expect(first).toHaveBeenCalledTimes(index + 2);
     await vi.advanceTimersByTimeAsync(1);
     expect(first).toHaveBeenCalledTimes(index + 3);
   }
-  retry.dispose();
-  await vi.advanceTimersByTimeAsync(3_600_000);
-  expect(first).toHaveBeenCalledTimes(9);
   expect(vi.getTimerCount()).toBe(0);
-});
-
-it("leaves the stage to an explicit release when its pinned anchor no longer matches", async () => {
-  const deferred = await deferRemoval();
-  const originalId = holdDir(deferred.folder).id;
-  unlinkSync(join(deferred.folder, stageMarkerOf(run.runId, stage.id)));
-  deferred.provider.dispose();
-  deferred.unlock();
-  const restarted = startProvider();
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(deferred.calls).toHaveBeenCalledTimes(1);
-  expect(holdDir(deferred.folder).id).toBe(originalId);
-  expect(deferred.record().stages[stage.id]?.pendingRemoval?.id).toBe(deferred.identity);
-  await restarted.release(run, [stage.id]);
-  expect(existsSync(deferred.folder)).toBe(false);
-  expect(deferred.record().stages[stage.id]).toBeUndefined();
+  retry.schedule("first", first);
+  retry.schedule("second", second);
+  await vi.advanceTimersByTimeAsync(7_200_000);
+  expect(first).toHaveBeenCalledTimes(8);
+  expect(second).toHaveBeenCalledTimes(1);
+  retry.dispose();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it.each(["keep", "drop"] as const)("stops the original %s release at the busy stage until explicitly requested again", async output => {
@@ -133,17 +196,13 @@ it.each(["keep", "drop"] as const)("stops the original %s release at the busy st
   const second = await provider.prepare(run, stageOf("second"), 1);
   if (!first.ok || !second.ok) throw new Error("prepare refused");
   const root = dirname(first.workspace.root);
-  const owned = Object.getPrototypeOf(holdDir(root)) as OwnedDir;
-  const remove = owned.remove;
   let locked = true;
-  vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, identity, reparse, signal, pin) {
-    return this.path === root && name === stage.id && locked ? Promise.reject(busy) : remove.call(this, name, identity, reparse, signal, pin);
-  });
+  host.busy = (path, name) => path === root && name === stage.id && locked;
   vi.useFakeTimers();
   await expect(output === "keep" ? provider.release(run, "all") : provider.discard(new Map())).rejects.toBe(busy);
   expect(existsSync(second.workspace.root)).toBe(true);
   locked = false;
-  await vi.advanceTimersByTimeAsync(30_000);
+  await tick(30_000);
   await provider.release(run, []);
   expect(existsSync(first.workspace.root)).toBe(false);
   expect(existsSync(second.workspace.root)).toBe(true);
@@ -184,19 +243,15 @@ it("retries only the recorded stage before an unpinned Git stage", async () => {
     const sentinel = join(admin, "sentinel");
     writeFileSync(sentinel, "keep this registration");
     const record = () => JSON.parse(readFileSync(join(root, RUN_FILE), "utf8")) as WorkspaceRecord;
-    const owned = Object.getPrototypeOf(holdDir(root)) as OwnedDir;
-    const remove = owned.remove;
-    const blocked = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
-      if (this.path === root && name === stage.id) return Promise.reject(busy);
-      return remove.call(this, name, id, reparse, signal, pin);
-    });
+    let locked = true;
+    host.busy = (path, name) => path === root && name === stage.id && locked;
     const retry = createStageWorkspaceProvider({ git: fixture.git });
     providers.push(retry);
     handle.provider = retry;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     await expect(retry.release(ref, "all")).rejects.toBe(busy);
-    blocked.mockRestore();
-    await vi.advanceTimersByTimeAsync(30_000);
+    locked = false;
+    await tick(30_000);
     vi.useRealTimers();
     await retry.release(ref, []);
     expect(existsSync(join(root, stage.id))).toBe(false);
@@ -204,7 +259,6 @@ it("retries only the recorded stage before an unpinned Git stage", async () => {
     expect(existsSync(folder)).toBe(true);
     expect(record().registrations[second.id]).toBeUndefined();
     expect(record().stages[second.id]).toMatchObject({ ready: false });
-    expect(existsSync(join(dirname(root), adminPinOf(basename(root), second.id)))).toBe(false);
   } finally {
     vi.useRealTimers();
     resume.resolve();
@@ -213,220 +267,47 @@ it("retries only the recorded stage before an unpinned Git stage", async () => {
   }
 });
 
-it("aborts active-run startup scratch cleanup during a busy unlink delay", async () => {
-  const provider = startProvider();
-  const opened = await provider.open(run, undefined);
-  if (!opened.ok) throw new Error("open refused");
-  const scratch = join(opened.workspace.runRoot, "_ignore-interrupted");
-  mkdirSync(scratch);
-  const file = join(scratch, "busy-file");
-  writeFileSync(file, "kept");
-  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-  const blocked = vi.fn(() => { throw busy; });
-  const unlink = vi.mocked(unlinkSync);
-  unlink.mockImplementation(path => path.toString() === file ? blocked() : fs.unlinkSync(path));
-  try {
-    vi.useFakeTimers();
-    const sweep = provider.sweep([run.runId]);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(blocked).toHaveBeenCalledTimes(1);
-    provider.dispose();
-    unlink.mockImplementation(fs.unlinkSync);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await sweep;
-    expect(readFileSync(file, "utf8")).toBe("kept");
-  } finally {
-    unlink.mockImplementation(fs.unlinkSync);
-  }
-});
-
-it("finishes a retired stage after interruption at the final rmdir and preserves its reused name", async () => {
-  const deferred = await deferRemoval();
-  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-  const markerName = stageMarkerOf(run.runId, stage.id);
-  let interruptedAt: string | undefined;
-  const rmdir = vi.mocked(rmdirSync);
-  rmdir.mockImplementation(path => {
-    const dir = path.toString();
-    if (dir !== deferred.folder && !dir.endsWith(".retired")) return fs.rmdirSync(path);
-    interruptedAt = dir;
-    expect(existsSync(join(dir, markerName))).toBe(false);
-    throw new Error("interrupted at final rmdir");
-  });
-  deferred.unlock();
-  try {
-    await vi.advanceTimersByTimeAsync(30_000);
-  } finally {
-    rmdir.mockImplementation(fs.rmdirSync);
-  }
-  deferred.provider.dispose();
-  if (interruptedAt === undefined) throw new Error("final rmdir was not reached");
-  const interruptedMarker = join(interruptedAt, markerName);
-  // Keep the last on-disk state reached before the interrupted rmdir, including on implementations with a synchronous rollback.
-  if (existsSync(interruptedMarker)) unlinkSync(interruptedMarker);
-  if (interruptedAt !== deferred.folder) {
-    mkdirSync(deferred.folder);
-    writeFileSync(join(deferred.folder, "new"), "replacement");
-  }
-
-  startProvider();
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(existsSync(interruptedAt)).toBe(false);
-  expect(readFileSync(join(deferred.folder, "new"), "utf8")).toBe("replacement");
-  expect(deferred.record().stages[stage.id]).toBeUndefined();
-});
-
-it("preserves a replacement stage and the original Git registration intent after retirement", async () => {
-  const fixture = gitFixture();
-  const handle = fixture.start();
-  try {
-    const pending = await deferRemoval(handle);
-    const registration = pending.record().registrations[stage.id];
-    if (registration === undefined) throw new Error("registration missing");
-    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-    let retired: string | undefined;
-    vi.mocked(rmdirSync).mockImplementation(path => {
-      if (!path.toString().endsWith(`.${stage.id}.stage.pin.retired`)) return fs.rmdirSync(path);
-      retired = path.toString();
-      throw new Error("interrupted stage retirement");
-    });
-    pending.unlock();
-    await vi.advanceTimersByTimeAsync(30_000);
-    await handle.provider.release(handle.run, []);
-    handle.provider.dispose();
-    vi.mocked(rmdirSync).mockImplementation(fs.rmdirSync);
-    if (retired === undefined) throw new Error("stage retirement was not reached");
-    mkdirSync(pending.folder);
-    const sentinel = join(pending.folder, "replacement");
-    writeFileSync(sentinel, "replacement stage");
-
-    const restarted = createStageWorkspaceProvider({ git: fixture.git });
-    providers.push(restarted);
-    await restarted.release(handle.run, []);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await restarted.release(handle.run, []);
-    await vi.advanceTimersByTimeAsync(60_000);
-    await restarted.release(handle.run, []);
-    expect(existsSync(retired)).toBe(false);
-    expect(readFileSync(sentinel, "utf8")).toBe("replacement stage");
-    const record = pending.record();
-    expect(record.registrations[stage.id]).toEqual(registration);
-    expect(record.stages[stage.id]?.pendingRemoval?.registration).toBe(JSON.stringify(registration));
-    expect(existsSync(registration.admin)).toBe(true);
-  } finally {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    await fixture.done();
-  }
-});
-
-it("finishes a retired Git registration after its final removal was interrupted", async () => {
-  const fixture = gitFixture();
-  const handle = fixture.start();
-  try {
-    const deferred = await deferRemoval(handle);
-    const registration = deferred.record().registrations[stage.id];
-    if (registration === undefined) throw new Error("registration missing");
-    let interruptedAt: string | undefined;
-    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-    const rmdir = vi.mocked(rmdirSync);
-    rmdir.mockImplementation(path => {
-      const dir = path.toString();
-      if (dir !== registration.admin && !dir.endsWith(`.${stage.id}.pin.retired`)) return fs.rmdirSync(path);
-      interruptedAt = dir;
-      expect(existsSync(join(dir, ADMIN_MARK))).toBe(false);
-      throw new Error("interrupted registration rmdir");
-    });
-    deferred.unlock();
-    try {
-      await vi.advanceTimersByTimeAsync(30_000);
-      await handle.provider.release(handle.run, []);
-    } finally {
-      rmdir.mockImplementation(fs.rmdirSync);
-    }
-    handle.provider.dispose();
-    if (interruptedAt === undefined) throw new Error("registration rmdir was not reached");
-    for (const name of [ADMIN_MARK, "gitdir"]) {
-      const file = join(interruptedAt, name);
-      if (existsSync(file)) unlinkSync(file);
-    }
-
-    const restarted = createStageWorkspaceProvider({ git: fixture.git });
-    providers.push(restarted);
-    await restarted.release(handle.run, []);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await restarted.release(handle.run, []);
-    expect(existsSync(interruptedAt)).toBe(false);
-    expect(deferred.record().registrations[stage.id]).toBeUndefined();
-    await restarted.release(handle.run, "all");
-  } finally {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    await fixture.done();
-  }
-});
-
-it("retains a locked stage and clears its entry after retrying with the recorded identity", async () => {
-  const deferred = await deferRemoval();
-  expect(await deferred.provider.prepare(run, stage, 2)).toEqual({ ok: false, code: "workspace-unavailable" });
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(deferred.calls).toHaveBeenCalledTimes(3);
-  expect(deferred.record().stages[stage.id]?.pendingRemoval?.id).toBe(deferred.identity);
-  deferred.unlock();
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(deferred.calls).toHaveBeenLastCalledWith(stage.id, deferred.identity);
-  expect(existsSync(deferred.folder)).toBe(false);
-  expect(deferred.record().stages[stage.id]).toBeUndefined();
-});
-
-it("disposal aborts a provider retry sleeping between busy unlink attempts", async () => {
-  const deferred = await deferRemoval();
-  const file = join(deferred.folder, "busy-file");
-  writeFileSync(file, "kept");
-  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-  const blocked = vi.fn(() => { throw busy; });
-  const unlink = vi.mocked(unlinkSync);
-  unlink.mockImplementation(path => path.toString() === file ? blocked() : fs.unlinkSync(path));
-  try {
-    deferred.unlock();
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(blocked).toHaveBeenCalledTimes(1);
-    deferred.provider.dispose();
-    unlink.mockImplementation(fs.unlinkSync);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(readFileSync(file, "utf8")).toBe("kept");
-    expect(deferred.record().stages[stage.id]?.pendingRemoval).toBeDefined();
-  } finally {
-    unlink.mockImplementation(fs.unlinkSync);
-  }
+it("retains a locked stage and clears its entry after retrying by its directory ID", async () => {
+  const pending = await deferRemoval();
+  expect(await pending.provider.prepare(run, stage, 2)).toEqual({ ok: false, code: "workspace-unavailable" });
+  await tick(30_000);
+  expect(pending.calls).toHaveBeenCalledTimes(3);
+  expect(pending.record().stages[stage.id]).toMatchObject({ dir: pending.dir, pendingRemoval: { repo: true } });
+  pending.unlock();
+  await tick(60_000);
+  expect(pending.calls).toHaveBeenCalledTimes(4);
+  expect(existsSync(pending.folder)).toBe(false);
+  expect(pending.record().stages[stage.id]).toBeUndefined();
 });
 
 it("picks up pending removal on construction after the old provider is disposed", async () => {
-  const deferred = await deferRemoval();
-  deferred.provider.dispose();
-  deferred.unlock();
-  await vi.advanceTimersByTimeAsync(120_000);
-  expect(deferred.calls).toHaveBeenCalledTimes(1);
-  expect(existsSync(deferred.folder)).toBe(true);
+  const pending = await deferRemoval();
+  pending.provider.dispose();
+  pending.unlock();
+  await tick(120_000);
+  expect(pending.calls).toHaveBeenCalledTimes(1);
+  expect(existsSync(pending.folder)).toBe(true);
   startProvider();
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(deferred.calls).toHaveBeenCalledTimes(2);
-  expect(deferred.record().stages[stage.id]).toBeUndefined();
-  expect(existsSync(deferred.folder)).toBe(false);
+  await tick(30_000);
+  expect(pending.calls).toHaveBeenCalledTimes(2);
+  expect(pending.record().stages[stage.id]).toBeUndefined();
+  expect(existsSync(pending.folder)).toBe(false);
 });
 
 it("leaves a pending removal in place when another folder has taken the stage name", async () => {
-  const deferred = await deferRemoval();
-  const original = join(deferred.runRoot, "old-stage");
-  renameSync(deferred.folder, original);
-  mkdirSync(deferred.folder);
-  writeFileSync(join(deferred.folder, "keep"), "replacement");
-  deferred.unlock();
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(deferred.calls).toHaveBeenCalledTimes(1);
-  expect(deferred.record().stages[stage.id]?.pendingRemoval?.id).toBe(deferred.identity);
-  expect(readFileSync(join(deferred.folder, "keep"), "utf8")).toBe("replacement");
-  expect(await deferred.provider.prepare(run, stage, 2)).toEqual({ ok: false, code: "workspace-unavailable" });
+  const pending = await deferRemoval();
+  const original = join(pending.runRoot, "old-stage");
+  renameSync(pending.folder, original);
+  mkdirSync(pending.folder);
+  writeFileSync(join(pending.folder, "keep"), "replacement");
+  probe.stage = undefined;
+  pending.unlock();
+  await tick(30_000);
+  expect(pending.calls).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(pending.record().stages[stage.id]).toMatchObject({ dir: pending.dir, pendingRemoval: { repo: true } });
+  expect(readFileSync(join(pending.folder, "keep"), "utf8")).toBe("replacement");
+  expect(await pending.provider.prepare(run, stage, 2)).toEqual({ ok: false, code: "workspace-unavailable" });
   expect(existsSync(original)).toBe(true);
 });
 
@@ -437,15 +318,16 @@ it("unlinks a nested directory link without removing anything from its target", 
   mkdirSync(join(parent, "home"), { recursive: true });
   symlinkSync(parent, alias, link);
   vi.stubEnv("AVE_HOME", join(alias, "home"));
-  const deferred = await deferRemoval();
+  const pending = await deferRemoval();
   const outside = join(base, "outside");
   mkdirSync(outside);
   writeFileSync(join(outside, "keep"), "outside");
-  symlinkSync(outside, join(deferred.folder, "link"), link);
-  deferred.unlock();
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(deferred.calls).toHaveBeenLastCalledWith(stage.id, deferred.identity);
-  expect(existsSync(deferred.folder)).toBe(false);
+  symlinkSync(outside, join(pending.folder, "link"), link);
+  probe.made.add("link");
+  pending.unlock();
+  await tick(30_000);
+  expect(pending.calls).toHaveBeenCalledTimes(2);
+  expect(existsSync(pending.folder)).toBe(false);
   expect(readFileSync(join(outside, "keep"), "utf8")).toBe("outside");
 });
 
@@ -454,73 +336,25 @@ it("finishes removing the Git registration after the stage folder goes", async (
   const handle = git.start();
   providers.push(handle.provider);
   try {
-    const deferred = await deferRemoval(handle);
-    const registration = deferred.record().registrations[stage.id];
-    expect(registration).toBeDefined();
+    const pending = await deferRemoval(handle);
+    const registration = pending.record().registrations[stage.id];
     if (registration === undefined) throw new Error("missing worktree registration");
     expect(existsSync(registration.admin)).toBe(true);
-    deferred.unlock();
-    // A trusted call binds the queued job before the startup scan sees it.
+    pending.unlock();
     handle.provider.dispose();
     const restarted = createStageWorkspaceProvider({ git: git.git });
     providers.push(restarted);
     handle.provider = restarted;
+    // A call that names the project queues the Git run's retry.
     await restarted.release(handle.run, []);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await tick(30_000);
     // Wait behind the timer's filesystem work in the same run queue.
     await restarted.release(handle.run, []);
-    expect(existsSync(deferred.folder)).toBe(false);
+    expect(existsSync(pending.folder)).toBe(false);
     expect(existsSync(registration.admin)).toBe(false);
-    expect(deferred.record().registrations[stage.id]).toBeUndefined();
-    expect(deferred.record().stages[stage.id]).toBeUndefined();
+    expect(pending.record().registrations[stage.id]).toBeUndefined();
+    expect(pending.record().stages[stage.id]).toBeUndefined();
   } finally {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    await git.done();
-  }
-});
-
-it.skipIf(process.platform !== "win32").each(["stage", "registration"] as const)("applies opaque reparse checks to the retried %s", async target => {
-  const git = gitFixture();
-  const handle = git.start();
-  providers.push(handle.provider);
-  const native = await vi.importActual<typeof import("../../../shared/windows-path-facts.js")>("../../../shared/windows-path-facts.js");
-  const pin = vi.mocked(pinWindowsPaths);
-  try {
-    const pending = await deferRemoval(handle);
-    const registration = pending.record().registrations[stage.id];
-    if (registration === undefined) throw new Error("missing registration");
-    const opaque = join(target === "stage" ? pending.folder : registration.admin, "opaque");
-    mkdirSync(opaque);
-    writeFileSync(join(opaque, "keep"), "child");
-    const opaquePath = realpathSync.native(opaque);
-    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-    const reached = deferred<void>();
-    vi.mocked(rmdirSync).mockImplementation(path => {
-      if (path.toString() === opaque) reached.resolve();
-      fs.rmdirSync(path);
-    });
-    pin.mockImplementation((paths, options) => native.pinWindowsPaths(paths, options)
-      .map((facts, index) => paths[index] === opaquePath ? { ...facts, reparseTag: 1 } : facts));
-    pending.unlock();
-    handle.provider.dispose();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    handle.provider = createStageWorkspaceProvider({ git: git.git });
-    await handle.provider.release(handle.run, []);
-    await vi.advanceTimersByTimeAsync(30_000);
-    // The retry reaches the opaque entry after its real Git checks, then sleeps between its busy attempts there.
-    await reached.promise;
-    await vi.advanceTimersByTimeAsync(1_000);
-    await handle.provider.release(handle.run, []);
-    // The opaque entry is unlinked as a link, never entered.
-    expect(vi.mocked(rmdirSync).mock.calls.some(([path]) => path.toString() === opaque)).toBe(true);
-    expect(vi.mocked(unlinkSync).mock.calls.some(([path]) => path.toString() === join(opaque, "keep"))).toBe(false);
-    expect(readFileSync(join(opaque, "keep"), "utf8")).toBe("child");
-    expect(existsSync(pending.folder)).toBe(target === "stage");
-    expect(pending.record().stages[stage.id]?.pendingRemoval?.id).toBe(pending.identity);
-  } finally {
-    pin.mockImplementation(native.pinWindowsPaths);
-    vi.mocked(rmdirSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).rmdirSync);
     vi.useRealTimers();
     await git.done();
   }
@@ -533,37 +367,7 @@ function projectKey(root: string | undefined): string | undefined {
   return process.platform === "win32" ? real.toLowerCase() : real;
 }
 
-type Crash = { readonly crashed: boolean; restore(): void };
-
-/** Stops the host at the first run-record write the predicate matches: that write and every later write, removal and Git call fail. */
-async function crashAt(predicate: (file: WorkspaceRecord) => boolean): Promise<Crash & { git(git: HostGit): HostGit }> {
-  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-  const owned = Object.getPrototypeOf(holdDir(base)) as OwnedDir;
-  const write = owned.writeFileAtomic;
-  const remove = owned.remove;
-  let dead = false;
-  const stopped = () => new Error("host stopped");
-  const writes = vi.spyOn(owned, "writeFileAtomic").mockImplementation(function (this: OwnedDir, name, value) {
-    if (!dead && name === RUN_FILE && predicate(JSON.parse(value) as WorkspaceRecord)) dead = true;
-    if (dead) throw stopped();
-    return write.call(this, name, value);
-  });
-  const removes = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, ...args) {
-    return dead ? Promise.reject(stopped()) : remove.apply(this, args);
-  });
-  vi.mocked(unlinkSync).mockImplementation(path => { if (dead) throw stopped(); fs.unlinkSync(path); });
-  vi.mocked(rmdirSync).mockImplementation(path => { if (dead) throw stopped(); fs.rmdirSync(path); });
-  return {
-    get crashed() { return dead; },
-    git: git => ({ ...git, run: (cwd, args, call) => dead ? Promise.reject(stopped()) : git.run(cwd, args, call) }),
-    restore() {
-      writes.mockRestore();
-      removes.mockRestore();
-      vi.mocked(unlinkSync).mockImplementation(fs.unlinkSync);
-      vi.mocked(rmdirSync).mockImplementation(fs.rmdirSync);
-    },
-  };
-}
+const gitStopping = (git: HostGit): HostGit => ({ ...git, run: (cwd, args, call) => host.dead ? Promise.reject(stopped()) : git.run(cwd, args, call) });
 
 const windows = {
   // A record main wrote, stopped after making the stage folder and before recording its directory ID. A Git stage then has no
@@ -580,14 +384,15 @@ const matrix = Object.entries(windows).flatMap(([window, { kinds }]) => kinds.fl
 it.each(matrix)("finishes $kind cleanup through $entry after a stop at $window, as main does", async ({ window, kind, entry }) => {
   const fixture = kind === "git" ? gitFixture() : undefined;
   try {
-    const crash = await crashAt(windows[window].crash ?? (() => false));
+    host.crash = windows[window].crash;
     const ref = fixture === undefined ? run : { ...run, projectRoot: fixture.repo };
-    const provider = createStageWorkspaceProvider({ git: fixture === undefined ? undefined : crash.git(fixture.git) });
+    const provider = createStageWorkspaceProvider({ git: fixture === undefined ? undefined : gitStopping(fixture.git) });
     const opened = await provider.open(ref, ref.projectRoot).catch(() => undefined);
     const runRoot = runRootOf(aveHome(), projectKey(ref.projectRoot), ref.itemId, ref.runId);
     if (opened?.ok === true) await provider.prepare(ref, stage, 1).catch(() => undefined);
     provider.dispose();
-    crash.restore();
+    const crashed = host.dead;
+    Object.assign(host, { crash: undefined, dead: false });
     const recordPath = join(runRoot, RUN_FILE);
     if (windows[window].crash === undefined) {
       const file = JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord;
@@ -598,10 +403,11 @@ it.each(matrix)("finishes $kind cleanup through $entry after a stop at $window, 
       delete file.registrations[stage.id];
       writeFileSync(recordPath, JSON.stringify(file));
     } else {
-      expect(crash.crashed).toBe(true);
+      expect(crashed).toBe(true);
     }
     expect(existsSync(recordPath)).toBe(true);
     const folder = join(runRoot, stage.id);
+    if (existsSync(folder)) watchStage(folder);
 
     const next = createStageWorkspaceProvider({ git: fixture?.git, removable: async () => () => true });
     providers.push(next);
@@ -616,15 +422,129 @@ it.each(matrix)("finishes $kind cleanup through $entry after a stop at $window, 
     expect(existsSync(runRoot)).toBe(entry === "release" && kind === "folder");
     if (entry === "provisional recovery") expect(verified).toHaveBeenCalledWith(ref.runId);
     if (fixture !== undefined) expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
+    expect(probe.writes).toBeGreaterThan(0);
   } finally {
     await fixture?.done();
   }
 });
 
+it.each(["release", "discard", "startup sweep"] as const)("keeps a busy LFS stage's deferred row readable through a restart and finishes it by %s", async entry => {
+  const fixture = gitFixture();
+  const handle = fixture.start();
+  try {
+    // The ready row main records for a Git stage whose checkout holds LFS pointer files.
+    const pending = await deferRemoval(handle, file => {
+      const row = file.stages[stage.id];
+      if (row === undefined) throw new Error("stage missing");
+      row.gitLfsPointerFiles = true;
+    });
+    expect(isWorkspaceRecord(pending.record())).toBe(true);
+    const registration = pending.record().registrations[stage.id];
+    if (registration === undefined) throw new Error("registration missing");
+    handle.provider.dispose();
+    pending.unlock();
+    vi.useRealTimers();
+    const next = createStageWorkspaceProvider({ git: fixture.git, removable: async () => () => true });
+    providers.push(next);
+    handle.provider = next;
+    const projects = new Map([[handle.run.runId, { itemId: handle.run.itemId, projectRoot: fixture.repo }]]);
+    if (entry === "release") await next.release(handle.run, "all");
+    else if (entry === "discard") await next.discard(projects);
+    else await next.sweep([], new Map([[handle.run.runId, fixture.repo]]));
+    expect(existsSync(pending.folder)).toBe(false);
+    expect(existsSync(registration.admin)).toBe(false);
+    expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    await fixture.done();
+  }
+});
+
+it.each(["folder", "git"] as const)("adds nothing a %s seal can take when a busy removal stops before its row is written", async kind => {
+  const fixture = kind === "git" ? gitFixture() : undefined;
+  try {
+    const ref = fixture === undefined ? run : { ...run, projectRoot: fixture.repo };
+    const provider = createStageWorkspaceProvider({ git: fixture?.git });
+    providers.push(provider);
+    expect(await provider.open(ref, ref.projectRoot)).toMatchObject({ ok: true });
+    const prepared = await provider.prepare(ref, stage, 1);
+    if (!prepared.ok) throw new Error(`prepare refused: ${prepared.code}`);
+    const folder = prepared.workspace.root;
+    writeFileSync(join(folder, "result"), "stage output");
+    watchStage(folder);
+    const made = readdirSync(folder).sort();
+    host.busy = (path, name) => path === dirname(folder) && name === stage.id;
+    host.crash = file => file.stages[stage.id]?.pendingRemoval !== undefined;
+    await expect(provider.release(ref, [stage.id])).rejects.toThrow();
+    expect(host.dead).toBe(true);
+    provider.dispose();
+    Object.assign(host, { busy: undefined, crash: undefined, dead: false });
+    expect(readdirSync(folder).sort()).toEqual(made);
+
+    const next = createStageWorkspaceProvider({ git: fixture?.git });
+    providers.push(next);
+    const sealed = await next.seal(ref, stage.id);
+    if (!sealed.ok) throw new Error(`seal refused: ${sealed.code}`);
+    const record = JSON.parse(readFileSync(join(dirname(folder), RUN_FILE), "utf8")) as WorkspaceRecord;
+    const taken = fixture !== undefined && sealed.sealCommit !== undefined
+      ? fixture.userGit(folder, "ls-tree", "-r", "--name-only", sealed.sealCommit).split("\n").filter(Boolean)
+      : (record.stages[stage.id]?.manifest ?? []).map(item => item.path);
+    expect(taken).toContain("result");
+    for (const path of taken) expect(made).toContain(path.split("/")[0]);
+  } finally {
+    await fixture?.done();
+  }
+});
+
+it.each(["a Git run no call names", "an unreadable record", "a stage that stays busy"] as const)("stops retrying %s", async state => {
+  const fixture = state === "a Git run no call names" ? gitFixture() : undefined;
+  const handle = fixture?.start();
+  try {
+    const pending = await deferRemoval(handle);
+    if (handle !== undefined && fixture !== undefined) {
+      handle.provider.dispose();
+      handle.provider = createStageWorkspaceProvider({ git: fixture.git });
+      providers.push(handle.provider);
+    }
+    if (state === "an unreadable record") writeFileSync(join(pending.runRoot, RUN_FILE), "{}");
+    if (state !== "a stage that stays busy") pending.unlock();
+    await tick(24 * 60 * 60 * 1_000);
+    expect(pending.calls).toHaveBeenCalledTimes(state === "a stage that stays busy" ? 9 : 1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(existsSync(pending.folder)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    await fixture?.done();
+  }
+});
+
+it("leaves the stage's files when its registration changed on disk before the retry", async () => {
+  const fixture = gitFixture();
+  const handle = fixture.start();
+  try {
+    const pending = await deferRemoval(handle);
+    const registration = pending.record().registrations[stage.id];
+    if (registration === undefined) throw new Error("registration missing");
+    const gitdir = join(registration.admin, "gitdir");
+    const moved = `${join(base, "elsewhere", ".git")}\n`;
+    writeFileSync(gitdir, moved);
+    pending.unlock();
+    await tick(30_000);
+    vi.useRealTimers();
+    // Wait behind the timer's Git work in the same run queue.
+    await handle.provider.release(handle.run, []);
+    expect(readFileSync(join(pending.folder, "result"), "utf8")).toBe("stage output");
+    expect(readFileSync(gitdir, "utf8")).toBe(moved);
+    expect(pending.record().registrations[stage.id]).toEqual(registration);
+    expect(pending.record().stages[stage.id]).toMatchObject({ dir: pending.dir, pendingRemoval: { repo: true } });
+  } finally {
+    vi.useRealTimers();
+    await fixture.done();
+  }
+});
+
 it.each(["stage release", "integration release", "retry"] as const)("commits no run record change after disposal during the %s removal", async action => {
   const fixture = action === "integration release" ? gitFixture() : undefined;
-  const owned = Object.getPrototypeOf(holdDir(base)) as OwnedDir;
-  const remove = owned.remove;
   try {
     const pending = action === "retry" ? await deferRemoval() : undefined;
     const provider = pending?.provider ?? createStageWorkspaceProvider({ git: fixture?.git });
@@ -644,14 +564,13 @@ it.each(["stage release", "integration release", "retry"] as const)("commits no 
     const before = readFileSync(recordPath, "utf8");
     const target = action === "integration release" ? JOIN_DIR : stage.id;
     let reached = false;
-    vi.spyOn(owned, "remove").mockImplementation(async function (this: OwnedDir, name, id, reparse, signal, pin) {
-      await remove.call(this, name, id, reparse, signal, pin);
-      if (this.path === runRoot && name === target) {
-        reached = true;
-        provider.dispose();
-      }
-    });
-    if (pending !== undefined) await vi.advanceTimersByTimeAsync(30_000);
+    host.busy = undefined;
+    host.removed = (dir, name) => {
+      if (dir.path !== runRoot || name !== target) return;
+      reached = true;
+      provider.dispose();
+    };
+    if (pending !== undefined) await tick(30_000);
     else await expect(provider.release(ref, action === "stage release" ? [stage.id] : "all")).rejects.toThrow();
     expect(reached).toBe(true);
     expect(existsSync(join(runRoot, target))).toBe(false);
@@ -699,7 +618,7 @@ it("starts only the recorded retry on construction, leaving another run's unpinn
     const restarted = createStageWorkspaceProvider({ git: fixture.git });
     providers.push(restarted);
     handle.provider = restarted;
-    await vi.advanceTimersByTimeAsync(30_000);
+    await tick(30_000);
     expect(existsSync(pending.folder)).toBe(false);
     expect(pending.record().stages[stage.id]).toBeUndefined();
     expect(spy.mock.contexts.map(context => (context as OwnedDir).path).filter(path => path.startsWith(gitRoot))).toEqual([]);
@@ -716,16 +635,14 @@ it("starts only the recorded retry on construction, leaving another run's unpinn
 
 it("re-prepares a pending stage through main's stale-entry removal once it is no longer busy", async () => {
   const pending = await deferRemoval();
-  const pin = join(dirname(pending.runRoot), stagePinOf(basename(pending.runRoot), stage.id));
-  expect(existsSync(pin)).toBe(true);
   pending.unlock();
   const prepared = await pending.provider.prepare(run, stage, 2);
   if (!prepared.ok) throw new Error(prepared.code);
   expect(pending.record().stages[stage.id]).toMatchObject({ ready: true, attempt: 2 });
   expect(pending.record().stages[stage.id]?.pendingRemoval).toBeUndefined();
-  expect(existsSync(pin)).toBe(false);
   writeFileSync(join(prepared.workspace.root, "result"), "new attempt");
-  await vi.advanceTimersByTimeAsync(30_000);
+  watchStage(prepared.workspace.root);
+  await tick(30_000);
   expect(readFileSync(join(prepared.workspace.root, "result"), "utf8")).toBe("new attempt");
   pending.provider.dispose();
   const restarted = startProvider();

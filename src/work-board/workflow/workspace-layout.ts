@@ -16,9 +16,6 @@ export const runPinOf = (slug: string): string => `${slug}.pin`;
 export const ADMIN_MARK = "ave.id";
 export const PIN_DIR = "ave-pins";
 export const adminPinOf = (slug: string, key: string): string => `${slug}.${key}.pin`;
-export const stagePinOf = (slug: string, key: string): string => `${slug}.${key}.stage.pin`;
-export const stageMarkerOf = (runId: string, key: string): string => `._ave-${sha256(`${runId}\n${key}`).slice(0, 24)
-  .replace(/[0-9a-f]/gu, digit => PROJECT_HASH_ALPHABET[Number.parseInt(digit, 16)])}`;
 /** `_ignore-<random>`: an empty repository git's ignore matcher needs for a plain folder; one per seeding, there only while it runs. */
 export const IGNORE_PREFIX = "_ignore-";
 /** A matcher folder by its name, `_ignore` included: the one name an earlier build used, which a home carried over may still hold. */
