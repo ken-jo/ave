@@ -1,6 +1,6 @@
 // Cron schedules use wall-clock evaluation rather than advancing a stored timestamp; deduplicate each routine per minute.
 import type { RoutineFireOptions, RoutinesStore, RoutineRecord, TemplateRoutineFire } from "./routines-store.js";
-import { hasUnrecordedPausedOneShotMiss, isOneShotSpent } from "../routines/schedule-advance.js";
+import { isOneShotSpent } from "../routines/schedule-advance.js";
 import { matchesCron } from "../routines/cron-evaluator.js";
 import { createLogger } from "../lib/logger.js";
 import type { PowerMonitorLike } from "./idle-scheduler.js";
@@ -41,7 +41,7 @@ export class RoutinesScheduler {
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(this.scanWhenIdle, POLL_INTERVAL_MS);
+    this.timer = setInterval(this.scan, POLL_INTERVAL_MS);
     if (typeof (this.timer as { unref?: () => void }).unref === "function") {
       (this.timer as { unref: () => void }).unref();
     }
@@ -60,18 +60,20 @@ export class RoutinesScheduler {
 
   private readonly requestScan = (): void => {
     this.scanRequested = true;
-    this.scanWhenIdle();
+    this.scan();
   };
 
-  private readonly scanWhenIdle = (): void => {
+  private readonly scan = (): void => {
+    const now = new Date();
+    const observation = this.observeMisses(now);
     if (this.inFlight) return;
     this.scanRequested = false;
     this.inFlight = true;
-    void this.checkAndFire()
+    void this.dispatchDueRoutines(now, observation)
       .catch((err) => log.warn("routine scan error: %s", (err as Error).message))
       .finally(() => {
         this.inFlight = false;
-        if (this.scanRequested) this.scanWhenIdle();
+        if (this.scanRequested) this.scan();
       });
   };
 
@@ -94,18 +96,25 @@ onNotification(handler: NotificationHandler): () => void {
     return () => this.templateRunHandlers.delete(handler);
   }
 
-  // Visible for tests — invoke a single polling pass to verify firing behaviour without waiting for the 30s interval.
-  async checkAndFire(): Promise<void> {
-    const now = new Date();
-    const active = this.store.listActive();
+  private async observeMisses(now: Date): Promise<void> {
     // If the clock rolls back before any scan or Resume observes the deadline, the miss is undetectable.
-    if (active.some((routine) => hasUnrecordedPausedOneShotMiss(routine, now.getTime()))) {
-      try {
-        await this.store.recordPausedOneShotMisses(now);
-      } catch (err) {
-        log.warn("could not record missed routines: %s", (err as Error).message);
-      }
+    // Any remaining extra fire that requires a backward clock change across a deadline falls within this limit.
+    try {
+      await this.store.recordPausedOneShotMisses(now);
+    } catch (err) {
+      log.warn("could not record missed routines: %s", (err as Error).message);
     }
+  }
+
+  // Visible for tests — invoke a single polling pass to verify firing behaviour without waiting for the 30s interval.
+  checkAndFire(): Promise<void> {
+    const now = new Date();
+    return this.dispatchDueRoutines(now, this.observeMisses(now));
+  }
+
+  private async dispatchDueRoutines(now: Date, observation: Promise<void>): Promise<void> {
+    const active = this.store.listActive();
+    await observation;
     for (const routine of active) {
       try {
         const due = this.isDue(routine, now);

@@ -3,6 +3,8 @@ import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
 import { RoutinesScheduler } from "../routines-scheduler.js";
 import { MAX_LLM_SESSION_ROUTINES, RoutinesStore } from "../routines-store.js";
 import { listRoutineOccurrences } from "../../routines/occurrences.js";
@@ -105,6 +107,74 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
     expect(powerMonitor.listenerCount("resume")).toBe(0);
   }));
 
+  it.each(["wake", "tick"])("records a miss on %s while dispatch is busy", (event) => withRoutinesStore(async ({ store, dir }) => {
+    const start = Date.now();
+    const slot = start + 30_000;
+    const at = new Date(slot).toISOString();
+    const dailySlot = slot + 60_000;
+    const input = { ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Briefing" } as const;
+    const pluginCheckStarted = deferred<void>();
+    const releasePluginCheck = deferred<void>();
+    const dispatched = deferred<string>();
+    const powerMonitor = new EventEmitter();
+    const scheduler = new RoutinesScheduler(store, async () => {
+      pluginCheckStarted.resolve();
+      await releasePluginCheck.promise;
+      return ["calendar"];
+    }, powerMonitor);
+    scheduler.onLlmSession(({ routine }) => dispatched.resolve(routine.id));
+
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let dispatchStarted = false;
+    try {
+      vi.setSystemTime(start);
+      const oneShot = await store.add({ ...input, schedule: { at } });
+      await store.pause(oneShot.id, "user");
+      const busy = await store.add({ ...input,
+        schedule: { at: new Date(start).toISOString(), repeat: { kind: "interval", intervalMs: 60_000 } },
+        scope: { pluginIds: { mode: "allow", ids: ["calendar"] }, directories: [], forcedPluginIds: [] },
+      });
+      const addDaily = () => store.add({ ...input, schedule: { at: new Date(dailySlot).toISOString(), repeat: { kind: "daily" } } });
+      for (let i = 2; i < MAX_LLM_SESSION_ROUTINES; i++) await addDaily();
+
+      scheduler.start();
+      await pluginCheckStarted.promise;
+      dispatchStarted = true;
+      if (event === "wake") {
+        vi.setSystemTime(slot);
+        powerMonitor.emit("resume");
+        vi.setSystemTime(slot + 1);
+        powerMonitor.emit("resume");
+      } else {
+        vi.advanceTimersByTime(30_000);
+      }
+      await addDaily();
+      vi.setSystemTime(start);
+      const resumed = await store.resume(oneShot.id);
+      scheduler.stop();
+      releasePluginCheck.resolve();
+      expect(await dispatched.promise).toBe(busy.id);
+
+      const reloaded = new RoutinesStore(join(dir, "routines.json"));
+      await reloaded.load();
+      const occurrences = listRoutineOccurrences(reloaded.list(), { from: start, to: slot + 1, now: start });
+      vi.setSystemTime(dailySlot);
+      const nextScan = new RoutinesScheduler(reloaded, async () => ["calendar"]);
+      const fired: string[] = [];
+      nextScan.onLlmSession(({ routine }) => fired.push(routine.id));
+      await nextScan.checkAndFire();
+
+      expect({ missedAt: resumed?.missedAt, originalFired: fired.includes(oneShot.id), dispatches: fired.length })
+        .toEqual({ missedAt: at, originalFired: false, dispatches: MAX_LLM_SESSION_ROUTINES });
+      expect(occurrences).toContainEqual({ routineId: oneShot.id, at, status: "missed" });
+    } finally {
+      scheduler.stop();
+      releasePluginCheck.resolve();
+      if (dispatchStarted) await dispatched.promise;
+      vi.useRealTimers();
+    }
+  })());
+
   it("fires onLlmSession handler when llm-session routine is due", withRoutinesStore(async ({ store }) => {
     await store.add({ ...TEST_OWNER,
       trigger: "schedule",
@@ -140,6 +210,43 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
 });
 
 describe("RoutinesScheduler — notification-only dispatch", () => {
+  it("records a miss when Pause queues before the deadline scan", withRoutinesStore(async ({ store, dir }) => {
+    const start = Date.now();
+    const slot = start + 60_000;
+    const at = new Date(slot).toISOString();
+    const releaseQueue = deferred<void>();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(start);
+      const routine = await store.add({ ...TEST_OWNER,
+        trigger: "schedule", execution: "notification-only", notificationTitle: "Reminder", schedule: { at },
+      });
+      const scheduler = new RoutinesScheduler(store, async () => []);
+      const onFire = vi.fn();
+      scheduler.onNotification(onFire);
+
+      const held = withInProcessFileQueue(join(dir, "routines.json"), () => releaseQueue.promise);
+      vi.setSystemTime(slot);
+      const pause = store.pause(routine.id, "user");
+      const scan = scheduler.checkAndFire();
+      releaseQueue.resolve();
+      await Promise.all([held, pause, scan]);
+
+      const paused = store.list().find(({ id }) => id === routine.id);
+      expect(paused?.pausedAt).toBe(at);
+      expect(onFire).not.toHaveBeenCalled();
+      vi.setSystemTime(start);
+      await store.resume(routine.id);
+      vi.setSystemTime(slot);
+      await scheduler.checkAndFire();
+
+      expect({ missedAt: paused?.missedAt, dispatches: onFire.mock.calls.length }).toEqual({ missedAt: at, dispatches: 0 });
+    } finally {
+      releaseQueue.resolve();
+      vi.useRealTimers();
+    }
+  }));
+
   it("fires onNotification handler for notification-only routine", withRoutinesStore(async ({ store }) => {
     await store.add({ ...TEST_OWNER,
       trigger: "schedule",

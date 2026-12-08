@@ -1342,7 +1342,6 @@ export class RoutinesStore {
   }
 
   async recordPausedOneShotMisses(observedAt: Date): Promise<void> {
-    if (!this.loaded) await this.load();
     const nowMs = observedAt.getTime();
     const now = observedAt.toISOString();
     await withInProcessFileQueue(this.filePath, async () => {
