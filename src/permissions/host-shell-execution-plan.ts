@@ -210,19 +210,29 @@ function hasShellContainment(capability: SandboxCapability): boolean {
     capability.confines.process === true && capability.confines.network === true;
 }
 
-// Build the immutable plan once per invocation, after final tool category/input are known and before permission routing. It intentionally does not attempt Windows ACL grants or a sandbox wrapper for the Plan-B branch.
-export function buildHostShellExecutionPlan(input: {
+interface WindowsGitBashHostInputs {
   platform: NodeJS.Platform;
   requestedSandbox: boolean;
   activeCapability: SandboxCapability;
-  // What would confine a sandboxed child: `mxc` only when the host's MXC route is live and `activeCapability` is that route's capability. Defaults to the sandbox wrap.
+  // `mxc` only when that route is live and provides activeCapability. Omission selects the sandbox wrap.
   shellSubstrate?: "os-sandbox" | "mxc" | "none";
+  bashInterpreter?: HostShellExecutionPlan["bashInterpreter"];
+}
+
+export function usesWindowsGitBashHost(input: WindowsGitBashHostInputs): input is WindowsGitBashHostInputs & {
+  bashInterpreter: NonNullable<HostShellExecutionPlan["bashInterpreter"]>;
+} {
+  return input.platform === "win32" && input.requestedSandbox && input.shellSubstrate === "mxc" &&
+    hasShellContainment(input.activeCapability) && input.bashInterpreter?.windowsFlavor === "msys";
+}
+
+// Build the immutable plan once per invocation, after final tool category/input are known and before permission routing. It intentionally does not attempt Windows ACL grants or a sandbox wrapper for the Plan-B branch.
+export function buildHostShellExecutionPlan(input: WindowsGitBashHostInputs & {
   // The container route's coverage as this boot measured it (Windows MXC probe, POSIX canary). It counts only through
   // `acceptMeasuredContainerEgress` for this platform's own backend; absent or rejected means unmeasured: `unknown` raw IP.
   measuredContainerEgress?: EgressProtocolCoverage;
   executionMode?: HostShellExecutionRequest;
   conversationRoute?: ConversationShellRoute;
-  bashInterpreter?: HostShellExecutionPlan["bashInterpreter"];
   // Boot could not establish Ave home privacy (any category but helper-unavailable, which `unconfinedShellDenied` blocks): every plain host shell
   // then needs a human ask for every command.
   unavailableSandboxRequiresAsk?: boolean;
@@ -265,8 +275,7 @@ export function buildHostShellExecutionPlan(input: {
   const askEveryCommand = input.unavailableSandboxRequiresAsk === true;
   const noConfinementAskSuffix = (input.homePrivacyVerified === true && !askEveryCommand ? EXACT_RULE_PASS_MARKER : "") + ASK_EVERY_COMMAND_SUFFIX;
 
-  if (input.platform === "win32" && requestedSandbox && shellSubstrate === "mxc" &&
-      hasShellContainment(input.activeCapability) && input.bashInterpreter?.windowsFlavor === "msys") {
+  if (usesWindowsGitBashHost(input)) {
     const fallbackReason = "git-bash-host";
     return Object.freeze({
       version: HOST_SHELL_EXECUTION_PLAN_VERSION,

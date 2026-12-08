@@ -6,6 +6,14 @@ const powershellSectionStart = shellTools.indexOf(" * Native PowerShell tool.");
 const bashSection = shellTools.slice(0, powershellSectionStart);
 const powershellSection = shellTools.slice(powershellSectionStart);
 
+it("uses the Windows Git Bash host predicate for both routing and model guidance", () => {
+  const planner = readRepoFile("src/permissions/host-shell-execution-plan.ts");
+  expect(planner).toMatch(/if \(usesWindowsGitBashHost\(input\)\) \{\s*const fallbackReason = "git-bash-host"/);
+  expect(shellTools).toMatch(/function hasWindowsGitBashHostGuidance\(\)[\s\S]*?usesWindowsGitBashHost\(/);
+  expect(bashSection).toContain("hasWindowsGitBashHostGuidance() ?");
+  expect(powershellSection).toContain("hasWindowsGitBashHostGuidance() ?");
+});
+
 function metadataObjects(source: string): string[] {
   return [...source.matchAll(/\bmetadata\s*:\s*\{([^{}]*)\}/g)].map((match) => match[1]);
 }

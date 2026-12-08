@@ -38,7 +38,8 @@ export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
       try {
         result.push({
           name: s.name,
-          description: s.description,
+          // A tool list can span multiple model requests in one turn.
+          get description() { return s.description; },
           inputSchema: s.input_schema as ToolSchema["inputSchema"],
         });
       } catch (err) {

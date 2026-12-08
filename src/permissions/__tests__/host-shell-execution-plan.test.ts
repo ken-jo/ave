@@ -10,6 +10,7 @@ import {
   requiresExplicitHostShellApproval,
   isHomePrivacyHelperUnavailablePlan,
   requiresUnsandboxedShellAsk,
+  usesWindowsGitBashHost,
 } from "../host-shell-execution-plan.js";
 import { posixContainerMeasuredEgress, type ContainerRawIpProbeVerdict } from "../../shared/sandbox-capability-info.js";
 
@@ -38,6 +39,25 @@ const NONE = {
 };
 
 describe("host shell execution plan", () => {
+  it.each([
+    ["Windows Git Bash", {}, true],
+    ["macOS", { platform: "darwin" }, false],
+    ["Linux", { platform: "linux" }, false],
+    ["sandbox off", { requestedSandbox: false }, false],
+    ["partial confinement", { activeCapability: WINDOWS_PARTIAL_SANDBOX }, false],
+    ["non-container substrate", { shellSubstrate: "os-sandbox" }, false],
+    ["non-MSYS Bash", { bashInterpreter: { cmd: "wsl.exe", windowsFlavor: "wsl", shellArgs: () => [] } }, false],
+  ] as const)("matches the Git Bash host plan for %s", (_name, overrides, expected) => {
+    const input = {
+      platform: "win32", requestedSandbox: true, shellSubstrate: "mxc",
+      activeCapability: { ...FULL_SANDBOX, platform: "win32" },
+      bashInterpreter: { cmd: "bash.exe", windowsFlavor: "msys", shellArgs: () => [] },
+      ...overrides,
+    } as const;
+    expect(usesWindowsGitBashHost(input)).toBe(expected);
+    expect(buildHostShellExecutionPlan(input).fallbackReason === "git-bash-host").toBe(expected);
+  });
+
   it("applies measured coverage only to a sandboxed Windows container plan", () => {
     const input = { platform: "win32", shellSubstrate: "mxc", requestedSandbox: true,
       activeCapability: { ...FULL_SANDBOX, platform: "win32" } } as const;

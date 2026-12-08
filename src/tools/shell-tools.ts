@@ -72,7 +72,7 @@ import {
   POWERSHELL_RECURSIVE_TRAVERSAL_REASON,
 } from "../shared/powershell-recursive-traversal.js";
 import { getPolicyHome } from "../shared/policy-home.js";
-import { hostPathForShellPath, shellPathForHostPath, shellQuote } from "../lib/shell-resolver.js";
+import { getCachedBashInterpreter, hostPathForShellPath, shellPathForHostPath, shellQuote } from "../lib/shell-resolver.js";
 import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
@@ -110,6 +110,7 @@ import {
   getHostShellExecutionPlan,
   isIssuedHostShellExecutionPlan,
   detectMxcShellCapability,
+  isShellSandboxRequestedAtBoot,
 } from "../permissions/sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
@@ -117,6 +118,7 @@ import {
   isHomePrivacyHelperUnavailablePlan,
   isWindowsContainerShell,
   requiresExplicitHostShellApproval,
+  usesWindowsGitBashHost,
   type HostShellExecutionPlan,
 } from "../permissions/host-shell-execution-plan.js";
 import {
@@ -2109,6 +2111,17 @@ export function isCanonicalBashTool(tool: unknown): tool is BashTool {
   return typeof tool === "object" && tool !== null && canonicalBashTools.has(tool);
 }
 
+function hasWindowsGitBashHostGuidance(): boolean {
+  const activeCapability = detectMxcShellCapability();
+  return activeCapability !== undefined && usesWindowsGitBashHost({
+    platform: process.platform,
+    requestedSandbox: isShellSandboxRequestedAtBoot(),
+    activeCapability,
+    shellSubstrate: "mxc",
+    bashInterpreter: getCachedBashInterpreter(),
+  });
+}
+
 export class BashTool extends ZodTool<typeof BashToolInputSchema> {
   readonly awaitCancellationSettlement = true;
   constructor() {
@@ -2118,8 +2131,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
 
   readonly name = "bash";
   readonly unattendedEffect = "safe";
-  readonly description =
-    "Run a non-interactive shell command in the local repository under permission and path checks. " +
+  readonly systemPromptDescription = "Run a non-interactive shell command in the local repository under permission and path checks. " +
     "Prefer the dedicated tools when one fits: grep_files instead of grep/rg, glob_files or list_files instead of " +
     "find/ls, read_file instead of cat/head/tail, edit_file or apply_patch instead of sed -i, write_file instead of " +
     "echo/heredoc redirects. Quote paths that contain spaces. " +
@@ -2132,6 +2144,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     "directory trees and extract_archive for tar or gzip-compressed tar extraction. Both require an absent exact " +
     "destination with an existing parent; no overwrite or merge. ZIP extraction and archive creation have no " +
     "built-in equivalent.";
+
+  get description(): string {
+    return this.systemPromptDescription + (hasWindowsGitBashHostGuidance() ?
+        " Prefer PowerShell for commands that do not require Bash, since Git Bash runs on the host here and normally requires approval unless the command qualifies as a project read or has an applicable approval." : "");
+  }
   readonly inputSchema = BashToolInputSchema;
   override readonly category: ToolCategory = "shell";
 
@@ -4170,7 +4187,12 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
 
   readonly name = "powershell";
   readonly unattendedEffect = "safe";
-  readonly description = "Run a non-interactive PowerShell command in the local repository.";
+  readonly systemPromptDescription = "Run a non-interactive PowerShell command in the local repository.";
+
+  get description(): string {
+    return `${this.systemPromptDescription}${hasWindowsGitBashHostGuidance() ?
+      " PowerShell runs isolated by default here, and eligible in-project reads such as a standalone Get-Location can run without an approval prompt." : ""}`;
+  }
   readonly inputSchema = PowerShellToolInputSchema;
   override readonly category: ToolCategory = "shell";
 
