@@ -1,8 +1,9 @@
 // Pin composer and queue structure from docs/blueprints/composer-redesign-message-queue.md.
 // Queue delivery uses a loopback provider so both turns finish without live credentials.
-import { test, expect } from './fixtures';
+import { test, expect, type ElectronFixtures } from './fixtures.js';
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { createServer, type ServerResponse } from 'node:http';
+import type { ChatStreamEvent } from "../../../src/lib/chat-stream-state.js";
 import type { AddressInfo } from 'node:net';
 import { buildLlmSettings } from './seeded-electron.js';
 
@@ -187,7 +188,25 @@ test(mode === "queue"
     complete(response, lastUserText(body) === queuedText ? "Queued response delivered." : "PONG");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  type ObservedRound = Pick<ChatStreamEvent, "text" | "streamId">;
+  type StreamObserverWindow = Window & {
+    aveApi: { onChatStream(handler: (event: ChatStreamEvent) => void): () => void };
+    queueSteeringRounds?: ObservedRound[];
+    stopObservingQueueSteering?: () => void;
+  };
+  let observedRounds: ObservedRound[] | undefined;
   try {
+    if (mode === "steer") {
+      await mainWindow.evaluate(() => {
+        const observer = window as unknown as StreamObserverWindow;
+        const api = observer.aveApi;
+        const observed: ObservedRound[] = [];
+        observer.queueSteeringRounds = observed;
+        observer.stopObservingQueueSteering = api.onChatStream(event => {
+          if (event.type === "assistant_round") observed.push({ text: event.text, streamId: event.streamId });
+        });
+      });
+    }
     const settings = buildLlmSettings("openai-compatible", "queue-model");
     const llm = settings.llm as { vendors: Record<string, { baseUrl?: string }> };
     llm.vendors["openai-compatible"].baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
@@ -220,6 +239,12 @@ test(mode === "queue"
     finishInitialTurn!();
 
     const transcript = mainWindow.getByTestId("chat-main-column");
+    if (mode === "steer") {
+      // Wait for the settled group to collapse before opening it.
+      await expect(transcript.getByText("Queued response delivered.", { exact: true })).toBeVisible();
+      const workGroupToggle = transcript.getByTestId("work-group").getByRole("button", { expanded: false });
+      await workGroupToggle.click();
+    }
     await expect(transcript.getByText("Initial response completed.", { exact: true })).toBeVisible();
     const queueLabel = transcript.getByText(t("chatView.queueInjectLabel"), { exact: true });
     if (mode === "queue") await expect(queueLabel).toBeVisible();
@@ -230,14 +255,28 @@ test(mode === "queue"
     expect(requests.filter((body) => lastUserText(body) === initialText)).toHaveLength(1);
     expect(requests.filter((body) => lastUserText(body) === queuedText)).toHaveLength(1);
     expect(requests).toHaveLength(2);
+    if (mode === "steer") {
+      const rounds = await mainWindow.evaluate(() => (window as unknown as StreamObserverWindow).queueSteeringRounds ?? []);
+      observedRounds = rounds;
+      expect(rounds.map(round => round.text)).toEqual(["Initial response completed.", "Queued response delivered."]);
+      expect(typeof rounds[0]?.streamId).toBe("number");
+      expect(rounds[1]?.streamId).toBe(rounds[0]?.streamId);
+    }
     await testInfo.attach("queue-delivery", {
-      body: JSON.stringify({ readiness, requests }, null, 2),
+      body: JSON.stringify({ readiness, requests, rounds: observedRounds }, null, 2),
       contentType: "application/json",
     });
     await mainWindow.screenshot({ path: testInfo.outputPath("queue-delivered.png") });
   } finally {
+    if (mode === "steer" && !mainWindow.isClosed()) {
+      observedRounds = await mainWindow.evaluate(() => {
+        const observer = window as unknown as StreamObserverWindow;
+        observer.stopObservingQueueSteering?.();
+        return observer.queueSteeringRounds;
+      }).catch(() => observedRounds);
+    }
     await testInfo.attach("queue-diagnostic", {
-      body: JSON.stringify({ readiness, requests }, null, 2),
+      body: JSON.stringify({ readiness, requests, rounds: observedRounds }, null, 2),
       contentType: "application/json",
     });
     server.closeAllConnections();
