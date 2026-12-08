@@ -543,10 +543,10 @@ it("leaves the stage's files when its registration changed on disk before the re
   }
 });
 
-it.each(["stage release", "integration release", "retry"] as const)("commits no run record change after disposal during the %s removal", async action => {
+it.each(["stage release", "integration release", "retry", "stale-stage prepare"] as const)("commits no run record change after disposal during the %s removal", async action => {
   const fixture = action === "integration release" ? gitFixture() : undefined;
   try {
-    const pending = action === "retry" ? await deferRemoval() : undefined;
+    const pending = action === "retry" || action === "stale-stage prepare" ? await deferRemoval() : undefined;
     const provider = pending?.provider ?? createStageWorkspaceProvider({ git: fixture?.git });
     providers.push(provider);
     const ref = fixture === undefined ? run : { ...run, projectRoot: fixture.repo };
@@ -570,7 +570,8 @@ it.each(["stage release", "integration release", "retry"] as const)("commits no 
       reached = true;
       provider.dispose();
     };
-    if (pending !== undefined) await tick(30_000);
+    if (action === "retry") await tick(30_000);
+    else if (action === "stale-stage prepare") expect(await provider.prepare(run, stage, 2)).toEqual({ ok: false, code: "workspace-unavailable" });
     else await expect(provider.release(ref, action === "stage release" ? [stage.id] : "all")).rejects.toThrow();
     expect(reached).toBe(true);
     expect(existsSync(join(runRoot, target))).toBe(false);

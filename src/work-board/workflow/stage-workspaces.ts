@@ -1619,6 +1619,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   startup.unref();
   return {
     open, prepare, seal, integrate, openJoinFolder, release, discard, sweep,
+    /** Ends the retries. A removal under way commits no record change after it: release and discard reject with an AbortError, and
+     * prepare refuses with `workspace-unavailable`. */
     dispose() {
       disposed = true;
       removalAbort.abort();
