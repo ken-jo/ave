@@ -5,6 +5,12 @@ import { renderApp } from "../../../../test/renderer/render-app.js";
 import { MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 
+function byTestId<T extends HTMLElement>(root: ParentNode, id: string): T {
+  const element = root.querySelector<T>(`[data-testid="${id}"]`);
+  if (!element) throw new Error(`${id} not rendered`);
+  return element;
+}
+
 async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
   const settings = busyEnterMode
     ? { ...MOCK_DEFAULT_SETTINGS, chat: { ...MOCK_DEFAULT_SETTINGS.chat, busyEnterMode } }
@@ -17,7 +23,7 @@ async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
   });
   app.api.chatSend.mockImplementation(() => new Promise(() => {}));
   fireEvent.change(textarea, { target: { value: "first" } });
-  await act(async () => { fireEvent.click(app.container.querySelector('[data-testid="composer-send-button"]')!); });
+  await act(async () => { fireEvent.click(byTestId(app.container, "composer-send-button")); });
   await act(async () => { app.emitChatStream({ type: "text_delta", streamId: 1, text: "partial answer" }); });
   const row = await waitFor(() => {
     const element = app.container.querySelector<HTMLElement>('[data-testid="composer-busy-enter-row"]');
@@ -36,13 +42,13 @@ describe("main chat busy Enter mode", () => {
     expect(app.row.textContent).toContain("Enter: 진행 중인 응답에 바로 반영");
     expect(app.textarea.getAttribute("placeholder")).toBe("Enter: 응답에 바로 반영 · Alt+Enter: 끝난 뒤 보내기 · Ctrl+Enter: 중단하고 보내기");
 
-    const other = app.container.querySelector<HTMLButtonElement>('[data-testid="composer-busy-enter-other"]')!;
+    const other = byTestId<HTMLButtonElement>(app.container, "composer-busy-enter-other");
     expect(other.getAttribute("aria-label")).toBe("응답이 끝난 뒤 보내기 (Alt+Enter)");
     expect(other.getAttribute("aria-keyshortcuts")).toBe("Alt+Enter");
     expect(other.disabled).toBe(true);
 
     app.type("nudge");
-    const send = app.container.querySelector<HTMLButtonElement>('[data-testid="composer-send-button"]')!;
+    const send = byTestId<HTMLButtonElement>(app.container, "composer-send-button");
     expect(send.getAttribute("aria-label")).toBe("진행 중인 응답에 지금 반영 (Enter)");
     await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "steer", text: "nudge" }));
@@ -70,7 +76,7 @@ describe("main chat busy Enter mode", () => {
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "queue", text: "queued" }));
 
     app.type("steer it");
-    const other = app.container.querySelector<HTMLButtonElement>('[data-testid="composer-busy-enter-other"]')!;
+    const other = byTestId<HTMLButtonElement>(app.container, "composer-busy-enter-other");
     expect(other.getAttribute("aria-label")).toBe("진행 중인 응답에 지금 반영 (Alt+Enter)");
     await act(async () => { fireEvent.click(other); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "steer", text: "steer it" }));
