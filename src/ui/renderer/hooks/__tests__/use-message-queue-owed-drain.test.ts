@@ -112,6 +112,7 @@ function makeHarness() {
     else reply.reject(new Error("guide unavailable"));
   };
   const reserved = (key: string) => store().getItems().some((item) => item.text === rows.get(key) && item.handoffReservationId !== undefined);
+  const handedOff = (key: string) => store().getItems().some((item) => item.text === rows.get(key) && item.handedOffAs !== undefined);
 
   return {
     add: (key: string) => step(() => { rows.set(key, `row-${key}-text`); rowSession.set(key, sessionId); store().add(`row-${key}-text`); }),
@@ -128,12 +129,20 @@ function makeHarness() {
       emitFrame({ type: "user_message", sendRequestId: id });
     }),
     guide: (outcome: Outcome) => step(() => settleGuide(outcome)),
-    /** `between` lands once the guide reply's drain has reserved `key` (or never does), before its deferred send starts. */
-    guideThenBeforeSend: (outcome: Outcome, key: string, between: "hold" | "admitForeign" | "unmount") => act(async () => {
+    /** `between` lands once the guide reply's drain has reserved `key` (or never does), before its deferred send starts.
+     * With `when: "handedOff"` it lands once the reply has settled `key` as guidance, before the reply's queued drain. */
+    guideThenBeforeSend: (
+      outcome: Outcome, key: string, between: "hold" | "admitForeign" | "unmount" | "foreignRise", when: "reserved" | "handedOff" = "reserved",
+    ) => act(async () => {
       settleGuide(outcome);
-      for (let i = 0; i < 16 && !reserved(key); i += 1) await Promise.resolve();
+      const ready = when === "reserved" ? reserved : handedOff;
+      for (let i = 0; i < 16 && !ready(key); i += 1) await Promise.resolve();
       if (between === "hold") {
         blocked = true;
+        flushSync(render);
+      } else if (between === "foreignRise") {
+        // A send outside the queue reaches its optimistic streaming state; its user_message comes later.
+        streaming = true;
         flushSync(render);
       } else if (between === "unmount") {
         mounted = false;
@@ -268,6 +277,19 @@ const rows: Row[] = [
     expected: outcome === "accept" ? ["B"] : ["A+B"],
     pending: [],
   })),
+  // rv2 review P2-1: the hold commits after the same-turn reply settles A and before the reply's queued drain.
+  {
+    name: "same-turn guide accept, hold committed before the reply's drain, late B",
+    script: async (h) => {
+      await h.admitForeign(); await h.add("A"); await h.toolEnd(); await h.done(); await h.add("B");
+      await h.guideThenBeforeSend("accept", "A", "hold", "handedOff");
+      expect(h.attemptCount()).toBe(0);
+      await h.hold(false);
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+  },
   // rv1 review P2-2: the older guide's drain reserved B; a hold or a newer admission lands before its deferred send.
   {
     name: "older guide drain: hold lands before the deferred send",
@@ -303,6 +325,21 @@ const rows: Row[] = [
     expected: [],
     pending: ["B"],
     maxAttempts: 0,
+  },
+  // rv2 review P2-2: a send outside the queue starts streaming after the reservation and before the deferred adapter call.
+  {
+    name: "older guide drain: foreign rising edge lands before the deferred send",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
+      await h.guideThenBeforeSend("accept", "B", "foreignRise");
+      expect(h.attemptCount()).toBe(0);
+      await h.admitForeign();
+      expect(h.attemptCount()).toBe(0);
+      await h.done();
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
   },
   // rv1 review P2-3: B's own turn ends, a different turn is admitted and C queued, then B's adapter accepts.
   {
