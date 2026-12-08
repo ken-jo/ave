@@ -46,7 +46,8 @@ type DrainAttemptKind = "normal" | "early" | "explicit";
 type DrainResume =
   | { phase: "idle" }
   /** A completed turn's drain is unpaid, waiting for the hold, a guide reply or an unadmitted start to clear. `spent` counts
-   * this debt's failed speculative sends; at {@link MAX_SPECULATIVE_FAILURES} the debt is main's held drain. */
+   * this debt's failed speculative sends; at {@link MAX_SPECULATIVE_FAILURES} the debt waits like main's held drain,
+   * except that the failed send's own teardown commit can pay it. */
   | { phase: "owed"; gen: number; scope: DrainScope; early?: true; spent?: number }
   /** The host refused an early payment as busy; its idle signal or a hold release pays it. `woken`: that signal arrived
    * while a renderer-side blocker was up, so the blocker's clearing pays it. */
@@ -54,7 +55,8 @@ type DrainResume =
 interface DrainInFlight {
   phase: "in-flight";
   kind: DrainAttemptKind;
-  /** The state a refusal returns to. */
+  /** What an explicit send's refusal restores (the earlier debt), and IDLE once a turn is admitted during the send. Automatic
+   * sends' refusals are settled from `debt` instead. */
   resume: DrainResume;
   /** The debt this send pays; a launch cancelled before its adapter call returns to it. */
   debt: DrainResume;
@@ -65,7 +67,8 @@ interface DrainInFlight {
   requests: Set<string>;
   /** A turn was admitted while this send was in flight. */
   admitted: boolean;
-  /** A trigger arrived while this send was in flight; a refusal replays it once. */
+  /** A trigger arrived while this send was in flight; an uncoded refusal replays it once while the debt's speculative allowance
+   * lasts, and drops it after. */
   latched: boolean;
   /** The host reported its lease free, or a hold released, meanwhile; a busy refusal of an early payment replays it. */
   leaseFreed: boolean;
@@ -78,8 +81,9 @@ const IDLE: DrainResume = { phase: "idle" };
 /** The host send handler's refusal while the conversation lease is held (a turn, a session mutation or a transition). */
 const HOST_BUSY_REFUSAL = "streaming-active";
 /** One debt's total allowance of failed speculative sends (early payments and their retries, busy or uncoded). When it is used
- * up the debt is main's held drain: the next trigger after settlement pays it once, so one debt makes at most main + this many
- * dispatches. */
+ * up the debt waits like main's held drain: the next callback refresh or hold release after settlement pays it once, and an
+ * idle frame does not. A debt's automatic dispatches stay within max(main, 1) + this many. That refresh cannot be told from the
+ * failed send's own teardown commit; if it is one and the outage persists, the row stays queued with its manual Send. */
 export const MAX_SPECULATIVE_FAILURES = 2;
 /** The speculative failures a debt has spent; undefined for a debt main would pay as is. */
 function spentOf(debt: DrainResume): number | undefined {
@@ -209,8 +213,11 @@ export function useMessageQueue({
   const drain = useMemo(() => {
     /** Run the owed drain if nothing blocks it. A trigger that arrives while a send is in flight is latched instead. `wake` marks
      * main's drain wake-ups (callback refresh, hold release); `lease` marks the host's idle signal or a hold release, the only
-     * triggers that pay an early payment the host refused as busy. */
-    function pump({ early = false, wake = false, lease = false }: { early?: boolean; wake?: boolean; lease?: boolean } = {}): void {
+     * triggers that pay an early payment the host refused as busy. `frame` marks the idle signal itself: main ignores it, so it
+     * pays only that busy-refused payment and never a debt main would pay on its own triggers. */
+    function pump({ early = false, wake = false, lease = false, frame = false }: {
+      early?: boolean; wake?: boolean; lease?: boolean; frame?: boolean;
+    } = {}): void {
       const state = drainRef.current;
       if (state.phase === "in-flight") {
         state.latched = true;
@@ -227,6 +234,7 @@ export function useMessageQueue({
       }
       // Renders carry no lease information, so a busy-refused early payment waits for the host to report its lease free.
       if (state.phase === "released" && !lease && !state.woken) return;
+      if (frame && state.phase !== "released") return;
       if (chatSubmitBlockedRef.current || handoff || foreignStartRef.current.active) {
         // Keep the host's signal: no later host work may send another.
         if (state.phase === "released" && lease) drainRef.current = { ...state, woken: true };
@@ -388,11 +396,23 @@ export function useMessageQueue({
         pump();
         return;
       }
+      // An explicit send that was not admitted leaves the earlier debt as it was, as main leaves its held drain; the next trigger
+      // pays it, not this settlement.
+      if (flight.kind === "explicit") {
+        drainRef.current = flight.resume;
+        return;
+      }
+      // A newer turn was admitted during the send: it supersedes the debt (as an admission clears main's held drain), and its
+      // own done owes afresh.
+      if (flight.admitted) {
+        drainRef.current = IDLE;
+        return;
+      }
       // Speculative sends (an early payment and its retries) share one allowance; busy and uncoded failures both use it. A busy
       // host keeps the debt for its idle signal; any other host refusal spends it, as the same input would be refused again. No
       // host code means no idle proof, so the debt is owed again and a trigger latched in flight replays it. That trigger may be
-      // the send's own render, so when the allowance is used up the debt becomes main's held drain: latched triggers are dropped
-      // and the next trigger after settlement pays it once.
+      // the send's own render, so once the allowance is used up latched triggers are dropped and the debt waits for the next
+      // refresh or hold release after settlement (see MAX_SPECULATIVE_FAILURES for what that cannot rule out).
       const prior = flight.kind === "early" ? spentOf(flight.debt) ?? 0 : spentOf(flight.debt);
       let resume: DrainResume = IDLE;
       if (prior !== undefined && prior < MAX_SPECULATIVE_FAILURES && (refusal === undefined || refusal === HOST_BUSY_REFUSAL)) {
@@ -578,7 +598,7 @@ export function useMessageQueue({
     const unsub = subscribeStream((ev) => {
       // The host's lease is free: a busy-refused early payment may go now. The frame is turn-less, so no turn filter applies.
       if (ev.type === CHAT_ACTIVITY_IDLE_FRAME) {
-        drain.pump({ lease: true });
+        drain.pump({ lease: true, frame: true });
         return;
       }
       // Admission belongs to the request even when a newer request owns the visible turn.
