@@ -2407,6 +2407,16 @@ describe("stage workspace seed patterns in the permissions tab", () => {
     expect(screen.getByTestId("work-board-worktree-symlink-folders")).toHaveValue("node_modules/");
     expect(screen.queryByTestId("work-board-worktree-seed-invalid")).toBeNull();
   });
+
+  it("reports a malformed saved list, which main reads as null, as unreadable instead of an empty list", async () => {
+    installApi([[]]);
+    (window.aveApi as unknown as { getSettings: ReturnType<typeof vi.fn> }).getSettings.mockResolvedValue({
+      features: { worktreeIncludeFiles: null, worktreeSymlinkFolders: ["node_modules/"] },
+    });
+    await renderPermissionsTab();
+    await waitFor(() => expect(screen.getByTestId("work-board-worktree-seed-invalid").getAttribute("role")).toBe("alert"));
+    expect(screen.queryByTestId("work-board-worktree-include-files")).toBeNull();
+  });
 });
 
 describe("owner-away approval auto-skip", () => {

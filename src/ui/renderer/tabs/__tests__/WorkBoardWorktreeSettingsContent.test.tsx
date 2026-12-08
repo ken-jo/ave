@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { WorkBoardWorktreeSettingsContent, worktreeSeedListsOf, type WorktreeSeedLists } from "../WorkBoardWorktreeSettingsContent.js";
 import { makeMockAveApi, MOCK_DEFAULT_SETTINGS } from "../../../../../test/renderer/mock-ave-api.js";
+import { t } from "../../../../i18n/runtime.js";
 
 const EMPTY: WorktreeSeedLists = { worktreeIncludeFiles: [], worktreeSymlinkFolders: [] };
 
@@ -23,9 +24,17 @@ describe("stage worktree seed pattern settings", () => {
     const { update } = install();
     const view = render(<WorkBoardWorktreeSettingsContent stored={EMPTY} loadNotice={null} />);
     edit(view, "work-board-worktree-include-files", ".env\r\n\n!local/keep me.txt\n  \n\\#fixture \n");
-    await waitFor(() => expect(update).toHaveBeenCalledWith({ features: { worktreeIncludeFiles: [".env", "!local/keep me.txt", "\\#fixture "] } }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ features: { worktreeIncludeFiles: [".env", "!local/keep me.txt", "  ", "\\#fixture "] } }));
     expect(update).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect((view.getByTestId("work-board-worktree-include-files") as HTMLTextAreaElement).value).toBe(".env\n!local/keep me.txt\n\\#fixture "));
+    await waitFor(() => expect((view.getByTestId("work-board-worktree-include-files") as HTMLTextAreaElement).value).toBe(".env\n!local/keep me.txt\n  \n\\#fixture "));
+  });
+
+  it("keeps a line holding only a tab or a non-breaking space, which Git reads as a file name, and drops only empty lines", async () => {
+    const { update } = install();
+    const view = render(<WorkBoardWorktreeSettingsContent stored={EMPTY} loadNotice={null} />);
+    edit(view, "work-board-worktree-include-files", "\t\r\n\r\n\u00a0\n\n.env\r");
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ features: { worktreeIncludeFiles: ["\t", "\u00a0", ".env"] } }));
+    expect(update).toHaveBeenCalledTimes(1);
   });
 
   it("saves the link list on its own key", async () => {
@@ -42,7 +51,7 @@ describe("stage worktree seed pattern settings", () => {
   ] as const)("saves an empty array when the %s box is cleared", async (id, key) => {
     const { update, stored } = install({ worktreeIncludeFiles: [".env"], worktreeSymlinkFolders: ["node_modules/"] });
     const view = render(<WorkBoardWorktreeSettingsContent stored={stored} loadNotice={null} />);
-    edit(view, id, "  \n");
+    edit(view, id, "\r\n\n");
     await waitFor(() => expect(update).toHaveBeenCalledWith({ features: { [key]: [] } }));
   });
 
@@ -61,6 +70,20 @@ describe("stage worktree seed pattern settings", () => {
     edit(view, "work-board-worktree-include-files", ".env");
     await waitFor(() => expect(view.getByRole("alert")).toBeTruthy());
     expect((view.getByTestId("work-board-worktree-include-files-save") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    ["a thrown refusal", (update: ReturnType<typeof install>["update"]) => update.mockRejectedValueOnce(new Error("Invalid features.worktreeSymlinkFolders: expected a list of strings"))],
+    ["an ok:false result", (update: ReturnType<typeof install>["update"]) => update.mockResolvedValueOnce({ ok: false, error: "invalid-input" } as never)],
+  ] as const)("shows the localized save error, not the host's text, when main refuses the patch with %s", async (_label, refuse) => {
+    const { update } = install();
+    refuse(update);
+    const view = render(<WorkBoardWorktreeSettingsContent stored={EMPTY} loadNotice={null} />);
+    edit(view, "work-board-worktree-symlink-folders", "node_modules/");
+    const alert = await view.findByRole("alert");
+    expect(alert.textContent).toBe(t("workBoard.worktreeSeedSaveFailed"));
+    expect(alert.textContent).not.toMatch(/Invalid features|invalid-input/u);
+    expect((view.getByTestId("work-board-worktree-symlink-folders") as HTMLTextAreaElement).value).toBe("node_modules/");
   });
 
   it("shows the tab's load notice until its settings read is ready, and an unreadable read as unreadable", () => {
@@ -97,5 +120,8 @@ describe("stage worktree seed pattern settings", () => {
     expect(worktreeSeedListsOf({ worktreeIncludeFiles: [".env"] })).toBe("invalid");
     expect(worktreeSeedListsOf({ worktreeIncludeFiles: [1], worktreeSymlinkFolders: [] })).toBe("invalid");
     expect(worktreeSeedListsOf(undefined)).toBe("invalid");
+    // Main reports a malformed saved list as null rather than an empty list.
+    expect(worktreeSeedListsOf({ worktreeIncludeFiles: null, worktreeSymlinkFolders: [] })).toBe("invalid");
+    expect(worktreeSeedListsOf({ worktreeIncludeFiles: [], worktreeSymlinkFolders: null })).toBe("invalid");
   });
 });

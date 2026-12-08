@@ -8,9 +8,10 @@ import { useNotifySaved } from "../context/SavedToastContext.js";
 export type WorktreeSeedKey = "worktreeIncludeFiles" | "worktreeSymlinkFolders";
 export type WorktreeSeedLists = Readonly<Record<WorktreeSeedKey, readonly string[]>>;
 
-/** Git ignore patterns keep their leading and trailing spaces and their `!` / `\` escapes, so only blank lines are dropped. */
+/** Git ignore patterns keep their leading and trailing whitespace and their `!` / `\` escapes: a line holding only a tab or a
+ * non-breaking space names a file. So only empty lines are dropped, after the `\r` a CRLF line break leaves. */
 function patternsOf(text: string): string[] {
-  return text.split(/\r?\n/u).filter((line) => line.trim() !== "");
+  return text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)).filter((line) => line !== "");
 }
 
 function normalizePatterns(text: string): string {
@@ -21,7 +22,8 @@ function isPatternList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((pattern) => typeof pattern === "string");
 }
 
-/** Read both lists from a settings read. Main normalizes them to arrays on load, so anything else is a contract break the section reports. */
+/** Read both lists from a settings read. Main normalizes an absent list to an empty array and reports a malformed saved list as null;
+ * either a null or anything else that is not a string array is what the section reports as unreadable. */
 export function worktreeSeedListsOf(features: { readonly worktreeIncludeFiles?: unknown; readonly worktreeSymlinkFolders?: unknown } | undefined): WorktreeSeedLists | "invalid" {
   const include = features?.worktreeIncludeFiles;
   const symlink = features?.worktreeSymlinkFolders;

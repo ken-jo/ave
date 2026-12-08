@@ -494,6 +494,79 @@ it.each(["en", "ko"] as const)("renders the isolation refusal and PATH folders i
   expect(screen.getByText("~/tools/bin")).toBeVisible();
 });
 
+const SEED_FAILURE_CODES = ["unsafe-pattern", "unsafe-path", "selection-failed", "ignore-changed", "materialization-failed", "cleanup-failed"] as const;
+
+it("renders every stage workspace seed failure in Korean from its code, kind and path", async () => {
+  await loadLocaleMessages("ko");
+  setLocale("ko");
+  const view = render(<WorkflowStageEvidence stageName={id => id} stage={{
+    stageId: "gather", attempt: 1, status: "passed",
+    seedAttempts: [{ attempt: 1, failures: SEED_FAILURE_CODES.map((code, index) => ({
+      code, kind: index % 2 === 0 ? "copy" : "link", path: index === 2 ? null : `seed-${code}`,
+    })) }],
+  }} />);
+  const section = within(view.getByTestId("workflow-stage-seed-warnings"));
+  expect(section.getByText(t("workflowTemplates.seedWarnings"))).toBeVisible();
+  expect(t("workflowTemplates.seedWarnings")).toBe(messages.ko?.["workflowTemplates.seedWarnings"]);
+  for (const key of ["workflowTemplates.seedKind.copy", "workflowTemplates.seedKind.link", ...SEED_FAILURE_CODES.map(code => `workflowTemplates.seedFailure.${code}`)]) {
+    expect(messages.en[key], key).toBeTruthy();
+    expect(messages.ko?.[key], key).toBeTruthy();
+  }
+  const rows = section.getAllByRole("listitem").filter(row => row.querySelector("ul") === null);
+  expect(rows).toHaveLength(SEED_FAILURE_CODES.length);
+  SEED_FAILURE_CODES.forEach((code, index) => {
+    expect(rows[index]).toHaveTextContent(t(`workflowTemplates.seedFailure.${code}`));
+    expect(rows[index]).toHaveTextContent(t(index % 2 === 0 ? "workflowTemplates.seedKind.copy" : "workflowTemplates.seedKind.link"));
+    if (index !== 2) expect(rows[index]).toHaveTextContent(`seed-${code}`);
+  });
+  expect(section.getByText(t("workflowTemplates.attempt", { attempt: 1 }), { exact: false })).toBeVisible();
+  expect(view.container).not.toHaveTextContent(/Could not|into the stage workspace/u);
+});
+
+it("keeps each stage's seed warning on Run Details after the run completes", async () => {
+  const seeded = (stageId: string, attempts: { attempt: number; path: string }[]) => ({
+    stageId, attempt: attempts.at(-1)?.attempt ?? 1, status: "passed", startedAt: at, endedAt: at,
+    seedAttempts: attempts.map(({ attempt, path }) => ({ attempt, failures: [{ code: "materialization-failed", kind: "copy", path }] })),
+  });
+  const row = {
+    ...item, templateRunState: undefined, runStatus: "completed", runPin: pin, workflowRun: {
+      runId: "run-a", startedAt: at, pin, joins: [], decisions: [], stages: [
+        seeded("gather", [{ attempt: 1, path: "gather.local" }]),
+        seeded("summarize", [{ attempt: 1, path: "summary-first.local" }, { attempt: 2, path: "summary-second.local" }]),
+      ],
+    },
+  } as WorkItemResolved;
+  const { api } = mount([row]);
+  api.getWorkBoardItem.mockResolvedValue({ status: "found", item: { ...row, ...project } });
+  await screen.findByText(item.title);
+  fireEvent.click(screen.getByRole("button", { name: t("workflowTemplates.openRun") }));
+  const view = within(await screen.findByRole("dialog", { name: item.title }));
+  await userEvent.click(await view.findByRole("button", { name: /Gather sources/ }));
+  const gather = within(view.getByTestId("workflow-stage-seed-warnings"));
+  expect(gather.getByText("gather.local")).toBeVisible();
+  expect(gather.getAllByText(t("workflowTemplates.seedFailure.materialization-failed"), { exact: false })).toHaveLength(1);
+  expect(view.queryByText(/summary-/u)).toBeNull();
+  await userEvent.click(view.getByRole("button", { name: /Summarize/ }));
+  const summarize = within(view.getByTestId("workflow-stage-seed-warnings"));
+  expect(summarize.getByText("summary-first.local")).toBeVisible();
+  expect(summarize.getByText("summary-second.local")).toBeVisible();
+  expect(summarize.getByText(t("workflowTemplates.attempt", { attempt: 2 }), { exact: false })).toBeVisible();
+  expect(view.queryByText("gather.local")).toBeNull();
+});
+
+it("shows a live seed warning on the card while the run is in flight and leaves it to Run Details once the run settles", async () => {
+  const { emit, finish } = mount([{ ...item, templateRunState: "running", runPin: pin, runHistory: [{ runId: "run-a", startedAt: at, status: "executing" }] }]);
+  await screen.findByText(item.title);
+  emit({ itemId: item.id, phase: "executing", stageId: "gather", attempt: 1, at, reasonCode: "workspace-seed-warning",
+    seedFailures: [{ code: "ignore-changed", kind: "copy", path: "gather.local" }], message: "Could not copy." });
+  emit({ itemId: item.id, phase: "executing", stageId: "summarize", attempt: 1, at, reasonCode: "workspace-seed-warning",
+    seedFailures: [{ code: "materialization-failed", kind: "link", path: "node_modules/" }], message: "Could not link." });
+  expect(await screen.findByTestId("work-board-run-seed-warning")).toHaveTextContent(t("workBoard.seedWarningNotice"));
+  expect(screen.queryByText(/Could not (copy|link)/u)).toBeNull();
+  finish({ itemId: item.id, status: "completed", at });
+  expect(screen.queryByTestId("work-board-run-seed-warning")).toBeNull();
+});
+
 it("the authentication failure shows the https accounts help text", () => {
   const detail = JSON.stringify({ exit: { code: "push-authentication", message: "Authentication failed" } });
   const view = render(<WorkflowStageEvidence stageName={id => id}
