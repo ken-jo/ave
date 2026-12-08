@@ -782,9 +782,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           return true;
         }
         const left = await releaseIn(at, "all", output, recover, file.wholeRemoval);
-        if (left === undefined && file.wholeRemoval !== undefined) {
+        if (left === undefined && file.wholeRemoval?.recover === true) {
           const owner = ownerOf(file);
-          verifiedRecovery.get(owner)?.();
+          const onVerified = verifiedRecovery.get(owner);
+          if (onVerified !== undefined && lstatSync(at.runRoot, { throwIfNoEntry: false }) === undefined) onVerified();
           verifiedRecovery.delete(owner);
         }
         return left?.some(entry => entry.side === "unverified") !== true;
@@ -1594,7 +1595,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       await dropRepositoryPins(at, signal);
       signal.throwIfAborted();
       if (at.run.removeSelfIfEmpty()) at.project.removeSelfIfEmpty();
-    } catch { /* what could not go stays */ }
+      else log.warn("unverified entries were left in the run workspace (run=%s)", file.runId);
+    } catch (error) {
+      if (!signal.aborted) log.warn("run workspace metadata could not be removed (run=%s): %s", file.runId, (error as Error).message);
+    }
   }
 
   const fields = (mismatches: readonly Mismatch[], side: Mismatch["side"]): string => mismatches.filter(entry => entry.side === side).map(entry => entry.field).join(", ");
