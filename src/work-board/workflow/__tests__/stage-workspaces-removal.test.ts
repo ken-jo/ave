@@ -566,6 +566,44 @@ it.each(["release", "discard", "startup discard"] as const)("cleans up unchanged
   }
 });
 
+it("removes a persisted stage folder by name when its row was stopped before the directory ID was written", async () => {
+  const fixture = gitFixture();
+  const handle = fixture.start();
+  try {
+    for (const [provider, ref] of [[startProvider(), run], [handle.provider, handle.run]] as const) {
+      const opened = await provider.open(ref, ref.projectRoot);
+      if (!opened.ok) throw new Error("open refused");
+      const prepared = await provider.prepare(ref, stage, 1);
+      if (!prepared.ok) throw new Error("prepare refused");
+      const { runRoot } = opened.workspace;
+      const path = join(runRoot, RUN_FILE);
+      const file = JSON.parse(readFileSync(path, "utf8")) as WorkspaceRecord;
+      const entry = file.stages[stage.id];
+      if (entry === undefined) throw new Error("stage missing");
+      // Model a record main wrote, stopped after making the stage folder and before recording its directory ID.
+      delete file.removalEvidence;
+      if (entry.removalAnchor !== undefined) {
+        unlinkSync(join(prepared.workspace.root, stageMarkerOf(ref.runId, stage.id)));
+        unlinkSync(join(dirname(runRoot), stagePinOf(basename(runRoot), stage.id)));
+        delete entry.removalAnchor;
+      }
+      delete entry.dir;
+      entry.ready = false;
+      delete file.registrations[stage.id];
+      writeFileSync(path, JSON.stringify(file));
+      provider.dispose();
+
+      const next = createStageWorkspaceProvider({ git: fixture.git, removable: async () => () => true });
+      providers.push(next);
+      await next.release(ref, [stage.id]);
+      expect(existsSync(prepared.workspace.root)).toBe(false);
+      expect((JSON.parse(readFileSync(path, "utf8")) as WorkspaceRecord).stages[stage.id]).toBeUndefined();
+    }
+  } finally {
+    await fixture.done();
+  }
+});
+
 it("retains Git stage ownership when its registration was never published", async () => {
   const fixture = gitFixture();
   const handle = fixture.start();

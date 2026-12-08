@@ -733,9 +733,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       return;
     }
     const unpinned = unpinnedStageId(at, stageId, entry);
+    // As on main, a record without removal evidence whose row has no directory ID yet names its folder by name alone.
+    const byName = at.file.removalEvidence !== true && entry.dir === undefined && entry.removalAnchor === undefined;
     const current = at.run.entryId(name);
     const identity = stageOwnership(at, stageId, entry);
-    if (current !== undefined && unpinned === undefined && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
+    if (current !== undefined && unpinned === undefined && !byName && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
       throw new OwnedFsError("changed", "the stage has no matching ownership anchor");
     }
     if (repo && file.kind === "git") {
@@ -751,7 +753,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const registration = file.registrations[stageId];
       if (registration !== undefined) ownRegistration(at, stageId, registration);
     }
-    if (unpinned !== undefined) {
+    if (unpinned !== undefined || (byName && current !== undefined)) {
       if (unpinnedStageId(at, stageId, entry) !== unpinned) throw new OwnedFsError("changed", "the stage ownership pin changed");
       // Without a stage pin, remove by the persisted directory ID and any reciprocal Git registration.
       await at.run.remove(name, unpinned, "verify-reparse", signal);
