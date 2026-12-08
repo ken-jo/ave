@@ -68,7 +68,9 @@ const chunked = <T>(items: readonly T[], size = 200): T[][] => Array.from({ leng
 const LFS_POINTER_MAX_BYTES = 1024;
 const LFS_POINTER = /^version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?\n(?:ext-\d+-[^\s]+ sha256:[0-9a-f]{64}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize \d+\r?\n?$/u;
 
-async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>): Promise<boolean | "seed"> {
+const sensitiveSeedName = createSensitivePathMatcher("read", undefined, undefined, { keyMaterialByName: true });
+
+async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>, sensitive?: StageWorkspaceOptions["sensitive"]): Promise<boolean | "seed"> {
   const segments = path.split("/");
   const parent = root.walk(segments.slice(0, -1));
   const name = segments[segments.length - 1];
@@ -76,8 +78,14 @@ async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: Readonl
   const source = await openSource(parent, [name]);
   try {
     const stat = await source.stat({ bigint: true });
-    if (seedIds.has(`${stat.dev}:${stat.ino}`)) return "seed";
+    const absolutePath = join(parent.path, name);
+    if (seedIds.has(`${stat.dev}:${stat.ino}`)) {
+      return sensitiveSeedName(absolutePath) === null ? "seed" : false;
+    }
     if (stat.size === 0n || stat.size > BigInt(LFS_POINTER_MAX_BYTES)) return false;
+    if (sensitive?.(absolutePath) ?? (createSensitivePathMatcher("read", undefined, undefined, {
+      keyMaterialDescriptor: source.fd,
+    })(absolutePath) !== null)) return false;
     const size = Number(stat.size);
     // Bound the read even if the file grows after stat.
     const bytes = Buffer.alloc(size + 1);
@@ -730,7 +738,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const field = index * 3;
         if (fields[field] !== path || fields[field + 1] !== "filter") throw new Error("Git returned unexpected filter attributes");
         if (found || fields[field + 2] !== "lfs") continue;
-        const pointer = await worktreeLfsPointer(held, path, seedIds);
+        const pointer = await worktreeLfsPointer(held, path, seedIds, options.sensitive);
         found = pointer === "seed" ? await isHeadLfsPointer(scan, head, path) : pointer;
       }
     }
@@ -803,11 +811,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const readTree = runScanGit(scratch, scratch, objectDirectory, held);
         const scan: ReturnType<typeof gitIn> = (args, call) => readTree(args, { ...call, committedAttributes: { emptyFile: join(scratch.path, emptyName) } });
         const list = ["ls-tree", "-r", "--name-only", "-z", END_OF_OPTIONS, head];
-        // Filter protected names without inspecting key material at paths that could hold seeds.
-        const sensitiveName = createSensitivePathMatcher("read", undefined, undefined, { keyMaterialByName: true });
-        const sensitiveForScan = options.sensitive ?? ((path: string) => sensitiveName(path) !== null);
-        const tracked = nul(answered(list, await scan(list, { exact: true })))
-          .filter(path => isRecordFilePath(path) && !sensitiveForScan(join(held.path, path)));
+        const tracked = nul(answered(list, await scan(list, { exact: true }))).filter(isRecordFilePath);
         return await hasLfsPointers(scan, held, head, tracked, seedIds, isCurrent) ? { gitLfsPointerFiles: true } : {};
       } finally {
         await at.run.remove(basename(scratch.path), scratch.id);

@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { within } from "../../../__tests__/support/signal-wait.js";
+import { allowKeyMaterialInspection } from "../../../permissions/sensitive-paths.js";
 import { createHostGit, type HostGit } from "../host-git.js";
 import { boardRunState } from "../run-state.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
@@ -132,6 +133,25 @@ it("leaves an uncommitted seed unread when its tracked path holds no pointer at 
     expect(read).not.toHaveBeenCalled();
   } finally {
     spy.mockRestore();
+  }
+});
+
+it("reports a tracked certificate LFS pointer in a workspace with a key-inspection grant", async () => {
+  const withdraw = allowKeyMaterialInspection(path => basename(path) === "public-certificate.pem");
+  try {
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+    writeUnder(fx.repo, ".gitattributes", "*.pem filter=lfs\n");
+    writeUnder(fx.repo, "public-certificate.pem", pointer);
+    fx.commitAll("track certificate pointer");
+    const handle = fx.start();
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    const result = await handle.provider.prepare(handle.run, stageOf("s1"), 1);
+    if (!result.ok) throw new Error("Expected a stage worktree");
+    expect(readFileSync(join(result.workspace.root, "public-certificate.pem"), "utf8")).toBe(pointer);
+    expect(result.workspace.gitLfsScanWarning).toBeUndefined();
+    expect(result.workspace.gitLfsPointerFiles).toBe(true);
+  } finally {
+    withdraw();
   }
 });
 
