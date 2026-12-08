@@ -420,7 +420,8 @@ describe.runIf(process.platform === "win32")("Ave registration marker slot on th
     const stage = registerStage("stage", "stage-branch");
     if ("setup" in route) route.setup();
     const cwd = route.at === "stage" ? stage.checkout : repo;
-    // The empty pinned marker supplies Git no bytes: the route ends at a broken or dangling ref and exposes no commit.
+    // The marker itself supplies no OID or symref target. No other candidate names these revisions here, so the
+    // route ends at a broken or dangling ref; a separate candidate could still resolve from inspected metadata.
     const empty = await launch(route.command, cwd);
     expect(`${empty.stdout}${empty.stderr}`).toMatch(route.empty);
     expect(empty.stdout).not.toMatch(/[0-9a-f]{7,}|ahead of|behind/);

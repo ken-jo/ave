@@ -113,10 +113,11 @@ function readControlFingerprint(path: string, expectedIdentity: string, maxBytes
 
 // The stage provider pins each registration's `ave.id` with a second, home-side name.
 // Git can resolve the exact slot as the ref `worktrees/<reg>/ave.id` (argv, symref,
-// upstream config), but a zero-byte file supplies no input: every route ends at a
-// broken or dangling ref. Size and link count are part of the identity evidence, so
-// growth fails the consistency sweep and launch recheck; a write after the final
-// check is the same use-time race the sweep below already accepts. Never read.
+// upstream config). The zero-byte marker itself supplies no OID or symref target;
+// Git may still resolve another candidate name, but only from inspected metadata.
+// Size and link count are part of the identity evidence, so growth fails the
+// consistency sweep and launch recheck; a write after the final check is the same
+// use-time race the sweep below already accepts. Never read.
 // Tests: "lets $route reach only an empty pinned marker", "stops the launch when
 // the pinned marker grows after the decision".
 function isEmptyAveMarker(relative: string, stat: BigIntStats): boolean {
