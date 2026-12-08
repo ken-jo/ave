@@ -19,8 +19,11 @@ interface Attempt {
   text: string;
   opts: SendOptions | undefined;
   auto: boolean;
-  state: "pending" | "accepted" | "refused";
+  /** `withheld`: the adapter's last check before IPC declined it, so nothing reached the host. */
+  state: "pending" | "accepted" | "refused" | "withheld";
   settle?: (outcome: Outcome, code?: HostRefusal) => void;
+  /** Ends the adapter's preflight awaits (the API-key check); the send then reaches IPC unless withheld. */
+  finishPreflight?: () => void;
 }
 
 /** Drives the hook with scripted stream frames, guide replies, holds and adapter dispositions, and checks the
@@ -43,26 +46,48 @@ function makeHarness() {
   let streaming = true;
   let sessionId = "session";
   let turnRunning = false;
-  let nextPolicy: "accept" | "pend" = "accept";
+  let nextPolicy: "accept" | "pend" | "preflight" = "accept";
+  let composerText = "";
   /** The queue's own optimistic stream start is committed and its teardown is not. */
   let ownStreamUp = false;
   const label = (text: string) => [...rows.keys()].filter((key) => text.includes(rows.get(key) ?? "\0")).sort().join("+");
 
-  const makeOnAsk = (): UseMessageQueueParams["onAsk"] => (text, _intent, opts) => {
-    const auto = opts?.inputOrigin === "queue-auto";
+  /** The invariants at the moment a send reaches IPC. */
+  const checkDispatch = (text: string, auto: boolean, self?: Attempt) => {
     if (auto && blocked) violations.push(`automatic send under hold: ${label(text)}`);
     if (auto && turnRunning) violations.push(`automatic send into a newer turn: ${label(text)}`);
     if (!mounted) violations.push(`send after unmount: ${label(text)}`);
     for (const row of label(text).split("+")) if (guided.has(row)) violations.push(`row ${row} sent after guide delivery`);
     for (const other of attempts) {
-      if (other.state !== "accepted" && other.state !== "pending") continue;
+      if (other === self || (other.state !== "accepted" && other.state !== "pending")) continue;
       const overlap = label(text).split("+").filter((row) => row && label(other.text).split("+").includes(row));
       if (overlap.length > 0) violations.push(`row ${overlap.join("+")} in two live or delivered sends`);
     }
-    const attempt: Attempt = { text, opts, auto, state: "pending" };
-    attempts.push(attempt);
+  };
+  const makeOnAsk = (): UseMessageQueueParams["onAsk"] => (text, _intent, opts) => {
+    const auto = opts?.inputOrigin === "queue-auto";
     const policy = nextPolicy;
     nextPolicy = "accept";
+    const attempt: Attempt = { text, opts, auto, state: "pending" };
+    if (policy === "preflight") {
+      attempts.push(attempt);
+      return new Promise<void>((resolve) => {
+        attempt.finishPreflight = () => {
+          attempt.finishPreflight = undefined;
+          if (opts?.queueDelivery?.canDispatch?.() === false) {
+            attempt.state = "withheld";
+            opts.onRefused?.();
+          } else {
+            checkDispatch(text, auto, attempt);
+            attempt.state = "accepted";
+            opts?.onAccepted?.();
+          }
+          resolve();
+        };
+      });
+    }
+    checkDispatch(text, auto);
+    attempts.push(attempt);
     if (policy === "accept") {
       attempt.state = "accepted";
       opts?.onAccepted?.();
@@ -95,13 +120,15 @@ function makeHarness() {
     onError: vi.fn(),
   };
   const subscribeStream = (handler: (event: ChatStreamEvent) => void) => { emitFrame = handler; return () => {}; };
-  type Props = { sessionId: string; streaming: boolean; blocked: boolean; onAsk: UseMessageQueueParams["onAsk"] };
+  type Props = { sessionId: string; streaming: boolean; blocked: boolean; onAsk: UseMessageQueueParams["onAsk"]; question: string };
   const { result, rerender, unmount } = renderHook((props: Props) => useMessageQueue({
     surface: "main", subscribeStream, composerRef: { current: null }, currentSessionId: props.sessionId,
-    question: "", attachments: [], streaming: props.streaming, setQuestion: () => {}, setAttachments: () => {},
+    question: props.question, attachments: [], streaming: props.streaming, setQuestion: () => {}, setAttachments: () => {},
     onAsk: props.onAsk, guide, onAbort: vi.fn(), chatSubmitBlocked: props.blocked,
-  }), { initialProps: { sessionId, streaming, blocked, onAsk } });
-  const render = () => rerender({ sessionId, streaming, blocked, onAsk });
+  }), { initialProps: { sessionId, streaming, blocked, onAsk, question: composerText } });
+  const render = () => rerender({ sessionId, streaming, blocked, onAsk, question: composerText });
+  /** Sends attempted at IPC; a send the adapter withheld before IPC is not one. */
+  const dispatched = () => attempts.filter((attempt) => attempt.state !== "withheld").length;
   const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
   // A disposition policy covers only the sends that start during the next step.
   const step = async (fn: () => void) => {
@@ -200,14 +227,24 @@ function makeHarness() {
       const item = store().getItems().find((entry) => entry.text === rows.get(key));
       if (item) { removed.add(key); store().remove(item.id); }
     }),
-    attemptCount: () => attempts.length,
-    /** Records the attempt count under `name`; rows assert marks on this branch only, not on main's floor replay. */
-    mark: (name: string) => { marks[name] = attempts.length; },
+    attemptCount: dispatched,
+    /** Records the dispatch count under `name`; rows assert marks on this branch only, not on main's floor replay. */
+    mark: (name: string) => { marks[name] = dispatched(); },
     hold: (on: boolean) => step(() => { blocked = on; render(); }),
     /** The caller re-renders with a fresh send callback, as the chat tile does on every render. */
     refresh: () => step(() => { onAsk = makeOnAsk(); render(); }),
     replaceSession: () => step(() => { sessionId = `${sessionId}-next`; render(); }),
     pendNext: () => { nextPolicy = "pend"; },
+    /** The next send waits in the adapter's preflight (the API-key check) until {@link finishPreflight}. */
+    preflightNext: () => { nextPolicy = "preflight"; },
+    finishPreflight: () => step(() => { attempts.find((attempt) => attempt.finishPreflight)?.finishPreflight?.(); }),
+    /** The user sends `text` from the idle composer; with `afterIdle`, the host's idle frame lands just before, in the same tick. */
+    composerSend: (text: string, { afterIdle = false }: { afterIdle?: boolean } = {}) => step(() => {
+      composerText = text;
+      flushSync(render);
+      if (afterIdle) emitFrame({ type: "activity_idle" });
+      result.current.handleComposerSend(undefined as never);
+    }),
     /** Settles the newest pending send; a no-op when none is pending. */
     settle: (outcome: Outcome, code?: HostRefusal) => step(() => { livePending().at(-1)?.settle?.(outcome, code); }),
     /** The host reports the group's conversation lease free (a turn, a session mutation or a transition released it). */
@@ -228,7 +265,7 @@ function makeHarness() {
         if (sent && items.some((item) => item.text === text && item.handedOffAs !== undefined)) violations.push(`row ${key} sent after guide hand-off`);
       }
       const pending = store().getPending().map((item) => label(item.text)).sort();
-      return { delivered, pending, violations, attempts: attempts.length, marks };
+      return { delivered, pending, violations, attempts: dispatched(), marks };
     },
   };
 }
@@ -739,7 +776,8 @@ const rows: Row[] = [
     maxAttempts: 2,
   },
   // Residual: a turn is admitted between the idle signal and the payment it starts; the payment waits for the next idle
-  // signal instead of retrying on callback refreshes.
+  // signal instead of retrying on callback refreshes. Upper bound: at most main + 2 dispatches, and none across the three
+  // refreshes (waiting === afterRefreshes), so a future retry loop fails this row.
   {
     name: "residual: busy again after the idle signal waits for the next one",
     script: async (h) => {
@@ -768,6 +806,73 @@ const rows: Row[] = [
     main: [],
     expected: [],
     maxAttempts: 1,
+    pending: ["B"],
+  },
+  // rv9 review P2: an owned child's approval holds the queue while the early send awaits the adapter's API-key check.
+  {
+    name: "rv9: hold lands during the early send's preflight",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.preflightNext(); await h.guide("accept");
+      await h.hold(true); await h.finishPreflight();
+      h.mark("held");
+      await h.refresh();
+      h.mark("refreshedUnderHold");
+      await h.hold(false);
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 1,
+    marks: { held: 0, refreshedUnderHold: 0 },
+  },
+  // rv9 review P2: the idle frame lands while a refused composer send is still settling; no host work follows it.
+  ...([false, true] as const).map((sameTick): Row => ({
+    name: `rv9: idle frame during a refused composer send${sameTick ? ", in the tick that starts it" : ""}`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse", BUSY);
+      h.pendNext();
+      if (sameTick) await h.composerSend("typed", { afterIdle: true });
+      else { await h.composerSend("typed"); await h.hostIdle(); }
+      h.mark("beforeSettlement");
+      await h.settle("refuse", BUSY);
+      h.mark("settled");
+      await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 3,
+    marks: { beforeSettlement: 2, settled: 3 },
+  })),
+  // rv9 review P2: the early send's own optimistic commit is latched; the transport fails it and its replay, then recovers.
+  {
+    name: "rv9: two uncoded failures after an own optimistic commit, then a refresh after recovery",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
+      h.pendNext(); await h.guide("accept"); await h.ownOptimisticRender();
+      h.pendNext(); await h.settle("reject");
+      await h.settle("reject");
+      h.mark("recovered");
+      await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 3,
+    marks: { recovered: 2 },
+  },
+  // Bound: uncoded failures stop after a fixed count, however many callback refreshes follow.
+  {
+    name: "bound: persistent uncoded failures are not retried on every callback refresh",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle("reject");
+      h.pendNext(); await h.refresh(); await h.settle("reject");
+      h.pendNext(); await h.refresh(); await h.settle("reject");
+      await h.refresh(); await h.refresh(); await h.refresh();
+    },
+    main: [],
+    expected: [],
+    maxAttempts: 3,
     pending: ["B"],
   },
   {

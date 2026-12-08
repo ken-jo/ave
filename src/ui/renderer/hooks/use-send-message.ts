@@ -144,7 +144,12 @@ export interface ComposerSendOptions {
   inputOrigin?: "queue-auto";
   appSource?: string;
   /** The queue store, not the composer, owns this text until the host prelude or invoke proves acceptance. */
-  queueDelivery?: { accepted: boolean; sendRequestId: string };
+  queueDelivery?: {
+    accepted: boolean;
+    sendRequestId: string;
+    /** Asked synchronously before IPC; false withholds the send (a hold or a newer turn landed during the awaits above). */
+    canDispatch?: () => boolean;
+  };
   /** The host-chrome template selection behind a plugin-prompt send; main resolves and validates it. */
   pluginPromptId?: string;
   /** A confirmed suggestion runs independently of the composer. */
@@ -316,7 +321,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         notifyRefused();
         return;
       }
-      if (!canSend()) {
+      if (!canSend() || opts?.queueDelivery?.canDispatch?.() === false) {
         notifyRefused();
         return;
       }

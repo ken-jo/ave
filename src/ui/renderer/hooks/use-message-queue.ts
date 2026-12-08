@@ -45,10 +45,12 @@ type DrainScope = "all" | ReadonlySet<string>;
 type DrainAttemptKind = "normal" | "early" | "explicit";
 type DrainResume =
   | { phase: "idle" }
-  /** A completed turn's drain is unpaid, waiting for the hold, a guide reply or an unadmitted start to clear. */
-  | { phase: "owed"; gen: number; scope: DrainScope; early?: true }
-  /** The host refused an early payment as busy; its idle signal or a hold release pays it. */
-  | { phase: "released"; gen: number; scope: DrainScope };
+  /** A completed turn's drain is unpaid, waiting for the hold, a guide reply or an unadmitted start to clear. `failures`
+   * counts consecutive sends of this debt that failed without a host code. */
+  | { phase: "owed"; gen: number; scope: DrainScope; early?: true; failures?: number }
+  /** The host refused an early payment as busy; its idle signal or a hold release pays it. `woken`: that signal arrived
+   * while a renderer-side blocker was up, so the blocker's clearing pays it. */
+  | { phase: "released"; gen: number; scope: DrainScope; woken?: true };
 interface DrainInFlight {
   phase: "in-flight";
   kind: DrainAttemptKind;
@@ -75,6 +77,8 @@ type DrainState = DrainResume | DrainInFlight;
 const IDLE: DrainResume = { phase: "idle" };
 /** The host send handler's refusal while the conversation lease is held (a turn, a session mutation or a transition). */
 const HOST_BUSY_REFUSAL = "streaming-active";
+/** Consecutive sends of one debt that may fail without a host code and leave it owed; the next such failure spends it. */
+const MAX_UNCODED_FAILURES = 2;
 
 function mergeDrainScope(left: DrainScope, right: DrainScope): DrainScope {
   return left === "all" || right === "all" ? "all" : new Set([...left, ...right]);
@@ -216,13 +220,18 @@ export function useMessageQueue({
         return;
       }
       // Renders carry no lease information, so a busy-refused early payment waits for the host to report its lease free.
-      if (state.phase === "released" && !lease) return;
-      if (chatSubmitBlockedRef.current || handoff || foreignStartRef.current.active) return;
+      if (state.phase === "released" && !lease && !state.woken) return;
+      if (chatSubmitBlockedRef.current || handoff || foreignStartRef.current.active) {
+        // Keep the host's signal: no later host work may send another.
+        if (state.phase === "released" && lease) drainRef.current = { ...state, woken: true };
+        return;
+      }
       const kind: DrainAttemptKind = state.phase === "released" || early || (state.phase === "owed" && state.early) ? "early" : "normal";
       drainRef.current = IDLE;
       start({
         kind,
-        debt: state,
+        // A launch cancelled before its adapter call has not spent the host's signal.
+        debt: state.phase === "released" ? { ...state, woken: true } : state,
         ...(state.scope === "all" ? {} : { itemIds: state.scope }),
         // Only an early payment returns its debt (see settle): a busy refusal waits for the next host idle signal.
         resume: kind === "early" ? { phase: "released", gen: state.gen, scope: state.scope } : IDLE,
@@ -283,10 +292,18 @@ export function useMessageQueue({
             const queued = group.filter((item) => item !== composerItem);
             const text = [formatQueueInject(queued), ...(composerItem ? [composerItem.text] : [])].filter(Boolean).join("\n");
             const interrupt = first && intent !== undefined;
-            const deliveryState: { disposition: "pending" | "accepted" | "refused"; accepted: boolean; sendRequestId: string } = {
+            let withheld = false;
+            const deliveryState: {
+              disposition: "pending" | "accepted" | "refused"; accepted: boolean; sendRequestId: string; canDispatch: () => boolean;
+            } = {
               disposition: "pending",
               accepted: false,
               sendRequestId: crypto.randomUUID(),
+              // The adapter asks again just before IPC: a hold or a newer turn may have landed during its preflight awaits.
+              canDispatch: () => {
+                if (kind !== "explicit" && (blocked() || superseded())) withheld = true;
+                return !withheld;
+              },
             };
             const accept = () => {
               if (deliveryState.disposition !== "pending") return;
@@ -319,6 +336,12 @@ export function useMessageQueue({
               queueDeliveryInflightRef.current.delete(deliveryState.sendRequestId);
               // An adapter that returned without a disposition did not prove delivery.
               refuse();
+            }
+            if (withheld && deliveryState.disposition !== "accepted") {
+              // Nothing reached the host: the first group's debt stands; a later group is left behind the blocker.
+              if (first) cancelled = true;
+              else { accepted = true; heldBeforeNextGroup = blocked(); }
+              return;
             }
             if (deliveryState.disposition !== "accepted") return;
             accepted = true;
@@ -357,11 +380,16 @@ export function useMessageQueue({
         pump();
         return;
       }
-      // A busy host keeps an early payment for its idle signal. A failure without a host code (a renderer gate, the transport)
-      // owes it once more at the next trigger, as main's held drain would; any other host refusal spends it.
+      // A busy host keeps an early payment for its idle signal; any other host refusal spends it.
+      // No host code means no idle proof, so we keep main's single retry: the debt is owed again at the next trigger.
+      // This send's own renders are such triggers, so a few consecutive uncoded failures leave it owed before it is spent.
       let resume = flight.resume;
+      const failures = (flight.debt.phase === "owed" ? flight.debt.failures ?? 0 : 0) + 1;
       if (flight.kind === "early" && resume.phase === "released" && refusal !== HOST_BUSY_REFUSAL) {
-        resume = refusal === undefined ? { phase: "owed", gen: resume.gen, scope: resume.scope } : IDLE;
+        resume = refusal === undefined ? { phase: "owed", gen: resume.gen, scope: resume.scope, failures: 1 } : IDLE;
+      } else if (flight.kind === "normal" && refusal === undefined && flight.debt.phase === "owed"
+        && flight.debt.failures !== undefined && failures <= MAX_UNCODED_FAILURES) {
+        resume = { phase: "owed", gen: flight.debt.gen, scope: flight.debt.scope, failures };
       }
       drainRef.current = resume;
       if (resume.phase === "released") {

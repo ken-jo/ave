@@ -13,7 +13,7 @@ const INTENT = { inputOrigin: "user-keyboard" as const, token: "gesture" };
 
 function expectedDelivery(options: { injectHint: "queue" | "interrupt"; inputOrigin?: "queue-auto"; appSource: string }, accepted = true) {
   return { ...options, onAccepted: expect.any(Function), onRefused: expect.any(Function),
-    queueDelivery: { accepted, disposition: accepted ? "accepted" : "pending", sendRequestId: expect.any(String) } };
+    queueDelivery: { accepted, disposition: accepted ? "accepted" : "pending", sendRequestId: expect.any(String), canDispatch: expect.any(Function) } };
 }
 
 function setup({ streaming = false, guideAccepted = true } = {}) {

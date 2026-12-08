@@ -74,6 +74,7 @@ function setup(options?: {
   llmModel?: UseSendMessageDeps["llmModel"];
   llmRouteModalities?: UseSendMessageDeps["llmRouteModalities"];
   checkApiKey?: UseSendMessageDeps["checkApiKey"];
+  llmReadyWithoutApiKey?: boolean;
   activeChatModel?: UseSendMessageDeps["activeChatModel"];
   settingsReady?: boolean;
   streaming?: boolean;
@@ -166,7 +167,7 @@ function setup(options?: {
     llmVendor: options?.llmVendor ?? "anthropic",
     llmModel: options?.llmModel ?? "claude-sonnet-4-5",
     ...(options?.llmRouteModalities !== undefined ? { llmRouteModalities: options.llmRouteModalities } : {}),
-    llmReadyWithoutApiKey: true,
+    llmReadyWithoutApiKey: options?.llmReadyWithoutApiKey ?? true,
     activeChatModel: options?.activeChatModel
       ?? { kind: "api", vendor: "claude", model: options?.llmModel ?? "claude-sonnet-4-5" },
     subscriptionRuntimePolicy,
@@ -211,6 +212,27 @@ describe("handleAsk — a turn carrying an attached resource", () => {
       });
     });
     expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session", sendRequestId: "queued-request" });
+  });
+
+  it("asks a queue delivery again after the API-key check and withholds it before IPC", async () => {
+    let finishKeyCheck!: (ok: boolean) => void;
+    const checkApiKey = vi.fn(() => new Promise<boolean>((resolve) => { finishKeyCheck = resolve; }));
+    const { result, chatSend, beginStreamingRequest } = setup({ attachments: [], llmReadyWithoutApiKey: false, checkApiKey });
+    let held = false;
+    const onRefused = vi.fn();
+    let sending!: Promise<void>;
+    act(() => {
+      sending = result.current.handleAsk("queued", "default", undefined, {
+        inputOrigin: "queue-auto", onRefused,
+        queueDelivery: { accepted: false, sendRequestId: "queued-request", canDispatch: () => !held },
+      });
+    });
+    held = true;
+    await act(async () => { finishKeyCheck(true); await sending; });
+    expect(checkApiKey).toHaveBeenCalledTimes(1);
+    expect(chatSend).not.toHaveBeenCalled();
+    expect(beginStreamingRequest).not.toHaveBeenCalled();
+    expect(onRefused).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
   it("uses the same location selector for the optimistic echo and refused-send removal", async () => {
