@@ -152,7 +152,8 @@ export interface ComposerSendOptions {
   /** Settle queue ownership explicitly; resolving the send promise alone does not prove admission. */
   onAccepted?: () => void;
   /** Includes host refusal and local gates that return before IPC admission. */
-  onRefused?: () => void;
+  /** `code` is the host's refusal code when the host refused the send. */
+  onRefused?: (code?: string) => void;
 }
 
 export interface UseSendMessageResult {
@@ -199,7 +200,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         catch (error) { console.warn(`[chat-send] ${next} callback failed:`, errorMessage(error)); }
       };
       const notifyAccepted = () => settleDisposition("accepted", opts?.onAccepted);
-      const notifyRefused = () => settleDisposition("refused", opts?.onRefused);
+      const notifyRefused = (code?: string) => settleDisposition("refused", () => opts?.onRefused?.(code));
       const trimmed = q.trim();
       if (!trimmed) {
         if (debugStreamEnabled) debugLog("handleAsk", "skip:empty");
@@ -390,7 +391,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       } catch (err) {
         const queueDeliveryAccepted = opts?.queueDelivery?.accepted === true;
         if (queueDeliveryAccepted) notifyAccepted();
-        else notifyRefused();
+        else notifyRefused(err instanceof ChatSendRefusedError ? err.code : undefined);
         const restoreDraft = mode === "default" && opts?.queueDelivery === undefined && opts?.inputOrigin !== "queue-auto";
         if (currentSessionIdRef.current !== currentSessionId) {
           if (!queueDeliveryAccepted && restoreDraft) {

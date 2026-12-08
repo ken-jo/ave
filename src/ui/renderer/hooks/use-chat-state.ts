@@ -9,6 +9,7 @@ import {
   clearTurnAssistantInterrupted,
   dropOptimisticUserEntry,
   dropPendingLlmStatusAssistant,
+  CHAT_ACTIVITY_IDLE_FRAME,
   finalizeStreamingAssistant,
   finalizeStreamingReasoning,
   isTranscriptFrame,
@@ -131,6 +132,8 @@ export function useChatState(
   useEffect(() => {
     const handleStreamEvent = (ev: Parameters<Parameters<typeof api.onChatStream>[0]>[0]) => {
       if (!aliveRef.current) return;
+      // The lease signal is the message queue's; it carries no transcript content.
+      if (ev.type === CHAT_ACTIVITY_IDLE_FRAME) return;
       const debugStreamEnabled = isDebugStreamEnabled();
       // `process` is not defined in the renderer (browser context — esbuild
       // bundles with --platform=browser and no `define:process.env.*`). Read

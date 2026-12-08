@@ -1127,8 +1127,8 @@ export function ChatGroupSession({
             const envelope = formatAppMessageEnvelope(q, appSource);
             return handleAsk(envelope, "app-message", intent, {
               ...opts,
-              onRefused: () => {
-                opts?.onRefused?.();
+              onRefused: (code) => {
+                opts?.onRefused?.(code);
                 if (opts?.queueDelivery === undefined && opts?.inputOrigin !== "queue-auto") {
                   setComposerDraft((current) => current.text ? current : { ...current, text: q, appSource });
                 }

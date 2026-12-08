@@ -76,6 +76,13 @@ describe("TurnSignalTracker", () => {
     expect(tracker.observe({ type: "done", streamId: 5 })).toEqual({ id: "turnFinished", eventKey: "turn:main:5" });
   });
 
+  it("treats the turn-less activity idle signal as no turn activity", () => {
+    const tracker = new TurnSignalTracker("main");
+    expect(tracker.observe({ type: "done" })).toEqual({ id: "turnFinished", eventKey: "turn:main:seq-1" });
+    expect(tracker.observe({ type: "activity_idle" })).toBeNull();
+    expect(tracker.observe({ type: "done" })).toBeNull();
+  });
+
   it("names a failed turn once, and the done that follows the error stays silent", () => {
     const tracker = new TurnSignalTracker("main");
     tracker.observe({ type: "assistant_delta", streamId: 1 });

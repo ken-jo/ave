@@ -6,6 +6,7 @@ import {
   type AccessibilitySignalMode,
 } from "../../shared/accessibility-signals.js";
 import { useCallback } from "react";
+import { CHAT_ACTIVITY_IDLE_FRAME } from "../../lib/chat-stream-state.js";
 import type { AppSettings } from "./types.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { playAccessibilitySignalSound } from "./accessibility-signal-sounds.js";
@@ -119,6 +120,8 @@ export class TurnSignalTracker {
   }
 
   observe(ev: TurnStreamFrame): { id: AccessibilitySignalId; eventKey: string } | null {
+    // The lease signal is neither turn activity nor a turn end; taking it as activity would re-arm a settled turn.
+    if (ev.type === CHAT_ACTIVITY_IDLE_FRAME) return null;
     const streamId = typeof ev.streamId === "number" ? ev.streamId : null;
     // A retired stream's stragglers neither open a turn nor end one.
     if (streamId !== null && this.lastSettledStreamId !== null && streamId <= this.lastSettledStreamId) return null;

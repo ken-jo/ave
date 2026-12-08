@@ -25,6 +25,10 @@ export type CheckpointTrigger = "auto-compact" | "manual";
 
 export const EMPTY_ASSISTANT_RESPONSE_TEXT = t("be_chatStreamState.emptyAssistantResponse");
 
+/** Owner-only, turn-less frame: the group's conversation lease has just freed. Only the message queue acts on it; every other
+ * stream consumer ignores it explicitly. */
+export const CHAT_ACTIVITY_IDLE_FRAME = "activity_idle";
+
 export type ChatStreamEvent = {
   type: string;
   streamId?: number;
