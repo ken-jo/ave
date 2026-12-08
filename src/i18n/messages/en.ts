@@ -4113,6 +4113,7 @@ export const en = {
   "messageQueuePanel.modeQueueTitle": "Sent as a new message after the current response ends.",
   "messageQueuePanel.paused": "paused",
   "messageQueuePanel.pausedTitle": "Not sent automatically. Resume the queue or use Now.",
+  "messageQueuePanel.sendAttachmentSeparately": "Draft saved. Deselect the queued messages to send the draft with its attachments.",
   "messageQueuePanel.pausedNotice": "Queue paused because the last response was stopped or failed. Nothing is sent until you resume.",
   "messageQueuePanel.resume": "Resume",
   "messageQueuePanel.resumeAriaLabel": "Resume sending queued messages",

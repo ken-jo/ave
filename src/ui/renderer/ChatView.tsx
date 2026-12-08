@@ -670,6 +670,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     setAttachments,
     onAsk,
     guide: messageQueueGuide,
+    onComposerWarning: onAttachmentWarning,
     onAbort,
     onQueueInterrupt,
     interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,

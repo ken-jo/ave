@@ -50,6 +50,7 @@ interface ConversationInputParams {
     onError(message: string): void;
   };
   onAbort: () => void | Promise<void>;
+  onComposerWarning?: (message: string) => void;
   onQueueInterrupt?: (state: "requested" | "refused") => void;
   interceptSubmit?: (text: string) => boolean;
   chatSubmitBlocked?: boolean;
@@ -58,7 +59,7 @@ interface ConversationInputParams {
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, streaming, busyEnterMode = "steer",
-  setQuestion, setAttachments, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
+  setQuestion, setAttachments, onAsk, guide, onAbort, onComposerWarning, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t } = useTranslation();
   const [state, setState] = useState<ConversationInputState>();
@@ -190,6 +191,10 @@ export function useConversationInput({
       return;
     }
     if (blocked) return;
+    if (includeDraft && ids.length > 0 && draft.attachments.length > 0) {
+      onComposerWarning?.(t("messageQueuePanel.sendAttachmentSeparately"));
+      return;
+    }
     const text = includeDraft ? draft.question.trim() : "";
     if (ids.length === 0 && (!streaming || !stateRef.current || !text || text.startsWith("/") || draft.attachments.length > 0)) {
       if (includeDraft && (text || draft.attachments.length)) void onAsk(draft.question,
@@ -205,7 +210,7 @@ export function useConversationInput({
       if (!accepted && streaming) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
     });
-  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAsk, mutate, streaming, onQueueInterrupt]);
+  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAsk, mutate, streaming, onComposerWarning, onQueueInterrupt, t]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

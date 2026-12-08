@@ -435,6 +435,10 @@ function SideChatSession({
     [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged],
   );
 
+  // Composer refusals are about this side chat, so they are drawn in its own status row, as the main chat draws its own.
+  const showComposerWarning = useCallback((message: string) => {
+    pushToast({ severity: "warning", message, ttlMs: 8000 });
+  }, [pushToast]);
   const queueCommand = useMemo(() => {
     if (sessionId === null || !sideChat.queueInput) return undefined;
     return (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot) =>
@@ -464,6 +468,7 @@ function SideChatSession({
     setQuestion: setDraft,
     setAttachments,
     onAsk: handleAsk,
+    onComposerWarning: showComposerWarning,
     onAbort: abort,
     chatSubmitBlocked: approvalHead !== null,
 
@@ -474,10 +479,6 @@ function SideChatSession({
     handleComposerSend(captureComposerKeyboardIntent());
   }, [handleComposerSend]);
 
-  // Composer refusals are about this side chat, so they are drawn in its own status row, as the main chat draws its own.
-  const showComposerWarning = useCallback((message: string) => {
-    pushToast({ severity: "warning", message, ttlMs: 8000 });
-  }, [pushToast]);
   const attachmentUnavailableProvider = subscriptionRuntimePolicy?.provider
     ?? runtimeImageAttachmentProvider
     ?? runtimeFileAttachmentProvider
