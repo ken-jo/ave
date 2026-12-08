@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as childProcess from "node:child_process";
 import * as fsPromises from "node:fs/promises";
+import { runWorkspaceGitProbe } from "../../shared/host-git-probe.js";
 import { resolveVerifiedExecutableAsync } from "../../shared/verified-executable.js";
 import { resolveHostGit } from "../../shared/host-git-executable.js";
 import { PermissionManager } from "../permission-manager.js";
-import { prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand } from "../verified-shell-command.js";
+import { completeVerifiedShellRepositoryProbe, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand } from "../verified-shell-command.js";
 import { buildShellRuleApproval, shellRuleCoversCommand } from "../rules/shell-rule-approval.js";
 import { GIT_VERSION_FLOOR } from "../rules/git-readonly-argv.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -18,6 +19,7 @@ import { holdSandboxGitWrites } from "../../shared/host-git.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
 import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
 import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
+import { captureShellWorkingDirectoryIdentity, holdShellWorkingDirectory } from "../shell-working-directory-identity.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 withSourceHostResources();
@@ -28,6 +30,9 @@ vi.mock("node:child_process", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("../../shared/host-git-executable.js", { spy: true });
+vi.mock("../../shared/host-git-probe.js", { spy: true });
+vi.mock("../rules/verified-read-inputs.js", { spy: true });
+vi.mock("../shell-working-directory-identity.js", { spy: true });
 vi.mock("../rules/windows-installation-proof-client.js", () => ({ provenWindowsInstallation: vi.fn(async () => null) }));
 vi.mock("../../shared/powershell-startup-policy.js", () => ({ isPowerShellStartupPinned: () => true, POWERSHELL_STARTUP_UNPROVEN_REASON: "startup is unproven" }));
 type ExecFileCallback = (error: Error | null, stdout: string, stderr: string) => void;
@@ -96,6 +101,54 @@ it.skipIf(originalPlatform === "win32")("declines verified recursive search when
   expect(await prepare()).toBeDefined();
   writeFileSync(join(cwd, ".env"), "fixture\n");
   expect(await prepare()).toBeUndefined();
+});
+
+it.each(["darwin", "linux"] as const)("defers linked status probes until the permission decision on %s", async platform => {
+  setProcessPlatform(platform);
+  const checkout = join(cwd, "linked");
+  const gitDirectory = join(cwd, ".git", "worktrees", "linked");
+  mkdirSync(checkout);
+  mkdirSync(gitDirectory, { recursive: true });
+  writeFileSync(join(checkout, ".git"), `gitdir: ${gitDirectory}\n`);
+  writeFileSync(join(gitDirectory, "gitdir"), `${join(checkout, ".git")}\n`);
+  writeFileSync(join(gitDirectory, "commondir"), "../..\n");
+  writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/main\n");
+  const identity = { command: "git status", dialect: "bash" as const, cwd: checkout };
+  const probe = vi.mocked(runWorkspaceGitProbe);
+  probe.mockClear();
+  const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
+  const admitRead = async (path: string) => {
+    const identity = captureShellWorkingDirectoryIdentity(path);
+    return identity === undefined ? undefined : { cwd: identity, fingerprint: identity.realpath };
+  };
+  // Use the host's fixture paths while exercising each POSIX route, including on Windows.
+  await vi.mocked(inspectVerifiedReadInputs).withImplementation(admitRead, async () => {
+    await vi.mocked(holdShellWorkingDirectory).withImplementation(() => () => {}, async () => {
+      const refused = await prepare();
+      expect(refused).toBeDefined();
+      expect(probe).not.toHaveBeenCalled();
+      expect(await completeVerifiedShellRepositoryProbe(refused, () => false)).toBe(false);
+      expect(probe).not.toHaveBeenCalled();
+
+      const allowed = await prepare();
+      expect(allowed).toBeDefined();
+      expect(verifiedShellExecution(allowed, identity)).toBeUndefined();
+      await probe.withImplementation(async (_image, args) => args.includes("rev-parse")
+        ? { exitCode: 0, stdout: `${"a".repeat(40)}\n` } : { exitCode: 0, stdout: "" }, async () => {
+        expect(await completeVerifiedShellRepositoryProbe(allowed, () => true)).toBe(true);
+      });
+      expect(probe.mock.calls.map(([, args]) => args.find(arg => arg === "rev-parse" || arg === "ls-tree")))
+        .toEqual(["rev-parse", "ls-tree"]);
+      expect(verifiedShellExecution(allowed, identity)).toBeDefined();
+
+      const changed = await prepare();
+      expect(changed).toBeDefined();
+      probe.mockClear();
+      writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/changed\n");
+      expect(await completeVerifiedShellRepositoryProbe(changed, () => true)).toBe(false);
+      expect(probe).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("bound native command authority", () => {
@@ -346,7 +399,7 @@ describe("asynchronous Git lookup", () => {
     const { TOOL_TIMEOUT_POLICY } = await import("../../shared/tool-timeout-policy.js");
     expect(childProcess.execFile).toHaveBeenCalledWith("/verified-options/git", ["--version"], expect.objectContaining({
       encoding: "utf8", cwd: dirname("/verified-options/git"), timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, maxBuffer: 4096,
-      env: expect.objectContaining({ LANG: "C", LC_ALL: "C", GIT_INDEX_FILE: join(dirname("/verified-options/git"), ".ave-readonly-index") }),
+      env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
     }), expect.any(Function));
   });
 

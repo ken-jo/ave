@@ -98,7 +98,7 @@ function readPathFile(path: string, base: string, prefix: string, invalid: Linke
 }
 
 /** Validate the linked-worktree chain of one approved root, comparing real paths. */
-export function validateLinkedWorktreeGitdir(root: string): LinkedGitdirVerdict {
+export function validateLinkedWorktreeGitdir(root: string, options?: { readonly pointerChainOnly: true } | { readonly expectedCommon: string }): LinkedGitdirVerdict {
   try {
     return withLocalityDecision(() => {
       const realRoot = canonicalWithoutLinks(root, "no-gitfile");
@@ -118,7 +118,8 @@ export function validateLinkedWorktreeGitdir(root: string): LinkedGitdirVerdict 
         throw new Refused("commondir-mismatch");
       }
       if (tooBroadForCommon(commondir)) throw new Refused("common-too-broad");
-      if (!hasGitDirShape(commondir)) throw new Refused("common-not-git");
+      if (options && "expectedCommon" in options && commondir !== options.expectedCommon) throw new Refused("commondir-mismatch");
+      if ((!options || "expectedCommon" in options) && !hasGitDirShape(commondir)) throw new Refused("common-not-git");
       return { ok: true as const, gitdir, common: commondir };
     });
   } catch (error) {

@@ -8,9 +8,10 @@ const port = parentPort;
 if (port === null) throw new Error("Repository inspection worker requires a parent port");
 adoptHostResources((workerData as { hostResources?: unknown } | null)?.hostResources);
 port.on("message", (message: unknown) => {
-  const request = message as { id?: unknown; cwd?: unknown } | null;
-  if (request === null || typeof request !== "object" || !Number.isSafeInteger(request.id) || typeof request.cwd !== "string") {
+  const request = message as { id?: unknown; cwd?: unknown; approvedCommon?: unknown } | null;
+  if (request === null || typeof request !== "object" || !Number.isSafeInteger(request.id) || typeof request.cwd !== "string"
+    || request.approvedCommon !== null && typeof request.approvedCommon !== "string") {
     throw new Error("Malformed repository inspection request");
   }
-  port.postMessage({ id: request.id, result: inspectGitRepository(request.cwd) });
+  port.postMessage({ id: request.id, result: inspectGitRepository(request.cwd, request.approvedCommon) });
 });

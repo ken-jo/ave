@@ -26,8 +26,8 @@ import { proveVerifiedLauncherArgv } from "./rules/verified-launcher-argv.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { encodedPowerShellExecutionReason } from "./rules/powershell-encoded-command.js";
 import { isOwnStageWorkspacePath } from "./stage-workspace-binding.js";
-import { matchesShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
-import type { VerifiedNativePlan } from "./rules/verified-native-plan.js";
+import { captureShellWorkingDirectoryIdentity, holdShellWorkingDirectory, matchesShellWorkingDirectoryIdentity, pinShellWorkingDirectory } from "./shell-working-directory-identity.js";
+import type { VerifiedInputHold, VerifiedNativePlan } from "./rules/verified-native-plan.js";
 
 export interface VerifiedShellIdentity { readonly command: string; readonly dialect: "bash" | "powershell"; readonly cwd: string }
 declare const verifiedShellBrand: unique symbol;
@@ -113,6 +113,34 @@ function isStageWorktreeGitRead(argv: readonly string[]): boolean {
     || argv.length === 5 && argv[1] === "diff" && argv[2] === "--name-status";
 }
 
+/** Linked metadata can be outside the shell's held cwd chain. Hold both directories through the read. */
+async function holdGitDirectories(paths: readonly string[]): Promise<VerifiedInputHold> {
+  const holds: VerifiedInputHold[] = [];
+  const lease = {
+    isHeld: () => holds.every(hold => hold.isHeld()),
+    release: async () => { await Promise.all(holds.map(hold => hold.release())); },
+  };
+  try {
+    for (const path of paths) {
+      const identity = captureShellWorkingDirectoryIdentity(path);
+      if (identity?.realpath !== path) throw new Error(VERIFIED_READ_REFUSAL);
+      if (process.platform === "win32") {
+        const held = await pinShellWorkingDirectory(identity);
+        if (held === undefined) throw new Error(VERIFIED_READ_REFUSAL);
+        holds.push(held);
+      } else {
+        const release = holdShellWorkingDirectory(path, identity);
+        if (release === undefined) throw new Error(VERIFIED_READ_REFUSAL);
+        holds.push({ isHeld: () => matchesShellWorkingDirectoryIdentity(path, identity), release });
+      }
+    }
+    if (!lease.isHeld()) throw new Error(VERIFIED_READ_REFUSAL);
+    return lease;
+  } catch (error) {
+    await lease.release();
+    throw error;
+  }
+}
 /** A cancelled preparation issues no plan; the caller observes the same signal. */
 async function proveNative(argv: readonly string[], cwd: string, signal: AbortSignal | undefined, hostRead: HostReadOptions | undefined, dialect: VerifiedShellIdentity["dialect"]): Promise<VerifiedNativePlan | undefined> {
   if (encodedPowerShellExecutionReason(argv) !== null) return undefined;
@@ -130,7 +158,16 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (windows && !windowsRoute || signal?.aborted) return undefined;
   const metadata = hostRead && await inspectVerifiedReadInputs(cwd, GIT_METADATA_TARGET, hostRead.canRead, signal);
   if (legacyArgs === null && !metadata || signal?.aborted || !isHostGitWorkspaceAvailable(cwd)) return undefined;
-  const repository = await inspectGitRepositoryAsync(cwd);
+  const inspectCommon = (commonDirectory: string) =>
+    inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal);
+  let commonFingerprint: string | undefined;
+  const repository = await inspectGitRepositoryAsync(cwd, async ({ commonDirectory, workTree }) => {
+    if (!metadata || !hostRead || signal?.aborted || !VERIFIED_WORKTREE_COMMANDS.has(argv[1] ?? "")
+      || gitHomeLocation(commonDirectory) !== "outside") return false;
+    if (gitHomeLocation(workTree) !== "outside" && !(isStageWorktreeGitRead(argv) && isOwnStageWorkspacePath(hostRead.sessionId, workTree))) return false;
+    commonFingerprint = (await inspectCommon(commonDirectory))?.fingerprint;
+    return commonFingerprint !== undefined;
+  });
   if (signal?.aborted || repository === null) return undefined;
   const commonDirectory = repository.commonDirectory;
   const hasWorktreeAdministration = commonDirectory !== undefined || repository.hasWorktreeAdministration === true;
@@ -139,10 +176,7 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const isOwnStage = () => isOwnStageWorkspacePath(hostRead?.sessionId, repository.workTree);
   const stageWorktree = commonDirectory !== undefined && homeLocation === "stage" && isStageWorktreeGitRead(argv) && isOwnStage();
   if (homeLocation !== "outside" && !stageWorktree || commonDirectory !== undefined && gitHomeLocation(commonDirectory) !== "outside") return undefined;
-  const inspectCommon = () => commonDirectory === undefined ? undefined
-    : inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal);
-  const commonMetadata = await inspectCommon();
-  if (commonDirectory !== undefined && !commonMetadata || signal?.aborted) return undefined;
+  const holdInputs = commonDirectory === undefined ? undefined : () => holdGitDirectories([commonDirectory, repository.gitDirectory]);
   const executable = windowsRoute ? windowsRoute.git.executable : await resolveHostGit("verified");
   if (signal?.aborted || executable === null) return undefined;
   // Git appends hook names to the hooks path, and "/dev/null/<hook>" names a creatable folder on the Windows drive root.
@@ -182,7 +216,7 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (supported === undefined) {
     try { assertExecutableCurrent?.(); } catch { return undefined; }
     supported = probeGitVersion(executable,
-      windowsRoute ? ownedEnvironment : gitReadOnlyEnvironment(ownedEnvironment, repository, indexFile), windowsRoute?.bash.executable)
+      ownedEnvironment, windowsRoute?.bash.executable)
       .then(verdict => {
         if (verdict === undefined) gitVersions.delete(versionKey);
         return verdict;
@@ -197,14 +231,18 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
     { path: ".", access: "content", depth: Infinity }, ...index.targets,
   ];
   const statusFiles = index && await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, signal, true);
-  if (index && (!statusFiles || !windowsRoute && !await statusHeadIsSupported(args =>
+  const deferredStatus = windowsRoute !== undefined || commonDirectory !== undefined;
+  if (index && (!statusFiles || !deferredStatus && !await statusHeadIsSupported(args =>
     runWorkspaceGitProbe(executable, [...repositoryArgs, ...args], cwd, prepareEnvironment({}), signal), signal))) return undefined;
   if (signal?.aborted) return undefined;
   const resultRefusal = async () => {
-    if ((await inspectGitRepositoryAsync(cwd))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
-    if (commonMetadata && (await inspectCommon())?.fingerprint !== commonMetadata.fingerprint) return REPOSITORY_RESULT_REFUSAL;
-    if (index && ((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint ||
-      (await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, undefined, true))?.fingerprint !== statusFiles?.fingerprint)) return VERIFIED_READ_REFUSAL;
+    if (index && (await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, undefined, true))?.fingerprint !== statusFiles?.fingerprint) return VERIFIED_READ_REFUSAL;
+    const current = commonDirectory === undefined ? await inspectGitRepositoryAsync(cwd)
+      : await inspectGitRepositoryAsync(cwd, async candidate => candidate.commonDirectory === commonDirectory
+        && candidate.workTree === repository.workTree && available() &&
+        (await inspectCommon(candidate.commonDirectory))?.fingerprint === commonFingerprint);
+    if (current?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
+    if (index && (await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint) return VERIFIED_READ_REFUSAL;
     return undefined;
   };
   return Object.freeze({
@@ -214,20 +252,28 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
     ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null || hasWorktreeAdministration,
       ...(stageWorktree ? { stageWorktree: true as const } : {}),
       ...(windowsRoute ? { bashExecutable: windowsRoute.bash.executable } : {}) }) } : {}),
-    available, revalidateLaunch, assertExecutableCurrent, resultRefusal,
-    ...(index && windowsRoute && hooksPath && metadata ? {
+    available, revalidateLaunch, assertExecutableCurrent, resultRefusal, holdInputs,
+    ...(index && deferredStatus && metadata ? {
       repositoryProbe: async (authorized: () => boolean) => {
         const physicalCwd = metadata.cwd.realpath;
-        const globals = gitReadOnlyGlobalArguments(hooksPath);
-        const supported = await statusHeadIsSupported(async args => {
-          if (signal?.aborted || !await isAbsent(hooksPath) || await resultRefusal() !== undefined
-            || !await revalidateLaunch?.()
-            || !authorized() || !available() || !matchesShellWorkingDirectoryIdentity(cwd, metadata.cwd)) return { stdout: "" };
-          assertExecutableCurrent?.();
-          return runWorkspaceGitProbe(windowsRoute.bash.executable, ownedBashArguments([executable, ...repositoryArgs, ...globals, ...args]),
-            physicalCwd, prepareEnvironment({}), signal);
-        }, signal);
-        return supported && available() && authorized() && await resultRefusal() === undefined;
+        const globals = gitReadOnlyGlobalArguments(hooksPath ?? "/dev/null");
+        const hold = await holdInputs?.();
+        try {
+          const supported = await statusHeadIsSupported(async args => {
+            if (signal?.aborted || hooksPath && !await isAbsent(hooksPath)
+              || revalidateLaunch && !await revalidateLaunch() || await resultRefusal() !== undefined
+              || !authorized() || !available() || hold?.isHeld() === false
+              || !matchesShellWorkingDirectoryIdentity(cwd, metadata.cwd)) return { stdout: "" };
+            assertExecutableCurrent?.();
+            const probeArgs = [...repositoryArgs, ...globals, ...args];
+            return runWorkspaceGitProbe(windowsRoute?.bash.executable ?? executable,
+              windowsRoute ? ownedBashArguments([executable, ...probeArgs]) : probeArgs,
+              physicalCwd, prepareEnvironment({}), signal);
+          }, signal);
+          return supported && await resultRefusal() === undefined && available() && authorized() && hold?.isHeld() !== false;
+        } finally {
+          await hold?.release();
+        }
       },
     } : {}),
     proof: STATIC_READ_PROOF,
@@ -441,9 +487,11 @@ export async function verifiedShellResultRefusal(handle: VerifiedShellCommand | 
   } catch { return issued.get(handle)?.plan.hostRead ? VERIFIED_READ_REFUSAL : REPOSITORY_RESULT_REFUSAL; }
 }
 
+export function holdVerifiedShellInputs(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Promise<VerifiedInputHold> | undefined {
+  return stateFor(handle, identity)?.plan.holdInputs?.();
+}
 export async function verifiedShellLaunchRefusal(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Promise<string | undefined> {
-  const refusal = await verifiedShellResultRefusal(handle, identity);
-  if (refusal !== undefined || handle === undefined) return refusal;
-  const revalidate = issued.get(handle)?.plan.revalidateLaunch;
-  return revalidate !== undefined && !await revalidate() ? VERIFIED_READ_REFUSAL : undefined;
+  const revalidate = stateFor(handle, identity)?.plan.revalidateLaunch;
+  if (revalidate !== undefined && !await revalidate()) return VERIFIED_READ_REFUSAL;
+  return verifiedShellResultRefusal(handle, identity);
 }

@@ -63,7 +63,7 @@ function standInWorker(behaviour: string): string {
 
 async function inspectInBothThreads(path: string) {
   const expected = inspectGitRepository(path);
-  const actual = await client.inspectGitRepositoryAsync(path);
+  const actual = await client.inspectGitRepositoryAsync(path, async () => true);
   return { actual, expected };
 }
 
@@ -139,6 +139,15 @@ describe("repository inspection worker", () => {
     writeFileSync(join(gitDirectory, "gitdir"), `${join(checkout, ".git")}\n`);
     writeFileSync(join(gitDirectory, "commondir"), "../..\n");
     writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/main\n");
+    const sent = vi.spyOn(Worker.prototype, "postMessage");
+    const denyCommon = vi.fn(async () => false);
+    try {
+      expect(await client.inspectGitRepositoryAsync(checkout, denyCommon)).toBeNull();
+      expect(denyCommon).toHaveBeenCalledExactlyOnceWith({ commonDirectory, workTree: checkout });
+      expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: checkout, approvedCommon: null }));
+    } finally {
+      sent.mockRestore();
+    }
     const { actual, expected } = await inspectInBothThreads(checkout);
     expect(expected).toMatchObject({ gitDirectory, commonDirectory, hasWorktreeAdministration: true });
     expect(actual).toEqual(expected);
@@ -249,7 +258,7 @@ describe("repository inspection worker", () => {
     try {
       const failure = await new Promise<unknown>((settle) => {
         worker.once("error", settle);
-        worker.once("online", () => worker.postMessage({ id: 0, cwd }));
+        worker.once("online", () => worker.postMessage({ id: 0, cwd, approvedCommon: null }));
         worker.once("message", (reply) => settle(reply));
       });
       expect(failure).toBeInstanceOf(Error);

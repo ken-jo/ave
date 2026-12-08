@@ -1,4 +1,10 @@
+export interface VerifiedInputHold {
+  isHeld(): boolean;
+  release(): void | Promise<void>;
+}
+
 export interface VerifiedNativePlan {
+  readonly holdInputs?: (() => Promise<VerifiedInputHold>) | undefined;
   readonly executable: string;
   readonly hostRead?: {
     readonly cwd: import("../shell-working-directory-identity.js").ShellWorkingDirectoryIdentity;

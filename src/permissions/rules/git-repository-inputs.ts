@@ -17,6 +17,11 @@ export interface GitRepositoryInputs {
   readonly remoteListingSupported?: true;
 }
 
+export interface GitRepositoryCommonCandidate {
+  readonly commonDirectory: string;
+  readonly workTree: string;
+}
+
 const MAX_METADATA_ENTRIES = 4096;
 const MAX_METADATA_DEPTH = 32;
 // Large control files (including packed refs) decline the verified read-only
@@ -147,16 +152,18 @@ function admitGitPaths(paths: readonly string[]): readonly string[] | undefined 
 }
 
 /** Bounded evidence for pre/post comparison; metadata is not atomically sealed. */
-export function inspectGitRepository(cwd: string): GitRepositoryInputs | null {
+export function inspectGitRepository(cwd: string): GitRepositoryInputs | null;
+export function inspectGitRepository(cwd: string, approvedCommon: string | null): GitRepositoryInputs | GitRepositoryCommonCandidate | null;
+export function inspectGitRepository(cwd: string, approvedCommon?: string | null): GitRepositoryInputs | GitRepositoryCommonCandidate | null {
   if (!isAbsolute(cwd) || cwd.includes("\0")) return null;
   try {
-    return withLocalityDecision(() => inspectRepositoryInDecision(cwd));
+    return withLocalityDecision(() => inspectRepositoryInDecision(cwd, approvedCommon));
   } catch {
     return null;
   }
 }
 
-function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
+function inspectRepositoryInDecision(cwd: string, approvedCommon: string | null | undefined): GitRepositoryInputs | GitRepositoryCommonCandidate | null {
   const nativeWindows = windowsObligationsApply();
   if (!nativeWindows && process.platform === "win32" && !areOrdinaryWindowsPaths([cwd])) return null;
   const workTree = nativeWindows ? admitGitPaths([cwd])?.[0] : realpathSync(cwd);
@@ -166,16 +173,20 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
     ? localFs.lstatBigint(admitRouteAncestor(provenanceRoute, path))
     : lstatSync(path, { bigint: true });
   const provenance: [string, string][] = [];
-  let ancestor = workTree;
-  for (let depth = 0; ; depth += 1) {
-    if (depth > MAX_METADATA_DEPTH) return null;
-    const stat = captureAncestor(ancestor);
-    if (stat === undefined || !stat.isDirectory() || stat.isSymbolicLink()) return null;
-    provenance.push([ancestor, metadataIdentity(stat)]);
-    const parent = dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
-  }
+  const recordAncestors = (directory: string): boolean => {
+    if (nativeWindows) provenanceRoute = ordinaryLocalRoute(directory);
+    let ancestor = directory;
+    for (let depth = 0; depth <= MAX_METADATA_DEPTH; depth += 1) {
+      const stat = captureAncestor(ancestor);
+      if (stat === undefined || !stat.isDirectory() || stat.isSymbolicLink()) return false;
+      provenance.push([ancestor, metadataIdentity(stat)]);
+      const parent = dirname(ancestor);
+      if (parent === ancestor) return true;
+      ancestor = parent;
+    }
+    return false;
+  };
+  if (!recordAncestors(workTree)) return null;
   const evidence: [string, string, string][] = [];
   const requestedGitDirectory = join(workTree, ".git");
   const marker = nativeWindows ? admitGitPaths([requestedGitDirectory])?.[0] : requestedGitDirectory;
@@ -184,10 +195,15 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
     ? localFs.lstatBigint(ordinaryLocalRoute(path).verdict) : lstatSync(path, { bigint: true });
   const markerStat = readStat(marker);
   if (!markerStat || markerStat.isSymbolicLink()) return null;
-  const linked = markerStat.isFile() && markerStat.nlink === 1n ? validateLinkedWorktreeGitdir(cwd) : undefined;
+  const linked = markerStat.isFile() && markerStat.nlink === 1n
+    ? validateLinkedWorktreeGitdir(cwd, approvedCommon === null ? { pointerChainOnly: true }
+      : approvedCommon === undefined ? undefined : { expectedCommon: approvedCommon }) : undefined;
   if (!markerStat.isDirectory() && !linked?.ok) return null;
   const gitDirectory = linked?.ok ? linked.gitdir : marker;
   const commonDirectory = linked?.ok ? linked.common : undefined;
+  if (commonDirectory !== undefined && approvedCommon === null) return { commonDirectory, workTree };
+  if (typeof approvedCommon === "string" && commonDirectory !== approvedCommon) return null;
+  if (commonDirectory !== undefined && !recordAncestors(gitDirectory)) return null;
   const metadataRoot = commonDirectory ?? gitDirectory;
   // The common walk covers the active gitdir as well as its siblings, under one budget.
   if (commonDirectory !== undefined && (nativeWindows ? admitGitPaths([metadataRoot])?.[0] !== metadataRoot
@@ -266,7 +282,7 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
   }
   if (!inspect(metadataRoot, "", 0)) return null;
   if (commonDirectory !== undefined) {
-    const checked = validateLinkedWorktreeGitdir(cwd);
+    const checked = validateLinkedWorktreeGitdir(cwd, { expectedCommon: commonDirectory });
     const currentMarker = readStat(marker);
     if (!checked.ok || checked.gitdir !== gitDirectory || checked.common !== commonDirectory
       || !currentMarker || metadataIdentity(currentMarker) !== markerIdentity) return null;
@@ -274,9 +290,8 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
   // Catch paths changed while another part of the bounded walk was inspected.
   // This is a consistency check, not a lock on later path opens.
   // A same-object rename and restore within one filesystem timestamp tick is indistinguishable.
-  if (nativeWindows) provenanceRoute = ordinaryLocalRoute(workTree);
   for (const [path, identity] of provenance) {
-    const stat = captureAncestor(path);
+    const stat = readStat(path);
     if (stat === undefined || metadataIdentity(stat) !== identity) return null;
   }
   for (const [relative, identity] of evidence) {

@@ -198,7 +198,7 @@ export function gitReadOnlyEnvironment(
   }
   return Object.assign(environment, {
     GIT_DIR: repository.gitDirectory,
-    ...(repository.commonDirectory === undefined ? {} : { GIT_COMMON_DIR: repository.commonDirectory }),
+    GIT_COMMON_DIR: repository.commonDirectory ?? repository.gitDirectory,
     GIT_WORK_TREE: repository.workTree,
     GIT_CEILING_DIRECTORIES: repository.workTree,
     GIT_DISCOVERY_ACROSS_FILESYSTEM: "0",

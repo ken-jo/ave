@@ -88,7 +88,7 @@ describe("owned child environment", () => {
   const repository = { gitDirectory: "/project/.git", workTree: "/project", referenceBackend: "files" as const };
   const indexFile = "/verified/install/.ave-readonly-index";
   const OWNED_ENVIRONMENT = {
-    GIT_DIR: "/project/.git", GIT_WORK_TREE: "/project", GIT_CEILING_DIRECTORIES: "/project",
+    GIT_DIR: "/project/.git", GIT_COMMON_DIR: "/project/.git", GIT_WORK_TREE: "/project", GIT_CEILING_DIRECTORIES: "/project",
     GIT_DISCOVERY_ACROSS_FILESYSTEM: "0", GIT_REFERENCE_BACKEND: "files", GIT_INDEX_FILE: indexFile, GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1",
     GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "",

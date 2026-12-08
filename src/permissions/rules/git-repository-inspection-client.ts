@@ -3,7 +3,7 @@ import { Worker } from "node:worker_threads";
 import { getHostResources } from "../../main/host-resources.js";
 import { mainDir } from "../../main/main-paths.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import type { GitRepositoryInputs } from "./git-repository-inputs.js";
+import type { GitRepositoryCommonCandidate, GitRepositoryInputs } from "./git-repository-inputs.js";
 
 /** Built next to main.js by scripts/build-main-esbuild.mjs and listed in MAIN_BUNDLE_ROOT_FILES. */
 export const GIT_REPOSITORY_INSPECTION_WORKER_FILE = "git-repository-inspection-worker.js";
@@ -13,10 +13,12 @@ export const MAX_PENDING_GIT_REPOSITORY_INSPECTIONS = 16;
 /** Why an inspection produced no evidence. Every reason is a refusal. */
 export type GitRepositoryInspectionRefusal = "queue-full" | "worker-unavailable" | "worker-entry-missing" | "worker-failed" | "malformed-reply" | "timeout";
 
+type InspectionResult = GitRepositoryInputs | GitRepositoryCommonCandidate | null;
+export type AuthorizeGitCommonDirectory = (candidate: GitRepositoryCommonCandidate) => Promise<boolean>;
 interface PendingInspection {
   readonly worker: Worker;
   readonly timer: NodeJS.Timeout;
-  readonly settle: (result: GitRepositoryInputs | null) => void;
+  readonly settle: (result: InspectionResult) => void;
 }
 
 let resident: Worker | undefined;
@@ -48,10 +50,11 @@ function retire(worker: Worker, reason: GitRepositoryInspectionRefusal): void {
   void worker.terminate();
 }
 
-function isInspectionResult(value: unknown): value is GitRepositoryInputs | null {
+function isInspectionResult(value: unknown): value is InspectionResult {
   if (value === null) return true;
   if (typeof value !== "object") return false;
   const result = value as Record<string, unknown>;
+  if (typeof result.commonDirectory === "string" && typeof result.workTree === "string" && Object.keys(result).length === 2) return true;
   return typeof result.gitDirectory === "string" && typeof result.workTree === "string"
     && result.referenceBackend === "files" && typeof result.stateFingerprint === "string"
     && (result.statusSupported === undefined || result.statusSupported === true)
@@ -104,7 +107,17 @@ function residentWorker(): Worker {
  * Bounded repository evidence without blocking the main thread: the synchronous
  * inspection runs unchanged in one resident worker. Any failure resolves to null.
  */
-export function inspectGitRepositoryAsync(cwd: string): Promise<GitRepositoryInputs | null> {
+export async function inspectGitRepositoryAsync(cwd: string, authorizeCommon?: AuthorizeGitCommonDirectory): Promise<GitRepositoryInputs | null> {
+  const result = await requestInspection(cwd, null);
+  if (result === null) return null;
+  if ("stateFingerprint" in result) return result.commonDirectory === undefined ? result : null;
+  if (!await authorizeCommon?.(result)) return null;
+  const checked = await requestInspection(cwd, result.commonDirectory);
+  return checked !== null && "stateFingerprint" in checked
+    && checked.commonDirectory === result.commonDirectory && checked.workTree === result.workTree ? checked : null;
+}
+
+function requestInspection(cwd: string, approvedCommon: string | null): Promise<InspectionResult> {
   if (pending.size >= MAX_PENDING_GIT_REPOSITORY_INSPECTIONS) {
     lastRefusal = "queue-full";
     return Promise.resolve(null);
@@ -131,7 +144,7 @@ export function inspectGitRepositoryAsync(cwd: string): Promise<GitRepositoryInp
     pending.set(id, { worker, timer, settle });
     worker.ref();
     try {
-      worker.postMessage({ id, cwd });
+      worker.postMessage({ id, cwd, approvedCommon });
     } catch {
       retire(worker, "worker-failed");
     }

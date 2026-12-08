@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import * as nodeFs from "node:fs";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -14,7 +14,7 @@ import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS
 import { isSupportedGitVersion } from "../rules/git-readonly-argv.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
 import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
-import { completeVerifiedShellRepositoryProbe, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution } from "../verified-shell-command.js";
+import { completeVerifiedShellRepositoryProbe, holdVerifiedShellInputs, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellResultRefusal } from "../verified-shell-command.js";
 
 // The DACL walk and its worker are covered by windows-installation-proof-client.test.ts; here the proof answers ready
 // for the real install so the owned recipe runs against the real Git for Windows.
@@ -184,6 +184,73 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     });
   });
 
+  it("reads only bounded pointer files when the linked common directory is outside every approved root", async () => {
+    const checkout = join(root, "linked");
+    fixtureGit(["worktree", "add", "--detach", checkout]);
+    const common = join(repo, ".git");
+    const admin = join(common, "worktrees", "linked");
+    vi.mocked(nodeFs.openSync).mockClear();
+    const result = await prepareVerifiedShellCommand({ command: "git log -n 3", dialect: "bash", cwd: checkout },
+      undefined, undefined, { canRead: paths => paths.every(({ physical }) => physical === checkout || physical.startsWith(checkout + sep)) });
+    expect(result).toBeUndefined();
+    const opened = vi.mocked(nodeFs.openSync).mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(common + sep));
+    expect(opened.sort()).toEqual([join(admin, "commondir"), join(admin, "gitdir")].sort());
+  });
+
+  it.each(["ordinary", "linked"])("rechecks %s metadata after installation validation and before repository access", async (layout) => {
+    const checkout = layout === "ordinary" ? repo : join(root, "linked");
+    if (layout === "linked") fixtureGit(["-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false", "worktree", "add", "--detach", checkout]);
+    const config = join(repo, ".git", "config");
+    const original = readFileSync(config, "utf8");
+    const changeConfig = () => writeFileSync(config, `${original}\n[branch "fixture"]\n`);
+    const lookup = vi.mocked(provenWindowsInstallation);
+    const installation = lookup.getMockImplementation();
+    if (!installation) throw new Error("Missing installation fixture");
+    let changeAtRevalidation = false;
+    await lookup.withImplementation(async candidates => {
+      const image = await installation(candidates);
+      return image?.executable === BASH ? { ...image, revalidate: async () => {
+        if (changeAtRevalidation) changeConfig();
+        return true;
+      } } : image;
+    }, async () => {
+      const hostRead = { canRead: () => true };
+      const log = { command: "git log -n 3", dialect: "bash" as const, cwd: checkout };
+      const status = { ...log, command: "git status" };
+      const logHandle = await prepareVerifiedShellCommand(log, undefined, undefined, hostRead);
+      const statusHandle = await prepareVerifiedShellCommand(status, undefined, undefined, hostRead);
+      expect(logHandle).toBeDefined();
+      expect(statusHandle).toBeDefined();
+      expect(await verifiedShellLaunchRefusal(logHandle, log)).toBeUndefined();
+      if (layout === "linked") {
+        const common = dirname(config);
+        const admin = join(common, "worktrees", "linked");
+        const hold = await holdVerifiedShellInputs(logHandle, log);
+        expect(hold?.isHeld()).toBe(true);
+        try {
+          expect(() => renameSync(admin, `${admin}-moved`)).toThrow();
+          expect(() => renameSync(common, `${common}-moved`)).toThrow();
+        } finally {
+          await hold?.release();
+        }
+      }
+
+      changeAtRevalidation = true;
+      vi.mocked(spawn).mockClear();
+      // Mutate during the probe's own launch validation. No repository-aware Git child starts.
+      expect(await completeVerifiedShellRepositoryProbe(statusHandle, () => true)).toBe(false);
+      expect(spawn).not.toHaveBeenCalledWith(BASH, expect.anything(), expect.anything());
+      expect(await verifiedShellResultRefusal(logHandle, log)).toMatch(/repository metadata changed/);
+
+      writeFileSync(config, original);
+      changeAtRevalidation = false;
+      const fresh = await prepareVerifiedShellCommand(log, undefined, undefined, hostRead);
+      expect(fresh).toBeDefined();
+      changeAtRevalidation = true;
+      expect(await verifiedShellLaunchRefusal(fresh, log)).toMatch(/repository metadata changed/);
+    });
+  });
+
   it("arms every canary for native Git under the same configuration", () => {
     const env = { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "home", ".config") };
     fixtureGit(["log", "-2"], env);
@@ -214,8 +281,9 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     const run = await launch("git log --oneline -n 1");
     expect(run.status, run.stderr).toBe(0);
     // Same image, owned argv and environment, asking Git where its settings come from.
-    const origins = spawnSync(BASH, ["--noprofile", "--norc", "-c", `'${GIT}' --git-dir='${hostFilesystemPath(join(repo, ".git"))}' config list --show-origin`],
-      { cwd: repo, encoding: "utf8", env: run.env }).stdout.split("\n").filter(Boolean).map(line => line.split("\t")[0]);
+    const origins = spawnSync(BASH, ["--noprofile", "--norc", "-c", `'${GIT}' --git-dir='${hostFilesystemPath(join(repo, ".git"))}' config list --show-origin --null`],
+      { cwd: repo, encoding: "utf8", env: run.env }).stdout.split("\0").filter((_, index) => index % 2 === 0)
+      .filter(Boolean).map(origin => origin.replaceAll("\\", "/"));
     expect(new Set(origins)).toEqual(new Set([`file:${hostFilesystemPath(join(repo, ".git", "config"))}`]));
     expect(fired()).toEqual([]);
   });
