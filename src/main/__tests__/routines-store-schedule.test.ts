@@ -125,6 +125,38 @@ describe("RoutinesScheduler — state changed during a scan", () => {
     return { opened, open };
   }
 
+  it("records paused misses before waiting for another routine's plugin check", withRoutinesStore(async ({ store }) => {
+    const start = Date.now();
+    const at = new Date(start + HOUR).toISOString();
+    const input = { ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "p", schedule: { at } } as const;
+    const pluginCheckStarted = gate();
+    const pluginCheck = gate();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(start);
+      await store.add({ ...input, scope: { pluginIds: { mode: "allow", ids: ["calendar"] }, forcedPluginIds: [], directories: [] } });
+      const paused = await store.add(input);
+      await store.pause(paused.id, "user");
+      vi.setSystemTime(start + HOUR);
+      const scheduler = new RoutinesScheduler(store, async () => {
+        pluginCheckStarted.open();
+        await pluginCheck.opened;
+        return ["calendar"];
+      });
+      const scan = scheduler.checkAndFire();
+      try {
+        await pluginCheckStarted.opened;
+        vi.setSystemTime(start);
+        expect((await store.resume(paused.id))?.missedAt).toBe(at);
+      } finally {
+        pluginCheck.open();
+        await scan;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  }));
+
   it("does not fire an item paused while the plugin check was in flight", withRoutinesStore(async ({ store }) => {
     const r = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session", schedule: { at: pastIso() }, prePrompt: "p",
       scope: { pluginIds: { mode: "allow", ids: ["calendar"] }, forcedPluginIds: [], directories: [] } });
@@ -438,7 +470,8 @@ describe("RoutinesStore — 대화에 연결", () => {
     writeFileSync(file, JSON.stringify(persisted));
     await store.load();
     const relinked = await store.edit(oneShot.id, { targetSessionId: "3d6a4adc-4ac3-43f4-a05a-2238f5eec649" });
-    expect(relinked?.oneShotSlotConsumed).toBe(true);
+    expect(relinked?.missedAt).toEqual(expect.any(String));
+    expect(relinked?.oneShotSlotConsumed).toBeUndefined();
     expect(relinked?.orphanedAt).toBeUndefined();
     expect(relinked?.targetSessionId).toBe("3d6a4adc-4ac3-43f4-a05a-2238f5eec649");
     const unlinked = await store.edit(daily.id, { targetSessionId: null });

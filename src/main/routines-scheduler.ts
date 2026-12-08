@@ -1,8 +1,9 @@
 // Cron schedules use wall-clock evaluation rather than advancing a stored timestamp; deduplicate each routine per minute.
 import type { RoutineFireOptions, RoutinesStore, RoutineRecord, TemplateRoutineFire } from "./routines-store.js";
-import { isOneShotSpent } from "../routines/schedule-advance.js";
+import { hasUnrecordedPausedOneShotMiss, isOneShotSpent } from "../routines/schedule-advance.js";
 import { matchesCron } from "../routines/cron-evaluator.js";
 import { createLogger } from "../lib/logger.js";
+import type { PowerMonitorLike } from "./idle-scheduler.js";
 const log = createLogger("ave");
 
 interface RoutineFiredEvent {
@@ -28,41 +29,51 @@ export class RoutinesScheduler {
   private readonly notificationHandlers = new Set<NotificationHandler>();
   private readonly templateRunHandlers = new Set<(event: TemplateRoutineFire) => void>();
   private inFlight = false;
+  private scanRequested = false;
   // routineId → firedAt of each LLM run in progress, so a view opened mid-run can show it without having seen the start event.
   private readonly runningRuns = new Map<string, string>();
 
   constructor(
     private readonly store: RoutinesStore,
     private readonly getInstalledPluginIds: () => Promise<readonly string[]>,
+    private readonly powerMonitor?: Pick<PowerMonitorLike, "on" | "removeListener">,
   ) {}
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => {
-      if (this.inFlight) return;
-      this.inFlight = true;
-      void this.checkAndFire().finally(() => {
-        this.inFlight = false;
-      });
-    }, POLL_INTERVAL_MS);
+    this.timer = setInterval(this.scanWhenIdle, POLL_INTERVAL_MS);
     if (typeof (this.timer as { unref?: () => void }).unref === "function") {
       (this.timer as { unref: () => void }).unref();
     }
-    // Run once immediately so routines past-due at boot fire without delay.
-    if (!this.inFlight) {
-      this.inFlight = true;
-      void this.checkAndFire().finally(() => {
-        this.inFlight = false;
-      });
-    }
+    this.powerMonitor?.on("resume", this.requestScan);
+    this.requestScan();
   }
 
   stop(): void {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+      this.scanRequested = false;
+      this.powerMonitor?.removeListener?.("resume", this.requestScan);
     }
   }
+
+  private readonly requestScan = (): void => {
+    this.scanRequested = true;
+    this.scanWhenIdle();
+  };
+
+  private readonly scanWhenIdle = (): void => {
+    if (this.inFlight) return;
+    this.scanRequested = false;
+    this.inFlight = true;
+    void this.checkAndFire()
+      .catch((err) => log.warn("routine scan error: %s", (err as Error).message))
+      .finally(() => {
+        this.inFlight = false;
+        if (this.scanRequested) this.scanWhenIdle();
+      });
+  };
 
   onLlmSession(handler: LlmSessionHandler): () => void {
     this.llmHandlers.add(handler);
@@ -87,6 +98,14 @@ onNotification(handler: NotificationHandler): () => void {
   async checkAndFire(): Promise<void> {
     const now = new Date();
     const active = this.store.listActive();
+    // If the clock rolls back before any scan or Resume observes the deadline, the miss is undetectable.
+    if (active.some((routine) => hasUnrecordedPausedOneShotMiss(routine, now.getTime()))) {
+      try {
+        await this.store.recordPausedOneShotMisses(now);
+      } catch (err) {
+        log.warn("could not record missed routines: %s", (err as Error).message);
+      }
+    }
     for (const routine of active) {
       try {
         const due = this.isDue(routine, now);

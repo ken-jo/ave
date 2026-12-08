@@ -9,6 +9,8 @@ import { homedir, platform } from "node:os";
 import { RoutinesStore, MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_CRON_EXPR_LENGTH, MAX_ROUTINE_SOURCE_LENGTH, MAX_ROUTINE_FAILURE_REASON_LENGTH } from "../routines-store.js";
 import { futureIso, pastIso, tempRoutinesStore } from "./routines-fixture.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
+import { listRoutineOccurrences } from "../../routines/occurrences.js";
+import { mintHostDecisionProof } from "../workflow-template-decision.js";
 
 withSourceHostResources();
 
@@ -423,10 +425,49 @@ describe("RoutinesStore v2 — LLM session sub-cap", () => {
 
       vi.setSystemTime(Date.parse(at));
       await expect(store.add(replacement)).resolves.toBeDefined();
+      expect(listRoutineOccurrences(store.list(), { from: start, to: Date.now() + 1, now: Date.now() }))
+        .toContainEqual({ routineId: oneShot.id, at, status: "missed" });
+      expect(store.list().find(({ id }) => id === oneShot.id)?.pausedAt).toBeDefined();
       const resumed = await store.resume(oneShot.id);
-      expect(resumed).toMatchObject({ oneShotSlotConsumed: true });
+      expect(resumed?.missedAt).toBe(at);
+      expect(resumed?.oneShotSlotConsumed).toBeUndefined();
       expect(resumed?.lastFiredAt).toBeUndefined();
       expect(await store.markFired(oneShot.id, [], { scheduled: true })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  }));
+
+  it("leaves existing routine records unchanged on admission and leaves the file unchanged on refusal", withRoutinesStore(async ({ store, dir }) => {
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(start);
+      const at = futureIso();
+      const llm = await store.add({ ...llmInput, schedule: { at } });
+      const notification = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "Reminder", schedule: { at } });
+      const template = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "template-run", title: "Workflow", schedule: { at } }, mintHostDecisionProof("local-desktop"));
+      for (const { id } of [llm, notification, template]) await store.pause(id, "user");
+      await addRecurringRoutines(store, MAX_LLM_SESSION_ROUTINES - 1);
+
+      vi.setSystemTime(Date.parse(at));
+      const file = join(dir, "routines.json");
+      const before = readFileSync(file, "utf8");
+      const replacement = { ...llmInput, schedule: { at: futureIso() } };
+      const added = await store.add(replacement);
+      const admitted = readFileSync(file, "utf8");
+      const oldRecords = JSON.parse(before).routines;
+      expect(JSON.stringify(JSON.parse(admitted).routines.slice(0, oldRecords.length))).toBe(JSON.stringify(oldRecords));
+      await expect(store.add(replacement)).rejects.toThrow(/LLM session routine cap/);
+      expect(readFileSync(file, "utf8")).toBe(admitted);
+
+      expect(await store.remove(added.id)).toBe(true);
+      for (let i = store.list().length; i < MAX_PERSISTED_ROUTINES; i++) {
+        await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "Reminder", schedule: { at } });
+      }
+      const full = readFileSync(file, "utf8");
+      await expect(store.add(replacement)).rejects.toThrow(/stored routine cap/);
+      expect(readFileSync(file, "utf8")).toBe(full);
     } finally {
       vi.useRealTimers();
     }
@@ -443,7 +484,7 @@ describe("RoutinesStore v2 — LLM session sub-cap", () => {
         await store.recordRunOutcome(oneShot.id, fired.lastFiredAt, { ok: false, kind: "error", reason: "briefing failed" });
       } else {
         await store.pause(oneShot.id, "user");
-        await expect(store.resume(oneShot.id)).resolves.toMatchObject({ oneShotSlotConsumed: true });
+        await expect(store.resume(oneShot.id)).resolves.toMatchObject({ missedAt: expect.any(String) });
       }
       const replacement = await store.add({ ...llmInput, schedule: { at: futureIso() } });
       const retained = store.list().find((routine) => routine.id === oneShot.id);
@@ -460,6 +501,7 @@ describe("RoutinesStore v2 — LLM session sub-cap", () => {
       expect(edited).toMatchObject(patch);
       expect(edited?.lastFiredAt).toBeUndefined();
       expect(edited?.oneShotSlotConsumed).toBeUndefined();
+      expect(edited?.missedAt).toBeUndefined();
       expect(edited?.resumedAt).toBeUndefined();
       await expect(store.add({ ...llmInput, schedule: { at: futureIso() } })).rejects.toThrow(/LLM session routine cap/);
     })(),

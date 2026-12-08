@@ -122,8 +122,10 @@ export interface RoutineRecord {
   scope?: RoutineScope;
   createdAt: string;
   lastFiredAt?: string;
-  /** Whether the current one-shot slot was missed or fired at or after its wall-clock due time. */
+  /** Whether a fire consumed the current one-shot slot. */
   oneShotSlotConsumed?: boolean;
+  /** When this one-shot was recorded as missed (ISO timestamp). */
+  missedAt?: string;
   /** Settled fires, including connected-chat turns without a dedicated session. Older records have no history. */
   runs?: RoutineRun[];
   /** Latest scheduled occurrence skipped: every named plugin was absent, or the connected chat was busy with another turn. */
@@ -150,8 +152,7 @@ export interface RoutineRecord {
   /** Pause is reversible, unlike dismissedAt: a paused item is never due and does not catch up when resumed. */
   pausedAt?: string;
   pausedBy?: RoutineActor | "schedule-breaker";
-  /** When the item was last resumed. If the clock moves back, a one-shot keeps the timestamp that records its miss
-   * so the grid can still show it at its scheduled time. */
+  /** When the item was last resumed. */
   resumedAt?: string;
   /** 대화에 연결: the chat a run enters as a turn instead of opening a new chat. Only an LLM item on a schedule has one. */
   targetSessionId?: string;

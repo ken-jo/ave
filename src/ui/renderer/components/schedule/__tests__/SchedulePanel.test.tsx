@@ -11,6 +11,7 @@ import type { RoutineOccurrence, RoutineRecord, RoutineRun } from "../../../../.
 import { applyInstalledContent, resetInstalledContentForTests } from "../../../installed-content.js";
 import type { AgentPluginRoutineTemplate } from "../../../../../shared/agent-plugin-routine-template.js";
 import { deferred } from "../../../../../__tests__/support/deferred.js";
+import { listRoutineOccurrences } from "../../../../../routines/occurrences.js";
 
 const NOW = new Date(2026, 10, 4, 11, 20);
 const at = (day: number, h: number, m = 0) => new Date(2026, 10, day, h, m).toISOString();
@@ -191,6 +192,26 @@ describe("SchedulePanel", () => {
     expect((within(popover).getByRole("button", { name: /지금 실행/ }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => { fireEvent.click(within(popover).getByRole("button", { name: /다시 시작/ })); });
     expect(api.resumeRoutine).toHaveBeenCalledWith("build");
+  });
+
+  it("keeps Resume and rescheduling available from the original slot of an overdue paused one-shot", async () => {
+    const state = { routines: [routine({ schedule: { at: at(3, 9) }, pausedAt: at(3, 8), pausedBy: "user" })] };
+    const api = makeApi(state);
+    api.listRoutineOccurrences.mockImplementation(async () => ({
+      ok: true,
+      occurrences: listRoutineOccurrences(state.routines, { from: Date.parse(at(2, 0)), to: Date.parse(at(9, 0)), now: NOW.getTime() }),
+      runs: [],
+      running: [],
+    }));
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    const chip = await view.findByTestId("schedule-chip");
+    expect(chip.dataset.status).toBe("missed");
+    fireEvent.click(chip);
+    const popover = within(await view.findByTestId("schedule-item-popover"));
+    expect(popover.getByRole("button", { name: "다시 시작" })).toBeEnabled();
+    fireEvent.change(popover.getByLabelText(t("routinePanel.dateLabel")), { target: { value: "2026-11-05" } });
+    await act(async () => { fireEvent.click(popover.getByRole("button", { name: "저장" })); });
+    expect(api.updateRoutine).toHaveBeenCalledWith("build", { schedule: { at: at(5, 9), repeat: { kind: "none" } } });
   });
 
   it("deletes at once with an undo toast; undo keeps it, otherwise it is removed when the panel closes", async () => {

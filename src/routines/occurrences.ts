@@ -1,7 +1,7 @@
-// Future occurrences of schedule items for the schedule panel's day, week and month grids. Expansion reuses the scheduler's own
-// next-fire arithmetic (advanceRepeatAt, the cron evaluator) so the grid never draws a time the scheduler would not fire.
+// Schedule projections for the day, week and month grids. Future times use the scheduler's next-fire arithmetic,
+// and missed one-shots stay at their original time so the user can act on them.
 import { MAX_OCCURRENCES_PER_ROUTINE, type RoutineOccurrence, type RoutineRecord } from "../shared/routines-types.js";
-import { advanceRepeatAt, isMissedWhilePaused, isOneShotSlotConsumed } from "./schedule-advance.js";
+import { advanceRepeatAt, isOneShotMissed, isOneShotSlotConsumed } from "./schedule-advance.js";
 import { parseCronExpression, nextCronFire } from "./cron-evaluator.js";
 
 
@@ -13,16 +13,17 @@ export interface OccurrenceRange {
   now: number;
 }
 
-// Only what is still ahead: past runs come from the item's sessions and lastFiredAt, not from projection.
+// Past runs come from the item's sessions and lastFiredAt. Projection only adds pending and missed occurrences.
 export function listRoutineOccurrences(records: readonly RoutineRecord[], range: OccurrenceRange): RoutineOccurrence[] {
   const out: RoutineOccurrence[] = [];
   const start = Math.max(range.from, range.now);
   for (const record of records) {
     if (record.dismissedAt || record.trigger !== "schedule" || !record.schedule) continue;
-    if (isMissedWhilePaused(record)) {
-      // Missed while paused: drawn where it was due, even in the past, so the user sees it and can run it now.
-      const missedAt = Date.parse(record.schedule.at!);
-      if (missedAt >= range.from && missedAt < range.to) out.push({ routineId: record.id, at: record.schedule.at!, status: "missed" });
+    const { at } = record.schedule;
+    if (at !== undefined && isOneShotMissed(record, range.now)) {
+      // Draw the miss where it was due so its controls stay accessible.
+      const due = Date.parse(at);
+      if (due >= range.from && due < range.to) out.push({ routineId: record.id, at, status: "missed" });
       continue;
     }
     const status = record.orphanedAt || record.chatDeletionStatus ? "orphaned" : record.pausedAt ? "paused" : "scheduled";

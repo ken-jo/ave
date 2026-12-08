@@ -53,26 +53,37 @@ export function isOneShotSlotConsumed(record: RoutineRecord): boolean {
 }
 
 /** A one-shot whose time passed while it was paused was missed; resuming does not catch it up. */
-export function isMissedWhilePaused(record: RoutineRecord, nowMs?: number): boolean {
+function isMissedWhilePaused(record: RoutineRecord): boolean {
   if (!isOneShot(record) || !record.schedule?.at) return false;
-  const at = Date.parse(record.schedule.at);
-  return at <= Date.parse(record.resumedAt ?? "") || (nowMs !== undefined && !!record.pausedAt && at <= nowMs);
+  return Date.parse(record.schedule.at) <= Date.parse(record.resumedAt ?? "");
+}
+
+function isOneShotOverdue(record: RoutineRecord, nowMs: number): boolean {
+  return isOneShot(record) && !isOneShotSlotConsumed(record) && Date.parse(record.schedule?.at ?? "") <= nowMs;
+}
+
+export function hasUnrecordedPausedOneShotMiss(record: RoutineRecord, nowMs: number): boolean {
+  return record.trigger === "schedule" && !!record.pausedAt && record.missedAt === undefined && isOneShotOverdue(record, nowMs);
+}
+
+export function isOneShotMissed(record: RoutineRecord, nowMs: number): boolean {
+  return (isOneShot(record) && record.missedAt !== undefined) || isMissedWhilePaused(record)
+    || hasUnrecordedPausedOneShotMiss(record, nowMs);
 }
 
 export function isOneShotSpent(record: RoutineRecord, nowMs: number): boolean {
-  return isOneShotSlotConsumed(record) || isMissedWhilePaused(record, nowMs);
+  return isOneShotSlotConsumed(record) || isOneShotMissed(record, nowMs);
 }
 
-/** Keep the miss across clock changes without creating a fire or changing its history. */
-export function rememberMissedOneShot(record: RoutineRecord, nowMs: number): void {
-  if (isMissedWhilePaused(record, nowMs)) record.oneShotSlotConsumed = true;
+export function recordScheduleMiss(record: RoutineRecord, now: string): boolean {
+  if (record.missedAt !== undefined || !(isMissedWhilePaused(record) || isOneShotOverdue(record, Date.parse(now)))) return false;
+  record.missedAt = now;
+  return true;
 }
 
-/** Preserve the timestamp that displays an existing miss if the clock has moved back. */
 export function recordScheduleResume(record: RoutineRecord, now: string): void {
-  const nowMs = Date.parse(now);
-  if (!isMissedWhilePaused(record) || nowMs >= Date.parse(record.resumedAt ?? "")) record.resumedAt = now;
-  rememberMissedOneShot(record, nowMs);
+  recordScheduleMiss(record, now);
+  record.resumedAt = now;
 }
 
 const REPEAT_KINDS = new Set(["none", "daily", "weekly", "monthly", "interval", "cron"]);

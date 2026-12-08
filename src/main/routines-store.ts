@@ -11,7 +11,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
 import { isValidPluginId } from "../plugins/public-contract.js";
-import { advanceRepeatAt, isOneShot, isOneShotSlotConsumed, isOneShotSpent, isRoutineScheduleShape, recordScheduleResume, rememberMissedOneShot, scheduleIdentity } from "../routines/schedule-advance.js";
+import { advanceRepeatAt, hasUnrecordedPausedOneShotMiss, isOneShot, isOneShotSlotConsumed, isOneShotSpent, isRoutineScheduleShape, recordScheduleMiss, recordScheduleResume, scheduleIdentity } from "../routines/schedule-advance.js";
 import { projectRootEquals } from "../shared/project-identity.js";
 import { assertHostDecisionProof, type HostDecisionProof } from "./workflow-template-decision.js";
 import type { ScheduleAttachment, TemplateScope, WorkflowTemplate } from "../shared/workflow-template-types.js";
@@ -132,6 +132,11 @@ function isValidRecord(r: unknown): r is StoredRoutine {
   if (x.lastFiredMinuteUTC !== undefined && typeof x.lastFiredMinuteUTC !== "string") return false;
   if (x.lastFiredAt !== undefined && typeof x.lastFiredAt !== "string") return false;
   if (x.oneShotSlotConsumed !== undefined && typeof x.oneShotSlotConsumed !== "boolean") return false;
+  if (x.missedAt !== undefined) {
+    if (typeof x.missedAt !== "string") return false;
+    const missedAt = Date.parse(x.missedAt);
+    if (!Number.isFinite(missedAt) || new Date(missedAt).toISOString() !== x.missedAt) return false;
+  }
   if (x.lastSkippedReason !== undefined && x.lastSkippedReason !== "plugins-missing" && x.lastSkippedReason !== "chat-busy") return false;
   if (x.lastSkippedMinuteUTC !== undefined && typeof x.lastSkippedMinuteUTC !== "string") return false;
   if (x.needsAttention !== undefined) {
@@ -300,13 +305,10 @@ function isLiveLlmRoutine(routine: RoutineRecord, nowMs: number): boolean {
     && (routine.trigger !== "schedule" || !isOneShotSpent(routine, nowMs));
 }
 
-function admitLiveLlmRoutine(file: RoutinesFile, nowMs: number, excludeId?: string): void {
-  const others = file.routines.filter((routine) => routine.id !== excludeId);
-  if (others.filter((routine) => isLiveLlmRoutine(routine, nowMs)).length >= MAX_LLM_SESSION_ROUTINES) {
+function admitLiveLlmRoutine(routines: readonly RoutineRecord[], nowMs: number, excludeId?: string): void {
+  if (routines.filter((routine) => routine.id !== excludeId && isLiveLlmRoutine(routine, nowMs)).length >= MAX_LLM_SESSION_ROUTINES) {
     throw new Error(LLM_ROUTINE_CAP_ERROR);
   }
-  // Persist misses observed by admission with the incoming slot, so a clock change cannot reclaim one.
-  for (const routine of others) rememberMissedOneShot(routine, nowMs);
 }
 
 export interface RoutineChatDelivery {
@@ -897,7 +899,7 @@ export class RoutinesStore {
       if (record.targetSessionId) this.assertChatLinkable(file, record.targetSessionId);
       const nowMs = Date.now();
       // Only remaining automatic fires count toward the model-loop limit. Edits that add an automatic fire check the same limit.
-      if (isLiveLlmRoutine(record, nowMs)) admitLiveLlmRoutine(file, nowMs);
+      if (isLiveLlmRoutine(record, nowMs)) admitLiveLlmRoutine(file.routines, nowMs);
       if (file.routines.length >= MAX_PERSISTED_ROUTINES) {
         throw new Error(
           `RoutinesStore.add: stored routine cap reached (${MAX_PERSISTED_ROUTINES}); remove a stored routine first`,
@@ -1149,6 +1151,7 @@ export class RoutinesStore {
       if (patch.schedule !== undefined && scheduleIdentity(schedule) !== scheduleIdentity(r.schedule)) {
         next.schedule = schedule;
         delete next.oneShotSlotConsumed;
+        delete next.missedAt;
         delete next.lastFiredMinuteUTC;
         delete next.lastSkippedMinuteUTC;
         delete next.lastSkippedReason;
@@ -1171,9 +1174,8 @@ export class RoutinesStore {
         }
       }
       if (isLiveLlmRoutine(next, nowMs) && !isLiveLlmRoutine(r, nowMs)) {
-        admitLiveLlmRoutine(file, nowMs, id);
+        admitLiveLlmRoutine(file.routines, nowMs, id);
       }
-      rememberMissedOneShot(next, nowMs);
       return next;
     }, { skipDismissed: true });
   }
@@ -1339,6 +1341,21 @@ export class RoutinesStore {
     return this.mutate(id, r => pauseRoutine(r, by), { skipDismissed: true });
   }
 
+  async recordPausedOneShotMisses(observedAt: Date): Promise<void> {
+    if (!this.loaded) await this.load();
+    const nowMs = observedAt.getTime();
+    const now = observedAt.toISOString();
+    await withInProcessFileQueue(this.filePath, async () => {
+      const file = await readFileOrEmpty(this.filePath);
+      let changed = false;
+      for (const routine of file.routines) {
+        if (routine.dismissedAt || !hasUnrecordedPausedOneShotMiss(routine, nowMs)) continue;
+        if (recordScheduleMiss(routine, now)) changed = true;
+      }
+      if (changed) await this.persist(file);
+    });
+  }
+
   // Resuming does not replay what was paused: a repeating item's next fire moves past now, and a one-shot whose time passed is
   // missed until the user runs it now or gives it a new time.
   async resume(id: string): Promise<RoutineRecord | null> {
@@ -1419,7 +1436,7 @@ export class RoutinesStore {
       }
       const firedAt = nextRoutineFireTime(r, nowMs);
       if (r.schedule?.at !== undefined && isOneShot(r)) {
-        r.oneShotSlotConsumed = isOneShotSlotConsumed(r) || nowMs >= Date.parse(r.schedule.at);
+        r.oneShotSlotConsumed = isOneShotSpent(r, nowMs) || nowMs >= Date.parse(r.schedule.at);
       }
       r.lastFiredAt = firedAt;
       if (r.trigger === "schedule" && r.execution === "llm-session" && !r.targetSessionId) {
@@ -1450,7 +1467,7 @@ export class RoutinesStore {
       if (r.pausedAt || r.orphanedAt || isAttachedToDeletingChat(file, r) || (r.dismissedAt && (scheduled || !r.targetSessionId))) return false;
       if (expectedChatId !== undefined && r.targetSessionId !== expectedChatId) return false;
       if (minuteUTC !== undefined && r.lastSkippedMinuteUTC === minuteUTC) return false;
-      if (scheduled && isOneShot(r) && r.lastSkippedReason === "plugins-missing") return false;
+      if (scheduled && (isOneShotSpent(r, Date.now()) || (isOneShot(r) && r.lastSkippedReason === "plugins-missing"))) return false;
       firedAt = nextRoutineFireTime(r, Date.parse(now));
       r.lastSkippedReason = "plugins-missing";
       r.needsAttention = { missingPluginIds: [...missingPluginIds] };

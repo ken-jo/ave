@@ -52,6 +52,7 @@ describe("listRoutineOccurrences", () => {
       record({ id: "dismissed", dismissedAt: "2026-11-03T00:00:00.000Z", schedule: { at: "2026-11-05T09:00:00.000Z" } }),
       record({ id: "shutdown", trigger: "shutdown" }),
       record({ id: "fired", lastFiredAt: "2026-11-03T00:00:00.000Z", schedule: { at: "2026-11-03T00:00:00.000Z" } }),
+      record({ id: "fired-and-paused", oneShotSlotConsumed: true, pausedAt: "2026-11-03T01:00:00.000Z", pausedBy: "user", schedule: { at: "2026-11-03T00:00:00.000Z" } }),
     ], { from: FROM, to: TO, now: NOW });
     expect(occ).toEqual([{ routineId: "paused", at: "2026-11-05T09:00:00.000Z", status: "paused" }]);
   });
@@ -65,6 +66,16 @@ describe("listRoutineOccurrences", () => {
   it("draws a one-shot missed while paused at its time, even in the past", () => {
     const occ = listRoutineOccurrences([record({ schedule: { at: "2026-11-03T00:00:00.000Z" }, resumedAt: "2026-11-04T00:00:00.000Z" })], { from: FROM, to: TO, now: NOW });
     expect(occ).toEqual([{ routineId: "r1", at: "2026-11-03T00:00:00.000Z", status: "missed" }]);
+  });
+
+  it("uses the recorded miss when the clock and the latest resume are before the one-shot's time", () => {
+    const at = "2026-11-05T09:00:00.000Z";
+    const occ = listRoutineOccurrences([record({
+      schedule: { at },
+      missedAt: "2026-11-05T09:01:00.000Z",
+      resumedAt: new Date(NOW).toISOString(),
+    })], { from: FROM, to: TO, now: NOW });
+    expect(occ).toEqual([{ routineId: "r1", at, status: "missed" }]);
   });
 
   it("bounds a one-minute interval", () => {
