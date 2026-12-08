@@ -51,6 +51,7 @@ export function WorkflowStageEvidence({ stage, stageName, retry }: {
     <div className="space-y-3">
       {stage.blocked && <p className="text-destructive">{t(`workflowTemplates.stageBlock.${stage.blocked.reason ?? stage.blocked.code}`)}</p>}
       {stage.failureReason && <p className="text-destructive">{t(stage.failureReason)}</p>}
+      {stage.gitLfsScanWarning && <p>{t(stage.gitLfsScanWarning)}</p>}
       {!!stage.toolchainReadRoots?.length && <section className="space-y-1">
         <h4 className="font-semibold">{t("workflowTemplates.toolchainReadRoots")}</h4>
         <ul className="list-disc pl-5">{[...new Set(stage.toolchainReadRoots)].map(root =>

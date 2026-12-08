@@ -35,75 +35,145 @@ const REVISION_QUERIES = new Set([
   "--show-toplevel", "--show-prefix", "--git-dir", "--absolute-git-dir",
   "--is-inside-work-tree", "--is-bare-repository",
 ]);
-const DIFF_OUTPUTS = new Set(["--name-only", "--name-status", "--raw"]);
+const DIFF_OUTPUTS = new Set(["--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--raw"]);
 const ENVIRONMENT_SELECTORS = /^(?:GIT_.*|PAGER|MANPAGER|LESS|LV|LD_.*|DYLD_.*|_RLD.*|LDR_.*|LIBPATH|SHLIB_PATH|GCONV_PATH|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|BASH_FUNC_.*|CDPATH|IFS|NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|NODE_USE_ENV_PROXY|PYTHON.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|SSH_ASKPASS|SSH_ASKPASS_REQUIRE|SSH_AUTH_SOCK|SSLKEYLOGFILE)$/i;
 
 function isRevision(value: string): boolean {
-  const match = /^([A-Za-z0-9_][A-Za-z0-9_./-]*)(?:(?:~|\^)[0-9]+)*$/.exec(value);
-  if (match === null) return false;
+  const match = /^([A-Za-z0-9_][A-Za-z0-9_./-]*)(?:[~^][0-9]*)*$/.exec(value);
+  if (match === null || match[0] !== value) return false;
   const name = match[1]!;
   return !name.includes("..") && name.split("/").every((part) =>
     /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part) && !part.endsWith(".") && !part.endsWith(".lock"));
 }
 
 function isRevisionRange(value: string): boolean {
-  if (isRevision(value)) return true;
   const parts = value.split(/\.{2,3}/);
   return parts.length === 2 && parts.every(isRevision) && !value.includes("....");
 }
 
-function historyArguments(command: "log" | "show", args: readonly string[]): readonly string[] | null {
-  let revision: string | undefined;
+function historyOperands(command: "log" | "show", args: readonly string[]) {
+  let revision: { index: number; value: string } | undefined;
   let count: string | undefined;
   let oneline = false;
   let noPatch = false;
+  let stat = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg === "--no-patch" && !noPatch) {
       noPatch = true;
     } else if (arg === "--oneline" && !oneline) {
       oneline = true;
+    } else if (command === "show" && arg === "--stat" && !stat) {
+      stat = true;
     } else if (command === "log" && (arg === "-n" || arg === "--max-count" || arg.startsWith("--max-count="))) {
       if (count !== undefined) return null;
       const value = arg.startsWith("--max-count=") ? arg.slice("--max-count=".length) : args[++index];
       if (value === undefined || !/^(?:0|[1-9][0-9]{0,5})$/.test(value)) return null;
       count = value;
-    } else if (revision === undefined && (command === "log" ? isRevisionRange(arg) : isRevision(arg))) {
-      revision = arg;
+    } else if (revision === undefined && (isRevision(arg) || (command === "log" && isRevisionRange(arg)))) {
+      revision = { index, value: arg };
     } else {
       return null;
     }
   }
-  if (command === "show" && !noPatch) return null;
-  return [command, ...DIFF_ARGUMENTS, "--no-show-signature", "--no-patch", "--no-use-mailmap",
+  return { revision, count, oneline, noPatch, stat };
+}
+
+function historyArguments(command: "log" | "show", args: readonly string[]): readonly string[] | null {
+  const operands = historyOperands(command, args);
+  if (operands === null) return null;
+  const { revision, count, oneline, noPatch, stat } = operands;
+  if (command === "show" && ((!noPatch && revision === undefined) || (noPatch && stat))) return null;
+  const output = command === "log" || noPatch ? "--no-patch" : stat ? "--stat" : "--patch";
+  const attributeSource = revision !== undefined && output !== "--no-patch" ? [`--attr-source=${revision.value}`] : [];
+  return [...attributeSource, command,
+    ...(output === "--patch" ? ["--src-prefix=a/", "--dst-prefix=b/"] : []),
+    ...DIFF_ARGUMENTS, "--no-show-signature", output, "--no-use-mailmap",
     "--no-notes", "--no-decorate", "--date=default", "--encoding=UTF-8",
     ...(oneline ? ["--format=oneline", "--abbrev-commit"] : ["--format=medium"]),
-    ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revision === undefined ? [] : [revision]), "--"];
+    ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revision === undefined ? [] : [revision.value]), "--"];
+}
+
+function differenceOperands(args: readonly string[]) {
+  const outputs = new Set<string>();
+  const revisions: { index: number; value: string }[] = [];
+  let range = false;
+  for (const [index, arg] of args.entries()) {
+    if (DIFF_OUTPUTS.has(arg) && !outputs.has(arg)) {
+      outputs.add(arg);
+    } else if (!range && isRevision(arg) && revisions.length < 2) {
+      revisions.push({ index, value: arg });
+    } else if (revisions.length === 0 && isRevisionRange(arg)) {
+      revisions.push({ index, value: arg });
+      range = true;
+    } else {
+      return null;
+    }
+  }
+  return { outputs, revisions, range };
+}
+
+export function isStageWorktreeGitRead(argv: readonly string[]): boolean {
+  if (argv[0] !== "git") return false;
+  if (argv[1] === "diff" && argv[2] === "--name-status") {
+    const operands = differenceOperands(argv.slice(2));
+    return operands !== null && !operands.range && operands.revisions.length === 2
+      && operands.outputs.size === 1 && operands.outputs.has("--name-status");
+  }
+  return argv.length === 2 && argv[1] === "status"
+    || argv.length === 4 && argv[1] === "show" && argv[2] === "--no-patch" && argv[3] === "HEAD"
+    || argv.length === 4 && argv[1] === "log" && argv[2] === "-n" && argv[3] === "3";
 }
 
 function differenceArguments(args: readonly string[]): readonly string[] | null {
-  let output: string | undefined;
-  const revisions: string[] = [];
-  for (const arg of args) {
-    if (DIFF_OUTPUTS.has(arg) && output === undefined) {
-      output = arg;
-    } else if (isRevision(arg) && revisions.length < 2) {
-      revisions.push(arg);
-    } else {
-      return null;
-    }
-  }
+  const operands = differenceOperands(args);
+  if (operands === null) return null;
+  const { outputs, revisions, range } = operands;
+  const rightOperand = revisions.at(-1);
   // Index reads can update shared-index timestamps; worktree reads can run clean filters.
-  if (output === undefined || revisions.length !== 2) return null;
-  return ["diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, output, ...revisions, "--"];
+  if (rightOperand === undefined || outputs.size === 0 || (!range && revisions.length !== 2)) return null;
+  if (outputs.has("--raw") && (range || outputs.size > 1)) return null;
+  // The range form needs native merge-base semantics for three-dot comparisons.
+  const command = range ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
+  const [, rightRevision = rightOperand.value] = rightOperand.value.split(/\.{2,3}/);
+  // Verified repositories use the default object format. Native range parsing can prefer
+  // a commit while attribute lookup interprets the same short ID as an ambiguous tree-ish.
+  if (range && /^[a-f0-9]{4,39}$/i.test(rightRevision)) return null;
+  return [`--attr-source=${rightRevision}`, ...command, ...DIFF_ARGUMENTS, ...outputs, ...revisions.map(revision => revision.value), "--"];
+}
+
+function verifiedRevisionIndex(args: readonly string[]): number | undefined {
+  const index = args[1] === "--quiet" ? 2 : 1;
+  const value = args[index];
+  return args[0] === "--verify" && args.length === index + 1 && value !== undefined && isRevision(value) ? index : undefined;
 }
 
 function revisionArguments(args: readonly string[]): readonly string[] | null {
   if (args.length === 1 && REVISION_QUERIES.has(args[0]!)) return ["rev-parse", ...args];
-  if (args[0] !== "--verify") return null;
-  const quiet = args[1] === "--quiet";
-  if (args.length !== (quiet ? 3 : 2) || !isRevision(args[quiet ? 2 : 1]!)) return null;
-  return ["rev-parse", ...args];
+  return verifiedRevisionIndex(args) === undefined ? null : ["rev-parse", ...args];
+}
+
+/** Indices in the original argv, including the executable and subcommand. */
+export function gitRevisionOperandIndices(argv: readonly string[]): ReadonlySet<number> {
+  if (argv[0] !== "git") return new Set();
+  const separator = argv.indexOf("--", 2);
+  const args = argv.slice(2, separator === -1 ? undefined : separator);
+  const command = argv[1];
+  if (command === "diff") {
+    return new Set(differenceOperands(args)?.revisions.map(revision => revision.index + 2));
+  }
+  const index = command === "log" || command === "show" ? historyOperands(command, args)?.revision?.index
+    : command === "rev-parse" ? verifiedRevisionIndex(args) : undefined;
+  return new Set(index === undefined ? [] : [index + 2]);
+}
+
+/** An embedded tilde is literal in a bare revision, even though generic rule words reject it. */
+export function literalGitRevisionArgv(argv: (string | undefined)[], bareWords: readonly (string | undefined)[]): (string | undefined)[] {
+  if (argv[0] !== "git" || !argv.includes(undefined)) return argv;
+  const recovered = argv.map((word, index) => word ?? bareWords[index]);
+  if (!recovered.every((word): word is string => word !== undefined) || readOnlyGitArguments(recovered, true) === null) return argv;
+  const revisions = gitRevisionOperandIndices(recovered);
+  return argv.every((word, index) => word !== undefined || revisions.has(index)) ? recovered : argv;
 }
 
 function branchArguments(args: readonly string[]): readonly string[] | null {
@@ -189,7 +259,7 @@ export function gitReadOnlyGlobalArguments(hooksPath: string): readonly string[]
 /** Repository identity is supplied only by the host's metadata inspection. */
 export function gitReadOnlyEnvironment(
   base: Readonly<Record<string, string>>,
-  repository: { readonly gitDirectory: string; readonly workTree: string; readonly referenceBackend: "files" },
+  repository: { readonly gitDirectory: string; readonly commonDirectory?: string; readonly workTree: string; readonly referenceBackend: "files" },
   indexFile: string,
 ): Record<string, string> {
   const environment: Record<string, string> = {};
@@ -198,6 +268,7 @@ export function gitReadOnlyEnvironment(
   }
   return Object.assign(environment, {
     GIT_DIR: repository.gitDirectory,
+    GIT_COMMON_DIR: repository.commonDirectory ?? repository.gitDirectory,
     GIT_WORK_TREE: repository.workTree,
     GIT_CEILING_DIRECTORIES: repository.workTree,
     GIT_DISCOVERY_ACROSS_FILESYSTEM: "0",

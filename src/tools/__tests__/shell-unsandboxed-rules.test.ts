@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import * as hostGit from "../../shared/host-git-executable.js";
 import { isSupportedGitVersion } from "../../permissions/rules/git-readonly-argv.js";
 import * as gitInspector from "../../permissions/rules/git-repository-inspection-client.js";
+import { inProcessRepositoryInspectionModule } from "../../__tests__/support/in-process-repository-inspection.js";
 import { inspectGitRepository } from "../../permissions/rules/git-repository-inputs.js";
 import { inspectGitStatusIndex } from "../../permissions/rules/git-status-inputs.js";
 import { join } from "node:path";
@@ -1094,6 +1095,74 @@ describe("headless saved shell rules", () => {
   });
 });
 
+function mockNativeGitResolver(git: string) {
+  // Use the native engine even when its installed path cannot qualify as a protected production candidate.
+  const resolveOriginalGit = hostGit.resolveHostGit;
+  function resolveFixtureGit(policy: "verified"): Promise<string | null>;
+  function resolveFixtureGit(policy: { packaged: boolean }): ReturnType<typeof hostGit.resolveHostGit>;
+  function resolveFixtureGit(policy: "verified" | { packaged: boolean }): Promise<string | null> | ReturnType<typeof hostGit.resolveHostGit> {
+    return policy === "verified" ? Promise.resolve(git) : resolveOriginalGit(policy);
+  }
+  return vi.spyOn(hostGit, "resolveHostGit").mockImplementation(resolveFixtureGit);
+}
+
+it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
+  "releases the native verified Git child for the main checkout and keeps the card for a same-root linked checkout",
+  async ({ skip, onTestFinished }) => {
+    if (!isSupportedGitVersion(execFileSync("git", ["--version"], { encoding: "utf8" }))) {
+      return skip("Native Git is below the recipe version floor");
+    }
+    const git = realpathSync(execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim());
+    const resolver = mockNativeGitResolver(git);
+    // Run the real repository walk in this thread so it shares the fixture filesystem setup.
+    const inspection = (await inProcessRepositoryInspectionModule()).inspectGitRepositoryAsync;
+    const inspector = vi.spyOn(gitInspector, "inspectGitRepositoryAsync").mockImplementation(inspection);
+    dir = realpathSync(dir);
+    stabilizeFixtureAncestorStats(dir);
+    const dispatch = shellPermit.withHostShellExecutionHandoff;
+    const released = vi.fn();
+    const handoff = vi.spyOn(shellPermit, "withHostShellExecutionHandoff").mockImplementation((authorization, launch, prepare, validate) =>
+      dispatch(authorization, hold => {
+        released();
+        return launch(hold);
+      }, prepare, validate));
+    onTestFinished(() => {
+      handoff.mockRestore();
+      inspector.mockRestore();
+      resolver.mockRestore();
+      vi.mocked(lstatSync).mockRestore();
+    });
+
+    const main = join(dir, "source", "repo");
+    const checkouts = join(dir, "checkouts");
+    const linked = join(checkouts, "topic");
+    mkdirSync(main, { recursive: true });
+    mkdirSync(checkouts);
+    const gitInMain = (...args: string[]) => execFileSync(git, args, {
+      cwd: main, env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+    gitInMain("init", "--quiet", "--template=");
+    gitInMain("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit",
+      "--quiet", "--allow-empty", "-m", "linked worktree fixture");
+    gitInMain("worktree", "add", "--quiet", "--detach", linked, "HEAD");
+    const read = (cwd: string) => run({ substrate: "sandbox-off", rules: [], cwd, command: "git log -n 3",
+      executionMode: "default", answer: "deny-once" });
+
+    const ordinary = await read(main);
+    expect(ordinary.decision).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
+    expect(ordinary.cards).toHaveLength(0);
+    expect(ordinary.result.content).toContain("linked worktree fixture");
+    expect(released).toHaveBeenCalledTimes(1);
+
+    released.mockClear();
+    const candidate = await read(linked);
+    expect(released).not.toHaveBeenCalled();
+    expect(candidate.decision).toMatchObject({ decision: "ask" });
+    expect(candidate.cards).toHaveLength(1);
+    expect(candidate.execute).not.toHaveBeenCalled();
+  },
+);
+
 describe.skipIf(process.platform !== "darwin")("verified local reads through the native host shell", () => {
   it.each([
     { substrate: "sandbox-off", conversationHost: false },
@@ -1158,14 +1227,7 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
       return skip("Native Git is below the recipe version floor");
     }
     const git = realpathSync(execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim());
-    // Use the native engine even when its installed path cannot qualify as a protected production candidate.
-    const resolveOriginalGit = hostGit.resolveHostGit;
-    function resolveFixtureGit(policy: "verified"): Promise<string | null>;
-    function resolveFixtureGit(policy: { packaged: boolean }): ReturnType<typeof hostGit.resolveHostGit>;
-    function resolveFixtureGit(policy: "verified" | { packaged: boolean }): Promise<string | null> | ReturnType<typeof hostGit.resolveHostGit> {
-      return policy === "verified" ? Promise.resolve(git) : resolveOriginalGit(policy);
-    }
-    const resolver = vi.spyOn(hostGit, "resolveHostGit").mockImplementation(resolveFixtureGit);
+    const resolver = mockNativeGitResolver(git);
     stabilizeFixtureAncestorStats(dir);
     const inspector = vi.spyOn(gitInspector, "inspectGitRepositoryAsync").mockImplementation(async cwd => inspectGitRepository(cwd));
     onTestFinished(() => {

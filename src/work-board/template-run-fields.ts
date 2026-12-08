@@ -1,7 +1,7 @@
 import { isRecord } from "../shared/is-record.js";
 import { canonicalWorkflowJson } from "../shared/workflow-template-output.js";
 import { isWorktreeSeedFailure } from "../shared/worktree-seed-failure.js";
-import { ISOLATION_UNPROVEN_REASONS, MAX_STAGE_TOOLCHAIN_ROOTS, STAGE_TOOL_CALLS_REFUSED, type IsolationUnproven, type WorkflowRunRecord } from "../shared/workflow-template-types.js";
+import { GIT_LFS_SCAN_WARNING, ISOLATION_UNPROVEN_REASONS, MAX_STAGE_TOOLCHAIN_ROOTS, STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS, type IsolationUnproven, type WorkflowRunRecord } from "../shared/workflow-template-types.js";
 import { hasTemplateKeys, parseRequestedOutputDecl, isGraphHash, isStageId, isTemplateId, isTemplateVersion, isWorkspaceGlob, requireTemplate, WorkflowTemplateError } from "./template-graph.js";
 import { MAX_LANE_DENIALS_PER_STAGE } from "./workflow/run-budget.js";
 const STAGE_STATUSES = ["waiting", "running", "awaiting_gate", "passed", "failed", "cancelled", "rejected"];
@@ -21,7 +21,9 @@ function workspace(value: unknown, run: boolean): boolean {
   if (!isRecord(value) || !["git", "folder"].includes(value.kind as string) || !text(value[run ? "runRoot" : "root"])) return false;
   return optional(value, "baseCommit", v => text(v, 128)) && (run
     ? optional(value, "branch", v => text(v, 256)) && optional(value, "outputDir", text)
-    : optional(value, "sealCommit", v => text(v, 128)) && optional(value, "manifest", files));
+    : optional(value, "sealCommit", v => text(v, 128)) && optional(value, "manifest", files)
+      && optional(value, "gitLfsPointerFiles", flag => flag === true && value.kind === "git")
+      && optional(value, "gitLfsScanWarning", warning => warning === GIT_LFS_SCAN_WARNING && value.kind === "git" && value.gitLfsPointerFiles === undefined));
 }
 function requestedOutput(value: unknown): boolean {
   if (!isRecord(value) || !isTemplateId(value.id) || !isRecord(value.decl) || typeof value.summary !== "string" || value.summary.length > 400 || typeof value.args !== "string" || Buffer.byteLength(value.args, "utf8") > 32 * 1024) return false;
@@ -57,7 +59,9 @@ function validStage(value: unknown): boolean {
   if (typeof value.output === "string" && value.output.length > 48_000) throw new WorkflowTemplateError("invalid-template-run", "Stage output exceeds 48000 characters");
   if (!optional(value, "resultHash", isGraphHash) || "outputHash" in value) return false;
   if (!optional(value, "failure", v => ["error", "gate", "interrupted", "denied-tool", "workspace-lost", "workspace-revoked", "budget", "seed"].includes(v as string))
-    || !optional(value, "failureReason", v => v === STAGE_TOOL_CALLS_REFUSED && value.status === "failed" && value.failure === "error")
+    || !optional(value, "failureReason", v => value.status === "failed" && (
+      (v === STAGE_TOOL_CALLS_REFUSED && value.failure === "error")
+      || WORKSPACE_REFUSALS.some(code => v === `reasonCodes.${code}` && value.failure === (code.startsWith("seed") ? "seed" : "error"))))
     || !optional(value, "taint", v => v === "file-content" || v === "agent-message") || !optional(value, "workspace", v => workspace(v, false))
     || !optional(value, "blocked", v => isRecord(v) && ["envelope-missing", "isolation-unproven", "lane-unavailable"].includes(v.code as string) && timestamp(v.at)
       && optional(v, "reason", reason => v.code === "isolation-unproven" && ISOLATION_UNPROVEN_REASONS.includes(reason as IsolationUnproven)))

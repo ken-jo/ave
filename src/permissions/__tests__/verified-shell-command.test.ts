@@ -28,6 +28,7 @@ vi.mock("node:child_process", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("../../shared/host-git-executable.js", { spy: true });
+vi.mock("../rules/verified-read-inputs.js", { spy: true });
 vi.mock("../rules/windows-installation-proof-client.js", () => ({ provenWindowsInstallation: vi.fn(async () => null) }));
 vi.mock("../../shared/powershell-startup-policy.js", () => ({ isPowerShellStartupPinned: () => true, POWERSHELL_STARTUP_UNPROVEN_REASON: "startup is unproven" }));
 type ExecFileCallback = (error: Error | null, stdout: string, stderr: string) => void;
@@ -62,6 +63,7 @@ afterEach(() => { setProcessPlatform(originalPlatform); vi.unstubAllEnvs(); rmSy
 const READ_CASES = [
   "git log", "git log --oneline -n 3", "git log 'HEAD'", "git show --no-patch HEAD",
   "git diff 'HEAD~1' HEAD --raw", "git diff HEAD main --name-status", "git rev-parse --verify HEAD", "git branch --list",
+  "git diff --stat 'HEAD~1' HEAD", "git diff --stat 'HEAD~1...HEAD'", "git show 'HEAD~1'", "git show --stat HEAD",
 ] as const;
 const LITERAL_COMMAND = "bash --noprofile --norc -p -c 'printf ready'";
 
@@ -186,6 +188,15 @@ describe("bound native command authority", () => {
         GIT_DIR: join(cwd, ".git"), GIT_WORK_TREE: cwd, GIT_INDEX_FILE: join("/usr/bin", ".ave-readonly-index"), GIT_REFERENCE_BACKEND: "files", GIT_CEILING_DIRECTORIES: cwd, HOME: cwd,
       });
     });
+
+  it.each(["bash", "powershell"] as const)("can bind bare revision syntax on %s", async (dialect) => {
+    for (const command of ["git diff --stat HEAD~1 HEAD", "git diff --stat HEAD~1...HEAD", "git show HEAD~1"]) {
+      const identity = { command, dialect, cwd };
+      const handle = await prepareVerifiedShellCommand(identity);
+      expect(handle).toBeDefined();
+      expect(verifiedShellExecution(handle, identity)?.command).toContain("'--'");
+    }
+  });
 
   it.each(["bash", "powershell"] as const)("applies a bounded saved prefix to a host repository read on %s", async (dialect) => {
     const command = "git log --oneline -n 3";
@@ -346,7 +357,7 @@ describe("asynchronous Git lookup", () => {
     const { TOOL_TIMEOUT_POLICY } = await import("../../shared/tool-timeout-policy.js");
     expect(childProcess.execFile).toHaveBeenCalledWith("/verified-options/git", ["--version"], expect.objectContaining({
       encoding: "utf8", cwd: dirname("/verified-options/git"), timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, maxBuffer: 4096,
-      env: expect.objectContaining({ LANG: "C", LC_ALL: "C", GIT_INDEX_FILE: join(dirname("/verified-options/git"), ".ave-readonly-index") }),
+      env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
     }), expect.any(Function));
   });
 

@@ -7451,6 +7451,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowTemplates.seedFailure.materialization-failed": "파일이나 폴더를 안전하게 복사하거나 연결하지 못했습니다.",
   "workflowTemplates.seedFailure.cleanup-failed": "패턴 확인용 임시 폴더를 지우지 못했습니다.",
   "workflowTemplates.seedFailure.seed-location-output-omitted": "복사하거나 연결한 파일이 놓였던 위치의 결과물을 커밋에서 제외했습니다.",
+  "workflowTemplates.gitLfsScanWarning": "작업 공간은 준비되었지만 Git LFS 포인터 파일을 확인하지 못했습니다.",
   "workflowTemplates.stageBlock.envelope-missing": "이 단계에 실행 권한 범위가 없습니다. 새 템플릿 버전을 확정하세요.",
   "workflowTemplates.stageBlock.isolation-unproven": "이 단계의 격리를 확인하지 못했습니다.",
   "workflowTemplates.stageBlock.lane-unavailable": "예약 단계의 실행 정보와 템플릿 버전을 확인하지 못했습니다.",

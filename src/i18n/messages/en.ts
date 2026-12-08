@@ -7449,6 +7449,7 @@ export const en = {
   "workflowTemplates.seedFailure.materialization-failed": "The file or folder could not be safely copied or linked.",
   "workflowTemplates.seedFailure.cleanup-failed": "The temporary matching folder could not be removed.",
   "workflowTemplates.seedFailure.seed-location-output-omitted": "Output omitted because it sits where a copied or linked file was placed.",
+  "workflowTemplates.gitLfsScanWarning": "The workspace is ready, but Ave could not check for Git LFS pointer files.",
   "workflowTemplates.stageBlock.envelope-missing": "This stage has no capability envelope. Confirm a new template version.",
   "workflowTemplates.stageBlock.isolation-unproven": "Isolation could not be verified for this stage.",
   "workflowTemplates.stageBlock.lane-unavailable": "This scheduled stage could not verify its run and template version.",

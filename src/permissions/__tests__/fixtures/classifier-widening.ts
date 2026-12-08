@@ -40,7 +40,7 @@ export const CLASSIFIER_WIDENING_FIXTURES: readonly WideningFixture[] = [
   { ...UNPROVEN, command: "git diff --staged --name-status" },
   { ...UNPROVEN, command: "git diff --staged --raw" },
   { ...UNPROVEN, command: "git diff --cached --stat" },
-  { ...UNPROVEN, command: "git show HEAD" },
+  { ...READ_ONLY, command: "git show HEAD" },
   { ...UNPROVEN, command: "git log --ext-diff" },
   { ...UNPROVEN, command: "git show --no-patch --textconv HEAD" },
   { ...UNPROVEN, command: "git log --show-signature" },

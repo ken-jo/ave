@@ -225,7 +225,7 @@ it("runs the verified attended repository read without a card or saved rule", as
 
 it.each([
   ["git status", "Bash(git status *)"],
-  ["git show HEAD", "Bash(git show *)"],
+  ["git show --textconv HEAD", "Bash(git show *)"],
   ["git diff --name-only", "Bash(git diff *)"],
   ["git diff --cached --name-only", "Bash(git diff *)"],
   ["git diff --staged --name-only", "Bash(git diff *)"],

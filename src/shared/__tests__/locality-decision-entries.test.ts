@@ -63,7 +63,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/permissions/mxc-windows.ts": ["canonicalPatternSpellings(requestedPatterns, baseAllows)"],
   "src/permissions/windows-grant-targets.ts": ["pinWindowsGrantTargetsInDecision(...args)"],
   "src/permissions/admitted-obligation.ts": ["admitLocalRoute(entry.target)"],
-  "src/permissions/rules/git-repository-inputs.ts": ["inspectRepositoryInDecision(cwd)"],
+  "src/permissions/rules/git-repository-inputs.ts": ["inspectRepositoryInDecision("],
   "src/tools/shell-executable-read-paths.ts": ["admitLocalRoute(executable.target)"],
   // Both platform arms reach their lookups through `holderPaths().targets`.
   "src/permissions/confined-child.ts": ["admitLocalRoute(executable.target,", "paths.targets([...grants.read, ...grants.write]", "paths.targets([spec.cwd]", "rankMxcFilesystem(windows.model,"],

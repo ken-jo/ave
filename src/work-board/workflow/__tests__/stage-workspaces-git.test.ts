@@ -15,6 +15,7 @@ withSourceHostResources();
 let fx: GitFixture;
 let base: string;
 let repo: string;
+withSourceHostResources();
 const createFixture = seedGitFixtures();
 const userGit = (cwd: string, ...args: string[]): string => fx.userGit(cwd, ...args);
 const commitAll = (message: string): string => fx.commitAll(message);
@@ -521,7 +522,7 @@ describe("git stage workspaces", () => {
     const kinds = ["ls-files", "check-attr", "check-ignore", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--name-only"];
     const names = calls.filter(({ args }) => !args.includes("--diff-filter=U") && kinds.some(kind => args.includes(kind)));
     expect.soft(names.filter(call => !call.exact).map(call => call.args.join(" "))).toEqual([]);
-    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "--show-toplevel", "--git-common-dir", "--name-only"]);
+    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "check-attr", "--show-toplevel", "--git-common-dir", "--name-only"]);
   });
 
   it.each([

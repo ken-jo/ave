@@ -56,6 +56,30 @@ it("keeps empty defaults for both kinds of seed material", async () => {
   for (const name of ["keep.local", ".env", "node_modules"]) expect(existsSync(join(root, name)), name).toBe(false);
 });
 
+it("checks the checkout for LFS pointers without reading a seed moved to a tracked path", async () => {
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+  writeUnder(fx.repo, ".gitattributes", "*.txt filter=lfs\n*.local filter=lfs\n");
+  fx.commitAll("declare pointer attributes");
+  writeUnder(fx.repo, "keep.local", pointer);
+  const handle = fx.start({ seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const stage = stageOf("s1");
+  const first = await handle.provider.prepare(handle.run, stage, 1);
+  expect(first).toMatchObject({ ok: true, workspace: { kind: "git" } });
+  if (!first.ok) throw new Error("Expected a stage worktree");
+  expect(first.workspace.gitLfsScanWarning).toBeUndefined();
+  expect(first.workspace.gitLfsPointerFiles).toBeUndefined();
+  const { root } = first.workspace;
+  expect(readFileSync(join(root, "keep.local"), "utf8")).toBe(pointer);
+  renameSync(join(root, "keep.local"), join(root, "a.txt"));
+  const repeated = await handle.provider.prepare(handle.run, stage, 1);
+  expect(repeated).toEqual(first);
+  writeUnder(root, "b.txt", pointer);
+  expect(await handle.provider.prepare(handle.run, stage, 1)).toMatchObject({
+    ok: true, workspace: { gitLfsPointerFiles: true },
+  });
+});
+
 it("seals an empty checkout without creating a commit", async () => {
   fx.userGit(fx.repo, "rm", "--", ".gitignore", "a.txt", "b.txt");
   fx.userGit(fx.repo, "commit", "-qm", "empty checkout");

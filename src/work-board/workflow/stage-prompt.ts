@@ -3,6 +3,13 @@ import type { WorkItem } from "../../shared/work-board-types.js";
 import type { WorkflowStageInputView } from "../../shared/workflow-run-view.js";
 import type { TemplateStage, TemplateVersion, WorkItemStageRun } from "../../shared/workflow-template-types.js";
 
+// Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/chatContributions/worktreeGitLfs/worktreeGitLfsContribution.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
+const GIT_LFS_POINTER_FILES_INSTRUCTION = `<git_lfs_pointer_files>
+This worktree contains Git LFS pointer text in place of the contents of some files tracked with Git LFS (\`filter=lfs\` in .gitattributes).
+Do not edit, regenerate, or delete these files, and do not override the Git LFS filter in git commands.
+If the stage needs their contents, report the blocker and tell the user to install Git LFS if needed and run \`git lfs pull\` in the worktree.
+</git_lfs_pointer_files>`;
+
 export type StageTaint = "file-content";
 export interface StageInput { stageId: string; name: string; output: string; gate: "human" | "auto" | "model"; taint?: StageTaint }
 
@@ -39,6 +46,7 @@ export function boundedStageInputs(inputs: readonly StageInput[]): WorkflowStage
  * fenced data, bounded per input and in total. Setup commands are host text for an all-tools stage and never reach a read-scope one. */
 export function buildStagePrompt(a: {
   item: WorkItem; stage: TemplateStage; inputs: StageInput[]; workspaceRoot: string;
+  gitLfsPointerFiles?: true;
   /** `taint`: what the attempt that produced `priorOutput` ended with. */
   revision?: { priorOutput: string; note: string; taint?: "file-content" | "agent-message" };
   setupCommands?: readonly string[];
@@ -60,6 +68,7 @@ export function buildStagePrompt(a: {
       ? `This stage is read-only: investigate with read-only tools and make NO changes.`
       : `Work only inside your working folder; it is this stage's own copy of the project.`,
     `Working folder: ${JSON.stringify(a.workspaceRoot)}`,
+    ...(a.gitLfsPointerFiles ? [``, GIT_LFS_POINTER_FILES_INSTRUCTION] : []),
     ``,
     `Work item #${item.id}: ${item.title}`,
     ...(detail ? [``, `Details:`, detail] : []),

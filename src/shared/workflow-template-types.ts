@@ -1,5 +1,20 @@
 import type { WorktreeSeedFailure } from "./worktree-seed-failure.js";
 
+/** Workspace refusals have matching reason codes in the catalogs. */
+export const WORKSPACE_REFUSALS = [
+  "workspace-unavailable", "home-boundary-unverified", "git-unavailable", "inputs-need-project", "seed-too-large", "seed-unreadable", "identity-missing", "volume-unsupported", "workspace-identity-changed",
+] as const;
+export type WorkspaceRefusal = typeof WORKSPACE_REFUSALS[number];
+export const GIT_LFS_SCAN_WARNING = "workflowTemplates.gitLfsScanWarning";
+
+export interface StageWorkspace {
+  root: string;
+  kind: "git" | "folder";
+  baseCommit?: string;
+  gitLfsPointerFiles?: true;
+  gitLfsScanWarning?: typeof GIT_LFS_SCAN_WARNING;
+}
+
 export type TemplateDecisionActor = { who: string } & (
   | { origin: "local-desktop"; auditId?: never }
   | { origin: "tailnet-surface"; auditId: string }
@@ -129,9 +144,9 @@ export interface WorkItemStageRun {
   attempt: number;
   status: "waiting" | "running" | "awaiting_gate" | "passed" | "failed" | "cancelled" | "rejected";
   failure?: "error" | "gate" | "interrupted" | "denied-tool" | "workspace-lost" | "workspace-revoked" | "budget" | "seed";
-  failureReason?: typeof STAGE_TOOL_CALLS_REFUSED;
+  failureReason?: typeof STAGE_TOOL_CALLS_REFUSED | `reasonCodes.${WorkspaceRefusal}`;
   taint?: "file-content" | "agent-message";
-  workspace?: { root: string; kind: "git" | "folder"; baseCommit?: string; sealCommit?: string; manifest?: OutputFile[] };
+  workspace?: StageWorkspace & { sealCommit?: string; manifest?: OutputFile[] };
   blocked?: { code: LaneBlockCode; at: string; reason?: IsolationUnproven };
   toolchainReadRoots?: string[];
   seedAttempts?: { attempt: number; failures: WorktreeSeedFailure[] }[];

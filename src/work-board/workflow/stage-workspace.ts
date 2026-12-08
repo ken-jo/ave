@@ -1,16 +1,10 @@
-import type { RunWorkspace, TemplateStage } from "../../shared/workflow-template-types.js";
+import type { RunWorkspace, StageWorkspace, TemplateStage, WorkspaceRefusal } from "../../shared/workflow-template-types.js";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { JoinConflict } from "./shipped-shapes.js";
 
 /** `projectRoot`: the project the caller has the run open on, as the caller holds it now; none for a run of no project, and none
  * when the call is made for a run nobody has open. A provider checks what its own record says of the project against it. */
 export interface RunRef { itemId: number; runId: string; runKey: string; projectRoot?: string; provisional?: true }
-interface StageWorkspace { root: string; kind: "git" | "folder"; baseCommit?: string }
-/** Every code a workspace provider refuses with; each has its text in the catalogs. */
-export const WORKSPACE_REFUSALS = [
-  "workspace-unavailable", "home-boundary-unverified", "git-unavailable", "inputs-need-project", "seed-too-large", "seed-unreadable", "identity-missing", "volume-unsupported",
-] as const;
-type WorkspaceRefusal = typeof WORKSPACE_REFUSALS[number];
 
 /** What the host's run file named for a run when its record went: its project root, and the item it was a run of. */
 export interface RemovedRunProject { projectRoot: string; itemId: number }
