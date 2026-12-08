@@ -141,6 +141,7 @@ export class ConversationLoop {
   #providerGeneration = 0;
   // Null once the latest build settled or an assignment superseded it.
   #providerReady: Promise<void> | null = null;
+  private readonly providerReadinessListeners = new Set<() => void>();
   // The latest failed build's error kind (name and code only; a message may carry credential detail).
   #providerBuildError: string | null = null;
   get provider(): LLMProvider | null { return this.#provider; }
@@ -377,10 +378,25 @@ export class ConversationLoop {
       }
       throw error;
     }).finally(() => {
-      if (generation === this.#providerGeneration) this.#providerReady = null;
+      if (generation === this.#providerGeneration) {
+        this.#providerReady = null;
+        this.notifyProviderReadiness();
+      }
     });
     this.#providerReady = ready.catch(() => undefined);
+    this.notifyProviderReadiness();
     return ready;
+  }
+
+  onProviderReadinessChanged(listener: () => void): () => void {
+    this.providerReadinessListeners.add(listener);
+    return () => { this.providerReadinessListeners.delete(listener); };
+  }
+
+  private notifyProviderReadiness(): void {
+    for (const listener of [...this.providerReadinessListeners]) {
+      try { listener(); } catch { /* Provider state is independent of queue observers. */ }
+    }
   }
 
   /** True while a provider build is in flight; callers skip the await otherwise so turn timing stays synchronous. */

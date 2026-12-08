@@ -12,9 +12,20 @@ export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("move"), generation: InputId, id: InputId, direction: z.union([z.literal(-1), z.literal(1)]) }),
   z.object({ kind: z.literal("select"), generation: InputId, id: InputId, selected: z.boolean() }),
   z.object({ kind: z.literal("resume"), generation: InputId }),
+  z.object({ kind: z.literal("clear"), generation: InputId }),
+  z.object({ kind: z.literal("interrupt"), generation: InputId, ids: z.array(InputId).max(50), draft: z.object({ text: InputText, appSource: z.string().max(256).optional() }).optional() }),
 ]);
 
 export type ConversationInputCommand = z.infer<typeof ConversationInputCommandSchema>;
+export type ConversationInputMutation = ConversationInputCommand extends infer Command
+  ? Command extends { generation: string } ? Omit<Command, "generation"> : never
+  : never;
+export interface ConversationInputState {
+  readonly snapshot: ReturnType<ConversationInputQueue["snapshot"]>;
+  readonly held: boolean;
+  readonly revision: number;
+}
+
 export type ConversationInputReply =
-  | { readonly ok: true; readonly snapshot: ReturnType<ConversationInputQueue["snapshot"]>; readonly held: boolean }
+  | ({ readonly ok: true } & ConversationInputState)
   | { readonly ok: false; readonly error: string };

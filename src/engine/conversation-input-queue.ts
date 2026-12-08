@@ -89,6 +89,10 @@ export class ConversationInputQueue {
     this.rows = rows;
   }
 
+  clear(): void {
+    this.rows = this.rows.filter(row => !this.isEditable(row));
+  }
+
   resume(): void {
     this.paused = false;
   }
@@ -200,6 +204,8 @@ export class ConversationInputQueue {
 
   private prune(): void {
     const now = Date.now();
-    this.rows = this.rows.filter(row => !this.isEditable(row) || row.expiresAt > now);
+    if (this.rows.some(row => this.isEditable(row) && row.expiresAt <= now)) {
+      this.rows = this.rows.filter(row => !this.isEditable(row) || row.expiresAt > now);
+    }
   }
 }

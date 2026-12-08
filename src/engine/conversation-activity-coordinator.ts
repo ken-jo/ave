@@ -29,6 +29,9 @@ export interface ConversationActivityCoordinator {
   /** Subscribe before checking isBusy to avoid missing an idle transition.
    * Turns, mutations, admission release, and loop transitions can each produce idle. */
   onIdle(listener: () => void): () => void;
+  /** Synchronous user-input opportunity after settlement and before background idle work. */
+  onAdmissionOpen(listener: () => void): () => void;
+  onTurnOutcome(listener: (result: unknown) => void): () => void;
 }
 
 /** Share one transport-neutral coordinator while preserving caller-specific busy errors. */
@@ -43,6 +46,8 @@ export function createConversationActivityCoordinator(
   let sessionTransitionGuard: (() => boolean) | null = null;
   const turnSettledListeners = new Set<() => void>();
   const idleListeners = new Set<() => void>();
+  const admissionListeners = new Set<() => void>();
+  const outcomeListeners = new Set<(result: unknown) => void>();
   let unsubscribeSettled: (() => void) | null = null;
   let turnSettlementPending = false;
 
@@ -66,6 +71,10 @@ export function createConversationActivityCoordinator(
       // A turn-settled listener may synchronously acquire the next turn.
       if (isBusy()) return;
     }
+    for (const listener of [...admissionListeners]) {
+      listener();
+      if (isBusy()) return;
+    }
     for (const listener of [...idleListeners]) listener();
   };
 
@@ -80,7 +89,18 @@ export function createConversationActivityCoordinator(
   const tryTrackTurn = <T>(factory: (signal: AbortSignal) => Promise<T>): Promise<T> | null => {
     if (isBusy()) return null;
     const controller = new AbortController();
-    const lease = Promise.resolve().then(() => factory(controller.signal)).finally(() => {
+    const reportOutcome = (result: unknown): void => {
+      for (const listener of [...outcomeListeners]) {
+        try { listener(result); } catch { /* Outcome observers cannot change the settled result. */ }
+      }
+    };
+    const lease = Promise.resolve().then(() => factory(controller.signal)).then(result => {
+      reportOutcome(result);
+      return result;
+    }, (error: unknown) => {
+      reportOutcome(error);
+      throw error;
+    }).finally(() => {
       if (activeTurn === lease) {
         activeTurn = null;
         activeTurnController = null;
@@ -143,6 +163,14 @@ export function createConversationActivityCoordinator(
     onTurnSettled: (listener: () => void) => {
       turnSettledListeners.add(listener);
       return () => turnSettledListeners.delete(listener);
+    },
+    onAdmissionOpen: (listener) => {
+      admissionListeners.add(listener);
+      return () => admissionListeners.delete(listener);
+    },
+    onTurnOutcome: (listener) => {
+      outcomeListeners.add(listener);
+      return () => outcomeListeners.delete(listener);
     },
     onIdle: (listener: () => void) => {
       idleListeners.add(listener);

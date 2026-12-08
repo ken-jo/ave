@@ -20,7 +20,7 @@ import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../sha
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
 import type { AvePreloadApi } from "../ui/renderer/types.js";
-import type { ConversationInputCommand, ConversationInputReply } from "../shared/conversation-input-command.js";
+import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../shared/conversation-input-command.js";
 
 /** Every per-conversation channel names its group; see docs/design/tiled-chat-groups.md. */
 /** Forward only exactly matching group labels and drop unlabelled frames; broadcasting would leak one tile's conversation into others. */
@@ -72,8 +72,12 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     }, chatGroupId),
   sendRoutineRequest: (input: string, userIntent?: UserKeyboardIntentSnapshot) =>
     ipcRenderer.invoke(CHANNELS.chat.sendRoutineRequest, input, consumeUserKeyboardIntent(userIntent), chatGroupId),
-  chatQueueInput: (command: ConversationInputCommand): Promise<ConversationInputReply> =>
-    ipcRenderer.invoke(CHANNELS.chat.queueInput, command, chatGroupId),
+  chatQueueInput: (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot): Promise<ConversationInputReply> =>
+    command.kind === "interrupt"
+      ? ipcRenderer.invoke(CHANNELS.chat.queueInput, command, chatGroupId, consumeUserKeyboardIntent(intent))
+      : ipcRenderer.invoke(CHANNELS.chat.queueInput, command, chatGroupId),
+  onChatQueueUpdated: (handler: (state: ConversationInputState) => void) =>
+    subscribeForChatGroup(CHANNELS.chat.queueUpdated, chatGroupId, handler),
   // The same one-shot keyboard intent chatSend consumes; a guide without one (a queue flush) carries none, so main treats it as another principal's.
   chatGuide: async (input: string, userIntent?: UserKeyboardIntentSnapshot, appSource?: string) => ipcRenderer.invoke(CHANNELS.chat.guide, input, chatGroupId, appSource !== undefined ? {
     inputOrigin: "app-emitted", appSource,

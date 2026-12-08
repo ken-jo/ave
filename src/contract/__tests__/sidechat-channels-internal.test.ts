@@ -24,6 +24,7 @@ describe("sidechat channels are internal (fail-closed)", () => {
     expect(CHANNELS.sidechat).toEqual({
       send: "ave:sidechat:send",
       queueInput: "ave:sidechat:queue-input",
+      queueUpdated: "ave:sidechat:queue-updated",
       new: "ave:sidechat:new",
       load: "ave:sidechat:load",
       abort: "ave:sidechat:abort",

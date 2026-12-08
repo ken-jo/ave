@@ -30,6 +30,7 @@ export type ChatStreamEvent = {
   streamId?: number;
   sessionId?: string;
   sendRequestId?: string;
+  hostSubmitted?: true;
   text?: string;
   origin?: string;
   /** Bind durable history ids so row actions do not depend on mutable transcript positions. */

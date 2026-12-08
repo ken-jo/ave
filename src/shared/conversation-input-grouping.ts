@@ -1,3 +1,10 @@
+import { t } from "../i18n/runtime.js";
+
+export function formatQueueInject(items: readonly { readonly text: string }[]): string {
+  if (items.length <= 1) return items[0]?.text ?? "";
+  return t("messageQueueStore.queueInjectHeader") + items.map(item => `- ${item.text}`).join("\n");
+}
+
 interface QueueInputSource {
   readonly appSource?: string;
 }
