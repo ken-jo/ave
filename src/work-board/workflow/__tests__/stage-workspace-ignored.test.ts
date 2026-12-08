@@ -1,8 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
+import { within } from "../../../__tests__/support/signal-wait.js";
 import type { HostGit } from "../host-git.js";
+import { boardRunState } from "../run-state.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
 import { holdDir } from "../owned-fs.js";
 import { RUN_FILE } from "../workspace-layout.js";
@@ -75,6 +78,119 @@ it("seals ordinary changes without hashing files and links ignored only in the s
   }
   await handle.provider.release(handle.run, ["s1"]);
   expect(readFileSync(join(fx.repo, "node_modules/lib/index.js"), "utf8")).toBe("dependency");
+});
+
+it.skipIf(process.platform !== "darwin")("excludes seeds when a checkout parent has another case spelling", async ({ skip }) => {
+  mkdirSync(join(fx.base, "CaseProbe"));
+  if (!existsSync(join(fx.base, "caseprobe"))) skip();
+  writeUnder(fx.repo, "inputs/settings", "private input");
+  writeUnder(fx.repo, "inputs/deps/library", "linked input");
+  writeUnder(fx.repo, ".gitignore", "/inputs/settings\n/inputs/deps/\n");
+  let createdParent = false;
+  const run: HostGit["run"] = async (cwd, args, call) => {
+    const result = await fx.git.run(cwd, args, call);
+    if (!createdParent && args[0] === "ls-files" && call?.worktree !== undefined) {
+      mkdirSync(join(cwd, "Inputs"));
+      createdParent = true;
+    }
+    return result;
+  };
+  const handle = fx.start({
+    git: { ...fx.git, run }, seedPatterns: () => ({ worktreeIncludeFiles: ["/inputs/settings"], worktreeSymlinkFolders: ["/inputs/deps/"] }),
+  });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  expect(createdParent).toBe(true);
+  expect(readFileSync(join(root, "Inputs/settings"), "utf8")).toBe("private input");
+  expect(lstatSync(join(root, "Inputs/deps")).isSymbolicLink()).toBe(true);
+  const status = fx.userGit(root, "status", "--porcelain=v1", "--untracked-files=all");
+  expect(status).toContain("?? Inputs/settings");
+  expect(status).toContain("?? Inputs/deps");
+  const blobs = ["Inputs/settings", "Inputs/deps/library"].map(path => fx.userGit(root, "hash-object", "--", path));
+  const link = await fx.git.run(fx.repo, ["hash-object", "--stdin"], { stdin: readlinkSync(join(root, "Inputs/deps")) });
+  expect(link.code).toBe(0);
+  blobs.push(link.stdout.trim());
+  writeUnder(root, "Inputs/output[1]", "result");
+  const commit = await sealed(handle, "s1");
+  expect(fx.userGit(root, "show", `${commit}:Inputs/output[1]`)).toBe("result");
+  expect(fx.userGit(root, "ls-tree", "-r", "--name-only", commit ?? "", "Inputs")).toBe("Inputs/output[1]");
+  for (const oid of blobs) expect((await fx.git.run(fx.repo, ["cat-file", "-e", oid])).code).toBe(1);
+});
+
+it.each([
+  { title: "pre-feature entry", evidence: undefined, expected: { ok: true } },
+  { title: "marker without identities", evidence: {}, expected: { ok: false, code: "seed-unreadable" } },
+  { title: "marker with an invalid identity", evidence: { entries: [{ path: "input", kind: "copy", id: "invalid" }] }, expected: { ok: false, code: "seed-unreadable" } },
+])("seals a workspace record with $title according to its seed evidence", async ({ evidence, expected }) => {
+  const handle = fx.start();
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const path = join(dirname(root), RUN_FILE);
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  expect(record.stages.s1.seedEvidence).toEqual({ entries: [] });
+  record.stages.s1.seedEvidence = evidence;
+  writeFileSync(path, JSON.stringify(record));
+  const head = fx.userGit(root, "rev-parse", "HEAD");
+  // A tracked file replaced by a directory still seals the deletion and the literal child.
+  renameSync(join(root, "a.txt"), join(fx.base, "previous-a"));
+  writeUnder(root, "a.txt/output[1]", "stage output");
+  const result = await handle.provider.seal(handle.run, "s1");
+  expect(result).toMatchObject(expected);
+  if (result.ok) {
+    expect(fx.userGit(root, "show", `${result.sealCommit}:a.txt/output[1]`)).toBe("stage output");
+  } else {
+    const oid = fx.userGit(root, "hash-object", "--", "a.txt/output[1]");
+    expect((await fx.git.run(fx.repo, ["cat-file", "-e", oid])).code).toBe(1);
+    expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+  }
+});
+
+it("filters seed identities when a passed stage is sealed on recovery", async () => {
+  writeUnder(fx.repo, ".gitignore", "/recovery-seed\n");
+  writeUnder(fx.repo, "recovery-seed", "recovery private input");
+  const root = realpathSync(fx.repo);
+  const withholding = deferred<void>();
+  let withheld = false;
+  const h = await stageRunHarness({
+    observeRunWork: true,
+    wiring: store => {
+      const records = boardRunState(store);
+      return {
+        workspace: createStageWorkspaceProvider({ git: fx.git, seedPatterns: () => ({ worktreeIncludeFiles: ["recovery-seed"] }) }),
+        runs: { ...records, update: async (...args) => {
+          const stored = await records.update(...args);
+          if (stored.ok && !withheld && stored.run.stageRuns.some(stage => stage.stageId === "a" && stage.status === "passed")) {
+            withheld = true;
+            withholding.resolve();
+            return { ok: false, reason: "board-unread" };
+          }
+          return stored;
+        } },
+      };
+    },
+  });
+  vi.stubEnv("AVE_HOME", join(h.dir, "home"));
+  mkdirSync(join(h.dir, "home"), { mode: 0o700 });
+  await h.runThenEnd(async () => {
+    const version = await h.confirm([autoStageOf("a")], { scope: { kind: "project", projectRoot: root } });
+    const id = await h.addItem(version, root);
+    void h.start(id, h.local(version, root));
+    const [child] = await h.untilLive(1, id);
+    const stage = (await h.stageRun(id, "a")).workspace?.root;
+    if (!stage) throw new Error("Expected a prepared stage");
+    renameSync(join(stage, "recovery-seed"), join(stage, "moved-seed"));
+    const oid = fx.userGit(stage, "hash-object", "--", "moved-seed");
+    writeUnder(stage, "a.txt", "recovered output\n");
+    child.finish();
+    await within(withholding.promise, "the withheld seal");
+    expect((await h.stageRun(id, "a")).workspace?.sealCommit).toBeUndefined();
+    h.makeEngine();
+    await h.engine.adoptParkedTemplateRuns();
+    await h.until(id, item => item.runStatus === "completed");
+    const sealedStage = await h.stageRun(id, "a");
+    expect(fx.userGit(root, "show", `${sealedStage.workspace?.sealCommit}:a.txt`)).toBe("recovered output");
+    expect((await fx.git.run(root, ["cat-file", "-e", oid])).code).toBe(1);
+  });
 });
 
 it("links only matching wholly ignored folders and removes the link without touching the original", async () => {

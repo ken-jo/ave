@@ -1450,6 +1450,33 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       if (runRoot === undefined || !isUnder(runRoot, prepared.workspace.root)) throw new WorkflowInvariantError("workspace-missing");
       const stageRoot = prepared.workspace.root;
 
+      const storePrepared = (update: (active: WorkItemStageRun) => WorkItemStageRun): Promise<void> =>
+        serializeWrite(state, () => writeRun(state, current => {
+          const active = current.stageRuns.find(candidate => candidate.stageId === stageId);
+          if (!isCurrent() || current.settled !== undefined || active?.attempt !== attempt || active.status !== "running") return null;
+          return { ...current, stageRuns: current.stageRuns.map(candidate => candidate === active ? update(active) : candidate) };
+        })).then(stored => {
+          if (stored.run !== null) return;
+          if (halted(state, stageId)) throw new WorkflowInvariantError("run-stopped");
+          if (holdsWrite(state, stored.reason)) throw new WorkflowInvariantError("run-write-held");
+          throw stored.reason === "row-gone" ? new WorkflowInvariantError("run-stopped") : new WorkflowInvariantError("run-state-failed", writeFault(stored.reason));
+        });
+      const failures = prepared.seedFailures?.map(failure => ({
+        ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path),
+      }));
+      if (failures?.length) {
+        await beforeDeadline(() => storePrepared(active => ({
+          ...active, seedAttempts: [
+            ...(active.seedAttempts ?? []).filter(entry => entry.attempt !== attempt), { attempt, failures },
+          ],
+        })));
+        emit({
+          itemId: state.itemId, phase: "executing", stageId, attempt,
+          reasonCode: "workspace-seed-warning", seedFailures: failures,
+          message: failures.map(({ kind, path }) => `Could not ${kind}${path === null ? "" : ` ${JSON.stringify(path)}`} into the stage workspace.`).join(" "),
+        });
+      }
+
       const runKey = state.ref.runKey;
       let toolchainReadRoots: string[] | undefined;
       if (lane === "unattended") {
@@ -1490,31 +1517,9 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         item, stage, workspaceRoot: stageRoot, inputs: stageInputsOf(version, stage, record.stageRuns),
         ...(revision ? { revision } : {}), ...(version.setupCommands ? { setupCommands: version.setupCommands } : {}), ...(gateSuffix ? { gateSuffix } : {}),
       });
-      const failures = prepared.seedFailures?.map(failure => ({
-        ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path),
-      }));
-      const stored = await beforeDeadline(() => serializeWrite(state, () => writeRun(state, current => {
-        const active = current.stageRuns.find(candidate => candidate.stageId === stageId);
-        if (!isCurrent() || current.settled !== undefined || active?.attempt !== attempt || active.status !== "running") return null;
-        const seedAttempts = failures?.length && [
-          ...(active.seedAttempts ?? []).filter(entry => entry.attempt !== attempt), { attempt, failures },
-        ];
-        return { ...current, stageRuns: current.stageRuns.map(candidate => candidate === active ? {
-          ...candidate, workspace: { ...prepared.workspace },
-          ...(toolchainReadRoots && { toolchainReadRoots }), ...(seedAttempts && { seedAttempts }),
-        } : candidate) };
+      await beforeDeadline(() => storePrepared(active => ({
+        ...active, workspace: { ...prepared.workspace }, ...(toolchainReadRoots && { toolchainReadRoots }),
       })));
-      if (stored.run === null) {
-        if (halted(state, stageId)) throw new WorkflowInvariantError("run-stopped");
-        if (holdsWrite(state, stored.reason)) throw new WorkflowInvariantError("run-write-held");
-        throw stored.reason === "row-gone" ? new WorkflowInvariantError("run-stopped") : new WorkflowInvariantError("run-state-failed", writeFault(stored.reason));
-      }
-
-      if (failures?.length) emit({
-        itemId: state.itemId, phase: "executing", stageId, attempt,
-        reasonCode: "workspace-seed-warning", seedFailures: failures,
-        message: failures.map(({ kind, path }) => `Could not ${kind}${path === null ? "" : ` ${JSON.stringify(path)}`} into the stage workspace.`).join(" "),
-      });
 
       // Recheck the run source after preparing the child. The provisional write separately checks the live remote authority at launch.
       if ((await authorise()).lane !== lane) throw new WorkflowInvariantError("run-not-authorised", "source-not-authorised");

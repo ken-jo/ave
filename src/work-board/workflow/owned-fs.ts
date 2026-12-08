@@ -186,7 +186,7 @@ export interface OwnedDir {
   entryId(name: string, kind?: "single-link-file"): NodeId | undefined;
   list(): string[];
   /** A new directory link. The source and destination parent must still be the held directories. */
-  linkDirectory(name: string, source: OwnedDir, onCreated?: () => void): void;
+  linkDirectory(name: string, source: OwnedDir, onCreated: (id: NodeId | undefined) => void): void;
   /** A new regular file. With `replace`, a file or link of that name is unlinked first: the name, never what it points at. */
   createFile(name: string, options?: { replace?: boolean }): { fd: number; id: NodeId };
   /** Written beside the name and renamed over it, so a link planted at either name is replaced, not written through. */
@@ -328,13 +328,13 @@ class Dir implements OwnedDir {
   }
 
   // Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/worktreeSymlink.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
-  linkDirectory(name: string, source: OwnedDir, onCreated?: () => void): void {
+  linkDirectory(name: string, source: OwnedDir, onCreated: (id: NodeId | undefined) => void): void {
     const path = join(this.path, entryName(name));
     source.check();
     this.check();
     symlinkSync(source.path, path, process.platform === "win32" ? "junction" : "dir");
-    onCreated?.();
-    const linked = this.entryId(name);
+    let linked: NodeId | undefined;
+    try { linked = this.entryId(name); } finally { onCreated(linked); }
     try {
       source.check();
       if (linked === undefined || !stats(path)?.isSymbolicLink() || realpathSync.native(path) !== realpathSync.native(source.path)) {

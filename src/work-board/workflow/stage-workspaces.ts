@@ -14,7 +14,8 @@ import { type FolderId, holdDir, type NodeId, type OwnedDir, OwnedFsError, type 
 import type { JoinConflict } from "./shipped-shapes.js";
 import type { RemovedRunProject, RunRef, StageWorkspaceProvider, WORKSPACE_REFUSALS } from "./stage-workspace.js";
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
-import { isRecordFilePath, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
+import { isRecordFilePath, isSeedEvidence, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type SeedEvidence, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
+import { stageWorktreeChanges } from "./worktree-seal.js";
 import { seedGitWorktree, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
@@ -682,7 +683,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (entry) Object.assign(entry, {
         ready: true, base: head, link,
         ...(seeds?.failures.length && { seedFailures: seeds.failures }),
-        ...(seeds?.seededPaths.length && { seededPaths: seeds.seededPaths }),
+        seedEvidence: { entries: seeds?.entries ?? [] } satisfies SeedEvidence,
       });
       writeRunFile(at, file);
       return null;
@@ -809,7 +810,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     });
   }
 
-  async function sealGit(run: RunRef, at: Held, stageId: string, entry: StageEntry, stage: OwnedDir): Promise<{ ok: true; sealCommit?: string } | { ok: false; code: Refusal }> {
+  async function sealGit(run: RunRef, at: Held, stageId: string, entry: StageEntry, stage: OwnedDir, evidence: SeedEvidence): Promise<{ ok: true; sealCommit?: string } | { ok: false; code: Refusal }> {
     const root = at.live?.root;
     const dir = stage.path;
     // The worktree link decides which repository the host's git writes to; a changed one is not followed.
@@ -819,22 +820,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const drivers = (await driversIn(at, stageId, stage)).config;
     const inStage = gitIn(at, stageId, stage);
     const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
-    const seededPaths = entry.seededPaths;
-    if (seededPaths?.length) {
-      const specArgs = ["--pathspec-from-file=-", "--pathspec-file-nul"];
-      const resetSpecs = seededPaths.map(path => `:(top,literal)${path}\0`).join("");
-      await out(["reset", "-q", "HEAD", ...specArgs], { drivers, stdin: resetSpecs });
-      // Escaped globs match the exact names without Git treating an already ignored exclusion as an explicit add.
-      const exclusions = seededPaths.map(path => {
-        const escaped = path.replace(/[*?[]/gu, "\\$&");
-        const pattern = escaped.startsWith("\\") ? escaped : `\\${escaped}`;
-        return `:(top,glob,exclude)${pattern}\0:(top,glob,exclude)${pattern}/**\0`;
-      }).join("");
-      // Exclude the paths before Git can hash seed bytes into the shared object store.
-      await out(["add", "-A", ...specArgs], { drivers, stdin: exclusions });
-    } else {
-      await out(["add", "-A"], { drivers });
-    }
+    await stageWorktreeChanges(stage, evidence, (args, call) => out(args, { ...call, drivers }));
     // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
     const staged = nul(await out(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"], { drivers, exact: true }));
     for (const paths of chunked(staged.filter(path => sensitive(join(dir, path))))) {
@@ -871,10 +857,13 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       try { stage = found.run.child(stageDirName(stageId), entry.dir); } catch { /* not the folder the record names */ }
       if (stage === undefined) return { ok: false as const, code: "workspace-unavailable" as const };
       const held = stage;
+      // Released worktrees before seed evidence had no ignored seeds. Remove this branch when their ready records can no longer be resumed.
+      const evidence = entry.seedEvidence === undefined ? { entries: [] } : entry.seedEvidence;
+      if (!isSeedEvidence(evidence)) return { ok: false as const, code: "seed-unreadable" as const };
       // One seal per attempt: a repeated call returns it without another snapshot.
       if (entry.sealed === true) return { ok: true as const, ...(entry.sealCommit !== undefined ? { sealCommit: entry.sealCommit } : {}) };
       try {
-        const sealed: { ok: true; sealCommit?: string } | { ok: false; code: Refusal } = found.file.kind === "git" ? await sealGit(run, found, stageId, entry, held) : await sealFolder(entry, held);
+        const sealed: { ok: true; sealCommit?: string } | { ok: false; code: Refusal } = found.file.kind === "git" ? await sealGit(run, found, stageId, entry, held, evidence) : await sealFolder(entry, held);
         if (!sealed.ok) return sealed;
         entry.sealed = true;
         if (sealed.sealCommit !== undefined) entry.sealCommit = sealed.sealCommit;

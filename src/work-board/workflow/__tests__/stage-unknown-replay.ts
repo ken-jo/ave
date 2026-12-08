@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { type HostGit, HostGitError } from "../host-git.js";
@@ -30,7 +30,9 @@ const gitRun: Lifecycle = async (fx, git, stop) => {
   if (!open.ok) { stop(); return { recordsGone: true, registrations: 0 }; }
   let conflictFiles: number | undefined;
   try {
-    write(await stageRoot(handle, "s1"), "a.txt", "from s1\n");
+    const first = await stageRoot(handle, "s1");
+    write(first, "a.txt", "from s1\n");
+    unlinkSync(join(first, "b.txt"));
     write(await stageRoot(handle, "s2"), "a.txt", "from s2\n");
     await sealed(handle, "s1");
     await sealed(handle, "s2");
@@ -162,8 +164,8 @@ export function replayEach(kind: FailureKind, calls: Record<LifecycleName, reado
 /** What `controlCalls` saw at the head this was pinned at; the control test fails when a lifecycle's calls change. */
 export const CALLS: Record<LifecycleName, readonly string[]> = {
   "git run": [
-    "add -A #1",
-    "add -A #2",
+    "add -A --pathspec-from-file=- #1",
+    "add -A --pathspec-from-file=- #2",
     "check-attr -z --stdin #1",
     "commit -q --no-verify #1",
     "commit -q --no-verify #2",
@@ -202,6 +204,8 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "diff --cached --quiet #2",
     "diff --name-only -z #1",
     "diff --quiet --no-ext-diff #1",
+    "diff-files --diff-filter=D --name-only #1",
+    "diff-files --diff-filter=D --name-only #2",
     "drivers #1",
     "drivers #2",
     "drivers #3",
@@ -211,6 +215,8 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "drivers #7",
     "drivers #8",
     "drivers #9",
+    "ls-files --others --modified #1",
+    "ls-files --others --modified #2",
     "ls-files -z #1",
     "ls-files -z #2",
     "ls-files -z #3",
@@ -254,6 +260,7 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "show-ref --exists MERGE_HEAD #1",
     "show-ref --exists MERGE_HEAD #2",
     "symbolic-ref -q HEAD #1",
+    "update-index --force-remove -z #1",
     "update-ref --no-deref --create-reflog #1",
     "update-ref --no-deref -d #1",
     "worktree add --detach #1",

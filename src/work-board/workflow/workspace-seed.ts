@@ -165,7 +165,7 @@ export async function hashSeedFile(root: SourceRoot, path: string): Promise<{ sh
  * held folder, and the file is a new one: a file or link already at its name is unlinked, never written through. With `expect`, a copy
  * whose content is not the sha256 given for its path is removed again and the call throws.
  */
-export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths: readonly string[], expect?: ReadonlyMap<string, string>, fromProject = false, authority?: AbortSignal, options?: { exclusive: boolean; check: () => void; selected?: SelectedSourceFile; onCreated?: (path: string) => void }): Promise<CopiedSeedFile[]> {
+export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths: readonly string[], expect?: ReadonlyMap<string, string>, fromProject = false, authority?: AbortSignal, options?: { exclusive: boolean; check: () => void; selected?: SelectedSourceFile; onCreated?: (path: string, id: NodeId) => void }): Promise<CopiedSeedFile[]> {
   const assertConsumable = (): void => {
     authority?.throwIfAborted();
     options?.check();
@@ -185,7 +185,7 @@ export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths:
       try {
         let made: { sha256: string; size: number };
         try {
-          options?.onCreated?.(path);
+          options?.onCreated?.(path, id);
           made = await digest(handle, { fd, held: () => { authority?.throwIfAborted(); options?.check(); dir.check(); } });
         } finally {
           closeSync(fd);

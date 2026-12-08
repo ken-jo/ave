@@ -3,7 +3,7 @@ import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js"
 import type { HostGit } from "./host-git.js";
 import { holdDir, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
 import { IGNORE_PREFIX } from "./workspace-layout.js";
-import { isRecordFilePath } from "./workspace-record.js";
+import { isRecordFilePath, type SeedIdentity } from "./workspace-record.js";
 import { copySeedFiles } from "./workspace-seed.js";
 
 export interface WorktreeSeedPatterns {
@@ -77,9 +77,10 @@ function linkFolders(candidates: readonly string[], ignored: readonly string[], 
 export async function seedGitWorktree(
   source: SourceRoot, target: OwnedDir, run: OwnedDir, git: HostGit, tracked: readonly string[],
   patterns: WorktreeSeedPatterns, check: () => void,
-): Promise<{ failures: WorktreeSeedFailure[]; seededPaths: string[] }> {
+): Promise<{ failures: WorktreeSeedFailure[]; entries: SeedIdentity[] }> {
   const failures: WorktreeSeedFailure[] = [];
-  const seededPaths = new Set<string>();
+  const entries: SeedIdentity[] = [];
+  let evidenceIncomplete = false;
   const linked = new Set<string>();
   async function seed(kind: WorktreeSeedFailure["kind"], configured: readonly string[]): Promise<void> {
     const warn = (code: WorktreeSeedFailure["code"], path: string | null = null): void => {
@@ -131,7 +132,7 @@ export async function seedGitWorktree(
             if (!(await stillIgnored(file))) continue;
             // Keep seal protection even if a later write or cleanup fails.
             await copySeedFiles(source, target, [file], undefined, true, undefined, {
-              exclusive: true, check, selected, onCreated: path => { seededPaths.add(path); },
+              exclusive: true, check, selected, onCreated: (path, id) => { entries.push({ path, id, kind }); },
             });
           } catch {
             warn("materialization-failed", file);
@@ -163,7 +164,10 @@ export async function seedGitWorktree(
           if (realWithin(original.path, target.path)) throw new Error("The link source contains the stage worktree");
           const parent = target.ensurePath(folder.split("/").slice(0, -1));
           check();
-          parent.linkDirectory(basename(folder), original, () => { seededPaths.add(folder); });
+          parent.linkDirectory(basename(folder), original, id => {
+            if (id === undefined) evidenceIncomplete = true;
+            else entries.push({ path: folder, id, kind });
+          });
           linked.add(`${folder}/`);
         } catch {
           warn("materialization-failed", folder);
@@ -184,5 +188,6 @@ export async function seedGitWorktree(
 
   await seed("link", patterns.worktreeSymlinkFolders ?? []);
   await seed("copy", patterns.worktreeIncludeFiles ?? []);
-  return { failures, seededPaths: [...seededPaths] };
+  if (evidenceIncomplete) throw new Error("The created worktree link has no seed identity");
+  return { failures, entries };
 }
