@@ -56,9 +56,13 @@ it("saves the automatic update preference and checks manually while it is off", 
   window.aveApi = api as never;
   const { findByTestId } = render(<AboutTab api={api as unknown as AveApi} />);
   const toggle = await findByTestId("about-auto-check-updates");
-  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  await waitFor(() => {
+    expect(toggle).toBeEnabled();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
   fireEvent.click(await findByTestId("about-check-updates"));
-  await waitFor(() => expect(api.checkForAppUpdates).toHaveBeenCalledOnce());
+  expect(api.checkForAppUpdates).toHaveBeenCalledOnce();
+  await waitFor(() => expect(toggle).toBeEnabled());
   fireEvent.click(toggle);
   await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ updates: { autoCheckEnabled: true } }));
 });
@@ -71,7 +75,9 @@ it("shows an update check failure and preserves an unsaved preference", async ()
   fireEvent.click(await findByTestId("about-check-updates"));
   expect(await findByRole("alert")).toBeTruthy();
   api.updateSettings.mockResolvedValueOnce({ ok: false, error: "settings-write-failed" });
-  fireEvent.click(await findByTestId("about-auto-check-updates"));
+  const toggle = await findByTestId("about-auto-check-updates");
+  await waitFor(() => expect(toggle).toBeEnabled());
+  fireEvent.click(toggle);
   await waitFor(() => expect(api.updateSettings).toHaveBeenCalledOnce());
-  expect((await findByTestId("about-auto-check-updates")).getAttribute("aria-checked")).toBe("false");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
 });
