@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { setTimeout as sleep } from "node:timers/promises";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -481,17 +480,6 @@ it("finishes removing the Git registration after the stage folder goes", async (
   }
 });
 
-/** Advances fake timers at about four times real speed, so Git calls keep their real deadlines, until the call settles. */
-async function settled<T>(call: Promise<T>): Promise<T> {
-  let done = false;
-  void call.then(() => { done = true; }, () => { done = true; });
-  while (!done) {
-    await vi.advanceTimersByTimeAsync(100);
-    await sleep(25);
-  }
-  return call;
-}
-
 it.skipIf(process.platform !== "win32").each(["stage", "registration"] as const)("applies opaque reparse checks to the retried %s", async target => {
   const git = gitFixture();
   const handle = git.start();
@@ -506,6 +494,12 @@ it.skipIf(process.platform !== "win32").each(["stage", "registration"] as const)
     mkdirSync(opaque);
     writeFileSync(join(opaque, "keep"), "child");
     const opaquePath = realpathSync.native(opaque);
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const reached = deferred<void>();
+    vi.mocked(rmdirSync).mockImplementation(path => {
+      if (path.toString() === opaque) reached.resolve();
+      fs.rmdirSync(path);
+    });
     pin.mockImplementation((paths, options) => native.pinWindowsPaths(paths, options)
       .map((facts, index) => paths[index] === opaquePath ? { ...facts, reparseTag: 1 } : facts));
     pending.unlock();
@@ -514,8 +508,10 @@ it.skipIf(process.platform !== "win32").each(["stage", "registration"] as const)
     handle.provider = createStageWorkspaceProvider({ git: git.git });
     await handle.provider.release(handle.run, []);
     await vi.advanceTimersByTimeAsync(30_000);
-    // The retry sleeps between busy attempts at the opaque entry while its Git calls run in real time.
-    await settled(handle.provider.release(handle.run, []));
+    // The retry reaches the opaque entry after its real Git checks, then sleeps between its busy attempts there.
+    await reached.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await handle.provider.release(handle.run, []);
     // The opaque entry is unlinked as a link, never entered.
     expect(vi.mocked(rmdirSync).mock.calls.some(([path]) => path.toString() === opaque)).toBe(true);
     expect(vi.mocked(unlinkSync).mock.calls.some(([path]) => path.toString() === join(opaque, "keep"))).toBe(false);
@@ -524,6 +520,7 @@ it.skipIf(process.platform !== "win32").each(["stage", "registration"] as const)
     expect(pending.record().stages[stage.id]?.pendingRemoval?.id).toBe(pending.identity);
   } finally {
     pin.mockImplementation(native.pinWindowsPaths);
+    vi.mocked(rmdirSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).rmdirSync);
     vi.useRealTimers();
     await git.done();
   }
