@@ -38,19 +38,52 @@ export function advanceRepeatAt(atIso: string, repeat: RoutineRepeat | undefined
   }
 }
 
+export function isOneShot(record: RoutineRecord): boolean {
+  const repeat = record.schedule?.repeat;
+  return !repeat || repeat.kind === "none";
+}
+
 /** A run before the scheduled instant leaves the one-shot slot pending. */
 export function isOneShotSlotConsumed(record: RoutineRecord): boolean {
   const { schedule, lastFiredAt, oneShotSlotConsumed } = record;
-  if (!lastFiredAt || (schedule?.repeat && schedule.repeat.kind !== "none")) return false;
+  if (!isOneShot(record)) return false;
   if (oneShotSlotConsumed !== undefined) return oneShotSlotConsumed;
   // Older records only stored the fire's history timestamp.
-  return schedule?.at === undefined || Date.parse(lastFiredAt) >= Date.parse(schedule.at);
+  return !!lastFiredAt && (schedule?.at === undefined || Date.parse(lastFiredAt) >= Date.parse(schedule.at));
 }
 
 /** A one-shot whose time passed while it was paused was missed; resuming does not catch it up. */
-export function isMissedWhilePaused(record: RoutineRecord): boolean {
-  if (!(!record.schedule?.repeat || record.schedule.repeat.kind === "none") || !record.resumedAt || !record.schedule?.at) return false;
-  return Date.parse(record.schedule.at) <= Date.parse(record.resumedAt);
+function isMissedWhilePaused(record: RoutineRecord): boolean {
+  if (!isOneShot(record) || !record.schedule?.at) return false;
+  return Date.parse(record.schedule.at) <= Date.parse(record.resumedAt ?? "");
+}
+
+function isOneShotOverdue(record: RoutineRecord, nowMs: number): boolean {
+  return isOneShot(record) && !isOneShotSlotConsumed(record) && Date.parse(record.schedule?.at ?? "") <= nowMs;
+}
+
+export function hasUnrecordedPausedOneShotMiss(record: RoutineRecord, nowMs: number): boolean {
+  return record.trigger === "schedule" && !!record.pausedAt && record.missedAt === undefined && isOneShotOverdue(record, nowMs);
+}
+
+export function isOneShotMissed(record: RoutineRecord, nowMs: number): boolean {
+  return (isOneShot(record) && record.missedAt !== undefined) || isMissedWhilePaused(record)
+    || hasUnrecordedPausedOneShotMiss(record, nowMs);
+}
+
+export function isOneShotSpent(record: RoutineRecord, nowMs: number): boolean {
+  return isOneShotSlotConsumed(record) || isOneShotMissed(record, nowMs);
+}
+
+export function recordScheduleMiss(record: RoutineRecord, now: string): boolean {
+  if (record.missedAt !== undefined || !(isMissedWhilePaused(record) || isOneShotOverdue(record, Date.parse(now)))) return false;
+  record.missedAt = now;
+  return true;
+}
+
+export function recordScheduleResume(record: RoutineRecord, now: string): void {
+  recordScheduleMiss(record, now);
+  record.resumedAt = now;
 }
 
 const REPEAT_KINDS = new Set(["none", "daily", "weekly", "monthly", "interval", "cron"]);

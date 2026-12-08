@@ -1,8 +1,9 @@
 // Cron schedules use wall-clock evaluation rather than advancing a stored timestamp; deduplicate each routine per minute.
 import type { RoutineFireOptions, RoutinesStore, RoutineRecord, TemplateRoutineFire } from "./routines-store.js";
-import { isMissedWhilePaused, isOneShotSlotConsumed } from "../routines/schedule-advance.js";
+import { isOneShotSpent } from "../routines/schedule-advance.js";
 import { matchesCron } from "../routines/cron-evaluator.js";
 import { createLogger } from "../lib/logger.js";
+import type { PowerMonitorLike } from "./idle-scheduler.js";
 const log = createLogger("ave");
 
 interface RoutineFiredEvent {
@@ -21,6 +22,43 @@ function minuteKeyUTC(now: Date): string {
   ).toISOString().slice(0, 16) + "Z";
 }
 
+class PausedOneShotMissObserver {
+  private enabled = false;
+  private pending = false;
+  private rerunAt: Date | undefined;
+  private inFlight: Promise<void> | undefined;
+
+  constructor(private readonly store: RoutinesStore) {}
+
+  start(): void {
+    this.enabled = true;
+  }
+
+  async stop(): Promise<void> {
+    this.enabled = false;
+    this.rerunAt = undefined;
+    await this.inFlight;
+  }
+
+  readonly observe = (now = new Date()): void => {
+    if (!this.enabled) return;
+    if (this.pending) {
+      // A later deadline observed in this batch still counts if the clock rolls back.
+      if (!this.rerunAt || now > this.rerunAt) this.rerunAt = now;
+      return;
+    }
+    this.pending = true;
+    // A rollback before any observation or Resume sees the deadline leaves no miss to record.
+    this.inFlight = this.store.recordPausedOneShotMisses(now, () => {
+      this.pending = false;
+      const rerunAt = this.rerunAt;
+      this.rerunAt = undefined;
+      // The file queue runs this follow-up after the current transaction.
+      if (rerunAt) this.observe(rerunAt);
+    }).catch((err) => log.warn("could not record missed routines: %s", (err as Error).message));
+  };
+}
+
 export class RoutinesScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly llmHandlers = new Set<LlmSessionHandler>();
@@ -28,41 +66,52 @@ export class RoutinesScheduler {
   private readonly notificationHandlers = new Set<NotificationHandler>();
   private readonly templateRunHandlers = new Set<(event: TemplateRoutineFire) => void>();
   private inFlight = false;
+  private readonly missObserver: PausedOneShotMissObserver;
   // routineId → firedAt of each LLM run in progress, so a view opened mid-run can show it without having seen the start event.
   private readonly runningRuns = new Map<string, string>();
 
   constructor(
     private readonly store: RoutinesStore,
     private readonly getInstalledPluginIds: () => Promise<readonly string[]>,
-  ) {}
+    private readonly powerMonitor?: Pick<PowerMonitorLike, "on" | "removeListener">,
+  ) {
+    this.missObserver = new PausedOneShotMissObserver(store);
+  }
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => {
-      if (this.inFlight) return;
-      this.inFlight = true;
-      void this.checkAndFire().finally(() => {
-        this.inFlight = false;
-      });
-    }, POLL_INTERVAL_MS);
+    this.missObserver.start();
+    this.timer = setInterval(this.tick, POLL_INTERVAL_MS);
     if (typeof (this.timer as { unref?: () => void }).unref === "function") {
       (this.timer as { unref: () => void }).unref();
     }
-    // Run once immediately so routines past-due at boot fire without delay.
-    if (!this.inFlight) {
-      this.inFlight = true;
-      void this.checkAndFire().finally(() => {
-        this.inFlight = false;
-      });
-    }
+    this.powerMonitor?.on("resume", this.observeWake);
+    this.tick();
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+      this.powerMonitor?.removeListener?.("resume", this.observeWake);
     }
+    return this.missObserver.stop();
   }
+
+  private readonly observeWake = (): void => {
+    this.missObserver.observe();
+  };
+
+  private readonly tick = (): void => {
+    this.missObserver.observe();
+    if (this.inFlight) return;
+    this.inFlight = true;
+    void this.checkAndFire()
+      .catch((err) => log.warn("routine scan error: %s", (err as Error).message))
+      .finally(() => {
+        this.inFlight = false;
+      });
+  };
 
   onLlmSession(handler: LlmSessionHandler): () => void {
     this.llmHandlers.add(handler);
@@ -128,8 +177,7 @@ onNotification(handler: NotificationHandler): () => void {
     if (!schedule) return false;
 
     const repeat = schedule.repeat;
-    if (isOneShotSlotConsumed(routine)) return false;
-    if (isMissedWhilePaused(routine)) return false;
+    if (isOneShotSpent(routine, now.getTime())) return false;
 
     // Cron expression: match current minute using persistent dedup key.
     if (repeat?.kind === "cron") {

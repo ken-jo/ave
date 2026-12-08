@@ -3,6 +3,7 @@ import type { EnvelopeToolRef } from "./workflow-template-types.js";
 
 /** Shared routine contracts must remain renderer-safe; the main store re-exports them without pulling filesystem modules into renderer bundles. */
 
+/** Bound the number of stored routine records, including spent and dismissed routines. */
 export const MAX_PERSISTED_ROUTINES = 50;
 
 /** A routine's record keeps its settled runs for this long, and at most `MAX_ROUTINE_RUNS` of them (the store trims on append);
@@ -14,7 +15,7 @@ export const MAX_ROUTINE_RUNS = 500;
  * tens of thousands): a routine listed this many times has more past its last listed one. */
 export const MAX_OCCURRENCES_PER_ROUTINE = 200;
 
-/** Session routines have a tighter cap because each fire starts a model loop and can incur cost. */
+/** Pending and recurring session routines have a tighter cap because each fire starts a model loop and can incur cost. */
 export const MAX_LLM_SESSION_ROUTINES = 10;
 
 /** Bound source identity at both the scheduling tool and store to prevent persisted-file bloat. */
@@ -121,8 +122,10 @@ export interface RoutineRecord {
   scope?: RoutineScope;
   createdAt: string;
   lastFiredAt?: string;
-  /** Whether the current one-shot slot fired at or after its wall-clock due time. */
+  /** Whether a fire consumed the current one-shot slot. */
   oneShotSlotConsumed?: boolean;
+  /** When this one-shot was recorded as missed (ISO timestamp). */
+  missedAt?: string;
   /** Settled fires, including connected-chat turns without a dedicated session. Older records have no history. */
   runs?: RoutineRun[];
   /** Latest scheduled occurrence skipped: every named plugin was absent, or the connected chat was busy with another turn. */
@@ -149,8 +152,7 @@ export interface RoutineRecord {
   /** Pause is reversible, unlike dismissedAt: a paused item is never due and does not catch up when resumed. */
   pausedAt?: string;
   pausedBy?: RoutineActor | "schedule-breaker";
-  /** When the item was last resumed. A one-shot whose time is at or before it was missed while paused: it is not due, the grid
-   * shows it as missed, and only 지금 실행 or a new time runs it. */
+  /** When the item was last resumed. */
   resumedAt?: string;
   /** 대화에 연결: the chat a run enters as a turn instead of opening a new chat. Only an LLM item on a schedule has one. */
   targetSessionId?: string;

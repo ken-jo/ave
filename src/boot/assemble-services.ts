@@ -135,7 +135,7 @@ export function assembleAppServices(
         attempt(() => ctx.preferenceRefreshService.stop());
         attempt(() => ctx.idleScheduler?.stop());
         attempt(() => ctx.a2aRemoteRuntime?.dispose());
-        attempt(() => ctx.routinesScheduler.stop());
+        const stopRoutines = attemptAsync(() => ctx.routinesScheduler.stop());
         attempt(() => ctx.disposeStageWorkspaces?.());
         attempt(() => ctx.stopWorkBoardDueSoon?.());
         attempt(() => ctx.alertsService.stop());
@@ -152,6 +152,7 @@ export function assembleAppServices(
         attempt(() => ctx.approvalGate.disposeAll());
         attempt(() => ctx.askUserQuestionGate.disposeAll());
         attempt(() => ctx.mcpGovernance.stopPolicyRefresh());
+        await stopRoutines;
         await attemptAsync(() => ctx.mcpManager.disconnectAll());
         await attemptAsync(async () => { await closeToolInvocations(); });
         await attemptAsync(() => ctx.tracing.shutdown());

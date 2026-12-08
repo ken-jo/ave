@@ -681,7 +681,7 @@ export async function bootstrap(
   const routinesScheduler = new RoutinesScheduler(routinesStore, async () => {
     const registry = await readPluginRegistry(pluginPaths.registryPath);
     return registry.plugins.map((entry) => pluginRuntime.resolvePluginId(entry.id));
-  });
+  }, ctx.host.desktop?.powerMonitor);
   ctx.routinesScheduler = routinesScheduler;
 
   await setupWorkBoard(ctx);
