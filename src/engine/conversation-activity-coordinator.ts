@@ -72,7 +72,7 @@ export function createConversationActivityCoordinator(
       if (isBusy()) return;
     }
     for (const listener of [...admissionListeners]) {
-      listener();
+      try { listener(); } catch { /* Admission observers cannot prevent idle notification. */ }
       if (isBusy()) return;
     }
     for (const listener of [...idleListeners]) listener();

@@ -408,6 +408,8 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         return { ok: false as const, error: (err as Error).message };
       } finally {
         turns.reserved = false;
+        const inputQueue = inputQueueByLoop.get(loop);
+        if (inputQueue) queueMicrotask(inputQueue.reconcile);
       }
       // Pane closure during session loading must prevent both binding and execution.
       if (pane !== null && panes.get(pane.windowId, pane.tabId) !== loop) {

@@ -240,7 +240,6 @@ export function useConversationInput({
     handleComposerSend,
     sendNow: (row: MessageQueueItem) => interrupt([row.id]),
     flush: () => interrupt(pending.map(row => row.id)),
-    submitOtherMode,
     clear: () => { void mutate({ kind: "clear" }); },
     resume: () => { void mutate({ kind: "resume" }); },
   };

@@ -215,6 +215,7 @@ async function runTurnInSpan(
       );
     }
     const turnSignal = ac.signal;
+    if (!turnSignal.aborted) self.notifyTurnActivated();
     const noApprover = self.deps.headless === true || self.deps.approvalSurface === "unavailable";
     const skillProject = self.deps.skillMemory ? self.getSessionProjectContext().projectRoot : undefined;
     const scheduledOwnerEvidence = skillProject && !options.remoteControllerAuthority && !userKeyboardVerified

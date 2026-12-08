@@ -46,7 +46,7 @@ export function observeQueueReadiness(loop: ConversationLoop, deps: IpcDeps, cha
   };
 }
 
-export function queueRefusal(result: unknown): string | undefined {
+function queueRefusal(result: unknown): string | undefined {
   if (result instanceof Error) return "send-failed";
   if (typeof result === "object" && result !== null && "error" in result && typeof result.error === "string") return result.error;
   return undefined;
@@ -56,7 +56,7 @@ export function queueRefusal(result: unknown): string | undefined {
 export class ConversationInputBinding {
   private queue = new ConversationInputQueue();
   private epoch: number;
-  private intent: { ids: ReadonlySet<string>; keyboard: boolean } | undefined;
+  private intent: { ids: ReadonlySet<string>; keyboard: boolean; interrupting: boolean } | undefined;
   private cleanup: (() => void)[] = [];
   private revision = 0;
   private lastState: ConversationInputState | undefined;
@@ -92,8 +92,9 @@ export class ConversationInputBinding {
     const queue = this.current();
     if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
       queue.retire();
-    } else if (!this.intent && (result instanceof Error || (result && typeof result === "object"
+    } else if (!this.intent?.interrupting && (result instanceof Error || (result && typeof result === "object"
       && "stopReason" in result && result.stopReason !== undefined && result.stopReason !== "end_turn"))) {
+      this.intent = undefined;
       queue.pause();
     }
   }
@@ -106,22 +107,37 @@ export class ConversationInputBinding {
   reconcile = (): void => {
     if (this.disposed) return;
     const queue = this.current();
-    if (this.canDispatch(queue)) {
-      if (this.owner.isBusy()) {
-        if (!this.intent) this.owner.steer?.(queue);
-      } else {
-        const intent = this.intent;
-        const claimed = queue.tryClaim(claim => this.owner.send(claim, {
+    const busy = this.owner.isBusy();
+    if (!this.canDispatch(queue)) {
+      if (!busy && this.intent?.interrupting) this.intent = undefined;
+    } else if (busy) {
+      if (!this.intent) this.owner.steer?.(queue);
+    } else {
+      const intent = this.intent;
+      const claimNext = (selected?: typeof intent) => queue.tryClaim(claim => {
+        const result = this.owner.send(claim, {
           canEnter: () => this.canDispatch(queue),
           enter: () => {
             if (queue.admit(claim.requestId)) this.publish();
           },
-        }, result => {
-          const refusal = queueRefusal(result);
-          queue.refuse(claim.requestId, refusal === "queue-blocked" || refusal === "streaming-active" ? undefined : refusal ?? "send-failed");
+        }, receipt => {
+          const refusal = queueRefusal(receipt);
+          const returned = queue.refuse(claim.requestId, refusal === "queue-blocked" || refusal === "streaming-active"
+            ? undefined : refusal ?? "send-failed");
+          if (returned && selected) this.intent = undefined;
           this.publish();
-        }, intent?.keyboard ?? false), intent ?? {});
-        if (intent && claimed) this.intent = undefined;
+        }, selected?.keyboard ?? false);
+        if (result && selected) {
+          const remaining = new Set(selected.ids);
+          for (const row of claim.rows) remaining.delete(row.id);
+          this.intent = remaining.size > 0 ? { ids: remaining, keyboard: false, interrupting: false } : undefined;
+        }
+        return result;
+      }, selected ?? {});
+      if (!intent) claimNext();
+      else if (!claimNext(intent) && !queue.snapshot().rows.some(row => intent.ids.has(row.id))) {
+        this.intent = undefined;
+        claimNext();
       }
     }
     this.publish();
@@ -148,8 +164,11 @@ export class ConversationInputBinding {
     if (command.kind !== "snapshot" && command.generation !== queue.generation) {
       return { ok: false as const, error: "session-changed" };
     }
+    if (("id" in command && this.intent?.ids.has(command.id)) || (command.kind === "clear" && this.intent)) {
+      return { ok: false as const, error: "streaming-active" };
+    }
     switch (command.kind) {
-      case "snapshot": break;
+      case "snapshot": return { ok: true as const, ...this.publish() };
       case "add": {
         if ((!allowSteering && (command.mode === "steer" || command.appSource !== undefined))
           || queue.add(command.text, command.mode, command.appSource) === undefined) {
@@ -177,7 +196,7 @@ export class ConversationInputBinding {
           && (row.delivery.state === "pending" || row.delivery.state === "paused"))) {
           return { ok: false as const, error: "invalid-input" };
         }
-        this.intent = { ids, keyboard };
+        this.intent = { ids, keyboard, interrupting: this.owner.isBusy() };
         queue.resume();
         if (this.owner.isBusy()) this.owner.stop();
         break;

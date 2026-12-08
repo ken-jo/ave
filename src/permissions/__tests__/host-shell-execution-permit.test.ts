@@ -109,6 +109,7 @@ function requestHostApproval(gate: ApprovalGate, directory: ReturnType<typeof cr
     },
     reason: "Windows partial shell needs an explicit one-shot approval",
     source: "builtin",
+    sessionId: "conversation",
     createdAt: Date.now(),
     allowedChoices: ["allow-once", "deny-once"],
     forceExplicit: true,
@@ -126,6 +127,9 @@ async function issueHostApprovedDecision(binding: HostShellExecutionPermitBindin
     const request = wc.send.mock.calls[0]?.[1] as ApprovalRequest | undefined;
     if (!request?.nonce || !request.hmac) {
       throw new Error("ApprovalGate did not publish an HMAC-sealed request");
+    }
+    if (binding.executionMode === "host") {
+      expect(gate.hasConversationInputHold(wc as never, id => id === "conversation")).toBe(true);
     }
     gate.resolveFromDesktopRenderer(id, {
       requestId: id,
@@ -425,6 +429,10 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
     expect(isIssuedShellAllowRuleDecision(result)).toBe(true);
     return result;
   }
+
+  it("holds queued input for the explicit host execution card", async () => {
+    await expect(issueHostApprovedDecision(hostBinding())).resolves.toMatchObject({ choice: "allow-once" });
+  });
 
   it("mints one permit for the exact command and cwd the rule matched, and burns the rule decision", () => {
     const binding = hostBinding();

@@ -48,6 +48,7 @@ vi.mock("../../../main/terminal/pty-manager.js", () => ({
   terminalTabOwnerWindow: (tabId: string) => terminalOwners.get(tabId),
 }));
 import { CHANNELS } from "../../../contract/app-contract.js";
+import type { ConversationInputCommand, ConversationInputReply } from "../../../shared/conversation-input-command.js";
 import { deferred } from "../../../__tests__/test-helpers.js";
 import * as shellTasks from "../../../tools/shell-tools.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -75,6 +76,8 @@ function ev(url?: string, senderId = 1, sender = rendererContents(senderId)): Ip
 function makeSideLoop() {
   let transitioning = false;
   const loop = {
+    getSessionEpoch: () => 1,
+    hasProvider: vi.fn(() => true),
     runTurn: vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
       callbacks.onTextDelta?.("hi");
       return { route: "chat" };
@@ -153,12 +156,14 @@ function register(
   sideChatMemoryManager: unknown = makeSideChatStore(),
   paneChatLoops: unknown = makePanePool(),
   focusedContents: unknown = {},
+  approvalGate?: ApprovalGate,
 ) {
   const deps = {
     conversationLoop: mainLoop,
     sideChatConversationLoop: sideLoop,
     paneChatLoops,
     sideChatMemoryManager,
+    approvalGate,
     getMainWindow: () => ({ webContents: focusedContents }),
     settingsService: {
       get: vi.fn((key: string) => (key === "privacy" ? { piiRedactEnabled } : undefined)),
@@ -1351,5 +1356,110 @@ describe("pane chat send origin through the real loop to the host terminal", () 
     expect(sent.result).toMatchObject({ ok: true });
     expect(sent.asked).toEqual([]);
     expect(sent.typed).toEqual(["printf ready"]);
+  });
+});
+
+describe("host input queue through the side-chat adapter", () => {
+  it("fences queued rail input across a reserved load and settles the new generation", async () => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const loop = makeSideLoop();
+    const previous = loop.getSessionId();
+    const next = "fbfd42d8-0931-47d9-8e01-6446bac2ef21";
+    let epoch = 1;
+    loop.getSessionEpoch = () => epoch;
+    const loaded = deferred<void>();
+    loop.loadSession.mockImplementationOnce(async () => {
+      await loaded.promise;
+      loop.getSessionId.mockReturnValue(next);
+      epoch++;
+      return true;
+    });
+    register(loop, makeMainLoop());
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const load = handlers.get(CHANNELS.sidechat.load);
+    const queue = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !load || !queue) throw new Error("Missing side chat handlers");
+    try {
+      await expect(send(event, { input: "previous turn" })).resolves.toMatchObject({ ok: true });
+      const started = load(event, next);
+      await vi.waitFor(() => expect(loop.loadSession).toHaveBeenCalledOnce());
+      const snapshot = queue(event, { kind: "snapshot" }, previous) as ConversationInputReply;
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      const generation = snapshot.snapshot.generation;
+      expect(queue(event, { kind: "add", generation, mode: "queue", text: "old session row" }, previous))
+        .toMatchObject({ ok: true, snapshot: { rows: [{ text: "old session row", delivery: { state: "pending" } }] } });
+      await expect(send(event, { input: "cannot enter while loading" })).resolves.toMatchObject({ error: "streaming-active" });
+      expect(loop.runTurn).toHaveBeenCalledOnce();
+      loaded.resolve();
+      await expect(started).resolves.toMatchObject({ ok: true, sessionId: next });
+      expect(queue(event, { kind: "snapshot" }, previous)).toMatchObject({ error: "session-changed" });
+      const current = queue(event, { kind: "snapshot" }, next) as ConversationInputReply;
+      if (!current.ok) throw new Error(current.error);
+      expect(current.snapshot.rows).toEqual([]);
+      expect(current.snapshot.generation).not.toBe(generation);
+      queue(event, { kind: "add", generation: current.snapshot.generation, mode: "queue", text: "new session row" }, next);
+      await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["previous turn", "new session row"]));
+      expect(queue(event, { kind: "snapshot" }, next)).toMatchObject({ ok: true, snapshot: { rows: [] } });
+    } finally {
+      loaded.resolve();
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+    }
+  });
+
+  it.each(["rail", "pane"] as const)("keeps an answerable approval on a %s holder across queue reattachment", async surfaceKind => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const rail = makeSideLoop();
+    const pane = makeSideLoop();
+    pane.getSessionId.mockReturnValue("8980a589-6913-4fa4-b0b4-c909ada6504d");
+    const loop = surfaceKind === "rail" ? rail : pane;
+    const pool = makePanePool(() => pane);
+    const gate = new ApprovalGate(approvalSurfaceRegistry.resolve);
+    const sessionId = loop.getSessionId();
+    const requestId = `parked-${surfaceKind}`;
+    const surface = surfaceKind === "pane" ? { kind: "terminal", tabId: "terminal:0c3589aa-02" } : undefined;
+    register(rail, makeMainLoop(), false, makeSideChatStore(), pool, {}, gate);
+
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const queueInput = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !queueInput) throw new Error("Missing side chat handlers");
+    const command = (value: ConversationInputCommand) =>
+      queueInput(event, value, sessionId) as ConversationInputReply;
+    let wait: ReturnType<ApprovalGate["requestAndWait"]> | undefined;
+    try {
+      await expect(send(event, { input: "establish holder", surface })).resolves.toMatchObject({ ok: true });
+      const attached = command({ kind: "snapshot" });
+      if (!attached.ok) throw new Error(attached.error);
+      const generation = attached.snapshot.generation;
+      wait = gate.requestAndWait({
+        id: requestId, sessionId, category: "tool", toolCategory: "write",
+        toolName: "write_file", args: { path: "/workspace/project/action.txt" },
+        reason: "write needs approval", source: "builtin", createdAt: Date.now(),
+      });
+      await vi.waitFor(() => expect(owner.send).toHaveBeenCalledWith(CHANNELS.approval.request, expect.any(Object)));
+      expect(command({ kind: "add", generation, mode: "queue", text: "after the card" })).toMatchObject({
+        ok: true, held: true, snapshot: { rows: [{ text: "after the card", delivery: { state: "pending" } }] },
+      });
+      expect(loop.runTurn).toHaveBeenCalledTimes(1);
+      const reattached = command({ kind: "snapshot" });
+      expect(reattached).toMatchObject({ ok: true, held: true, snapshot: { generation } });
+      const [card] = gate.listPendingRendererRequests(owner as never);
+      expect(card?.id).toBe(requestId);
+      expect(gate.resolveFromDesktopRenderer(card.id, {
+        requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
+      }, owner as never)).toMatchObject({ choice: "allow-once" });
+      await wait;
+      await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["establish holder", "after the card"]));
+      expect(command({ kind: "snapshot" })).toMatchObject({ ok: true, held: false, snapshot: { generation, rows: [] } });
+      expect(sent.filter(e => e.channel === CHANNELS.sidechat.stream
+        && (e.payload as { hostSubmitted?: boolean }).hostSubmitted === true)).toHaveLength(1);
+    } finally {
+      gate.disposeAll();
+      await wait;
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId });
+    }
   });
 });

@@ -974,7 +974,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
     });
     binding.observe(readiness.dispose, activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
+    const offActivation = loop.onTurnActivated?.(binding.reconcile);
     if (offHold) binding.observe(offHold);
+    if (offActivation) binding.observe(offActivation);
     readiness.probe();
     return binding;
   };

@@ -894,6 +894,20 @@ describe("SideChatView — the cards its own turn parks", () => {
     );
   });
 
+  it("reclaims and shows a parked approval after the panel is remounted", async () => {
+    const { api } = makeAskApi();
+    const surface = approvalSurfaceStub();
+    const first = renderSurface(api, surface);
+    await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
+
+    first.unmount();
+    expect(surface.claims.ownerOf("side-9")).toBeNull();
+    surface.queue = [approvalRequest({ id: "parked-during-detach", sessionId: "side-9" }) as unknown as ApprovalRequest];
+    const reattached = renderSurface(api, surface);
+    await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
+    expect(reattached.getByTestId(TEST_IDS.approvalDock).getAttribute("data-approval-request-id")).toBe("parked-during-detach");
+  });
+
   it("leaves an extension-start consent for its session to the lane: no dock, no held queue", async () => {
     const { api } = makeAskApi();
     const surface = approvalSurfaceStub();

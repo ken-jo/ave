@@ -69,6 +69,7 @@ describe("the shared extension-start card", () => {
         reason: "mxc-base-container-unavailable", argv: ["[redacted]"] },
     }], SESSION);
     const card = await cardSent(wc);
+    expect(gate.hasConversationInputHold(wc as never, id => id === SESSION.sessionId)).toBe(true);
     expect(rowsOf(card)[0]?.trustedWindows).toMatchObject({ reason: "mxc-base-container-unavailable", argv: ["[redacted]"] });
     const response = { requestId: card.id, choice: "allow-once" as const, extensionStartChoices: answers(card, ["trust-definition"]),
       nonce: card.nonce, hmac: card.hmac };
@@ -91,6 +92,7 @@ describe("the shared extension-start card", () => {
       requestId: card.id, choice: "allow-once", extensionStartChoices: answers(card, ["yes", "no", "yes"]), nonce: card.nonce, hmac: card.hmac,
     }, wc as never);
     await settling;
+    expect(gate.hasConversationInputHold(wc as never, id => id === SESSION.sessionId)).toBe(false);
     expect(sentApprovalCards(wc)).toHaveLength(1);
     expect(spawned).toEqual(["plugin-child:a", "plugin-child:c"]);
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: "mcp-stdio:b" }), "declined");

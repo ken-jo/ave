@@ -142,6 +142,7 @@ export class ConversationLoop {
   // Null once the latest build settled or an assignment superseded it.
   #providerReady: Promise<void> | null = null;
   private readonly providerReadinessListeners = new Set<() => void>();
+  private readonly turnActivationListeners = new Set<() => void>();
   // The latest failed build's error kind (name and code only; a message may carry credential detail).
   #providerBuildError: string | null = null;
   get provider(): LLMProvider | null { return this.#provider; }
@@ -386,6 +387,17 @@ export class ConversationLoop {
     this.#providerReady = ready.catch(() => undefined);
     this.notifyProviderReadiness();
     return ready;
+  }
+
+  onTurnActivated(listener: () => void): () => void {
+    this.turnActivationListeners.add(listener);
+    return () => { this.turnActivationListeners.delete(listener); };
+  }
+
+  notifyTurnActivated(): void {
+    for (const listener of [...this.turnActivationListeners]) {
+      try { listener(); } catch { /* Turn activation is independent of queue observers. */ }
+    }
   }
 
   onProviderReadinessChanged(listener: () => void): () => void {
