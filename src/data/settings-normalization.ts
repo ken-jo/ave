@@ -1141,6 +1141,7 @@ export function normalizeChat(input: unknown): ChatSettings {
   const chat = input;
   if (typeof chat.systemPrompt === "string") result.systemPrompt = chat.systemPrompt;
   if (typeof chat.autoCompact === "boolean") result.autoCompact = chat.autoCompact;
+  if (chat.busyEnterMode === "steer" || chat.busyEnterMode === "queue") result.busyEnterMode = chat.busyEnterMode;
   if (isProcessingDisplayLevel(chat.processingDisplayLevel)) {
     result.processingDisplayLevel = chat.processingDisplayLevel;
   }

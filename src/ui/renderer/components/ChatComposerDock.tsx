@@ -16,7 +16,7 @@ import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputAct
 import { QuestionOverlay } from "./QuestionOverlay.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
-import { MessageQueueStore, type MessageQueueItem } from "../state/message-queue-store.js";
+import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
 import type { ApprovalRequest, AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
@@ -49,7 +49,10 @@ export interface ChatComposerDockProps {
   currentSessionId: string;
   workspaceChanges: WorkspaceChanges;
   onRevealChangedFile: (path: string) => void;
-  messageQueueStore: MessageQueueStore;
+  messageQueueStore: MessageQueueView;
+  queueHeld?: boolean;
+  queuePaused?: boolean;
+  onQueueResume?: () => void;
   onMessageQueueSendNow: (item: MessageQueueItem) => void;
   question: string;
   /** Prompts typed earlier in this session, oldest first (Up-arrow recall). */
@@ -255,6 +258,9 @@ export function ChatComposerDock({
   api,
   currentSessionId,
   messageQueueStore,
+  queueHeld,
+  queuePaused,
+  onQueueResume,
   onMessageQueueSendNow,
   question,
   promptHistory,
@@ -372,7 +378,9 @@ export function ChatComposerDock({
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
-          heldByApproval={pendingApprovals.length > 0}
+          heldByApproval={queueHeld || pendingApprovals.length > 0}
+          onResume={onQueueResume}
+          paused={queuePaused}
         />
         {notices}
         <LatestTurnSummary changes={workspaceChanges} onReveal={onRevealChangedFile} />

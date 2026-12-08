@@ -1,6 +1,5 @@
 import { groupQueueItems } from "../../../shared/conversation-input-grouping.js";
 import { isAppMessageOrigin } from "../../../shared/mcp-app-message-source.js";
-import { t } from "../../../i18n/runtime.js";
 
 export interface MessageQueueItem {
   id: string;
@@ -11,6 +10,7 @@ export interface MessageQueueItem {
   createdAt: number;
 
   expiresAt: number;
+  paused?: boolean;
   /** Owns a guide request awaiting acceptance; these rows remain visible but cannot be sent again. */
   handoffReservationId?: string;
   /** Keep accepted guidance visible until delivered at the next round boundary; engine acceptance alone does not mean it is
@@ -32,24 +32,16 @@ function makeId(): string {
   return `mq-${Date.now()}-${nextId}`;
 }
 
-/**
- * 자동 인입 prompt 포맷.
- * - 0 items: 빈 문자열 (caller 가 inject 하지 말지 결정)
- * - 1 item: 항목 그 자체 (wrap 없음 — 어색함 회피)
- * - 2+ items: "사용자가 다음 항목을 추가 요청했습니다:\n- a\n- b" 로 wrap
- *
- * 모든 vendor (Claude/OpenAI/Gemini) 호환 — 연속 user role 제약 회피용.
- */
-export function formatQueueInject(items: readonly MessageQueueItem[]): string {
-  if (items.length === 0) return "";
-  if (items.length === 1) return items[0].text;
-  return (
-    t("messageQueueStore.queueInjectHeader") +
-    items.map((it) => `- ${it.text}`).join("\n")
-  );
-}
+export { formatQueueInject, groupQueueItems, queueAppSource } from "../../../shared/conversation-input-grouping.js";
 
-export { groupQueueItems, queueAppSource } from "../../../shared/conversation-input-grouping.js";
+export interface MessageQueueView {
+  getItems(): readonly MessageQueueItem[];
+  subscribe(listener: () => void): () => void;
+  update(id: string, text: string): void;
+  remove(id: string): void;
+  move(id: string, direction: -1 | 1): void | Promise<readonly MessageQueueItem[]>;
+  toggleSelect(id: string): void;
+}
 
 export class MessageQueueStore {
   /** 큐 capacity caps — economic DoS 방어. add() 가 throw 함. */

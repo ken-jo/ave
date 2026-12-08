@@ -4,21 +4,23 @@ import { useSyncExternalStore, useState, useMemo, useCallback, useEffect, useRef
 import { ChevronDown, ChevronRight, MessageSquarePlus, ArrowUp, ArrowDown, Check, X, Pencil } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Input } from "../../../components/ui/input.js";
-import { isQueueItemPending, type MessageQueueStore, type MessageQueueItem } from "../state/message-queue-store.js";
+import { isQueueItemPending, type MessageQueueView, type MessageQueueItem } from "../state/message-queue-store.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
 
 interface MessageQueuePanelProps {
-  store: MessageQueueStore;
+  store: MessageQueueView;
 
   onSendNow: (item: MessageQueueItem) => void;
+  onResume?: () => void;
+  paused?: boolean;
   /** The turn is parked on an approval. Rows drain at the next tool boundary, and a parked turn reaches none until the
    * approval is answered — so the strip says that instead of promising the next break-point. */
   heldByApproval: boolean;
 }
 
-export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQueuePanelProps) {
+export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, paused }: MessageQueuePanelProps) {
   const { t } = useTranslation();
   const sendNowHint = useShortcutHint("composer.sendNow") ?? "";
   const items = useSyncExternalStore<readonly MessageQueueItem[]>(
@@ -92,6 +94,11 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQ
         ) : null}
       </button>
 
+      {onResume && paused && (
+        <button type="button" onClick={onResume} disabled={heldByApproval} className="px-3 pb-2 text-micro">
+          {t("messageQueuePanel.resume")}
+        </button>
+      )}
       {expanded && (
         <ul
           className="flex max-h-[35vh] flex-col gap-0.5 overflow-y-auto px-2 pb-2"
@@ -114,14 +121,17 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQ
               moveDownEnabled={index < items.length - 1 && isQueueItemPending(items[index + 1])}
               onMove={(direction) => {
                 const row = rowRefs.current[index];
-                store.move(item.id, direction);
-                const reordered = store.getItems();
-                const position = reordered.findIndex((candidate) => candidate.id === item.id) + 1;
-                if (position === index + 1 || position === 0) return;
-                row?.focus();
-                setAnnouncement(t("messageQueuePanel.movedAnnouncement", {
-                  text: item.text, position, count: reordered.length,
-                }));
+                const announce = (reordered: readonly MessageQueueItem[]) => {
+                  const position = reordered.findIndex(candidate => candidate.id === item.id) + 1;
+                  if (position === index + 1 || position === 0) return;
+                  row?.focus();
+                  setAnnouncement(t("messageQueuePanel.movedAnnouncement", {
+                    text: item.text, position, count: reordered.length,
+                  }));
+                };
+                const moved = store.move(item.id, direction);
+                if (moved) void moved.then(announce);
+                else announce(store.getItems());
               }}
             />
           ))}
@@ -330,6 +340,7 @@ function MessageQueueRow({
           {t("messageQueuePanel.handedOffBadge")}
         </span>
       )}
+      {!editing && !locked && item.paused && <span>{t("messageQueuePanel.paused")}</span>}
       {!editing && !locked && (
         /* One action cluster, uniform 20px hit targets and a single gap so the
            actions read as a row.

@@ -1404,6 +1404,7 @@ export function App() {
     llmRouteModalities,
     enableThinkingChat,
     processingDisplayLevel,
+    busyEnterMode,
     llmReadyWithoutApiKey,
     retiredLlmProvider,
     deprecatedLlmModel,
@@ -2026,6 +2027,7 @@ export function App() {
     rolePresets, activePreset, activePresetId, setActivePresetId,
     enableThinkingChat, toggleThinking,
     processingDisplayLevel,
+    busyEnterMode,
     refreshSessions, sessions, focusChatGroup,
     onReturnToConversation: (chatGroupId) => {
       chatGroups.setPaneContent(chatGroupId, { view: "home" });
@@ -2059,7 +2061,7 @@ export function App() {
     apiUsageProjectionAvailable, activeSubscriptionRuntime,
     effectiveLlmReady, chatReadyWithoutApiKey, activeChatModel, checkApiKey, onOpenSettings, handleOpenMemory, openRoutine, llmOutputTokenLimit,
     rolePresets, activePreset, activePresetId, setActivePresetId,
-    enableThinkingChat, toggleThinking, processingDisplayLevel, refreshSessions, focusChatGroup, sessions, chatGroups.setPaneContent,
+    enableThinkingChat, toggleThinking, processingDisplayLevel, busyEnterMode, refreshSessions, focusChatGroup, sessions, chatGroups.setPaneContent,
     sideChatOpenRequest,
     isSessionStarred, handleToggleSessionStar, starredIsEntry, starredToggle,
     searchOpen, searchQuery, searchCase, searchMatches, searchMatchSet, searchIdx,

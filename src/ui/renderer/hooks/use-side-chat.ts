@@ -83,6 +83,7 @@ export interface UseSideChat {
 }
 
 export interface UseSideChatOptions {
+  retainRail?: boolean;
   onProviderFallback?: (message: string) => void;
   /** Acquires ownership on an accepted send, new or load, including the same session. */
   onSessionBound?: (sessionId: string) => void;
@@ -175,6 +176,7 @@ function createSideChatRuntime(retained: boolean) {
 
 type SideChatRuntime = ReturnType<typeof createSideChatRuntime>;
 const paneChats = new WeakMap<NonNullable<AveApi["sideChat"]>, Map<string, SideChatRuntime>>();
+const railChats = new WeakMap<NonNullable<AveApi["sideChat"]>, SideChatRuntime>();
 
 function acquirePaneChat(api: NonNullable<AveApi["sideChat"]>, tabId: string): SideChatRuntime {
   let chats = paneChats.get(api);
@@ -212,8 +214,13 @@ function refusalPaneTabId(failure: SideChatOperationFailure): string | undefined
 export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideChat {
   const runtime = useMemo(() => {
     if (api.sideChat && options?.paneTabId !== undefined) return acquirePaneChat(api.sideChat, options.paneTabId);
-    return createSideChatRuntime(false);
-  }, [api.sideChat, options?.paneTabId]);
+    if (!api.sideChat || !options?.retainRail) return createSideChatRuntime(false);
+    const existing = railChats.get(api.sideChat);
+    if (existing) return existing;
+    const rail = createSideChatRuntime(true);
+    railChats.set(api.sideChat, rail);
+    return rail;
+  }, [api.sideChat, options?.paneTabId, options?.retainRail]);
   const { entries, isStreaming, sessionId } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
   const { setEntries, setIsStreaming, setSessionId } = runtime;
   const sessionIdRef = runtime.sessionIdRef;
@@ -360,6 +367,17 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         && typeof event.sessionId === "string" && event.sessionId.trim().length > 0) {
         runtime.pendingAdmissionRef.current.get(event.sendRequestId)?.();
       }
+      if (event.type === "user_message" && event.hostSubmitted === true
+        && viewMountedRef.current && sessionChangeIntentRef.current === null
+        && event.sessionId && event.sessionId === sessionIdRef.current && event.sendRequestId
+        && typeof event.streamId === "number" && event.streamId > maxStreamIdRef.current) {
+        resetStreamState();
+        activeSendRequestIdRef.current = event.sendRequestId;
+        const entry: ChatEntry = { kind: "user", text: event.text ?? "", createdAt: Date.now() };
+        activeUserEntryRef.current = entry;
+        setEntries(previous => [...previous, entry]);
+        setStreaming(true);
+      }
       if (!isCurrentTurnEvent(event)) return;
       if (terminalStreamClosedRef.current) return;
 
@@ -477,7 +495,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     return () => {
       if (!runtime.retained) runtime.unsubscribe?.();
     };
-  }, [runtime, api, resetStreamAccumulators, isCurrentTurnEvent, recordSessionId, setStreaming, t]);
+  }, [runtime, api, resetStreamState, resetStreamAccumulators, isCurrentTurnEvent, recordSessionId, setStreaming, t]);
 
   const onProviderFallbackRef = useRef(options?.onProviderFallback);
   useLayoutEffect(() => { onProviderFallbackRef.current = options?.onProviderFallback; });

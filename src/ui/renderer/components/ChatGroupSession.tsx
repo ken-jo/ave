@@ -125,6 +125,7 @@ export interface ChatGroupEnvironment {
   enableThinkingChat: boolean;
   toggleThinking: ChatContextValue["toggleThinking"];
   processingDisplayLevel: ProcessingDisplayLevel;
+  busyEnterMode?: "steer" | "queue";
 
   // the window's conversation list and stars
   refreshSessions: () => void | Promise<void>;
@@ -1158,7 +1159,7 @@ export function ChatGroupSession({
         onResolveAskQuestion={dismissAskQuestion}
         approvalSentenceInterceptSubmit={env.approvalSentenceInterceptSubmit}
         pendingApprovals={pendingApprovals}
-        queueHeld={ownedApprovals.length > 0}
+        busyEnterMode={env.busyEnterMode}
         sideChatPendingAnswer={sideChatPendingAnswer}
         sideChatWorking={sideChat?.streaming ?? false}
         plugins={env.plugins}

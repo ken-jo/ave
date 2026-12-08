@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type React from "react";
+import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
+import type {
+  ConversationInputCommand,
+  ConversationInputMutation,
+  ConversationInputReply,
+  ConversationInputState,
+} from "../../../shared/conversation-input-command.js";
+import { useTranslation } from "../../../i18n/react.js";
+import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
+import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
+import type { Attachment } from "../types/attachments.js";
+import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
+import { augmentFileReferenceMarkers } from "../utils/compose.js";
+import type { ComposerSendOptions } from "./use-send-message.js";
+import { matchesShortcut } from "./use-shortcuts.js";
+
+type QueueCommand = (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot) => Promise<ConversationInputReply>;
+
+const EMPTY_ROWS: readonly MessageQueueItem[] = [];
+const subscribeToSnapshot = () => () => undefined;
+
+function displayRows(state: ConversationInputState | undefined): readonly MessageQueueItem[] {
+  return state?.snapshot.rows.map(row => ({
+    ...row,
+    paused: state.snapshot.paused || row.delivery.state === "paused",
+    ...(row.delivery.state === "reserved" ? { handoffReservationId: row.delivery.requestId } : {}),
+    ...(row.delivery.state === "handed-off" ? { handedOffAs: row.delivery.handoffId } : {}),
+  })) ?? EMPTY_ROWS;
+}
+
+interface ConversationInputParams {
+  command?: QueueCommand;
+  subscribe?: (handler: (state: ConversationInputState) => void) => () => void;
+  composerRef: React.RefObject<ComposerHandle | null>;
+  currentSessionId: string;
+  question: string;
+  appSource?: string;
+  draftIdentity?: object;
+  attachments: Attachment[];
+  streaming: boolean;
+  busyEnterMode?: "steer" | "queue";
+  otherModeShortcut?: boolean;
+  setQuestion: React.Dispatch<React.SetStateAction<string>>;
+  setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
+  onAsk: (text: string, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => void | Promise<void>;
+  guide?: {
+    inject(text: string, intent?: UserKeyboardIntentSnapshot, appSource?: string): Promise<{ ok: boolean; error?: string }>;
+    onError(message: string): void;
+  };
+  onAbort: () => void | Promise<void>;
+  interceptSubmit?: (text: string) => boolean;
+  chatSubmitBlocked?: boolean;
+}
+
+/** The view mirrors the host; only user actions invoke commands. */
+export function useConversationInput({
+  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, streaming, busyEnterMode = "steer",
+  setQuestion, setAttachments, onAsk, guide, onAbort, interceptSubmit, chatSubmitBlocked, otherModeShortcut,
+}: ConversationInputParams) {
+  const { t } = useTranslation();
+  const [state, setState] = useState<ConversationInputState>();
+  const stateRef = useRef<ConversationInputState>(undefined);
+  const attachmentRef = useRef<object>(null);
+  const draftRef = useRef({ draftIdentity, appSource, attachments, question });
+  draftRef.current = { draftIdentity, appSource, attachments, question };
+
+  useEffect(() => {
+    const attachment = {};
+    attachmentRef.current = attachment;
+    stateRef.current = undefined;
+    setState(undefined);
+    const apply = (next: ConversationInputState) => {
+      if (attachmentRef.current !== attachment || (stateRef.current && next.revision <= stateRef.current.revision)) return;
+      stateRef.current = next;
+      setState(next);
+    };
+    const unsubscribe = subscribe?.(apply);
+    void command?.({ kind: "snapshot" }).then(reply => { if (reply.ok) apply(reply); }, () => undefined);
+    return () => {
+      attachmentRef.current = null;
+      unsubscribe?.();
+    };
+  }, [currentSessionId, command, subscribe]);
+
+  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot) => {
+    const generation = stateRef.current?.snapshot.generation;
+    const attachment = attachmentRef.current;
+    if (!generation || !command) return false;
+    try {
+      const reply = await command({ ...mutation, generation }, intent);
+      if (!reply.ok || attachmentRef.current !== attachment) return false;
+      if (reply.revision > (stateRef.current?.revision ?? 0)) {
+        stateRef.current = reply;
+        setState(reply);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [command]);
+
+  const rows = useMemo(() => displayRows(state), [state]);
+  const store = useMemo<MessageQueueView>(() => ({
+    getItems: () => rows,
+    subscribe: subscribeToSnapshot,
+    update: (id, text) => { void mutate({ kind: "edit", id, text }); },
+    remove: id => { void mutate({ kind: "remove", id }); },
+    move: async (id, direction) => {
+      await mutate({ kind: "move", id, direction });
+      return displayRows(stateRef.current);
+    },
+    toggleSelect: id => { void mutate({ kind: "select", id, selected: !rows.find(row => row.id === id)?.selected }); },
+  }), [mutate, rows]);
+  const held = state?.held === true;
+  const blocked = chatSubmitBlocked || held;
+
+  const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
+    const current = draftRef.current;
+    if (current.question !== submitted.question || current.draftIdentity !== submitted.draftIdentity || current.appSource !== submitted.appSource) return;
+    setQuestion(value => value === submitted.question ? "" : value);
+    if (clearAttachments) setAttachments(value => value === submitted.attachments ? [] : value);
+  }, [setQuestion, setAttachments]);
+
+  const enqueue = useCallback((mode: "steer" | "queue") => {
+    const draft = draftRef.current;
+    if (blocked || !draft.question.trim()) return;
+    void mutate({
+      kind: "add",
+      mode,
+      text: augmentFileReferenceMarkers(draft.question, draft.attachments),
+      ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
+    }).then(accepted => {
+      if (accepted) clearSubmittedDraft(draft, true);
+    });
+  }, [blocked, mutate, clearSubmittedDraft]);
+
+  const submitOtherMode = useCallback(() => {
+    const draft = draftRef.current;
+    if (draft.appSource === undefined && interceptSubmit?.(draft.question)) clearSubmittedDraft(draft);
+    else enqueue(busyEnterMode === "steer" ? "queue" : "steer");
+  }, [enqueue, busyEnterMode, interceptSubmit, clearSubmittedDraft]);
+
+  const handleComposerSend = useCallback((intent: UserKeyboardIntentSnapshot) => {
+    const draft = draftRef.current;
+    if (!draft.question.trim() && draft.attachments.length === 0) return;
+    if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
+      clearSubmittedDraft(draft);
+      return;
+    }
+    if (blocked) return;
+    if (streaming) {
+      enqueue(busyEnterMode);
+    } else if (draft.appSource === undefined) {
+      void onAsk(draft.question, intent);
+    } else {
+      void onAsk(draft.question, undefined, { appSource: draft.appSource });
+    }
+  }, [interceptSubmit, blocked, streaming, enqueue, busyEnterMode, onAsk, clearSubmittedDraft]);
+
+  const pending = useMemo(() => rows.filter(row => row.handedOffAs === undefined && row.handoffReservationId === undefined), [rows]);
+  const interrupt = useCallback((ids: string[], includeDraft = false) => {
+    const draft = draftRef.current;
+    if (includeDraft && draft.appSource === undefined
+      && !pending.some(row => ids.includes(row.id) && row.appSource !== undefined) && interceptSubmit?.(draft.question.trim())) {
+      clearSubmittedDraft(draft);
+      return;
+    }
+    if (blocked) return;
+    const text = includeDraft ? draft.question.trim() : "";
+    if (ids.length === 0 && (!includeDraft || !streaming || !text || text.startsWith("/") || draft.attachments.length > 0)) {
+      if (!includeDraft) void onAbort();
+      else if (text || draft.attachments.length) void onAsk(draft.question,
+        captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });
+      return;
+    }
+    void mutate({
+      kind: "interrupt",
+      ids,
+      ...(text ? { draft: { text, ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) } } : {}),
+    }, captureComposerKeyboardIntent()).then(accepted => {
+      if (accepted && text) clearSubmittedDraft(draft);
+    });
+  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAbort, onAsk, mutate, streaming]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const ownsTarget = composerRef.current?.textarea() === event.target;
+      if (!ownsTarget || blockingSurfaceCovers(event.target)) return;
+      const selected = pending.filter(row => row.selected).map(row => row.id);
+      if (matchesShortcut("composer.sendNow", event)) {
+        event.preventDefault();
+        interrupt(selected, true);
+      } else if (otherModeShortcut && streaming && !event.isComposing && event.key === "Enter"
+        && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        submitOtherMode();
+      } else if (streaming && event.key === "Escape") {
+        event.preventDefault();
+        if (selected.length) {
+          for (const id of selected) void mutate({ kind: "select", id, selected: false });
+        } else {
+          interrupt(pending.map(row => row.id));
+        }
+      } else if (guide && !event.isComposing && matchesShortcut("composer.guide", event)) {
+        const draft = draftRef.current;
+        if (!draft.question.trim() || blocked) return;
+        event.preventDefault();
+        const input = augmentFileReferenceMarkers(draft.question.trim(), draft.attachments);
+        void guide.inject(input, draft.appSource === undefined ? captureComposerKeyboardIntent() : undefined, draft.appSource)
+          .then(result => {
+            if (result.ok) clearSubmittedDraft(draft);
+            else guide.onError(t("chatView.guideErrorFailed", { error: result.error ?? "" }));
+          }, () => guide.onError(t("chatView.guideErrorFailed", { error: "" })));
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [composerRef, pending, streaming, guide, blocked, interrupt, mutate, clearSubmittedDraft, t, otherModeShortcut, submitOtherMode]);
+
+  return {
+    store,
+    held,
+    paused: state?.snapshot.paused === true,
+    handleComposerSend,
+    sendNow: (row: MessageQueueItem) => interrupt([row.id]),
+    flush: () => interrupt(pending.map(row => row.id)),
+    submitOtherMode,
+    clear: () => { void mutate({ kind: "clear" }); },
+    resume: () => { void mutate({ kind: "resume" }); },
+  };
+}

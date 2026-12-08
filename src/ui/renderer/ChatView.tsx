@@ -66,7 +66,7 @@ import { SIDE_PANEL_MIN_RESERVE } from "../../shared/side-panel.js";
 import { useChatScroll, type ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { useCheckpointView } from "./hooks/use-checkpoint-view.js";
 import type { ComposerSendOptions } from "./hooks/use-send-message.js";
-import { useMessageQueue } from "./hooks/use-message-queue.js";
+import { useConversationInput } from "./hooks/use-conversation-input.js";
 import { isApprovalSentenceInput } from "./hooks/use-approval-sentence.js";
 import { useAttachmentPicker } from "./hooks/use-attachment-picker.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
@@ -126,7 +126,7 @@ export interface ChatViewProps {
   pendingApprovals: readonly ApprovalRequest[];
   /** A turn-parking approval this conversation owns is live, whether or not this view draws its card (a routed or hidden pane
    * draws none). Holds the message queue; omitted, the drawn cards decide. */
-  queueHeld?: boolean;
+  busyEnterMode?: "steer" | "queue";
   /** Called when a card submits or is dismissed; removes it from `askQuestions`. */
   onResolveAskQuestion: (id: string) => void;
   /** Plugin list — surfaced inside the SlashPicker's plugin category. */
@@ -174,7 +174,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, queueHeld, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -645,13 +645,19 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   const canSubmitApprovalSentence = approvalSentenceInterceptSubmit !== undefined
     && appSource === undefined && isApprovalSentenceInput(question);
   const {
-    messageQueueStore,
+    store: messageQueueStore,
     handleComposerSend,
-    handleMessageQueueSendNow,
-    flushQueueAsUserMessage,
-  } = useMessageQueue({
-    surface: "main",
-    subscribeStream: api.onChatStream,
+    sendNow: handleMessageQueueSendNow,
+    flush: flushQueueAsUserMessage,
+    held: queueHeld,
+    paused: queuePaused,
+    resume: resumeQueue,
+    clear: clearQueue,
+  } = useConversationInput({
+    command: api.chatQueueInput,
+    subscribe: api.onChatQueueUpdated,
+    busyEnterMode,
+    otherModeShortcut: true,
     composerRef,
     currentSessionId,
     question,
@@ -665,7 +671,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     guide: messageQueueGuide,
     onAbort,
     interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
-    chatSubmitBlocked: sessionChangePending || (queueHeld ?? chatSubmitBlocked),
+    chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
   });
 
   // Clear queued messages only after the host confirms a conversation rewind.
@@ -678,11 +684,11 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     if (rewindEntryIdx === null || streaming) return { ok: false };
     const result = await onReturnHere(rewindEntryIdx, mode);
     if (result.ok) {
-      if (mode !== "code") messageQueueStore.clear();
+      if (mode !== "code") clearQueue();
     }
     setRewindEntryIdx(null);
     return result;
-  }, [onReturnHere, messageQueueStore, rewindEntryIdx, streaming]);
+  }, [onReturnHere, clearQueue, rewindEntryIdx, streaming]);
   useEffect(() => { setRewindEntryIdx(null); }, [currentSessionId]);
 
   const handleInsertSlashCommand = useCallback((cmd: string) => {
@@ -950,6 +956,9 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         workspaceChanges={workspaceChanges}
         onRevealChangedFile={handleRevealChangedFile}
         messageQueueStore={messageQueueStore}
+        queueHeld={queueHeld}
+        queuePaused={queuePaused}
+        onQueueResume={resumeQueue}
         onMessageQueueSendNow={handleMessageQueueSendNow}
         question={question}
         promptHistory={promptHistory}
@@ -961,7 +970,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         attachmentNCounter={attachmentNCounter}
         onComposerSend={handleComposerSend}
         sessionChangePending={sessionChangePending}
-        composerSubmitBlocked={chatSubmitBlocked && !canSubmitApprovalSentence}
+        composerSubmitBlocked={(chatSubmitBlocked || queueHeld) && !canSubmitApprovalSentence}
         suggestedReplies={suggestedReplies}
         commandActions={commandActions}
         plugins={plugins}

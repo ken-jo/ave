@@ -4091,6 +4091,10 @@ export const en = {
   "messageQueuePanel.handoffInProgressTitle": "Waiting for the model to accept this message.",
   "messageQueuePanel.handedOffTitle": "Handed to the model — it appears above once the current step finishes.",
   "messageQueuePanel.heldByApprovalHint": "held until the pending approval is answered",
+  "messageQueuePanel.paused": "Paused",
+  "messageQueuePanel.resume": "Resume",
+  "settings.chatBusyEnterMode": "Enter while busy",
+  "settings.chatBusyEnterModeDescription": "Choose whether Enter steers the current turn or sends after it.",
 
   // messageQueueStore
   "messageQueueStore.queueInjectHeader": "The user requested the following additional items:\n",

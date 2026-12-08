@@ -125,6 +125,7 @@ export interface UseSettingsResult {
   enableThinkingChat: boolean;
   /** User-selected detail shown inside transcript work groups. */
   processingDisplayLevel: ProcessingDisplayLevel;
+  busyEnterMode: "steer" | "queue";
   /** True when the active vendor can run with no stored API key. */
   llmReadyWithoutApiKey: boolean;
   /** The removed vendor the stored profile was moved off, or the retired model it names, until the user picks in Settings.
@@ -167,6 +168,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const [llmRoutePricing, setLlmRoutePricing] = useState<ModelPricingRoute>({});
   const [llmRouteModalities, setLlmRouteModalities] = useState<UseSettingsResult["llmRouteModalities"]>(undefined);
   const [enableThinkingChat, setEnableThinkingChat] = useState<boolean>(true);
+  const [busyEnterMode, setBusyEnterMode] = useState<"steer" | "queue">("steer");
   const [processingDisplayLevel, setProcessingDisplayLevel] = useState<ProcessingDisplayLevel>(
     DEFAULT_PROCESSING_DISPLAY_LEVEL,
   );
@@ -236,6 +238,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
       );
       setLlmReadyWithoutApiKey(canUseSettingsWithoutApiKey(settings, provider));
       setAutoCompactEnabled(settings.chat.autoCompact);
+      setBusyEnterMode(settings.chat.busyEnterMode === "queue" ? "queue" : "steer");
       const retiredRoute = isLlmRouteRetirement(settings.llm.retiredProvider) ? settings.llm.retiredProvider : null;
       setRetiredLlmProvider(retiredRoute);
       const deprecation = retiredRoute === null
@@ -412,6 +415,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
     llmRouteModalities,
     enableThinkingChat,
     processingDisplayLevel,
+    busyEnterMode,
     llmReadyWithoutApiKey,
     retiredLlmProvider,
     deprecatedLlmModel,

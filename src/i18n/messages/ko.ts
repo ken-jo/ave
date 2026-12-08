@@ -4093,6 +4093,10 @@ export const ko: Record<MessageCatalogKey, string> = {
   "messageQueuePanel.handoffInProgressTitle": "모델이 메시지를 수락하기를 기다리고 있습니다.",
   "messageQueuePanel.handedOffTitle": "모델에 전달됨 — 현재 단계가 끝나면 위 대화에 나타납니다.",
   "messageQueuePanel.heldByApprovalHint": "대기 중인 승인에 답할 때까지 보류됩니다",
+  "messageQueuePanel.paused": "일시 중지",
+  "messageQueuePanel.resume": "계속 보내기",
+  "settings.chatBusyEnterMode": "응답 중 Enter",
+  "settings.chatBusyEnterModeDescription": "Enter로 현재 응답에 안내를 추가할지 응답이 끝난 뒤 보낼지 선택합니다.",
 
   // messageQueueStore
   "messageQueueStore.queueInjectHeader": "사용자가 다음 항목을 추가 요청했습니다:\n",

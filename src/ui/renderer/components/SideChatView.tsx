@@ -14,7 +14,8 @@ import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButto
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
-import { useMessageQueue } from "../hooks/use-message-queue.js";
+import { useConversationInput } from "../hooks/use-conversation-input.js";
+import type { ConversationInputCommand, ConversationInputState } from "../../../shared/conversation-input-command.js";
 import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
@@ -220,11 +221,6 @@ function SideChatSession({
   const announceProviderFallback = useCallback((message: string) => {
     upsertToast("provider-fallback", { severity: "warning", message, ttlMs: DEFAULT_TOAST_TTL_MS });
   }, [upsertToast]);
-  // Called BEFORE `useMessageQueue` below, so the transcript's stream listener
-  // is registered first and judges each frame first. That ordering is no longer
-  // load-bearing — the shared verdict is a pure read and the queue's drain is
-  // deferred out of the dispatch — and `use-message-queue.test.ts` pins the
-  // reversed order to keep it that way.
   const {
     entries,
     turnSummaryByTurnStart,
@@ -238,8 +234,7 @@ function SideChatSession({
     restore,
     clear,
     abort,
-    isCurrentTurnEvent,
-  } = useSideChat(api, { onSessionBound: handleSessionBound, paneTabId: boundSurface?.tabId, onProviderFallback: announceProviderFallback });
+  } = useSideChat(api, { retainRail: true, onSessionBound: handleSessionBound, paneTabId: boundSurface?.tabId, onProviderFallback: announceProviderFallback });
   useEffect(() => { removeToast("provider-fallback"); }, [sessionId, removeToast]);
   // A pane chat is its pane's conversation: it opens on what the pane already said, read without moving the side loop, and
   // "New" ends it for the pane instead of switching the loop under another view's turn.
@@ -449,14 +444,27 @@ function SideChatSession({
     [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged],
   );
 
+  const queueCommand = useMemo(() => {
+    if (sessionId === null || !sideChat.queueInput) return undefined;
+    return (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot) =>
+      sideChat.queueInput(command, sessionId, intent);
+  }, [sideChat, sessionId]);
+  const subscribeQueue = useCallback((handler: (state: ConversationInputState) => void) =>
+    sideChat.onQueueUpdated?.(state => {
+      if (state.sessionId === sessionId) handler(state);
+    }) ?? (() => undefined), [sideChat, sessionId]);
   const {
-    messageQueueStore,
+    store: messageQueueStore,
     handleComposerSend,
-    handleMessageQueueSendNow,
-    flushQueueAsUserMessage,
-  } = useMessageQueue({
-    surface: "side",
-    subscribeStream: sideChat.onStream,
+    sendNow: handleMessageQueueSendNow,
+    flush: flushQueueAsUserMessage,
+    held: queueHeld,
+    paused: queuePaused,
+    resume: resumeQueue,
+  } = useConversationInput({
+    command: queueCommand,
+    subscribe: subscribeQueue,
+    busyEnterMode: "queue",
     composerRef,
     currentSessionId: sessionId ?? "",
     question: draft,
@@ -467,11 +475,7 @@ function SideChatSession({
     onAsk: handleAsk,
     onAbort: abort,
     chatSubmitBlocked: approvalHead !== null,
-    // Same verdict the transcript uses. An interrupted turn's trailing `done`
-    // reaches this channel after the replacement turn has started; without the
-    // shared guard the queue would read it as "the turn ended" and drain a row
-    // onto the live turn.
-    isCurrentTurnEvent,
+
   });
 
   const handleBottomSend = useCallback(() => {
@@ -628,7 +632,9 @@ function SideChatSession({
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={handleMessageQueueSendNow}
-          heldByApproval={approvalHead !== null}
+          heldByApproval={queueHeld || approvalHead !== null}
+          onResume={resumeQueue}
+          paused={queuePaused}
         />
         {/* The same no-credential affordance the main dock shows, in the strip
             above the input box. `hasApiKey` is the app's readiness verdict, so a
