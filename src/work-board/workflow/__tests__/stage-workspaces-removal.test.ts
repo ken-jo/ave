@@ -11,7 +11,7 @@ import { holdDir, type OwnedDir } from "../owned-fs.js";
 import { createStageRemovalRetry } from "../stage-removal-retry.js";
 import type { RunRef } from "../stage-workspace.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { ADMIN_MARK, adminPinOf, JOIN_DIR, RUN_FILE, runRootOf, stageMarkerOf } from "../workspace-layout.js";
+import { ADMIN_MARK, adminPinOf, JOIN_DIR, RUN_FILE, runRootOf, stageMarkerOf, stagePinOf } from "../workspace-layout.js";
 import type { WorkspaceRecord } from "../workspace-record.js";
 import { removeTree, stageOf } from "./stage-fixtures.js";
 import { gitFixture } from "./stage-git-fixture.js";
@@ -712,4 +712,23 @@ it("starts only the recorded retry on construction, leaving another run's unpinn
     await preparing?.catch(() => undefined);
     await fixture.done();
   }
+});
+
+it("re-prepares a pending stage through main's stale-entry removal once it is no longer busy", async () => {
+  const pending = await deferRemoval();
+  const pin = join(dirname(pending.runRoot), stagePinOf(basename(pending.runRoot), stage.id));
+  expect(existsSync(pin)).toBe(true);
+  pending.unlock();
+  const prepared = await pending.provider.prepare(run, stage, 2);
+  if (!prepared.ok) throw new Error(prepared.code);
+  expect(pending.record().stages[stage.id]).toMatchObject({ ready: true, attempt: 2 });
+  expect(pending.record().stages[stage.id]?.pendingRemoval).toBeUndefined();
+  expect(existsSync(pin)).toBe(false);
+  writeFileSync(join(prepared.workspace.root, "result"), "new attempt");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(readFileSync(join(prepared.workspace.root, "result"), "utf8")).toBe("new attempt");
+  pending.provider.dispose();
+  const restarted = startProvider();
+  await restarted.release(run, "all");
+  expect(existsSync(prepared.workspace.root)).toBe(false);
 });
