@@ -30,8 +30,8 @@ const KEPT_PROJECTS = 256;
 
 type WorkflowEngineExtensions = Pick<
   StageRunEngineDeps,
-  "runs" | "workspace" | "workspaceBinding" | "authoriseRunSource" | "passConditions" | "unattendedAllowed" | "lane" | "outputs" | "runScope"
->;
+  "runs" | "workspaceBinding" | "authoriseRunSource" | "passConditions" | "unattendedAllowed" | "lane" | "outputs" | "runScope"
+> & { workspace: ReturnType<typeof createStageWorkspaceProvider> };
 
 /** The stage scheduler's host dependencies. Run state
  * is the board store's covered run file. Every stage works in its own folder under the home's `worktrees`, bound to its session.
