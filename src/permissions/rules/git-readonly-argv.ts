@@ -124,6 +124,9 @@ function differenceArguments(args: readonly string[]): readonly string[] | null 
   // The range form needs native merge-base semantics for three-dot comparisons.
   const command = range ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
   const [, rightRevision = rightOperand.value] = rightOperand.value.split(/\.{2,3}/);
+  // Verified repositories use the default object format. Native range parsing can prefer
+  // a commit while attribute lookup interprets the same short ID as an ambiguous tree-ish.
+  if (range && /^[a-f0-9]{4,39}$/i.test(rightRevision)) return null;
   return [`--attr-source=${rightRevision}`, ...command, ...DIFF_ARGUMENTS, ...outputs, ...revisions.map(revision => revision.value), "--"];
 }
 
