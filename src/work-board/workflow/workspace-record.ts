@@ -29,6 +29,8 @@ export interface StageEntry {
   sealCommit?: string;
   seedFailures?: WorktreeSeedFailure[];
   sealWarnings?: WorktreeSeedFailure[];
+  /** Git: persisted before a child can start, including attempts that never report an end after a restart. */
+  writers?: "idle" | "active" | "drained";
   /** Git seed evidence is checked at seal time so a damaged entry can report a seed refusal. */
   seedEvidence?: unknown;
   /** Folder: the output globs, what was seeded (path → sha256) and the sealed manifest. */
@@ -91,10 +93,12 @@ export const isRecordFilePath = (value: unknown): boolean => typeof value === "s
 export interface SeedIdentity { path: string; id: NodeId; kind: "copy" | "link" }
 export interface GitNameRules { ignoreCase: boolean; precomposeUnicode: boolean }
 /** What a git stage was seeded with, and the Git name rules its seeds were chosen and its seal is staged under. */
-export interface SeedEvidence { entries: SeedIdentity[]; nameRules: GitNameRules }
+export type SeedEvidence = { entries: []; nameRules?: GitNameRules }
+  | { entries: [SeedIdentity, ...SeedIdentity[]]; nameRules: GitNameRules };
 export function isSeedEvidence(value: unknown): value is SeedEvidence {
   if (!isObject(value) || !Array.isArray(value.entries)) return false;
   const rules = value.nameRules;
+  if (value.entries.length === 0 && rules === undefined) return true;
   return isObject(rules) && typeof rules.ignoreCase === "boolean" && typeof rules.precomposeUnicode === "boolean" && value.entries.every(entry =>
     isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "copy" || entry.kind === "link"));
 }
@@ -121,6 +125,7 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
     && [entry.seedFailures, entry.sealWarnings].every(field => optional(field, failures => value.kind === "git" && Array.isArray(failures) && failures.every(isWorktreeSeedFailure)))
     && (value.kind === "git" || entry.seedEvidence === undefined)
+    && optional(entry.writers, writers => value.kind === "git" && (writers === "idle" || writers === "active" || writers === "drained"))
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));
 }
 

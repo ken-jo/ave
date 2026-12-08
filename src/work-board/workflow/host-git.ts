@@ -1,7 +1,8 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { getIsPackaged, isConfigured, isPackagedElectronProcess } from "../../boot/dev-flags.js";
 import { createLogger } from "../../lib/logger.js";
 import { forceKillManagedChildProcess } from "../../main/managed-child-processes.js";
@@ -73,6 +74,7 @@ interface HostGitResult { code: number; stdout: string; stderr: string }
 interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
   refreshLaunch?: () => Promise<boolean>; canLaunch?: () => boolean;
   [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean; bytes?: boolean;
+  staging?: { index: string; alternate: string }; objectDirectory?: string; stdinFd?: number;
   worktree?: { gitDir: string; workTree: string }; paths?: readonly string[]; requiresFloor?: boolean; deadline?: number }
 /** Bytes as the text they are and nothing else: no byte replaced, no leading mark dropped. Throws for bytes that are no text. */
 const STRICT_TEXT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -160,13 +162,23 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
 
   const launchEnv = (call: HostGitCall): NodeJS.ProcessEnv => {
     const chosen = call[WORKFLOW_PUSH] ? pushEnv : call.isolated === true ? isolated : env;
-    return call.bytes === true ? byteLocaleEnv(chosen) : chosen;
+    const locale = call.bytes === true ? byteLocaleEnv(chosen) : chosen;
+    return {
+      ...locale,
+      ...(call.objectDirectory !== undefined && { GIT_OBJECT_DIRECTORY: call.objectDirectory }),
+      ...(call.staging !== undefined && {
+        GIT_INDEX_FILE: call.staging.index,
+        // Git accepts a C-quoted path so a path-list delimiter in a directory stays literal.
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: `"${call.staging.alternate.replace(/["\\]/gu, "\\$&")}"`,
+      }),
+    };
   };
 
   /** What git wrote, as the bytes it wrote. */
   async function raw(cwd: string, args: readonly string[], call: HostGitCall = {}): Promise<{ code: number; stdout: Buffer; stderr: Buffer }> {
     call.signal?.throwIfAborted();
     if (args.includes("--")) throw new Error("a path reaches git only as one of the call's paths");
+    if (call.stdinFd !== undefined && (call.stdin !== undefined || call.holdPreparedRef !== undefined)) throw new Error("Git stdin has two owners");
     const { deadline } = call;
     const resolve = resolver(call.requiresFloor === true);
     checkDeadline(deadline);
@@ -214,10 +226,11 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       if (timeLeft() <= 0) return reject(gitTimedOut());
       call.signal?.throwIfAborted();
       if (call.canLaunch && !call.canLaunch()) return reject(new HostGitError("authority-revoked", "Git launch authority was revoked"));
-      const started = spawnHostGitIfWorkspaceFree(cwd, git.path, args, { cwd, env: programEnv(launchEnv(call), git), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }, call.deadline);
+      const started = spawnHostGitIfWorkspaceFree(cwd, git.path, args, { cwd, env: programEnv(launchEnv(call), git), windowsHide: true,
+        stdio: [call.stdinFd ?? "pipe", "pipe", "pipe"] }, call.deadline);
       if (started === "held") return reject(new HostGitError("held", "the workspace is held by a sandboxed command"));
       if (started === "no-folder") return reject(new HostGitError("unavailable", "the folder git would run in does not exist"));
-      const child = started as ChildProcessWithoutNullStreams;
+      const child = started as ChildProcessByStdio<Writable | null, Readable, Readable>;
       const out: Buffer[] = [];
       const err: Buffer[] = [];
       let size = 0;
@@ -247,7 +260,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       // reach, would otherwise hold the caller, and with it the run's queue, for good.
       const abandon = (): void => {
         abandoning ??= setTimeout(() => {
-          for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
+          for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
           settleAfterPreparedWork(() => reject(failure ?? new HostGitError("terminated", "git ended and left its pipes open")));
         }, teardownMs);
       };
@@ -273,7 +286,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
           const release = (): void => {
             if (lock.signal.aborted) return;
             releasing = true;
-            child.stdin.end("abort\n");
+            child.stdin?.end("abort\n");
           };
           preparedWork = Promise.resolve().then(() => hold(lock.signal)).then(release, release);
         }
@@ -295,9 +308,9 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
           else resolve({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
         });
       });
-      child.stdin.on("error", () => undefined);
-      if (call.holdPreparedRef) child.stdin.write(call.stdin ?? "");
-      else child.stdin.end(call.stdin ?? "");
+      child.stdin?.on("error", () => undefined);
+      if (call.holdPreparedRef) child.stdin?.write(call.stdin ?? "");
+      else child.stdin?.end(call.stdin ?? "");
     });
   }
 

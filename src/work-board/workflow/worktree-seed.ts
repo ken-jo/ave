@@ -104,18 +104,14 @@ export function reachableIn(dir: OwnedDir, path: string): boolean {
 const IGNORE_BATCH_BYTES = 1024 * 1024;
 
 /** The paths among `paths` that Git ignores in `workTree` under `rules`. Paths must be reachable; see `reachableIn`. */
-export async function runIgnored(git: HostGit, workTree: OwnedDir, rules: RunIgnoreRules, paths: readonly string[]): Promise<Set<string>> {
+export async function runIgnored(git: HostGit, workTree: OwnedDir, rules: RunIgnoreRules, paths: readonly string[],
+  onRefused?: (path: string) => void): Promise<Set<string>> {
   const call = {
     isolated: true, exact: true, requiresFloor: true, worktree: { gitDir: rules.gitDir, workTree: workTree.path },
     drivers: [...gitNameConfig(rules.nameRules), "-c", `core.excludesFile=${rules.excludesFile}`],
   };
   const ignored = new Set<string>();
-  for (let start = 0; start < paths.length;) {
-    const batch: string[] = [];
-    for (let bytes = 0; start < paths.length && (batch.length === 0 || bytes + Buffer.byteLength(paths[start]) < IGNORE_BATCH_BYTES); start += 1) {
-      bytes += Buffer.byteLength(paths[start]) + 1;
-      batch.push(paths[start]);
-    }
+  async function match(batch: readonly string[]): Promise<string[]> {
     workTree.check();
     const { code, stdout, stderr } = await git.run(workTree.path, ["check-ignore", "--no-index", "-z", "--stdin"], { ...call, stdin: batch.map(path => `${path}\0`).join("") });
     workTree.check();
@@ -126,8 +122,26 @@ export async function runIgnored(git: HostGit, workTree: OwnedDir, rules: RunIgn
     for (const path of answer) {
       while (at < batch.length && batch[at] !== path) at += 1;
       if (at === batch.length) throw new Error("The stage ignore answer does not match its inputs");
-      ignored.add(path);
       at += 1;
+    }
+    return answer;
+  }
+  for (let start = 0; start < paths.length;) {
+    const batch: string[] = [];
+    for (let bytes = 0; start < paths.length && (batch.length === 0 || bytes + Buffer.byteLength(paths[start]) < IGNORE_BATCH_BYTES); start += 1) {
+      bytes += Buffer.byteLength(paths[start]) + 1;
+      batch.push(paths[start]);
+    }
+    try {
+      for (const path of await match(batch)) ignored.add(path);
+    } catch (error) {
+      if (onRefused === undefined) throw error;
+      for (const path of batch) {
+        try {
+          if (batch.length === 1) throw error;
+          for (const matchPath of await match([path])) ignored.add(matchPath);
+        } catch { onRefused(path); }
+      }
     }
   }
   return ignored;
@@ -152,13 +166,15 @@ export function gitNameConfig(rules: GitNameRules): string[] {
 // Portions adapted from microsoft/vscode extensions/git/src/repository.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
 // Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/shared/worktreeIsolation.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
 export async function seedGitWorktree(
-  source: SourceRoot, target: OwnedDir, run: OwnedDir, git: HostGit, sourceGit: SourceGit, nameRules: GitNameRules, tracked: readonly string[],
+  source: SourceRoot, target: OwnedDir, run: OwnedDir, git: HostGit, sourceGit: SourceGit,
+  names: { source: GitNameRules; stage: GitNameRules }, tracked: readonly string[],
   patterns: WorktreeSeedPatterns, check: () => void,
 ): Promise<{ failures: WorktreeSeedFailure[]; entries: SeedIdentity[] }> {
   const failures: WorktreeSeedFailure[] = [];
   const entries: SeedIdentity[] = [];
   let evidenceIncomplete = false;
   const linked = new Set<string>();
+  const trackedPaths = new Set(tracked);
   async function seed(kind: SeedIdentity["kind"], configured: readonly string[]): Promise<void> {
     const warn = (code: Exclude<WorktreeSeedFailure["code"], "seed-location-output-omitted">, path: string | null = null): void => {
       if (path === null && failures.some(failure => failure.kind === kind && failure.code === code && failure.path === null)) return;
@@ -171,7 +187,7 @@ export async function seedGitWorktree(
 
     const read = async (cwd: string, args: readonly string[], options?: Parameters<GitRun>[2], noMatch = false): Promise<string[]> => {
       check();
-      const call = { ...options, exact: true, requiresFloor: true, drivers: [...gitNameConfig(nameRules), ...options?.drivers ?? []] };
+      const call = { ...options, exact: true, requiresFloor: true, drivers: [...gitNameConfig(names.source), ...options?.drivers ?? []] };
       const result = cwd === source.path ? await sourceGit(args, call) : await git.run(cwd, args, call);
       check();
       if (result.stderr !== "" || (result.code !== 0 && !(noMatch && result.code === 1 && result.stdout === ""))) {
@@ -194,15 +210,25 @@ export async function seedGitWorktree(
     ): Promise<string[]> => {
       check();
       const reachable = paths.filter(path => {
-        if (reachableIn(target, path)) return true;
+        try {
+          if (reachableIn(target, path) && (kind !== "link" || (!trackedPaths.has(path)
+              && lstatSync(join(target.path, path), { throwIfNoEntry: false })?.isDirectory() !== false))) return true;
+        } catch {
+          // A destination that cannot be inspected is refused on its own.
+        }
         warn("materialization-failed", path);
         return false;
       });
       if (reachable.length === 0) return [];
-      const rules = await runIgnoreRulesIn(git, at, nameRules);
-      const ignored = await runIgnored(git, target, rules, reachable.map(spelling));
+      const rules = await runIgnoreRulesIn(git, at, names.stage);
+      const refused = new Set<string>();
+      const ignored = await runIgnored(git, target, rules, reachable.map(spelling), kind === "link" ? path => {
+        refused.add(path);
+        warn("materialization-failed", path.replace(/\/$/u, ""));
+      } : undefined);
       check();
       return reachable.filter(path => {
+        if (refused.has(spelling(path))) return false;
         if (ignored.has(spelling(path)) && !tracked(path)) return true;
         warn("not-ignored-in-run", path);
         return false;

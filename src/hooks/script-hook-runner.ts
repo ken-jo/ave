@@ -1,6 +1,7 @@
 // Blocking hooks fail closed on command failures; successful commands may be silent or return decisions, and exit 2 uses stderr as denial feedback. Shell admission, sandbox policy, safe env and caller-side DLP apply; hook allows never upgrade upstream denies (docs/guides/user-hooks.md).
 // Generic argv never passes through an implicit shell; legacy scripts keep the resolved interpreter path.
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
+import { holdStageWriter, startUncontainedStageWriter } from "../shared/stage-writers.js";
 import { startWindowsExtension } from "../permissions/windows-extension-launch.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -368,6 +369,7 @@ export async function runOneHookScript(
   // neither does a contained hook, whose holder owns its own stop.
   const hookResources = process.platform === "win32" || containedRoute ? undefined : createManagedResources();
   let contained: MxcBundledHolder | WindowsExtensionJobHolder | undefined;
+  let releaseContainedWriter: (() => void) | undefined;
   // A bundled hook is never wrapped here; a user hook uses the host-shell plan under which it was admitted, or its live plan.
   const sandboxEnabled = !confinement && (admittedPlan ?? getHostShellExecutionPlan("default", "hook")).mode === "os-sandbox";
   // Only host-recorded, reviewed file dependencies inside this hook directory can pierce its read floor.
@@ -436,6 +438,7 @@ export async function runOneHookScript(
       },
       managed: async start => {
         await refreshCommandAllowed?.();
+        releaseContainedWriter = holdStageWriter();
         const result = await start({
           mxc: async admission => {
             attempt?.assertPrepare("mxc");
@@ -508,12 +511,12 @@ export async function runOneHookScript(
     refreshError = error;
   }
   if (abortSignal?.aborted) {
-    if (contained) await stopPreparedHolder(contained, runnable.id);
+    if (contained) await stopPreparedHolder(contained, runnable.id, releaseContainedWriter);
     settlePreparedResources();
     return deny("Hook execution cancelled");
   }
   if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
-    if (contained) await stopPreparedHolder(contained, runnable.id);
+    if (contained) await stopPreparedHolder(contained, runnable.id, releaseContainedWriter);
     settlePreparedResources();
     return deny("hook shell execution policy changed before spawn");
   }
@@ -521,14 +524,14 @@ export async function runOneHookScript(
     if (refreshError !== undefined) throw refreshError;
     assertHookStillAdmitted();
   } catch (error) {
-    if (contained) await stopPreparedHolder(contained, runnable.id);
+    if (contained) await stopPreparedHolder(contained, runnable.id, releaseContainedWriter);
     settlePreparedResources();
     return deny(`hook command denied before spawn: ${(error as Error).message}`);
   }
 
   if (contained) {
     auditLocalStart("stdio");
-    return await runContainedHook({ holder: contained, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
+    return await runContainedHook({ holder: contained, releaseWriter: releaseContainedWriter, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
       outcome: (observed) => hookOutcome(forensics, deny, { ...observed, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start }) });
   }
@@ -541,11 +544,11 @@ export async function runOneHookScript(
       if (attempt) {
         assertExtensionStartAllowed(ordinaryExtensionStart ? { start: { ...ordinaryExtensionStart, spend: true } } : undefined);
       }
-      return spawnManaged(
+      return startUncontainedStageWriter(() => spawnManaged(
         executable, spawnArgs,
         { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: hostPlatform.spawn.detached },
         { label: "hook:script" }, onSpawn,
-      );
+      ));
     };
     const child = attempt ? attempt.createChild("legacy", create) : create();
     auditLocalStart("stdio");
@@ -693,9 +696,9 @@ async function observeHookRelease(release: Promise<void>): Promise<"released" | 
   } finally { clearTimeout(timer); }
 }
 
-async function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string): Promise<void> {
+async function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string, releaseWriter: (() => void) | undefined): Promise<void> {
   try {
-    if (await observeHookRelease(holder.release()) === "pending") log.warn("hook holder cleanup pending: %s", hookId);
+    if (await observeHookRelease(holder.release().then(releaseWriter)) === "pending") log.warn("hook holder cleanup pending: %s", hookId);
   } catch (error) {
     log.warn("hook holder termination unverified: %s (%s)", hookId, (error as Error).message);
   }
@@ -866,6 +869,7 @@ async function runPosixHook(input: {
  * dispose the container; the verdict waits for verified termination, and an unverified one denies with the lease kept. */
 async function runContainedHook(input: {
   readonly holder: MxcBundledHolder | WindowsExtensionJobHolder;
+  readonly releaseWriter: (() => void) | undefined;
   readonly stdinJson: string;
   readonly timeoutMs: number;
   readonly abortSignal?: AbortSignal;
@@ -888,7 +892,7 @@ async function runContainedHook(input: {
   let timedOut = false;
   let cancelled = false;
   let releasing: Promise<void> | undefined;
-  const releaseOnce = () => releasing ??= holder.release();
+  const releaseOnce = () => releasing ??= holder.release().then(input.releaseWriter);
   const stop = (): void => { void releaseOnce().catch(() => {}); };
   const timer = setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs);
   let settleCancelled!: (result: "cancelled") => void;

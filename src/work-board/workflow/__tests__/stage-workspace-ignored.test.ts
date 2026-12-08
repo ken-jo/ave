@@ -1,10 +1,12 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { within } from "../../../__tests__/support/signal-wait.js";
 import { createHostGit, type HostGit } from "../host-git.js";
+import { createStageWriters, holdStageWriter } from "../../../shared/stage-writers.js";
 import { boardRunState } from "../run-state.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
 import { holdDir } from "../owned-fs.js";
@@ -51,6 +53,32 @@ it("keeps empty defaults for both kinds of seed material", async () => {
   expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
   const root = await stageRoot(handle, "s1");
   for (const name of ["keep.local", ".env", "node_modules"]) expect(existsSync(join(root, name)), name).toBe(false);
+});
+
+it("seals an empty checkout without creating a commit", async () => {
+  fx.userGit(fx.repo, "rm", "--", ".gitignore", "a.txt", "b.txt");
+  fx.userGit(fx.repo, "commit", "-qm", "empty checkout");
+  const handle = fx.start();
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  await stageRoot(handle, "s1");
+  expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: true });
+});
+
+it("rehashes a same-size edit whose timestamp matches the original index", async () => {
+  fx.userGit(fx.repo, "config", "core.trustctime", "false");
+  const handle = fx.start();
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const path = join(root, "a.txt");
+  const time = new Date("2001-02-03T04:05:06Z");
+  utimesSync(path, time, time);
+  fx.userGit(root, "update-index", "--refresh", "a.txt");
+  const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  utimesSync(index, time, time);
+  writeUnder(root, "a.txt", "two\n");
+  utimesSync(path, time, time);
+  expect(await sealed(handle, "s1")).toBeDefined();
+  expect(fx.userGit(root, "show", "HEAD:a.txt")).toBe("two");
 });
 
 /** Commit `.gitignore` as given, so the stage checks it out. */
@@ -339,7 +367,7 @@ it("seals with the stage's own rules and the Git name config pinned at preparati
   expect(result.ok && result.seedFailures).toBeUndefined();
   const pinned = ["-c", "core.ignorecase=true", "-c", "core.precomposeUnicode=true"];
   const checks = run.mock.calls.filter(([, args, call]) => isStageIgnoreCheck(args, call));
-  expect(checks.map(([cwd, , call]) => [cwd, call?.stdin])).toEqual([[root, "kept.out\0"]]);
+  expect(checks.map(([cwd, , call]) => [cwd, call?.stdin])).toEqual([[root, "kept.out\0"], [root, "allowed.out\0"]]);
   expect(checks[0][2]?.drivers).toEqual([...pinned, "-c", expect.stringMatching(/^core\.excludesFile=.+excludes$/u)]);
   expect(run).toHaveBeenCalledWith(root, ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
     expect.objectContaining({ drivers: expect.arrayContaining(pinned), stdin: ".\0:(exclude,literal)previous.in\0" }));
@@ -351,15 +379,195 @@ it("seals with the stage's own rules and the Git name config pinned at preparati
 });
 
 it("seals a stage with no seeds through the plain add", async () => {
-  const run = vi.fn<HostGit["run"]>((cwd, args, call) => fx.git.run(cwd, args, call));
+  commitIgnores("/generated.txt\n");
+  fx.userGit(fx.repo, "config", "extensions.worktreeConfig", "true");
+  fx.userGit(fx.repo, "config", "core.ignorecase", "false");
+  fx.userGit(fx.repo, "config", "--worktree", "core.ignorecase", "true");
+  const run = vi.fn<HostGit["run"]>(withStageIgnoreCaseDisabled);
   const handle = fx.start({ git: { ...fx.git, run } });
   expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
   const root = await stageRoot(handle, "s1");
-  writeUnder(root, "a.txt", "stage output\n");
+  expect(fx.userGit(root, "config", "--get", "core.ignorecase")).toBe("false");
+  expect(fx.userGit(fx.repo, "config", "--get", "core.ignorecase")).toBe("true");
+  writeUnder(root, "Generated.txt", "stage output\n");
   run.mockClear();
   expect(await sealed(handle, "s1")).toBeDefined();
-  expect(run.mock.calls.filter(([, args]) => args[0] === "add").map(([, args]) => args)).toEqual([["add", "-A"]]);
+  expect(run.mock.calls.filter(([, args]) => args[0] === "add")).toEqual([[root, ["add", "-A"],
+    expect.objectContaining({ drivers: expect.not.arrayContaining([expect.stringMatching(/^core\.(?:ignorecase|precomposeUnicode)=/u)]) })]]);
   expect(run.mock.calls.filter(([, args]) => args[0] === "check-ignore" || args[0] === "ls-files")).toEqual([]);
+  expect(fx.userGit(root, "show", "HEAD:Generated.txt")).toBe("stage output");
+});
+
+it("pins the stage name rules when a seed is present", async () => {
+  fx.userGit(fx.repo, "config", "extensions.worktreeConfig", "true");
+  fx.userGit(fx.repo, "config", "core.ignorecase", "false");
+  fx.userGit(fx.repo, "config", "--worktree", "core.ignorecase", "true");
+  const run = vi.fn<HostGit["run"]>(withStageIgnoreCaseDisabled);
+  const handle = fx.start({ git: { ...fx.git, run }, seedPatterns: () => ({ worktreeIncludeFiles: [".env"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  writeUnder(root, "a.txt", "output");
+  await sealed(handle, "s1");
+  expect(run).toHaveBeenCalledWith(root, ["add", "-A"], expect.objectContaining({
+    drivers: expect.arrayContaining(["core.ignorecase=false"]),
+  }));
+});
+
+const withStageIgnoreCaseDisabled: HostGit["run"] = async (cwd, args, call) => {
+  const result = await fx.git.run(cwd, args, call);
+  if (args[0] === "worktree" && args[1] === "add" && args.includes("--no-checkout") && result.code === 0) {
+    const root = args.at(-2);
+    if (root === undefined) throw new Error("Expected a stage worktree path");
+    fx.userGit(root, "config", "--worktree", "core.ignorecase", "false");
+  }
+  return result;
+};
+
+it("refuses a seed renamed just before add and keeps both its blob and the index private", async () => {
+  const privateObjects: string[] = [];
+  let seed = "";
+  let hashedPrivately = false;
+  const run = vi.fn<HostGit["run"]>(async (cwd, args, call) => {
+    if (args[0] === "add" && call?.staging !== undefined && call.objectDirectory !== undefined) {
+      privateObjects.push(call.objectDirectory);
+      renameSync(join(cwd, "keep.local"), join(cwd, "exposed.txt"));
+      const result = await fx.git.run(cwd, args, call);
+      hashedPrivately = result.code === 0 && existsSync(join(call.objectDirectory, seed.slice(0, 2), seed.slice(2)));
+      return result;
+    }
+    return fx.git.run(cwd, args, call);
+  });
+  const handle = fx.start({ git: { ...fx.git, run }, seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  seed = fx.userGit(root, "hash-object", "--", "keep.local");
+  writeUnder(root, "a.txt", "independent staged output");
+  const output = fx.userGit(root, "hash-object", "--", "a.txt");
+  const head = fx.userGit(root, "rev-parse", "HEAD");
+  expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+  expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+  expect(fx.userGit(root, "diff", "--cached", "--name-only")).toBe("");
+  expect(hashedPrivately).toBe(true);
+  expect(privateObjects).toHaveLength(1);
+  expect(existsSync(privateObjects[0])).toBe(false);
+  expect(run.mock.calls.some(([, args]) => args[0] === "index-pack")).toBe(false);
+  await missingObject(seed);
+  await missingObject(output);
+});
+
+it("publishes the identical commit produced by a plain add", async () => {
+  const commitCalls: Parameters<HostGit["run"]>[1][] = [];
+  const run: HostGit["run"] = (cwd, args, call) => {
+    if (args[0] === "commit") commitCalls.push(args);
+    return fx.git.run(cwd, args, call);
+  };
+  const handle = fx.start({ git: { ...fx.git, run }, seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const base = fx.userGit(root, "rev-parse", "HEAD");
+  writeUnder(root, "a.txt", "published change");
+  writeUnder(root, "new.txt", "published addition");
+  const commit = await sealed(handle, "s1");
+  const control = join(fx.base, "control");
+  fx.userGit(fx.repo, "worktree", "add", "--detach", control, base);
+  writeUnder(control, "a.txt", "published change");
+  writeUnder(control, "new.txt", "published addition");
+  fx.userGit(control, "add", "-A");
+  const [authorDate, committerDate] = fx.userGit(root, "show", "-s", "--format=%aI%n%cI", commit ?? "").split("\n");
+  const [args] = commitCalls;
+  if (args === undefined) throw new Error("Expected a seal commit");
+  execFileSync("git", args, { cwd: control, env: { ...fx.env, GIT_AUTHOR_DATE: authorDate, GIT_COMMITTER_DATE: committerDate } });
+  expect(fx.userGit(control, "rev-parse", "HEAD")).toBe(commit);
+});
+
+it("skips a tracked symlink destination and still links its eligible sibling", async () => {
+  commitIgnores("/deps/\n/cache/\n");
+  writeUnder(fx.base, "link-target", "target");
+  const oid = fx.userGit(fx.repo, "hash-object", "-w", "--", join(fx.base, "link-target"));
+  fx.userGit(fx.repo, "update-index", "--add", "--cacheinfo", `120000,${oid},deps`);
+  fx.userGit(fx.repo, "commit", "-qm", "track the stage symlink");
+  const run = vi.fn<HostGit["run"]>((cwd, args, call) => fx.git.run(cwd, args, call));
+  const handle = fx.start({ git: { ...fx.git, run }, seedPatterns: () => ({ worktreeSymlinkFolders: ["deps/", "cache/"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  fx.userGit(fx.repo, "rm", "--cached", "--", "deps");
+  fx.userGit(fx.repo, "commit", "-qm", "remove the source symlink");
+  writeUnder(fx.repo, "deps/package.txt", "ignored dependency");
+  writeUnder(fx.repo, "cache/entry.txt", "ignored cache");
+  const prepared = await handle.provider.prepare(handle.run, stageOf("s1"), 1);
+  if (!prepared.ok) throw new Error("Expected a prepared stage");
+  expect(prepared.seedFailures).toEqual([{ kind: "link", code: "materialization-failed", path: "deps" }]);
+  expect(lstatSync(join(prepared.workspace.root, "cache")).isSymbolicLink()).toBe(true);
+  expect(fx.userGit(prepared.workspace.root, "ls-files", "--stage", "deps")).toMatch(/^120000 /u);
+  expect(run.mock.calls.filter(([, args, call]) => isStageIgnoreCheck(args, call)).map(([, , call]) => call?.stdin)).toEqual(["cache/\0"]);
+});
+
+it("rechecks independent folder candidates when the stage ignore batch refuses one", async () => {
+  commitIgnores("/cache/\n/deps/\n");
+  writeUnder(fx.repo, "cache/entry.txt", "ignored cache");
+  writeUnder(fx.repo, "deps/package.txt", "ignored dependency");
+  const run: HostGit["run"] = (cwd, args, call) => {
+    if (isStageIgnoreCheck(args, call) && call?.stdin?.includes("deps/\0")) {
+      return Promise.resolve({ code: 128, stdout: "", stderr: "refused fixture path" });
+    }
+    return fx.git.run(cwd, args, call);
+  };
+  const handle = fx.start({ git: { ...fx.git, run }, seedPatterns: () => ({ worktreeSymlinkFolders: ["deps/", "cache/"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const prepared = await handle.provider.prepare(handle.run, stageOf("s1"), 1);
+  if (!prepared.ok) throw new Error("Expected a prepared stage");
+  expect(prepared.seedFailures).toEqual([{ kind: "link", code: "materialization-failed", path: "deps" }]);
+  expect(lstatSync(join(prepared.workspace.root, "cache")).isSymbolicLink()).toBe(true);
+});
+
+it("refuses active and unproven attempts across provider recreation and allows a verified drain", async () => {
+  const handle = fx.start();
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const prepared = await handle.provider.prepare(handle.run, stageOf("s1"), 1);
+  if (!prepared.ok || !prepared.writers) throw new Error("Expected a Git writer lease");
+  const { writers, workspace } = prepared;
+  await writers.start();
+  const scope = createStageWriters();
+  const release = scope.run(holdStageWriter);
+  expect(release).toBeTypeOf("function");
+  expect(scope.close()).toBe(false);
+  expect(() => scope.run(holdStageWriter)).toThrow("Stage writer admission is closed");
+  const recovered = createStageWorkspaceProvider({ git: fx.git });
+  expect(await recovered.seal(handle.run, "s1", 1)).toEqual({ ok: false, code: "workspace-unavailable" });
+  expect(await recovered.prepare(handle.run, stageOf("s1"), 2)).toEqual({ ok: false, code: "workspace-unavailable" });
+  await expect(recovered.release(handle.run, ["s1"], () => true)).rejects.toThrow("Stage writer termination is unverified");
+  release?.();
+  expect(scope.close()).toBe(true);
+  await writers.drained();
+  writeUnder(workspace.root, "a.txt", "output");
+  expect(await recovered.seal(handle.run, "s1", 1)).toMatchObject({ ok: true, sealCommit: expect.any(String) });
+});
+
+it("the stage engine refuses to hash when a child returns with a writer held", async () => {
+  const projectRoot = realpathSync(fx.repo);
+  const run = vi.fn<HostGit["run"]>((cwd, args, call) => fx.git.run(cwd, args, call));
+  const workspace = createStageWorkspaceProvider({ git: { ...fx.git, run }, seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) });
+  let release: (() => void) | undefined;
+  const h = await stageRunHarness({ observeRunWork: true, wiring: () => ({ workspace }), script: () => {
+    release = holdStageWriter();
+    return undefined;
+  } });
+  vi.stubEnv("AVE_HOME", join(h.dir, "home"));
+  mkdirSync(join(h.dir, "home"), { mode: 0o700 });
+  await h.runThenEnd(async () => {
+    const version = await h.confirm([autoStageOf("a")], { scope: { kind: "project", projectRoot } });
+    const id = await h.addItem(version, projectRoot);
+    const started = h.start(id, h.local(version, projectRoot));
+    const [child] = await h.untilLive(1, id);
+    expect(release).toBeTypeOf("function");
+    run.mockClear();
+    try {
+      child.finish();
+      await started;
+      await h.drainRunWork();
+      expect(await h.stageRun(id, "a")).toMatchObject({ status: "failed", failure: "error" });
+      expect(run.mock.calls.some(([, args]) => args[0] === "add")).toBe(false);
+    } finally { release?.(); }
+  });
 });
 
 it.each(["unavailable", "truncated", "unexpected"] as const)("refuses to seal with an %s stage ignore response", async failure => {
@@ -394,7 +602,9 @@ it("seals many outputs within the Git output cap", async () => {
   run.mockClear();
   const commit = await sealed(handle, "s1");
   expect(fx.userGit(root, "ls-tree", "-r", "--name-only", commit ?? "", "generated").split("\n")).toHaveLength(names.length);
-  expect(run.mock.calls.filter(([, args, call]) => isStageIgnoreCheck(args, call)).map(([, , call]) => call?.stdin)).toEqual([".env\0"]);
+  const [guard, checked] = run.mock.calls.filter(([, args, call]) => isStageIgnoreCheck(args, call)).map(([, , call]) => call?.stdin);
+  expect(guard).toBe(".env\0");
+  expect(checked?.slice(0, -1).split("\0").sort()).toEqual(names.sort());
   await missingObject(oid);
 });
 
@@ -446,7 +656,7 @@ it.each([
   const root = await stageRoot(handle, "s1");
   const path = join(dirname(root), RUN_FILE);
   const record = JSON.parse(readFileSync(path, "utf8"));
-  expect(record.stages.s1.seedEvidence).toEqual({ entries: [], nameRules: { ignoreCase: expect.any(Boolean), precomposeUnicode: expect.any(Boolean) } });
+  expect(record.stages.s1.seedEvidence).toEqual({ entries: [] });
   record.stages.s1.seedEvidence = evidence;
   writeFileSync(path, JSON.stringify(record));
   const head = fx.userGit(root, "rev-parse", "HEAD");
@@ -542,7 +752,8 @@ it("refuses an ignored folder containing the stage worktree", async () => {
   const target = source.ensure("child").make("..worktree");
   writeUnder(target.path, ".gitignore", "child/\n");
   const sourceGit = (args: readonly string[], call?: Parameters<HostGit["run"]>[2]) => fx.git.run(source.path, args, call);
-  const { failures } = await seedGitWorktree(source, target, run, fx.git, sourceGit, await readGitNameRules(sourceGit), [], { worktreeSymlinkFolders: ["child/"] }, () => target.check());
+  const names = await readGitNameRules(sourceGit);
+  const { failures } = await seedGitWorktree(source, target, run, fx.git, sourceGit, { source: names, stage: names }, [], { worktreeSymlinkFolders: ["child/"] }, () => target.check());
   expect(failures).toEqual([{ kind: "link", code: "materialization-failed", path: "child" }]);
   expect(existsSync(join(target.path, "child"))).toBe(false);
 });

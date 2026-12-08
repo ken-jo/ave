@@ -2,6 +2,7 @@
 
 import type { Tool } from "./base.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { holdStageWriter } from "../shared/stage-writers.js";
 import { MAX_TIMER_DELAY_MS, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
 type ToolCeilingTerminationReason = "ceiling" | "user-abort" | "error";
@@ -166,7 +167,12 @@ export async function runWithCeiling<T>(
   const taskOutcome: Promise<ToolTaskOutcome<T>> = Promise.resolve()
     .then(() => executionBudgets.run(
       [...(executionBudgets.getStore() ?? []), budget],
-      () => task(ceilingController.signal),
+      async () => {
+        // The caller can stop waiting before the handler stops writing.
+        const releaseWriter = holdStageWriter();
+        try { return await task(ceilingController.signal); }
+        finally { releaseWriter?.(); }
+      },
     ))
     .then((value): ToolTaskOutcome<T> => ({ ok: true, value }))
     .catch((err): ToolTaskOutcome<T> => {

@@ -17,7 +17,7 @@ import type { RemovedRunProject, RunRef, StageWorkspaceProvider, WORKSPACE_REFUS
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
 import { isRecordFilePath, isSeedEvidence, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type SeedEvidence, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
 import { maskWorkflowText } from "./run-read-projection.js";
-import { stageWorktreeChanges } from "./worktree-seal.js";
+import { stageWorktreeChanges, withPrivateStageIndex } from "./worktree-seal.js";
 import { gitNameConfig, readGitNameRules, runIgnored, runIgnoreRulesIn, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
@@ -690,19 +690,24 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         await held.walk(segments.slice(0, -1))?.remove(segments.at(-1) as string);
       }
       if (!isCurrent()) return "workspace-unavailable";
-      const sourceGit = await sourceGitIn(at);
-      const nameRules = await readGitNameRules(sourceGit);
       let seeds: Awaited<ReturnType<typeof seedGitWorktree>> | undefined;
+      let seedEvidence: SeedEvidence = { entries: [] };
       const patterns = options.seedPatterns?.();
       if (patterns?.worktreeIncludeFiles?.length || patterns?.worktreeSymlinkFolders?.length) {
         const source = file.project;
         if (source === undefined) throw new Error("the stage worktree has no source project");
-        seeds = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, sourceGit, nameRules, tracked, patterns, () => {
+        const sourceGit = await sourceGitIn(at);
+        const nameRules = await readGitNameRules(gitIn(at, stage.id, held));
+        const sourceNames = await readGitNameRules(sourceGit);
+        seeds = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, sourceGit,
+          { source: sourceNames, stage: nameRules }, tracked, patterns, () => {
           if (!isCurrent() || realDirId(root) !== source.id || !isHostWorkspaceConsumable(root)) {
             throw new Error("the stage worktree source is no longer available");
           }
           held.check();
         });
+        const [first, ...rest] = seeds.entries;
+        if (first !== undefined) seedEvidence = { entries: [first, ...rest], nameRules };
       }
       if (!isCurrent()) return "workspace-unavailable";
       const link = exactText(held.readFile(".git"));
@@ -711,7 +716,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (entry) Object.assign(entry, {
         ready: true, base: head, link,
         ...(seeds?.failures.length && { seedFailures: seeds.failures }),
-        seedEvidence: { entries: seeds?.entries ?? [], nameRules } satisfies SeedEvidence,
+        seedEvidence,
       });
       writeRunFile(at, file);
       return null;
@@ -785,10 +790,26 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const { file } = found;
       const name = stageDirName(stage.id);
       const existing = file.stages[stage.id];
+      if (existing?.writers === "active") return unavailable;
+      const changeWriters = (from: StageEntry["writers"], to: StageEntry["writers"], dir: OwnedDir) => serial(run.runId, async () => {
+        if (to === "active" && !isCurrent()) throw new Error("Stage writer admission expired");
+        const current = locate(run);
+        const entry = current?.file.stages[stage.id];
+        if (current === null || entry?.attempt !== attempt || entry.dir !== dir.id || entry.writers !== from) {
+          throw new Error("The stage writer state changed");
+        }
+        dir.check();
+        entry.writers = to;
+        writeRunFile(current, current.file);
+      });
       const ready = (dir: OwnedDir, entry: StageEntry | undefined) => ({
         ok: true as const,
         workspace: { root: dir.path, kind: file.kind, ...(entry?.base !== undefined && { baseCommit: entry.base }) },
         ...(entry?.seedFailures !== undefined && { seedFailures: entry.seedFailures }),
+        ...(file.kind === "git" && { writers: {
+          start: () => changeWriters("idle", "active", dir),
+          drained: () => changeWriters("active", "drained", dir),
+        } }),
       });
       let there: OwnedDir | undefined;
       if (existing?.ready === true && existing.dir !== undefined) {
@@ -797,7 +818,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (existing !== undefined && there !== undefined) {
         // The same folder again: a repeated call, or a rerun after `Request changes`.
         if (existing.attempt !== attempt) {
+          if (file.kind === "git" && existing.writers === undefined) return unavailable;
           Object.assign(existing, { attempt, sealed: false, manifest: undefined });
+          if (file.kind === "git") existing.writers = "idle";
           writeRunFile(found, file);
         }
         return ready(there, existing);
@@ -815,7 +838,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       try {
         if (existing !== undefined) await removeStage(found, stage.id);
         if (!isCurrent()) return unavailable;
-        entry = { ready: false, attempt };
+        entry = { ready: false, attempt, ...(file.kind === "git" && { writers: "idle" as const }) };
         file.stages[stage.id] = entry;
         writeRunFile(found, file);
         held = found.run.make(name);
@@ -848,20 +871,28 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const drivers = (await driversIn(at, stageId, stage)).config;
     const inStage = gitIn(at, stageId, stage);
     const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
-    // The seal asks nothing of the source checkout: only the stage's own rules and its seeds' recorded identities decide.
-    const staging = [...drivers, ...evidence === undefined ? [] : gitNameConfig(evidence.nameRules)];
-    const stageGit = (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => out(args, { ...call, drivers: staging });
-    let failures: WorktreeSeedFailure[] = [];
-    if (evidence === undefined || evidence.entries.length === 0) {
-      await stageGit(["add", "-A"]);
-    } else {
-      const scratch = at.run.makeTemp(IGNORE_PREFIX);
-      try {
-        const rules = await runIgnoreRulesIn(git, scratch, evidence.nameRules);
-        failures = await stageWorktreeChanges(stage, evidence, stageGit, paths => runIgnored(git, stage, rules, paths));
-      } finally {
-        await at.run.remove(basename(scratch.path), scratch.id);
-      }
+    const common = at.live?.gitDir;
+    if (common === undefined || at.file.repo === undefined) throw new Error("The shared repository could not be verified");
+    const sharedObjects = holdDir(common, at.file.repo.id).existing("objects");
+    if (sharedObjects === undefined) throw new Error("The shared object store is missing");
+    const worktree = ownWorktree(at, stageId, stage);
+    const admin = repoWorktrees(at)?.child(basename(worktree.gitDir), at.file.registrations[stageId].id);
+    if (admin === undefined) throw new Error("The stage registration is missing");
+    const scratch = at.run.makeTemp(IGNORE_PREFIX);
+    const names = evidence?.entries.length ? evidence.nameRules : undefined;
+    let failures: WorktreeSeedFailure[];
+    try {
+      // Independent editors and other writers outside Ave are trusted user actions. Engine seals require a drained attempt.
+      failures = await withPrivateStageIndex(scratch, admin, sharedObjects, out, [...drivers, ...names ? gitNameConfig(names) : []], async stageGit => {
+        if (names === undefined || evidence === undefined) {
+          await stageGit(["add", "-A"]);
+          return [];
+        }
+        const rules = await runIgnoreRulesIn(git, scratch, names);
+        return stageWorktreeChanges(stage, evidence.entries, stageGit, paths => runIgnored(git, stage, rules, paths));
+      });
+    } finally {
+      await at.run.remove(basename(scratch.path), scratch.id);
     }
     if (failures.length) {
       entry.sealWarnings = failures.map(failure => ({
@@ -898,11 +929,15 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return { ok: true };
   }
 
-  function seal(run: RunRef, stageId: string): ReturnType<StageWorkspaceProvider["seal"]> {
+  function seal(run: RunRef, stageId: string, attempt?: number): ReturnType<StageWorkspaceProvider["seal"]> {
     return serial(run.runId, async () => {
       const found = locate(run);
       const entry = found?.file.stages[stageId];
       if (!found || entry?.ready !== true || entry.dir === undefined) return { ok: false as const, code: "workspace-unavailable" as const };
+      if (entry.writers === "active" || (attempt !== undefined && entry.attempt !== attempt) ||
+          (attempt !== undefined && found.file.kind === "git" && !entry.sealed && entry.writers !== "drained")) {
+        return { ok: false as const, code: "workspace-unavailable" as const };
+      }
       let stage: OwnedDir | undefined;
       try { stage = found.run.child(stageDirName(stageId), entry.dir); } catch { /* not the folder the record names */ }
       if (stage === undefined) return { ok: false as const, code: "workspace-unavailable" as const };
@@ -1336,6 +1371,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (isCurrent?.() === false) return;
       const found = locate(run);
       if (!found) return;
+      // A retry must not recreate the path of an attempt whose process tree could still be writing.
+      if (isCurrent !== undefined && stageIds !== "all" && found.file.kind === "git" && stageIds.some(stageId => {
+        const entry = found.file.stages[stageId];
+        return entry !== undefined && (entry.writers === "active" || entry.writers === undefined);
+      })) throw new Error("Stage writer termination is unverified");
       await releaseIn(found, stageIds, "keep", run.provisional === true);
       if (stageIds === "all") roots.delete(runSlug(run.itemId, run.runId));
     });
