@@ -382,8 +382,8 @@ describe("preload — plugin webview asset URLs", () => {
 
   it("routes queue snapshots to the bound main group and exact side-chat session", async () => {
     const api = await loadAveApi();
-    const mainQueue = api["chatQueueInput"] as AveApi["chatQueueInput"];
-    const sideChat = api["sideChat"] as NonNullable<AveApi["sideChat"]>;
+    const mainQueue = api.chatQueueInput as AveApi["chatQueueInput"];
+    const sideChat = api.sideChat as NonNullable<AveApi["sideChat"]>;
     const request = { kind: "snapshot" } as const;
     await mainQueue(request);
     await sideChat.queueInput(request, "test-side-session");
