@@ -1559,9 +1559,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
 
   return {
     open, prepare, seal, integrate, openJoinFolder, release, discard, sweep,
-    /** A stage, integration-folder or registration removal under way commits no record change once it returns: release and discard
-     * reject with an AbortError, and prepare refuses with `workspace-unavailable`. Other record writes, such as a registration recorded
-     * before a removal, are not held back. */
+    /** After disposal, a guarded removal commit is skipped when reached, and release and discard reject with an AbortError.
+     * If an awaited removal fails first, release and discard propagate the original filesystem error.
+     * Prepare preserves an existing refusal code and returns `workspace-unavailable` if stale-stage replacement fails. */
     dispose() {
       removalAbort.abort();
     },
