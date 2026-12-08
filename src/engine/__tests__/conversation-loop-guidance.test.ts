@@ -278,6 +278,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(order).toEqual(["round:round one", "first steer", "second steer", "round:round two took it", "first acknowledged", "second acknowledged"]);
     const history = loop.getHistory().getMessages().slice(-5);
     expect(history.map(row => row.role)).toEqual(["assistant", "tool_result", "user", "user", "assistant"]);
+    expect(history.filter(row => row.meta?.steering).map(row => row.content)).toEqual(["first steer", "second steer"]);
     expect(history.filter(row => row.role !== "tool_result").map(row => [row.content, row.meta?.messageId])).toEqual([
       ["round one", reportedIds[0]], ["first steer", reportedIds[1]],
       ["second steer", reportedIds[2]], ["round two took it", reportedIds[3]],

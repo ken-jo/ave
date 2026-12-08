@@ -47,14 +47,17 @@ async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
 }
 
 describe("main chat busy Enter mode", () => {
-  it("shows Stop for a host-admitted turn with no pending local send", async () => {
+  it("keeps Stop for a host-admitted turn with a draft and no pending local send", async () => {
     const app = await renderApp({ hasApiKey: true });
-    await waitFor(() => byTestId(app.container, TEST_IDS.composerTextarea));
+    const textarea = await waitFor(() => byTestId(app.container, TEST_IDS.composerTextarea));
 
     await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
     expect(byTestId(app.container, "composer-cancel-button")).toBeTruthy();
     expect(byTestId(app.container, "composer-busy-enter-row")).toBeTruthy();
     expect(app.api.chatSend).not.toHaveBeenCalled();
+    fireEvent.change(textarea, { target: { value: "Next draft" } });
+    expect(byTestId(app.container, "composer-cancel-button")).toBeVisible();
+    expect(byTestId(app.container, "composer-send-button")).toBeVisible();
 
     await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, false); });
     expect(app.container.querySelector('[data-testid="composer-cancel-button"]')).toBeNull();

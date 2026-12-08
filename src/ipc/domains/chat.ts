@@ -934,7 +934,12 @@ export function registerChatHandlers(deps: IpcDeps): void {
         input => sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
       publish: state => sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log),
     });
-    binding.observe(readiness.dispose, activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));
+    binding.observe(
+      readiness.dispose,
+      activity.onTurnAcquired(binding.publish),
+      activity.onAdmissionOpen(binding.reconcile),
+      activity.onTurnOutcome(result => binding.observeOutcome(result)),
+    );
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
     const offActivation = loop.onTurnActivated?.(binding.reconcile);
     if (offHold) binding.observe(offHold);

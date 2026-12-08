@@ -3,6 +3,7 @@ import type {
   PlatformConversationEvent,
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
+import { t } from "../../i18n/runtime.js";
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
 import type { ChatInputOrigin, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
@@ -29,20 +30,37 @@ export type ConversationStreamEventSink = PlatformConversationEventSink;
 /** Hold the terminal event while its caller finishes post-turn work that still owns the turn lease. */
 export function deferTurnCompletion(sink: ConversationStreamEventSink): {
   sink: ConversationStreamEventSink;
+  failHostSubmittedTurn(): void;
   publish(): void;
   publishAfterTurnSettles(onTurnSettled: (listener: () => void) => () => void): void;
 } {
-  let completion: Extract<PlatformConversationEvent, { kind: "turn.completed" }> | undefined;
+  let terminal: Extract<PlatformConversationEvent, { kind: "turn.completed" | "turn.error" }> | undefined;
+  let hostSubmitted = false;
+  let reportedError = false;
   const publish = (): void => {
-    if (!completion) return;
-    const event = completion;
-    completion = undefined;
+    if (!terminal) return;
+    const event = terminal;
+    terminal = undefined;
     sink(event);
   };
   return {
     sink: (event) => {
-      if (event.kind === "turn.completed") completion = event;
-      else sink(event);
+      if (event.kind === "turn.completed") {
+        terminal = event;
+      } else {
+        if (event.kind === "user.message") hostSubmitted = event.ownerDetail.hostSubmitted === true;
+        if (event.kind === "turn.error") reportedError = true;
+        sink(event);
+      }
+    },
+    failHostSubmittedTurn: () => {
+      // A host-submitted prelude has no renderer invoke to settle its draft on rejection.
+      if (!hostSubmitted) return;
+      terminal = reportedError ? undefined : {
+        kind: "turn.error",
+        failure: deriveTurnFailureSummary({}),
+        ownerDetail: { message: t("useChatState.unknownError") },
+      };
     },
     publish,
     publishAfterTurnSettles: (onTurnSettled) => {

@@ -11,15 +11,16 @@ non-wrapping action row inside `ComposerFrame` in `Composer.tsx`:
 - Leading: slash/command picker (including personas), then attach.
 - Session controls: context ring, task and goal chips, pending approvals,
   permission mode, subscription plan speed, model, and reasoning level.
-- Trailing: shortcuts help, then a fixed-size turn-control button. Help
+- Trailing: shortcuts help, then fixed-size turn controls. Help
   includes the background-command shortcut, running count, and command
   management.
 
 Session labels truncate as space narrows. The sandbox badge has its own line
 below the frame. Side chat uses the shared attach, help, and turn controls.
 
-The turn-control button shows stop only while a turn is running and the draft
-is empty; it reverts to send as soon as anything is typed. Stop runs the same
+Stop remains visible while the host reports a running turn, including
+preparation before the first response. With a draft, Send appears alongside
+Stop and follows the selected busy Enter action. Stop runs the same
 action as `Escape` (see [Interrupt paths](#interrupt-paths)).
 
 `MessageQueuePanel` (`src/ui/renderer/components/MessageQueuePanel.tsx`) is a

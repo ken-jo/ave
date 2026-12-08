@@ -2688,7 +2688,7 @@ describe("ave:chat:compact focus", () => {
 describe("host input queue through the main chat adapter", () => {
   const clean = { text: "answer", toolCalls: [], route: "llm", stopReason: "end_turn" };
 
-  async function fixture() {
+  async function fixture(opts: Parameters<typeof setupHandlers>[1] = {}) {
     const activityRuntime = createConversationSurfaceRuntime();
     const holdListeners = new Set<() => void>();
     const readinessListeners = new Set<() => void>();
@@ -2718,7 +2718,7 @@ describe("host input queue through the main chat adapter", () => {
         return () => { holdListeners.delete(listener); };
       },
     };
-    await setupHandlers(loop, {}, {
+    await setupHandlers(loop, opts, {
       conversationSurfaceRuntime: activityRuntime,
       approvalGate: gate as unknown as IpcDeps["approvalGate"],
     });
@@ -2743,6 +2743,32 @@ describe("host input queue through the main chat adapter", () => {
       ready: (next: boolean) => { loop.hasProvider.mockReturnValue(next); for (const notify of readinessListeners) notify(); },
     };
   }
+
+  it("publishes the main lease while persona preparation is still pending and cancels it", async () => {
+    const entered = deferred<void>();
+    const persona = deferred<{ id: string; name: string; systemPromptAdd: string }>();
+    const publish = vi.fn();
+    const f = await fixture({
+      getMainWindow: () => ({ webContents: { send: publish } }),
+      personaPromptStore: { get: () => { entered.resolve(); return persona.promise; } },
+    });
+    const pending = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.send, {
+      input: "Start", inputOrigin: "user-keyboard", userActivation: true, personaPromptId: "reviewer",
+    }, "main");
+    await entered.promise;
+    try {
+      expect(f.loop.runTurn).not.toHaveBeenCalled();
+      expect(publish).toHaveBeenCalledWith(CHANNELS.chat.queueUpdated, expect.objectContaining({ running: true }));
+    } finally {
+      const stopping = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+      persona.resolve({ id: "reviewer", name: "Reviewer", systemPromptAdd: "Review." });
+      await stopping;
+      await pending;
+    }
+    expect(f.loop.runTurn).not.toHaveBeenCalled();
+    expect(publish.mock.calls.filter(([channel]) => channel === CHANNELS.chat.queueUpdated).at(-1)?.[1])
+      .toMatchObject({ running: false });
+  });
 
   it("hands off steering that was queued before the active turn could accept guidance", async () => {
     const f = await fixture();

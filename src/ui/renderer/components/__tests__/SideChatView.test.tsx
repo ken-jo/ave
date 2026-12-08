@@ -602,18 +602,32 @@ describe("SideChatView — the main composer's input system", () => {
     expect(textarea.value).toBe("한글");
   });
 
-  it("flips the turn control to stop while a turn runs with an empty draft", async () => {
+  it.each(["rail", "pane"] as const)("keeps Stop visible while a %s turn runs with a draft", async surface => {
     const { api, emit, acceptTurn } = makeApi();
-    renderView(api);
-    const { view } = sideComposer();
+    const boundSurface = surface === "pane"
+      ? { kind: "terminal" as const, tabId: "terminal:fixture", name: "Shell", detail: null, detailTitle: null }
+      : undefined;
+    if (boundSurface) {
+      const sideChat = api.sideChat;
+      if (!sideChat) throw new Error("Missing side chat API");
+      sideChat.paneHistory = vi.fn(async () => ({ ok: true as const, sessionId: null, messages: [] }));
+    }
+    renderView(api, undefined, { boundSurface });
+    await act(async () => {});
+    const { textarea, view } = sideComposer();
 
     await startTurn("first");
     await acceptTurn(1);
     emit({ type: "text_delta", text: "working…", streamId: 1 });
-    expect(view.getByTestId("composer-cancel-button")).toBeTruthy();
+    expect(view.getByTestId("composer-cancel-button")).toBeVisible();
+    fireEvent.change(textarea, { target: { value: "next question" } });
+    expect(view.getByTestId("composer-cancel-button")).toBeVisible();
+    expect(view.getByTestId("composer-send-button")).toBeVisible();
 
     emit({ type: "done", streamId: 1 });
-    expect(view.getByTestId("composer-send-button")).toBeTruthy();
+    expect(view.queryByTestId("composer-cancel-button")).toBeNull();
+    expect(view.getByTestId("composer-send-button")).toBeVisible();
+    expect(textarea.value).toBe("next question");
   });
 });
 

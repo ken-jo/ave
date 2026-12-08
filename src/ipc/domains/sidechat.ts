@@ -257,7 +257,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       isHeld: () => deps.approvalGate?.hasConversationInputHold(contents, sessionId => sessionId === loop.getSessionId()) ?? false,
       isReady: readiness.isReady,
       isBusy: () => turns.active !== null || turns.reserved || Boolean(turns.settling) || loop.isSessionTransitioning(),
-      isTurnRunning: () => turns.active !== null,
+      isTurnRunning: () => turns.active !== null || Boolean(turns.settling),
       stop: () => {
         const ending = turns.endAfterTurn !== null || (target.surface !== undefined
           && browserTabRegistry.isClosedByAgent(window.id, target.surface.tabId));
@@ -485,6 +485,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         inputQueueByLoop.get(loop)?.observeOutcome(result);
         return result;
       } catch (error) {
+        if (queueAdmission) completion.failHostSubmittedTurn();
         inputQueueByLoop.get(loop)?.observeOutcome(error);
         throw error;
       }

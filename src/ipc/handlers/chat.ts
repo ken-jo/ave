@@ -553,7 +553,10 @@ export async function handleChatSend(
       await markMainActiveAfterTurn(deps, sanitized.input, inputOrigin);
       return result;
     } catch (error) {
-      if (turnEntered || !abortSignal?.aborted) throw error;
+      if (turnEntered || !abortSignal?.aborted) {
+        if (ctx.queueAdmission) completion.failHostSubmittedTurn();
+        throw error;
+      }
       completion.sink({ kind: "turn.completed" });
       return { text: "", toolCalls: [], route: "default", stopReason: "interrupted" };
     }

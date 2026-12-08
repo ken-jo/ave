@@ -220,6 +220,9 @@ export function TranscriptRenderer({
   const { lastTurnStartIdx, entryClassMap, finalTurnStartMap, entryTurnStartMap } =
     classifyTurnEntries(activeEntries, streaming);
   const lastAssistantIdx = activeEntries.findLastIndex(entry => entry.kind === "assistant");
+  const hasSteering = activeEntries.some(entry => entry.kind === "user" && entry.steering);
+  const latestPrompt = activeEntries[lastTurnStartIdx];
+  const latestPromptIsSteering = latestPrompt?.kind === "user" && latestPrompt.steering === true;
 
   // One backward pass instead of a scan from the top per work group: this memo re-runs on every streamed token, and a
   // per-group `findIndex` made a long session quadratic in its length on each token.
@@ -799,8 +802,8 @@ export function TranscriptRenderer({
       const hasSubscriptionUsage = (summary?.subscriptionUsage?.length ?? 0) > 0;
       // Retry replays the latest segment from the host. A historical answer cannot target its own prompt.
       const canMutate = !viewMode && !(streaming && turnStartIdx === lastTurnStartIdx);
-      const canRetry = !streaming && i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
-        && !entry.interrupted && !entry.terminalError && !entry.systemNotice && !!entry.text.trim();
+      const canRetry = !streaming && (!hasSteering || (i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
+        && !(latestPromptIsSteering && entry.interrupted) && !entry.terminalError && !entry.systemNotice && !!entry.text.trim()));
       const barActions =
         canMutate
           ? {

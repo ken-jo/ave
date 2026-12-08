@@ -55,6 +55,7 @@ interface Scenario {
   reject?: true;
   afterRun?: true;
   refuse?: true;
+  queuedThrow?: true;
   hostSuccessor?: "interrupt" | "drain";
 }
 
@@ -90,6 +91,7 @@ const SCENARIOS = {
   [TerminalPath.PlainStop]: [
     { name: "textless Stop with late done", guide: true },
     { name: "partial Stop with late done", guide: true, partial: true },
+    { name: "ordinary partial Stop retains Retry", control: true, partial: true },
     { name: "abort invoke refusal", refuse: true },
     { name: "abort invoke rejection", reject: true },
   ],
@@ -106,6 +108,7 @@ const SCENARIOS = {
   ],
   [TerminalPath.HostExecutionThrow]: [
     { name: "runner throws", reject: true, partial: true },
+    { name: "admitted after-turn successor throws without a renderer invoke", queuedThrow: true },
     { name: "post-turn throw outside the runner", reject: true, afterRun: true, guide: true, second: "answer" },
   ],
   [TerminalPath.Superseded]: [
@@ -257,9 +260,83 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     });
   });
 
-  it.each(cases.filter(({ path }) => surface === "main" || path !== TerminalPath.PreEntryCancel))("$path: $name", async ({ path, scenario }) => {
+  it.each(cases.filter(({ path, scenario }) => surface === "main"
+    || (path !== TerminalPath.PreEntryCancel && !(path === TerminalPath.PlainStop && scenario.control))))("$path: $name", async ({ path, scenario }) => {
     const view = mountSurface(surface);
     const isMain = surface === "main";
+    if (scenario.queuedThrow) {
+      const activity = createConversationActivityCoordinator();
+      const previous = deferred<void>();
+      const throwing = deferred<void>();
+      const entered = deferred<void>();
+      let nextStreamId = 10;
+      const runTurn = async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
+        if (input === "After failure") {
+          round(callbacks, NEXT, "after-failure-row");
+          return { text: NEXT, toolCalls: [], route: "chat", stopReason: "end_turn" };
+        }
+        callbacks.onTextDelta?.(PARTIAL);
+        entered.resolve();
+        await throwing.promise;
+        throw new Error("Execution failed");
+      };
+      const deps = {
+        conversationLoop: { getSessionId: () => SESSION_ID, getSessionKind: () => "side-chat", runTurn },
+        settingsService: { get: () => ({ piiRedactEnabled: false }) },
+      } as unknown as IpcDeps;
+      const queue = new ConversationInputBinding(() => 1, {
+        isCurrent: () => true, isReady: () => true, isHeld: () => false,
+        isBusy: activity.isBusy, isTurnRunning: () => activity.activeTurn() !== null, publish: () => {},
+        send: (claim, queueAdmission, finish) => {
+          void handleChatSend(deps, {
+            input: claim.rows.map(row => row.text).join("\n"), inputOrigin: "queue-auto", sendRequestId: claim.requestId,
+          }, {
+            allocateStreamId: () => ++nextStreamId, createStreamEventSink: streamId => view.sink(streamId, claim.requestId),
+            trackStreamTurn: activity.trackTurn, onTurnSettled: activity.onTurnSettled, queueAdmission,
+          }).then(finish, finish);
+          return true;
+        },
+      });
+      queue.observe(activity.onAdmissionOpen(queue.reconcile), activity.onTurnOutcome(result => queue.observeOutcome(result)));
+      let initialSend!: Promise<void>;
+      await act(async () => {
+        initialSend = view.send("Start", async () => {
+          const sink = view.sink(10);
+          return { ok: true, result: await activity.trackTurn(async () => {
+            const completion = deferTurnCompletion(sink);
+            completion.publishAfterTurnSettles(activity.onTurnSettled);
+            const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+              round(callbacks, FIRST, "first-row");
+              await previous.promise;
+              return { text: FIRST, toolCalls: [], route: "chat", stopReason: "end_turn" };
+            } } as unknown as ConversationLoop;
+            return runStreamedTurn(loop, "Start", completion.sink, { inputOrigin: "user-keyboard" });
+          }) };
+        });
+      });
+      const added = queue.command({ kind: "add", mode: "queue", generation: queue.current().generation, text: NEXT_PROMPT }, false);
+      expect(added).toMatchObject({ ok: true, running: true, snapshot: { rows: [{ text: NEXT_PROMPT }] } });
+      await act(async () => { previous.resolve(); await initialSend; await entered.promise; });
+      expect(view.entries().find(row => row.kind === "assistant" && row.text === PARTIAL)).toMatchObject({ streaming: true });
+      expect(queue.publish()).toMatchObject({ running: true, snapshot: { rows: [] } });
+      await act(async () => { throwing.resolve(); await activity.activeTurn()?.catch(() => {}); });
+      expect(queue.publish()).toMatchObject({ running: false, snapshot: { paused: true, rows: [] } });
+      expect(view.streaming()).toBe(false);
+      expect(view.entries().some(row => "streaming" in row && row.streaming)).toBe(false);
+      expect(view.entries()).toContainEqual(expect.objectContaining({ messageId: "first-row", text: FIRST }));
+      expect(view.entries()).toContainEqual(expect.objectContaining({ terminalError: true, text: t("useChatState.unknownError") }));
+      expect(view.wire.filter(frame => frame.streamId === 11 && (frame.type === "done" || frame.type === "error")))
+        .toMatchObject([{ type: "error" }]);
+      await act(async () => {
+        const generation = queue.current().generation;
+        queue.command({ kind: "resume", generation }, false);
+        queue.command({ kind: "add", mode: "queue", generation, text: "After failure" }, false);
+        await activity.activeTurn();
+      });
+      expect(view.entries()).toContainEqual(expect.objectContaining({ messageId: "after-failure-row", text: NEXT }));
+      expect(view.streaming()).toBe(false);
+      return;
+    }
     const ready = deferred<TurnCallbacks>();
     const finish = deferred<void>();
     const abortController = new AbortController();
@@ -470,6 +547,11 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     if (scenario.control) {
       const visible = scenario.second === "answer" ? NEXT : PARTIAL;
       expect(rendered.getAllByText(visible)).toHaveLength(3);
+      if (path === TerminalPath.PlainStop) {
+        expect(entries.find(row => row.kind === "assistant" && row.text === PARTIAL))
+          .toMatchObject({ streaming: false, interrupted: true });
+        expect(rendered.queryAllByTitle(t("turnActionBar.retryButton"))).toHaveLength(isMain ? 3 : 0);
+      }
       return;
     }
     const firstRows = entries.filter(row => row.kind === "assistant" && row.text === first);
@@ -519,13 +601,14 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       }
       history.push(
         { role: "assistant", content: first, meta: { messageId: "first-row" } },
-        { role: "user", content: STEER, meta: { messageId: "steer-row" } },
+        { role: "user", content: STEER, meta: { messageId: "steer-row", steering: true } },
       );
-      if (scenario.toolFirst) history.push({ role: "user", content: "Keep the examples", meta: { messageId: "second-steer" } });
+      if (scenario.toolFirst) history.push({ role: "user", content: "Keep the examples", meta: { messageId: "second-steer", steering: true } });
       history.push({ role: "assistant", content: NEXT, meta: { messageId: "second-row" } });
       const reload = historyToEntries(history.map(serializeHistoryMessage));
       rendered.rerender(transcript(reload, false, isMain));
       assertOrder();
+      if (isMain) expect(rendered.queryAllByTitle(t("turnActionBar.retryButton"))).toHaveLength(3);
     }
     if (path === TerminalPath.Superseded) expect(rendered.queryByText(/Execution failed/)).toBeNull();
     const suggestions = view.wire.filter(frame => frame.type === "suggested_replies");

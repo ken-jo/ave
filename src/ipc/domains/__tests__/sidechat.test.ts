@@ -1360,6 +1360,57 @@ describe("pane chat send origin through the real loop to the host terminal", () 
 });
 
 describe("host input queue through the side-chat adapter", () => {
+  it.each(["rail", "pane"] as const)("publishes an owned failure for a thrown queued %s turn before going idle", async kind => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const rail = makeSideLoop();
+    const pane = makeSideLoop();
+    pane.getSessionId.mockReturnValue("8980a589-6913-4fa4-b0b4-c909ada6504d");
+    const loop = Object.assign(kind === "rail" ? rail : pane, { hasActiveTurn: () => false });
+    const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:0c3589aa-02" } : undefined;
+    const first = deferred<{ route: string; stopReason: string }>();
+    const queued = deferred<void>();
+    loop.runTurn.mockReturnValueOnce(first.promise).mockImplementationOnce(async (_input, callbacks) => {
+      callbacks.onTextDelta?.("Partial queued answer");
+      await queued.promise;
+      throw new Error("Execution failed");
+    });
+    register(rail, makeMainLoop(), false, makeSideChatStore(), makePanePool(() => pane));
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const queueInput = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !queueInput) throw new Error("Missing side chat handlers");
+    const command = (input: ConversationInputCommand) => queueInput(event, input, loop.getSessionId()) as ConversationInputReply;
+    try {
+      const pending = send(event, { input: "Start", surface });
+      await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
+      const snapshot = command({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      expect(command({ kind: "add", generation: snapshot.snapshot.generation, mode: "queue", text: "Next" }))
+        .toMatchObject({ ok: true, running: true });
+      first.resolve({ route: "chat", stopReason: "end_turn" });
+      await pending;
+      await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledTimes(2));
+      expect(command({ kind: "snapshot" })).toMatchObject({ running: true, snapshot: { rows: [] } });
+      queued.resolve();
+      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: true, rows: [] } }));
+      const frames = sent.flatMap(({ channel, payload }) => channel === CHANNELS.sidechat.stream
+        ? [payload as { type: string; streamId: number; sendRequestId?: string; hostSubmitted?: boolean }] : []);
+      const prelude = frames.find(frame => frame.type === "user_message" && frame.hostSubmitted);
+      if (!prelude) throw new Error("Missing queued prelude");
+      expect(prelude).toMatchObject({ sendRequestId: expect.any(String), streamId: expect.any(Number) });
+      const terminals = frames.filter(frame => frame.streamId === prelude.streamId && (frame.type === "done" || frame.type === "error"));
+      expect(terminals).toMatchObject([{ type: "error" }]);
+      expect(sent.findIndex(({ payload }) => payload === terminals[0])).toBeLessThan(
+        sent.findLastIndex(({ channel, payload }) => channel === CHANNELS.sidechat.queueUpdated
+          && (payload as { running: boolean }).running === false),
+      );
+    } finally {
+      first.resolve({ route: "chat", stopReason: "end_turn" });
+      queued.resolve();
+      owner.emit("did-navigate");
+    }
+  });
+
   it.each([
     ["rail", "end_turn"], ["pane", "end_turn"], ["rail", "interrupted"], ["pane", "interrupted"],
   ] as const)("steers a live %s turn and settles its after-turn row on %s", async (kind, outcome) => {

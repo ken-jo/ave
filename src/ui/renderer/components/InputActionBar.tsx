@@ -72,8 +72,7 @@ export interface InputActionBarProps {
   isBusy: boolean;
 
   isSendDisabled: boolean;
-  /** Whether the composer holds anything sendable (draft text or an attachment). Distinct from `!isSendDisabled`, which also folds in the runtime
-   * blocks; this one is purely "does the user have something queued up", and it is what flips the single turn-control button between send and stop. */
+  /** Whether there is draft text or an attachment to show Send alongside Stop. */
   hasDraft: boolean;
   /** Send click (= Enter). intent capture lives in the caller. */
   onSend: () => void;
@@ -212,8 +211,7 @@ interface TurnControlButtonProps {
   busyEnterMode?: "steer" | "queue";
 }
 
-/** ONE turn-control button, shared by every composer surface. The draft decides which verb it carries: anything typed (or attached) means the user's next action is "send", so it stays a send button even mid-run; an empty draft during a run leaves "stop" as the only useful action. Idle with an empty draft keeps the
- * send glyph, disabled. ESC still cancels a run regardless of what the button currently shows. The label is the icon plus title/aria-label; the old "전송 + ⏎ keycap" pair rendered the keycap as an empty box (its background and its text both resolved to `primary-foreground`, so the glyph disappeared into the chip). */
+/** Share the host activity state across Stop and the draft send action. */
 export function TurnControlButton({
   isBusy,
   hasDraft,
@@ -225,27 +223,44 @@ export function TurnControlButton({
 }: TurnControlButtonProps) {
   const { t } = useTranslation();
   const showStop = isBusy && !hasDraft;
-  const turnControlLabel = showStop
-    ? t("bottomActionRow.cancelButton")
-    : isBusy && busyEnterMode
-      ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria", { shortcut: "Enter" })
-      : t("bottomActionRow.sendButton");
-  // Stop is actionable unless an approval holds the turn; send is not whenever `isSendDisabled` says so; which covers BOTH "nothing to send"
-  // and the runtime blocks (no API key, runtime unavailable). One flag drives the `disabled` attribute and the quiet styling together.
-  const turnControlInert = showStop ? isStopDisabled : isSendDisabled;
+  const stopLabel = t("bottomActionRow.cancelButton");
+  const sendLabel = isBusy && busyEnterMode
+    ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria", { shortcut: "Enter" })
+    : t("bottomActionRow.sendButton");
+  return (
+    <>
+      {isBusy && hasDraft && (
+        <TurnControl showStop disabled={isStopDisabled} onClick={onCancel} label={stopLabel} />
+      )}
+      <TurnControl
+        showStop={showStop}
+        disabled={showStop ? isStopDisabled : isSendDisabled}
+        onClick={showStop ? onCancel : onSend}
+        label={showStop ? stopLabel : sendLabel}
+      />
+    </>
+  );
+}
+
+function TurnControl({ showStop, disabled, onClick, label }: {
+  showStop: boolean;
+  disabled: boolean;
+  onClick: () => void;
+  label: string;
+}) {
   return (
     <Button
       type="button"
       /* Quiet whenever it cannot act: a disabled SOLID button is a near-black disc at 50% opacity, which reads as a broken grey blob rather than "waiting". Inert it borrows the leading cluster's outline treatment, so an idle composer shows one calm row of controls; it goes solid the instant the button can actually do something. */
-      variant={turnControlInert ? "outline" : "default"}
-      onClick={showStop ? onCancel : onSend}
-      disabled={turnControlInert}
+      variant={disabled ? "outline" : "default"}
+      onClick={onClick}
+      disabled={disabled}
       data-testid={showStop ? "composer-cancel-button" : "composer-send-button"}
-      title={turnControlLabel}
-      aria-label={turnControlLabel}
+      title={label}
+      aria-label={label}
       className={
         "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 " +
-        (turnControlInert
+        (disabled
           ? "text-input-bar-action"
           : "")
       }

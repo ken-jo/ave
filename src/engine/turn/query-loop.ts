@@ -655,6 +655,7 @@ export async function queryLoop(
             meta: {
               hostInjectionId: randomUUID(),
               displayText,
+              ...(steeringText === undefined ? {} : { steering: true as const }),
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);

@@ -24,6 +24,8 @@ export interface ConversationActivityCoordinator {
   /** Fail admission before a command mutates state, without constructing a rejected promise. */
   tryTrackTurn<T>(factory: (signal: AbortSignal) => Promise<T>): Promise<T> | null;
   trackMutation<T>(factory: () => Promise<T>): Promise<T> | null;
+  /** Notify once the turn is cancellable, before its factory runs. */
+  onTurnAcquired(listener: () => void): () => void;
   /** Notify only after the turn and every overlapping admission or transition clear. These listeners run before background idle work. */
   onTurnSettled(listener: () => void): () => void;
   /** Subscribe before checking isBusy to avoid missing an idle transition.
@@ -44,6 +46,7 @@ export function createConversationActivityCoordinator(
   let activeMutation: Promise<unknown> | null = null;
   let activeSessionTransitionAdmission: object | null = null;
   let sessionTransitionGuard: (() => boolean) | null = null;
+  const turnAcquiredListeners = new Set<() => void>();
   const turnSettledListeners = new Set<() => void>();
   const idleListeners = new Set<() => void>();
   const admissionListeners = new Set<() => void>();
@@ -110,6 +113,9 @@ export function createConversationActivityCoordinator(
     });
     activeTurn = lease;
     activeTurnController = controller;
+    for (const listener of [...turnAcquiredListeners]) {
+      try { listener(); } catch { /* Observers cannot prevent an admitted lease from running. */ }
+    }
     return lease;
   };
 
@@ -160,6 +166,10 @@ export function createConversationActivityCoordinator(
     trackTurn,
     tryTrackTurn,
     trackMutation,
+    onTurnAcquired: (listener) => {
+      turnAcquiredListeners.add(listener);
+      return () => turnAcquiredListeners.delete(listener);
+    },
     onTurnSettled: (listener: () => void) => {
       turnSettledListeners.add(listener);
       return () => turnSettledListeners.delete(listener);

@@ -182,6 +182,7 @@ export type ChatEntry =
       /** External-origin badges are live display state; message bodies still persist normally. */
       origin?: string;
       injectHint?: "queue" | "interrupt" | "sub-agent";
+      steering?: true;
       subAgentTitle?: string;
       createdAt?: number;
       /** Use durable row ids for rewind, edit, and fork; compaction invalidates positions. Only non-history entries lack ids. */
@@ -1195,7 +1196,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
         createdAt: Date.now(),
         ...(typeof ev.messageId === "string" ? { messageId: ev.messageId } : {}),
         ...(report ? { injectHint: "sub-agent", ...(report.title !== undefined ? { subAgentTitle: report.title } : {}) }
-          : ev.steering ? {} : { injectHint: "queue" }),
+          : ev.steering ? { steering: true } : { injectHint: "queue" }),
       };
       if (!ev.roundBoundary) return [...entries, row];
       const segmentStart = findLastIdx(entries, isTurnStartEntry);
