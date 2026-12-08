@@ -17,7 +17,7 @@ import type { RemovedRunProject, RunRef, StageWorkspaceProvider } from "./stage-
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
 import { isRecordFilePath, isSeedEvidence, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type SeedEvidence, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
 import { maskWorkflowText } from "./run-read-projection.js";
-import { recoverPrivateStageIndexes, stageWorktreeChanges, withPrivateStageIndex } from "./worktree-seal.js";
+import { recoverPrivateStageIndexes, sensitiveStagePaths, stageWorktreeChanges, withPrivateStageIndex } from "./worktree-seal.js";
 import { gitNameConfig, readGitNameRules, runIgnored, runIgnoreRulesIn, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
@@ -1082,7 +1082,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
     // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
     const staged = nul(await out(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"], { drivers, exact: true }));
-    for (const paths of chunked(staged.filter(path => sensitive(join(dir, path))))) {
+    const sensitivePaths = options.sensitive === undefined
+      ? sensitiveStagePaths(dir, staged)
+      : staged.filter(path => sensitive(join(dir, path)));
+    for (const paths of chunked(sensitivePaths)) {
       await assertRepository(at);
       // Each is the one file that was checked: read as a pattern, a name would take other files out of the commit, or none.
       await out(["reset", "-q", "HEAD"], { drivers, paths });

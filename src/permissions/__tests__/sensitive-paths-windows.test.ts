@@ -1,23 +1,50 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
-vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDriveFs(await original()));
+vi.mock("node:path", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDrivePath(await original()));
 import { vi } from "vitest";
 
 import "../../__tests__/support/trusted-powershell.js";
 // Credential-store paths match case-insensitively even when scanned on a POSIX host; both host and sandbox projections must deny them.
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { SENSITIVE_PATH_ENTRIES, isSensitivePath } from "../sensitive-paths.js";
 import { getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
 import { inspectPowerShellCommand, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
-import { configureHostResources } from "../../main/host-resources.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { sensitiveStagePaths } from "../../work-board/workflow/worktree-seal.js";
 
 // The Windows Ave home read boundary pins its entries through the native helper.
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 
 const PROFILE = "C:/Users/owner";
+
+it("rechecks Windows sensitivity roots for each staged-name scan", () => {
+  const platform = process.platform;
+  try {
+    setProcessPlatform("win32");
+    const root = resolve(PROFILE, "stage");
+    const names = ["output.txt", "appdata/roaming/microsoft/credentials/entry", "secrets/entry.txt", ".env.example"];
+    const legacy = () => names.filter(path => isSensitivePath(join(root, path), "read") !== null);
+    vi.stubEnv("AVE_HOME", root);
+    expect(sensitiveStagePaths(root, names)).toEqual(legacy());
+    expect(legacy()).toEqual([names[1], names[2]]);
+
+    vi.stubEnv("AVE_HOME", resolve(PROFILE, "relocated"));
+    expect(sensitiveStagePaths(root, names)).toEqual(legacy());
+    expect(legacy()).toEqual([names[1]]);
+
+    vi.stubEnv("AVE_SECRET_KEY_FILE", "relative-key");
+    expect(legacy).toThrow("AVE_SECRET_KEY_FILE must be an absolute file path");
+    expect(() => sensitiveStagePaths(root, names)).toThrow("AVE_SECRET_KEY_FILE must be an absolute file path");
+  } finally {
+    setProcessPlatform(platform);
+    vi.unstubAllEnvs();
+  }
+});
 
 const WINDOWS_SECRETS: string[] = [
   `${PROFILE}/AppData/Roaming/Microsoft/Credentials/DFBE70A7E5CC19A398EBF1B96859CE5D`,

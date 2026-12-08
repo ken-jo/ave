@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { within } from "../../../__tests__/support/signal-wait.js";
-import { allowKeyMaterialInspection } from "../../../permissions/sensitive-paths.js";
+import { allowKeyMaterialInspection, isSensitivePath } from "../../../permissions/sensitive-paths.js";
 import { GIT_LFS_SCAN_WARNING } from "../../../shared/workflow-template-types.js";
 import { createHostGit, type HostGit } from "../host-git.js";
 import { boardRunState } from "../run-state.js";
@@ -834,8 +834,31 @@ it.each(["unavailable", "truncated", "unexpected"] as const)("refuses to seal wi
   await missingObject(oid);
 });
 
+it("seals the same outputs as one sensitivity check per staged name", async () => {
+  const seedPatterns = () => ({ worktreeIncludeFiles: [".env", "keep.local"], worktreeSymlinkFolders: ["node_modules/"] });
+  const legacy = fx.start({ seedPatterns, sensitive: path => isSensitivePath(path, "read") !== null });
+  const batched = fx.start({ seedPatterns });
+  const expected = ["generated/.env.example", "generated/report.txt"];
+  if (process.platform !== "win32") expected.push("generated/report-link");
+
+  for (const handle of [legacy, batched]) {
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    const root = await stageRoot(handle, "s1");
+    expect(lstatSync(join(root, "node_modules")).isSymbolicLink()).toBe(true);
+    renameSync(join(root, "keep.local"), join(root, "renamed-seed.txt"));
+    writeUnder(root, "generated/.env.example", "template");
+    writeUnder(root, "generated/report.txt", "output");
+    writeUnder(root, "generated/.npmrc", "fixture secret");
+    writeUnder(root, "generated/.ssh/notes.txt", "fixture store");
+    if (process.platform !== "win32") symlinkSync("report.txt", join(root, "generated/report-link"));
+    const commit = await sealed(handle, "s1");
+    const published = fx.userGit(root, "diff", "--name-only", "HEAD^", commit ?? "").split("\n");
+    expect(published).toEqual(expected.toSorted());
+  }
+});
+
 it("seals many outputs within the Git output cap", async () => {
-  const names = Array.from({ length: 256 }, (_, index) => `generated/${"deep-folder-name/".repeat(6)}output-${index}.txt`);
+  const names = Array.from({ length: 2000 }, (_, index) => `generated/${"deep-folder-name/".repeat(6)}output-${index}.txt`);
   const bytes = names.reduce((sum, name) => sum + Buffer.byteLength(name) + 1, 0);
   // Room for the names Git lists, but not for twice as much.
   const git = createHostGit({ env: fx.env, maxOutputBytes: Math.ceil(bytes * 1.5) });

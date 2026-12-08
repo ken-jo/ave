@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, futimesSync, linkSync, lstatSync, openSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { createSensitivePathMatcher } from "../../permissions/sensitive-paths.js";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
 import type { NodeId, OwnedDir } from "./owned-fs.js";
@@ -155,6 +157,14 @@ function gitPaths(output: string): string[] {
   if (output === "") return [];
   if (!output.endsWith("\0")) throw new Error("Incomplete Git path list");
   return output.slice(0, -1).split("\0");
+}
+
+export function sensitiveStagePaths(root: string, staged: readonly string[]): string[] {
+  // Share policy roots and locality facts across this synchronous scan only.
+  return withLocalityDecision(() => {
+    const match = createSensitivePathMatcher("read");
+    return staged.filter(path => match(join(root, path)) !== null);
+  });
 }
 
 /** Identities along a path, without traversing symlinks or junctions. The walk stops at the first entry that is not a directory. */
