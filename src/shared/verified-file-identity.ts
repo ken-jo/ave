@@ -46,11 +46,12 @@ function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | 
     // FILE_READ_ATTRIBUTES only, OPEN_EXISTING, no-follow and directory-capable: the object is never opened for its data.
     const handle = open(path, 0x80, 0x07, null, 3, 0x00200000 | 0x02000000, 0);
     if (BigInt(handle) === -1n) return undefined;
+    let observed: WindowsHandleMetadata | undefined;
     try {
       const info = Buffer.alloc(52); // BY_HANDLE_FILE_INFORMATION
       const id = Buffer.alloc(24); // FILE_ID_INFO
       if (!legacy(handle, info) || !query(handle, 18, id, id.length)) return undefined;
-      return {
+      observed = {
         volumeSerial: `0x${id.readBigUInt64LE(0).toString(16).padStart(16, "0")}`,
         fileId: `0x${Buffer.from(id.subarray(8)).reverse().toString("hex")}`,
         dev: BigInt(info.readUInt32LE(28)),
@@ -60,8 +61,10 @@ function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | 
         attributes: info.readUInt32LE(0),
       };
     } finally {
-      close(handle);
+      // A failed close fails the observation closed.
+      if (!close(handle)) observed = undefined;
     }
+    return observed;
   };
 }
 
