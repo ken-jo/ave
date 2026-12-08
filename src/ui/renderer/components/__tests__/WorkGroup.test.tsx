@@ -3,6 +3,22 @@ import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { WorkGroup } from "../WorkGroup.js";
+import { setLocale } from "../../../../i18n/runtime.js";
+
+describe("WorkGroup step count", () => {
+  afterEach(() => { setLocale("ko"); });
+
+  it.each([
+    ["en", 1, "1 step"],
+    ["en", 2, "2 steps"],
+    ["ko", 1, "1단계"],
+    ["ko", 2, "2단계"],
+  ] as const)("renders %s with %i steps as %s", (locale, count, label) => {
+    setLocale(locale);
+    render(<WorkGroup stepCount={count} streaming={false} revision="step-count"><div>detail</div></WorkGroup>);
+    expect(screen.getByText(label, { exact: true })).toBeVisible();
+  });
+});
 
 describe("WorkGroup memo boundary", () => {
   afterEach(() => cleanup());

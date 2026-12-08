@@ -210,6 +210,7 @@ function MessageQueueRow({
   const handedOff = item.handedOffAs !== undefined;
   const handoffInProgress = item.handoffReservationId !== undefined;
   const locked = !isQueueItemPending(item);
+  const selected = !locked && item.selected;
 
   useEffect(() => {
     if (locked) setEditing(false);
@@ -250,15 +251,16 @@ function MessageQueueRow({
       ref={rowRef}
       className={
         "flex items-center gap-2 rounded border px-2 py-1 transition-colors focus:outline-none focus:ring-1 focus:ring-info/(--opacity-strong) motion-reduce:transition-none " +
-        (item.selected
+        (selected
           ? "border-info/(--opacity-medium) bg-info/(--opacity-subtle)"
           : "border-transparent hover:border-info/(--opacity-muted) hover:bg-info/(--opacity-subtle)")
       }
       data-testid="message-queue-row"
-      data-selected={item.selected ? "true" : "false"}
+      data-selected={selected ? "true" : "false"}
       aria-busy={handoffInProgress || undefined}
+      aria-disabled={locked || undefined}
       tabIndex={editing ? -1 : 0}
-      aria-selected={item.selected}
+      aria-selected={locked ? undefined : selected}
       aria-posinset={position}
       aria-setsize={count}
       aria-keyshortcuts={locked ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
@@ -288,21 +290,23 @@ function MessageQueueRow({
         }
       }}
     >
-      <button
-        type="button"
-        onClick={onToggle}
-        disabled={editing || locked}
-        className={
-          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors motion-reduce:transition-none " +
-          (item.selected
-            ? "border-info bg-info text-info-foreground"
-            : "border-border-strong hover:border-info")
-        }
-        aria-label={item.selected ? t("messageQueuePanel.deselectAriaLabel") : t("messageQueuePanel.selectAriaLabel")}
-        aria-pressed={item.selected}
-      >
-        {item.selected ? <Check className="h-3 w-3" strokeWidth={3} /> : null}
-      </button>
+      {locked ? (
+        <span aria-hidden="true" className="size-3.5 shrink-0" />
+      ) : (
+        <button
+          type="button"
+          onClick={onToggle}
+          disabled={editing}
+          className={
+            "flex size-3.5 shrink-0 items-center justify-center rounded border transition-colors motion-reduce:transition-none " +
+            (selected ? "border-info bg-info text-info-foreground" : "border-ui-line hover:border-info")
+          }
+          aria-label={selected ? t("messageQueuePanel.deselectAriaLabel") : t("messageQueuePanel.selectAriaLabel")}
+          aria-pressed={selected}
+        >
+          {selected ? <Check className="h-3 w-3" strokeWidth={3} /> : null}
+        </button>
+      )}
       {editing ? (
         <Input
           ref={inputRef}

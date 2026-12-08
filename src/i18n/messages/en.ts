@@ -4120,7 +4120,7 @@ export const en = {
   "messageQueuePanel.sendAttachmentSeparately": "Draft saved. Deselect the queued messages to send the draft with its attachments.",
   "messageQueuePanel.staleRow": "This message can no longer be edited or removed from the queue.",
   "messageQueuePanel.rowRefusalNotice": "Some messages could not be sent. Other messages can still go through.",
-  "messageQueuePanel.pausedNotice": "Queue paused because the last response was stopped or failed. Nothing is sent until you resume.",
+  "messageQueuePanel.pausedNotice": "Automatic sending is paused because the last response was stopped or failed. “Now” still sends one message. “Resume” restarts automatic sending.",
   "messageQueuePanel.resume": "Resume",
   "messageQueuePanel.resumeAriaLabel": "Resume sending queued messages",
 
@@ -7798,7 +7798,8 @@ export const en = {
   // workGroup
   "workGroup.working": "Thinking...",
   "workGroup.work": "Work",
-  "workGroup.stepCount": "{count} steps",
+  "workGroup.stepCount.one": "{count} step",
+  "workGroup.stepCount.other": "{count} steps",
   "workGroup.completed": "Work complete",
   "workGroup.completedWithDuration": "Work complete {duration}",
   "startupTab.shortcutOverlap": "Also used in the app by: {labels}. When enabled, this global shortcut takes precedence.",

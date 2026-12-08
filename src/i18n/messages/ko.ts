@@ -4122,7 +4122,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "messageQueuePanel.sendAttachmentSeparately": "작성 중인 메시지를 보관했습니다. 첨부와 함께 보내려면 대기열 메시지의 선택을 해제하세요.",
   "messageQueuePanel.staleRow": "이 메시지는 대기열에서 더 이상 수정하거나 제거할 수 없습니다.",
   "messageQueuePanel.rowRefusalNotice": "보내지 못한 메시지가 있습니다. 다른 메시지는 계속 전송됩니다.",
-  "messageQueuePanel.pausedNotice": "마지막 응답이 중단되었거나 실패해 대기열을 일시 중지했습니다. 계속 보내기를 누르기 전에는 아무것도 보내지 않습니다.",
+  "messageQueuePanel.pausedNotice": "마지막 응답이 중단되었거나 실패해 자동 전송을 일시 중지했습니다. ‘즉시’를 누르면 해당 메시지 한 건을 보냅니다. ‘계속 보내기’를 누르면 자동 전송을 다시 시작합니다.",
   "messageQueuePanel.resume": "계속 보내기",
   "messageQueuePanel.resumeAriaLabel": "대기 중인 메시지 계속 보내기",
 
@@ -7800,7 +7800,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   // workGroup
   "workGroup.working": "생각 중...",
   "workGroup.work": "작업",
-  "workGroup.stepCount": "{count}단계",
+  "workGroup.stepCount.one": "{count}단계",
+  "workGroup.stepCount.other": "{count}단계",
   "workGroup.completed": "작업 완료",
   "workGroup.completedWithDuration": "작업 완료 {duration}",
   "startupTab.shortcutOverlap": "앱에서도 사용 중: {labels}. 활성화하면 전역 단축키가 우선 적용됩니다.",

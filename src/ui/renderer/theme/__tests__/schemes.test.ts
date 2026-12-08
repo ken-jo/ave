@@ -330,6 +330,10 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(tokens.foreground), wash), `${state} wash on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
     });
+    it(`${scheme.id} keeps the queue selector outline visible against the panel`, () => {
+      const { tokens } = resolveTheme(scheme);
+      expect(contrastRatio(rgbHex(tokens["ui-line"]), rgbHex(tokens["input-bar-bg"]))).toBeGreaterThanOrEqual(3);
+    });
   }
   it("classifies every derived role with a contrast floor", () => {
     const names = [...new Set([...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES])].sort();

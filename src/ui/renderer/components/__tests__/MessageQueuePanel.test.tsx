@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.ts";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MessageQueuePanel } from "../MessageQueuePanel.js";
 import { ConversationInputQueue, type ConversationInputClaim } from "../../../../engine/conversation-input-queue.js";
 import type { MessageQueueItem, MessageQueueView } from "../../state/message-queue-store.js";
+import { setLocale } from "../../../../i18n/runtime.js";
 
 function renderQueuePanel(hold = false, texts = ["first queued message", "second queued message"]) {
   const queue = new ConversationInputQueue();
@@ -123,6 +124,14 @@ describe("MessageQueuePanel keyboard navigation", () => {
 });
 
 describe("MessageQueuePanel colour contract", () => {
+  it("uses the control outline token on an empty enabled selector", () => {
+    renderQueuePanel(false, ["queued message"]);
+    expect(screen.getByTestId("message-queue-panel")).toHaveClass("bg-input-bar");
+    const selector = screen.getByRole("button", { name: "선택", pressed: false });
+    expect(selector).toBeEnabled();
+    expect(selector).toHaveClass("border-ui-line");
+  });
+
   // Accent is a light surface tint; queue text and selected borders need foreground tokens.
   it("never paints a foreground or border with the accent surface token", async () => {
     const { store } = renderQueuePanel();
@@ -194,9 +203,35 @@ describe("MessageQueuePanel guide reservation", () => {
     expect(screen.queryByTestId("message-queue-row-handoff-in-progress")).toBeNull();
     expect(screen.getByTestId("message-queue-row-handed-off")).toBeVisible();
   });
+
+  it("removes the selector and selection styling while the row is locked", () => {
+    const { store, reserve, queue, update } = renderQueuePanel();
+    const [lockedRow, pendingRow] = screen.getAllByRole("listitem");
+    const firstId = store.getItems()[0].id;
+    fireEvent.click(within(lockedRow).getByRole("button", { name: "선택" }));
+    let reservation!: ConversationInputClaim;
+    act(() => { reservation = reserve(new Set([firstId])); });
+    expect(lockedRow).toHaveAttribute("aria-disabled", "true");
+    expect(lockedRow).not.toHaveAttribute("aria-selected");
+    expect(lockedRow).toHaveAttribute("data-selected", "false");
+    expect(within(lockedRow).queryByRole("button")).toBeNull();
+    expect(lockedRow.firstElementChild).toHaveAttribute("aria-hidden", "true");
+    expect(lockedRow.firstElementChild).toHaveClass("size-3.5", "shrink-0");
+    expect(within(pendingRow).getByRole("button", { name: "선택" })).toBeEnabled();
+    act(() => update(() => queue.handOff(reservation.requestId, reservation.requestId)));
+    expect(lockedRow).toHaveAttribute("aria-disabled", "true");
+    expect(within(lockedRow).queryByRole("button")).toBeNull();
+    lockedRow.focus();
+    expect(lockedRow).toHaveFocus();
+    fireEvent.keyDown(lockedRow, { key: "Enter" });
+    fireEvent.keyDown(lockedRow, { key: " " });
+    expect(store.getItems().find(row => row.id === firstId)?.selected).toBe(false);
+  });
 });
 
 describe("MessageQueuePanel row modes and pause", () => {
+  afterEach(() => { setLocale("ko"); });
+
   it.each(["edit", "remove"] as const)("announces a stale %s even when the admitted row disappears", async action => {
     const row = { id: "pending", text: "original", selected: false, createdAt: 0, expiresAt: 1 };
     const rows = [row];
@@ -294,6 +329,20 @@ describe("MessageQueuePanel row modes and pause", () => {
     expect(queue.snapshot().paused).toBe(false);
     expect(screen.queryByTestId("message-queue-paused-notice")).toBeNull();
     expect(screen.queryByTestId("message-queue-row-paused")).toBeNull();
+  });
+
+  it.each([
+    ["en", "Automatic sending is paused because the last response was stopped or failed. “Now” still sends one message. “Resume” restarts automatic sending."],
+    ["ko", "마지막 응답이 중단되었거나 실패해 자동 전송을 일시 중지했습니다. ‘즉시’를 누르면 해당 메시지 한 건을 보냅니다. ‘계속 보내기’를 누르면 자동 전송을 다시 시작합니다."],
+  ])("explains automatic and manual sending in %s while paused", (locale, notice) => {
+    setLocale(locale);
+    const { onSendNow } = renderModes({ paused: true });
+    expect(screen.getByTestId("message-queue-paused-notice")).toHaveTextContent(notice);
+    const [sendNow] = screen.getAllByTestId("message-queue-row-send-now-button");
+    expect(sendNow).toBeEnabled();
+    fireEvent.click(sendNow);
+    expect(onSendNow).toHaveBeenCalledOnce();
+    expect(onSendNow).toHaveBeenCalledWith(expect.objectContaining({ text: "steer this turn" }));
   });
 
   it("offers resume for a single paused row while the queue itself runs", () => {
