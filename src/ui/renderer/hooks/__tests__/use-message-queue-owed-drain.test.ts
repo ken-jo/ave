@@ -39,6 +39,8 @@ function makeHarness() {
   let sessionId = "session";
   let turnRunning = false;
   let nextPolicy: "accept" | "pend" = "accept";
+  /** The queue's own optimistic stream start is committed and its teardown is not. */
+  let ownStreamUp = false;
   const label = (text: string) => [...rows.keys()].filter((key) => text.includes(rows.get(key) ?? "\0")).sort().join("+");
 
   const makeOnAsk = (): UseMessageQueueParams["onAsk"] => (text, _intent, opts) => {
@@ -175,7 +177,15 @@ function makeHarness() {
      * (main makes none here) there is no such render. */
     ownOptimisticRender: () => step(() => {
       if (livePending().length === 0) return;
+      ownStreamUp = true;
       streaming = true; onAsk = makeOnAsk(); render();
+    }),
+    /** The queue's own send rolls back its optimistic stream with the tile's fresh callback; without that own start (main makes
+     * none here) there is no such render. */
+    ownTeardownRender: () => step(() => {
+      if (!ownStreamUp) return;
+      ownStreamUp = false;
+      streaming = false; onAsk = makeOnAsk(); render();
     }),
     /** The stream falls in a render that also carries a fresh send callback. */
     streamFallWithRefresh: () => step(() => { streaming = false; onAsk = makeOnAsk(); render(); }),
@@ -484,6 +494,25 @@ const rows: Row[] = [
     pending: [],
     marks: { beforeRelease: 1 },
   },
+  // rv7 review P2: the refused early send's own teardown carries a fresh callback while the lease still refuses.
+  ...(["after", "before"] as const).map((order): Row => ({
+    name: `older guide accept with B pending: own teardown with a fresh callback ${order} the early send settles, refresh after the lease clears`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.streamFallWithRefresh();
+      h.pendNext(); await h.guide("accept");
+      await h.ownOptimisticRender();
+      if (order === "before") { h.pendNext(); await h.ownTeardownRender(); }
+      h.pendNext(); await h.settle("refuse");
+      if (order === "after") { h.pendNext(); await h.ownTeardownRender(); }
+      await h.settle("refuse");
+      h.mark("beforeRelease");
+      await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+    marks: { beforeRelease: 1 },
+  })),
   // rv1 review P2-3: B's own turn ends, a different turn is admitted and C queued, then B's adapter accepts.
   {
     name: "accepted send does not continue into a newer running turn",
