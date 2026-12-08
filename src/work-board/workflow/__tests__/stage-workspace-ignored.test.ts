@@ -13,6 +13,7 @@ import { createStageWorkspaceProvider } from "../stage-workspaces.js";
 import { holdDir } from "../owned-fs.js";
 import * as ownedFs from "../owned-fs.js";
 import { RUN_FILE } from "../workspace-layout.js";
+import { vetRecordPath } from "../workspace-record.js";
 import { recoverPrivateStageIndexes } from "../worktree-seal.js";
 import { autoStageOf, stageOf, writeUnder } from "./stage-fixtures.js";
 import { type GitFixture, sealed, seedGitFixtures, stageRoot } from "./stage-git-fixture.js";
@@ -266,8 +267,8 @@ it("seals ordinary changes without hashing files and links the run ignores, what
   const root = await stageRoot(handle, "s1");
   expect(readFileSync(join(root, ".env"), "utf8")).toBe("FIXTURE_VALUE=sample\n");
   expect(lstatSync(join(root, "node_modules")).isSymbolicLink()).toBe(true);
-  // Git lists the link itself: a directory-only rule does not match it.
-  expect(fx.userGit(root, "ls-files", "--others", "--exclude-standard")).toBe("node_modules");
+  // Git lists the directory symlink itself and omits the ignored Windows junction.
+  expect(fx.userGit(root, "ls-files", "--others", "--exclude-standard")).toBe(process.platform === "win32" ? "" : "node_modules");
   const blobIds = [".env", "node_modules/lib/index.js"].map(path => fx.userGit(fx.repo, "hash-object", "--", join(root, path)));
   const linkBlob = await fx.git.run(fx.repo, ["hash-object", "--stdin"], { stdin: readlinkSync(join(root, "node_modules")) });
   expect(linkBlob.code).toBe(0);
@@ -524,19 +525,23 @@ it("seals a stage with no seeds through the plain add", async () => {
   expect(fx.userGit(root, "show", "HEAD:Generated.txt")).toBe("stage output");
 });
 
-it.each(["empty inventory", "pre-feature record"] as const)("uses the main add call for an %s with a split index", async evidence => {
+it.each(["an empty inventory", "a pre-feature record"] as const)("uses the main add call for %s with a split index", async evidence => {
   fx.userGit(fx.repo, "config", "core.splitIndex", "true");
   const run = vi.fn<HostGit["run"]>((cwd, args, call) => fx.git.run(cwd, args, call));
   const handle = fx.start({ git: { ...fx.git, run } });
   expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
   const root = await stageRoot(handle, "s1");
-  if (evidence === "pre-feature record") {
+  if (evidence === "a pre-feature record") {
     const path = join(dirname(root), RUN_FILE);
     const record = JSON.parse(readFileSync(path, "utf8"));
     delete record.stages.s1.seedEvidence;
     writeFileSync(path, JSON.stringify(record));
   }
-  const gitDir = fx.userGit(root, "rev-parse", "--absolute-git-dir");
+  const gitDir = vetRecordPath("link", readFileSync(join(root, ".git"), "utf8"), {
+    root: fx.repo,
+    gitDir: realpathSync.native(join(fx.repo, ".git")),
+  });
+  if (gitDir === undefined) throw new Error("The stage link does not name a repository worktree");
   const worktree = { gitDir, workTree: root };
   const drivers = (await fx.git.drivers(root, worktree, { requiresFloor: true })).config;
   const mainCall = [root, ["add", "-A"], { drivers, worktree, requiresFloor: true }] as const;

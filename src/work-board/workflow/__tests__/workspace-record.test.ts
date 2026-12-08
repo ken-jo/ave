@@ -1,8 +1,11 @@
-import { resolve } from "node:path";
+import { resolve, win32 } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { isWorkspaceRecord, runFolderOf, vetRecordPath } from "../workspace-record.js";
 
 const disk = vi.hoisted(() => ({ asked: [] as string[], resolved: [] as string[], real: undefined as string | undefined, gone: false }));
+
+vi.mock("node:path", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedDrivePath(await original()));
 
 vi.mock("../owned-fs.js", async (original) => ({
   ...await original<typeof import("../owned-fs.js")>(),
@@ -142,6 +145,17 @@ const anyPlace: Case[] = [
 
 const SHARE: Live = { root: String.raw`\\server\share\project`, gitDir: String.raw`\\server\share\project\.git` };
 const DRIVE: Live = { root: String.raw`C:\project`, gitDir: String.raw`C:\project\.git` };
+it("resolves a Windows worktree link with forward slashes to the host admin path", () => {
+  const platform = process.platform;
+  setProcessPlatform("win32");
+  try {
+    expect(vetRecordPath("link", "gitdir: C:/project/.git/worktrees/s1\r\n", DRIVE))
+      .toBe(win32.join(DRIVE.root, ".git", "worktrees", "s1"));
+  } finally {
+    setProcessPlatform(platform);
+  }
+});
+
 const S1 = String.raw`\\server\share\project\.git\worktrees\s1`;
 const devices = (tail: string): string[] => [String.raw`\\.\C:\project${tail}`, String.raw`\\.\UNC\server\share\project${tail}`, String.raw`\\?\GLOBALROOT\Device\X\project${tail}`,
   String.raw`\\?\UNC\?\C:\project${tail}`, `//./pipe/project${tail.replaceAll("\\", "/")}`];
