@@ -166,8 +166,8 @@ export type PlatformConversationEvent =
     readonly text: string;
     readonly steering?: true;
     readonly subAgentReport?: { readonly title?: string };
-    // Injection row IDs remain owner-only history handles.
-    readonly ownerDetail: { readonly messageId: string };
+    // Injection row IDs and transcript placement belong to the owner.
+    readonly ownerDetail: { readonly messageId: string; readonly roundBoundary?: true };
   }
   | { readonly kind: "guidance.dropped"; readonly text: string }
   // Decisions expose branch counts without private content; shared projections omit control flow.
@@ -176,6 +176,7 @@ export type PlatformConversationEvent =
   | {
     readonly kind: "turn.completed";
     readonly route?: "command";
+    readonly interrupted?: true;
     /** Owner queues discard work from the revoked session scope. */
     readonly projectWorkRevoked?: true;
     /** Owner-safe terminal state for a host with no approval surface. */

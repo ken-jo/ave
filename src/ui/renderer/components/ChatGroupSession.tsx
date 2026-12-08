@@ -678,16 +678,15 @@ export function ChatGroupSession({
 
   const handleAbort = useCallback(async () => {
     turnSignalTracker.noteUserStop();
-    // chatAbort resolves only after the turn settles as interrupted, so the badge lands exactly when the stream stops — the
-    // initiator marks it, not a "[중단됨]" literal pushed through the delta stream by the engine.
+    // The owned completion frame marks the interrupted draft.
     try {
-      await api.chatAbort();
+      const result = await api.chatAbort();
+      if (!result.ok) turnSignalTracker.clearUserStop();
     } catch {
       // The abort never reached the turn, so it is still running and its end is the agent's again.
       turnSignalTracker.clearUserStop();
     }
-    markLastAssistantInterrupted();
-  }, [api, markLastAssistantInterrupted, turnSignalTracker]);
+  }, [api, turnSignalTracker]);
 
   const handleGuide = useCallback(async (
     text: string,

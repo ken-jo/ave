@@ -44,6 +44,7 @@ export type ChatStreamEvent = {
   cancelled?: boolean;
   /** A project removal revokes the queued work as well as the current reply. */
   projectWorkRevoked?: true;
+  interrupted?: true;
   input?: Record<string, unknown>;
   groupId?: string;
   toolUseId?: string;
@@ -62,6 +63,7 @@ export type ChatStreamEvent = {
   hasToolCalls?: boolean;
   continuesForGuidance?: true;
   steering?: true;
+  roundBoundary?: true;
   removedMessages?: number;
   freedTokens?: number;
   /** Use actual post-compact tokens when present, otherwise subtract freed tokens from the last estimate. */
@@ -335,17 +337,15 @@ function replaysTrailingCard(entries: readonly ChatEntry[], prompt: string): boo
   return false;
 }
 
-/** Stop at a turn boundary before touching older answers; injected guidance belongs to this turn only while the preceding answer is streaming. */
+/** Only the current draft can be interrupted. */
 function currentTurnAssistantIdx(entries: readonly ChatEntry[]): number {
-  let crossedInjectedLine = false;
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry?.kind === "assistant") {
-      return crossedInjectedLine && !entry.streaming ? -1 : i;
+      return entry.streaming ? i : -1;
     }
     if (isTurnStartEntry(entry)) {
       if (entry?.kind === "user" && entry.injectHint) {
-        crossedInjectedLine = true;
         continue;
       }
       return -1;
@@ -620,7 +620,7 @@ export function finalizeStreamingAssistant(
     createdAt?: number;
     /** Preserve host system-notice markers on both live and replay paths for error styling. */
     systemNotice?: "context-error" | "stream-error";
-    /** Restore persisted interruption markers on replay and never clear them on re-finalization. */
+    /** A committed round clears an optimistic interruption marker. */
     interrupted?: boolean;
     interruptedBy?: "host-exit";
     /** Only replay marks restored entries so live and historical system notices remain distinguishable. */
@@ -631,7 +631,7 @@ export function finalizeStreamingAssistant(
   const assistantIdx = streamingEntryIdx(next, "assistant");
 
   if (assistantIdx >= 0) {
-    const assistant = { ...(next[assistantIdx] as AssistantEntry) };
+    const { interrupted, ...assistant } = next[assistantIdx] as AssistantEntry;
     const text = opts?.overrideText !== undefined ? opts.overrideText : assistant.text || fallbackText;
     if (!text) {
       // Keep empty assistant rows with same-turn tool or checkpoint siblings; splice only orphans without crossing turn boundaries.
@@ -662,7 +662,7 @@ export function finalizeStreamingAssistant(
         : assistant.systemNotice !== undefined
           ? { systemNotice: assistant.systemNotice }
           : {}),
-      ...(opts?.interrupted === true || assistant.interrupted === true
+      ...((opts?.interrupted ?? interrupted) === true
         ? { interrupted: true }
         : {}),
       ...(opts?.interruptedBy ?? assistant.interruptedBy
@@ -696,14 +696,6 @@ export function finalizeStreamingAssistant(
     ...(opts?.restored === true ? { restored: true } : {}),
   });
   return next;
-}
-
-/** Keep the last completed answer in place when a steering continuation produces no replacement. */
-export function promoteGuidanceFallback(entries: ChatEntry[], messageId: string | undefined): ChatEntry[] {
-  if (messageId === undefined) return entries;
-  return entries.map(entry => entry.kind === "assistant" && entry.messageId === messageId
-    ? { ...entry, phase: "final" }
-    : entry);
 }
 
 export function setAssistantError(
@@ -1168,14 +1160,20 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
     case "guidance_injected": {
       if (typeof ev.text !== "string" || ev.text.length === 0) return entries;
       const report = ev.subAgentReport;
-      return [...entries, {
+      const row: UserEntry = {
         kind: "user",
         text: ev.text,
         createdAt: Date.now(),
         ...(typeof ev.messageId === "string" ? { messageId: ev.messageId } : {}),
         ...(report ? { injectHint: "sub-agent", ...(report.title !== undefined ? { subAgentTitle: report.title } : {}) }
           : ev.steering ? {} : { injectHint: "queue" }),
-      }];
+      };
+      if (!ev.roundBoundary) return [...entries, row];
+      const segmentStart = findLastIdx(entries, isTurnStartEntry);
+      const firstDraft = entries.findIndex((entry, index) => index > segmentStart
+        && (entry.kind === "assistant" || entry.kind === "reasoning") && entry.streaming);
+      if (firstDraft < 0) return [...entries, row];
+      return [...entries.slice(0, firstDraft), row, ...entries.slice(firstDraft)];
     }
     case "permission_review": {
       if (!ev.reviewStatus || !ev.name || !ev.groupId || ev.toolUseId === undefined) return entries;

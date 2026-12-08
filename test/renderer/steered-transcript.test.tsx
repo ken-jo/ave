@@ -1,0 +1,465 @@
+import "./setup.js";
+import { act, render, renderHook } from "@testing-library/react";
+import { useRef } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
+import { TooltipProvider } from "../../src/components/ui/tooltip.js";
+import { createConversationActivityCoordinator } from "../../src/engine/conversation-activity-coordinator.js";
+import type { PlatformConversationEvent } from "../../src/engine/conversation-platform-protocol.js";
+import type { GenericMessage } from "../../src/engine/llm/types.js";
+import type { ConversationLoop, TurnCallbacks, TurnResult } from "../../src/engine/conversation-loop.js";
+import { t } from "../../src/i18n/runtime.js";
+import { handleChatSend } from "../../src/ipc/handlers/chat.js";
+import type { IpcDeps } from "../../src/ipc/types.js";
+import { ConversationInputBinding } from "../../src/ipc/handlers/conversation-input.js";
+import { deferTurnCompletion, runStreamedTurn } from "../../src/ipc/handlers/chat-stream.js";
+import type { ChatEntry, ChatStreamEvent } from "../../src/lib/chat-stream-state.js";
+import { serializeHistoryMessage } from "../../src/shared/chat-history.js";
+import { TranscriptRenderer } from "../../src/ui/renderer/components/TranscriptRenderer.js";
+import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
+import { useSendMessage, type HandleAskRefFn } from "../../src/ui/renderer/hooks/use-send-message.js";
+import { useSideChat } from "../../src/ui/renderer/hooks/use-side-chat.js";
+import type { AveApi } from "../../src/ui/renderer/types.js";
+import { historyToEntries } from "../../src/ui/renderer/utils/history.js";
+import { indexTurnSummaries } from "../../src/ui/renderer/utils/index-turn-summaries.js";
+import { selectSubscriptionRuntimeUiPolicy } from "../../src/ui/renderer/utils/subscription-runtime-ui-policy.js";
+import { deferred } from "./helpers.js";
+import { makeMockAveApi } from "./mock-ave-api.js";
+
+enum TerminalPath {
+  Completed = "completed",
+  ReportedFailure = "reportedFailure",
+  NonAnswerReturn = "nonAnswerReturn",
+  QueueInterrupt = "queueInterrupt",
+  PlainStop = "plainStop",
+  PreAdmissionRefusal = "preAdmissionRefusal",
+  PreEntryCancel = "preEntryCancel",
+  OwnedInvokeFailure = "ownedInvokeFailure",
+  HostExecutionThrow = "hostExecutionThrow",
+  Superseded = "superseded",
+  OwnerRevoked = "ownerRevoked",
+}
+
+interface Scenario {
+  name: string;
+  control?: true;
+  firstSuffix?: string;
+  firstSuggestion?: true;
+  toolFirst?: true;
+  second?: "answer" | "empty" | "reasoning" | "tool";
+  guide?: true;
+  partial?: true;
+  notice?: "context-error" | "stream-error" | "cap";
+  result?: TurnResult["stopReason"];
+  command?: true;
+  reject?: true;
+  afterRun?: true;
+  refuse?: true;
+}
+
+const SCENARIOS = {
+  [TerminalPath.Completed]: [
+    { name: "usable continuation", guide: true, second: "answer" },
+    { name: "empty continuation", guide: true, second: "empty" },
+    { name: "empty after held suffix", guide: true, second: "empty", firstSuffix: "<s" },
+    { name: "next answer after a suggestion", guide: true, second: "answer", firstSuggestion: true },
+    { name: "reasoning nudges end without an answer", guide: true, second: "reasoning" },
+    { name: "tool work before two delivered rows", guide: true, second: "answer", toolFirst: true },
+    { name: "ordinary completion", control: true, second: "answer" },
+  ],
+  [TerminalPath.ReportedFailure]: [
+    { name: "context error and done", notice: "context-error", result: "context-error" },
+    { name: "provider error and done", guide: true, notice: "stream-error", result: "stream-error" },
+    { name: "cap diagnostic", notice: "cap", result: "round-cap" },
+    { name: "failure without an error frame", result: "stream-error", firstSuggestion: true },
+  ],
+  [TerminalPath.NonAnswerReturn]: [
+    { name: "input wait", guide: true, second: "tool", result: "input-required" },
+    { name: "authorization wait", guide: true, second: "tool", result: "authorization-required" },
+    { name: "round cap", guide: true, result: "round-cap" },
+    { name: "output cap", result: "max_tokens" },
+    { name: "blocked start", control: true, partial: true, result: "blocked" },
+    { name: "delta-only command", control: true, command: true, partial: true },
+  ],
+  [TerminalPath.QueueInterrupt]: [
+    { name: "textless model abort and dropped steer", result: "interrupted" },
+    { name: "partial model abort and dropped steer", result: "interrupted", partial: true },
+    { name: "abort after a delivered tool round", result: "interrupted", guide: true, second: "tool" },
+  ],
+  [TerminalPath.PlainStop]: [
+    { name: "textless Stop with late done", guide: true },
+    { name: "partial Stop with late done", guide: true, partial: true },
+    { name: "abort invoke refusal", refuse: true },
+    { name: "abort invoke rejection", reject: true },
+  ],
+  [TerminalPath.PreAdmissionRefusal]: [
+    { name: "interrupt refused before entry", refuse: true, partial: true },
+  ],
+  [TerminalPath.PreEntryCancel]: [
+    { name: "send or replay synthetic done", control: true },
+  ],
+  [TerminalPath.OwnedInvokeFailure]: [
+    { name: "rejection without a terminal", reject: true },
+    { name: "rejection after delivered guidance", guide: true, reject: true },
+    { name: "refusal after delivered guidance", guide: true, refuse: true },
+  ],
+  [TerminalPath.HostExecutionThrow]: [
+    { name: "runner throws", reject: true, partial: true },
+    { name: "post-turn throw outside the runner", reject: true, afterRun: true, guide: true, second: "answer" },
+  ],
+  [TerminalPath.Superseded]: [
+    { name: "successor prelude before old done or error", guide: true, partial: true },
+    { name: "late rejection after the successor prelude", guide: true, partial: true, reject: true },
+  ],
+  [TerminalPath.OwnerRevoked]: [
+    { name: "replaced transcript ignores revoked stream and dropped guidance", result: "interrupted" },
+  ],
+} satisfies Record<TerminalPath, readonly Scenario[]>;
+
+const SURFACES = ["main", "rail", "pane"] as const;
+const LEVELS = ["full", "reasoning", "tools"] as const;
+const SESSION_ID = "transcript-session";
+const FIRST = "First complete answer";
+const NEXT = "Next complete answer";
+const STEER = "Use a shorter format";
+const PARTIAL = "Unfinished draft";
+const NEXT_PROMPT = "Successor prompt";
+const LATE = "Late frame must not render";
+const SUMMARY = { turnDurationMs: 25, toolCount: 0, cumulativeToolMs: 0, tokensIn: 12, freshInputTokens: 12, tokensOut: 7, endedByEndTurn: true } as const;
+
+function mountSurface(surface: typeof SURFACES[number]) {
+  const { api: base, emitChatStream } = makeMockAveApi();
+  let sideListener: ((frame: ChatStreamEvent) => void) | undefined;
+  const send = vi.fn<NonNullable<AveApi["sideChat"]>["send"]>();
+  const abort = vi.fn<NonNullable<AveApi["sideChat"]>["abort"]>(async () => ({ ok: true }));
+  const api = Object.assign(base, {
+    chatAbort: abort,
+    sideChat: {
+      send,
+      abort,
+      onStream: (listener: (frame: ChatStreamEvent) => void) => {
+        sideListener = listener;
+        return () => { sideListener = undefined; };
+      },
+      onFallback: () => () => {},
+      new: async () => ({ ok: true, sessionId: "replacement" }),
+    },
+  }) as unknown as AveApi;
+  const isMain = surface === "main";
+  const main = renderHook(() => {
+    const state = useChatState(api, () => {});
+    const handleAskRef = useRef<HandleAskRefFn>(async () => {});
+    const { handleAsk } = useSendMessage({
+      ...state, api, t, handleAskRef,
+      currentSessionId: SESSION_ID, currentSessionIdRef: { current: SESSION_ID },
+      canSend: () => true, checkApiKey: async () => true,
+      composeOutgoing: (text) => ({ text, attachments: [] }),
+      sessionLoad: vi.fn(), refreshSessions: vi.fn(), attachments: [], setAttachments: vi.fn(),
+      llmVendor: "openai", llmModel: "test-model",
+      llmReadyWithoutApiKey: true, activeChatModel: { kind: "api", vendor: "openai", model: "test-model" },
+      subscriptionRuntimePolicy: selectSubscriptionRuntimeUiPolicy({
+        activeSubscriptionRuntime: null, settingsLoaded: true, capabilities: null,
+      }),
+      onOpenSettings: vi.fn(), setQuestion: vi.fn(),
+    });
+    return { ...state, handleAsk };
+  }).result;
+  const side = renderHook(() => useSideChat(api, surface === "pane" ? { paneTabId: "side-chat:steer-test" } : {})).result;
+  const wire: ChatStreamEvent[] = [];
+  const sink = (streamId: number) => createLegacyChatStreamEventSink((_channel, payload) => {
+    const frame = payload as ChatStreamEvent;
+    wire.push(frame);
+    if (isMain) emitChatStream(frame);
+    else sideListener?.(frame);
+  }, { streamId, sessionId: SESSION_ID, sendRequestId: send.mock.calls.at(-1)?.[3] });
+  return {
+    wire, sink, abort,
+    entries: () => isMain ? main.current.entries : side.current.entries,
+    streaming: () => isMain ? main.current.streaming : side.current.isStreaming,
+    send: (text: string, invoke: () => Promise<{ ok: true; result: unknown } | { ok: false; error: string }>, queue = false) => {
+      if (isMain) {
+        base.chatSend.mockImplementationOnce(invoke);
+        return main.current.handleAsk(text);
+      }
+      send.mockImplementationOnce(invoke);
+      return side.current.send(text, queue ? { inputOrigin: "queue-auto" } : undefined);
+    },
+    stop: () => isMain ? api.chatAbort().catch(() => undefined) : side.current.abort(),
+    replace: () => isMain ? main.current.clearForNewChat() : side.current.newSession(),
+  };
+}
+
+function round(callbacks: TurnCallbacks, text: string, messageId: string, options: Partial<Parameters<NonNullable<TurnCallbacks["onAssistantRound"]>>[0]> = {}) {
+  callbacks.onAssistantRound?.({ roundIndex: 0, text, thought: "", messageId, stopReason: "end_turn", hasToolCalls: false, ...options });
+}
+
+function deliver(callbacks: TurnCallbacks, text = STEER, messageId = "steer-row") {
+  callbacks.onGuidanceInjected?.(text, { messageId, steering: true, roundBoundary: true });
+}
+
+function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean) {
+  return <TooltipProvider>{LEVELS.map(level => <TranscriptRenderer
+    key={level}
+    entries={entries}
+    streaming={streaming}
+    currentSessionId={SESSION_ID}
+    processingDisplayLevel={level}
+    turnSummaryByTurnStart={indexTurnSummaries(entries)}
+    actions={isMain ? { onRetryEffort: vi.fn() } : undefined}
+  />)}</TooltipProvider>;
+}
+
+const cases = Object.values(TerminalPath).flatMap(path =>
+  (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
+
+describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
+  it.each(cases.filter(({ path }) => surface === "main" || path !== TerminalPath.PreEntryCancel))("$path: $name", async ({ path, scenario }) => {
+    const view = mountSurface(surface);
+    const isMain = surface === "main";
+    const ready = deferred<TurnCallbacks>();
+    const finish = deferred<void>();
+    const abortController = new AbortController();
+    const queue = new ConversationInputBinding(() => 1, {
+      isCurrent: () => true, isReady: () => true, isHeld: () => false, isBusy: () => true,
+      send: () => false, publish: () => {}, stop: () => abortController.abort(),
+    });
+    const first = FIRST + (scenario.firstSuffix ?? "");
+    const firstStream = 10;
+    const entered = deferred<void>();
+    const successful = { ok: true, result: {} } as const;
+    const refused = { ok: false, error: "streaming-active" } as const;
+    const dropped = path === TerminalPath.OwnerRevoked || (path === TerminalPath.QueueInterrupt && !scenario.guide);
+    let dispatch!: (event: PlatformConversationEvent) => void;
+    let pending!: Promise<void>;
+    let earlyRun: Promise<unknown> | undefined;
+    await act(async () => {
+      pending = view.send("Start", async () => {
+        dispatch = view.sink(firstStream);
+        if (path === TerminalPath.PreEntryCancel) {
+          const activity = createConversationActivityCoordinator();
+          const runTurn = vi.fn();
+          const deps = { conversationLoop: { getSessionId: () => SESSION_ID, runTurn } } as unknown as IpcDeps;
+          const result = await handleChatSend(deps, { input: "Start", inputOrigin: "user-keyboard", userActivation: true }, {
+            allocateStreamId: () => firstStream, createStreamEventSink: () => dispatch,
+            trackStreamTurn: activity.trackTurn, onTurnSettled: activity.onTurnSettled,
+            abortSignal: AbortSignal.abort(),
+          });
+          expect(runTurn).not.toHaveBeenCalled();
+          return { ok: true, result };
+        }
+        entered.resolve();
+        const completion = deferTurnCompletion(dispatch);
+        const loop = { async runTurn(_input: string, callbacks: TurnCallbacks, signal: AbortSignal): Promise<TurnResult> {
+          if (scenario.toolFirst) {
+            callbacks.onTextDelta?.("Tool narration");
+            round(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
+            const tool = { groupId: "tools", toolUseId: "inspect", displayOrder: 0 };
+            callbacks.onToolStart?.("inspect", {}, tool);
+            callbacks.onToolEnd?.("inspect", "Found file", false, tool, undefined, 1);
+          }
+          if (!scenario.control) {
+            callbacks.onTextDelta?.(first + (scenario.firstSuggestion ? "<suggested_replies>Earlier candidate</suggested_replies>" : ""));
+            round(callbacks, first, "first-row", { continuesForGuidance: true });
+          }
+          ready.resolve(callbacks);
+          await finish.promise;
+          if (scenario.reject && !scenario.afterRun && (path === TerminalPath.OwnedInvokeFailure || path === TerminalPath.HostExecutionThrow || path === TerminalPath.Superseded)) {
+            throw new Error("Execution failed");
+          }
+          return {
+            text: scenario.second === "answer" ? NEXT : "", toolCalls: [], route: scenario.command ? "command" : "chat",
+            stopReason: signal.aborted ? "interrupted" : scenario.result ?? "end_turn", ...(path === TerminalPath.OwnerRevoked ? { projectWorkRevoked: true } : {}),
+          };
+        } } as unknown as ConversationLoop;
+        const running = runStreamedTurn(loop, "Start", completion.sink, { inputOrigin: "user-keyboard", abortSignal: abortController.signal });
+        if (!isMain && path === TerminalPath.PreAdmissionRefusal) {
+          earlyRun = running.finally(completion.publish);
+          return successful;
+        }
+        try {
+          queue.observeOutcome(await running);
+          if (scenario.afterRun) throw new Error("Post-turn work failed");
+          return path === TerminalPath.OwnedInvokeFailure && scenario.refuse ? refused : successful;
+        } finally {
+          if (path !== TerminalPath.OwnedInvokeFailure && path !== TerminalPath.Superseded) completion.publish();
+        }
+      });
+    });
+    if (path === TerminalPath.PreEntryCancel) {
+      await act(async () => pending);
+      expect(view.entries().some(row => row.kind === "assistant")).toBe(false);
+      expect(view.wire).toMatchObject([{ type: "done", streamId: firstStream }]);
+      return;
+    }
+    await entered.promise;
+    const callbacks = await ready.promise;
+    const rendered = render(transcript(view.entries(), true, isMain));
+    if (!scenario.control) {
+      expect(rendered.getAllByText(first).every(node => node.closest('[data-testid="work-group"]') === null)).toBe(true);
+      expect(rendered.getAllByText(first)).toHaveLength(3);
+      expect(view.entries().find(row => row.kind === "assistant" && row.text === first)).toMatchObject({ messageId: "first-row" });
+    }
+    await act(async () => {
+      if (scenario.firstSuggestion && scenario.second === "answer") {
+        dispatch({ kind: "compaction.completed", removedMessages: 1, freedTokens: 100, estimatedAfter: 40, ownerDetail: {} });
+      }
+      if (scenario.second === "tool") {
+        callbacks.onTextDelta?.("Tool narration");
+        if (scenario.guide) deliver(callbacks);
+        round(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
+      }
+      if (scenario.partial && path !== TerminalPath.PlainStop && scenario.guide) deliver(callbacks);
+      if (scenario.partial) callbacks.onTextDelta?.(PARTIAL);
+      if (scenario.partial && path === TerminalPath.PlainStop && scenario.guide) deliver(callbacks);
+      if (scenario.second === "answer") {
+        callbacks.onReasoningDelta?.("Continuation thought");
+        callbacks.onTextDelta?.(NEXT);
+        callbacks.onTextDelta?.("<suggested_replies>Current candidate</suggested_replies>");
+        if (scenario.guide) deliver(callbacks);
+        if (scenario.toolFirst) deliver(callbacks, "Keep the examples", "second-steer");
+        round(callbacks, NEXT, "second-row", { roundIndex: 2, thought: "Continuation thought" });
+        dispatch({ kind: "usage.reported", ownerDetail: SUMMARY });
+      } else if (scenario.second === "reasoning") {
+        callbacks.onReasoningDelta?.("Consider the options");
+        deliver(callbacks);
+        round(callbacks, "", "reasoning-row", { thought: "Consider the options" });
+        callbacks.onReasoningDelta?.("Need more details");
+        round(callbacks, "", "nudge-row", { thought: "Need more details" });
+      } else if (scenario.second === "empty") {
+        if (scenario.guide) deliver(callbacks);
+        round(callbacks, "", "empty-row");
+      } else if (scenario.guide && !scenario.partial && scenario.second !== "tool" && scenario.result !== "interrupted") {
+        deliver(callbacks);
+      }
+      if (scenario.notice) {
+        callbacks.onError?.("Turn failed", scenario.notice === "cap" ? undefined : scenario.notice);
+      }
+    });
+    switch (path) {
+      case TerminalPath.Completed:
+      case TerminalPath.ReportedFailure:
+      case TerminalPath.NonAnswerReturn:
+      case TerminalPath.OwnedInvokeFailure:
+      case TerminalPath.HostExecutionThrow:
+        break;
+      case TerminalPath.QueueInterrupt:
+        expect(queue.command({ kind: "interrupt", generation: queue.current().generation, ids: [], draft: { text: NEXT_PROMPT } }, false, true)).toMatchObject({ ok: true });
+        expect(abortController.signal.aborted).toBe(true);
+        break;
+      case TerminalPath.PlainStop:
+        if (scenario.reject) view.abort.mockRejectedValueOnce(new Error("Abort invoke failed"));
+        if (scenario.refuse) view.abort.mockResolvedValueOnce(refused);
+        await act(async () => {
+          await view.stop();
+          if (!scenario.refuse && !scenario.reject) dispatch({ kind: "turn.completed", interrupted: true });
+        });
+        break;
+      case TerminalPath.PreAdmissionRefusal:
+        await act(async () => view.send(NEXT_PROMPT, async () => refused, true));
+        expect(view.streaming()).toBe(true);
+        expect(view.entries().find(row => row.kind === "assistant" && row.text === PARTIAL)).toMatchObject({ streaming: true });
+        break;
+      case TerminalPath.Superseded:
+        await act(async () => {
+          await view.send(NEXT_PROMPT, async () => {
+            const next = view.sink(firstStream + 1);
+            next({ kind: "user.message", origin: "user-keyboard", ownerDetail: { text: NEXT_PROMPT, messageId: "next-user" } });
+            next({ kind: "assistant.text.delta", text: "Successor text" });
+            next({ kind: "turn.completed" });
+            return successful;
+          });
+          dispatch({ kind: "turn.completed", interrupted: true });
+          dispatch({ kind: "turn.completed", interrupted: true });
+          dispatch({ kind: "turn.error", ownerDetail: { message: LATE } });
+        });
+        break;
+      case TerminalPath.OwnerRevoked:
+        expect(queue.command({ kind: "add", generation: queue.current().generation, mode: "queue", text: NEXT_PROMPT }, false)).toMatchObject({ ok: true });
+        await act(async () => { await view.replace(); });
+        break;
+      default: {
+        const exhaustive: never = path;
+        throw new Error(`Unexpected path: ${exhaustive}`);
+      }
+    }
+    await act(async () => {
+      if (dropped) callbacks.onGuidanceDropped?.(STEER);
+      finish.resolve();
+      await pending;
+      await earlyRun;
+    });
+    const entries = view.entries();
+    rendered.rerender(transcript(entries, view.streaming(), isMain));
+    if (path === TerminalPath.OwnerRevoked) {
+      expect(entries).toEqual([]);
+      expect(queue.current().snapshot()).toMatchObject({ retired: true, rows: [] });
+      expect(view.wire.at(-1)).toMatchObject({ type: "done", projectWorkRevoked: true, interrupted: true });
+      return;
+    }
+    if (scenario.control) {
+      const visible = scenario.second === "answer" ? NEXT : PARTIAL;
+      expect(rendered.getAllByText(visible)).toHaveLength(3);
+      return;
+    }
+    const firstRows = entries.filter(row => row.kind === "assistant" && row.text === first);
+    expect(firstRows).toMatchObject([{ messageId: "first-row", streaming: false }]);
+    expect(firstRows[0]).not.toHaveProperty("interrupted");
+    expect(rendered.getAllByText(first)).toHaveLength(3);
+    expect(rendered.getAllByText(first).every(node => node.closest('[data-testid="work-group"]') === null)).toBe(true);
+    expect(rendered.queryByText(LATE)).toBeNull();
+    expect(entries.some(row => row.kind === "assistant" && row.text === "<s")).toBe(false);
+    if (dropped) expect(entries.some(row => row.kind === "user" && row.text === STEER)).toBe(false);
+    if (path === TerminalPath.QueueInterrupt) expect(view.wire.at(-1)).toMatchObject({ type: "done", interrupted: true });
+    if (scenario.partial && (path === TerminalPath.QueueInterrupt || path === TerminalPath.PlainStop || path === TerminalPath.Superseded)) {
+      expect(entries.find(row => row.kind === "assistant" && row.text === PARTIAL))
+        .toMatchObject({ streaming: false, interrupted: true });
+    }
+    if (path === TerminalPath.Superseded) expect(rendered.getAllByText("Successor text")).toHaveLength(3);
+    if (isMain && scenario.guide && scenario.second !== "answer" && path !== TerminalPath.Superseded) {
+      expect(rendered.queryAllByTitle(t("turnActionBar.retryButton"))).toHaveLength(0);
+    }
+    if (scenario.second === "answer") {
+      if (isMain) {
+        expect(rendered.queryAllByTitle(t("turnActionBar.retryButton"))).toHaveLength(scenario.afterRun ? 0 : 3);
+        for (const card of rendered.getAllByText(first)) {
+          expect(card.closest("[data-chat-entry-index]")?.querySelector(`[title="${t("turnActionBar.retryButton")}"]`)).toBeNull();
+        }
+      }
+      expect(entries.filter(row => row.kind === "assistant" && row.text === NEXT)).toMatchObject([{ messageId: "second-row" }]);
+      const assertOrder = () => {
+        const firstCards = rendered.getAllByText(first);
+        const steerRows = rendered.getAllByText(STEER);
+        const secondCards = rendered.getAllByText(NEXT);
+        expect(secondCards).toHaveLength(3);
+        for (const [index, firstCard] of firstCards.entries()) {
+          expect(firstCard.compareDocumentPosition(steerRows[index]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+          expect(steerRows[index].compareDocumentPosition(secondCards[index]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        }
+      };
+      assertOrder();
+      expect([...indexTurnSummaries(entries).keys()]).toEqual([entries.findLastIndex(row => row.kind === "user")]);
+      const history: GenericMessage[] = [{ role: "user", content: "Start" }];
+      if (scenario.toolFirst) {
+        history.push(
+          { role: "assistant", content: "Tool narration", meta: { messageId: "tool-row" }, toolCalls: [{ id: "inspect", name: "inspect", input: {} }] },
+          { role: "tool_result", toolName: "inspect", toolUseId: "inspect", content: "Found file" },
+        );
+        expect(entries.findIndex(row => row.kind === "tool_group")).toBeLessThan(entries.findIndex(row => row.kind === "user" && row.text === STEER));
+      }
+      history.push(
+        { role: "assistant", content: first, meta: { messageId: "first-row" } },
+        { role: "user", content: STEER, meta: { messageId: "steer-row" } },
+      );
+      if (scenario.toolFirst) history.push({ role: "user", content: "Keep the examples", meta: { messageId: "second-steer" } });
+      history.push({ role: "assistant", content: NEXT, meta: { messageId: "second-row" } });
+      const reload = historyToEntries(history.map(serializeHistoryMessage));
+      rendered.rerender(transcript(reload, false, isMain));
+      assertOrder();
+    }
+    if (path === TerminalPath.Superseded) expect(rendered.queryByText(/Execution failed/)).toBeNull();
+    const suggestions = view.wire.filter(frame => frame.type === "suggested_replies");
+    if (suggestions.length > 0) {
+      expect(suggestions).toMatchObject([{ reply: scenario.second === "answer" ? "Current candidate" : null }]);
+    }
+  });
+});

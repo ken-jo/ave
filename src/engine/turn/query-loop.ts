@@ -471,14 +471,10 @@ export async function queryLoop(
       self.guidanceQueue = [...delivery.entries, ...self.guidanceQueue];
     };
 
-    const commitPendingGuidance = async (): Promise<void> => {
+    const publishCommittedGuidance = () => {
       const delivery = pendingGuidanceDelivery;
       if (!delivery) return;
       pendingGuidanceDelivery = null;
-      await Promise.allSettled(
-        delivery.entries.map((entry) =>
-          Promise.resolve().then(() => entry.onInjected?.())),
-      );
       // A committed delivery without its appended row violates the injection invariant.
       if (delivery.rows.length === 0) {
         throw new Error("[guidance] committed a guidance batch that never reached history");
@@ -487,6 +483,7 @@ export async function queryLoop(
         try {
           callbacks?.onGuidanceInjected?.(row.text, {
             messageId: row.historyMessage.meta.messageId,
+            roundBoundary: true,
             ...(row.source ? { source: row.source } : {}),
             ...(row.steering ? { steering: true as const } : {}),
           });
@@ -498,6 +495,7 @@ export async function queryLoop(
         round: delivery.round,
         len: delivery.joined.length,
       });
+      return delivery.entries;
     };
     const assembleProviderMessages = (
       prepare?: (history: GenericMessage[]) => GenericMessage[],
@@ -1239,6 +1237,7 @@ export async function queryLoop(
       }
       const continuesForGuidance = (pendingToolCalls.length === 0 || stopReason === "end_turn")
         && self.guidanceQueue.length > 0 && assistantRoundsRun + 1 < effectiveMaxRounds;
+      const deliveredGuidance = publishCommittedGuidance();
       callbacks?.onAssistantRound?.({
         ...(continuesForGuidance ? { continuesForGuidance: true as const } : {}),
         roundIndex,
@@ -1256,7 +1255,10 @@ export async function queryLoop(
         textLen: mergedText.length,
         toolCallCount: pendingToolCalls.length,
       });
-      await commitPendingGuidance();
+      // Disposition listeners may read the consuming answer after its completion callback.
+      if (deliveredGuidance) {
+        await Promise.allSettled(deliveredGuidance.map(entry => Promise.resolve().then(() => entry.onInjected?.())));
+      }
       roundIndex += 1;
       // Both tool-call and terminal assistant commits count against the round budget.
       assistantRoundsRun += 1;

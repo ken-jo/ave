@@ -239,12 +239,6 @@ test(mode === "queue"
     finishInitialTurn!();
 
     const transcript = mainWindow.getByTestId("chat-main-column");
-    if (mode === "steer") {
-      // Wait for the settled group to collapse before opening it.
-      await expect(transcript.getByText("Queued response delivered.", { exact: true })).toBeVisible();
-      const workGroupToggle = transcript.getByTestId("work-group").getByRole("button", { expanded: false });
-      await workGroupToggle.click();
-    }
     await expect(transcript.getByText("Initial response completed.", { exact: true })).toBeVisible();
     const queueLabel = transcript.getByText(t("chatView.queueInjectLabel"), { exact: true });
     if (mode === "queue") await expect(queueLabel).toBeVisible();
@@ -256,6 +250,10 @@ test(mode === "queue"
     expect(requests.filter((body) => lastUserText(body) === queuedText)).toHaveLength(1);
     expect(requests).toHaveLength(2);
     if (mode === "steer") {
+      const orderedRows = transcript.getByText("Initial response completed.", { exact: true })
+        .or(transcript.getByText(queuedText, { exact: true }))
+        .or(transcript.getByText("Queued response delivered.", { exact: true }));
+      await expect(orderedRows).toHaveText(["Initial response completed.", queuedText, "Queued response delivered."]);
       const rounds = await mainWindow.evaluate(() => (window as unknown as StreamObserverWindow).queueSteeringRounds ?? []);
       observedRounds = rounds;
       expect(rounds.map(round => round.text)).toEqual(["Initial response completed.", "Queued response delivered."]);

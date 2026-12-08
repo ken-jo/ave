@@ -13,7 +13,6 @@ import {
   finalizeStreamingReasoning,
   isTranscriptFrame,
   markTurnAssistantInterrupted,
-  promoteGuidanceFallback,
   setAssistantError,
   upsertStreamingAssistant,
   type ChatEntry,
@@ -90,14 +89,8 @@ export function useChatState(
   // The stream an interrupt send marked as cut short. Its closing frame may never come (the turn can reject instead of
   // settling), so the first frame of a newer stream closes it here and takes its place.
   const supersededStreamIdRef = useRef<number | null>(null);
-  // Stream ids climb within a transcript. Keep the highest closed id so any older straggler cannot be adopted as a fresh
-  // stream after its successor has finished. A late tool_end remains useful: it closes its old card.
+  // Stream IDs climb across transcript replacements. A closed stream can only send late tool results for its old cards.
   const retiredStreamIdRef = useRef<number | null>(null);
-  // A stream closing lets go of the active id and any supersede in flight;
-  // the retired id outlives it, since the retired stream's stragglers can
-  // still land after its successor has finished. Only a transcript replacement
-  // — new chat, loaded session, or seeded routine — forgets all three.
-  const guidanceFallbackRef = useRef<string>(undefined);
   const releaseActiveStream = useCallback(() => {
     if (activeStreamIdRef.current !== null) {
       retiredStreamIdRef.current = Math.max(
@@ -107,12 +100,7 @@ export function useChatState(
     }
     activeStreamIdRef.current = null;
     supersededStreamIdRef.current = null;
-    guidanceFallbackRef.current = undefined;
   }, []);
-  const resetStreamTracking = useCallback(() => {
-    releaseActiveStream();
-    retiredStreamIdRef.current = null;
-  }, [releaseActiveStream]);
   const streamingRequestRef = useRef(0);
   // Final assistant text is canonical at assistant_round(end_turn). Later deltas in the same stream are protocol tail noise,
   // not a new response.
@@ -154,10 +142,8 @@ export function useChatState(
         });
       }
       const streamId = typeof ev.streamId === "number" ? ev.streamId : null;
-      if (ev.type === "guidance_injected") {
-        setEntries((p) => applyTranscriptFrame(p, ev));
-        return;
-      }
+      if ((ev.type === "guidance_injected" || ev.type === "guidance_dropped")
+        && streamId !== null && streamId !== activeStreamIdRef.current) return;
       if (ev.type === "guidance_dropped") {
         // Surface guidance that could not fit before the round cap; it must be distinguishable from successfully applied guidance.
         const text = typeof ev.text === "string" ? ev.text : "";
@@ -194,15 +180,14 @@ export function useChatState(
             // own `done` would have. Ids climb, so only a higher one is the
             // successor — a straggler from an older stream must not take the
             // active slot while the interrupted turn is still armed.
-            const fallback = guidanceFallbackRef.current;
-            guidanceFallbackRef.current = undefined;
             if (finalAssistantRoundClosedRef.current || (!streamRef.current && !thoughtRef.current)) {
-              setEntries((p) => promoteGuidanceFallback(dropPendingLlmStatusAssistant(p), fallback));
+              setEntries(dropPendingLlmStatusAssistant);
             } else {
               const detected = detectFromStream(streamRef.current);
               const finalText = visibleAssistantText(detected.cleanedText);
+              const thought = thoughtRef.current;
               setEntries((p) => finalizeStreamingAssistant(
-                finalizeStreamingReasoning(p, thoughtRef.current),
+                finalizeStreamingReasoning(p, thought),
                 finalText,
                 { overrideText: finalText, interrupted: true },
               ));
@@ -237,6 +222,7 @@ export function useChatState(
         // identity onto the bubble it echoed.
         setEntries((p) => applyUserMessageFrame(p, ev));
       } else if (ev.type === "llm_status") {
+        if (finalAssistantRoundClosedRef.current) return;
         const message = formatLlmStatusMessage(ev);
         if (!message) return;
         setEntries((p) => {
@@ -285,13 +271,12 @@ export function useChatState(
             stopReason: ev.stopReason,
           });
         }
-        const phase = ev.stopReason === "end_turn" && !ev.hasToolCalls && !ev.continuesForGuidance ? "final" : "work";
+        const endsRound = ev.stopReason === "end_turn" && !ev.hasToolCalls;
         if (finalAssistantRoundClosedRef.current) {
           if (debugStreamEnabled) {
             debugLog("stream", "assistant_round:ignored-after-final-round", {
               evTextLen: ev.text?.length ?? 0,
               evThoughtLen: ev.thought?.length ?? 0,
-              phase,
             });
           }
           return;
@@ -302,17 +287,10 @@ export function useChatState(
         // reads the ALREADY-CLEARED ref and finalizes the turn with an empty
         // body. Capturing first makes the outcome independent of scheduling.
         const roundThought = ev.thought ?? thoughtRef.current;
-        // Bugfix #561 follow-up: empty-string `ev.text` from the engine
-        // would be picked by the previous `ev.text ?? streamRef.current`
-        // form (since `""` is not nullish), erasing the renderer's
-        // accumulated body and leaving the assistant entry blank. Use
-        // `||` so an empty string falls through to the delta-accumulated
-        // `streamRef.current` instead of overwriting body content.
-        const rawText = ev.text || streamRef.current;
+        // The committed body consumes the draft, including when explicitly empty.
+        const rawText = ev.text ?? "";
         const finalText = visibleAssistantText(detectFromStream(rawText).cleanedText);
-        if (finalText && ev.stopReason === "end_turn" && !ev.hasToolCalls) {
-          guidanceFallbackRef.current = ev.continuesForGuidance ? ev.messageId : undefined;
-        }
+        const phase = finalText && endsRound ? "final" : "work";
         setEntries((p) => {
           const base = p;
           const beforeCount = base.length;
@@ -321,6 +299,7 @@ export function useChatState(
           next = finalizeStreamingAssistant(next, finalText, {
             phase,
             overrideText: finalText,
+            interrupted: false,
             ...(ev.messageId !== undefined ? { messageId: ev.messageId } : {}),
           });
           const afterAssistantCount = next.length;
@@ -338,7 +317,9 @@ export function useChatState(
           }
           return next;
         });
-        finalAssistantRoundClosedRef.current = phase === "final" && (finalText.length > 0 || guidanceFallbackRef.current === undefined);
+        // Reasoning-only rounds can be nudged into another provider request.
+        finalAssistantRoundClosedRef.current = endsRound && !ev.continuesForGuidance
+          && (finalText.length > 0 || roundThought.trim().length === 0);
         streamRef.current = "";
         thoughtRef.current = "";
       } else if (ev.type === "compact_failed") {
@@ -350,12 +331,8 @@ export function useChatState(
         // never arrives.
         setIsCompacting(false);
         setCompactTriggerSource(null);
-        const fallback = guidanceFallbackRef.current;
         const thought = thoughtRef.current;
-        setEntries((p) => promoteGuidanceFallback(
-          setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice),
-          fallback,
-        ));
+        setEntries((p) => setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice));
         streamRef.current = "";
         thoughtRef.current = "";
         releaseActiveStream();
@@ -398,9 +375,8 @@ export function useChatState(
             route: ev.route,
           });
         }
-        const fallback = guidanceFallbackRef.current;
         if (finalAssistantRoundClosedRef.current) {
-          setEntries((p) => promoteGuidanceFallback(dropPendingLlmStatusAssistant(p), fallback));
+          setEntries(dropPendingLlmStatusAssistant);
           if (debugStreamEnabled) {
             debugLog("stream", "done:skip-finalize", {
               reason: "final assistant_round already closed",
@@ -409,7 +385,8 @@ export function useChatState(
           streamRef.current = "";
           thoughtRef.current = "";
         } else if (streamRef.current || thoughtRef.current) {
-          const doneRoute = ev.route;
+          const thought = thoughtRef.current;
+          const interrupted = ev.interrupted === true || (streamId !== null && streamId === supersededStreamIdRef.current);
           // Strip <title>...</title> and [checkpoint] markers. that may have been streamed as raw deltas before post-turn cleanup.
           const detected = detectFromStream(streamRef.current);
           const finalText = visibleAssistantText(detected.cleanedText);
@@ -423,13 +400,11 @@ export function useChatState(
             });
           }
           setEntries((p) => {
-            let next = finalizeStreamingReasoning(p, thoughtRef.current);
+            let next = finalizeStreamingReasoning(p, thought);
             next = finalizeStreamingAssistant(
               next,
               finalText,
-              doneRoute
-                ? { route: doneRoute, phase: "final", overrideText: finalText }
-                : { phase: "final", overrideText: finalText },
+              { route: ev.route, phase: interrupted ? undefined : "final", overrideText: finalText, interrupted },
             );
             if (debugStreamEnabled) {
               debugLog("stream", "done:finalized", {
@@ -437,12 +412,12 @@ export function useChatState(
                 total: next.length,
               });
             }
-            return finalText ? next : promoteGuidanceFallback(next, fallback);
+            return next;
           });
           streamRef.current = "";
           thoughtRef.current = "";
         } else {
-          setEntries((p) => promoteGuidanceFallback(dropPendingLlmStatusAssistant(p), fallback));
+          setEntries(dropPendingLlmStatusAssistant);
           if (debugStreamEnabled) {
             debugLog("stream", "done:skip-finalize", {
               reason: "streamRef and thoughtRef both empty",
@@ -522,7 +497,7 @@ export function useChatState(
 
   const beginStreamingRequest = useCallback(() => {
     const requestId = ++streamingRequestRef.current;
-    finalAssistantRoundClosedRef.current = false;
+    if (activeStreamIdRef.current === null) finalAssistantRoundClosedRef.current = false;
     if (isDebugStreamEnabled()) {
       debugLog("stream", "BEGIN", {
         requestId,
@@ -668,7 +643,8 @@ export function useChatState(
 
   // Used by handleAsk error path to show an error bubble with the current thought.
   const setErrorWithThought = useCallback((message: string) => {
-    setEntries((p) => setAssistantError(p, message, thoughtRef.current));
+    const thought = thoughtRef.current;
+    setEntries((p) => setAssistantError(p, message, thought));
     streamRef.current = "";
     thoughtRef.current = "";
     releaseActiveStream();
@@ -680,15 +656,18 @@ export function useChatState(
     // Same class as applyLoadedSession: the transcript on screen is replaced, so the previous conversation's suggestions no
     // longer follow from it.
     resetSuggestedReplies();
-    resetStreamTracking();
+    streamRef.current = "";
+    thoughtRef.current = "";
+    finalAssistantRoundClosedRef.current = false;
+    releaseActiveStream();
     setEntries(seeded);
-  }, [resetStreamTracking]);
+  }, [releaseActiveStream]);
 
   const clearForNewChat = useCallback(() => {
     setEntries([]);
     streamRef.current = "";
     thoughtRef.current = "";
-    resetStreamTracking();
+    releaseActiveStream();
     finalAssistantRoundClosedRef.current = false;
     // The prior conversation's suggested replies are stale for the same reason
     // its compact indicator is: they describe a turn the user has left behind.
@@ -700,7 +679,7 @@ export function useChatState(
     setIsCompacting(false);
     setCompactTriggerSource(null);
     setIsRecoveryExhausted(false);
-  }, [resetStreamTracking]);
+  }, [releaseActiveStream]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
     setEntries((p) => appendUserEntry(p, content, injectHint));
@@ -769,14 +748,14 @@ export function useChatState(
     // compact_notice may never arrive for this hook instance — the StatusBar hint would stick.
     streamRef.current = "";
     thoughtRef.current = "";
-    resetStreamTracking();
+    releaseActiveStream();
     finalAssistantRoundClosedRef.current = false;
     setIsCompacting(false);
     // The loaded session did not produce the pending suggestions; whatever the user was reading before is gone from the
     // transcript.
     resetSuggestedReplies();
     setEntries(loaded);
-  }, [resetStreamTracking]);
+  }, [releaseActiveStream]);
 
   const applyInitialSession = useCallback((loaded: ChatEntry[]) => {
     finalAssistantRoundClosedRef.current = false;

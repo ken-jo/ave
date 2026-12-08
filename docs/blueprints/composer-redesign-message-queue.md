@@ -114,6 +114,14 @@ path:
 
 The side chat has no guide channel; its queue drains only at turn end.
 
+### Transcript order
+
+A committed answer remains visible while the host continues. Committed guidance
+appears before the reasoning and answer of the round that consumed it. Each
+completed answer stays next to its prompt in Full, Reasoning and Tools, and one
+host-turn usage summary follows the last segment when available. Dropped guidance
+does not create a user row.
+
 ### Turn-end auto-send
 
 On `done` with `projectWorkRevoked: true`, clear pending and reserved rows,

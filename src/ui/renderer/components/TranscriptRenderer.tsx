@@ -196,7 +196,7 @@ export function TranscriptRenderer({
   const handleBranchFrom = actions?.handleBranchFrom;
 
   const rendered = useMemo(() => {
-  // Show TurnActionBar only after the whole turn completes; intermediate work collapses together after the final answer.
+  // Committed answers can be copied while the host continues working.
   const activeEntries = entries;
 
   // A permission review belongs to one tool call, so it renders ON that tool's
@@ -219,6 +219,7 @@ export function TranscriptRenderer({
 
   const { lastTurnStartIdx, entryClassMap, finalTurnStartMap, entryTurnStartMap } =
     classifyTurnEntries(activeEntries, streaming);
+  const lastAssistantIdx = activeEntries.findLastIndex(entry => entry.kind === "assistant");
 
   // One backward pass instead of a scan from the top per work group: this memo re-runs on every streamed token, and a
   // per-group `findIndex` made a long session quadratic in its length on each token.
@@ -796,14 +797,14 @@ export function TranscriptRenderer({
       const summary = summaryByTurnStart?.get(turnStartIdx);
       const summaryVendor = summary?.vendorProvider;
       const hasSubscriptionUsage = (summary?.subscriptionUsage?.length ?? 0) > 0;
-      // Mutating actions are gated on BOTH (a) not being in a read-only
-      // view-mode slice AND (b) the callback being present. Main passes all
-      // callbacks + a nullable viewMode → identical to pre-extraction;
-      // read-only sources omit the callbacks → no actions rendered.
+      // Retry replays the latest segment from the host. A historical answer cannot target its own prompt.
+      const canMutate = !viewMode && !(streaming && turnStartIdx === lastTurnStartIdx);
+      const canRetry = !streaming && i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
+        && !entry.interrupted && !entry.terminalError && !entry.systemNotice && !!entry.text.trim();
       const barActions =
-        !viewMode && (onRetryEffort || onFork || onToggleStar)
+        canMutate
           ? {
-              ...(onRetryEffort ? { onRetry: () => void onRetryEffort() } : {}),
+              ...(onRetryEffort && canRetry ? { onRetry: () => void onRetryEffort() } : {}),
               ...(onFork ? { onFork: () => void onFork(idx) } : {}),
               ...(onToggleStar ? { onToggleStar: () => void onToggleStar(idx) } : {}),
             }
@@ -825,7 +826,7 @@ export function TranscriptRenderer({
             isStarred={!!isEntryStarred(idx)}
             copyText={detectFromStream(entry.text || "").cleanedText || undefined}
             actions={barActions}
-            onFeedback={!viewMode && onFeedback ? (rating, reason) => void onFeedback(idx, rating, reason) : undefined}
+            onFeedback={canMutate && onFeedback ? (rating, reason) => void onFeedback(idx, rating, reason) : undefined}
           />
         </div>
       );

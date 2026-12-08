@@ -159,10 +159,10 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     };
     await loop.runTurn("Inspect both sites", { onGuidanceInjected: injected }, undefined, userKeyboardTurn());
     expect(injected).toHaveBeenCalledWith(report, {
-      messageId: expect.any(String), source: { kind: "sub-agent" },
+      messageId: expect.any(String), source: { kind: "sub-agent" }, roundBoundary: true,
     });
     expect(injected).toHaveBeenCalledTimes(mixed ? 2 : 1);
-    if (mixed) expect(injected).toHaveBeenCalledWith("Use a short summary", { messageId: expect.any(String) });
+    if (mixed) expect(injected).toHaveBeenCalledWith("Use a short summary", { messageId: expect.any(String), roundBoundary: true });
     const rows = provider.requests[1] ?? [];
     const reportRow = rows.find((row) => row.meta?.subAgentReport);
     expect(reportRow).toMatchObject({ role: "user", content: wrapChildReportForParentJudgment(report),
@@ -238,7 +238,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     ).toBe(true);
   });
 
-  it("acknowledges an injection after the round that took it reported its assistant text", async () => {
+  it("publishes guidance before the consuming round and acknowledges it after the answer", async () => {
     // The work board reads the delivered steer's turn from the rounds reported so far; it relies on this order.
     const provider = new FakeProvider([
       [
@@ -253,16 +253,34 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     ]);
     const loop = makeLoop(provider);
     const order: string[] = [];
+    const reportedIds: string[] = [];
     const turnPromise = loop.runTurn(
       "work",
-      { onAssistantRound: (round) => order.push(`round:${round.text}`) },
+      {
+        onAssistantRound: ({ text, messageId }) => {
+          order.push(`round:${text}`);
+          reportedIds.push(messageId);
+        },
+        onGuidanceInjected: (text, row) => {
+          expect(row.roundBoundary).toBe(true);
+          order.push(text);
+          reportedIds.push(row.messageId);
+        },
+      },
       undefined,
       { ...userKeyboardTurn() },
     );
     await Promise.resolve();
-    loop.queueGuidanceWithDisposition("steer", { onInjected: () => { order.push("injected"); } });
+    loop.queueGuidanceWithDisposition("first steer", { steering: true, onInjected: () => { order.push("first acknowledged"); } });
+    loop.queueGuidanceWithDisposition("second steer", { steering: true, onInjected: () => { order.push("second acknowledged"); } });
     await turnPromise;
-    expect(order).toEqual(["round:round one", "round:round two took it", "injected"]);
+    expect(order).toEqual(["round:round one", "first steer", "second steer", "round:round two took it", "first acknowledged", "second acknowledged"]);
+    const history = loop.getHistory().getMessages().slice(-5);
+    expect(history.map(row => row.role)).toEqual(["assistant", "tool_result", "user", "user", "assistant"]);
+    expect(history.filter(row => row.role !== "tool_result").map(row => [row.content, row.meta?.messageId])).toEqual([
+      ["round one", reportedIds[0]], ["first steer", reportedIds[1]],
+      ["second steer", reportedIds[2]], ["round two took it", reportedIds[3]],
+    ]);
   });
 
   it("marks the injected row as host-minted, whoever the batch came from", async () => {
@@ -816,7 +834,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     // Live injection bubbles must identify the same row as a reloaded transcript.
     expect(rendererInjected).toHaveBeenCalledWith(
       "durable child result",
-      { messageId: expect.any(String) },
+      { messageId: expect.any(String), roundBoundary: true },
     );
     expect(
       getHistory(loop).filter(

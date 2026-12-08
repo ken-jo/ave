@@ -63,9 +63,16 @@ describe("ChatGroupSession accessibility signals", () => {
     const chatAbort = vi.fn(async () => ({ ok: true }));
     (app.api as unknown as { chatAbort: typeof chatAbort }).chatAbort = chatAbort;
     const stop = await app.startTurn();
-    await act(async () => { fireEvent.click(stop); });
+    await act(async () => {
+      app.emitChatStream({ type: "assistant_round", streamId: 1, text: "Committed answer", stopReason: "end_turn", continuesForGuidance: true });
+      app.emitChatStream({ type: "guidance_injected", streamId: 1, text: "Steering prompt", steering: true, roundBoundary: true });
+      app.emitChatStream({ type: "text_delta", streamId: 1, text: "Interrupted continuation" });
+      fireEvent.click(stop);
+    });
     expect(chatAbort).toHaveBeenCalledTimes(1);
-    await act(async () => { app.emitChatStream({ type: "done", streamId: 1 }); });
+    await act(async () => { app.emitChatStream({ type: "done", streamId: 1, interrupted: true }); });
+    expect(app.container.textContent).toContain("Committed answer");
+    expect(app.container.querySelectorAll('[data-testid="assistant-interrupted-badge"]')).toHaveLength(1);
     expect(app.play).not.toHaveBeenCalled();
   });
 

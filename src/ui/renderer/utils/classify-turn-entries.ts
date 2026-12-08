@@ -97,7 +97,7 @@ export function classifyTurnEntries(
     if (e.kind === "assistant") {
       if (e.phase === "work") {
         entryClassMap.set(i, "intermediate");
-      } else if (e.phase === "final" && !isActiveTurnEntry) {
+      } else if (e.phase === "final" && !e.streaming) {
         entryClassMap.set(i, "final");
         finalTurnStartMap.set(i, myTurnStart);
       } else if (!hasSubsequent && !isActiveTurnEntry) {

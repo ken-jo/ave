@@ -60,6 +60,8 @@ interface GuidanceInjectionRow {
   // Child-report framing applies only when every entry is child-authored.
   source?: GuidanceInjectionSource;
   steering?: true;
+  /** This delivery belongs before the open assistant round that consumed it. */
+  roundBoundary?: true;
 }
 
 // Decisions classify loop branches, not individual provider calls.

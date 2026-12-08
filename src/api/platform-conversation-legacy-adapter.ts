@@ -155,6 +155,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         text: event.text,
         ...(event.steering ? { steering: true as const } : {}),
         messageId: event.ownerDetail.messageId,
+        ...(event.ownerDetail.roundBoundary ? { roundBoundary: true as const } : {}),
         ...(event.subAgentReport ? { subAgentReport: event.subAgentReport } : {}),
       }));
     case "guidance.dropped":
@@ -167,6 +168,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
     case "turn.completed":
       return streamFrame(streamChannel, withStreamId({
         type: "done",
+        ...(event.interrupted ? { interrupted: true as const } : {}),
         ...(event.projectWorkRevoked ? { projectWorkRevoked: true } : {}),
         ...(event.route === "command" ? { route: "command" } : {}),
       }));

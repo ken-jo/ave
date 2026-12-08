@@ -11,7 +11,6 @@ import {
   finalizeStreamingReasoning,
   isTranscriptFrame,
   markTurnAssistantInterrupted,
-  promoteGuidanceFallback,
   setAssistantError,
   upsertStreamingAssistant,
   type ChatEntry,
@@ -138,7 +137,6 @@ function createSideChatRuntime(retained: boolean) {
     streamRef: runtimeRef(""),
     thoughtRef: runtimeRef(""),
     finalAssistantRoundClosedRef: runtimeRef(false),
-    guidanceFallbackRef: runtimeRef<string | undefined>(undefined),
     terminalStreamClosedRef: runtimeRef(false),
     activeStreamIdRef: runtimeRef<number | null>(null),
     activeStreamSessionIdRef: runtimeRef<string | null>(null),
@@ -282,7 +280,6 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   // Final assistant text is canonical at assistant_round(end_turn). Later deltas in the same stream are protocol tail noise,
   // not a new response.
   const finalAssistantRoundClosedRef = runtime.finalAssistantRoundClosedRef;
-  const guidanceFallbackRef = runtime.guidanceFallbackRef;
   const terminalStreamClosedRef = runtime.terminalStreamClosedRef;
 
   // Adopt monotonic streamId only from a matching prelude; deliberate send/abort/session transitions re-arm the guard, while
@@ -312,7 +309,6 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     streamRef.current = "";
     thoughtRef.current = "";
     finalAssistantRoundClosedRef.current = false;
-    guidanceFallbackRef.current = undefined;
   }, [runtime]);
 
   // …and abandon the turn on top of that: the guard is re-armed so the NEXT
@@ -447,24 +443,24 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         const thought = thoughtRef.current;
         setEntries((p) => applyReasoningDelta(p, thought));
       } else if (ev.type === "assistant_round") {
-        const phase = ev.stopReason === "end_turn" && !ev.hasToolCalls && !ev.continuesForGuidance ? "final" : "work";
+        const endsRound = ev.stopReason === "end_turn" && !ev.hasToolCalls;
         if (finalAssistantRoundClosedRef.current) return;
         const thought = ev.thought ?? thoughtRef.current;
-        const rawText = ev.text || streamRef.current;
+        const rawText = ev.text ?? "";
         const finalText = visibleText(detectFromStream(rawText).cleanedText);
-        if (finalText && ev.stopReason === "end_turn" && !ev.hasToolCalls) {
-          guidanceFallbackRef.current = ev.continuesForGuidance ? ev.messageId : undefined;
-        }
         setEntries((p) => {
           let next = finalizeStreamingReasoning(p, thought);
           next = finalizeStreamingAssistant(next, finalText, {
-            phase,
+            phase: finalText && endsRound ? "final" : "work",
             overrideText: finalText,
+            interrupted: false,
             ...(ev.messageId !== undefined ? { messageId: ev.messageId } : {}),
           });
           return next;
         });
-        finalAssistantRoundClosedRef.current = phase === "final" && (finalText.length > 0 || guidanceFallbackRef.current === undefined);
+        // Reasoning-only rounds can be nudged into another provider request.
+        finalAssistantRoundClosedRef.current = endsRound && !ev.continuesForGuidance
+          && (finalText.length > 0 || thought.trim().length === 0);
         streamRef.current = "";
         thoughtRef.current = "";
       } else if (isTranscriptFrame(ev)) {
@@ -476,27 +472,21 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         // Read the accumulated thought HERE, not inside the updater: React runs the updater at flush time, by which point the
         // synchronous `resetStreamAccumulators()` below has already emptied the ref.
         const thought = thoughtRef.current;
-        const fallback = guidanceFallbackRef.current;
-        setEntries((p) => promoteGuidanceFallback(
-          setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice),
-          fallback,
-        ));
+        setEntries((p) => setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice));
         setStreaming(false);
         resetStreamAccumulators();
       } else if (ev.type === "done") {
         terminalStreamClosedRef.current = true;
-        const fallback = guidanceFallbackRef.current;
         if (!finalAssistantRoundClosedRef.current && (streamRef.current || thoughtRef.current)) {
           const detected = detectFromStream(streamRef.current);
           const finalText = visibleText(detected.cleanedText);
           const thought = thoughtRef.current;
           setEntries((p) => {
-            let next = finalizeStreamingReasoning(p, thought);
-            next = finalizeStreamingAssistant(next, finalText, { overrideText: finalText });
-            return finalText ? next : promoteGuidanceFallback(next, fallback);
+            const next = finalizeStreamingReasoning(p, thought);
+            return finalizeStreamingAssistant(next, finalText, { overrideText: finalText, interrupted: ev.interrupted });
           });
         } else {
-          setEntries((p) => promoteGuidanceFallback(dropPendingLlmStatusAssistant(p), fallback));
+          setEntries(dropPendingLlmStatusAssistant);
         }
         setStreaming(false);
         resetStreamAccumulators();
@@ -657,7 +647,6 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         stream: streamRef.current,
         thought: thoughtRef.current,
         finalAssistantRoundClosed: finalAssistantRoundClosedRef.current,
-        guidanceFallback: guidanceFallbackRef.current,
       };
       // Re-arm the stale-frame guard + clear accumulators: the next turn's matching prelude adopts its streamId (see
       // activeStreamIdRef doc).
@@ -708,16 +697,11 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           const refusalMessage = formatIpcError(result.error, undefined);
           const noticePaneTabId = refusalPaneTabId(result);
           const systemNotice = sideChatFailureNotice(result.error);
-          setEntries((p) =>
-            setAssistantError(
-              p,
-              refusalMessage,
-              thought,
-              systemNotice,
-              noticePaneTabId,
-            ),
-          );
-          if (activeStreamIdRef.current !== null) {
+          const ownsStream = activeStreamIdRef.current !== null;
+          setEntries((p) => ownsStream || !streamStateBeforeSend.streaming
+            ? setAssistantError(p, refusalMessage, thought, systemNotice, noticePaneTabId)
+            : [...p.filter(entry => entry !== userEntry), ...setAssistantError([], refusalMessage, "", systemNotice, noticePaneTabId)]);
+          if (ownsStream) {
             notifyAccepted();
             terminalStreamClosedRef.current = true;
             setStreaming(false);
@@ -737,7 +721,6 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           streamRef.current = streamStateBeforeSend.stream;
           thoughtRef.current = streamStateBeforeSend.thought;
           finalAssistantRoundClosedRef.current = streamStateBeforeSend.finalAssistantRoundClosed;
-          guidanceFallbackRef.current = streamStateBeforeSend.guidanceFallback;
           if (streamStateBeforeSend.sessionChangeIntent !== null) {
             const sessionIntent = restoreSessionIntent(streamStateBeforeSend.sessionChangeIntent);
             (sessionIntent.refusedSends ??= []).push({ userEntry, message: refusalMessage, noticePaneTabId, systemNotice });

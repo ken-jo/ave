@@ -176,7 +176,8 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
     onOpenSettings, setQuestion, handleAskRef,
   } = deps;
 
-  const turnRequestRef = useRef(0);
+  const nextRequestIdRef = useRef(0);
+  const activeRequestRef = useRef<{ streamingId: number; settled: boolean } | null>(null);
 
   const handleAsk = useCallback(
     async (
@@ -315,8 +316,11 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         notifyRefused();
         return;
       }
-      const requestId = ++turnRequestRef.current;
-      const streamingRequestId = beginStreamingRequest();
+      const requestId = ++nextRequestIdRef.current;
+      const previousRequest = activeRequestRef.current;
+      const request = { streamingId: beginStreamingRequest(), settled: false };
+      activeRequestRef.current = request;
+      const streamingRequestId = request.streamingId;
       if (debugStreamEnabled) debugLog("handleAsk", "begin", { requestId, streamingRequestId });
       // Snapshot BEFORE clearing. `setQuestion("")` commits, and the composer's
       // marker-sync effect reads that empty body, finds no `[...#N]` markers, and drops
@@ -379,6 +383,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         }
       } catch (err) {
         notifyRefused();
+        if (activeRequestRef.current !== request) return;
         const restoreDraft = mode === "default";
         if (currentSessionIdRef.current !== currentSessionId) {
           if (restoreDraft) {
@@ -412,6 +417,11 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         if (interrupt && err instanceof ChatSendRefusedError) {
           // The running turn is not closed here with an error: refused at admission it goes on untouched.
           appendSystemEntry(message);
+          if (!err.interrupted && previousRequest && !previousRequest.settled) {
+            // The refused interrupt never took ownership from the running send.
+            previousRequest.streamingId = streamingRequestId;
+            activeRequestRef.current = previousRequest;
+          }
         } else {
           setErrorWithThought(message);
         }
@@ -428,16 +438,20 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           setQuestion((current) => (current.length > 0 ? current : q));
         }
       } finally {
-        const turnMatch = turnRequestRef.current === requestId;
+        request.settled = true;
+        const turnMatch = activeRequestRef.current === request;
         if (debugStreamEnabled) {
           debugLog("handleAsk", "finally", {
             requestId,
-            currentTurnRef: turnRequestRef.current,
+            currentRequestId: nextRequestIdRef.current,
             turnMatch,
             willCallFinish: turnMatch,
           });
         }
-        if (turnMatch) finishStreamingRequest(streamingRequestId);
+        if (turnMatch) {
+          activeRequestRef.current = null;
+          finishStreamingRequest(request.streamingId);
+        }
       }
     },
     [
