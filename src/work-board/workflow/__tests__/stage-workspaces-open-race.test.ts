@@ -6,7 +6,7 @@ import { aveHome } from "../../../shared/ave-home.js";
 import { createHostGit, type HostGit, HostGitError } from "../host-git.js";
 import type { OwnedDir } from "../owned-fs.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { ADMIN_MARK, JOIN_DIR, OUT_DIR, RUN_FILE, runBranch, runRootOf, runSlug, stagePinOf } from "../workspace-layout.js";
+import { ADMIN_MARK, JOIN_DIR, OUT_DIR, RUN_FILE, runRootOf, runSlug } from "../workspace-layout.js";
 import { removeLink, stageOf } from "./stage-fixtures.js";
 import { type GitFixture, type GitHandle, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
@@ -55,9 +55,7 @@ vi.mock("node:fs", async (original) => {
   const real = await original<typeof import("node:fs")>();
   const native = (path: string): string => {
     const found = real.realpathSync.native(path);
-    const share = between.share;
-    return share !== undefined && (share.run === path || share.git === found || (share.git !== undefined && found.startsWith(`${share.git}${sep}`)))
-      ? share.root + found.slice(share.volume.length) : found;
+    return between.share !== undefined && (between.share.run === path || between.share.git === found) ? between.share.root + found.slice(between.share.volume.length) : found;
   };
   const lstatSync = ((path: string, options?: object) => {
     if (between.unread !== undefined && String(path).toLowerCase() === between.unread.toLowerCase()) throw Object.assign(new Error("fixture: the path cannot be read"), { code: "EACCES" });
@@ -100,10 +98,7 @@ vi.mock("../owned-fs.js", async (original) => {
     get(target, key) {
       if (key === "ensure") return (name: string) => held(target.ensure(name), depth + 1);
       if (key === "existing") return (name: string) => { const found = target.existing(name); return found === undefined ? undefined : held(found, depth + 1); };
-      if (key === "remove") return async (...args: Parameters<OwnedDir["remove"]>) => {
-        await target.remove(...args);
-        between.removed?.(join(target.path, args[0]));
-      };
+      if (key === "remove") return async (name: string, expect?: string) => { await target.remove(name, expect); between.removed?.(join(target.path, name)); };
       if (key === "make" && depth === 2) return (name: string) => { between.act?.(target.path); return target.make(name); };
       if (key === "list" && between.unlisted === basename(target.path)) return () => { throw Object.assign(new Error("fixture: the folder cannot be listed"), { code: "EACCES" }); };
       if (key === "child") return (name: string, id: string) => { const found = target.child(name, id); between.child?.(found?.path); return found; };
@@ -135,18 +130,6 @@ vi.mock("../owned-fs.js", async (original) => {
     },
     nodeIdOf: (path: string) => answer(path, real.nodeIdOf),
     realDirId: (path: string, unread?: "known") => answer(path, at => real.realDirId(at, unread)),
-  };
-});
-
-vi.mock("../../../shared/windows-path-facts.js", async original => {
-  const native = await original<typeof import("../../../shared/windows-path-facts.js")>();
-  return {
-    ...native,
-    pinWindowsPaths: (paths: readonly string[], options?: { batch?: boolean }) => {
-      const share = between.share;
-      return native.pinWindowsPaths(paths.map(path => share !== undefined && path.toLowerCase().startsWith(share.root)
-        ? share.volume + path.slice(share.root.length) : path), options);
-    },
   };
 });
 
@@ -471,11 +454,9 @@ it.skipIf(process.platform !== "win32")("a home on a share keeps the registratio
     const real = realpathSync.native(stage);
     const volume = parse(real).root;
     between.share = { run: open.workspace.runRoot, volume, root: "\\\\server\\share\\" };
-    // The registered worktree is reached by its share path.
+    // As git leaves it on a share, with a stop before the host recorded it: the admin folder names the stage by the share's path.
     writeFileSync(join(admin, "gitdir"), `//server/share/${real.slice(volume.length).replaceAll("\\", "/")}/.git\n`);
-    const registered = record.registrations.s1;
-    if (registered === undefined) throw new Error("missing registration");
-    registered.gitdir = between.share.root + join(real, ".git").slice(volume.length);
+    delete record.registrations.s1;
     // The integration folder's registration is recorded by the share's path as well: the run folder is really there.
     joined.gitdir = `\\\\server\\share\\${join(dirname(real), JOIN_DIR, ".git").slice(volume.length)}`;
     writeFileSync(recordPath, JSON.stringify(record));
@@ -602,11 +583,9 @@ onWindows("a project on a share keeps the registration a stage folder names by t
     const git = record.repo.gitDir;
     const volume = parse(git).root;
     between.share = { run: "", volume, root: "\\\\server\\share\\", git };
-    // The repository and its published registration use the share's path.
+    // The repository as the host finds it on a share, with a stop before the host recorded the stage's registration.
     record.repo.gitDir = `\\\\server\\share\\${git.slice(volume.length)}`;
-    const registered = record.registrations.s1;
-    if (registered === undefined) throw new Error("missing registration");
-    registered.admin = between.share.root + admin.slice(volume.length);
+    delete record.registrations.s1;
     writeFileSync(recordPath, JSON.stringify(record));
     relink(stage, `gitdir: //SERVER/Share/${slashed(admin, volume)}\n`);
     await handle.provider.release(handle.run, ["s1"]);
@@ -874,8 +853,9 @@ onWindows("a stage folder that names an admin folder on another share or a devic
     writeFileSync(recordPath, JSON.stringify(record));
     relink(stages[0] as string, `gitdir: //other/share/${slashed(admins[0] as string, volume)}\n`);
     relink(stages[1] as string, `gitdir: //./${(admins[1] as string).replaceAll("\\", "/")}\n`);
-    for (const id of ["s1", "s2"]) await expect(handle.provider.release(handle.run, [id])).rejects.toThrow("registration was not published");
-    expect(stages.map(stage => existsSync(stage))).toEqual([true, true]);
+    await handle.provider.release(handle.run, ["s1", "s2"]);
+    expect(stages.map(stage => existsSync(stage))).toEqual([false, false]);
+    // Neither admin folder was taken as the run's.
     expect(admins.map(admin => existsSync(admin))).toEqual([true, true]);
     expect(between.foreign).toEqual([]);
   } finally {
@@ -907,7 +887,7 @@ onWindows("a record edited to name an admin folder on another share or a device 
   }
 });
 
-it.each(["EXDEV", "EPERM", "ENOTSUP"])("a volume that gives a file no second name (%s) refuses preparation and preserves an unpinned registration", async (code) => {
+it.each(["EXDEV", "EPERM", "ENOTSUP"])("a volume that gives a file no second name (%s) gets no workspace, and nothing of the attempt stays", async (code) => {
   const fx = createFixture();
   try {
     const handle = fx.start();
@@ -921,12 +901,12 @@ it.each(["EXDEV", "EPERM", "ENOTSUP"])("a volume that gives a file no second nam
     const open = await handle.provider.open(handle.run, fx.repo);
     if (!open.ok) throw new Error("expected a workspace");
     const slug = basename(open.workspace.runRoot);
-    // The refused stage and its registration stay linked so a later call can verify them.
+    // Only a stage's registration is refused its pin: the stage goes, and its admin folder with it.
     between.unlinked = { ending: ".s1.pin", code };
     expect(await handle.provider.prepare(handle.run, stageOf("s1"), 1)).toEqual({ ok: false, code: "volume-unsupported" });
-    expect(existsSync(join(open.workspace.runRoot, "s1", ".git"))).toBe(true);
-    expect(listing(join(fx.repo, ".git", "worktrees"))).toEqual([JOIN_DIR, "s1"]);
-    expect(readdirSync(projectFolder)).toEqual(expect.arrayContaining([slug, `${slug}.pin`, `${slug}._join.pin`, `${slug}._join.created`, stagePinOf(slug, "s1")]));
+    expect(existsSync(join(open.workspace.runRoot, "s1"))).toBe(false);
+    expect(readdirSync(join(fx.repo, ".git", "worktrees"))).toEqual([JOIN_DIR]);
+    expect(readdirSync(projectFolder).sort()).toEqual([slug, `${slug}.pin`, `${slug}._join.pin`].sort());
   } finally {
     between.unlinked = undefined;
     await fx.done();
@@ -941,19 +921,17 @@ const projectFolderOf = (fx: GitFixture, handle: GitHandle): string => {
 const listing = (path: string): string[] => existsSync(path) ? readdirSync(path).sort() : [];
 
 it.each([
-  [{ ending: ".pin", code: "EPERM", pinOnly: true }, "workspace-unavailable", false],
-  [{ ending: "._join.pin", code: "ENOTSUP" }, "volume-unsupported", true],
-] as const)("refuses opening a workspace when pin publication fails ($1)", async (unlinked, code, retainsRegistration) => {
+  ["refuses the pin alone, as a permission does, while it gives the probe one", { ending: ".pin", code: "EPERM", pinOnly: true }, "workspace-unavailable"],
+  ["refuses the integration worktree's pin", { ending: "._join.pin", code: "ENOTSUP" }, "volume-unsupported"],
+] as const)("an open on a volume that %s is refused, and nothing of the attempt stays", async (_, unlinked, code) => {
   const fx = createFixture();
   try {
     const handle = fx.start();
     between.unlinked = unlinked;
     expect(await handle.provider.open(handle.run, fx.repo)).toEqual({ ok: false, code });
-    const slug = runSlug(handle.run.itemId, handle.run.runId);
-    expect(listing(projectFolderOf(fx, handle))).toEqual(retainsRegistration ? [slug, `${slug}._join.created`, `${slug}.pin`] : []);
-    expect(listing(join(fx.repo, ".git", "worktrees"))).toEqual(retainsRegistration ? [JOIN_DIR] : []);
-    expect(fx.userGit(fx.repo, "for-each-ref", "--format=%(refname)", "refs/heads/ave"))
-      .toBe(retainsRegistration ? `refs/heads/${runBranch(handle.run.runId)}` : "");
+    expect(listing(projectFolderOf(fx, handle))).toEqual([]);
+    expect(listing(join(fx.repo, ".git", "worktrees"))).toEqual([]);
+    expect(fx.userGit(fx.repo, "for-each-ref", "--format=%(refname)", "refs/heads/ave")).toBe("");
   } finally {
     between.unlinked = undefined;
     await fx.done();
@@ -984,7 +962,7 @@ it("a repository on another device than the home keeps its registrations' pins i
     const slug = basename(open.workspace.runRoot);
     await stageRoot(handle, "s1");
     const pins = join(fx.repo, ".git", "ave-pins");
-    expect(listing(projectFolder)).toEqual(expect.arrayContaining([slug, `${slug}._join.created`, `${slug}.pin`, stagePinOf(slug, "s1")]));
+    expect(listing(projectFolder)).toEqual([slug, `${slug}.pin`].sort());
     expect(listing(pins)).toEqual([`${slug}._join.pin`, `${slug}.s1.pin`]);
     await handle.provider.release(handle.run, "all");
     expect([existsSync(pins), listing(join(fx.repo, ".git", "worktrees")), existsSync(projectFolder)]).toEqual([false, [], false]);
@@ -1069,7 +1047,7 @@ it("a stop right before any write of a record leaves a run whose later release r
       const key = (path: string): string => resolve(path).toLowerCase();
       const admins = listing(join(fx.repo, ".git", "worktrees")).map(name => join(fx.repo, ".git", "worktrees", name))
         .filter(admin => existsSync(join(admin, "gitdir")) && key(readFileSync(join(admin, "gitdir"), "utf8").trim()).startsWith(key(runRoot) + sep));
-      const own = (path: string): boolean => key(path) === key(projectFolder) || key(path).startsWith(`${key(join(projectFolder, slug))}.`)
+      const own = (path: string): boolean => key(path) === key(projectFolder) || (key(dirname(path)) === key(projectFolder) && basename(path).startsWith(`${slug}.`))
         || [runRoot, ...admins].some(root => key(path) === key(root) || key(path).startsWith(key(root) + sep));
       between.gone = [];
       // As after a restart: a provider that knows nothing of the run finds it by its record.

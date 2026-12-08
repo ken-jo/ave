@@ -76,7 +76,7 @@ interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) 
   [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean; bytes?: boolean;
   repository?: { gitDir: string; commonDir: string; objectDirectory: string; workTree?: string };
   committedAttributes?: { emptyFile: string };
-  worktree?: { gitDir: string; workTree: string }; paths?: readonly string[]; excludePaths?: readonly string[]; ignorePathCase?: boolean; requiresFloor?: boolean; deadline?: number }
+  worktree?: { gitDir: string; workTree: string }; paths?: readonly string[]; requiresFloor?: boolean; deadline?: number }
 /** Bytes as the text they are and nothing else: no byte replaced, no leading mark dropped. Throws for bytes that are no text. */
 const STRICT_TEXT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export class HostGitError extends Error {
@@ -189,11 +189,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
     const full = [
       ...call.worktree === undefined ? [] : [`--git-dir=${call.worktree.gitDir}`, `--work-tree=${call.worktree.workTree}`],
       ...args,
-      ...(call.paths === undefined && call.excludePaths === undefined ? [] : [
-        "--",
-        ...call.paths?.map(path => `:(literal${call.ignorePathCase === true ? ",icase" : ""})${path}`) ?? [],
-        ...call.excludePaths?.map(path => `:(exclude,literal${call.ignorePathCase === true ? ",icase" : ""})${path}`) ?? [],
-      ]),
+      ...call.paths === undefined ? [] : ["--", ...call.paths.map(path => `:(literal)${path}`)],
     ];
     let timer: NodeJS.Timeout | undefined;
     let arm = (): void => {};

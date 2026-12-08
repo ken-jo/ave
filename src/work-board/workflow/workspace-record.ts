@@ -16,6 +16,7 @@ export interface Registration {
   gitdir: string;
 }
 
+/** A stage removal that failed and is retried later: the folder by the marker pinned when it failed, and its recorded registration. */
 export interface PendingStageRemoval {
   name: string;
   id: FolderId;
@@ -30,7 +31,6 @@ export interface StageEntry {
   attempt: number;
   /** Which directory the stage folder is, written right after the host made it. */
   dir?: NodeId;
-  removalAnchor?: FolderId;
   /** Git: the commit the worktree started from, and the worktree link file as the host wrote it. */
   base?: string;
   link?: string;
@@ -70,11 +70,6 @@ export interface WorkspaceRecord {
   joinDir?: NodeId;
   outDir?: NodeId;
   stages: Record<string, StageEntry>;
-  /** Written by builds that keep removal evidence: creation receipts for `_join` and `_out`, and stage pins. Without it the record
-   * predates them, and its folders go by their persisted directory IDs as they always did. */
-  removalEvidence?: true;
-  /** Older whole-run cleanup metadata requires the run to be left in place. */
-  wholeRemoval?: unknown;
   /** Git: the seal commit a host merge is in the middle of. */
   merging?: string;
   /** Folder: the joins already collected, and who put each file into the output folder. */
@@ -105,8 +100,7 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
   if (!isObject(value) || value.v !== 2 || typeof value.runId !== "string" || value.runId === "" || !Number.isInteger(value.itemId)) return false;
   if ((value.kind !== "git" && value.kind !== "folder") || !isFolderId(value.self, RUN_MARK)) return false;
   if (!optional(value.project, project => located(project, "root")) || !optional(value.repo, repo => located(repo, "gitDir"))) return false;
-  if (![value.branch, value.baseCommit].every(field => optional(field, text)) || !optional(value.merging, commit) || !optional(value.ignoreRules, flag => typeof flag === "boolean")
-    || !optional(value.removalEvidence, flag => flag === true)) return false;
+  if (![value.branch, value.baseCommit].every(field => optional(field, text)) || !optional(value.merging, commit) || !optional(value.ignoreRules, flag => typeof flag === "boolean")) return false;
   if (!optional(value.joinDir, isNodeId) || !optional(value.outDir, isNodeId)) return false;
   if (!Array.isArray(value.refs) || !isObject(value.registrations) || !isObject(value.stages) || !isObject(value.joins) || !isObject(value.out)) return false;
   const given = (...fields: unknown[]): boolean => fields.some(field => field !== undefined);
@@ -120,10 +114,8 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
   if (!Object.entries(value.registrations).every(([key, entry]) => (key === JOIN_DIR || isStageId(key)) && isObject(entry) && absolute(entry.admin) && isFolderId(entry.id, ADMIN_MARK) && absolute(entry.gitdir))) return false;
   const { runId } = value;
   return Object.entries(value.stages).every(([id, entry]) => isStageId(id) && isObject(entry) && typeof entry.ready === "boolean" && Number.isInteger(entry.attempt)
-    && optional(entry.pendingRemoval, pending => isObject(pending) && pending.name === stageDirName(id)
-      && isFolderId(pending.id) && pending.id === (entry.removalAnchor ?? entry.dir) && typeof pending.repo === "boolean"
-      && optional(pending.registration, text) && entry.ready === false)
-    && optional(entry.removalAnchor, anchor => isFolderId(anchor, stageMarkerOf(runId, id)) && anchor.startsWith(`${String(entry.dir)}+`))
+    && optional(entry.pendingRemoval, pending => isObject(pending) && pending.name === stageDirName(id) && isFolderId(pending.id, stageMarkerOf(runId, id))
+      && pending.id.startsWith(`${String(entry.dir)}+`) && typeof pending.repo === "boolean" && optional(pending.registration, text) && entry.ready === false)
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
     && optional(entry.gitLfsPointerFiles, flag => flag === true && value.kind === "git" && entry.ready === true)
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));

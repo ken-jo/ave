@@ -2,12 +2,9 @@ import { type BigIntStats, chmodSync, lstatSync, mkdirSync, readdirSync, readFil
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, parse, sep } from "node:path";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import type { StageEnvelope, TemplateGraph, TemplateStage, TemplateVersion, WorkItemStageRun } from "../../../shared/workflow-template-types.js";
 import { graphHashOf } from "../../template-graph.js";
-
-withSourceHostResources();
 
 /** Writes one fixture file under `root`, making its folders. */
 export function writeUnder(root: string, path: string, text: string): void {

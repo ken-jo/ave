@@ -2507,25 +2507,15 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     }
     await records.pruneSettled();
     const verified = new Set<string>();
-    let retracted = false;
-    function onWorkspaceVerified(runId: string): void {
-      if (!retracted) {
-        verified.add(runId);
-        return;
-      }
-      void store.finishProvisionalWorkspaceRecovery([runId]).catch((error: unknown) => {
-        log.warn("provisional workspace recovery could not be acknowledged (run=%s): %s", runId, errorMessage(error));
-      });
-    }
     if (only === undefined && found.keepWorkspaces !== undefined) {
-      await workspace.sweep([...new Set(active)], projects, { projects: recovery, onVerified: onWorkspaceVerified })
+      await workspace.sweep([...new Set(active)], projects, { projects: recovery, onVerified: runId => verified.add(runId) })
         .catch((error: unknown) => log.warn("stage workspace sweep failed: %s", errorMessage(error)));
     }
     for (const { item, marker, run } of retractable) {
       await store.rollbackProvisionalTemplateStart(item.id, marker, run?.runId, marker.workspace !== undefined && verified.has(marker.workspace.runId));
     }
-    retracted = true;
-    if (verified.size > 0) await store.finishProvisionalWorkspaceRecovery([...verified]);
+    const retired = [...verified].filter(runId => found.provisionalWorkspaces.has(runId));
+    if (retired.length > 0) await store.finishProvisionalWorkspaceRecovery(retired);
     const still = new Set(found.kept.filter(run => !provisionalItems.has(run.itemId)).map(run => run.runId));
     kept = only === undefined ? still : new Set([...kept].filter(runId => still.has(runId)));
     return { ok: true };

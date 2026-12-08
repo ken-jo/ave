@@ -40,9 +40,9 @@ it.each([
     const result = await git.run(cwd, args, call);
     const createsBranch = args[0] === "update-ref" && args.at(-1) === "";
     const addsWorktree = args[0] === "worktree" && args[1] === "add";
-    if (addsWorktree) worktree = args.at(-2);
-    if (scenario.point === "branch" ? createsBranch : args[0] === "reset" && args.includes("--hard")) {
+    if (scenario.point === "branch" ? createsBranch : addsWorktree) {
       expect(result.code).toBe(0);
+      if (addsWorktree) worktree = args.at(-2);
       reached.resolve();
       await unwind.promise;
       throw new HostGitError("terminated", "Workspace opening interrupted");

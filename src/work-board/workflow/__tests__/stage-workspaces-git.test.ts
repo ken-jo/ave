@@ -7,7 +7,7 @@ import { withSourceHostResources } from "../../../__tests__/support/source-host-
 import { aveHome } from "../../../shared/ave-home.js";
 import { type HostGit, HostGitError } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { JOIN_DIR, RUN_FILE, runBranch, stageMarkerOf } from "../workspace-layout.js";
+import { JOIN_DIR, RUN_FILE, runBranch } from "../workspace-layout.js";
 import { removeLink, removeTree, stageOf, writeUnder as write } from "./stage-fixtures.js";
 import { type GitFixture, gitFixture, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
@@ -81,7 +81,7 @@ describe("git stage workspaces", () => {
     }
     swap = undefined;
     const stage = await stageRoot(handle, "s1");
-    expect(readdirSync(stage).sort()).toEqual([stageMarkerOf(handle.run.runId, "s1"), ".git", "a.txt", "b.txt", "conf"]);
+    expect(readdirSync(stage).sort()).toEqual([".git", "a.txt", "b.txt", "conf"]);
     expect(readdirSync(join(stage, "conf"))).toEqual([]);
   });
 
@@ -102,25 +102,12 @@ describe("git stage workspaces", () => {
     expect(existsSync(join(first, "kept.txt"))).toBe(true);
 
     write(first, "from-s1.txt", "s1\n");
-    userGit(first, "add", "--", stageMarkerOf(handle.run.runId, "s1"));
     await sealed(handle, "s1");
-    expect(userGit(first, "ls-tree", "--name-only", "HEAD").split("\n")).not.toContain(stageMarkerOf(handle.run.runId, "s1"));
     expect(await handle.provider.integrate(handle.run, "j1", ["s1"])).toEqual({ ok: true });
     // A stage prepared after the join starts from what the join collected.
     const third = await stageRoot(handle, "s3");
     expect(readFileSync(join(third, "from-s1.txt"), "utf8")).toBe("s1\n");
     expect(existsSync(join(second, "from-s1.txt"))).toBe(false);
-  });
-
-  it("refuses to seal a stage that committed its host ownership marker", async () => {
-    const handle = start();
-    expect(await handle.provider.open(handle.run, repo)).toMatchObject({ ok: true });
-    const root = await stageRoot(handle, "s1");
-    const marker = stageMarkerOf(handle.run.runId, "s1");
-    userGit(root, "add", "--", marker);
-    userGit(root, "commit", "-qm", "stage output");
-
-    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
   });
 
   it("the join merges both stages onto ave/workflow/<run> and leaves the user's branch, index and files unchanged", async () => {

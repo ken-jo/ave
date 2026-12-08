@@ -310,18 +310,21 @@ it("refuses launch when authority is revoked at the accepting board write", asyn
 it.each([
   { point: "repository discovery", command: ["rev-parse", "--show-toplevel"], edited: false },
   { point: "repository discovery", command: ["rev-parse", "--show-toplevel"], edited: true },
-  { point: "Git checkout", command: ["reset", "--hard"], edited: false },
-  { point: "Git checkout", command: ["reset", "--hard"], edited: true },
+  { point: "Git setup", command: ["worktree", "add"], edited: false },
+  { point: "Git setup", command: ["worktree", "add"], edited: true },
 ])("retracts a remote start suspended in $point (desktop edit: $edited)", async ({ command, edited }) => {
   const fixture = gitFixture();
   const entered = deferred<void>();
   const release = deferred<void>();
   const git = createHostGit({ env: fixture.env });
-  const addsWorktree = command[0] === "reset";
+  const addsWorktree = command[0] === "worktree";
   let worktreePath: string | undefined;
   const run: HostGit["run"] = async (cwd, args, call) => {
-    if (args[0] === "worktree" && args[1] === "add") worktreePath = args.at(-2);
     if (command.every((arg, i) => arg === args[i])) {
+      if (addsWorktree) {
+        expect((await git.run(cwd, args, call)).code).toBe(0);
+        worktreePath = args.at(-2);
+      }
       entered.resolve();
       await release.promise;
       throw new Error("Initial workspace opening interrupted");

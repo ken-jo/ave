@@ -28,7 +28,7 @@ export type NodeId = string;
 export type FolderId = string;
 /** Where an anchor's pin is: a name in a folder the host alone writes, on the anchor's volume. */
 export interface Pin { readonly dir: OwnedDir; readonly name: string }
-type RemovalPin = Pin & { preserve?: string; emptyOnly?: boolean };
+type RemovalPin = Pin & { preserve?: string };
 const ANCHORED = /^(\d+:[1-9]\d*)\+([._a-z-]+):([1-9]\d*)$/u;
 /** A folder id; with `anchor`, one held by that anchor. */
 export const isFolderId = (value: unknown, anchor?: string): value is FolderId => typeof value === "string"
@@ -522,9 +522,6 @@ class Dir implements OwnedDir {
     if (anchor !== undefined && pin !== undefined && this.child(name, expect as FolderId)?.mark(anchor, pin) !== expect) {
       throw new OwnedFsError("changed", "the entry's anchor is not the one that was pinned");
     }
-    if (pin?.emptyOnly === true && (expect === undefined || anchor === undefined || redirect)) {
-      throw new OwnedFsError("changed", "the finalization target has no verified anchor");
-    }
     await this.removeEntry(Buffer.from(path), stat, { own: () => this.own(), check: () => this.check() }, reparse === "verify-reparse", redirect, windowsPath, signal,
       anchor === undefined || pin === undefined ? undefined : { name: anchor, pin, id: expect as FolderId });
   }
@@ -610,7 +607,6 @@ class Dir implements OwnedDir {
         return [{ at, found, native: windowsPath === undefined ? undefined : join(windowsPath, entry.toString()) }];
       });
       const paths = children.flatMap(child => child.native !== undefined && realDir(child.found) ? [child.native] : []);
-      if (children.length > 0 && anchor?.pin.emptyOnly === true) throw new OwnedFsError("changed", "the folder gained entries during finalization");
       const facts = pinWindowsPaths(paths, { batch: true });
       let index = 0;
       for (const child of children) {
