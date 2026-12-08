@@ -1,13 +1,14 @@
 // Rule `realhome-linked-gitdir` (docs/architecture/permission-decision-tree.md): a linked git worktree's `.git` is a gitfile naming
 // `<common>/worktrees/<name>`. A container that grants only the project root cannot read either, so git refuses the worktree.
 // An approved root whose gitfile, backlink and commondir agree gets read-only grants for those two directories, derived per launch.
-import { closeSync, constants, fstatSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, readSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, normalize, parse, resolve } from "node:path";
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { policyHomeAnchors } from "../shared/policy-home.js";
 import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/shell-native-path.js";
+import { isOrdinaryFileHandle, verifiedFileIdentity } from "../shared/verified-file-identity.js";
 
 type LinkedGitdirRefusal =
   | "no-gitfile" | "gitfile-unreadable" | "device-path" | "link-in-chain" | "not-worktree-gitdir" | "backlink-mismatch" | "commondir-mismatch"
@@ -67,23 +68,27 @@ function hasGitDirShape(common: string): boolean {
 }
 
 /** The one path line of a small regular file, resolved against `base`. */
-function readPathFile(path: string, base: string, prefix: string, invalid: LinkedGitdirRefusal): string {
+function readPathFile(path: string, base: string, prefix: string, invalid: LinkedGitdirRefusal, admitted?: (path: string, stat: BigIntStats) => boolean): string {
   const file = canonicalWithoutLinks(path, invalid);
-  if (localFs.lstat(admitLocalPath(file))?.isFile() !== true) throw new Refused(invalid);
+  const named = localFs.lstatBigint(admitLocalPath(file));
+  if (!named?.isFile() || admitted?.(file, named) === false) throw new Refused(invalid);
+  const identity = verifiedFileIdentity(named);
   let descriptor: number | undefined;
   let text: string;
   try {
     descriptor = localFs.open(admitLocalRoute(file).verdict, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_LINK_FILE_BYTES) throw new Refused(invalid);
-    const bytes = Buffer.alloc(opened.size);
+    const opened = fstatSync(descriptor, { bigint: true });
+    if (!isOrdinaryFileHandle(descriptor, opened) || verifiedFileIdentity(opened) !== identity
+      || opened.size > BigInt(MAX_LINK_FILE_BYTES)) throw new Refused(invalid);
+    const bytes = Buffer.alloc(Number(opened.size));
     let filled = 0;
     while (filled < bytes.length) {
       const read = readSync(descriptor, bytes, filled, bytes.length - filled, filled);
-      if (read === 0) break;
+      if (read === 0) throw new Refused(invalid);
       filled += read;
     }
-    text = bytes.subarray(0, filled).toString("utf8");
+    if (verifiedFileIdentity(fstatSync(descriptor, { bigint: true })) !== identity) throw new Refused(invalid);
+    text = bytes.toString("utf8");
   } catch (error) {
     throw error instanceof Refused ? error : new Refused(invalid);
   } finally {
@@ -98,7 +103,10 @@ function readPathFile(path: string, base: string, prefix: string, invalid: Linke
 }
 
 /** Validate the linked-worktree chain of one approved root, comparing real paths. */
-export function validateLinkedWorktreeGitdir(root: string): LinkedGitdirVerdict {
+export function validateLinkedWorktreeGitdir(root: string, options?: { readonly candidateOnly: true } | {
+  readonly expectedCommon: string;
+  readonly admitted: (path: string, stat: BigIntStats) => boolean;
+}): LinkedGitdirVerdict {
   try {
     return withLocalityDecision(() => {
       const realRoot = canonicalWithoutLinks(root, "no-gitfile");
@@ -106,20 +114,26 @@ export function validateLinkedWorktreeGitdir(root: string): LinkedGitdirVerdict 
       const entry = localFs.lstat(admitLocalPath(gitfile));
       if (entry === undefined || entry.isDirectory()) throw new Refused("no-gitfile");
       if (entry.isSymbolicLink()) throw new Refused("link-in-chain");
-      const gitdir = canonicalWithoutLinks(readPathFile(gitfile, realRoot, "gitdir: ", "gitfile-unreadable"), "not-worktree-gitdir");
-      if (localFs.lstat(admitLocalPath(gitdir))?.isDirectory() !== true || pathKey(basename(dirname(gitdir))) !== "worktrees") {
+      const spelledGitdir = readPathFile(gitfile, realRoot, "gitdir: ", "gitfile-unreadable");
+      if (pathKey(basename(dirname(spelledGitdir))) !== "worktrees") {
         throw new Refused("not-worktree-gitdir");
       }
-      const common = dirname(dirname(gitdir));
-      const backlink = canonicalWithoutLinks(readPathFile(join(gitdir, "gitdir"), gitdir, "", "backlink-mismatch"), "backlink-mismatch");
+      const common = canonicalWithoutLinks(dirname(dirname(spelledGitdir)), "not-worktree-gitdir");
+      if (tooBroadForCommon(common)) throw new Refused("common-too-broad");
+      if (options && "candidateOnly" in options) return { ok: true as const, gitdir: spelledGitdir, common };
+      if (options && common !== options.expectedCommon) throw new Refused("commondir-mismatch");
+      const gitdir = canonicalWithoutLinks(spelledGitdir, "not-worktree-gitdir");
+      if (localFs.lstat(admitLocalPath(gitdir))?.isDirectory() !== true || dirname(dirname(gitdir)) !== common) {
+        throw new Refused("not-worktree-gitdir");
+      }
+      const backlink = canonicalWithoutLinks(readPathFile(join(gitdir, "gitdir"), gitdir, "", "backlink-mismatch", options?.admitted), "backlink-mismatch");
       if (pathKey(backlink) !== pathKey(gitfile)) throw new Refused("backlink-mismatch");
-      const commondir = canonicalWithoutLinks(readPathFile(join(gitdir, "commondir"), gitdir, "", "commondir-mismatch"), "commondir-mismatch");
+      const commondir = canonicalWithoutLinks(readPathFile(join(gitdir, "commondir"), gitdir, "", "commondir-mismatch", options?.admitted), "commondir-mismatch");
       if (pathKey(commondir) !== pathKey(common) || localFs.lstat(admitLocalPath(commondir))?.isDirectory() !== true) {
         throw new Refused("commondir-mismatch");
       }
-      if (tooBroadForCommon(commondir)) throw new Refused("common-too-broad");
-      if (!hasGitDirShape(commondir)) throw new Refused("common-not-git");
-      return { ok: true as const, gitdir, common: commondir };
+      if (!hasGitDirShape(common)) throw new Refused("common-not-git");
+      return { ok: true as const, gitdir, common };
     });
   } catch (error) {
     if (error instanceof Refused) return { ok: false, reason: error.reason };

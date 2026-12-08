@@ -587,6 +587,29 @@ describe("native repository read controls", () => {
     expect(cases.map(({ args }) => succeed(guarded(checked(args))))).toEqual(baseline);
   }));
 
+  it.each(["..", "..."])("asks for a range with a commit/tree abbreviation collision (%s)", control((separator) => {
+    cwd = join(root, "collision");
+    mkdirSync(cwd);
+    succeed(native(["init", "--initial-branch=main", "--object-format=sha1"]));
+    const dates = { GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" };
+    const baseBlob = succeed(native(["hash-object", "-w", "--stdin"], {}, "base\n")).trim();
+    const changedBlob = succeed(native(["hash-object", "-w", "--stdin"], {}, "changed\n")).trim();
+    const tree = (name: string, blob: string) => succeed(native(["mktree"], {}, `100644 blob ${blob}\t${name}\n`)).trim();
+    const base = succeed(native(["commit-tree", tree("alpha.txt", baseBlob), "-m", "base"], dates)).trim();
+    const right = succeed(native(["commit-tree", tree("alpha.txt", changedBlob), "-p", base, "-m", "changed"], dates)).trim();
+    // This entry name makes its tree share the first five digits of the fixed commit above.
+    const otherTree = tree("collision-710831", baseBlob);
+    const prefix = right.slice(0, 5);
+    expect(succeed(native(["rev-parse", `--disambiguate=${prefix}`])).trim().split(/\r?\n/)).toEqual([right, otherTree].sort());
+
+    const fullRange = ["diff", "--numstat", `${base}${separator}${right}`];
+    const shortRange = ["diff", "--numstat", `${base}${separator}${prefix}`];
+    const output = succeed(guarded(checked(fullRange)));
+    expect(output).toBe("1\t1\talpha.txt\n");
+    expect(succeed(native(shortRange))).toBe(output);
+    expect(readOnlyGitArguments(["git", ...shortRange])).toBeNull();
+  }));
+
   it.each(["diff.noprefix", "diff.mnemonicPrefix"])(
     "pins patch prefixes with local %s enabled", control((key) => {
       configure(key, "true");

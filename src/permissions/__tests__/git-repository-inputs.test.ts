@@ -8,6 +8,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import { gitReadOnlyEnvironment } from "../rules/git-readonly-argv.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";
 
 withSourceHostResources();
@@ -414,17 +415,77 @@ describe("checked repository metadata inputs", () => {
     expect(inspectGitRepository(cwd)).toBeNull();
   });
 
-  it.each(["worktrees", "WORKTREES"])("refuses even empty linked-worktree administration at %s", relative => {
-    fs.mkdirSync(join(cwd, ".git", relative));
+  function registerLinkedWorktree(): { admin: string; checkout: string; common: string } {
+    const common = join(cwd, ".git");
+    const admin = join(common, "worktrees", "linked");
+    const checkout = join(root, "outside-checkout");
+    fs.mkdirSync(admin, { recursive: true });
+    fs.mkdirSync(checkout);
+    fs.writeFileSync(join(checkout, ".git"), `gitdir: ${admin}\n`);
+    fs.writeFileSync(join(admin, "gitdir"), `${join(checkout, ".git")}\n`);
+    fs.writeFileSync(join(admin, "commondir"), "../..\n");
+    fs.writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n");
+    return { admin, checkout, common };
+  }
+
+  it.each(["../..", "../..\n"])("pins a registration with commondir %j and never follows its backlink for the main checkout", contents => {
+    const { admin, checkout } = registerLinkedWorktree();
+    fs.writeFileSync(join(admin, "commondir"), contents);
+    fs.renameSync(checkout, join(root, "moved-checkout"));
+    expect(inspectGitRepository(cwd)).toMatchObject({ gitDirectory: join(cwd, ".git"), hasWorktreeAdministration: true });
+  });
+
+  it.each(["..", "../../..", "../..\r\n", "../..\n\n", "absolute"])("refuses a registration with commondir %j", contents => {
+    const { admin, common } = registerLinkedWorktree();
+    fs.writeFileSync(join(admin, "commondir"), contents === "absolute" ? common : contents);
     expect(inspectGitRepository(cwd)).toBeNull();
   });
 
-  it("refuses an existing linked-worktree administration backlink to an outside checkout", () => {
-    const linked = join(cwd, ".git", "worktrees", "linked");
-    fs.mkdirSync(linked, { recursive: true });
-    fs.writeFileSync(join(linked, "gitdir"), join(root, "outside-checkout", ".git"));
-    fs.writeFileSync(join(linked, "commondir"), "../..\n");
+  it("refuses commondir below a registration's direct children", () => {
+    const { admin } = registerLinkedWorktree();
+    fs.mkdirSync(join(admin, "nested"));
+    fs.writeFileSync(join(admin, "nested", "commondir"), "../..");
     expect(inspectGitRepository(cwd)).toBeNull();
+  });
+
+  it("refuses a linked registration directory", () => {
+    const { admin } = registerLinkedWorktree();
+    const moved = join(root, "moved-admin");
+    fs.renameSync(admin, moved);
+    fs.symlinkSync(moved, admin, "junction");
+    expect(inspectGitRepository(cwd)).toBeNull();
+  });
+
+  it("refuses a hard-linked registration file", () => {
+    const { admin } = registerLinkedWorktree();
+    fs.linkSync(join(admin, "gitdir"), join(root, "backlink-alias"));
+    expect(inspectGitRepository(cwd)).toBeNull();
+  });
+
+  it("binds a valid linked checkout to both inspected git directories", () => {
+    const { admin, checkout, common } = registerLinkedWorktree();
+    const repository = inspectGitRepository(checkout);
+    expect(repository).toMatchObject({ gitDirectory: admin, workTree: checkout, commonDirectory: common });
+    if (repository === null) throw new Error("Expected verified linked metadata");
+    expect(gitReadOnlyEnvironment({ git_common_dir: "ignored" }, repository, join(root, "absent-index"))).toMatchObject({
+      GIT_DIR: admin, GIT_COMMON_DIR: common, GIT_WORK_TREE: checkout,
+    });
+  });
+
+  it.each(["foreign common", "linked common", "bad backlink", "oversize gitfile"])("refuses a linked checkout with %s", defect => {
+    const { admin, checkout } = registerLinkedWorktree();
+    const commonPointer = join(admin, "commondir");
+    if (defect === "foreign common") fs.writeFileSync(commonPointer, root);
+    if (defect === "linked common") {
+      const outside = join(root, "common-pointer");
+      fs.renameSync(commonPointer, outside);
+      // Use a junction so the fixture can run without symlink privileges.
+      fs.mkdirSync(join(root, "outside-directory"));
+      fs.symlinkSync(join(root, "outside-directory"), commonPointer, "junction");
+    }
+    if (defect === "bad backlink") fs.writeFileSync(join(admin, "gitdir"), join(cwd, ".git"));
+    if (defect === "oversize gitfile") fs.appendFileSync(join(checkout, ".git"), " ".repeat(4096));
+    expect(inspectGitRepository(checkout)).toBeNull();
   });
 
   it.each(["", "config", "objects", "objects/info/linked", "refs/heads/linked", "hooks/linked"])("refuses metadata symbolic links at %j", relative => {

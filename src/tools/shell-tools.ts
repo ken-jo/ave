@@ -86,7 +86,7 @@ export type { PowerShellAstSummary } from "./powershell-ast.js";
 import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "./powershell-launch.js";
 import { createPowerShellParserResponse } from "./powershell-parser-response.js";
-import { hasVerifiedHostRead, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
+import { hasVerifiedHostRead, holdVerifiedShellInputs, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
 import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from "../shared/powershell-startup-policy.js";
 import {
@@ -2900,8 +2900,11 @@ async function checkedShellResult<T extends ToolExecutionResult>(
   const leases: AgentTerminalObservationLease[] = [];
   const observationScope = { held: requiresResultCheck, attemptedObservation: false, leases };
   let launchRefusal: SpawnResult | undefined;
+  const inputs: { hold?: Awaited<ReturnType<typeof holdVerifiedShellInputs>> } = {};
   const validateInputs = validateAtHandoff ? async () => {
-    const refusal = await verifiedShellLaunchRefusal(handle, identity);
+    inputs.hold ??= await holdVerifiedShellInputs(handle, identity);
+    const refusal = await verifiedShellLaunchRefusal(handle, identity)
+      ?? (inputs.hold?.isHeld() === false ? "Verified read refused: the inspected directory hold was lost." : undefined);
     launchRefusal = refusal === undefined ? undefined : { output: refusal, isError: true, metadata: {} };
     return launchRefusal === undefined;
   } : undefined;
@@ -2919,6 +2922,11 @@ async function checkedShellResult<T extends ToolExecutionResult>(
     if (!requiresResultCheck || error instanceof ConversationShellRouteChangedError) throw error;
     const prefix = identity.dialect === "powershell" ? "PowerShell " : "";
     result = { output: `${prefix}spawn failed: ${errorMessage(error)}`, isError: true, metadata: {} };
+  } finally {
+    if (inputs.hold?.isHeld() === false) {
+      launchRefusal = { output: "Verified read refused: the inspected directory hold was lost.", isError: true, metadata: {} };
+    }
+    await inputs.hold?.release();
   }
   if (!observationScope.attemptedObservation && result.isError && !attempt.disposable) {
     const reason = signal?.aborted ? "cancelled-before-start" : attempt.plan.sandboxed ? "container-refused" : "denied";

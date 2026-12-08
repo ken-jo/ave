@@ -560,12 +560,12 @@ export interface FloorSessionAuthorization extends ShellAllowRuleSubject {
   readonly kind?: "conversation" | "in-project-read-only";
 }
 
-// The cwd lies in one of the approved roots and outside the Ave home; any unprovable spelling fails closed.
-function insideApprovedRoot(cwd: string, roots: readonly string[]): boolean {
+// Only an issued stage worktree read may use an approved root inside the Ave home.
+function insideApprovedRoot(cwd: string, roots: readonly string[], stageWorktreeRead = false): boolean {
   try {
     const key = caseFoldForMatch(canonicalizePathForMatch(cwd));
     const within = (root: string) => { const base = caseFoldForMatch(canonicalizePathForMatch(root)).replace(/\/+$/, ""); return key === base || key.startsWith(`${base}/`); };
-    return !within(aveHome()) && roots.some(within);
+    return (stageWorktreeRead || !within(aveHome())) && roots.some(within);
   } catch { return false; }
 }
 
@@ -2422,16 +2422,19 @@ export class PermissionManager {
         disposable: context.disposableShellRoute === true },
     })) : undefined;
     const inApprovedProject = conversationEligible && insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
-    const verifiedHostRead = hostReadProven && (hostPlan?.platform !== "win32" || inApprovedProject);
+    const stageWorktreeRead = hostReadProven && hostPlan && ruleSubject?.cwd !== undefined && command !== undefined
+      && hasVerifiedHostRead(context.verifiedShellCommand, { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }, hostPlan, true);
+    const inApprovedStage = stageWorktreeRead && conversationEligible && ownStagePath(conversationCwd)
+      && insideApprovedRoot(conversationCwd, context.approvedRoots ?? [], true);
+    const verifiedHostRead = hostReadProven && (stageWorktreeRead ? inApprovedStage : hostPlan?.platform !== "win32" || inApprovedProject);
     // PowerShell aliases can be redefined by a profile. The literal proof requires pinned startup.
     const pinnedPowerShellRead = parsedPowerShell !== undefined &&
       isPowerShellStartupPinned(hostPlan?.platform ?? process.platform, hostPlan) && isLiteralPowerShellPwdOrEcho(parsedPowerShell);
-    const inProjectReadOnly = inApprovedProject && (toolName === "bash"
-      ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed) &&
-        isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {}) ||
-        // A Windows git read proven on the proven Git Bash; execution keeps that handle (shell.verifiedHostRead).
-        (gitBashVerifiedHost && verifiedHostRead === true)
-      : pinnedPowerShellRead);
+    const inProjectReadOnly = (toolName === "bash" && gitBashVerifiedHost && verifiedHostRead === true)
+      || inApprovedProject && (toolName === "bash"
+        ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed)
+          && isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {})
+        : pinnedPowerShellRead);
     const headlessPinnedRead = this.mode === "strict" && headlessShellExecution && toolName === "powershell" &&
       requestedRuleSubject?.hostTerminal === undefined && requestedRuleSubject?.dialect === "powershell" &&
       requestedRuleSubject.cwd !== undefined && conversationCwd !== undefined && containedShellRoot !== undefined &&
