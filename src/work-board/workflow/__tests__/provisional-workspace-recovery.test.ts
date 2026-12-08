@@ -41,9 +41,9 @@ it.each([
     const result = await git.run(cwd, args, call);
     const createsBranch = args[0] === "update-ref" && args.at(-1) === "";
     const addsWorktree = args[0] === "worktree" && args[1] === "add";
-    if (scenario.point === "branch" ? createsBranch : addsWorktree) {
+    if (addsWorktree) worktree = args.at(-2);
+    if (scenario.point === "branch" ? createsBranch : args[0] === "reset" && args.includes("--hard")) {
       expect(result.code).toBe(0);
-      if (addsWorktree) worktree = args.at(-2);
       reached.resolve();
       await unwind.promise;
       throw new HostGitError("terminated", "Workspace opening interrupted");
@@ -124,9 +124,17 @@ it.each([
           }
           if ("deferredAck" in scenario) {
             // Keep subprocess deadlines live while the retry makes its repository checks.
-            await vi.advanceTimersByTimeAsync(30_000);
-            vi.useRealTimers();
-            await vi.waitFor(() => expect(boardOnDisk().provisionalWorkspaces).toBeUndefined(), { timeout: 15_000 });
+            const acknowledged = deferred<void>();
+            const unsubscribe = h.board.boardChanged.subscribe(() => {
+              if (boardOnDisk().provisionalWorkspaces === undefined) acknowledged.resolve();
+            });
+            try {
+              await vi.advanceTimersByTimeAsync(30_000);
+              vi.useRealTimers();
+              await acknowledged.promise;
+            } finally {
+              unsubscribe();
+            }
           } else await expectRetracted();
         }
 
