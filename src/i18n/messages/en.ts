@@ -849,6 +849,9 @@ export const en = {
   "be_chatStreamState.emptyAssistantResponse": "Response is empty. (Tool calls only, or the LLM produced no text.)",
   "be_chatStreamState.answerLabel": "Answer {index}",
 
+  // be_conversationInput
+  "be_conversationInput.queueInjectHeader": "The user requested the following additional items:\n",
+
   // be_conversationLoop
   "be_conversationLoop.generateTextSystemPrompt": "You are Ave, the user's AI assistant.",
   "be_conversationLoop.notificationTurnEndTitle": "Response complete",
@@ -4122,7 +4125,6 @@ export const en = {
   "messageQueuePanel.resumeAriaLabel": "Resume sending queued messages",
 
   // messageQueueStore
-  "messageQueueStore.queueInjectHeader": "The user requested the following additional items:\n",
 
   // modelBilling
   "modelBilling.subscription": "Billed to your own {plan} subscription, not an API key.",

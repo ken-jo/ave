@@ -851,6 +851,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_chatStreamState.emptyAssistantResponse": "응답이 비어있습니다. (도구 호출만 있었거나 LLM이 텍스트를 생성하지 않음)",
   "be_chatStreamState.answerLabel": "답변 {index}",
 
+  // be_conversationInput
+  "be_conversationInput.queueInjectHeader": "사용자가 다음 항목을 추가 요청했습니다:\n",
+
   // be_conversationLoop
   "be_conversationLoop.generateTextSystemPrompt": "당신은 Ave, 사용자의 AI 비서입니다.",
   "be_conversationLoop.notificationTurnEndTitle": "응답 완료",
@@ -4124,7 +4127,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "messageQueuePanel.resumeAriaLabel": "대기 중인 메시지 계속 보내기",
 
   // messageQueueStore
-  "messageQueueStore.queueInjectHeader": "사용자가 다음 항목을 추가 요청했습니다:\n",
 
   // modelBilling
   "modelBilling.subscription": "API 키가 아닌 본인의 {plan} 구독으로 청구됩니다.",
