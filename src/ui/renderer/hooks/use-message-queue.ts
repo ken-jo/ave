@@ -58,7 +58,8 @@ interface DrainInFlight {
   debt: DrainResume;
   /** The admission generation that owns this send's continuation: the one at launch, then its own admission. */
   turnGen: number;
-  /** Request ids this send has dispatched, so its own admission is not taken for a newer turn. */
+  /** Request ids this send has dispatched, so its own admission is not taken for a newer turn. Empty while the launch is
+   * only reserved; such a launch cannot own an optimistic streaming edge. */
   requests: Set<string>;
   /** A turn was admitted while this send was in flight. */
   admitted: boolean;
@@ -359,8 +360,10 @@ export function useMessageQueue({
 
   useEffect(() => {
     if (streaming && !previousStreamingRef.current) {
-      // Our own send's optimistic stream start is not a foreign turn.
-      if (drainRef.current.phase !== "in-flight") foreignStartRef.current = { ...foreignStartRef.current, active: true };
+      // Our own dispatched send's optimistic stream start is not a foreign turn; a launch that has not called its adapter yet
+      // cannot have started one.
+      const state = drainRef.current;
+      if (state.phase !== "in-flight" || state.requests.size === 0) foreignStartRef.current = { ...foreignStartRef.current, active: true };
       startQueueTurn();
     } else if (!streaming && previousStreamingRef.current && foreignStartRef.current.active) {
       foreignStartRef.current = { ...foreignStartRef.current, active: false };
@@ -476,15 +479,16 @@ export function useMessageQueue({
         if (guideFlushInflightRef.current === handoff) {
           guideFlushInflightRef.current = null;
           const state = drainRef.current;
-          // A completion of this guide's own turn owes every pending row once the reply did not deliver the batch, or when a hold
-          // defers the drain past this reply.
-          if ((!accepted || chatSubmitBlockedRef.current) && state.phase === "owed" && state.gen === handoff.gen) state.scope = "all";
+          // A completion of this guide's own turn owes every pending row once the reply did not deliver the batch.
+          if (!accepted && state.phase === "owed" && state.gen === handoff.gen) state.scope = "all";
           if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
             queueMicrotask(() => flushQueueViaGuide(batchIds));
           } else {
             // The reply settles a drain owed while these rows were reserved. One owed by a newer turn is paid early.
             queueMicrotask(() => {
               const owed = drainRef.current;
+              // A hold that defers this turn's own drain past the reply owes every pending row (main's held drain is unfiltered).
+              if (owed.phase === "owed" && owed.gen === handoff.gen && chatSubmitBlockedRef.current) owed.scope = "all";
               drain.pump({ early: owed.phase === "owed" && owed.gen !== handoff.gen });
             });
           }
