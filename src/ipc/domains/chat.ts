@@ -15,7 +15,6 @@ import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "..
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
 import { isRewindMode } from "../../shared/code-rewind.js";
-import { randomUUID } from "node:crypto";
 import { formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
@@ -934,7 +933,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       steer: queue => {
         const active = activity.activeTurn();
         if (!active || !loop.hasActiveTurn()) return;
-        const turnId = turnIds.get(active) ?? randomUUID();
+        const turnId = turnIds.get(active) ?? createDlpSafeUuid();
         turnIds.set(active, turnId);
         queue.tryClaim(claim => {
           const source = queueAppSource(claim.rows);

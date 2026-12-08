@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { randomUUID } from "node:crypto";
+import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { isAppMessageOrigin } from "../shared/mcp-app-message-source.js";
 import { groupQueueItems } from "../shared/conversation-input-grouping.js";
 
@@ -39,7 +39,7 @@ const PENDING = { state: "pending" } as const;
 
 /** Created and retired by the authorized conversation holder, once per session generation. */
 export class ConversationInputQueue {
-  readonly generation = randomUUID();
+  readonly generation = createDlpSafeUuid();
   private rows: readonly ConversationInputRow[] = [];
   private claim: ConversationInputClaim | undefined;
   private paused = false;
@@ -57,7 +57,7 @@ export class ConversationInputQueue {
     if (!value || value.length > MAX_ITEM_CHARS || this.rows.length >= MAX_ITEMS) return;
     if (appSource !== undefined && !isAppMessageOrigin(appSource)) return;
     const now = Date.now();
-    const id = randomUUID();
+    const id = createDlpSafeUuid();
     this.rows = [...this.rows, {
       id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
       createdAt: now, expiresAt: now + TTL_MS, delivery: PENDING,
@@ -128,7 +128,7 @@ export class ConversationInputQueue {
     if (!rows?.length) return false;
 
     const claim: ConversationInputClaim = {
-      requestId: randomUUID(), rows, ...(intent.turnId === undefined ? {} : { turnId: intent.turnId }),
+      requestId: createDlpSafeUuid(), rows, ...(intent.turnId === undefined ? {} : { turnId: intent.turnId }),
     };
     const previous = new Map(rows.map(row => [row.id, row]));
     this.claim = claim;
