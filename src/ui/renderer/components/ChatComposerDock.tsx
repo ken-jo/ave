@@ -555,10 +555,7 @@ export function ChatComposerDock({
             ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria", { shortcut: "Enter" })
             : undefined}
           isStopDisabled={pendingApprovals.length > 0}
-          onCancel={() => {
-            // ESC handler 와 동일: 큐를 inject + abort (멈춤 X, 입력으로 inject).
-            onCancel();
-          }}
+          onCancel={onCancel}
         />
           </ComposerFrame>
           <ComposerSandboxRow statusRow={inputStatusRow} />

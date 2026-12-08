@@ -1,6 +1,6 @@
 import "../../../../test/renderer/setup.js";
 import { act, fireEvent, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 import { MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
@@ -81,4 +81,24 @@ describe("main chat busy Enter mode", () => {
     await act(async () => { fireEvent.click(other); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "steer", text: "steer it" }));
   });
+  it.each(["Stop", "Escape"] as const)("keeps after-turn rows queued when %s cancels", async (action) => {
+    const app = await renderBusyChat("queue");
+    app.type("send after the turn");
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
+    await waitFor(() => expect(app.textarea.value).toBe(""));
+    const chatAbort = vi.fn(async () => ({ ok: true }));
+    Object.assign(app.api, { chatAbort });
+    const beforeCancel = app.api.chatQueueInput.mock.calls.length;
+
+    await act(async () => {
+      if (action === "Stop") fireEvent.click(byTestId(app.container, "composer-cancel-button"));
+      else fireEvent.keyDown(app.textarea, { key: "Escape" });
+    });
+
+    expect(chatAbort).toHaveBeenCalledOnce();
+    expect(app.api.chatQueueInput.mock.calls.slice(beforeCancel).map(([command]) => command.kind)).toEqual([]);
+    expect(byTestId(app.container, "message-queue-row-text").textContent).toBe("send after the turn");
+    expect(app.api.chatSend).toHaveBeenCalledOnce();
+  });
+
 });

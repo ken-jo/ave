@@ -446,7 +446,6 @@ function SideChatSession({
     store: messageQueueStore,
     handleComposerSend,
     sendNow: handleMessageQueueSendNow,
-    flush: flushQueueAsUserMessage,
     held: queueHeld,
     paused: queuePaused,
     resume: resumeQueue,
@@ -708,7 +707,7 @@ function SideChatSession({
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
                 onSend={handleBottomSend}
-                onCancel={flushQueueAsUserMessage}
+                onCancel={abort}
               />
             </div>
           </div>

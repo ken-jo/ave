@@ -2909,6 +2909,31 @@ describe("host input queue through the main chat adapter", () => {
     }
   });
 
+  it("sends only the requested row from a paused queue until Resume", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    f.loop.abortCurrentTurn.mockImplementation(() => running.resolve({ ...clean, stopReason: "interrupted" }));
+    const turn = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("keep paused");
+    f.add("send now");
+    await invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+    await turn;
+    const { paused, rows } = f.readQueue().snapshot;
+    expect(paused).toBe(true);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    const id = rows.find(row => row.text === "send now")?.id;
+    if (!id) throw new Error("Missing queued row");
+    expect(f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
+    await f.activity.activeTurn();
+    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "send now"]);
+    expect(f.readQueue().snapshot).toMatchObject({ paused: true, rows: [{ text: "keep paused" }] });
+    f.invoke({ kind: "resume", generation: f.generation });
+    await f.activity.activeTurn();
+    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "send now", "keep paused"]);
+  });
+
   it("interrupts once for selected rows with two app sources and a plain draft", async () => {
     const f = await fixture();
     const running = deferred<typeof clean>();

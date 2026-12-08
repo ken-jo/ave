@@ -650,7 +650,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
-    flush: flushQueueAsUserMessage,
     held: queueHeld,
     paused: queuePaused,
     resume: resumeQueue,
@@ -1007,7 +1006,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         activePresetId={activePresetId}
         onSelectPreset={setActivePresetId}
         onBottomSend={handleBottomSend}
-        onCancel={flushQueueAsUserMessage}
+        onCancel={onAbort}
         enableThinkingChat={enableThinkingChat}
         reasoningAvailable={reasoningAvailable}
         onToggleThinking={toggleThinking}

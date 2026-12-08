@@ -184,9 +184,8 @@ export function useConversationInput({
     }
     if (blocked) return;
     const text = includeDraft ? draft.question.trim() : "";
-    if (ids.length === 0 && (!includeDraft || !streaming || !stateRef.current || !text || text.startsWith("/") || draft.attachments.length > 0)) {
-      if (!includeDraft) void onAbort();
-      else if (text || draft.attachments.length) void onAsk(draft.question,
+    if (ids.length === 0 && (!streaming || !stateRef.current || !text || text.startsWith("/") || draft.attachments.length > 0)) {
+      if (includeDraft && (text || draft.attachments.length)) void onAsk(draft.question,
         captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });
       return;
     }
@@ -199,7 +198,7 @@ export function useConversationInput({
       if (!accepted && streaming) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
     });
-  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAbort, onAsk, mutate, streaming, onQueueInterrupt]);
+  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, onAsk, mutate, streaming, onQueueInterrupt]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -217,8 +216,8 @@ export function useConversationInput({
         event.preventDefault();
         if (selected.length) {
           for (const id of selected) void mutate({ kind: "select", id, selected: false });
-        } else {
-          interrupt(pending.map(row => row.id));
+        } else if (!blocked) {
+          void onAbort();
         }
       } else if (guide && !event.isComposing && matchesShortcut("composer.guide", event)) {
         const draft = draftRef.current;
@@ -234,7 +233,7 @@ export function useConversationInput({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composerRef, pending, streaming, guide, blocked, interrupt, mutate, clearSubmittedDraft, t, otherModeShortcut, submitOtherMode]);
+  }, [composerRef, pending, streaming, guide, blocked, interrupt, mutate, clearSubmittedDraft, t, otherModeShortcut, submitOtherMode, onAbort]);
 
   return {
     store,
@@ -243,7 +242,6 @@ export function useConversationInput({
     handleComposerSend,
     sendOtherMode: submitOtherMode,
     sendNow: (row: MessageQueueItem) => interrupt([row.id]),
-    flush: () => interrupt(pending.map(row => row.id)),
     clear: () => { void mutate({ kind: "clear" }); },
     resume: () => { void mutate({ kind: "resume" }); },
   };

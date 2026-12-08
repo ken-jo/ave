@@ -197,7 +197,6 @@ export class ConversationInputBinding {
           return { ok: false as const, error: "invalid-input" };
         }
         this.intent = { ids, keyboard, interrupting: this.owner.isBusy() };
-        queue.resume();
         if (this.owner.isBusy()) this.owner.stop();
         break;
       }
