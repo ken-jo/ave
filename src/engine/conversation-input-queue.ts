@@ -1,6 +1,9 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *  Licensed under the MIT License. See THIRD-PARTY-NOTICES.md in the project root.
+ *  Adapted from revision 23b94fbe23629aac2378d692c7e7d6f698ac19fb:
+ *  src/vs/platform/agentHost/node/chatContributions/queueDrain/queueDrainContribution.ts
+ *  src/vs/platform/agentHost/common/state/protocol/channels-chat/reducer.ts
  *--------------------------------------------------------------------------------------------*/
 
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
