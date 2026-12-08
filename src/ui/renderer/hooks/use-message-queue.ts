@@ -54,6 +54,12 @@ interface DrainInFlight {
   kind: DrainAttemptKind;
   /** The state a refusal returns to. */
   resume: DrainResume;
+  /** The debt this send pays; a launch cancelled before its adapter call returns to it. */
+  debt: DrainResume;
+  /** The admission generation that owns this send's continuation: the one at launch, then its own admission. */
+  turnGen: number;
+  /** Request ids this send has dispatched, so its own admission is not taken for a newer turn. */
+  requests: Set<string>;
   /** A turn was admitted while this send was in flight. */
   admitted: boolean;
   /** A trigger arrived while this send was in flight; a refusal replays it once. */
@@ -154,6 +160,8 @@ export function useMessageQueue({
   draftIdentityRef.current = draftIdentity;
 
   const onAskRef = useRef(onAsk);
+  /** False once the hook unmounts; outstanding guide replies and sends must not start queue work after that. */
+  const liveRef = useRef(true);
   const queueDeliveryEpochRef = useRef(0);
   const queueDeliveryInflightRef = useRef(new Map<string, () => void>());
   /** Sole owner of the end-of-turn drain; see {@link DrainState}. */
@@ -190,21 +198,23 @@ export function useMessageQueue({
         state.latched = true;
         return;
       }
-      if (state.phase === "idle") return;
+      if (state.phase === "idle" || !liveRef.current) return;
       if (chatSubmitBlockedRef.current || guideFlushInflightRef.current || foreignStartRef.current.active) return;
       const kind: DrainAttemptKind = state.phase === "released" ? "retry" : early ? "early" : "normal";
       drainRef.current = IDLE;
       start({
         kind,
+        debt: state,
         ...(state.scope === "all" ? {} : { itemIds: state.scope }),
         // Only an early payment returns its debt on refusal, and only once, so a refresh cannot loop on a refused send.
         resume: kind === "early" ? { phase: "released", gen: state.gen, scope: state.scope } : IDLE,
       });
     }
 
-    function start({ kind, resume, deferSend = true, itemIds, intent, composerItemId }: {
+    function start({ kind, resume, debt = resume, deferSend = true, itemIds, intent, composerItemId }: {
       kind: DrainAttemptKind;
       resume: DrainResume;
+      debt?: DrainResume;
       deferSend?: boolean;
       itemIds?: ReadonlySet<string>;
       intent?: UserKeyboardIntentSnapshot;
@@ -218,17 +228,30 @@ export function useMessageQueue({
       const firstReservation = reserveGroup();
       if (!firstReservation) return;
       const deliveryEpoch = ++queueDeliveryEpochRef.current;
-      const flight: DrainInFlight = { phase: "in-flight", kind, resume, admitted: false, latched: false, after: "none" };
+      const flight: DrainInFlight = {
+        phase: "in-flight", kind, resume, debt, turnGen: admissionGenRef.current, requests: new Set(), admitted: false, latched: false,
+        after: "none",
+      };
       drainRef.current = flight;
+      /** Another turn owns the surface or an automatic send would land under a blocker. */
+      const blocked = () => chatSubmitBlockedRef.current || foreignStartRef.current.active || !liveRef.current;
+      const superseded = () => admissionGenRef.current !== flight.turnGen;
       const send = async () => {
         let accepted = false;
         let heldBeforeNextGroup = false;
+        let cancelled = false;
         try {
           let reservation: ReturnType<MessageQueueStore["reservePending"]> = firstReservation;
           let first = true;
           while (reservation && queueDeliveryEpochRef.current === deliveryEpoch) {
             const group = reservation.items;
             const reservationId = reservation.id;
+            // A deferred automatic launch revalidates at the adapter call; the triggers it was started for may be gone.
+            if (first && kind !== "explicit" && (blocked() || superseded())) {
+              messageQueueStore.releaseReservation(reservationId);
+              cancelled = true;
+              return;
+            }
             startQueueTurn();
             const appSource = queueAppSource(group);
             const composerItem = group.find((item) => item.id === composerItemId);
@@ -252,6 +275,7 @@ export function useMessageQueue({
               messageQueueStore.releaseReservation(reservationId);
             };
             queueDeliveryInflightRef.current.set(deliveryState.sendRequestId, accept);
+            flight.requests.add(deliveryState.sendRequestId);
             accepted = false;
             try {
               const delivery = onAskRef.current(text, interrupt ? intent : undefined, {
@@ -274,14 +298,19 @@ export function useMessageQueue({
             accepted = true;
             first = false;
             if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
-            if (chatSubmitBlockedRef.current) {
+            // A newer turn owns the surface; its own done owes the remaining groups.
+            if (superseded() || !liveRef.current) return;
+            if (blocked()) {
               heldBeforeNextGroup = true;
               return;
             }
             reservation = reserveGroup();
           }
         } finally {
-          if (queueDeliveryEpochRef.current === deliveryEpoch && drainRef.current === flight) settle(flight, accepted, heldBeforeNextGroup);
+          if (queueDeliveryEpochRef.current === deliveryEpoch && drainRef.current === flight) {
+            if (cancelled) cancel(flight);
+            else settle(flight, accepted, heldBeforeNextGroup);
+          }
         }
       };
       // Claim only this source group; later groups stay queued until their own send starts.
@@ -299,6 +328,14 @@ export function useMessageQueue({
       }
       drainRef.current = flight.after === "durable" ? owedNow : flight.resume;
       if (flight.after === "durable" || flight.latched) pump();
+    }
+
+    /** No adapter call was made: the debt stands unless a newer admission superseded it. */
+    function cancel(flight: DrainInFlight): void {
+      drainRef.current = flight.after === "durable"
+        ? { phase: "owed", gen: admissionGenRef.current, scope: "all" }
+        : flight.admitted ? IDLE : flight.debt;
+      pump();
     }
 
     return { pump, start };
@@ -369,6 +406,16 @@ export function useMessageQueue({
 
   useEffect(() => { resetQueue(); }, [currentSessionId, resetQueue]);
 
+  // Unmounting ends the queue's lifetime even when the same session stays selected: stop in-flight loops and owed drains.
+  useEffect(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+      queueDeliveryEpochRef.current += 1;
+      drainRef.current = IDLE;
+    };
+  }, []);
+
   /** An explicit delivery (Send Now, Esc, Cmd-Enter) supersedes an automatic flight; a refusal restores the earlier debt. */
   const sendExplicitly = useCallback((options: { itemIds?: ReadonlySet<string>; intent: UserKeyboardIntentSnapshot; composerItemId?: string }) => {
     const state = drainRef.current;
@@ -379,7 +426,7 @@ export function useMessageQueue({
   /** Keep rows until guide acceptance; serialize flushes and stop retrying refusals until turn end, when queued text can
    * drain as a fresh turn. */
   const flushQueueViaGuide = useCallback(function flushQueueViaGuide(itemIds?: ReadonlySet<string>) {
-    if (!guide || drainRef.current.phase === "in-flight" || chatSubmitBlockedRef.current) return;
+    if (!guide || !liveRef.current || drainRef.current.phase === "in-flight" || chatSubmitBlockedRef.current) return;
     if (guideFlushInflightRef.current || guideFlushBlockedRef.current) return;
     const batchIds = itemIds ?? new Set(messageQueueStore.getPending().map((item) => item.id));
     const reservation = messageQueueStore.reservePending(batchIds);
@@ -424,8 +471,9 @@ export function useMessageQueue({
         if (guideFlushInflightRef.current === handoff) {
           guideFlushInflightRef.current = null;
           const state = drainRef.current;
-          // A completion of this guide's own turn owes every pending row once the reply did not deliver the batch.
-          if (!accepted && state.phase === "owed" && state.gen === handoff.gen) state.scope = "all";
+          // A completion of this guide's own turn owes every pending row once the reply did not deliver the batch, or when a hold
+          // defers the drain past this reply.
+          if ((!accepted || chatSubmitBlockedRef.current) && state.phase === "owed" && state.gen === handoff.gen) state.scope = "all";
           if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
             queueMicrotask(() => flushQueueViaGuide(batchIds));
           } else {
@@ -456,6 +504,7 @@ export function useMessageQueue({
         foreignStartRef.current = { ...foreignStartRef.current, active: false };
         const state = drainRef.current;
         if (state.phase === "in-flight") {
+          if (ev.sendRequestId !== undefined && state.requests.has(ev.sendRequestId)) state.turnGen = admissionGenRef.current;
           state.admitted = true;
           state.resume = IDLE;
           state.after = "none";
