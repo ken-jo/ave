@@ -735,30 +735,29 @@ describe("a turn parked on an approval, with two tiles", () => {
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {
-    const { container, api, emitApproval } = await renderApp({
-      hasApiKey: true,
-      aveEnv: { isDev: true, isE2E: true },
-    });
+    const { container, api, emitApproval, emitChatQueueHeld } = await renderApp({ hasApiKey: true });
     const [primary, second] = await splitIntoTwoTiles(container);
+    if (!primary || !second) throw new Error("Missing split chat tiles");
 
     // Keep a turn pending so subsequent input enters the queue.
     api.chatSend.mockImplementationOnce(() => new Promise(() => {}));
-    await submitChatMessage(second!.element, "첫 질문");
+    await submitChatMessage(second.element, "첫 질문");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
-    await submitChatMessage(second!.element, "이어서 부탁");
+    await submitChatMessage(second.element, "이어서 부탁");
     await waitFor(() =>
-      expect(second!.element.querySelector('[data-testid="message-queue-panel"]')).not.toBeNull(),
+      expect(second.element.querySelector('[data-testid="message-queue-panel"]')).not.toBeNull(),
     );
-    expect(second!.element.querySelector('[data-testid="message-queue-held-by-approval"]')).toBeNull();
+    expect(second.element.querySelector('[data-testid="message-queue-held-by-approval"]')).toBeNull();
 
     await act(async () => {
-      emitApproval(request({ sessionId: `session-${second!.chatGroupId}` }));
+      emitApproval(request({ sessionId: `session-${second.chatGroupId}` }));
+      emitChatQueueHeld(second.chatGroupId, true);
     });
 
     await waitFor(() =>
-      expect(second!.element.querySelector('[data-testid="message-queue-held-by-approval"]')).not.toBeNull(),
+      expect(second.element.querySelector('[data-testid="message-queue-held-by-approval"]')).not.toBeNull(),
     );
-    expect(primary!.element.querySelector('[data-testid="message-queue-panel"]')).toBeNull();
+    expect(primary.element.querySelector('[data-testid="message-queue-panel"]')).toBeNull();
   });
 
   it("names what was blocked in that tile's transcript when the turn ends unanswered, and lets the dead card go", async () => {

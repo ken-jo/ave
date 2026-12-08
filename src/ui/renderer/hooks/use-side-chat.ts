@@ -176,7 +176,19 @@ function createSideChatRuntime(retained: boolean) {
 
 type SideChatRuntime = ReturnType<typeof createSideChatRuntime>;
 const paneChats = new WeakMap<NonNullable<AveApi["sideChat"]>, Map<string, SideChatRuntime>>();
-const railChats = new WeakMap<NonNullable<AveApi["sideChat"]>, SideChatRuntime>();
+const railChats = new WeakMap<AveApi, SideChatRuntime>();
+const activeRailChats = new WeakMap<NonNullable<AveApi["sideChat"]>, SideChatRuntime>();
+
+export function releaseRailChat(api: AveApi): void {
+  const rail = railChats.get(api);
+  if (!rail) return;
+  rail.viewMountedRef.current = false;
+  rail.pendingAdmissionRef.current.clear();
+  rail.unsubscribe?.();
+  rail.unsubscribe = null;
+  railChats.delete(api);
+  if (api.sideChat && activeRailChats.get(api.sideChat) === rail) activeRailChats.delete(api.sideChat);
+}
 
 function acquirePaneChat(api: NonNullable<AveApi["sideChat"]>, tabId: string): SideChatRuntime {
   let chats = paneChats.get(api);
@@ -212,15 +224,18 @@ function refusalPaneTabId(failure: SideChatOperationFailure): string | undefined
 }
 
 export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideChat {
+  const sideChat = api.sideChat;
+  const railScope = options?.retainRail && options.paneTabId === undefined && sideChat ? api : undefined;
+  const railApi = railScope?.sideChat;
   const runtime = useMemo(() => {
-    if (api.sideChat && options?.paneTabId !== undefined) return acquirePaneChat(api.sideChat, options.paneTabId);
-    if (!api.sideChat || !options?.retainRail) return createSideChatRuntime(false);
-    const existing = railChats.get(api.sideChat);
+    if (sideChat && options?.paneTabId !== undefined) return acquirePaneChat(sideChat, options.paneTabId);
+    if (!railScope) return createSideChatRuntime(false);
+    const existing = railChats.get(railScope);
     if (existing) return existing;
     const rail = createSideChatRuntime(true);
-    railChats.set(api.sideChat, rail);
+    railChats.set(railScope, rail);
     return rail;
-  }, [api.sideChat, options?.paneTabId, options?.retainRail]);
+  }, [sideChat, options?.paneTabId, railScope]);
   const { entries, isStreaming, sessionId } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
   const { setEntries, setIsStreaming, setSessionId } = runtime;
   const sessionIdRef = runtime.sessionIdRef;
@@ -239,19 +254,24 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   const onSessionBoundRef = runtime.onSessionBoundRef;
   useLayoutEffect(() => {
     onSessionBoundRef.current = options?.onSessionBound;
-    if (runtime.retained && sessionIdRef.current !== null) options?.onSessionBound?.(sessionIdRef.current);
+    if (runtime.retained && sessionIdRef.current !== null && (!railApi || activeRailChats.get(railApi) === runtime)) {
+      options?.onSessionBound?.(sessionIdRef.current);
+    }
     return () => {
       if (onSessionBoundRef.current === options?.onSessionBound) onSessionBoundRef.current = undefined;
     };
-  }, [runtime, options?.onSessionBound]);
+  }, [runtime, options?.onSessionBound, railApi, sessionIdRef, onSessionBoundRef]);
   const recordSessionId = useCallback((next: string, acquired = true) => {
     const changed = sessionIdRef.current !== next;
     if (changed) {
       sessionIdRef.current = next;
       setSessionId(next);
     }
-    if (changed || acquired) onSessionBoundRef.current?.(next);
-  }, [runtime]);
+    if (changed || acquired) {
+      if (railApi) activeRailChats.set(railApi, runtime);
+      onSessionBoundRef.current?.(next);
+    }
+  }, [runtime, railApi, sessionIdRef, setSessionId, onSessionBoundRef]);
 
   // Stream-accumulator refs — mirror the main hook so `assistant_round` / `done` can finalize the streamed body / thought
   // exactly as the main transcript does.
@@ -369,6 +389,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       }
       if (event.type === "user_message" && event.hostSubmitted === true
         && viewMountedRef.current && sessionChangeIntentRef.current === null
+        && (!railApi || activeRailChats.get(railApi) === runtime)
         && event.sessionId && event.sessionId === sessionIdRef.current && event.sendRequestId
         && typeof event.streamId === "number" && event.streamId > maxStreamIdRef.current) {
         resetStreamState();
@@ -499,7 +520,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       if (!runtime.retained) runtime.unsubscribe?.();
     };
   }, [runtime, api, resetStreamState, resetStreamAccumulators, isCurrentTurnEvent, recordSessionId, setStreaming, t,
-    viewMountedRef, sessionChangeIntentRef, sessionIdRef, maxStreamIdRef, activeSendRequestIdRef, activeUserEntryRef, setEntries]);
+    viewMountedRef, sessionChangeIntentRef, sessionIdRef, maxStreamIdRef, activeSendRequestIdRef, activeUserEntryRef, setEntries, railApi]);
 
   const onProviderFallbackRef = useRef(options?.onProviderFallback);
   useLayoutEffect(() => { onProviderFallbackRef.current = options?.onProviderFallback; });

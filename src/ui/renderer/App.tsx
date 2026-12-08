@@ -41,7 +41,7 @@ import { PageShell } from "./components/PageShell.js";
 import type { ConversationRowActions, ProjectRowActions } from "./components/sidebar/ProjectTree.js";
 import { WebSurfaceLayer } from "./components/WebSurfaceLayer.js";
 import { PaneChatNavigationProvider, type PaneChatNavigation } from "./context/PaneChatNavigationContext.js";
-import { prunePaneChats } from "./hooks/use-side-chat.js";
+import { prunePaneChats, releaseRailChat } from "./hooks/use-side-chat.js";
 import { subscribeMainLayoutChange } from "./preview/main-layout-restore.js";
 import { SurfacePane, surfacePaneChatGroup } from "./components/MainSurfacePanels.js";
 import type { SideChatOpenRequest, SideChatRuntime } from "./components/SideChatView.js";
@@ -364,7 +364,9 @@ export function App() {
 
   // Fire-and-forget: a removed group is no longer addressable by the window.
   const releaseChatGroupLoop = useCallback((chatGroupId: string) => {
-    void chatGroupApi(api, chatGroupId).chatGroupRelease().catch((err: unknown) => {
+    const groupApi = chatGroupApi(api, chatGroupId);
+    releaseRailChat(groupApi);
+    void groupApi.chatGroupRelease().catch((err: unknown) => {
       console.warn("[ave] chat group release failed: %s", errorMessage(err));
     });
   }, [api]);

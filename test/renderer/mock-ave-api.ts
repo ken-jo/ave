@@ -4,6 +4,8 @@ import { DEFAULT_CORP_CA_COMMON_NAME } from "../../src/shared/corp-ca-common-nam
 import { DEFAULT_APPEARANCE } from "../../src/shared/appearance-settings.js";
 import type { TurnReviewResult } from "../../src/shared/turn-change-review.js";
 import type { AveApi } from "../../src/ui/renderer/types.js";
+import { ConversationInputQueue } from "../../src/engine/conversation-input-queue.js";
+import type { ConversationInputCommand, ConversationInputState } from "../../src/shared/conversation-input-command.js";
 import type { MemorySummariesResult } from "../../src/shared/memory-detail.js";
 /** Mockable AveApi surface for renderer tests. Every method is a `vi.fn()` so tests can spy on calls,
  * and the default return values are sensible empty/pass values so <App /> can mount without crashing. */
@@ -309,6 +311,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   /** Which groups' loops were released; one spy per group, see the body. */
   releasedGroupIds: () => string[];
   emitChatStream: (ev: ChatStreamEvent) => void;
+  emitChatQueueHeld: (chatGroupId: string, held: boolean) => void;
   /** `ave:chat:fallback` addressed to one tile, as preload's per-group filter delivers it. */
   emitChatFallback: (chatGroupId: string, payload: { from: string; to: string }) => void;
   emitAgentSpawnEvent: (event: AgentSpawnEvent) => void;
@@ -340,6 +343,47 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   const paneChats = new Map<string, { sessionId: string; messages: Array<{ index: number; role: "user"; content: string }> }>();
   let mintedPaneChats = 0;
   let paneChatStreams = 1000;
+  const conversationInputs = new Map<string, ReturnType<typeof createInputFixture>>();
+  function createInputFixture() {
+    const queue = new ConversationInputQueue();
+    const listeners = new Set<(state: ConversationInputState) => void>();
+    let held = false;
+    let revision = 0;
+    const state = () => ({ snapshot: queue.snapshot(), held, revision });
+    const publish = () => {
+      revision++;
+      const next = state();
+      for (const listener of listeners) listener(next);
+      return next;
+    };
+    return {
+      chatQueueInput: vi.fn(async (command: ConversationInputCommand) => {
+        if (command.kind === "snapshot") return { ok: true, ...state() };
+        if (command.kind === "add" && command.generation === queue.generation) {
+          queue.add(command.text, command.mode, command.appSource);
+          return { ok: true, ...publish() };
+        }
+        return { ok: false, error: "invalid-input" };
+      }),
+      onChatQueueUpdated: vi.fn((handler: (state: ConversationInputState) => void) => {
+        listeners.add(handler);
+        return () => { listeners.delete(handler); };
+      }),
+      setHeld(value: boolean) {
+        held = value;
+        publish();
+      },
+    };
+  }
+  const inputFixture = (groupId: string) => {
+    let fixture = conversationInputs.get(groupId);
+    if (!fixture) {
+      fixture = createInputFixture();
+      conversationInputs.set(groupId, fixture);
+    }
+    return fixture;
+  };
+  const primaryInput = inputFixture(MAIN_CHAT_GROUP_ID);
   const sideStreamHandlers = new Set<(event: ChatStreamEvent) => void>();
   let settings = seedSettings(overrides.settings);
   let personaPrompts = overrides.personaPrompts ?? [];
@@ -562,7 +606,10 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       // asked. The spy is per GROUP, not shared: the interesting question at the conversation ceiling is not whether something was released but WHICH group was; a shared spy answers the first and hides the second.
       const existing = chatGroupApis.get(chatGroupId);
       if (existing) return existing;
+      const input = inputFixture(chatGroupId);
       const made = {
+        chatQueueInput: input.chatQueueInput,
+        onChatQueueUpdated: input.onChatQueueUpdated,
         chatGetHistory: vi.fn(async () => ({ ...(await history), sessionId: `session-${chatGroupId}` })),
         chatGroupRelease: vi.fn(async () => ({ ok: true, released: true })),
         onChatFallback: subscribeChatFallback(chatGroupId),
@@ -586,6 +633,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       return made;
     }),
     chatGroupRelease,
+    chatQueueInput: primaryInput.chatQueueInput,
+    onChatQueueUpdated: primaryInput.onChatQueueUpdated,
     captureUserKeyboardIntent: vi.fn(() => ({ inputOrigin: "user-keyboard", token: "mock-user-intent" })),
     // Mirrors `runStreamedTurn`: every accepted turn announces its input and the identity of the row the host appended for it, which is how the transcript's optimistic bubble
     // learns which row it stands for. Without this the bubble would never become addressable and every action that names a past message would be dead in tests but alive in the app.
@@ -1006,6 +1055,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       chatStreamHandlers.forEach((h) => h(ev));
       groupStreamHandlers.forEach((handlers) => handlers.forEach((h) => h(ev)));
     },
+    emitChatQueueHeld: (chatGroupId, held) => inputFixture(chatGroupId).setHeld(held),
     emitChatFallback: (chatGroupId, payload) =>
       chatFallbackHandlers.get(chatGroupId)?.forEach((h) => h(payload)),
     emitAgentSpawnEvent: (event) => agentSpawnEventHandlers.forEach((h) => h(event)),
