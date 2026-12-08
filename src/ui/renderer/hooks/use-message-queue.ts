@@ -46,7 +46,7 @@ type DrainAttemptKind = "normal" | "early" | "retry" | "explicit";
 type DrainResume =
   | { phase: "idle" }
   /** A completed turn's drain is unpaid, waiting for the hold, a guide reply or an unadmitted start to clear. */
-  | { phase: "owed"; gen: number; scope: DrainScope }
+  | { phase: "owed"; gen: number; scope: DrainScope; early?: true }
   /** An early payment was refused; the next trigger pays it once. */
   | { phase: "released"; gen: number; scope: DrainScope };
 interface DrainInFlight {
@@ -65,6 +65,8 @@ interface DrainInFlight {
   admitted: boolean;
   /** A trigger arrived while this send was in flight; a refusal replays it once. */
   latched: boolean;
+  /** A rising streaming edge arrived after the adapter call; it is this send's only if the send is accepted. */
+  unownedEdge: boolean;
   /** A done arrived meanwhile: `contingent` is paid only after acceptance, `durable` after either outcome. */
   after: "none" | "contingent" | "durable";
 }
@@ -201,7 +203,7 @@ export function useMessageQueue({
       }
       if (state.phase === "idle" || !liveRef.current) return;
       if (chatSubmitBlockedRef.current || guideFlushInflightRef.current || foreignStartRef.current.active) return;
-      const kind: DrainAttemptKind = state.phase === "released" ? "retry" : early ? "early" : "normal";
+      const kind: DrainAttemptKind = state.phase === "released" ? "retry" : early || (state.phase === "owed" && state.early) ? "early" : "normal";
       drainRef.current = IDLE;
       start({
         kind,
@@ -231,7 +233,7 @@ export function useMessageQueue({
       const deliveryEpoch = ++queueDeliveryEpochRef.current;
       const flight: DrainInFlight = {
         phase: "in-flight", kind, resume, debt, turnGen: admissionGenRef.current, requests: new Set(), admitted: false, latched: false,
-        after: "none",
+        unownedEdge: false, after: "none",
       };
       drainRef.current = flight;
       /** Another turn owns the surface or an automatic send would land under a blocker. */
@@ -332,6 +334,8 @@ export function useMessageQueue({
         pump();
         return;
       }
+      // The refused send started no turn, so a stream still running is someone else's start: wait for it to end or be admitted.
+      if (flight.unownedEdge && previousStreamingRef.current) foreignStartRef.current = { ...foreignStartRef.current, active: true };
       drainRef.current = flight.after === "durable" ? owedNow : flight.resume;
       if (flight.after === "durable" || flight.latched) pump();
     }
@@ -340,7 +344,9 @@ export function useMessageQueue({
     function cancel(flight: DrainInFlight): void {
       drainRef.current = flight.after === "durable"
         ? { phase: "owed", gen: admissionGenRef.current, scope: "all" }
-        : flight.admitted ? IDLE : flight.debt;
+        : flight.admitted ? IDLE
+        // A cancelled early payment stays early, so its one refusal still returns the debt.
+        : flight.kind === "early" && flight.debt.phase === "owed" ? { ...flight.debt, early: true } : flight.debt;
       pump();
     }
 
@@ -360,10 +366,11 @@ export function useMessageQueue({
 
   useEffect(() => {
     if (streaming && !previousStreamingRef.current) {
-      // Our own dispatched send's optimistic stream start is not a foreign turn; a launch that has not called its adapter yet
-      // cannot have started one.
+      // A launch that has not called its adapter cannot own the start. One that has may (its optimistic start) or may not (a send
+      // from outside while ours is in preflight); its settlement decides.
       const state = drainRef.current;
-      if (state.phase !== "in-flight" || state.requests.size === 0) foreignStartRef.current = { ...foreignStartRef.current, active: true };
+      if (state.phase === "in-flight" && state.requests.size > 0) state.unownedEdge = true;
+      else foreignStartRef.current = { ...foreignStartRef.current, active: true };
       startQueueTurn();
     } else if (!streaming && previousStreamingRef.current && foreignStartRef.current.active) {
       foreignStartRef.current = { ...foreignStartRef.current, active: false };
@@ -477,21 +484,23 @@ export function useMessageQueue({
       } finally {
         messageQueueStore.settleReservation(reservation.id);
         if (guideFlushInflightRef.current === handoff) {
-          guideFlushInflightRef.current = null;
           const state = drainRef.current;
           // A completion of this guide's own turn owes every pending row once the reply did not deliver the batch.
           if (!accepted && state.phase === "owed" && state.gen === handoff.gen) state.scope = "all";
-          if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
-            queueMicrotask(() => flushQueueViaGuide(batchIds));
-          } else {
+          // The hand-off keeps blocking other pumps until its queued evaluation, so none can spend a debt it is still deciding.
+          queueMicrotask(() => {
+            if (guideFlushInflightRef.current !== handoff) return;
+            guideFlushInflightRef.current = null;
+            if (accepted && turnEpochRef.current === turnEpoch && completedTurnEpochRef.current !== turnEpoch) {
+              flushQueueViaGuide(batchIds);
+              return;
+            }
             // The reply settles a drain owed while these rows were reserved. One owed by a newer turn is paid early.
-            queueMicrotask(() => {
-              const owed = drainRef.current;
-              // A hold that defers this turn's own drain past the reply owes every pending row (main's held drain is unfiltered).
-              if (owed.phase === "owed" && owed.gen === handoff.gen && chatSubmitBlockedRef.current) owed.scope = "all";
-              drain.pump({ early: owed.phase === "owed" && owed.gen !== handoff.gen });
-            });
-          }
+            const owed = drainRef.current;
+            // A hold that defers this turn's own drain past the reply owes every pending row (main's held drain is unfiltered).
+            if (owed.phase === "owed" && owed.gen === handoff.gen && chatSubmitBlockedRef.current) owed.scope = "all";
+            drain.pump({ early: owed.phase === "owed" && owed.gen !== handoff.gen });
+          });
         }
       }
     })();
