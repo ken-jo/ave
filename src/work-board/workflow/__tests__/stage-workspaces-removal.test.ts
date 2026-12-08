@@ -359,7 +359,7 @@ it("can remove a stage after revocation during Git setup, before checkout", asyn
 });
 
 describe.each(["before the gitfile", "before admin registration", "after admin registration"] as const)("Git stage creation interrupted %s", window => {
-  it.each(["prepare", "release"] as const)("recovers through %s", async action => {
+  it.each(["prepare", "release", "stage release", "startup sweep"] as const)("recovers through %s", async action => {
     const fixture = gitFixture();
     const entered = deferred<{ error: unknown } | undefined>();
     const resume = deferred<void>();
@@ -415,7 +415,13 @@ describe.each(["before the gitfile", "before admin registration", "after admin r
         expect(readFileSync(join(folder, "a.txt"), "utf8")).toBe("one\n");
         expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(3);
       }
-      await restarted.release(handle.run, "all");
+      if (action === "stage release") {
+        await restarted.release(handle.run, [stage.id]);
+        expect(existsSync(folder)).toBe(false);
+        expect(existsSync(recordPath)).toBe(true);
+      }
+      if (action === "startup sweep") await restarted.sweep([], new Map([[handle.run.runId, fixture.repo]]));
+      else await restarted.release(handle.run, "all");
       expect(existsSync(folder)).toBe(false);
       expect(existsSync(recordPath)).toBe(false);
       expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
@@ -938,6 +944,48 @@ it.skipIf(process.platform !== "win32")("applies opaque reparse checks on the fi
     await expect(provider.release(ref, "all")).rejects.toThrow();
     expect(readFileSync(join(adminOpaque, "keep"), "utf8")).toBe("child");
     expect(readFileSync(join(outside, "keep"), "utf8")).toBe("outside");
+  } finally {
+    pin.mockImplementation(native.pinWindowsPaths);
+    await git.done();
+  }
+});
+
+it.skipIf(process.platform !== "win32")("applies opaque reparse checks when releasing an interrupted unpinned Git stage", async () => {
+  const git = gitFixture();
+  const handle = git.start();
+  providers.push(handle.provider);
+  const native = await vi.importActual<typeof import("../../../shared/windows-path-facts.js")>("../../../shared/windows-path-facts.js");
+  const pin = vi.mocked(pinWindowsPaths);
+  try {
+    const { provider, run: ref } = handle;
+    const opened = await provider.open(ref, ref.projectRoot);
+    if (!opened.ok) throw new Error("open refused");
+    const prepared = await provider.prepare(ref, stage, 1);
+    if (!prepared.ok) throw new Error(prepared.code);
+    const { runRoot } = opened.workspace;
+    const folder = prepared.workspace.root;
+    const path = join(runRoot, RUN_FILE);
+    const file = JSON.parse(readFileSync(path, "utf8")) as WorkspaceRecord;
+    const entry = file.stages[stage.id];
+    if (entry === undefined) throw new Error("stage missing");
+    // Model creation stopped before the stage pin and registration were recorded.
+    unlinkSync(join(folder, stageMarkerOf(ref.runId, stage.id)));
+    unlinkSync(join(dirname(runRoot), stagePinOf(basename(runRoot), stage.id)));
+    delete entry.removalAnchor;
+    entry.ready = false;
+    delete file.registrations[stage.id];
+    writeFileSync(path, JSON.stringify(file));
+    provider.dispose();
+    const next = createStageWorkspaceProvider({ git: git.git });
+    providers.push(next);
+    const opaque = join(folder, "opaque");
+    mkdirSync(opaque);
+    writeFileSync(join(opaque, "keep"), "child");
+    const opaquePath = realpathSync.native(opaque);
+    pin.mockImplementation((paths, options) => native.pinWindowsPaths(paths, options)
+      .map((facts, index) => paths[index] === opaquePath ? { ...facts, reparseTag: 1 } : facts));
+    await expect(next.release(ref, [stage.id])).rejects.toThrow();
+    expect(readFileSync(join(opaque, "keep"), "utf8")).toBe("child");
   } finally {
     pin.mockImplementation(native.pinWindowsPaths);
     await git.done();

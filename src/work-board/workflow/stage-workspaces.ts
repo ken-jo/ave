@@ -754,7 +754,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (unpinned !== undefined) {
       if (unpinnedStageId(at, stageId, entry) !== unpinned) throw new OwnedFsError("changed", "the stage ownership pin changed");
       // Without a stage pin, remove by the persisted directory ID and any reciprocal Git registration.
-      await at.run.remove(name, unpinned, undefined, signal);
+      await at.run.remove(name, unpinned, "verify-reparse", signal);
       entry.ready = false;
       delete entry.dir;
       writeRunFile(at, file);
