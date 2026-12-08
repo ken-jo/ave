@@ -28,7 +28,7 @@ export type NodeId = string;
 export type FolderId = string;
 /** Where an anchor's pin is: a name in a folder the host alone writes, on the anchor's volume. */
 export interface Pin { readonly dir: OwnedDir; readonly name: string }
-type RemovalPin = Pin & { preserve?: string };
+type RemovalPin = Pin & { preserve?: string; emptyOnly?: boolean };
 const ANCHORED = /^(\d+:[1-9]\d*)\+([._a-z-]+):([1-9]\d*)$/u;
 /** A folder id; with `anchor`, one held by that anchor. */
 export const isFolderId = (value: unknown, anchor?: string): value is FolderId => typeof value === "string"
@@ -71,12 +71,20 @@ export function hasRetiredFolder(expect: FolderId, pin: Pin): boolean {
   return retiredFolder(expect, pin) !== undefined;
 }
 
+function sameEntryName(folder: OwnedDir, name: string, expected: string): boolean {
+  if (name === expected) return true;
+  if (name.toLowerCase() !== expected) return false;
+  const id = folder.entryId(expected);
+  return id !== undefined && folder.entryId(name) === id;
+}
+
 function removeRetiredFolder(expect: FolderId, pin: RemovalPin): void {
   const folder = retiredFolder(expect, pin);
   if (folder === undefined) return;
   const marker = ANCHORED.exec(expect)?.[2] as string;
   const entries = folder.list();
-  if (entries.some(name => name !== marker && name !== pin.preserve)) {
+  const markerEntry = entries.find(name => sameEntryName(folder, name, marker));
+  if (entries.some(name => name !== markerEntry && name !== pin.preserve)) {
     throw new OwnedFsError("changed", "the retired folder contains unexpected entries");
   }
   if (pin.preserve !== undefined && entries.includes(pin.preserve)) {
@@ -84,9 +92,9 @@ function removeRetiredFolder(expect: FolderId, pin: RemovalPin): void {
     folder.check();
     unlinkSync(join(folder.path, pin.preserve));
   }
-  if (entries.includes(marker)) {
+  if (markerEntry !== undefined) {
     if (folder.mark(marker, pin) !== expect) throw new OwnedFsError("changed", "the retired folder's anchor changed");
-    unlinkSync(join(folder.path, marker));
+    unlinkSync(join(folder.path, markerEntry));
   }
   if (!folder.removeSelfIfEmpty()) throw new OwnedFsError("changed", "the retired folder gained entries");
 }
@@ -514,6 +522,9 @@ class Dir implements OwnedDir {
     if (anchor !== undefined && pin !== undefined && this.child(name, expect as FolderId)?.mark(anchor, pin) !== expect) {
       throw new OwnedFsError("changed", "the entry's anchor is not the one that was pinned");
     }
+    if (pin?.emptyOnly === true && (expect === undefined || anchor === undefined || redirect)) {
+      throw new OwnedFsError("changed", "the finalization target has no verified anchor");
+    }
     await this.removeEntry(Buffer.from(path), stat, { own: () => this.own(), check: () => this.check() }, reparse === "verify-reparse", redirect, windowsPath, signal,
       anchor === undefined || pin === undefined ? undefined : { name: anchor, pin, id: expect as FolderId });
   }
@@ -585,7 +596,7 @@ class Dir implements OwnedDir {
     const level: Level = { own, check: () => { parent.check(); own(); } };
     own();
     const entries = readdirSync(path, { encoding: "buffer" }).filter(entry => anchor === undefined
-      || (!entry.equals(Buffer.from(anchor.name)) && entry.toString() !== anchor.pin.preserve));
+      || (!sameEntryName(folder, entry.toString(), anchor.name) && entry.toString() !== anchor.pin.preserve));
     for (let offset = 0; offset < entries.length; offset += REMOVAL_BATCH_SIZE) {
       if (offset > 0 && verifyReparse) await yieldToHost(undefined, { signal, ref: signal === undefined });
       signal?.throwIfAborted();
@@ -599,6 +610,7 @@ class Dir implements OwnedDir {
         return [{ at, found, native: windowsPath === undefined ? undefined : join(windowsPath, entry.toString()) }];
       });
       const paths = children.flatMap(child => child.native !== undefined && realDir(child.found) ? [child.native] : []);
+      if (children.length > 0 && anchor?.pin.emptyOnly === true) throw new OwnedFsError("changed", "the folder gained entries during finalization");
       const facts = pinWindowsPaths(paths, { batch: true });
       let index = 0;
       for (const child of children) {
@@ -618,7 +630,7 @@ class Dir implements OwnedDir {
         level.check();
         const name = retiredName(pin);
         if (pin.dir.entryId(name) !== undefined) throw new OwnedFsError("exists", "the retirement slot is occupied");
-        if (folder.list().some(name => name !== anchor.name && name !== pin.preserve)) {
+        if (folder.list().some(name => !sameEntryName(folder, name, anchor.name) && name !== pin.preserve)) {
           throw Object.assign(new Error("the folder gained entries during removal"), { code: "ENOTEMPTY" });
         }
         renameDirectorySyncOnce(folder.path, join(pin.dir.path, name));

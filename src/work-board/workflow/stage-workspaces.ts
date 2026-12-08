@@ -595,7 +595,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       writeRunFile(at, file);
       recorded = true;
       if (project === undefined || gitRun === undefined) {
-        file.outDir = at.run.make(OUT_DIR).id;
+        const out = at.run.make(OUT_DIR);
+        file.outDir = out.id;
+        recordCreation(at, OUT_DIR, out);
         writeRunFile(at, file);
         roots.set(basename(runRoot), runRoot);
         return { ok: true, workspace: { kind: "folder", runRoot, outputDir: join(runRoot, OUT_DIR) } };
@@ -603,6 +605,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const { branch, baseCommit } = gitRun;
       const joined = at.run.make(JOIN_DIR);
       file.joinDir = joined.id;
+      recordCreation(at, JOIN_DIR, joined);
       writeRunFile(at, file);
       const ref = `refs/heads/${branch}`;
       await assertRepository(at);
@@ -635,53 +638,39 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
   }
 
+  const creationRecord = (at: Held, name: string): string => `${basename(at.runRoot)}.${name}.created`;
+  function creationIdentity(at: Held, dir: OwnedDir): string | undefined {
+    dir.check();
+    const { dev, ino, birthtimeNs } = lstatSync(dir.path, { bigint: true });
+    if ([dev, ino].join(":") !== dir.id) throw new OwnedFsError("changed", "the folder changed during the creation check");
+    if (birthtimeNs <= 0n) return undefined;
+    return JSON.stringify([at.file.self, dir.id, String(birthtimeNs)]);
+  }
+
+  function recordCreation(at: Held, name: string, dir: OwnedDir): void {
+    const identity = creationIdentity(at, dir);
+    if (identity !== undefined) at.project.writeFileAtomic(creationRecord(at, name), identity);
+  }
+
+  function hasCreationRecord(at: Held, name: string, dir: OwnedDir): boolean {
+    const receipt = exactText(at.project.readFile(creationRecord(at, name)));
+    return receipt !== undefined && receipt === creationIdentity(at, dir);
+  }
+
+  async function clearCreationRecord(at: Held, name: string, signal: AbortSignal): Promise<void> {
+    const receipt = creationRecord(at, name);
+    const id = at.project.entryId(receipt, "single-link-file");
+    if (id !== undefined) await at.project.remove(receipt, id, "verify-reparse", signal);
+  }
+
   const stagePin = (at: Held, stageId: string): Pin => ({ dir: at.project, name: stagePinOf(basename(at.runRoot), stageId) });
   const removalReceipt = (stageId: string): string => `_remove-${stageId}.json`;
   const receiptText = (at: Held, pending: PendingStageRemoval): string =>
     JSON.stringify([ownerOf(at.file), pending.name, pending.id, pending.repo, ...(pending.registration === undefined ? [] : [pending.registration])]);
-  const wholeReceipt = (output: "keep" | "drop", recover: boolean): string => `_remove.${output}.${recover}.json`;
-  type WholeRemoval = NonNullable<WorkspaceRecord["wholeRemoval"]>;
-  const wholeReceiptText = (at: Held, removal: WholeRemoval): string =>
-    JSON.stringify([ownerOf(at.file), removal.output, removal.recover, removal.targets]);
-
-  function wholeTargets(file: WorkspaceRecord): Record<string, string> {
-    const targets: Record<string, string> = {};
-    if (file.outDir !== undefined) targets[OUT_DIR] = JSON.stringify([file.outDir, file.outAnchor]);
-    if (file.joinDir !== undefined) targets[JOIN_DIR] = JSON.stringify([file.joinDir, file.joinAnchor]);
-    for (const [key, entry] of Object.entries(file.stages)) targets[`stage:${key}`] = JSON.stringify([entry.dir, entry.removalAnchor]);
-    for (const [key, entry] of Object.entries(file.registrations)) targets[`registration:${key}`] = JSON.stringify(entry);
-    if (file.refs.length !== 0) targets.ref = JSON.stringify(file.refs);
-    return targets;
-  }
-
-  function hasWholeReceipt(at: Held, removal: WholeRemoval): boolean {
-    return removal.targets !== undefined
-      && exactText(at.run.readFile(wholeReceipt(removal.output, removal.recover))) === wholeReceiptText(at, removal);
-  }
-
-  function matchesWholeTargets(file: WorkspaceRecord, removal: WholeRemoval): boolean {
-    return Object.entries(wholeTargets(file)).every(([key, target]) => removal.targets?.[key] === target);
-  }
-
-  function canReplayWhole(at: Held, removal: WholeRemoval): boolean {
-    if (!hasWholeReceipt(at, removal) || !matchesWholeTargets(at.file, removal)) return false;
-    const { file } = at;
-    if (file.joinDir !== undefined && (file.joinAnchor === undefined
-      || (file.registrations[JOIN_DIR] === undefined && at.run.child(JOIN_DIR, file.joinAnchor)?.entryId(".git") !== undefined))) return false;
-    return removal.output !== "drop" || file.outDir === undefined || file.outAnchor !== undefined;
-  }
-  const verifiedRecovery = new Map<string, () => void>();
-
   async function clearReceipt(at: Held, name: string, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     const id = at.run.entryId(name, "single-link-file");
     if (id !== undefined) await at.run.remove(name, id, "verify-reparse", signal);
-  }
-
-  async function clearWholeReceipts(at: Held, signal: AbortSignal): Promise<void> {
-    for (const output of ["keep", "drop"] as const) {
-      for (const recover of [false, true]) await clearReceipt(at, wholeReceipt(output, recover), signal);
-    }
   }
 
   async function anchorStage(at: Held, stageId: string, stage: OwnedDir): Promise<void> {
@@ -709,7 +698,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return stage;
   }
 
-  async function removeStage(at: Held, stageId: string, repo = true, capture = true): Promise<void> {
+  async function removeStage(at: Held, stageId: string, repo = true): Promise<void> {
     const { file } = at;
     const { signal } = removalAbort;
     signal.throwIfAborted();
@@ -724,15 +713,19 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
     const current = at.run.entryId(name);
     const identity = stageOwnership(at, stageId, entry);
-    if (current !== undefined && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
+    if (current !== undefined && identity === undefined && file.kind === "git" && !entry.ready && entry.dir !== undefined
+      && stagePin(at, stageId).dir.entryId(stagePin(at, stageId).name) === undefined) {
+      // Git needs the directory empty at entry. The recorded directory ID permits an empty-only removal.
+      // Once Git has written anything, cleanup requires independent ownership evidence.
+      const unpopulated = at.run.child(name, entry.dir);
+      if (unpopulated === undefined || !hasCreationRecord(at, name, unpopulated) || !unpopulated.removeSelfIfEmpty()) throw new OwnedFsError("changed", "the interrupted Git stage is not empty");
+    } else if (current !== undefined && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
       throw new OwnedFsError("changed", "the stage has no matching ownership anchor");
     }
     if (repo && file.kind === "git") {
       await assertRepository(at);
-      if (identity !== undefined && file.registrations[stageId] === undefined) {
-        const folder = at.run.child(name, identity);
-        if (capture) await recordRegistration(at, stageId, folder, signal);
-        else if (folder?.entryId(".git") !== undefined) throw new OwnedFsError("changed", "the stage registration was not recorded before removal");
+      if (identity !== undefined && file.registrations[stageId] === undefined && heldStage(at, stageId, identity, true)?.entryId(".git") !== undefined) {
+        throw new OwnedFsError("changed", "the stage registration was not published");
       }
       signal.throwIfAborted();
       const registration = file.registrations[stageId];
@@ -741,6 +734,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (identity === undefined) {
       if (repo) await removeRegistration(at, stageId, signal);
       signal.throwIfAborted();
+      await clearCreationRecord(at, name, signal);
       delete file.stages[stageId];
       writeRunFile(at, file);
       return;
@@ -769,32 +763,6 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   }
 
   function schedulePendingRemovals(seen: Held): void {
-    if (seen.file.wholeRemoval?.targets !== undefined) {
-      const key = JSON.stringify([seen.runRoot, ownerOf(seen.file)]);
-      removals.schedule(key, () => serial(seen.file.runId, async () => {
-        if (disposed || seen.project.entryId(basename(seen.runRoot)) !== seen.run.id) return true;
-        const file = readRunFile(seen);
-        if (file === null || ownerOf(file) !== ownerOf(seen.file) || file.wholeRemoval === undefined) return true;
-        const { output, recover } = file.wholeRemoval;
-        const at = { ...seen, file };
-        if (!canReplayWhole(at, file.wholeRemoval)) {
-          log.warn("deferred run workspace removal left unverified targets (run=%s)", file.runId);
-          return true;
-        }
-        const left = await releaseIn(at, "all", output, recover, file.wholeRemoval);
-        if (left === undefined && file.wholeRemoval?.recover === true) {
-          const owner = ownerOf(file);
-          const onVerified = verifiedRecovery.get(owner);
-          if (onVerified !== undefined && lstatSync(at.runRoot, { throwIfNoEntry: false }) === undefined) onVerified();
-          verifiedRecovery.delete(owner);
-        }
-        return left?.some(entry => entry.side === "unverified") !== true;
-      }).catch((error: unknown) => {
-        if (disposed) return true;
-        log.warn("deferred run workspace removal could not finish (run=%s): %s", seen.file.runId, (error as Error).message);
-        return false;
-      }), seen.live !== undefined);
-    }
     for (const [stageId, entry] of Object.entries(seen.file.stages)) {
       const pending = entry.pendingRemoval;
       if (pending === undefined) continue;
@@ -822,15 +790,20 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const receipt = removalReceipt(stageId);
     const hasReceipt = exactText(at.run.readFile(receipt)) === receiptText(at, pending);
     let matches = false;
+    let retired = false;
+    const pin = stagePin(at, stageId);
     if (entry?.removalAnchor === pending.id && hasReceipt) {
       try {
-        if (!hasRetiredFolder(pending.id, stagePin(at, stageId))) heldStage(at, stageId, pending.id, true);
+        retired = hasRetiredFolder(pending.id, pin);
+        if (!retired) heldStage(at, stageId, pending.id, true);
         matches = true;
       } catch (error) {
         if (!(error instanceof OwnedFsError) || error.reason !== "changed") throw error;
       }
     }
     if (!matches) {
+      // An unfinished registration remains discoverable when stage ownership cannot be verified.
+      if (pending.registration !== undefined) return false;
       if (hasReceipt) await clearReceipt(at, receipt, signal);
       signal.throwIfAborted();
       delete at.file.stages[stageId]?.pendingRemoval;
@@ -838,6 +811,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       log.warn("deferred stage workspace removal dropped because its identity changed (run=%s, stage=%s)", at.file.runId, stageId);
       return true;
     }
+    if (pending.repo && pending.registration !== undefined && repository === "skip") return false;
     const repo = pending.repo && repository !== "skip";
     if (repo && at.file.kind === "git") {
       if (at.live === undefined) return false;
@@ -847,23 +821,24 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (pending.registration !== JSON.stringify(registration)) {
           throw new OwnedFsError("changed", "the registration has no matching removal receipt");
         }
-        ownRegistration(at, stageId, registration);
+        if (!retired || at.run.entryId(pending.name) === undefined) ownRegistration(at, stageId, registration);
       } else if (pending.registration !== undefined) {
         log.warn("the stage registration record is absent (run=%s, stage=%s)", at.file.runId, stageId);
       }
     }
     if (disposed) return true;
-    const pin = stagePin(at, stageId);
     await at.run.remove(pending.name, pending.id, "verify-reparse", signal, pin);
     signal.throwIfAborted();
     if (at.run.entryId(pending.name) !== undefined) {
       log.warn("a replacement stage workspace was left in place (run=%s, stage=%s)", at.file.runId, stageId);
+      if (pending.repo && pending.registration !== undefined) throw new OwnedFsError("changed", "the registration points at a folder the run did not make");
     }
     if (repo) await removeRegistration(at, stageId, signal);
     signal.throwIfAborted();
     delete at.file.stages[stageId];
     writeRunFile(at, at.file);
     await dropPin(pin.dir, pin.name, undefined, signal);
+    await clearCreationRecord(at, pending.name, signal);
     await clearReceipt(at, receipt, signal);
     return true;
   }
@@ -884,6 +859,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       }
       held.check();
       const added = await git.run(root, ["worktree", "add", "--detach", "--no-checkout", END_OF_OPTIONS, held.path, head], { drivers: [...drivers.config, ...ABSOLUTE_LINKS], requiresFloor: true }).catch(() => undefined);
+      removalAbort.signal.throwIfAborted();
       // Git requires an empty directory for add. Publish the pin as soon as it returns, before registration or checkout.
       await anchorStage(at, stage.id, held);
       writeRunFile(at, file);
@@ -913,6 +889,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       writeRunFile(at, file);
       return null;
     } catch (error) {
+      if (disposed) return "workspace-unavailable";
       try {
         await anchorStage(at, stage.id, held);
         writeRunFile(at, file);
@@ -1025,6 +1002,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         held = found.run.make(name);
         entry.dir = held.id;
         if (file.kind === "folder") await anchorStage(found, stage.id, held);
+        else recordCreation(found, name, held);
         writeRunFile(found, file);
       } catch {
         // An entry that got no folder names nothing: what may hold its name is not the run's.
@@ -1055,14 +1033,16 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
     const marker = stageMarkerOf(run.runId, stageId);
     const excludePaths = entry.removalAnchor === undefined ? undefined : [marker];
+    const ignorePathCase = excludePaths !== undefined && stage.entryId(marker.toUpperCase()) === stage.entryId(marker);
     if (excludePaths !== undefined) {
       // A marker committed by the stage would also enter the join through its history.
-      const markerHistory = await out(["log", "--full-history", "-m", "-1", "--no-show-signature", "--format=%H", `${entry.base}..HEAD`], { drivers, paths: excludePaths });
-      const markerInHead = await out(["ls-tree", "--name-only", "-z", "HEAD"], { drivers, paths: excludePaths, exact: true });
-      if (markerHistory !== "" || markerInHead !== "") return { ok: false, code: "workspace-unavailable" };
-      await out(["rm", "-f", "--cached", "--ignore-unmatch"], { drivers, paths: excludePaths });
+      const markerHistory = await out(["log", "--full-history", "-m", "-1", "--no-show-signature", "--format=%H", `${entry.base}..HEAD`], { drivers, paths: excludePaths, ignorePathCase });
+      const markerInHead = nul(await out(["ls-tree", "--name-only", "-z", "HEAD"], { drivers, exact: true }))
+        .some(path => (ignorePathCase ? path.toLowerCase() : path) === marker);
+      if (markerHistory !== "" || markerInHead) return { ok: false, code: "workspace-unavailable" };
+      await out(["rm", "-f", "--cached", "--ignore-unmatch"], { drivers, paths: excludePaths, ignorePathCase });
     }
-    await out(["add", "-A"], { drivers, excludePaths });
+    await out(["add", "-A"], { drivers, excludePaths, ignorePathCase });
     // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
     const staged = nul(await out(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"], { drivers, exact: true }));
     for (const paths of chunked(staged.filter(path => sensitive(join(dir, path))))) {
@@ -1080,7 +1060,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   }
 
   async function sealFolder(entry: StageEntry, stage: OwnedDir, marker?: string): Promise<{ ok: true } | { ok: false; code: Refusal }> {
-    const ignored = marker === undefined ? undefined : async (paths: readonly string[]) => new Set(paths.filter(path => path === marker));
+    const folds = marker !== undefined && stage.entryId(marker.toUpperCase()) === stage.entryId(marker);
+    const ignored = marker === undefined ? undefined : async (paths: readonly string[]) =>
+      new Set(paths.filter(path => (folds ? path.toLowerCase() : path) === marker));
     const listed = await listSeedFiles(stage.path, entry.outputs ?? ["**"], seedRules(ignored));
     if (!listed.ok) return listed;
     // A name the record cannot hold as a file's path would be hashed under another spelling and then make the whole record unreadable.
@@ -1442,7 +1424,14 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (entry.pendingRemoval !== undefined && hasRetiredFolder(entry.pendingRemoval.id, stagePin(at, stageId))) continue;
         if (at.run.entryId(name) === undefined) continue;
         const identity = stageOwnership(at, stageId, entry);
-        if (identity !== undefined && heldStage(at, stageId, identity, true) !== undefined) continue;
+        if (identity !== undefined) {
+          const stage = heldStage(at, stageId, identity, true);
+          if (stage !== undefined && (file.kind !== "git" || file.registrations[stageId] !== undefined || stage.entryId(".git") === undefined)) continue;
+        }
+        if (file.kind === "git" && !entry.ready && identity === undefined && entry.dir !== undefined) {
+          const candidate = at.run.child(name, entry.dir);
+          if (candidate?.list().length === 0 && hasCreationRecord(at, name, candidate)) continue;
+        }
       } catch { /* the workspace stays when any stage could not be verified */ }
       found.push({ field: `stages.${stageId}.dir`, side: "host" });
     }
@@ -1477,7 +1466,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
    * When it is the open project or its repository that is no longer what the record names, the run folder still goes, and nothing in
    * the repository is touched: its branch and worktree list stay as they are. What left the whole run as it is, or undefined.
    */
-  async function releaseIn(at: Held, stageIds: readonly string[] | "all", output: "keep" | "drop" = "keep", recover = false, replay?: WholeRemoval): Promise<Mismatch[] | undefined> {
+  async function releaseIn(at: Held, stageIds: readonly string[] | "all", output: "keep" | "drop" = "keep", recover = false, onVerified?: () => void, stillSelected?: () => Promise<boolean>): Promise<Mismatch[] | undefined> {
     const { file } = at;
     const { signal } = removalAbort;
     signal.throwIfAborted();
@@ -1485,123 +1474,122 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       for (const stageId of stageIds) if (file.stages[stageId] !== undefined) await removeStage(at, stageId);
       return undefined;
     }
+    // A superseded receipt carries no cleanup authority. Leave its targets and record for inspection.
+    if (file.wholeRemoval !== undefined) {
+      const left: Mismatch[] = [{ field: "removal targets", side: "unverified" }];
+      reportLeft(at, left);
+      return left;
+    }
     const mismatches = await preflight(at);
     signal.throwIfAborted();
     if (reportLeft(at, mismatches)) return mismatches;
     const repo = fields(mismatches, "repo") === "";
-    if (replay === undefined) {
-      const recorded = file.wholeRemoval;
-      if (recorded !== undefined && hasWholeReceipt(at, recorded)) {
-        if (!matchesWholeTargets(file, recorded)) {
-          log.warn("run workspace removal left unverified targets (run=%s)", file.runId);
-          return [{ field: "removal targets", side: "unverified" }];
-        }
-        if (recorded.output === "drop") output = "drop";
-        recover ||= recorded.recover;
-      }
-      if (repo && file.kind === "git" && file.joinDir !== undefined && file.registrations[JOIN_DIR] === undefined) {
-        await recordRegistration(at, JOIN_DIR, at.run.child(JOIN_DIR, file.joinDir), signal);
-      }
-      for (const [stageId, entry] of Object.entries(file.stages)) {
-        if (entry.pendingRemoval !== undefined) continue;
-        const identity = stageOwnership(at, stageId, entry);
-        if (identity === undefined) continue;
-        entry.removalAnchor = identity;
-        if (repo && file.kind === "git" && file.registrations[stageId] === undefined) {
-          await recordRegistration(at, stageId, at.run.child(stageDirName(stageId), identity), signal);
-        }
-      }
-      // Pin targets at the start of an authorized whole-run release, before any destructive effect.
-      // Active worktrees and retained output folders have no cleanup metadata inside them.
-      if (file.joinDir !== undefined && file.joinAnchor === undefined) {
-        file.joinAnchor = await at.run.child(JOIN_DIR, file.joinDir)?.anchor(stageMarkerOf(file.runId, JOIN_DIR), stagePin(at, JOIN_DIR));
-      }
-      if (output === "drop" && file.outDir !== undefined && file.outAnchor === undefined) {
-        file.outAnchor = await at.run.child(OUT_DIR, file.outDir)?.anchor(stageMarkerOf(file.runId, OUT_DIR), stagePin(at, OUT_DIR));
-      }
-      signal.throwIfAborted();
-      const removal = { output, recover, targets: wholeTargets(file) };
-      at.run.writeFileAtomic(wholeReceipt(output, recover), wholeReceiptText(at, removal));
-      file.wholeRemoval = removal;
-      try {
-        writeRunFile(at, file);
-      } catch (error) {
-        if (isCommittedAtomicWriteError(error)) schedulePendingRemovals(at);
-        throw error;
-      }
-    }
     if (!repo && firstReport(at, "repo", fields(mismatches, "repo"))) log.warn("a run's repository is left as it is: %s is not what its record names (run=%s)", fields(mismatches, "repo"), file.runId);
+    const folderName = file.kind === "git" ? JOIN_DIR : OUT_DIR;
+    const id = file.kind === "git" ? file.joinDir : file.outDir;
+    const anchor = file.kind === "git" ? file.joinAnchor : file.outAnchor;
+    const dropsFolder = file.kind === "git" || output === "drop";
+    const verifyFolder = (): boolean => {
+      if (anchor !== undefined || at.run.entryId(folderName) === undefined) return true;
+      const folder = id === undefined ? undefined : at.run.child(folderName, id);
+      return folder !== undefined && hasCreationRecord(at, folderName, folder);
+    };
+    if (dropsFolder && !verifyFolder()) {
+      const left: Mismatch[] = [{ field: folderName, side: "unverified" }];
+      reportLeft(at, left);
+      return left;
+    }
+    const removeFolder = async (): Promise<void> => {
+      if (!verifyFolder()) throw new OwnedFsError("changed", "the folder has no creation ownership record");
+      await at.run.remove(folderName, anchor ?? id, "verify-reparse", signal, anchor === undefined ? undefined : stagePin(at, folderName));
+      if (at.run.entryId(folderName) !== undefined) throw new OwnedFsError("changed", "a replacement run folder entry was left in place");
+    };
     try {
-      await finishWholeRelease(at, output, recover, repo, signal, replay !== undefined);
+      for (const stageId of Object.keys(file.stages)) await removeStage(at, stageId, repo);
+      await clearIgnoreFolders(at, signal);
+      if (file.kind === "git") {
+        if (repo && file.joinDir !== undefined && at.run.child(JOIN_DIR, file.joinDir)?.entryId(".git") !== undefined && file.registrations[JOIN_DIR] === undefined) {
+          return [{ field: "registrations._join", side: "unverified" }];
+        }
+        await removeFolder();
+        if (file.joinDir !== undefined) {
+          delete file.joinDir;
+          delete file.joinAnchor;
+          writeRunFile(at, file);
+        }
+        if (repo) {
+          await removeRegistration(at, JOIN_DIR, signal);
+          await deleteRunRefs(at, recover, signal);
+        }
+      }
+      if (file.kind === "folder") {
+        if (output === "keep" && at.run.entryId(OUT_DIR) !== undefined) return undefined;
+        await removeFolder();
+      }
+      await dropRepositoryPins(at, signal);
+      await finishRunFolder(at, signal, onVerified);
     } catch (error) {
-      schedulePendingRemovals(at);
+      scheduleContinuation(at, output, recover, onVerified, stillSelected);
       throw error;
     }
     return undefined;
   }
 
-  async function finishWholeRelease(at: Held, output: "keep" | "drop", recover: boolean, repo: boolean, signal: AbortSignal, replay: boolean): Promise<void> {
-    const { file } = at;
-    for (const [stageId, entry] of Object.entries(file.stages)) {
-      signal.throwIfAborted();
-      if (entry.pendingRemoval === undefined) await removeStage(at, stageId, repo, !replay);
-      else {
-        if (!await retryStageRemoval(at, stageId, entry.pendingRemoval, repo ? "verify" : "skip")) throw new Error("stage workspace removal is pending");
-        if (file.stages[stageId] !== undefined) throw new OwnedFsError("changed", "the pending stage could not be verified");
-      }
-    }
-    signal.throwIfAborted();
-    if (!replay) await clearIgnoreFolders(at, signal);
-    signal.throwIfAborted();
-    if (file.kind === "git") {
-      if (file.joinDir !== undefined) {
-        const pin = file.joinAnchor === undefined ? undefined : stagePin(at, JOIN_DIR);
-        await at.run.remove(JOIN_DIR, file.joinAnchor ?? file.joinDir, "verify-reparse", signal, pin);
-        signal.throwIfAborted();
-        if (at.run.entryId(JOIN_DIR) !== undefined) throw new OwnedFsError("changed", "a replacement integration folder was left in place");
-        delete file.joinDir;
-        delete file.joinAnchor;
-        writeRunFile(at, file);
-      }
-      if (repo) {
-        await removeRegistration(at, JOIN_DIR, signal);
-        await deleteRunRefs(at, recover, signal);
-      }
-    }
-    if (file.kind === "folder" && file.outDir !== undefined) {
-      if (output === "keep" && at.run.entryId(OUT_DIR) !== undefined) {
-        signal.throwIfAborted();
-        delete file.wholeRemoval;
-        writeRunFile(at, file);
-        await clearWholeReceipts(at, signal);
-        return;
-      }
-      if (output === "drop") {
-        const pin = file.outAnchor === undefined ? undefined : stagePin(at, OUT_DIR);
-        await at.run.remove(OUT_DIR, file.outAnchor ?? file.outDir, "verify-reparse", signal, pin);
-        signal.throwIfAborted();
-        if (at.run.entryId(OUT_DIR) !== undefined) throw new OwnedFsError("changed", "a replacement output folder was left in place");
-      }
-    }
+  const finalRecord = (root: string): string => `${basename(root)}.final.json`;
+
+  /** The sibling record survives retirement and authorizes only an empty-directory finalization. */
+  async function finishRunFolder(at: Held, signal: AbortSignal, onVerified?: () => void): Promise<void> {
+    const pin = runPin(at);
+    const slug = basename(at.runRoot);
+    const receipt = finalRecord(at.runRoot);
     await clearReceipt(at, `${RUN_FILE}.tmp`, signal);
-    await clearReceipt(at, RUN_FILE, signal);
-    const runMark = at.run.isFile(RUN_MARK) ? at.run.entryId(RUN_MARK) : undefined;
-    if (runMark !== undefined) await at.run.remove(RUN_MARK, runMark, "verify-reparse", signal);
-    await clearWholeReceipts(at, signal);
-    // The run's pins go with its record, those of registrations left in a repository too, and so does any pin a stop left that holds
-    // nothing. A pin whose anchor is still there stays: a stop before a record was written leaves it with the unrecorded run folder it
-    // pins, as that folder stays too. Only empty folders go from here on: the run folder, then the project folder while the levels above
-    // it are still the same.
-    try {
-      const own = `${basename(at.runRoot)}.`;
-      for (const name of at.project.list()) if (name.endsWith(".pin")) await dropPin(at.project, name, name.startsWith(own) ? "any" : undefined, signal);
-      await dropRepositoryPins(at, signal);
-      signal.throwIfAborted();
-      if (at.run.removeSelfIfEmpty()) at.project.removeSelfIfEmpty();
-      else log.warn("unverified entries were left in the run workspace (run=%s)", file.runId);
-    } catch (error) {
-      if (!signal.aborted) log.warn("run workspace metadata could not be removed (run=%s): %s", file.runId, (error as Error).message);
+    if (at.run.list().some(name => name !== RUN_MARK && name !== RUN_FILE)) {
+      throw new OwnedFsError("changed", "unverified entries were left in the run workspace");
     }
+    for (const name of at.project.list()) {
+      if (name !== pin.name && name.endsWith(".pin")) await dropPin(at.project, name, name.startsWith(`${slug}.`) ? "any" : undefined, signal);
+    }
+    for (const name of [JOIN_DIR, OUT_DIR]) await clearCreationRecord(at, name, signal);
+    at.project.writeFileAtomic(receipt, JSON.stringify(at.file));
+    await at.project.remove(slug, at.file.self, "verify-reparse", signal, { ...pin, preserve: RUN_FILE, emptyOnly: true });
+    await finishRetiredRun(at, signal, onVerified);
+  }
+
+  async function finishRetiredRun(at: Pick<Held, "runRoot" | "project" | "file">, signal: AbortSignal, onVerified?: () => void): Promise<void> {
+    const pin = runPin(at);
+    const slug = basename(at.runRoot);
+    if (hasRetiredFolder(at.file.self, pin)) {
+      await at.project.remove(slug, at.file.self, "verify-reparse", signal, { ...pin, preserve: RUN_FILE, emptyOnly: true });
+    }
+    if (at.project.entryId(slug) !== undefined) throw new OwnedFsError("changed", "the run folder still exists");
+    for (const name of at.project.list()) if (name.startsWith(`${slug}.`) && name.endsWith(".pin")) await dropPin(at.project, name, "any", signal);
+    // No repository is touched by finalization. Repository pins are handled by the caller with live context.
+    const receipt = finalRecord(at.runRoot);
+    const receiptId = at.project.entryId(receipt, "single-link-file");
+    if (receiptId !== undefined) await at.project.remove(receipt, receiptId, "verify-reparse", signal);
+    signal.throwIfAborted();
+    if (at.project.entryId(slug) === undefined) onVerified?.();
+    try { at.project.removeSelfIfEmpty(); } catch { /* the shared project folder can stay */ }
+  }
+
+  function scheduleContinuation(seen: Held, output: "keep" | "drop", recover: boolean, onVerified?: () => void, stillSelected?: () => Promise<boolean>): void {
+    const owner = ownerOf(seen.file);
+    removals.schedule(owner, () => serial(seen.file.runId, async () => {
+      if (disposed) return true;
+      const current = heldStill(seen);
+      if (current !== null) {
+        if (stillSelected !== undefined && !await stillSelected()) return true;
+        const left = await releaseIn(current, "all", output, recover, onVerified, stillSelected);
+        if (left?.some(item => item.side === "unverified") === true) return false;
+      } else if (seen.project.entryId(finalRecord(seen.runRoot)) !== undefined) {
+        await finishRetiredRun(seen, removalAbort.signal, onVerified);
+      }
+      return true;
+    }).catch((error: unknown) => {
+      if (disposed) return true;
+      log.warn("run workspace cleanup could not finish (run=%s): %s", seen.file.runId, (error as Error).message);
+      return false;
+    }), seen.live !== undefined);
   }
 
   const fields = (mismatches: readonly Mismatch[], side: Mismatch["side"]): string => mismatches.filter(entry => entry.side === side).map(entry => entry.field).join(", ");
@@ -1634,17 +1622,32 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
 
   const unreadable = new Set<string>();
 
+  type FinalizingRun = Pick<Held, "runRoot" | "project" | "file">;
+  function readFinalRecord(project: OwnedDir, name: string): FinalizingRun | undefined {
+    const slug = /^([a-f0-9]{12})\.final\.json$/u.exec(name)?.[1];
+    if (slug === undefined) return undefined;
+    const raw = exactText(project.readFile(name));
+    if (raw === undefined) return undefined;
+    const file: unknown = JSON.parse(raw);
+    const runRoot = join(project.path, slug);
+    if (!isWorkspaceRecord(file) || !recordFits(aveHome(), {
+      path: runRoot, id: file.self.split("+")[0] as NodeId, self: file.self,
+    }, { ...file, registrations: {} })) return undefined;
+    return { runRoot, project, file };
+  }
+
   /** Every run folder that holds its own record. A folder without one was not made by a run the host can name; it is left alone.
    * `whole`: every level under `worktrees` was listed, but for the files found where a folder would be: a file holds no run. `unread`: the names of the run folders that hold no record the host reads, in
    * lower case as a run's own name is, since a volume that folds case finds a run's folder under any spelling of it; a run that is
    * not among `runs` has no folder when its name is not among these either. */
-  function recordedRuns(warnUnreadable = true): { runs: Held[]; whole: boolean; unread: Set<string> } {
+  function recordedRuns(warnUnreadable = true): { runs: Held[]; finalizing: FinalizingRun[]; whole: boolean; unread: Set<string> } {
     const found: Held[] = [];
+    const finalizing: FinalizingRun[] = [];
     const unread = new Set<string>();
     let whole = true;
     try {
       const base = holdDir(aveHome()).existing(WORKTREES_DIR);
-      if (base === undefined) return { runs: found, whole, unread };
+      if (base === undefined) return { runs: found, finalizing, whole, unread };
       for (const name of base.list()) {
         try {
           // A file where a project's folder would be holds no run.
@@ -1653,6 +1656,16 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           // Gone since it was listed: what it held is not known.
           if (project === undefined) { whole = false; continue; }
           for (const slug of project.list()) {
+            const retired = /^([a-f0-9]{12})\.pin\.retired$/iu.exec(slug)?.[1];
+            if (retired !== undefined) { unread.add(retired.toLowerCase()); continue; }
+            if (/^[a-f0-9]{12}\.final\.json$/iu.test(slug)) {
+              unread.add(slug.slice(0, 12).toLowerCase());
+              try {
+                const final = readFinalRecord(project, slug);
+                if (final !== undefined && project.entryId(basename(final.runRoot)) === undefined) finalizing.push(final);
+              } catch { /* a receipt that could not be verified keeps its recovery row */ }
+              continue;
+            }
             let run: OwnedDir | undefined;
             try {
               // So does a file where a run's folder would be.
@@ -1683,7 +1696,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       // A `worktrees` that is no real directory, or cannot be listed, may hold any run's folder.
       whole = false;
     }
-    return { runs: found, whole, unread };
+    return { runs: found, finalizing, whole, unread };
   }
 
   /** Inside the run's queue, a run folder seen earlier: the same directories holding the same owner's record, as it reads now. Null for
@@ -1701,11 +1714,12 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
    * project again: with none it would report as a second fault what is the first one still. The run folder itself is still checked. */
   const leftWhole = new Map<string, { owner: string; root: RemovedRunProject | undefined }>();
   /** Takes the whole run apart, and remembers the one that was left whole. */
-  async function dropWhole(current: Held, root: RemovedRunProject | undefined, live: string | undefined, output: "keep" | "drop", recover = false): Promise<void> {
+  async function dropWhole(current: Held, root: RemovedRunProject | undefined, live: string | undefined, output: "keep" | "drop", recover = false, onVerified?: () => void): Promise<void> {
     leftWhole.delete(current.runRoot);
     const at = { ...current, ...liveOf(current.file, live) };
     if (at.live !== undefined) schedulePendingRemovals(at);
-    const left = await releaseIn(at, "all", output, recover);
+    const stillSelected = output === "drop" && !recover ? () => removableNow(at.file) : undefined;
+    const left = await releaseIn(at, "all", output, recover, onVerified, stillSelected);
     if (root !== undefined && left?.every(entry => entry.side === "unverified") === true) leftWhole.set(current.runRoot, { owner: ownerOf(current.file), root });
   }
 
@@ -1758,7 +1772,14 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const active = new Set(activeRunIds);
     // What a stop between a record's removal and the discard left behind goes here; an answer that could not be had keeps it.
     const selected = await options.removable?.().catch(() => undefined);
-    for (const seen of recordedRuns().runs) {
+    const listed = recordedRuns();
+    for (const final of listed.finalizing) {
+      if (active.has(final.file.runId)) continue;
+      await serial(final.file.runId, () => finishRetiredRun(final, removalAbort.signal)).catch((error: unknown) => {
+        log.warn("run workspace finalization could not finish (run=%s): %s", final.file.runId, (error as Error).message);
+      });
+    }
+    for (const seen of listed.runs) {
       const { runId, itemId } = seen.file;
       const live = liveOf(seen.file, projects?.get(runId));
       if (live.live !== undefined) schedulePendingRemovals({ ...seen, ...live });
@@ -1776,9 +1797,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const output = requested !== undefined || (selected?.({ runId, itemId }) === true && await removableNow({ runId, itemId }).catch(() => false)) ? "drop" : "keep";
         const current = heldStill(seen);
         if (current !== null) {
-          if (requested !== undefined && recovery !== undefined) verifiedRecovery.set(ownerOf(current.file), () => recovery.onVerified(runId));
-          await dropWhole(current, undefined, requested?.projectRoot ?? projects?.get(runId), output, requested !== undefined);
-          verifiedRecovery.delete(ownerOf(current.file));
+          await dropWhole(current, undefined, requested?.projectRoot ?? projects?.get(runId), output, requested !== undefined,
+            requested === undefined ? undefined : () => recovery?.onVerified(runId));
         }
       }).catch((error: unknown) => {
         if (requested !== undefined) log.warn("provisional workspace cleanup could not finish (run=%s): %s", runId, (error as Error).message);
@@ -1807,7 +1827,6 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       removalAbort.abort();
       clearTimeout(startup);
       removals.dispose();
-      verifiedRecovery.clear();
     },
   };
 }

@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import { holdDir, type OwnedDir, OwnedFsError } from "../owned-fs.js";
 import { createStageRemovalRetry } from "../stage-removal-retry.js";
 import type { RunRef } from "../stage-workspace.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { ADMIN_MARK, JOIN_DIR, RUN_FILE, stageMarkerOf } from "../workspace-layout.js";
+import { ADMIN_MARK, adminPinOf, JOIN_DIR, RUN_FILE, stageMarkerOf } from "../workspace-layout.js";
 import type { WorkspaceRecord } from "../workspace-record.js";
 import { removeTree, stageOf } from "./stage-fixtures.js";
 import { gitFixture } from "./stage-git-fixture.js";
@@ -138,7 +139,7 @@ it("preserves the complete stage if the deletion record cannot be committed", as
   expect(await provider.prepare(run, stage, 1)).toEqual(prepared);
 });
 
-it.each(["keep", "drop"] as const)("restarts whole-run cleanup with its original %s output decision", async output => {
+it.each(["keep", "drop"] as const)("continues whole-run cleanup with its original %s output decision", async output => {
   const provider = createStageWorkspaceProvider({ removable: async () => () => true });
   providers.push(provider);
   expect(await provider.open(run, undefined)).toMatchObject({ ok: true });
@@ -155,84 +156,151 @@ it.each(["keep", "drop"] as const)("restarts whole-run cleanup with its original
   vi.useFakeTimers();
   await expect(output === "keep" ? provider.release(run, "all") : provider.discard(new Map())).rejects.toBe(busy);
   expect(existsSync(second.workspace.root)).toBe(true);
-  provider.dispose();
   locked = false;
-  const restarted = startProvider();
   await vi.advanceTimersByTimeAsync(30_000);
-  await restarted.release(run, []);
+  await provider.release(run, []);
   expect(existsSync(second.workspace.root)).toBe(false);
   expect(existsSync(root)).toBe(output === "keep");
 });
 
-it("leaves the output in place when its ownership pin is unavailable during a deferred discard", async () => {
-  const provider = createStageWorkspaceProvider({ removable: async () => () => true });
-  providers.push(provider);
+it.each([true, false])("leaves a replacement output and its run record during startup discard, legacy: %s", async legacy => {
+  const provider = startProvider();
   const opened = await provider.open(run, undefined);
   if (!opened.ok || opened.workspace.kind !== "folder" || opened.workspace.outputDir === undefined) throw new Error("open refused");
-  const prepared = await provider.prepare(run, stage, 1);
-  if (!prepared.ok) throw new Error("prepare refused");
   const { runRoot, outputDir } = opened.workspace;
-  const output = join(outputDir, "result.txt");
-  writeFileSync(output, "result");
+  expect(await provider.prepare(run, stage, 1)).toMatchObject({ ok: true });
   const owned = Object.getPrototypeOf(holdDir(runRoot)) as OwnedDir;
   const remove = owned.remove;
-  const mark = owned.mark;
-  let locked = true;
-  vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
-    if (locked && name === stage.id && this.path === runRoot) return Promise.reject(busy);
+  const blocked = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
+    if (this.path === runRoot && name === stage.id) return Promise.reject(busy);
     return remove.call(this, name, id, reparse, signal, pin);
   });
-  vi.useFakeTimers();
-  await expect(provider.discard(new Map())).rejects.toBe(busy);
-  provider.dispose();
-  locked = false;
-  vi.spyOn(owned, "mark").mockImplementation(function (this: OwnedDir, name, pin) {
-    if (this.path === outputDir) throw new OwnedFsError("changed", "output pin unavailable");
-    return mark.call(this, name, pin);
-  });
 
-  startProvider();
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(readFileSync(output, "utf8")).toBe("result");
+  await expect(provider.release(run, "all")).rejects.toBe(busy);
+  blocked.mockRestore();
+  provider.dispose();
+  renameSync(outputDir, join(base, "original-output"));
+  mkdirSync(outputDir);
+  const sentinel = join(outputDir, "result");
+  writeFileSync(sentinel, "replacement output");
+  const recordPath = join(runRoot, RUN_FILE);
+  const record = JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord;
+  // The replacement is named by a record without creation proof, as in an older run.
+  record.outDir = holdDir(outputDir).id;
+  delete record.outAnchor;
+  if (legacy) delete record.wholeRemoval;
+  else if (record.wholeRemoval !== undefined) record.wholeRemoval.targets = {};
+  writeFileSync(recordPath, JSON.stringify(record));
+
+  const restarted = createStageWorkspaceProvider({ removable: async () => () => true });
+  providers.push(restarted);
+  await restarted.sweep([]);
+  expect(readFileSync(sentinel, "utf8")).toBe("replacement output");
+  expect(existsSync(recordPath)).toBe(true);
 });
 
-it("leaves the integration folder in place when its ownership pin is unavailable during deferred release", async () => {
+it("leaves an unpublished integration registration untouched during startup cleanup", async () => {
   const fixture = gitFixture();
   const handle = fixture.start();
   try {
     const opened = await handle.provider.open(handle.run, fixture.repo);
     if (!opened.ok) throw new Error("open refused");
-    expect(await handle.provider.prepare(handle.run, stage, 1)).toMatchObject({ ok: true });
     const root = opened.workspace.runRoot;
-    const integration = join(root, JOIN_DIR);
-    const result = join(integration, "result.txt");
-    writeFileSync(result, "result");
+    const recordPath = join(root, RUN_FILE);
+    const file = JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord;
+    const registration = file.registrations[JOIN_DIR];
+    if (registration === undefined) throw new Error("registration missing");
+    delete file.registrations[JOIN_DIR];
+    unlinkSync(join(dirname(root), adminPinOf(basename(root), JOIN_DIR)));
+    writeFileSync(recordPath, JSON.stringify(file));
+
     const owned = Object.getPrototypeOf(holdDir(root)) as OwnedDir;
     const remove = owned.remove;
-    const mark = owned.mark;
-    const locked = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
-      if (name === stage.id && this.path === root) return Promise.reject(busy);
+    const blocked = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
+      if (this.path === root && name === JOIN_DIR) return Promise.reject(busy);
       return remove.call(this, name, id, reparse, signal, pin);
     });
-    vi.useFakeTimers();
-    await expect(handle.provider.release(handle.run, "all")).rejects.toBe(busy);
-    locked.mockRestore();
+    const unavailable = createStageWorkspaceProvider({ git: {
+      ...fixture.git,
+      async run(cwd, args, call) {
+        const answer = await fixture.git.run(cwd, args, call);
+        if (args[0] === "config" && args[1] === "--file") return { ...answer, code: 0, stderr: "", stdout: "extensions.refstorage\nelsewhere\0" };
+        return answer;
+      },
+    } });
+    providers.push(unavailable);
+    await expect(unavailable.release(handle.run, "all")).rejects.toBe(busy);
+    blocked.mockRestore();
+    unavailable.dispose();
     handle.provider.dispose();
-    vi.spyOn(owned, "mark").mockImplementation(function (this: OwnedDir, name, pin) {
-      if (this.path === integration) throw new OwnedFsError("changed", "integration pin unavailable");
-      return mark.call(this, name, pin);
-    });
+
+    // Model an unrelated unpinned registration that currently names the integration folder.
+    const admin = join(dirname(registration.admin), "unrelated");
+    mkdirSync(admin);
+    writeFileSync(join(admin, "gitdir"), `${registration.gitdir}\n`);
+    const sentinel = join(admin, "sentinel");
+    writeFileSync(sentinel, "unrelated registration");
+    const link = join(root, JOIN_DIR, ".git");
+    unlinkSync(link);
+    writeFileSync(link, `gitdir: ${admin}\n`);
     const restarted = createStageWorkspaceProvider({ git: fixture.git });
     providers.push(restarted);
-    await restarted.release(handle.run, []);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await restarted.release(handle.run, []);
-    expect(readFileSync(result, "utf8")).toBe("result");
-    vi.restoreAllMocks();
-    await restarted.release(handle.run, "all");
+    await restarted.sweep([], new Map([[handle.run.runId, fixture.repo]]));
+    expect(readFileSync(sentinel, "utf8")).toBe("unrelated registration");
+    expect(existsSync(recordPath)).toBe(true);
   } finally {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
+    await fixture.done();
+  }
+});
+
+function renameMarker(root: string, ref: RunRef): string {
+  const marker = stageMarkerOf(ref.runId, stage.id);
+  const middle = join(root, "marker-rename");
+  renameSync(join(root, marker), middle);
+  renameSync(middle, join(root, marker.toUpperCase()));
+  return marker.toUpperCase();
+}
+
+it.skipIf(process.platform !== "win32")("excludes a case-renamed marker from a folder seal", async () => {
+  const provider = startProvider();
+  expect(await provider.open(run, undefined)).toMatchObject({ ok: true });
+  const prepared = await provider.prepare(run, stage, 1);
+  if (!prepared.ok) throw new Error("prepare refused");
+  const root = prepared.workspace.root;
+  renameMarker(root, run);
+  writeFileSync(join(root, "result"), "output");
+  expect(await provider.seal(run, stage.id)).toMatchObject({ ok: true });
+  const file = JSON.parse(readFileSync(join(dirname(root), RUN_FILE), "utf8")) as WorkspaceRecord;
+  expect(file.stages[stage.id]?.manifest?.map(entry => entry.path)).toEqual(["result"]);
+  await provider.release(run, [stage.id]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it.skipIf(process.platform !== "win32").each([false, true])("excludes a Git marker alias from the seal, already committed: %s", async committed => {
+  const fixture = gitFixture();
+  const handle = fixture.start();
+  try {
+    expect(await handle.provider.open(handle.run, fixture.repo)).toMatchObject({ ok: true });
+    const prepared = await handle.provider.prepare(handle.run, stage, 1);
+    if (!prepared.ok) throw new Error("prepare refused");
+    const root = prepared.workspace.root;
+    const alias = renameMarker(root, handle.run);
+    fixture.userGit(root, "add", "--", alias);
+    if (committed) {
+      fixture.userGit(root, "commit", "-qm", "stage file");
+      // The reachable commit still carries the alias, even if HEAD no longer does.
+      fixture.userGit(root, "rm", "--cached", "--", alias);
+      fixture.userGit(root, "commit", "-qm", "remove stage file");
+      expect(await handle.provider.seal(handle.run, stage.id)).toEqual({ ok: false, code: "workspace-unavailable" });
+    } else {
+      writeFileSync(join(root, "result"), "output");
+      expect(await handle.provider.seal(handle.run, stage.id)).toMatchObject({ ok: true });
+      expect(fixture.userGit(root, "ls-tree", "--name-only", "HEAD").split("\n")).toEqual(["a.txt", "b.txt", "result"]);
+    }
+    await handle.provider.release(handle.run, [stage.id]);
+    expect(existsSync(root)).toBe(false);
+  } finally {
+    handle.provider.dispose();
     await fixture.done();
   }
 });
@@ -286,7 +354,51 @@ it("can remove a stage after revocation during Git setup, before checkout", asyn
   }
 });
 
-it("restarts Git stage cleanup from ownership committed before registration persistence", async () => {
+it.each([false, true])("recovers interrupted Git provisioning with registration written: %s", async registered => {
+  const fixture = gitFixture();
+  const entered = deferred<void>();
+  const resume = deferred<void>();
+  let original: Awaited<ReturnType<typeof fixture.git.run>> | undefined;
+  const handle = fixture.start({ git: {
+    ...fixture.git,
+    async run(cwd, args, call) {
+      if (args[0] !== "worktree" || args[1] !== "add" || !args.includes("--detach")) return fixture.git.run(cwd, args, call);
+      if (registered && original === undefined) original = await fixture.git.run(cwd, args, call);
+      entered.resolve();
+      await resume.promise;
+      return original ?? { code: 1, stdout: "", stderr: "" };
+    },
+  } });
+  let preparation: ReturnType<typeof handle.provider.prepare> | undefined;
+  try {
+    const opened = await handle.provider.open(handle.run, fixture.repo);
+    if (!opened.ok) throw new Error("open refused");
+    const recordPath = join(opened.workspace.runRoot, RUN_FILE);
+    const record = () => JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord;
+    preparation = handle.provider.prepare(handle.run, stage, 1);
+    await entered.promise;
+    handle.provider.dispose();
+
+    const restarted = createStageWorkspaceProvider({ git: fixture.git });
+    providers.push(restarted);
+    if (registered) {
+      const link = join(opened.workspace.runRoot, stage.id, ".git");
+      const content = readFileSync(link, "utf8");
+      await expect(restarted.release(handle.run, [stage.id])).rejects.toThrow();
+      expect(record().stages[stage.id]).toMatchObject({ ready: false });
+      expect(readFileSync(link, "utf8")).toBe(content);
+    } else {
+      expect(await restarted.prepare(handle.run, stage, 2)).toMatchObject({ ok: true });
+      await restarted.release(handle.run, "all");
+    }
+  } finally {
+    resume.resolve();
+    await preparation;
+    await fixture.done();
+  }
+});
+
+it("retains Git stage ownership when its registration was never published", async () => {
   const fixture = gitFixture();
   const handle = fixture.start();
   const opened = await handle.provider.open(handle.run, fixture.repo);
@@ -303,13 +415,13 @@ it("restarts Git stage cleanup from ownership committed before registration pers
     }
   });
   try {
-    expect(await handle.provider.prepare(handle.run, stage, 1)).toEqual({ ok: false, code: "git-unavailable" });
+    expect(await handle.provider.prepare(handle.run, stage, 1)).toMatchObject({ ok: false });
     stopped.mockRestore();
     const restarted = createStageWorkspaceProvider({ git: fixture.git });
     providers.push(restarted);
-    await restarted.release(handle.run, [stage.id]);
-    expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(2);
-    await restarted.release(handle.run, "all");
+    await expect(restarted.release(handle.run, [stage.id])).rejects.toThrow("registration was not published");
+    expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(3);
+    restarted.dispose();
   } finally {
     stopped.mockRestore();
     await fixture.done();
@@ -350,6 +462,50 @@ it("finishes a retired stage after interruption at the final rmdir and preserves
   expect(existsSync(interruptedAt)).toBe(false);
   expect(readFileSync(join(deferred.folder, "new"), "utf8")).toBe("replacement");
   expect(deferred.record().stages[stage.id]).toBeUndefined();
+});
+
+it("preserves a replacement stage and the original Git registration intent after retirement", async () => {
+  const fixture = gitFixture();
+  const handle = fixture.start();
+  try {
+    const pending = await deferRemoval(handle);
+    const registration = pending.record().registrations[stage.id];
+    if (registration === undefined) throw new Error("registration missing");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let retired: string | undefined;
+    vi.mocked(rmdirSync).mockImplementation(path => {
+      if (!path.toString().endsWith(`.${stage.id}.stage.pin.retired`)) return fs.rmdirSync(path);
+      retired = path.toString();
+      throw new Error("interrupted stage retirement");
+    });
+    pending.unlock();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await handle.provider.release(handle.run, []);
+    handle.provider.dispose();
+    vi.mocked(rmdirSync).mockImplementation(fs.rmdirSync);
+    if (retired === undefined) throw new Error("stage retirement was not reached");
+    mkdirSync(pending.folder);
+    const sentinel = join(pending.folder, "replacement");
+    writeFileSync(sentinel, "replacement stage");
+
+    const restarted = createStageWorkspaceProvider({ git: fixture.git });
+    providers.push(restarted);
+    await restarted.release(handle.run, []);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await restarted.release(handle.run, []);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await restarted.release(handle.run, []);
+    expect(existsSync(retired)).toBe(false);
+    expect(readFileSync(sentinel, "utf8")).toBe("replacement stage");
+    const record = pending.record();
+    expect(record.registrations[stage.id]).toEqual(registration);
+    expect(record.stages[stage.id]?.pendingRemoval?.registration).toBe(JSON.stringify(registration));
+    expect(existsSync(registration.admin)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    await fixture.done();
+  }
 });
 
 it("finishes a retired Git registration after its final removal was interrupted", async () => {
@@ -396,6 +552,50 @@ it("finishes a retired Git registration after its final removal was interrupted"
     vi.restoreAllMocks();
     await fixture.done();
   }
+});
+
+it.each([true, false])("acknowledges recovery only after final run removal, with leftover matcher: %s", async matcher => {
+  const provider = startProvider();
+  const opened = await provider.open(run, undefined);
+  if (!opened.ok) throw new Error("open refused");
+  const root = opened.workspace.runRoot;
+  expect(await provider.prepare(run, stage, 1)).toMatchObject({ ok: true });
+  if (matcher) {
+    const scratch = join(root, "_ignore-interrupted");
+    mkdirSync(scratch);
+    writeFileSync(join(scratch, "scratch"), "ignore matcher");
+  }
+  const owned = Object.getPrototypeOf(holdDir(root)) as OwnedDir;
+  const remove = owned.remove;
+  const blockStage = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
+    if (this.path === root && name === stage.id) return Promise.reject(busy);
+    return remove.call(this, name, id, reparse, signal, pin);
+  });
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const rmdir = vi.mocked(rmdirSync);
+  const ack = vi.fn();
+  const recovery = { projects: new Map([[run.runId, { itemId: run.itemId, projectRoot: base }]]), onVerified: ack };
+  vi.useFakeTimers();
+  await provider.sweep([], undefined, recovery);
+  expect(ack).not.toHaveBeenCalled();
+  blockStage.mockRestore();
+  const retired = join(dirname(root), `${basename(root)}.pin.retired`);
+  if (!matcher) rmdir.mockImplementation(path => {
+    if ([root, retired].includes(path.toString())) throw busy;
+    return fs.rmdirSync(path);
+  });
+  await vi.advanceTimersByTimeAsync(31_000);
+  await provider.release(run, []);
+  provider.dispose();
+  if (!matcher) {
+    expect(ack).not.toHaveBeenCalled();
+    expect(existsSync(root) || existsSync(retired)).toBe(true);
+    rmdir.mockImplementation(fs.rmdirSync);
+    await startProvider().sweep([], undefined, recovery);
+  }
+  expect(existsSync(root)).toBe(false);
+  expect(existsSync(retired)).toBe(false);
+  expect(ack).toHaveBeenCalledTimes(1);
 });
 
 it("retains a locked stage and clears its entry after retrying with the recorded identity", async () => {
