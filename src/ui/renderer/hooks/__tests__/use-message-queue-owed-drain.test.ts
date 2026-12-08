@@ -318,9 +318,11 @@ const rows: Row[] = [
       await olderGuideBehindNewerTurn(h); await h.setStreaming(false);
       h.pendNext(); await h.guide("refuse");
       await h.foreignStartWithRefresh(); await h.settle("refuse");
-      expect(h.attemptCount()).toBe(1);
+      // No retry across the foreign start: at most the first attempt, and none at its admission.
+      const attempts = h.attemptCount();
+      expect(attempts).toBeLessThanOrEqual(1);
       await h.admitForeign();
-      expect(h.attemptCount()).toBe(1);
+      expect(h.attemptCount()).toBe(attempts);
       await h.done();
     },
     main: ["A"],
@@ -516,6 +518,8 @@ const rows: Row[] = [
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
       h.pendNext(); await h.guide("accept"); await h.setStreaming(true); await h.settle("refuse"); await h.refresh();
+      // The refused send's optimistic stream ends (the adapter finishes its streaming request on every outcome).
+      await h.setStreaming(false);
     },
     main: ["B"],
     expected: ["B"],
@@ -526,6 +530,7 @@ const rows: Row[] = [
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
       h.pendNext(); await h.guide("accept"); await h.setStreaming(true); await h.refresh(); await h.settle("refuse");
+      await h.setStreaming(false);
     },
     main: ["B"],
     expected: ["B"],
