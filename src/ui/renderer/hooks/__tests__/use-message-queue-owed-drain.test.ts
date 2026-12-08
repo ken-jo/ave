@@ -32,6 +32,8 @@ function makeHarness() {
   const guides: { text: string; resolve: (value: GuideResult) => void; reject: (reason: Error) => void; settled: boolean }[] = [];
   let mounted = true;
   const marks: Record<string, number> = {};
+  /** Rows the user removed from the queue; they are neither sent nor lost. */
+  const removed = new Set<string>();
   let blocked = false;
   let streaming = true;
   let sessionId = "session";
@@ -169,6 +171,13 @@ function makeHarness() {
     setStreaming: (on: boolean) => step(() => { streaming = on; render(); }),
     /** A send outside the queue reaches its optimistic streaming state, committed with a fresh send callback. */
     foreignStartWithRefresh: () => step(() => { streaming = true; onAsk = makeOnAsk(); render(); }),
+    /** The stream falls in a render that also carries a fresh send callback. */
+    streamFallWithRefresh: () => step(() => { streaming = false; onAsk = makeOnAsk(); render(); }),
+    /** The user removes `key` from the queue. */
+    removeRow: (key: string) => step(() => {
+      const item = store().getItems().find((entry) => entry.text === rows.get(key));
+      if (item) { removed.add(key); store().remove(item.id); }
+    }),
     attemptCount: () => attempts.length,
     /** Records the attempt count under `name`; rows assert marks on this branch only, not on main's floor replay. */
     mark: (name: string) => { marks[name] = attempts.length; },
@@ -191,7 +200,7 @@ function makeHarness() {
         const text = rows.get(key) ?? "";
         const sent = delivered.some((entry) => entry.split("+").includes(key));
         const kept = items.some((item) => item.text === text);
-        if (!sent && !kept && !guided.has(key) && rowSession.get(key) === sessionId) violations.push(`row ${key} lost`);
+        if (!sent && !kept && !guided.has(key) && !removed.has(key) && rowSession.get(key) === sessionId) violations.push(`row ${key} lost`);
         if (sent && items.some((item) => item.text === text && item.handedOffAs !== undefined)) violations.push(`row ${key} sent after guide hand-off`);
       }
       const pending = store().getPending().map((item) => label(item.text)).sort();
@@ -417,6 +426,39 @@ const rows: Row[] = [
     main: ["B"],
     expected: ["B"],
     pending: [],
+  },
+  // rv5 review P2: a foreign request holds the turn across the refused queue request's own stream teardown.
+  {
+    name: "older guide refusal after B is removed: no dispatch across a pending foreign start",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.removeRow("B"); await h.streamFallWithRefresh();
+      h.pendNext(); await h.guide("refuse");
+      h.mark("settled");
+      await h.foreignStartWithRefresh(); await h.settle("refuse"); await h.setStreaming(false);
+      h.mark("beforeAdmission");
+      await h.admitForeign(); await h.done();
+    },
+    main: ["A"],
+    expected: ["A"],
+    pending: [],
+    marks: { settled: 0, beforeAdmission: 0 },
+  },
+  {
+    name: "older guide accept with B retained: foreign start pending across the refused send's fall",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.streamFallWithRefresh();
+      h.pendNext(); await h.guide("accept");
+      h.mark("settled");
+      h.pendNext(); await h.foreignStartWithRefresh();
+      h.pendNext(); await h.settle("refuse");
+      await h.setStreaming(false); await h.settle("refuse");
+      h.mark("beforeAdmission");
+      await h.admitForeign(); await h.done();
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+    marks: { settled: 1, beforeAdmission: 2 },
   },
   // rv1 review P2-3: B's own turn ends, a different turn is admitted and C queued, then B's adapter accepts.
   {
