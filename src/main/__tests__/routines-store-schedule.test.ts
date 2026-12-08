@@ -438,6 +438,7 @@ describe("RoutinesStore — 대화에 연결", () => {
     writeFileSync(file, JSON.stringify(persisted));
     await store.load();
     const relinked = await store.edit(oneShot.id, { targetSessionId: "3d6a4adc-4ac3-43f4-a05a-2238f5eec649" });
+    expect(relinked?.oneShotSlotConsumed).toBe(true);
     expect(relinked?.orphanedAt).toBeUndefined();
     expect(relinked?.targetSessionId).toBe("3d6a4adc-4ac3-43f4-a05a-2238f5eec649");
     const unlinked = await store.edit(daily.id, { targetSessionId: null });

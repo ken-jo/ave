@@ -1,6 +1,6 @@
 // Cron schedules use wall-clock evaluation rather than advancing a stored timestamp; deduplicate each routine per minute.
 import type { RoutineFireOptions, RoutinesStore, RoutineRecord, TemplateRoutineFire } from "./routines-store.js";
-import { isMissedWhilePaused, isOneShotSlotConsumed } from "../routines/schedule-advance.js";
+import { isOneShotSpent } from "../routines/schedule-advance.js";
 import { matchesCron } from "../routines/cron-evaluator.js";
 import { createLogger } from "../lib/logger.js";
 const log = createLogger("ave");
@@ -128,8 +128,7 @@ onNotification(handler: NotificationHandler): () => void {
     if (!schedule) return false;
 
     const repeat = schedule.repeat;
-    if (isOneShotSlotConsumed(routine)) return false;
-    if (isMissedWhilePaused(routine)) return false;
+    if (isOneShotSpent(routine, now.getTime())) return false;
 
     // Cron expression: match current minute using persistent dedup key.
     if (repeat?.kind === "cron") {

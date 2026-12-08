@@ -3,11 +3,49 @@ import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
 import { join } from "node:path";
 import { RoutinesScheduler } from "../routines-scheduler.js";
-import { RoutinesStore } from "../routines-store.js";
+import { MAX_LLM_SESSION_ROUTINES, RoutinesStore } from "../routines-store.js";
 import { listRoutineOccurrences } from "../../routines/occurrences.js";
 import { futureIso, tempRoutinesStore, pastIso } from "./routines-fixture.js";
 
 describe("RoutinesScheduler — llm-session dispatch", () => {
+  it.each(["resume", "admission"] as const)(
+    "keeps a missed one-shot spent after a backward clock change following %s",
+    (first) => withRoutinesStore(async ({ store, dir }) => {
+      const start = Date.now();
+      const slot = start + 60_000;
+      const at = new Date(slot).toISOString();
+      const input = { ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Briefing" } as const;
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(start);
+        const oneShot = await store.add({ ...input, schedule: { at } });
+        await store.pause(oneShot.id, "user");
+        const addDaily = () => store.add({ ...input, schedule: { at, repeat: { kind: "daily" } } });
+        for (let i = 1; i < MAX_LLM_SESSION_ROUTINES; i++) await addDaily();
+
+        vi.setSystemTime(slot + 60_000);
+        if (first === "resume") await store.resume(oneShot.id);
+        await addDaily();
+        const reloaded = new RoutinesStore(join(dir, "routines.json"));
+        await reloaded.load();
+        vi.setSystemTime(start);
+        await reloaded.pause(oneShot.id, "user");
+        const resumed = await reloaded.resume(oneShot.id);
+        vi.setSystemTime(slot + 60_000);
+
+        const scheduler = new RoutinesScheduler(reloaded, async () => []);
+        const fired: string[] = [];
+        scheduler.onLlmSession(({ routine }) => fired.push(routine.id));
+        await scheduler.checkAndFire();
+        expect(fired).not.toContain(oneShot.id);
+        expect(fired).toHaveLength(MAX_LLM_SESSION_ROUTINES);
+        expect(resumed).toMatchObject({ oneShotSlotConsumed: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    })(),
+  );
+
   it("fires onLlmSession handler when llm-session routine is due", withRoutinesStore(async ({ store }) => {
     await store.add({ ...TEST_OWNER,
       trigger: "schedule",

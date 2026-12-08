@@ -409,6 +409,29 @@ describe("RoutinesStore v2 — LLM session sub-cap", () => {
     }
   }
 
+  it("releases a paused one-shot's slot at its due time, before resume", withRoutinesStore(async ({ store }) => {
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(start);
+      const at = futureIso();
+      const oneShot = await store.add({ ...llmInput, schedule: { at } });
+      await store.pause(oneShot.id, "user");
+      await addRecurringRoutines(store, MAX_LLM_SESSION_ROUTINES - 1);
+      const replacement = { ...llmInput, schedule: { at: futureIso(180_000) } };
+      await expect(store.add(replacement)).rejects.toThrow(/LLM session routine cap/);
+
+      vi.setSystemTime(Date.parse(at));
+      await expect(store.add(replacement)).resolves.toBeDefined();
+      const resumed = await store.resume(oneShot.id);
+      expect(resumed).toMatchObject({ oneShotSlotConsumed: true });
+      expect(resumed?.lastFiredAt).toBeUndefined();
+      expect(await store.markFired(oneShot.id, [], { scheduled: true })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  }));
+
   it.each(["failed", "missed"] as const)(
     "re-arms a %s one-shot only when a slot is available",
     (outcome) => withRoutinesStore(async ({ store, dir }) => {
@@ -420,7 +443,7 @@ describe("RoutinesStore v2 — LLM session sub-cap", () => {
         await store.recordRunOutcome(oneShot.id, fired.lastFiredAt, { ok: false, kind: "error", reason: "briefing failed" });
       } else {
         await store.pause(oneShot.id, "user");
-        await store.resume(oneShot.id);
+        await expect(store.resume(oneShot.id)).resolves.toMatchObject({ oneShotSlotConsumed: true });
       }
       const replacement = await store.add({ ...llmInput, schedule: { at: futureIso() } });
       const retained = store.list().find((routine) => routine.id === oneShot.id);

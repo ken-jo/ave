@@ -11,7 +11,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
 import { isValidPluginId } from "../plugins/public-contract.js";
-import { advanceRepeatAt, isMissedWhilePaused, isOneShotSlotConsumed, isRoutineScheduleShape, scheduleIdentity } from "../routines/schedule-advance.js";
+import { advanceRepeatAt, isOneShot, isOneShotSlotConsumed, isOneShotSpent, isRoutineScheduleShape, recordScheduleResume, rememberMissedOneShot, scheduleIdentity } from "../routines/schedule-advance.js";
 import { projectRootEquals } from "../shared/project-identity.js";
 import { assertHostDecisionProof, type HostDecisionProof } from "./workflow-template-decision.js";
 import type { ScheduleAttachment, TemplateScope, WorkflowTemplate } from "../shared/workflow-template-types.js";
@@ -295,13 +295,18 @@ interface RoutinesFile {
 const LLM_ROUTINE_CAP_ERROR =
   `RoutinesStore: LLM session routine cap reached (${MAX_LLM_SESSION_ROUTINES}); dismiss or remove a pending or recurring LLM routine first`;
 
-function isLiveLlmRoutine(routine: RoutineRecord): boolean {
+function isLiveLlmRoutine(routine: RoutineRecord, nowMs: number): boolean {
   return routine.execution === "llm-session" && !routine.dismissedAt
-    && (routine.trigger !== "schedule" || (!isOneShotSlotConsumed(routine) && !isMissedWhilePaused(routine)));
+    && (routine.trigger !== "schedule" || !isOneShotSpent(routine, nowMs));
 }
 
-function countLiveLlmRoutines(file: RoutinesFile, excludeId?: string): number {
-  return file.routines.filter((routine) => routine.id !== excludeId && isLiveLlmRoutine(routine)).length;
+function admitLiveLlmRoutine(file: RoutinesFile, nowMs: number, excludeId?: string): void {
+  const others = file.routines.filter((routine) => routine.id !== excludeId);
+  if (others.filter((routine) => isLiveLlmRoutine(routine, nowMs)).length >= MAX_LLM_SESSION_ROUTINES) {
+    throw new Error(LLM_ROUTINE_CAP_ERROR);
+  }
+  // Persist misses observed by admission with the incoming slot, so a clock change cannot reclaim one.
+  for (const routine of others) rememberMissedOneShot(routine, nowMs);
 }
 
 export interface RoutineChatDelivery {
@@ -890,10 +895,9 @@ export class RoutinesStore {
     return withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
       if (record.targetSessionId) this.assertChatLinkable(file, record.targetSessionId);
+      const nowMs = Date.now();
       // Only remaining automatic fires count toward the model-loop limit. Edits that add an automatic fire check the same limit.
-      if (isLiveLlmRoutine(record) && countLiveLlmRoutines(file) >= MAX_LLM_SESSION_ROUTINES) {
-        throw new Error(LLM_ROUTINE_CAP_ERROR);
-      }
+      if (isLiveLlmRoutine(record, nowMs)) admitLiveLlmRoutine(file, nowMs);
       if (file.routines.length >= MAX_PERSISTED_ROUTINES) {
         throw new Error(
           `RoutinesStore.add: stored routine cap reached (${MAX_PERSISTED_ROUTINES}); remove a stored routine first`,
@@ -1113,6 +1117,7 @@ export class RoutinesStore {
   ): Promise<RoutineRecord | null> {
     return this.mutate(id, (r, file) => {
       if (r.dismissedAt) return false;
+      const nowMs = Date.now();
       if ((patch as { execution?: unknown }).execution === "template-run" || r.execution === "template-run") {
         assertHostDecisionProof(proof);
         if (Object.keys(patch).some(key => key !== "title" && key !== "schedule")) throw new WorkflowTemplateError("invalid-input");
@@ -1159,15 +1164,16 @@ export class RoutinesStore {
         else next.targetSessionId = patch.targetSessionId;
         // Relinking or unlinking a 대화 없음 item works like resume: what it missed is not replayed.
         if (disconnected) {
-          const now = new Date().toISOString();
+          const now = new Date(nowMs).toISOString();
           delete next.orphanedAt;
-          next.resumedAt = now;
+          recordScheduleResume(next, now);
           advanceRepeatingSchedule(next, now);
         }
       }
-      if (isLiveLlmRoutine(next) && !isLiveLlmRoutine(r) && countLiveLlmRoutines(file, id) >= MAX_LLM_SESSION_ROUTINES) {
-        throw new Error(LLM_ROUTINE_CAP_ERROR);
+      if (isLiveLlmRoutine(next, nowMs) && !isLiveLlmRoutine(r, nowMs)) {
+        admitLiveLlmRoutine(file, nowMs, id);
       }
+      rememberMissedOneShot(next, nowMs);
       return next;
     }, { skipDismissed: true });
   }
@@ -1334,15 +1340,15 @@ export class RoutinesStore {
   }
 
   // Resuming does not replay what was paused: a repeating item's next fire moves past now, and a one-shot whose time passed is
-  // missed (isMissedWhilePaused) until the user runs it now or gives it a new time.
+  // missed until the user runs it now or gives it a new time.
   async resume(id: string): Promise<RoutineRecord | null> {
     return this.mutate(id, (r) => {
       if (!r.pausedAt) return false;
       const now = new Date().toISOString();
+      recordScheduleResume(r, now);
       delete r.pausedAt;
       delete r.pausedBy;
       if (r.execution === "template-run" && r.lastFiredAt) r.scheduleBreaker = { consecutiveBad: 0, firedAt: r.lastFiredAt };
-      r.resumedAt = now;
       advanceRepeatingSchedule(r, now);
       return true;
     }, { skipDismissed: true });
@@ -1401,8 +1407,7 @@ export class RoutinesStore {
       const nowMs = Date.now();
       // Dismissed applies to every path: run-now and quit read their item before an await, too.
       const stale = r !== undefined && ((Boolean(r.dismissedAt) && !(r.targetSessionId && !options?.scheduled)) || (options?.scheduled === true && (
-        isOneShotSlotConsumed(r)
-        || isMissedWhilePaused(r)
+        isOneShotSpent(r, nowMs)
         || (r.schedule?.repeat?.kind !== "cron" && r.schedule?.at !== undefined && Date.parse(r.schedule.at) > nowMs)
       )));
       if (!r || r.pausedAt || r.orphanedAt || stale || isAttachedToDeletingChat(file, r)
@@ -1469,11 +1474,6 @@ function nextRoutineFireTime(routine: RoutineRecord, now: number): string {
 function inProject(
 record: Pick<RoutineRecord, "projectRoot">, projectRoot: string | undefined): boolean {
   return projectRoot === undefined || record.projectRoot === undefined || projectRootEquals(record.projectRoot, projectRoot);
-}
-
-function isOneShot(record: RoutineRecord): boolean {
-  const repeat = record.schedule?.repeat;
-  return !repeat || repeat.kind === "none";
 }
 
 function pauseRoutine(routine: RoutineRecord, by: NonNullable<RoutineRecord["pausedBy"]>): boolean {
