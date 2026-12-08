@@ -14,6 +14,7 @@ import { PermissionManager } from "../permission-manager.js";
 import { bindStageWorkspace, boundStageWorkspace, createStageWorkspacesMatcher, isBoundStageWorkspacePath, isOwnStageWorkspacePath, unbindStageWorkspace } from "../stage-workspace-binding.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";
+import { runRootOf } from "../../work-board/workflow/workspace-layout.js";
 
 installVerifiedAveHomePrivacy();
 
@@ -92,6 +93,21 @@ afterEach(() => {
 });
 
 describe("stage workspace binding", () => {
+  it.each(["project-scoped", "board-only"] as const)("binds a %s stage at the workspace layout's run root", scope => {
+    const project = scope === "project-scoped" ? join(dirname(home), "example-project") : undefined;
+    const stage = join(runRootOf(home, project, 7, "layout-run"), "probe");
+    mkdirSync(stage, { recursive: true });
+    bindStageWorkspace(OTHER, stage);
+    expect(boundStageWorkspace(OTHER)).toBe(realpathSync.native(stage));
+  });
+
+  it.each(["workspace_xyz", "_foo", "workspace_ABCDEFGHIJKLMNOP", "example-project"])("refuses the project segment %s", project => {
+    const stage = join(home, "worktrees", project, "abcdef123456", "probe");
+    mkdirSync(stage, { recursive: true });
+    expect(() => bindStageWorkspace(OTHER, stage)).toThrow("not a stage workspace folder");
+    expect(boundStageWorkspace(OTHER)).toBeUndefined();
+  });
+
   it.skipIf(process.platform === "win32")("propagates ENOENT when a stage disappears during the component walk", () => {
     const nativeRealpath = realpathSync.native;
     const realpath = vi.spyOn(realpathSync, "native").mockImplementation((...args) => {

@@ -1,6 +1,7 @@
 /** Workspace refusals have matching reason codes in the catalogs. */
 export const WORKSPACE_REFUSALS = [
   "workspace-unavailable", "home-boundary-unverified", "git-unavailable", "inputs-need-project", "seed-too-large", "seed-unreadable", "identity-missing", "volume-unsupported", "workspace-identity-changed",
+  "workspace-binding-failed",
 ] as const;
 export type WorkspaceRefusal = typeof WORKSPACE_REFUSALS[number];
 export const GIT_LFS_SCAN_WARNING = "workflowTemplates.gitLfsScanWarning";

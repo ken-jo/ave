@@ -199,9 +199,10 @@ it("rolls back a partially initialized run scope and preserves another run's ses
   }
 });
 
-it("records an interrupted stage when the workspace bind fails with sub-agents disabled", async () => {
+it("reports the workspace bind failure and refuses to start the stage", async () => {
   const unbind = vi.fn();
-  const h = await stageRunHarness({ workflow: {
+  const script = vi.fn(() => ({ ok: true, summary: "worked", stopReason: "end_turn" as const }));
+  const h = await stageRunHarness({ script, workflow: {
     workspaceBinding: {
       bind: () => { throw new Error("Stage workspace disappeared"); },
       unbind,
@@ -212,8 +213,10 @@ it("records an interrupted stage when the workspace bind fails with sub-agents d
     const id = await h.addItem(version);
     await h.start(id, h.local(version));
     const [stage] = h.children;
-    expect(await h.stageRun(id, "a")).toMatchObject({ failure: "interrupted" });
-    expect(h.interrupts).toEqual([stage.sessionId]);
+    expect(await h.stageRun(id, "a")).toMatchObject({
+      status: "failed", failure: "error", failureReason: "reasonCodes.workspace-binding-failed",
+    });
+    expect(script).not.toHaveBeenCalled();
     expect(unbind).toHaveBeenCalledExactlyOnceWith(stage.sessionId);
   } finally {
     await h.cleanup();

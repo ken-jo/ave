@@ -1572,15 +1572,13 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           }
         };
         try {
-          let bound = true;
           try {
             deps.workspaceBinding?.bind(sessionId, stageRoot);
           } catch (error) {
             if (agentTitle !== undefined) throw error;
-            bound = false;
+            throw new WorkflowInvariantError("workspace-missing", "workspace-binding-failed");
           }
-          // The stage is already tracked, so let its runner report a workspace refusal as an interruption.
-          if (agentTitle === undefined && (!bound || budgetFailure !== undefined || halted(state, stageId))) runner.interruptRun(sessionId, workBoardOriginSessionId(state.itemId));
+          if (agentTitle === undefined && (budgetFailure !== undefined || halted(state, stageId))) runner.interruptRun(sessionId, workBoardOriginSessionId(state.itemId));
           if (deps.runScope) {
             deps.runScope.sessionLinked(runKey, sessionId, agentTitle === undefined ? member : { ...member, agentTitle });
             scoped = true;

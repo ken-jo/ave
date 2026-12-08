@@ -4,6 +4,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { admitLocalRoute, localFs, matcherMemo, withLocalityDecision } from "../shared/local-path-io.js";
 import { inspectPhysicalFilesystemPath, relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { isStageWorkspaceProjectSegment } from "../work-board/workflow/workspace-layout.js";
 
 /** Host-minted, memory only: a session id to the one real stage folder it works in. Never a path-prefix rule. */
 const bindings = new Map<string, string>();
@@ -18,7 +19,7 @@ function below(root: string, path: string): string[] | null {
 /** `worktrees/<project>/<run>/<stage>` as the provider lays it out; a `_` name is never a stage folder. */
 function isStageWorkspaceSegments(segments: readonly string[]): boolean {
   const [top, project, run, stage] = segments;
-  return top === "worktrees" && /^[a-z0-9][a-z0-9-]*$/u.test(project ?? "") && /^[a-z0-9]{12}$/u.test(run ?? "") && /^[a-z0-9][a-z0-9-]{0,31}$/u.test(stage ?? "");
+  return top === "worktrees" && isStageWorkspaceProjectSegment(project ?? "") && /^[a-z0-9]{12}$/u.test(run ?? "") && /^[a-z0-9][a-z0-9-]{0,31}$/u.test(stage ?? "");
 }
 
 /**
