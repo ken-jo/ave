@@ -1779,7 +1779,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         // A run that goes on keeps its stages and its output; what a stop during a seeding left of the ignore matcher still goes.
         await serial(runId, async () => {
           const current = heldStill(seen);
-          if (current !== null) await clearIgnoreFolders(current);
+          if (current !== null) await clearIgnoreFolders(current, removalAbort.signal);
         }).catch((error: unknown) => log.warn("an ignore matcher's folder was not removed: %s", (error as Error).message));
         continue;
       }

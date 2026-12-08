@@ -487,6 +487,33 @@ it("retries only the recorded stage before an unpinned Git stage", async () => {
   }
 });
 
+it("aborts active-run startup scratch cleanup during a busy unlink delay", async () => {
+  const provider = startProvider();
+  const opened = await provider.open(run, undefined);
+  if (!opened.ok) throw new Error("open refused");
+  const scratch = join(opened.workspace.runRoot, "_ignore-interrupted");
+  mkdirSync(scratch);
+  const file = join(scratch, "busy-file");
+  writeFileSync(file, "kept");
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const blocked = vi.fn(() => { throw busy; });
+  const unlink = vi.mocked(unlinkSync);
+  unlink.mockImplementation(path => path.toString() === file ? blocked() : fs.unlinkSync(path));
+  try {
+    vi.useFakeTimers();
+    const sweep = provider.sweep([run.runId]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(blocked).toHaveBeenCalledTimes(1);
+    provider.dispose();
+    unlink.mockImplementation(fs.unlinkSync);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await sweep;
+    expect(readFileSync(file, "utf8")).toBe("kept");
+  } finally {
+    unlink.mockImplementation(fs.unlinkSync);
+  }
+});
+
 it.each(["release", "discard", "startup discard"] as const)("cleans up unchanged persisted workspaces through %s", async action => {
   const fixture = gitFixture();
   const handle = fixture.start();
