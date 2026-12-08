@@ -329,11 +329,16 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   }
 
   function ownWorktree(at: Held, key: string, folder: OwnedDir): { gitDir: string; workTree: string } {
+    const admin = holdWorktreeAdmin(key, folder, at.file.registrations[key], at.live, () => repoWorktrees(at));
+    return { gitDir: admin.path, workTree: folder.path };
+  }
+
+  function holdWorktreeAdmin(key: string, folder: OwnedDir, registration: Registration | undefined, live: LiveRepo | undefined, getWorktrees: () => OwnedDir | undefined): OwnedDir {
     folder.check();
-    const admin = vetRecordPath("link", exactText(folder.readFile(".git")) ?? "", at.live);
-    const registration = at.file.registrations[key];
-    if (admin === undefined || registration === undefined || repoWorktrees(at)?.child(basename(admin), registration.id) === undefined) throw new Error(`the ${key === JOIN_DIR ? "integration" : "stage"} worktree is not the run's own`);
-    return { gitDir: admin, workTree: folder.path };
+    const admin = vetRecordPath("link", exactText(folder.readFile(".git")) ?? "", live);
+    const owned = admin === undefined || registration === undefined ? undefined : getWorktrees()?.child(basename(admin), registration.id);
+    if (owned === undefined) throw new Error(`the ${key === JOIN_DIR ? "integration" : "stage"} worktree is not the run's own`);
+    return owned;
   }
 
   /** The drivers to switch off for git in a folder of the run, read the way git reads its configuration there, under the same check. */
@@ -675,37 +680,65 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return found;
   }
 
+  /** Discover the open project's common directory without starting Git on unverified metadata. */
+  function holdScanRepository(project: OwnedDir, repo: NonNullable<WorkspaceRecord["repo"]>): OwnedDir {
+    const marker = join(project.path, ".git");
+    let admin = marker;
+    if (project.isFile(".git")) {
+      const link = /^gitdir: ([^\r\n\0]+)\r?\n?$/u.exec(exactText(project.readFile(".git")) ?? "")?.[1];
+      if (link === undefined) throw new Error("Git project link could not be verified");
+      admin = resolve(project.path, link);
+    }
+    const gitDir = holdDir(realpathSync.native(admin));
+    const routing = exactText(gitDir.readFile("commondir"))?.replace(/\r?\n$/u, "");
+    if (routing !== undefined && (routing === "" || /[\r\n\0]/u.test(routing))) throw new Error("Git common directory could not be verified");
+    const common = routing === undefined ? gitDir.path : realpathSync.native(resolve(gitDir.path, routing));
+    const path = vetRecordPath("gitDir", repo.gitDir, { root: project.path, gitDir: common });
+    if (path === undefined) throw new Error("Git repository could not be verified");
+    return holdDir(path, repo.id);
+  }
+
   async function scanLfsPointers(at: Held, stageId: string, held: OwnedDir, isCurrent: () => boolean, checkoutHead?: string): Promise<Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning">> {
     try {
-      if (checkoutHead === undefined) await assertRepository(at);
-      const gitDir = at.live?.gitDir;
-      if (gitDir === undefined || at.file.repo === undefined) throw new Error("Git repository could not be verified");
-      const objectDirectory = holdDir(gitDir, at.file.repo.id).existing("objects");
+      const { live, file: { project, repo } } = at;
+      if (live === undefined || project === undefined || repo === undefined) throw new Error("Git repository could not be verified");
+      const projectDir = holdDir(live.root, project.id);
+      const common = holdScanRepository(projectDir, repo);
+      const objectDirectory = common.existing("objects");
       if (objectDirectory === undefined) throw new Error("Git object directory could not be verified");
       // Git can load alternates from disk even with isolated metadata and transport disabled.
-      const hasLocalObjects = (): boolean => {
-        const info = objectDirectory.existing("info");
+      const hasLocalObjects = (objects: OwnedDir): boolean => {
+        const info = objects.existing("info");
         return info?.entryId("alternates") === undefined && info?.entryId("http-alternates") === undefined;
       };
-      if (!hasLocalObjects()) return { gitLfsScanWarning: GIT_LFS_SCAN_WARNING };
-      const inStage = gitIn(at, stageId, held);
+      if (!hasLocalObjects(objectDirectory)) return { gitLfsScanWarning: GIT_LFS_SCAN_WARNING };
+      const runScanGit = (gitDir: OwnedDir, commonDir: OwnedDir, objects: OwnedDir, workTree?: OwnedDir): ReturnType<typeof gitIn> => (args, call) => git.run(workTree?.path ?? gitDir.path, args, {
+        ...call, requiresFloor: true,
+        repository: { gitDir: gitDir.path, commonDir: commonDir.path, objectDirectory: objects.path, workTree: workTree?.path },
+        canLaunch: () => {
+          projectDir.check();
+          gitDir.check();
+          commonDir.check();
+          workTree?.check();
+          return hasLocalObjects(objects);
+        },
+      });
       const headArgs = ["rev-parse", "--verify", END_OF_OPTIONS, "HEAD^{commit}"];
-      const head = checkoutHead ?? answered(headArgs, await inStage(headArgs, { canLaunch: hasLocalObjects })).trim();
+      let head = checkoutHead;
+      if (head === undefined) {
+        const admin = holdWorktreeAdmin(stageId, held, at.file.registrations[stageId], { root: live.root, gitDir: common.path }, () => common.existing("worktrees"));
+        head = answered(headArgs, await runScanGit(admin, common, objectDirectory, held)(headArgs)).trim();
+      }
       if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) throw new Error("Git checkout commit could not be verified");
       // Git always consults info/attributes in its common directory. Give this scan its own metadata and share only the object store.
       const scratch = at.run.makeTemp(".lfs-scan-");
       try {
-        await gitOut(scratch.path, ["init", "--bare", "--template=", `--object-format=${head.length === 64 ? "sha256" : "sha1"}`], { isolated: true });
+        const init = ["init", "--bare", "--template=", `--object-format=${head.length === 64 ? "sha256" : "sha1"}`];
+        answered(init, await runScanGit(scratch, scratch, scratch.make("objects"))(init));
         const emptyName = "empty-attributes";
         scratch.writeFileAtomic(emptyName, "");
-        const scan: ReturnType<typeof gitIn> = async (args, call) => {
-          scratch.check();
-          held.check();
-          return git.run(held.path, args, {
-            ...call, requiresFloor: true, canLaunch: hasLocalObjects, worktree: { gitDir: scratch.path, workTree: held.path },
-            committedAttributes: { emptyFile: join(scratch.path, emptyName), objectDirectory: objectDirectory.path },
-          });
-        };
+        const readTree = runScanGit(scratch, scratch, objectDirectory, held);
+        const scan: ReturnType<typeof gitIn> = (args, call) => readTree(args, { ...call, committedAttributes: { emptyFile: join(scratch.path, emptyName) } });
         const list = ["ls-tree", "-r", "--name-only", "-z", END_OF_OPTIONS, head];
         const tracked = nul(answered(list, await scan(list, { exact: true })))
           .filter(path => isRecordFilePath(path) && !sensitive(join(held.path, path)));

@@ -188,6 +188,45 @@ it.each([
   }));
 });
 
+it("resolves retained HEAD only in the guarded object store", async () => {
+  const headReads = vi.fn();
+  await withGitRun(async (fixture, harness, projectRoot) => {
+    const version = await harness.confirm([stageOf("inspect")], { scope: { kind: "project", projectRoot } });
+    const id = await harness.addItem(version, projectRoot);
+    const started = harness.start(id, harness.local(version, projectRoot));
+    const [first] = await harness.untilLive(1, id);
+    first.finish();
+    const item = await harness.untilStage(id, "inspect", "awaiting_gate");
+    await started;
+    const runRoot = item.record?.runWorkspace?.runRoot;
+    if (runRoot === undefined) throw new Error("Expected a run workspace");
+    const { registrations } = JSON.parse(readFileSync(join(runRoot, RUN_FILE), "utf8"));
+    const admin = registrations.inspect.admin;
+    const outside = join(fixture.base, "outside.git");
+    fixture.userGit(fixture.repo, "clone", "-q", "--bare", "--no-local", ".", outside);
+    const tree = fixture.userGit(outside, "rev-parse", "HEAD^{tree}");
+    const head = fixture.userGit(outside, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit-tree", tree, "-m", "Outside commit");
+    writeFileSync(join(admin, "HEAD"), `${head}\n`);
+    writeFileSync(join(admin, "commondir"), `${outside.replaceAll("\\", "/")}\n`);
+    expect(() => fixture.userGit(fixture.repo, "cat-file", "-e", `${head}^{commit}`)).toThrow();
+    expect(fixture.userGit(fixture.repo, `--git-dir=${admin}`, "rev-parse", "--verify", "HEAD^{commit}")).toBe(head);
+
+    expect(await harness.decide(id, "inspect", "request_changes", "Inspect again")).toMatchObject({ ok: true });
+    const [second] = await harness.untilLive(1, id);
+    second.finish();
+    await harness.untilStage(id, "inspect", "awaiting_gate");
+    expect(headReads).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stdout: "" }));
+    expect((await harness.stageRun(id, "inspect")).workspace).toHaveProperty("gitLfsScanWarning", GIT_LFS_SCAN_WARNING);
+  }, git => ({
+    ...git,
+    run: async (cwd, args, call) => {
+      const result = await git.run(cwd, args, call);
+      if (args[0] === "rev-parse" && args.includes("--end-of-options") && args.includes("HEAD^{commit}")) headReads(result);
+      return result;
+    },
+  }));
+});
+
 it("records Git LFS pointers and warns only stages whose checkout contains one", async () => {
   await withGitRun(async (fixture, harness, projectRoot) => {
     const version = await harness.confirm([stageOf("inspect")], { scope: { kind: "project", projectRoot } });
