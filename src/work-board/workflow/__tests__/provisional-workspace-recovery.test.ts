@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../../__tests__/support/committed-ave-home.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { foldCanonicalPathSeparators } from "../../../permissions/sensitive-paths.js";
@@ -20,6 +20,7 @@ it.each([
   { title: "retries workspace cleanup after a boot cannot verify the repository", point: "worktree" },
   { title: "retries workspace cleanup after retracting a start with a desktop edit", point: "worktree", edited: true },
   { title: "keeps the recovery root when Git cannot delete the confirmed branch", point: "worktree", refLocked: true },
+  { title: "acknowledges provisional cleanup completed by a deferred retry after adoption", point: "worktree", refLocked: true, deferredAck: true },
 ] as const)("$title", async (scenario) => {
   const fixture = gitFixture();
   const { repo, userGit } = fixture;
@@ -105,6 +106,7 @@ it.each([
 
         const refLock = "refLocked" in scenario ? join(repo, ".git", `${fullRef}.lock`) : undefined;
         if (refLock !== undefined) writeFileSync(refLock, "", { flag: "wx" });
+        if ("deferredAck" in scenario) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         unverified = scenario.point === "worktree" && refLock === undefined;
         await expectRetracted();
         if (unverified || refLock !== undefined) {
@@ -120,7 +122,12 @@ it.each([
             expect(worktree && existsSync(worktree)).toBe(true);
             unverified = false;
           }
-          await expectRetracted();
+          if ("deferredAck" in scenario) {
+            // Keep subprocess deadlines live while the retry makes its repository checks.
+            await vi.advanceTimersByTimeAsync(30_000);
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(boardOnDisk().provisionalWorkspaces).toBeUndefined(), { timeout: 15_000 });
+          } else await expectRetracted();
         }
 
         expect(branches()).toEqual("replaced" in scenario ? [branch, "main"] : ["main"]);
@@ -130,6 +137,7 @@ it.each([
         expect(boardOnDisk().provisionalWorkspaces).toBeUndefined();
         expect(h.children).toHaveLength(0);
       } finally {
+        vi.useRealTimers();
         unwind.resolve();
         await opening;
       }
