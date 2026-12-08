@@ -314,6 +314,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const found = ownRegistration(at, key, registration);
     if (found !== undefined) await found.worktrees.remove(found.name, registration.id);
     await dropAdminPin(at, key);
+    removalAbort.signal.throwIfAborted();
     delete at.file.registrations[key];
     writeRunFile(at, at.file);
   }
@@ -660,6 +661,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (dir !== undefined && !(error instanceof OwnedFsError)) await deferStageRemoval(at, stageId, dir, repo);
       throw error;
     }
+    removalAbort.signal.throwIfAborted();
     const pending = file.stages[stageId]?.pendingRemoval !== undefined;
     // Written before the registration goes: a folder made at the name after a stop is then none the run made, whatever id it got.
     const entry = file.stages[stageId];
@@ -670,6 +672,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       writeRunFile(at, file);
     }
     if (repo) await removeRegistration(at, stageId);
+    removalAbort.signal.throwIfAborted();
     delete file.stages[stageId];
     writeRunFile(at, file);
     if (pending) await dropPin(at.project, stagePinOf(basename(at.runRoot), stageId));
@@ -1459,6 +1462,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (file.kind === "git") {
       if (repo && file.joinDir !== undefined) await recordRegistration(at, JOIN_DIR, at.run.child(JOIN_DIR, file.joinDir));
       await at.run.remove(JOIN_DIR, file.joinDir);
+      removalAbort.signal.throwIfAborted();
       if (file.joinDir !== undefined) {
         delete file.joinDir;
         writeRunFile(at, file);

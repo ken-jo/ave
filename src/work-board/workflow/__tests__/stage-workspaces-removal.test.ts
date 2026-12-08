@@ -623,3 +623,44 @@ it.each(matrix)("finishes $kind cleanup through $entry after a stop at $window, 
     await fixture?.done();
   }
 });
+
+it.each(["stage release", "integration release", "retry"] as const)("commits no run record change after disposal during the %s removal", async action => {
+  const fixture = action === "integration release" ? gitFixture() : undefined;
+  const owned = Object.getPrototypeOf(holdDir(base)) as OwnedDir;
+  const remove = owned.remove;
+  try {
+    const pending = action === "retry" ? await deferRemoval() : undefined;
+    const provider = pending?.provider ?? createStageWorkspaceProvider({ git: fixture?.git });
+    providers.push(provider);
+    const ref = fixture === undefined ? run : { ...run, projectRoot: fixture.repo };
+    let runRoot = pending?.runRoot;
+    if (pending === undefined) {
+      const opened = await provider.open(ref, ref.projectRoot);
+      if (!opened.ok) throw new Error("open refused");
+      runRoot = opened.workspace.runRoot;
+      expect(await provider.prepare(ref, stage, 1)).toMatchObject({ ok: true });
+      // A whole-run release takes the stage first; only the integration folder's removal is followed by disposal.
+      if (action === "integration release") await provider.release(ref, [stage.id]);
+    }
+    if (runRoot === undefined) throw new Error("run root missing");
+    const recordPath = join(runRoot, RUN_FILE);
+    const before = readFileSync(recordPath, "utf8");
+    const target = action === "integration release" ? JOIN_DIR : stage.id;
+    let reached = false;
+    vi.spyOn(owned, "remove").mockImplementation(async function (this: OwnedDir, name, id, reparse, signal, pin) {
+      await remove.call(this, name, id, reparse, signal, pin);
+      if (this.path === runRoot && name === target) {
+        reached = true;
+        provider.dispose();
+      }
+    });
+    if (pending !== undefined) await vi.advanceTimersByTimeAsync(30_000);
+    else await expect(provider.release(ref, action === "stage release" ? [stage.id] : "all")).rejects.toThrow();
+    expect(reached).toBe(true);
+    expect(existsSync(join(runRoot, target))).toBe(false);
+    expect(readFileSync(recordPath, "utf8")).toBe(before);
+  } finally {
+    vi.useRealTimers();
+    await fixture?.done();
+  }
+});
