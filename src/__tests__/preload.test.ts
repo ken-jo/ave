@@ -380,6 +380,19 @@ describe("preload — plugin webview asset URLs", () => {
       .resolves.toEqual(refusal);
   });
 
+  it("routes queue snapshots to the bound main group and exact side-chat session", async () => {
+    const api = await loadAveApi();
+    const mainQueue = api["chatQueueInput"] as AveApi["chatQueueInput"];
+    const sideChat = api["sideChat"] as NonNullable<AveApi["sideChat"]>;
+    const request = { kind: "snapshot" } as const;
+    await mainQueue(request);
+    await sideChat.queueInput(request, "test-side-session");
+    expect(mockInvoke.mock.calls).toEqual([
+      [CHANNELS.chat.queueInput, request, "main"],
+      [CHANNELS.sidechat.queueInput, request, "test-side-session"],
+    ]);
+  });
+
   it.each([undefined, "side-request"])("bridges side-chat send correlation %s on the existing channel", async (sendRequestId) => {
     mockInvoke.mockResolvedValueOnce({ ok: true, result: {} });
     const api = await loadAveApi();

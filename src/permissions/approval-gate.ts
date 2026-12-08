@@ -1347,6 +1347,8 @@ export class ApprovalGate {
 
   // Host-internal observers of the pending set; see observePendingApprovals.
   private readonly pendingObservers = new Set<PendingApprovalObserver>();
+  private readonly conversationHoldListeners = new Set<() => void>();
+  private conversationHoldNotificationScheduled = false;
 
   private ownerAwayAutoSkipMinutes = 0;
 
@@ -1427,6 +1429,32 @@ export class ApprovalGate {
     return () => {
       this.pendingObservers.delete(observer);
     };
+  }
+
+  /** Read the answerable cards for an authorized holder without registering another recipient. */
+  hasConversationInputHold(contents: WebContents, ownsSession: (sessionId: string) => boolean): boolean {
+    for (const entry of this.pending.values()) {
+      if (entry.sessionId === undefined || !ownsSession(entry.sessionId) || !entry.rendererRequest) continue;
+      if (entry.kind === "extension-start" && entry.trustedWindowsStartIds === undefined) continue;
+      if (this.isRendererOwner(entry, contents)) return true;
+    }
+    return false;
+  }
+
+  onConversationInputHoldChanged(listener: () => void): () => void {
+    this.conversationHoldListeners.add(listener);
+    return () => { this.conversationHoldListeners.delete(listener); };
+  }
+
+  private notifyConversationInputHoldChanged(): void {
+    if (this.conversationHoldNotificationScheduled || this.conversationHoldListeners.size === 0) return;
+    this.conversationHoldNotificationScheduled = true;
+    queueMicrotask(() => {
+      this.conversationHoldNotificationScheduled = false;
+      for (const listener of [...this.conversationHoldListeners]) {
+        try { listener(); } catch { /* Queue scheduling cannot affect an approval. */ }
+      }
+    });
   }
 
   get isHeadlessExec(): boolean {
@@ -2145,6 +2173,7 @@ export class ApprovalGate {
         // Finalization is independent of optional delivery to a new owner.
         // Ownership contract errors still propagate on reads and answers.
         resolve(decision);
+        this.notifyConversationInputHoldChanged();
         const recipients = [projectDelivery?.recipient ?? sentTo, ...refetchers, toastSurface];
         const resolution = outputEntry && (outputEntry.resolvedBy ?? "expired");
         this.announceSettledToRenderer(fullReq.id, recipients.filter(recipient => recipient !== refusedRecipient), resolution);
@@ -2357,6 +2386,7 @@ export class ApprovalGate {
       const parked = this.pending.get(fullReq.id);
       if (parked === undefined) return;
       parked.rendererRequest = maskedSignedReq;
+      this.notifyConversationInputHoldChanged();
       const denySendFailure = (error: unknown, surfaceUnavailable: boolean): void => {
         if (this.settleUnattendedPresentationFailure(fullReq.id, parked, error)) return;
         if (this.pending.get(fullReq.id) !== parked || !this.pending.delete(fullReq.id)) return;

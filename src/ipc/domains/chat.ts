@@ -15,6 +15,7 @@ import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "..
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
 import { isRewindMode } from "../../shared/code-rewind.js";
+import { ConversationInputBinding } from "../handlers/conversation-input.js";
 import {
   BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
 } from "../../shared/chat-origin.js";
@@ -694,6 +695,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
     unsubscribeStream: () => void;
+    inputQueue?: ConversationInputBinding;
   }
   const groupContexts = new Map<string, ChatGroupContext>();
   const isPrimaryGroup = (group: ChatGroupContext): boolean =>
@@ -869,6 +871,18 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return chatGroupContext(chatGroupId.trim(), ownerOf(event.sender));
   };
 
+  ipcMain.handle(CHANNELS.chat.queueInput, (event, command: unknown, chatGroupId: unknown) => {
+    if (!admitHostRendererSender(event, CHANNELS.chat.queueInput)) return UNAUTHORIZED_FRAME;
+    const group = groupOf(event, chatGroupId, CHANNELS.chat.queueInput);
+    if (groupTargetContents(group.owner) !== event.sender) return UNAUTHORIZED_FRAME;
+    group.inputQueue ??= new ConversationInputBinding(() => group.loop.getSessionEpoch());
+    const sessionId = group.loop.getSessionId();
+    return group.inputQueue.command(command, true, () => deps.approvalGate?.hasConversationInputHold(
+      event.sender,
+      candidate => candidate === sessionId || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId,
+    ) ?? false);
+  });
+
   // Abort and await stopped work; interruption reasons name the host action.
   const quiesce = async (
     context: ChatGroupContext,
@@ -896,6 +910,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       await quiesce(context, reason, admission.owner);
       return await context.loop.runSessionTransition("chat-group-release", async (lease) => {
         await context.loop.cleanupSession(lease);
+        context.inputQueue?.retire();
         context.unsubscribeStream();
         updateApprovalSurface({ kind: "release", sessionId: context.loop.getSessionId() });
         groupContexts.delete(id);
@@ -916,6 +931,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     watchedRenderers.add(contents);
     // Release only this renderer's groups; the primary loop remains alive.
     const releaseAll = (reason: string) => {
+      if (groupTargetContents(mainGroup.owner) === contents) mainGroup.inputQueue?.retire();
       for (const [id, context] of [...groupContexts.entries()]) {
         if (id !== MAIN_CHAT_GROUP_ID && context.owner === owner) {
           void releaseGroup(id, reason).catch((error: unknown) => {

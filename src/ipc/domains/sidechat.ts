@@ -30,6 +30,7 @@ import { isChatSendRequestId, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED } f
 import { sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
 import type { SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
+import { ConversationInputBinding } from "../handlers/conversation-input.js";
 
 const MAX_PANE_TAB_ID_LENGTH = 256;
 const log = createLogger("sidechat");
@@ -102,6 +103,10 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       if (!admitHostRendererSender(e, CHANNELS.sidechat.send)) return UNAUTHORIZED_FRAME;
       return unavailable();
     });
+    ipcMain.handle(CHANNELS.sidechat.queueInput, (e) => {
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.queueInput)) return UNAUTHORIZED_FRAME;
+      return unavailable();
+    });
     ipcMain.handle(CHANNELS.sidechat.new, (e) => {
       if (!admitHostRendererSender(e, CHANNELS.sidechat.new)) return UNAUTHORIZED_FRAME;
       return unavailable();
@@ -168,6 +173,27 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     endAfterTurn: { windowId: number; tabId: string } | null;
   }
   const turnsByLoop = new WeakMap<ConversationLoop, LoopTurns>();
+  const inputQueueByLoop = new WeakMap<ConversationLoop, ConversationInputBinding>();
+  ipcMain.handle(CHANNELS.sidechat.queueInput, (event, command: unknown, expectedSessionId: unknown) => {
+    if (!admitHostRendererSender(event, CHANNELS.sidechat.queueInput)) return UNAUTHORIZED_FRAME;
+    const window = approvalOwnerWindow(event);
+    if (!window) return UNAUTHORIZED_FRAME;
+    if (typeof expectedSessionId !== "string" || !isValidSessionId(expectedSessionId)) {
+      return { ok: false, error: "invalid-session-id" };
+    }
+    const pane = panes.holding(expectedSessionId);
+    const loop = pane && pane.windowId === window.id ? pane.loop
+      : railShellOwnerId === event.sender.id ? railLoop : null;
+    if (!loop || loop.getSessionId() !== expectedSessionId) return { ok: false, error: "session-changed" };
+    let inputQueue = inputQueueByLoop.get(loop);
+    if (!inputQueue) {
+      inputQueue = new ConversationInputBinding(() => loop.getSessionEpoch());
+      inputQueueByLoop.set(loop, inputQueue);
+    }
+    return inputQueue.command(command, false, () => deps.approvalGate?.hasConversationInputHold(
+      event.sender, sessionId => sessionId === expectedSessionId,
+    ) ?? false);
+  });
   const turnsOf = (loop: ConversationLoop): LoopTurns => {
     let turns = turnsByLoop.get(loop);
     if (!turns) {

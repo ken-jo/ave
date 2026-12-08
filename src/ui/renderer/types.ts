@@ -522,6 +522,7 @@ export type AvePreloadApi = {
    * object to AveApi keep compiling — production preload always defines it.
    */
   sideChat?: {
+    queueInput: (command: import("../../shared/conversation-input-command.js").ConversationInputCommand, sessionId: string) => Promise<import("../../shared/conversation-input-command.js").ConversationInputReply>;
     listShellTasks: (expectedSessionId: string, outputFor?: string) => Promise<ShellTask[]>;
     controlShellTask: (expectedSessionId: string, action: ShellTaskAction, shellId?: string) => Promise<ShellTaskActionResult>;
     send: (
@@ -627,6 +628,7 @@ export type AvePreloadApi = {
   ) => Promise<unknown>;
   /** `userIntent` is the composer gesture's one-shot keyboard intent; without a valid one main queues the text as another principal's. */
   chatGuide: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot, appSource?: string) => Promise<unknown>;
+  chatQueueInput: (command: import("../../shared/conversation-input-command.js").ConversationInputCommand) => Promise<import("../../shared/conversation-input-command.js").ConversationInputReply>;
   chatNew: (opts?: { projectRoot?: string; projectName?: string }) => Promise<
     { ok: true } | { ok: false; error: string }
   >;
