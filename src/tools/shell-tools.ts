@@ -4191,7 +4191,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
 
   get description(): string {
     return `${this.systemPromptDescription}${hasWindowsGitBashHostGuidance() ?
-      " PowerShell runs isolated on this machine, and a standalone Get-Location in an approved project can run without an approval prompt." : ""}`;
+      " PowerShell runs isolated by default here, and eligible in-project reads such as a standalone Get-Location can run without an approval prompt." : ""}`;
   }
   readonly inputSchema = PowerShellToolInputSchema;
   override readonly category: ToolCategory = "shell";
