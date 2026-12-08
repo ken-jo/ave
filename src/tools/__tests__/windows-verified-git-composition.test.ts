@@ -268,6 +268,32 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
         for (const command of ["git log -3", "git diff", "git diff --cached", "git diff --stat HEAD~1", "git show"]) await keepsCard(command);
         if (!elevated) {
           const stage = join(aveHome, "worktrees", "project", "fixture00001", "stage");
+          const stageOptions = { cwd: stage, workspace: stage };
+          const dispatchStageRead = shellPermit.withHostShellExecutionHandoff;
+          const stageVerifiedLaunch = vi.fn();
+          const observeStageLaunch = vi.spyOn(shellPermit, "withHostShellExecutionHandoff").mockImplementation(async (authorization, launch, prepare, validateInputs) =>
+            dispatchStageRead(authorization, hold => {
+              if (validateInputs) stageVerifiedLaunch();
+              return launch(hold);
+            }, prepare, validateInputs));
+          try {
+            const previousCards = cards.length;
+            const comparison = await run("git diff --name-status HEAD~1 HEAD", stageOptions);
+            expect(comparison?.content).toContain("M\ta.txt");
+            expect(cards).toHaveLength(previousCards);
+            expect(stageVerifiedLaunch).toHaveBeenCalledTimes(1);
+
+            for (const command of ["git diff --name-status --stat HEAD~1..HEAD", "git diff --name-status HEAD~1...HEAD --numstat"]) {
+              const cardCount = cards.length;
+              stageVerifiedLaunch.mockClear();
+              await run(command, stageOptions);
+              expect.soft(cards, command).toHaveLength(cardCount + 1);
+              expect.soft(stageVerifiedLaunch, command).not.toHaveBeenCalled();
+            }
+          } finally {
+            observeStageLaunch.mockRestore();
+          }
+
           const container = join(aveHome, "worktrees", "container");
           const outsideStageNamespace = join(aveHome, "other-project");
           fixtureGit("worktree", "add", "--quiet", "--detach", container, "HEAD");

@@ -113,6 +113,18 @@ function differenceOperands(args: readonly string[]) {
   return { outputs, revisions, range };
 }
 
+export function isStageWorktreeGitRead(argv: readonly string[]): boolean {
+  if (argv[0] !== "git") return false;
+  if (argv[1] === "diff" && argv[2] === "--name-status") {
+    const operands = differenceOperands(argv.slice(2));
+    return operands !== null && !operands.range && operands.revisions.length === 2
+      && operands.outputs.size === 1 && operands.outputs.has("--name-status");
+  }
+  return argv.length === 2 && argv[1] === "status"
+    || argv.length === 4 && argv[1] === "show" && argv[2] === "--no-patch" && argv[3] === "HEAD"
+    || argv.length === 4 && argv[1] === "log" && argv[2] === "-n" && argv[3] === "3";
+}
+
 function differenceArguments(args: readonly string[]): readonly string[] | null {
   const operands = differenceOperands(args);
   if (operands === null) return null;

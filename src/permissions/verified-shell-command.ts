@@ -17,7 +17,7 @@ import { literalShellArgv, parseShellFloorCommand } from "./rules/shell-exfiltra
 import { literalStandalonePowerShellArgv, parsePowerShellCommand, type ParsedPowerShellCommand } from "./rules/powershell-exfiltration.js";
 import type { ParsedShellCommand } from "./rules/shell-prefix-policy.js";
 import { bindVerifiedArgvProof } from "./rules/verified-argv-authority.js";
-import { gitReadOnlyEnvironment, gitReadOnlyGlobalArguments, gitVersionSupport, readOnlyGitArguments } from "./rules/git-readonly-argv.js";
+import { gitReadOnlyEnvironment, gitReadOnlyGlobalArguments, gitVersionSupport, isStageWorktreeGitRead, readOnlyGitArguments } from "./rules/git-readonly-argv.js";
 import { inspectGitRepositoryAsync } from "./rules/git-repository-inspection-client.js";
 import { provenWindowsInstallation, type ProvenWindowsInstallation } from "./rules/windows-installation-proof-client.js";
 import { inspectGitStatusIndex } from "./rules/git-status-inputs.js";
@@ -109,13 +109,6 @@ function gitHomeLocation(workTree: string): "outside" | "stage" | "home" {
   if (isAbsolute(suffix) || segments[0] === "..") return "outside";
   const namespace = process.platform === "win32" ? segments[0]?.toLowerCase() : segments[0];
   return realHome !== undefined && namespace === "worktrees" && segments.length >= 3 ? "stage" : "home";
-}
-
-function isStageWorktreeGitRead(argv: readonly string[]): boolean {
-  return argv.length === 2 && argv[1] === "status"
-    || argv.length === 4 && argv[1] === "show" && argv[2] === "--no-patch" && argv[3] === "HEAD"
-    || argv.length === 4 && argv[1] === "log" && argv[2] === "-n" && argv[3] === "3"
-    || argv.length === 5 && argv[1] === "diff" && argv[2] === "--name-status";
 }
 
 /** Linked metadata can be outside the shell's held cwd chain. Hold both directories through the read. */
