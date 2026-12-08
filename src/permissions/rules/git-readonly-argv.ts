@@ -117,12 +117,13 @@ function differenceArguments(args: readonly string[]): readonly string[] | null 
   const operands = differenceOperands(args);
   if (operands === null) return null;
   const { outputs, revisions, range } = operands;
+  const rightOperand = revisions.at(-1);
   // Index reads can update shared-index timestamps; worktree reads can run clean filters.
-  if (outputs.size === 0 || (!range && revisions.length !== 2)) return null;
+  if (rightOperand === undefined || outputs.size === 0 || (!range && revisions.length !== 2)) return null;
   if (outputs.has("--raw") && (range || outputs.size > 1)) return null;
   // The range form needs native merge-base semantics for three-dot comparisons.
   const command = range ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
-  const rightRevision = revisions.at(-1)!.value.split(/\.{2,3}/).at(-1)!;
+  const [, rightRevision = rightOperand.value] = rightOperand.value.split(/\.{2,3}/);
   return [`--attr-source=${rightRevision}`, ...command, ...DIFF_ARGUMENTS, ...outputs, ...revisions.map(revision => revision.value), "--"];
 }
 
