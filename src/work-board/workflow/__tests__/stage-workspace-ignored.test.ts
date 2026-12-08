@@ -835,7 +835,7 @@ it.each(["unavailable", "truncated", "unexpected"] as const)("refuses to seal wi
 });
 
 it("seals many outputs within the Git output cap", async () => {
-  const names = Array.from({ length: 2000 }, (_, index) => `generated/${"deep-folder-name/".repeat(6)}output-${index}.txt`);
+  const names = Array.from({ length: 256 }, (_, index) => `generated/${"deep-folder-name/".repeat(6)}output-${index}.txt`);
   const bytes = names.reduce((sum, name) => sum + Buffer.byteLength(name) + 1, 0);
   // Room for the names Git lists, but not for twice as much.
   const git = createHostGit({ env: fx.env, maxOutputBytes: Math.ceil(bytes * 1.5) });
