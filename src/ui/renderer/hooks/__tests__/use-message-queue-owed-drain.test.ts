@@ -46,6 +46,8 @@ function makeHarness() {
   let streaming = true;
   let sessionId = "session";
   let turnRunning = false;
+  /** A turn this queue did not send is running (admitted, not yet done). */
+  let foreignTurn = false;
   let nextPolicy: "accept" | "pend" | "preflight" = "accept";
   let composerText = "";
   /** The queue's own optimistic stream start is committed and its teardown is not. */
@@ -56,6 +58,7 @@ function makeHarness() {
   const checkDispatch = (text: string, auto: boolean, self?: Attempt) => {
     if (auto && blocked) violations.push(`automatic send under hold: ${label(text)}`);
     if (auto && turnRunning) violations.push(`automatic send into a newer turn: ${label(text)}`);
+    if (auto && foreignTurn) violations.push(`automatic send into a foreign turn: ${label(text)}`);
     if (!mounted) violations.push(`send after unmount: ${label(text)}`);
     for (const row of label(text).split("+")) if (guided.has(row)) violations.push(`row ${row} sent after guide delivery`);
     for (const other of attempts) {
@@ -155,9 +158,13 @@ function makeHarness() {
   return {
     add: (key: string) => step(() => { rows.set(key, `row-${key}-text`); rowSession.set(key, sessionId); store().add(`row-${key}-text`); }),
     toolEnd: () => emit({ type: "tool_end" }),
-    done: () => step(() => { turnRunning = false; emitFrame({ type: "done" }); }),
+    /** The turn ends; as in the tile, the stream falls in a render with a fresh send callback (unless the queue's own send is up). */
+    done: () => step(() => { turnRunning = false; foreignTurn = false; emitFrame({ type: "done" }); if (!ownStreamUp) { streaming = false; onAsk = makeOnAsk(); render(); } }),
     /** A turn this queue did not send is admitted. */
-    admitForeign: () => step(() => { turnRunning = true; emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() }); }),
+    admitForeign: () => step(() => {
+      streaming = true; onAsk = makeOnAsk(); render();
+      turnRunning = true; foreignTurn = true; emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() });
+    }),
     /** The newest pending send is admitted by the host; a no-op when no send is pending. */
     admitPending: () => step(() => {
       const attempt = livePending().at(-1);
@@ -191,7 +198,7 @@ function makeHarness() {
         mounted = false;
         unmount();
       } else {
-        turnRunning = true;
+        turnRunning = true; foreignTurn = true;
         emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() });
       }
       await flush();
@@ -228,8 +235,11 @@ function makeHarness() {
       if (item) { removed.add(key); store().remove(item.id); }
     }),
     attemptCount: dispatched,
+    foreignTurnRunning: () => foreignTurn,
     /** Records the dispatch count under `name`; rows assert marks on this branch only, not on main's floor replay. */
     mark: (name: string) => { marks[name] = dispatched(); },
+    /** Records how many rows are still queued (visible, with their manual Send) under `name`. */
+    markQueued: (name: string) => { marks[name] = store().getPending().length; },
     hold: (on: boolean) => step(() => { blocked = on; render(); }),
     /** The caller re-renders with a fresh send callback, as the chat tile does on every render. */
     refresh: () => step(() => { onAsk = makeOnAsk(); render(); }),
@@ -265,12 +275,19 @@ function makeHarness() {
         if (sent && items.some((item) => item.text === text && item.handedOffAs !== undefined)) violations.push(`row ${key} sent after guide hand-off`);
       }
       const pending = store().getPending().map((item) => label(item.text)).sort();
-      return { delivered, pending, violations, attempts: dispatched(), marks };
+      const autoAttempts = attempts.filter((attempt) => attempt.auto && attempt.state !== "withheld");
+      return {
+        delivered, pending, violations, attempts: dispatched(), marks, guided: [...guided],
+        autoDispatches: autoAttempts.length, autoAccepted: autoAttempts.filter((attempt) => attempt.state === "accepted").length,
+      };
     },
   };
 }
 
 type Harness = ReturnType<typeof makeHarness>;
+/** Automatic sends allowed for one debt once the speculative allowance is spent: max(main, 1) + 2. */
+const speculativeBound = (mainAttempts: number) => Math.max(mainAttempts, 1) + 2;
+
 interface Row {
   name: string;
   script: (h: Harness) => Promise<void>;
@@ -776,10 +793,10 @@ const rows: Row[] = [
     maxAttempts: 2,
   },
   // Residual: a turn is admitted between the idle signal and the payment it starts. Both busy refusals use up the speculative
-  // allowance, so the debt is main's held drain: the first refresh pays it once and later triggers send nothing. Upper bound:
-  // main + 2 dispatches.
+  // allowance, so the debt waits like main's held drain: the first refresh pays it once and later triggers send nothing. Upper
+  // bound: max(main, 1) + 2 dispatches.
   {
-    name: "residual: busy again after the idle signal waits for the next one",
+    name: "residual: busy twice spends the allowance; the next refresh pays it",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
       h.pendNext(); await h.guide("accept"); await h.settle("refuse", BUSY);
@@ -791,7 +808,7 @@ const rows: Row[] = [
     },
     main: ["B"],
     expected: ["B"],
-    maxAttempts: 3,
+    maxAttempts: speculativeBound(1),
     marks: { waiting: 2, afterRefreshes: 3 },
   },
   // A non-busy host refusal is not owed again: the same input would be refused the same way.
@@ -857,7 +874,7 @@ const rows: Row[] = [
     },
     main: ["B"],
     expected: ["B"],
-    maxAttempts: 3,
+    maxAttempts: speculativeBound(1),
     marks: { recovered: 2 },
   },
   // Bound: uncoded failures stop after a fixed count, however many callback refreshes follow.
@@ -876,14 +893,14 @@ const rows: Row[] = [
     },
     main: [],
     expected: [],
-    maxAttempts: 3, // main + 2
+    maxAttempts: speculativeBound(1),
     pending: ["B"],
     marks: { final: MAX_SPECULATIVE_FAILURES + 1 },
   },
   // rv10: every speculative send fails during the outage, each one's own render latching the next. Main sends nothing before
   // recovery, so its held drain pays on the independent refresh after it; the used-up allowance must leave that payment.
   ...([false, true] as const).map((persists): Row => ({
-    name: `rv10: three speculative uncoded failures during an outage, then ${persists ? "the failure persists" : "one refresh after recovery"}`,
+    name: `rv10: uncoded failures spend the allowance during an outage, then ${persists ? "the failure persists" : "one refresh after recovery"}`,
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
       h.pendNext(); await h.guide("accept");
@@ -897,7 +914,7 @@ const rows: Row[] = [
     },
     main: persists ? [] : ["B"],
     expected: persists ? [] : ["B"],
-    maxAttempts: 3,
+    maxAttempts: speculativeBound(1),
     marks: { outage: MAX_SPECULATIVE_FAILURES },
     ...(persists ? { pending: ["B"] } : {}),
   })),
@@ -917,8 +934,79 @@ const rows: Row[] = [
     },
     main: ["B"],
     expected: ["B"],
-    maxAttempts: 3,
+    maxAttempts: speculativeBound(1),
     marks: { outage: MAX_SPECULATIVE_FAILURES },
+  },
+  // rv11 (1a): a lease-only idle frame is not a trigger main has; it must not fire the send that would spend main's payment.
+  {
+    name: "rv11: lease-only idle frame after the allowance is spent, then a refresh after recovery",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse", BUSY);
+      h.pendNext(); await h.hostIdle(); await h.settle("refuse", BUSY);
+      h.pendNext(); await h.hostIdle(); await h.settle("reject");
+      h.mark("spent");
+      await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: speculativeBound(1),
+    marks: { spent: 2 },
+  },
+  // rv11 (2): an explicit send that is never admitted leaves the earlier debt; the next refresh pays it, not the settlement.
+  {
+    name: "rv11: refused Send Now after the allowance is spent, then a refresh after recovery",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse", BUSY);
+      h.pendNext(); await h.hostIdle(); await h.settle("refuse", BUSY);
+      h.pendNext(); await h.sendNow("B"); await h.settle("reject");
+      h.mark("manualRefused");
+      await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: speculativeBound(2),
+    marks: { manualRefused: 3 },
+  },
+  // rv11 residual (1b): the second failed send's own teardown commits after it settles, during the outage, and is taken for a
+  // refresh. B is not dropped: it stays queued with its manual Send, which delivers it once.
+  {
+    name: "rv11 residual: the failed send's own teardown pays the held drain during an outage; B stays queued and manual Send delivers it once",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept");
+      h.pendNext(); await h.ownOptimisticRender();
+      h.pendNext(); await h.settle("reject");
+      h.pendNext(); await h.ownOptimisticRender(); await h.settle("reject");
+      h.pendNext(); await h.ownTeardownRender(); await h.settle("reject");
+      await h.refresh();
+      h.markQueued("queuedBeforeManual");
+      await h.sendNow("B");
+      await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: speculativeBound(1) + 1, // and the manual Send
+    marks: { queuedBeforeManual: 1 },
+  },
+  // A newer turn admitted during a speculative send supersedes its debt, as an admission clears main's held drain: the failed
+  // send is not replayed into that turn, and the turn's own done drains B.
+  {
+    name: "rv11: newer turn admitted during the early send, then an uncoded failure",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept");
+      await h.admitForeign();
+      h.pendNext(); await h.settle("reject");
+      await h.refresh();
+      h.mark("beforeDone");
+      await h.done();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 2,
+    marks: { beforeDone: 1 },
   },
   {
     name: "rv8: session replaced before refusal",
@@ -959,4 +1047,85 @@ describe("queue owed-drain harness", () => {
     await h.add("A"); await h.replaceSession(); await h.add("C"); await h.dropRow("C");
     expect(h.report().violations).toEqual(["row C lost"]);
   });
+});
+
+/** Seeded random orders over the harness's events. The host is up, down (uncoded failures) or busy (it refuses while another
+ * turn holds the lease, and admits only when free). Each order ends with recovery: guide replies arrive, the hold lifts, the
+ * host is up, the running turn ends and independent refreshes follow; any row still queued is then sent manually. Deliveries
+ * against main are compared outside CI by replaying the same seeds on main's hook; here every order must keep the invariants,
+ * deliver every row once in the end, and fail at most MAX_SPECULATIVE_FAILURES + 1 automatic sends per debt (main's counts
+ * are not known here; the rows check max(main, 1) + 2). */
+describe("queue owed-drain seeded orders", () => {
+  const OPS = [
+    "settle", "settle", "settle", "refresh", "refresh", "ownOptimistic", "ownTeardown", "idle", "idle",
+    "up", "down", "busy", "down", "sendNow", "done", "admitForeign", "add",
+    "guideAccept", "guideRefuse", "guideReject", "holdOn", "holdOff", "toolEnd",
+  ] as const;
+  type Op = (typeof OPS)[number];
+  const SEED = 20261208;
+  const CASES = 2000;
+  const LENGTH = 14;
+  const random = (seed: number) => {
+    let x = seed >>> 0 || 1;
+    return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 0x100000000; };
+  };
+  const orderFor = (seed: number): Op[] => { const next = random(seed); return Array.from({ length: LENGTH }, () => OPS[Math.floor(next() * OPS.length)] ?? "settle"); };
+
+  async function run(ops: readonly Op[]) {
+    const h = makeHarness();
+    let host: "up" | "down" | "busy" = "up";
+    const keys = ["A", "B"];
+    /** Turn ends, guide replies and hold releases: each can open or merge one debt. */
+    let debtEvents = 2;
+    const settle = async () => {
+      if (host === "up" && h.foreignTurnRunning()) await h.settle("refuse", BUSY);
+      else if (host === "up") { await h.admitPending(); await h.settle("accept"); }
+      else if (host === "busy") await h.settle("refuse", BUSY);
+      else await h.settle("reject");
+    };
+    await olderGuideBehindNewerTurn(h, ["B"]);
+    for (const op of ops) {
+      h.pendNext();
+      if (op === "settle") await settle();
+      else if (op === "refresh") await h.refresh();
+      else if (op === "ownOptimistic") await h.ownOptimisticRender();
+      else if (op === "ownTeardown") await h.ownTeardownRender();
+      else if (op === "idle") await h.hostIdle();
+      else if (op === "up" || op === "down" || op === "busy") host = op;
+      else if (op === "sendNow") await h.sendNow(keys.at(-1) ?? "B");
+      else if (op === "done") { debtEvents += 1; await h.done(); }
+      else if (op === "admitForeign") await h.admitForeign();
+      else if (op === "add") { const key = `C${keys.length}`; keys.push(key); await h.add(key); }
+      else if (op === "guideAccept" || op === "guideRefuse" || op === "guideReject") {
+        debtEvents += 1; await h.guide(op === "guideAccept" ? "accept" : op === "guideRefuse" ? "refuse" : "reject");
+      } else if (op === "holdOn") await h.hold(true);
+      else if (op === "holdOff") { debtEvents += 1; await h.hold(false); }
+      else await h.toolEnd();
+    }
+    host = "up";
+    for (let i = 0; i < 3; i += 1) {
+      debtEvents += 3;
+      await h.guide("accept"); await h.guide("accept");
+      await h.hold(false); await settle(); await h.done(); await settle();
+      await h.refresh(); await settle(); await h.hostIdle(); await settle();
+    }
+    const automatic = h.report();
+    for (const key of h.report().pending.flatMap((entry) => entry.split("+"))) { await h.sendNow(key); await settle(); }
+    return { automatic, final: h.report(), debtEvents };
+  }
+
+  it(`keeps the invariants on ${CASES} seeded orders`, async () => {
+    const failures: string[] = [];
+    for (let i = 0; i < CASES; i += 1) {
+      const seed = SEED + i;
+      const { automatic, final, debtEvents } = await run(orderFor(seed));
+      // The queue sending its next group into the turn it just started is main's behaviour; a foreign turn is the newer turn.
+      const violations = final.violations.filter((violation) => !violation.startsWith("automatic send into a newer turn"));
+      const failed = automatic.autoDispatches - automatic.autoAccepted;
+      if (violations.length > 0) failures.push(`seed ${seed}: ${violations.join("; ")}`);
+      if (final.pending.length > 0) failures.push(`seed ${seed}: still queued after manual Send: ${final.pending.join(",")}`);
+      if (failed > (MAX_SPECULATIVE_FAILURES + 1) * debtEvents) failures.push(`seed ${seed}: ${failed} failed automatic dispatches`);
+    }
+    expect(failures).toEqual([]);
+  }, 120_000);
 });
