@@ -229,7 +229,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       });
       const bash = schemas.find((tool) => tool.name === "bash");
       const powershell = schemas.find((tool) => tool.name === "powershell");
-      const bashGuidance = "On this machine Git Bash runs on the host and asks for approval each time; prefer the PowerShell tool for commands that don't need Bash.";
+      const bashGuidance = "Prefer PowerShell for commands that do not require Bash, since Git Bash runs on the host here and normally requires approval unless the command qualifies as a project read or has an applicable approval.";
       const powershellGuidance = "PowerShell runs isolated on this machine, and a standalone Get-Location in an approved project can run without an approval prompt.";
       const expectGuidance = (shown: boolean) => {
         expect(bash?.description.includes(bashGuidance)).toBe(shown);

@@ -2147,8 +2147,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
 
   get description(): string {
     return this.systemPromptDescription + (hasWindowsGitBashHostGuidance() ?
-        " On this machine Git Bash runs on the host and asks for approval each time; prefer the PowerShell tool for commands that don't need Bash." +
-        " Eligible reads and existing approvals can skip the prompt." : "");
+        " Prefer PowerShell for commands that do not require Bash, since Git Bash runs on the host here and normally requires approval unless the command qualifies as a project read or has an applicable approval." : "");
   }
   readonly inputSchema = BashToolInputSchema;
   override readonly category: ToolCategory = "shell";
