@@ -69,6 +69,9 @@ export interface WorkspaceRecord {
   joinDir?: NodeId;
   outDir?: NodeId;
   stages: Record<string, StageEntry>;
+  /** Written by builds that keep removal evidence: creation receipts for `_join` and `_out`, and stage pins. Without it the record
+   * predates them, and its folders go by their persisted directory IDs as they always did. */
+  removalEvidence?: true;
   /** Older whole-run cleanup metadata requires the run to be left in place. */
   wholeRemoval?: unknown;
   /** Git: the seal commit a host merge is in the middle of. */
@@ -101,7 +104,8 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
   if (!isObject(value) || value.v !== 2 || typeof value.runId !== "string" || value.runId === "" || !Number.isInteger(value.itemId)) return false;
   if ((value.kind !== "git" && value.kind !== "folder") || !isFolderId(value.self, RUN_MARK)) return false;
   if (!optional(value.project, project => located(project, "root")) || !optional(value.repo, repo => located(repo, "gitDir"))) return false;
-  if (![value.branch, value.baseCommit].every(field => optional(field, text)) || !optional(value.merging, commit) || !optional(value.ignoreRules, flag => typeof flag === "boolean")) return false;
+  if (![value.branch, value.baseCommit].every(field => optional(field, text)) || !optional(value.merging, commit) || !optional(value.ignoreRules, flag => typeof flag === "boolean")
+    || !optional(value.removalEvidence, flag => flag === true)) return false;
   if (!optional(value.joinDir, isNodeId) || !optional(value.outDir, isNodeId)) return false;
   if (!Array.isArray(value.refs) || !isObject(value.registrations) || !isObject(value.stages) || !isObject(value.joins) || !isObject(value.out)) return false;
   const given = (...fields: unknown[]): boolean => fields.some(field => field !== undefined);

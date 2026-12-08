@@ -487,6 +487,52 @@ it("retries only the recorded stage before an unpinned Git stage", async () => {
   }
 });
 
+it.each(["release", "discard", "startup discard"] as const)("cleans up unchanged persisted workspaces through %s", async action => {
+  const fixture = gitFixture();
+  const handle = fixture.start();
+  try {
+    for (const [provider, ref] of [[startProvider(), run], [handle.provider, handle.run]] as const) {
+      const opened = await provider.open(ref, ref.projectRoot);
+      if (!opened.ok) throw new Error("open refused");
+      const prepared = await provider.prepare(ref, stage, 1);
+      if (!prepared.ok) throw new Error("prepare refused");
+      const { runRoot } = opened.workspace;
+      const path = join(runRoot, RUN_FILE);
+      const file = JSON.parse(readFileSync(path, "utf8")) as WorkspaceRecord;
+      const entry = file.stages[stage.id];
+      if (entry === undefined) throw new Error("stage missing");
+      // Model a record main wrote: no removal evidence marker, stage pin, stage marker or creation receipt.
+      delete file.removalEvidence;
+      if (entry.removalAnchor !== undefined) {
+        unlinkSync(join(prepared.workspace.root, stageMarkerOf(ref.runId, stage.id)));
+        unlinkSync(join(dirname(runRoot), stagePinOf(basename(runRoot), stage.id)));
+        delete entry.removalAnchor;
+      }
+      const name = file.kind === "git" ? JOIN_DIR : "_out";
+      const receipt = join(dirname(runRoot), `${basename(runRoot)}.${name}.created`);
+      if (existsSync(receipt)) unlinkSync(receipt);
+      writeFileSync(path, JSON.stringify(file));
+      expect(holdDir(prepared.workspace.root).id).toBe(entry.dir);
+      expect(holdDir(join(runRoot, name)).id).toBe(file.kind === "git" ? file.joinDir : file.outDir);
+      provider.dispose();
+
+      const next = createStageWorkspaceProvider({ git: fixture.git, removable: async () => () => true });
+      providers.push(next);
+      const projects = ref.projectRoot === undefined ? new Map() : new Map([[ref.runId, { itemId: ref.itemId, projectRoot: ref.projectRoot }]]);
+      if (action === "release") await next.release(ref, "all");
+      else if (action === "discard") await next.discard(projects);
+      else await next.sweep([], new Map([...projects].map(([id, project]) => [id, project.projectRoot])));
+      expect(existsSync(prepared.workspace.root)).toBe(false);
+      expect(existsSync(runRoot)).toBe(action === "release" && file.kind === "folder");
+      if (file.kind === "git") {
+        expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
+      }
+    }
+  } finally {
+    await fixture.done();
+  }
+});
+
 it("retains Git stage ownership when its registration was never published", async () => {
   const fixture = gitFixture();
   const handle = fixture.start();

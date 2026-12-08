@@ -583,7 +583,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       return refused(noLink(error) ? "volume-unsupported" : "workspace-unavailable");
     }
     const file: WorkspaceRecord = {
-      v: 2, runId: run.runId, itemId: run.itemId, kind: gitRun !== undefined ? "git" : "folder", self,
+      v: 2, runId: run.runId, itemId: run.itemId, kind: gitRun !== undefined ? "git" : "folder", self, removalEvidence: true,
       ...(project !== undefined ? { project } : {}),
       ...(gitRun !== undefined ? { repo: gitRun.repo, branch: gitRun.branch, baseCommit: gitRun.baseCommit } : ignoreRules ? { ignoreRules: true } : {}),
       refs: [], registrations: {}, stages: {}, joins: {}, out: {},
@@ -710,8 +710,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return stage;
   }
 
-  function interruptedGitStageId(at: Held, stageId: string, entry: StageEntry): FolderId | undefined {
-    if (at.file.kind !== "git" || entry.ready || entry.dir === undefined || entry.removalAnchor !== undefined || entry.pendingRemoval !== undefined) return undefined;
+  /** A stage held by its persisted directory ID alone, as on main: any stage of a record from before stage pins, and a Git stage of a
+   * later record that stopped before its pin was published. */
+  function unpinnedStageId(at: Held, stageId: string, entry: StageEntry): NodeId | undefined {
+    if (entry.dir === undefined || entry.removalAnchor !== undefined || entry.pendingRemoval !== undefined) return undefined;
+    if (at.file.removalEvidence === true && (at.file.kind !== "git" || entry.ready)) return undefined;
     const pin = stagePin(at, stageId);
     return pin.dir.entryId(pin.name) === undefined ? entry.dir : undefined;
   }
@@ -729,17 +732,17 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       }
       return;
     }
-    const interrupted = interruptedGitStageId(at, stageId, entry);
+    const unpinned = unpinnedStageId(at, stageId, entry);
     const current = at.run.entryId(name);
     const identity = stageOwnership(at, stageId, entry);
-    if (current !== undefined && interrupted === undefined && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
+    if (current !== undefined && unpinned === undefined && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
       throw new OwnedFsError("changed", "the stage has no matching ownership anchor");
     }
     if (repo && file.kind === "git") {
       await assertRepository(at);
-      if (interrupted !== undefined) {
-        if (interruptedGitStageId(at, stageId, entry) !== interrupted) throw new OwnedFsError("changed", "the stage ownership pin changed");
-        await recordRegistration(at, stageId, at.run.child(name, interrupted), signal);
+      if (unpinned !== undefined) {
+        if (unpinnedStageId(at, stageId, entry) !== unpinned) throw new OwnedFsError("changed", "the stage ownership pin changed");
+        await recordRegistration(at, stageId, at.run.child(name, unpinned), signal);
       }
       if (identity !== undefined && file.registrations[stageId] === undefined && heldStage(at, stageId, identity, true)?.entryId(".git") !== undefined) {
         throw new OwnedFsError("changed", "the stage registration was not published");
@@ -748,10 +751,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const registration = file.registrations[stageId];
       if (registration !== undefined) ownRegistration(at, stageId, registration);
     }
-    if (interrupted !== undefined) {
-      if (interruptedGitStageId(at, stageId, entry) !== interrupted) throw new OwnedFsError("changed", "the stage ownership pin changed");
-      // Before the stage pin, recover by the persisted directory ID and any reciprocal Git registration.
-      await at.run.remove(name, interrupted, undefined, signal);
+    if (unpinned !== undefined) {
+      if (unpinnedStageId(at, stageId, entry) !== unpinned) throw new OwnedFsError("changed", "the stage ownership pin changed");
+      // Without a stage pin, remove by the persisted directory ID and any reciprocal Git registration.
+      await at.run.remove(name, unpinned, undefined, signal);
+      entry.ready = false;
       delete entry.dir;
       writeRunFile(at, file);
     }
@@ -1444,8 +1448,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           const stage = heldStage(at, stageId, identity, true);
           if (stage !== undefined && (file.kind !== "git" || file.registrations[stageId] !== undefined || stage.entryId(".git") === undefined)) continue;
         }
-        const interrupted = interruptedGitStageId(at, stageId, entry);
-        if (interrupted !== undefined && at.run.child(name, interrupted) !== undefined) continue;
+        const unpinned = unpinnedStageId(at, stageId, entry);
+        if (unpinned !== undefined && at.run.child(name, unpinned) !== undefined) continue;
       } catch { /* the workspace stays when any stage could not be verified */ }
       found.push({ field: `stages.${stageId}.dir`, side: "host" });
     }
@@ -1505,7 +1509,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const verifyFolder = (): boolean => {
       if (at.run.entryId(folderName) === undefined) return true;
       const folder = id === undefined ? undefined : at.run.child(folderName, id);
-      return folder !== undefined && hasCreationRecord(at, folderName, folder);
+      // A record from before creation receipts holds its folder by the persisted directory ID alone, as on main.
+      return folder !== undefined && (file.removalEvidence !== true || hasCreationRecord(at, folderName, folder));
     };
     if (dropsFolder && !verifyFolder()) {
       const left: Mismatch[] = [{ field: folderName, side: "unverified" }];
