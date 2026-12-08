@@ -8,6 +8,7 @@ import type {
   ConversationInputState,
 } from "../../../shared/conversation-input-command.js";
 import { useTranslation } from "../../../i18n/react.js";
+import { formatIpcError } from "../format-ipc-error.js";
 import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
 import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
 import type { Attachment } from "../types/attachments.js";
@@ -20,6 +21,12 @@ type QueueCommand = (command: ConversationInputCommand, intent?: UserKeyboardInt
 
 const EMPTY_ROWS: readonly MessageQueueItem[] = [];
 const subscribeToSnapshot = () => () => undefined;
+
+function handleStaleRow(onStale: (() => void) | undefined) {
+  return (error: string) => {
+    if (error === "stale-row") onStale?.();
+  };
+}
 
 function displayRows(state: ConversationInputState | undefined): readonly MessageQueueItem[] {
   return state?.snapshot.rows.map(row => ({
@@ -91,7 +98,7 @@ export function useConversationInput({
     };
   }, [currentSessionId, command, subscribe]);
 
-  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onStale?: () => void) => {
+  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onRefusal?: (error: string) => void) => {
     const generation = stateRef.current?.snapshot.generation;
     const attachment = attachmentRef.current;
     if (!generation || !command) return false;
@@ -99,7 +106,7 @@ export function useConversationInput({
       const reply = await command({ ...mutation, generation }, intent);
       if (attachmentRef.current !== attachment) return false;
       if (!reply.ok) {
-        if (reply.error === "stale-row") onStale?.();
+        onRefusal?.(reply.error);
         return false;
       }
       if (reply.revision > (stateRef.current?.revision ?? 0)) {
@@ -130,8 +137,8 @@ export function useConversationInput({
   const store = useMemo<MessageQueueView>(() => ({
     getItems: () => rows,
     subscribe: subscribeToSnapshot,
-    update: (id, text, onStale) => { void mutate({ kind: "edit", id, text }, undefined, onStale); },
-    remove: (id, onStale) => { void mutate({ kind: "remove", id }, undefined, onStale); },
+    update: (id, text, onStale) => { void mutate({ kind: "edit", id, text }, undefined, handleStaleRow(onStale)); },
+    remove: (id, onStale) => { void mutate({ kind: "remove", id }, undefined, handleStaleRow(onStale)); },
     move: async (id, direction) => {
       await mutate({ kind: "move", id, direction });
       return displayRows(stateRef.current);
@@ -227,7 +234,9 @@ export function useConversationInput({
       kind: "interrupt",
       ids,
       ...(text ? { draft: { text, ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) } } : {}),
-    }, captureComposerKeyboardIntent()).then(accepted => {
+    }, captureComposerKeyboardIntent(), error => {
+      if (error === "queue-blocked") onComposerWarning?.(formatIpcError(error, undefined));
+    }).then(accepted => {
       if (!accepted && streaming) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
       if (!accepted && text) submittedDrafts.current.delete(draft);

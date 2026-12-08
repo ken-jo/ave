@@ -7,6 +7,7 @@ import { chatSidePanelLauncherTestId, TEST_IDS, testIdSelector } from "../../../
 
 import { deferred } from "../../../__tests__/support/deferred.js";
 import type { AveApi } from "../types.js";
+import { t } from "../../../i18n/runtime.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
 
 function byTestId<T extends HTMLElement>(root: ParentNode, id: string): T {
@@ -40,6 +41,19 @@ async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
 }
 
 describe("main chat busy Enter mode", () => {
+  it("shows a queue-blocked Send Now refusal in main chat", async () => {
+    const app = await renderBusyChat("queue");
+    app.type("held draft");
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
+    const main = byTestId(app.container, "chat-main-column");
+    await waitFor(() => expect(byTestId(main, "message-queue-row-text").textContent).toBe("held draft"));
+    app.api.chatQueueInput.mockResolvedValueOnce({ ok: false, error: "queue-blocked" });
+    await act(async () => { fireEvent.click(byTestId(main, "message-queue-row-send-now-button")); });
+    expect(app.api.chatQueueInput.mock.lastCall?.[0]).toMatchObject({ kind: "interrupt" });
+    expect(main.textContent).toContain(t("formatIpcError.queueBlocked"));
+    expect(byTestId(main, "message-queue-row-text").textContent).toBe("held draft");
+  });
+
   it("steers on Enter by default and offers sending after the turn", async () => {
     const app = await renderBusyChat();
     expect(app.row.getAttribute("data-busy-enter-mode")).toBe("steer");
@@ -170,6 +184,8 @@ describe("busy Enter setting across chat surfaces", () => {
       if (command.kind === "add") {
         queue.add(command.text, command.mode);
         revision++;
+      } else if (command.kind === "interrupt") {
+        return { ok: false, error: "queue-blocked" };
       } else if (command.kind === "resume") {
         queue.resume();
         revision++;
@@ -213,6 +229,13 @@ describe("busy Enter setting across chat surfaces", () => {
         { mode: opposite, text: "shortcut draft" },
         { mode: opposite, text: "button draft" },
       ]);
+    expect(view.querySelectorAll('[data-testid="message-queue-row-mode"]')).toHaveLength(3);
+    const sendNow = view.querySelector<HTMLButtonElement>('[data-testid="message-queue-row-send-now-button"]');
+    if (!sendNow) throw new Error("Missing Send Now control");
+    await act(async () => { fireEvent.click(sendNow); });
+    expect(queueInput.mock.lastCall?.[0]).toMatchObject({ kind: "interrupt" });
+    expect(view.textContent).toContain(t("formatIpcError.queueBlocked"));
+    expect(byTestId(app.container, "chat-main-column").textContent).not.toContain(t("formatIpcError.queueBlocked"));
     expect(view.querySelectorAll('[data-testid="message-queue-row-mode"]')).toHaveLength(3);
     await act(async () => { fireEvent.click(byTestId(view, "composer-cancel-button")); });
     expect(side.abort).toHaveBeenCalledWith(request);
