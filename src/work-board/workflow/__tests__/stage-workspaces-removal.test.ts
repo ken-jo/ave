@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import { holdDir, type OwnedDir, OwnedFsError } from "../owned-fs.js";
@@ -354,48 +354,74 @@ it("can remove a stage after revocation during Git setup, before checkout", asyn
   }
 });
 
-it.each([false, true])("recovers interrupted Git provisioning with registration written: %s", async registered => {
-  const fixture = gitFixture();
-  const entered = deferred<void>();
-  const resume = deferred<void>();
-  let original: Awaited<ReturnType<typeof fixture.git.run>> | undefined;
-  const handle = fixture.start({ git: {
-    ...fixture.git,
-    async run(cwd, args, call) {
-      if (args[0] !== "worktree" || args[1] !== "add" || !args.includes("--detach")) return fixture.git.run(cwd, args, call);
-      if (registered && original === undefined) original = await fixture.git.run(cwd, args, call);
-      entered.resolve();
-      await resume.promise;
-      return original ?? { code: 1, stdout: "", stderr: "" };
-    },
-  } });
-  let preparation: ReturnType<typeof handle.provider.prepare> | undefined;
-  try {
-    const opened = await handle.provider.open(handle.run, fixture.repo);
-    if (!opened.ok) throw new Error("open refused");
-    const recordPath = join(opened.workspace.runRoot, RUN_FILE);
-    const record = () => JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord;
-    preparation = handle.provider.prepare(handle.run, stage, 1);
-    await entered.promise;
-    handle.provider.dispose();
+describe.each(["before the gitfile", "before admin registration", "after admin registration"] as const)("Git stage creation interrupted %s", window => {
+  it.each(["prepare", "release"] as const)("recovers through %s", async action => {
+    const fixture = gitFixture();
+    const entered = deferred<{ error: unknown } | undefined>();
+    const resume = deferred<void>();
+    let registration: string | undefined;
+    const handle = fixture.start({ git: {
+      ...fixture.git,
+      async run(cwd, args, call) {
+        if (args[0] !== "worktree" || args[1] !== "add" || !args.includes("--detach")) return fixture.git.run(cwd, args, call);
+        let result: Awaited<ReturnType<typeof fixture.git.run>> = { code: 1, stdout: "", stderr: "" };
+        try {
+          if (window !== "before the gitfile") {
+            result = await fixture.git.run(cwd, args, call);
+            const folder = args.at(-2) as string;
+            const admin = readFileSync(join(folder, ".git"), "utf8").trim().slice("gitdir: ".length);
+            if (window === "before admin registration") {
+              registration = join(fixture.base, "unpublished-admin");
+              renameSync(admin, registration);
+            } else {
+              registration = admin;
+            }
+          }
+        } catch (error) {
+          entered.resolve({ error });
+          throw error;
+        }
+        entered.resolve(undefined);
+        await resume.promise;
+        return result;
+      },
+    } });
+    let preparation: ReturnType<typeof handle.provider.prepare> | undefined;
+    try {
+      const opened = await handle.provider.open(handle.run, fixture.repo);
+      if (!opened.ok) throw new Error("open refused");
+      const { runRoot } = opened.workspace;
+      const recordPath = join(runRoot, RUN_FILE);
+      const record = () => JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord;
+      preparation = handle.provider.prepare(handle.run, stage, 1);
+      const failure = await entered.promise;
+      if (failure !== undefined) throw failure.error;
+      handle.provider.dispose();
 
-    const restarted = createStageWorkspaceProvider({ git: fixture.git });
-    providers.push(restarted);
-    if (registered) {
-      const link = join(opened.workspace.runRoot, stage.id, ".git");
-      const content = readFileSync(link, "utf8");
-      await expect(restarted.release(handle.run, [stage.id])).rejects.toThrow();
-      expect(record().stages[stage.id]).toMatchObject({ ready: false });
-      expect(readFileSync(link, "utf8")).toBe(content);
-    } else {
-      expect(await restarted.prepare(handle.run, stage, 2)).toMatchObject({ ok: true });
+      const original = record().stages[stage.id];
+      expect(original).toMatchObject({ ready: false, dir: expect.any(String) });
+      expect(original?.removalAnchor).toBeUndefined();
+      expect(record().registrations[stage.id]).toBeUndefined();
+      const folder = join(runRoot, stage.id);
+      const restarted = createStageWorkspaceProvider({ git: fixture.git });
+      providers.push(restarted);
+      if (action === "prepare") {
+        expect(await restarted.prepare(handle.run, stage, 2)).toMatchObject({ ok: true, workspace: { root: folder } });
+        expect(record().stages[stage.id]).toMatchObject({ ready: true, attempt: 2 });
+        expect(readFileSync(join(folder, "a.txt"), "utf8")).toBe("one\n");
+        expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(3);
+      }
       await restarted.release(handle.run, "all");
+      expect(existsSync(folder)).toBe(false);
+      expect(existsSync(recordPath)).toBe(false);
+      expect(fixture.userGit(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
+      if (registration !== undefined) expect(existsSync(registration)).toBe(window === "before admin registration");
+    } finally {
+      resume.resolve();
+      await preparation;
+      await fixture.done();
     }
-  } finally {
-    resume.resolve();
-    await preparation;
-    await fixture.done();
-  }
+  });
 });
 
 it("retains Git stage ownership when its registration was never published", async () => {

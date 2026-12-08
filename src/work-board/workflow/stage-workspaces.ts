@@ -698,6 +698,12 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return stage;
   }
 
+  function interruptedGitStageId(at: Held, stageId: string, entry: StageEntry): FolderId | undefined {
+    if (at.file.kind !== "git" || entry.ready || entry.dir === undefined || entry.removalAnchor !== undefined || entry.pendingRemoval !== undefined) return undefined;
+    const pin = stagePin(at, stageId);
+    return pin.dir.entryId(pin.name) === undefined ? entry.dir : undefined;
+  }
+
   async function removeStage(at: Held, stageId: string, repo = true): Promise<void> {
     const { file } = at;
     const { signal } = removalAbort;
@@ -711,25 +717,31 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       }
       return;
     }
+    const interrupted = interruptedGitStageId(at, stageId, entry);
     const current = at.run.entryId(name);
     const identity = stageOwnership(at, stageId, entry);
-    if (current !== undefined && identity === undefined && file.kind === "git" && !entry.ready && entry.dir !== undefined
-      && stagePin(at, stageId).dir.entryId(stagePin(at, stageId).name) === undefined) {
-      // Git needs the directory empty at entry. The recorded directory ID permits an empty-only removal.
-      // Once Git has written anything, cleanup requires independent ownership evidence.
-      const unpopulated = at.run.child(name, entry.dir);
-      if (unpopulated === undefined || !hasCreationRecord(at, name, unpopulated) || !unpopulated.removeSelfIfEmpty()) throw new OwnedFsError("changed", "the interrupted Git stage is not empty");
-    } else if (current !== undefined && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
+    if (current !== undefined && interrupted === undefined && (identity === undefined || heldStage(at, stageId, identity, true) === undefined)) {
       throw new OwnedFsError("changed", "the stage has no matching ownership anchor");
     }
     if (repo && file.kind === "git") {
       await assertRepository(at);
+      if (interrupted !== undefined) {
+        if (interruptedGitStageId(at, stageId, entry) !== interrupted) throw new OwnedFsError("changed", "the stage ownership pin changed");
+        await recordRegistration(at, stageId, at.run.child(name, interrupted), signal);
+      }
       if (identity !== undefined && file.registrations[stageId] === undefined && heldStage(at, stageId, identity, true)?.entryId(".git") !== undefined) {
         throw new OwnedFsError("changed", "the stage registration was not published");
       }
       signal.throwIfAborted();
       const registration = file.registrations[stageId];
       if (registration !== undefined) ownRegistration(at, stageId, registration);
+    }
+    if (interrupted !== undefined) {
+      if (interruptedGitStageId(at, stageId, entry) !== interrupted) throw new OwnedFsError("changed", "the stage ownership pin changed");
+      // Before the stage pin, recover by the persisted directory ID and any reciprocal Git registration.
+      await at.run.remove(name, interrupted, undefined, signal);
+      delete entry.dir;
+      writeRunFile(at, file);
     }
     if (identity === undefined) {
       if (repo) await removeRegistration(at, stageId, signal);
@@ -1002,7 +1014,6 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         held = found.run.make(name);
         entry.dir = held.id;
         if (file.kind === "folder") await anchorStage(found, stage.id, held);
-        else recordCreation(found, name, held);
         writeRunFile(found, file);
       } catch {
         // An entry that got no folder names nothing: what may hold its name is not the run's.
@@ -1421,10 +1432,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           const stage = heldStage(at, stageId, identity, true);
           if (stage !== undefined && (file.kind !== "git" || file.registrations[stageId] !== undefined || stage.entryId(".git") === undefined)) continue;
         }
-        if (file.kind === "git" && !entry.ready && identity === undefined && entry.dir !== undefined) {
-          const candidate = at.run.child(name, entry.dir);
-          if (candidate?.list().length === 0 && hasCreationRecord(at, name, candidate)) continue;
-        }
+        const interrupted = interruptedGitStageId(at, stageId, entry);
+        if (interrupted !== undefined && at.run.child(name, interrupted) !== undefined) continue;
       } catch { /* the workspace stays when any stage could not be verified */ }
       found.push({ field: `stages.${stageId}.dir`, side: "host" });
     }
