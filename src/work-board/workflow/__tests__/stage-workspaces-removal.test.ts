@@ -139,7 +139,7 @@ it("preserves the complete stage if the deletion record cannot be committed", as
   expect(await provider.prepare(run, stage, 1)).toEqual(prepared);
 });
 
-it.each(["keep", "drop"] as const)("continues whole-run cleanup with its original %s output decision", async output => {
+it.each(["keep", "drop"] as const)("stops the original %s release at the busy stage until explicitly requested again", async output => {
   const provider = createStageWorkspaceProvider({ removable: async () => () => true });
   providers.push(provider);
   expect(await provider.open(run, undefined)).toMatchObject({ ok: true });
@@ -159,6 +159,10 @@ it.each(["keep", "drop"] as const)("continues whole-run cleanup with its origina
   locked = false;
   await vi.advanceTimersByTimeAsync(30_000);
   await provider.release(run, []);
+  expect(existsSync(first.workspace.root)).toBe(false);
+  expect(existsSync(second.workspace.root)).toBe(true);
+  if (output === "keep") await provider.release(run, "all");
+  else await provider.discard(new Map());
   expect(existsSync(second.workspace.root)).toBe(false);
   expect(existsSync(root)).toBe(output === "keep");
 });
@@ -424,6 +428,65 @@ describe.each(["before the gitfile", "before admin registration", "after admin r
   });
 });
 
+it("retries only the recorded stage before an unpinned Git stage", async () => {
+  const fixture = gitFixture();
+  const reached = deferred<void>();
+  const resume = deferred<void>();
+  const second = stageOf("second");
+  const handle = fixture.start({ git: {
+    ...fixture.git,
+    async run(cwd, args, call) {
+      const answer = await fixture.git.run(cwd, args, call);
+      if (args[0] === "worktree" && args[1] === "add" && args.at(-2)?.endsWith(second.id)) {
+        reached.resolve();
+        await resume.promise;
+      }
+      return answer;
+    },
+  } });
+  let preparing: ReturnType<typeof handle.provider.prepare> | undefined;
+  try {
+    const { provider, run: ref } = handle;
+    const opened = await provider.open(ref, fixture.repo);
+    if (!opened.ok) throw new Error("open refused");
+    const root = opened.workspace.runRoot;
+    expect(await provider.prepare(ref, stage, 1)).toMatchObject({ ok: true });
+    preparing = provider.prepare(ref, second, 1);
+    await Promise.race([reached.promise, preparing.then(() => { throw new Error("prepare returned early"); })]);
+    provider.dispose();
+    const folder = join(root, second.id);
+    const admin = readFileSync(join(folder, ".git"), "utf8").trim().slice("gitdir: ".length);
+    const sentinel = join(admin, "sentinel");
+    writeFileSync(sentinel, "keep this registration");
+    const record = () => JSON.parse(readFileSync(join(root, RUN_FILE), "utf8")) as WorkspaceRecord;
+    const owned = Object.getPrototypeOf(holdDir(root)) as OwnedDir;
+    const remove = owned.remove;
+    const blocked = vi.spyOn(owned, "remove").mockImplementation(function (this: OwnedDir, name, id, reparse, signal, pin) {
+      if (this.path === root && name === stage.id) return Promise.reject(busy);
+      return remove.call(this, name, id, reparse, signal, pin);
+    });
+    const retry = createStageWorkspaceProvider({ git: fixture.git });
+    providers.push(retry);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await expect(retry.release(ref, "all")).rejects.toBe(busy);
+    blocked.mockRestore();
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    await retry.release(ref, []);
+    expect(existsSync(join(root, stage.id))).toBe(false);
+    expect(readFileSync(sentinel, "utf8")).toBe("keep this registration");
+    expect(existsSync(folder)).toBe(true);
+    expect(record().registrations[second.id]).toBeUndefined();
+    expect(record().stages[second.id]).toMatchObject({ ready: false });
+    expect(existsSync(join(dirname(root), adminPinOf(basename(root), second.id)))).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    resume.resolve();
+    await preparing;
+    await fixture.done();
+  }
+});
+
 it("retains Git stage ownership when its registration was never published", async () => {
   const fixture = gitFixture();
   const handle = fixture.start();
@@ -605,13 +668,17 @@ it.each([true, false])("acknowledges recovery only after final run removal, with
   await provider.sweep([], undefined, recovery);
   expect(ack).not.toHaveBeenCalled();
   blockStage.mockRestore();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await provider.release(run, []);
+  expect(ack).not.toHaveBeenCalled();
   const retired = join(dirname(root), `${basename(root)}.pin.retired`);
   if (!matcher) rmdir.mockImplementation(path => {
     if ([root, retired].includes(path.toString())) throw busy;
     return fs.rmdirSync(path);
   });
-  await vi.advanceTimersByTimeAsync(31_000);
-  await provider.release(run, []);
+  const swept = provider.sweep([], undefined, recovery);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await swept;
   provider.dispose();
   if (!matcher) {
     expect(ack).not.toHaveBeenCalled();

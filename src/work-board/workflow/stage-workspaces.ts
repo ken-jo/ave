@@ -1468,7 +1468,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
    * When it is the open project or its repository that is no longer what the record names, the run folder still goes, and nothing in
    * the repository is touched: its branch and worktree list stay as they are. What left the whole run as it is, or undefined.
    */
-  async function releaseIn(at: Held, stageIds: readonly string[] | "all", output: "keep" | "drop" = "keep", recover = false, onVerified?: () => void, stillSelected?: () => Promise<boolean>): Promise<Mismatch[] | undefined> {
+  async function releaseIn(at: Held, stageIds: readonly string[] | "all", output: "keep" | "drop" = "keep", recover = false): Promise<Mismatch[] | undefined> {
     const { file } = at;
     const { signal } = removalAbort;
     signal.throwIfAborted();
@@ -1505,40 +1505,36 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       await at.run.remove(folderName, id, "verify-reparse", signal);
       if (at.run.entryId(folderName) !== undefined) throw new OwnedFsError("changed", "a replacement run folder entry was left in place");
     };
-    try {
-      for (const stageId of Object.keys(file.stages)) await removeStage(at, stageId, repo);
-      await clearIgnoreFolders(at, signal);
-      if (file.kind === "git") {
-        if (repo && file.joinDir !== undefined && at.run.child(JOIN_DIR, file.joinDir)?.entryId(".git") !== undefined && file.registrations[JOIN_DIR] === undefined) {
-          return [{ field: "registrations._join", side: "unverified" }];
-        }
-        await removeFolder();
-        if (file.joinDir !== undefined) {
-          delete file.joinDir;
-          writeRunFile(at, file);
-        }
-        if (repo) {
-          await removeRegistration(at, JOIN_DIR, signal);
-          await deleteRunRefs(at, recover, signal);
-        }
+    // As on main, a busy stage stops the release; only that stage's recorded removal is retried later.
+    for (const stageId of Object.keys(file.stages)) await removeStage(at, stageId, repo);
+    await clearIgnoreFolders(at, signal);
+    if (file.kind === "git") {
+      if (repo && file.joinDir !== undefined && at.run.child(JOIN_DIR, file.joinDir)?.entryId(".git") !== undefined && file.registrations[JOIN_DIR] === undefined) {
+        return [{ field: "registrations._join", side: "unverified" }];
       }
-      if (file.kind === "folder") {
-        if (output === "keep" && at.run.entryId(OUT_DIR) !== undefined) return undefined;
-        await removeFolder();
+      await removeFolder();
+      if (file.joinDir !== undefined) {
+        delete file.joinDir;
+        writeRunFile(at, file);
       }
-      await dropRepositoryPins(at, signal);
-      await finishRunFolder(at, signal, onVerified);
-    } catch (error) {
-      scheduleContinuation(at, output, recover, onVerified, stillSelected);
-      throw error;
+      if (repo) {
+        await removeRegistration(at, JOIN_DIR, signal);
+        await deleteRunRefs(at, recover, signal);
+      }
     }
+    if (file.kind === "folder") {
+      if (output === "keep" && at.run.entryId(OUT_DIR) !== undefined) return undefined;
+      await removeFolder();
+    }
+    await dropRepositoryPins(at, signal);
+    await finishRunFolder(at, signal);
     return undefined;
   }
 
   const finalRecord = (root: string): string => `${basename(root)}.final.json`;
 
   /** The sibling record survives retirement and authorizes only an empty-directory finalization. */
-  async function finishRunFolder(at: Held, signal: AbortSignal, onVerified?: () => void): Promise<void> {
+  async function finishRunFolder(at: Held, signal: AbortSignal): Promise<void> {
     const pin = runPin(at);
     const slug = basename(at.runRoot);
     const receipt = finalRecord(at.runRoot);
@@ -1552,10 +1548,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     for (const name of [JOIN_DIR, OUT_DIR]) await clearCreationRecord(at, name, signal);
     at.project.writeFileAtomic(receipt, JSON.stringify(at.file));
     await at.project.remove(slug, at.file.self, "verify-reparse", signal, { ...pin, preserve: RUN_FILE, emptyOnly: true });
-    await finishRetiredRun(at, signal, onVerified);
+    await finishRetiredRun(at, signal);
   }
 
-  async function finishRetiredRun(at: Pick<Held, "runRoot" | "project" | "file">, signal: AbortSignal, onVerified?: () => void): Promise<void> {
+  async function finishRetiredRun(at: Pick<Held, "runRoot" | "project" | "file">, signal: AbortSignal): Promise<void> {
     const pin = runPin(at);
     const slug = basename(at.runRoot);
     if (hasRetiredFolder(at.file.self, pin)) {
@@ -1568,28 +1564,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const receiptId = at.project.entryId(receipt, "single-link-file");
     if (receiptId !== undefined) await at.project.remove(receipt, receiptId, "verify-reparse", signal);
     signal.throwIfAborted();
-    if (at.project.entryId(slug) === undefined) onVerified?.();
     try { at.project.removeSelfIfEmpty(); } catch { /* the shared project folder can stay */ }
-  }
-
-  function scheduleContinuation(seen: Held, output: "keep" | "drop", recover: boolean, onVerified?: () => void, stillSelected?: () => Promise<boolean>): void {
-    const owner = ownerOf(seen.file);
-    removals.schedule(owner, () => serial(seen.file.runId, async () => {
-      if (disposed) return true;
-      const current = heldStill(seen);
-      if (current !== null) {
-        if (stillSelected !== undefined && !await stillSelected()) return true;
-        const left = await releaseIn(current, "all", output, recover, onVerified, stillSelected);
-        if (left?.some(item => item.side === "unverified") === true) return false;
-      } else if (seen.project.entryId(finalRecord(seen.runRoot)) !== undefined) {
-        await finishRetiredRun(seen, removalAbort.signal, onVerified);
-      }
-      return true;
-    }).catch((error: unknown) => {
-      if (disposed) return true;
-      log.warn("run workspace cleanup could not finish (run=%s): %s", seen.file.runId, (error as Error).message);
-      return false;
-    }), seen.live !== undefined);
   }
 
   const fields = (mismatches: readonly Mismatch[], side: Mismatch["side"]): string => mismatches.filter(entry => entry.side === side).map(entry => entry.field).join(", ");
@@ -1714,12 +1689,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
    * project again: with none it would report as a second fault what is the first one still. The run folder itself is still checked. */
   const leftWhole = new Map<string, { owner: string; root: RemovedRunProject | undefined }>();
   /** Takes the whole run apart, and remembers the one that was left whole. */
-  async function dropWhole(current: Held, root: RemovedRunProject | undefined, live: string | undefined, output: "keep" | "drop", recover = false, onVerified?: () => void): Promise<void> {
+  async function dropWhole(current: Held, root: RemovedRunProject | undefined, live: string | undefined, output: "keep" | "drop", recover = false): Promise<void> {
     leftWhole.delete(current.runRoot);
     const at = { ...current, ...liveOf(current.file, live) };
     if (at.live !== undefined) schedulePendingRemovals(at);
-    const stillSelected = output === "drop" && !recover ? () => removableNow(at.file) : undefined;
-    const left = await releaseIn(at, "all", output, recover, onVerified, stillSelected);
+    const left = await releaseIn(at, "all", output, recover);
     if (root !== undefined && left?.every(entry => entry.side === "unverified") === true) leftWhole.set(current.runRoot, { owner: ownerOf(current.file), root });
   }
 
@@ -1796,10 +1770,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       await serial(runId, async () => {
         const output = requested !== undefined || (selected?.({ runId, itemId }) === true && await removableNow({ runId, itemId }).catch(() => false)) ? "drop" : "keep";
         const current = heldStill(seen);
-        if (current !== null) {
-          await dropWhole(current, undefined, requested?.projectRoot ?? projects?.get(runId), output, requested !== undefined,
-            requested === undefined ? undefined : () => recovery?.onVerified(runId));
-        }
+        if (current !== null) await dropWhole(current, undefined, requested?.projectRoot ?? projects?.get(runId), output, requested !== undefined);
       }).catch((error: unknown) => {
         if (requested !== undefined) log.warn("provisional workspace cleanup could not finish (run=%s): %s", runId, (error as Error).message);
       });
