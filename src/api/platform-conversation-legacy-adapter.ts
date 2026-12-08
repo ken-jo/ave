@@ -1,5 +1,7 @@
 // Adapt the canonical semantic timeline to legacy IPC and SSE frames.
 import { CHANNELS } from "../contract/app-contract.js";
+import { createLogger } from "../lib/logger.js";
+import { errorMessage } from "../shared/error-message.js";
 import { createStreamBroadcaster } from "./stream-broadcaster.js";
 import type {
   LegacyChatStreamSink,
@@ -24,6 +26,8 @@ export interface LegacyChatStreamProjectionOptions {
   /** Forward the owner-only lease signal; only the desktop renderer's group stream sets it. */
   readonly ownerActivity?: true;
 }
+
+const log = createLogger("conversation-legacy-adapter");
 
 interface LegacyChatStreamFrame {
   readonly channel: string;
@@ -218,10 +222,17 @@ export function createPlatformConversationLegacyStreamAdapter(
     unsubscribeTimeline = undefined;
   };
   const deliver = (envelope: PlatformConversationEventEnvelope) => {
-    const frame = projectPlatformConversationEventToLegacyChatFrame(envelope.event, {
-      streamId: readStreamIdFromTurnId(envelope.turnId),
-      ...adapterOptions,
-    });
+    let frame: LegacyChatStreamFrame | undefined;
+    try {
+      frame = projectPlatformConversationEventToLegacyChatFrame(envelope.event, {
+        streamId: readStreamIdFromTurnId(envelope.turnId),
+        ...adapterOptions,
+      });
+    } catch (error) {
+      // The timeline isolates subscribers silently; say which event this surface could not show, then keep delivering.
+      log.error({ kind: (envelope.event as { kind?: unknown }).kind, err: errorMessage(error) }, "conversation event not projected");
+      return;
+    }
     if (!frame) return;
     broadcaster.sink(frame.channel, frame.payload);
   };

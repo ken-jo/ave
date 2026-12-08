@@ -206,6 +206,18 @@ describe("platform conversation legacy adapter", () => {
     expect(other).not.toHaveBeenCalled();
   });
 
+  it("reports an event it cannot project and keeps delivering the next one", () => {
+    const timeline = createPlatformConversationTimeline();
+    const sink = vi.fn();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    createPlatformConversationLegacyStreamAdapter(timeline).subscribe(sink);
+    timeline.publish({ conversationId: "session-1", event: { kind: "unknown.kind" } as never });
+    timeline.publish({ conversationId: "session-1", turnId: createPlatformTurnId(3), event: { kind: "turn.completed" } });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("conversation event not projected"), expect.objectContaining({ kind: "unknown.kind" }));
+    expect(sink).toHaveBeenCalledExactlyOnceWith(CHANNELS.chat.stream, { type: "done", streamId: 3 });
+    error.mockRestore();
+  });
+
   it("unsubscribes from the timeline when no owner surface remains", () => {
     const timeline = createPlatformConversationTimeline();
     const adapter = createPlatformConversationLegacyStreamAdapter(timeline);
