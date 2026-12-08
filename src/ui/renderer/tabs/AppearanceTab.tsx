@@ -1,5 +1,5 @@
 /** Configure the shared interface and terminal appearance. */
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { requirePersistedResult } from "../hooks/use-settings-persistence.js";
 import type { AppSettings } from "../types.js";
 import { useAppSettingsControls, useSettingsDocumentRead, useSettingsEditor } from "../context/SettingsEditorContext.js";
@@ -491,11 +491,16 @@ function useReducedTransparency(): boolean {
 function GlassTintControl() {
   const { t } = useTranslation();
   const { error, save } = useAppearanceChoicePersistence();
-  const { appearance, setGlassTint, persistenceError } = useTheme();
+  const { appearance, setGlassTint, cancelGlassTintPreview, persistenceError } = useTheme();
   const reducedNow = useReducedTransparency();
-  // A previewed value not yet saved. Every way a gesture can end (release, cancel, lost capture, key up, blur) commits it once;
-  // the later ones of the same gesture find nothing pending, and a key that moved nothing (Tab) saves nothing.
+  // A gesture ends once. Pointer cancellation discards its preview and later lost capture has nothing pending.
   const pendingRef = useRef(false);
+  const handleCancel = useCallback(() => {
+    if (!pendingRef.current) return;
+    pendingRef.current = false;
+    cancelGlassTintPreview();
+  }, [cancelGlassTintPreview]);
+  useEffect(() => handleCancel, [handleCancel]);
   if (!document.documentElement.hasAttribute("data-glass-capable")) return null;
   const available = !reducedNow && document.documentElement.hasAttribute("data-glass");
   const tint = appearance.glassTint ?? DEFAULT_GLASS_TINT;
@@ -525,7 +530,7 @@ function GlassTintControl() {
         className="w-full accent-primary disabled:opacity-(--opacity-half)"
         onChange={(event) => { pendingRef.current = true; void setGlassTint(Number(event.currentTarget.value), false); }}
         onPointerUp={commit}
-        onPointerCancel={commit}
+        onPointerCancel={handleCancel}
         onLostPointerCapture={commit}
         onKeyUp={commit}
         onBlur={commit}

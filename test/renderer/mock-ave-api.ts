@@ -439,6 +439,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       ? { browserTabs: makeBrowserTabsDouble(), setActiveSurface: vi.fn(async () => ({ ok: true as const })) }
       : {}),
     notifyPluginTheme: vi.fn(async () => ({ ok: true })),
+    previewGlassTint: vi.fn(),
     remoteA2a: {
       targets: vi.fn(async () => ({ ok: false, error: "a2a-remote-disabled" })),
       status: vi.fn(async () => ({ ok: false, error: "a2a-remote-disabled" })),

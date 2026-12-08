@@ -450,6 +450,8 @@ export type AvePreloadApi = {
   updateSettings: (patch: DeepPartial<Omit<AppSettings, "llm"> & {
     llm: Omit<AppSettings["llm"], "modelListCache">;
   }>) => Promise<SettingsUpdateResult>;
+  /** Preview native glass alpha in this window. Null restores the saved tint. */
+  previewGlassTint: (alpha: number | null) => void;
   /** Settings paths the boot environment is forcing ON; presence only, never values. */
   envForcedSettings: () => Promise<readonly string[]>;
   /** Hosts `telemetry.endpoint` may point at. Read-only: the bound, not a setting. */

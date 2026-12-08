@@ -184,7 +184,6 @@ describe("Window glass tint", () => {
   });
 
   it.each([
-    ["pointercancel", (el: HTMLElement) => fireEvent.pointerCancel(el)],
     ["lostpointercapture", (el: HTMLElement) => fireEvent.lostPointerCapture(el)],
     ["keyup", (el: HTMLElement) => fireEvent.keyUp(el, { key: "ArrowRight" })],
     ["blur", (el: HTMLElement) => fireEvent.blur(el)],
@@ -195,6 +194,18 @@ describe("Window glass tint", () => {
     fireEvent.change(slider, { target: { value: "41" } });
     end(slider);
     expect(api.updateSettings).toHaveBeenCalledWith({ appearance: { glassTint: 41 } });
+  });
+
+  it("restores the committed tint on pointer cancel without saving", () => {
+    stubReducedTransparency(false);
+    const { api, view } = renderWithMaterial({ ...DEFAULT_APPEARANCE, mode: "dark" }, true);
+    const slider = view.getByRole("slider", { name: "창 유리 틴트" }) as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: "0" } });
+    fireEvent.pointerCancel(slider);
+    fireEvent.lostPointerCapture(slider);
+    expect(slider.value).toBe("40");
+    expect(document.documentElement.style.getPropertyValue("--glass-tint-alpha")).toBe("0.4");
+    expect(api.updateSettings).not.toHaveBeenCalled();
   });
 
   it("saves nothing for a key that moved nothing", () => {

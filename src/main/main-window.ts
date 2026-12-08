@@ -82,10 +82,13 @@ function readCurrentAppearance() {
 // a window created opaque stays opaque until a new window is opened.
 const glassStates = new WeakMap<WebContents, InitialGlassState>();
 
-const micaTintUpdates = new WeakMap<MainWindow, (tint: number) => void>();
+const micaTintUpdates = new WeakMap<MainWindow, {
+  commit: (tint: number) => void;
+  preview: (alpha: number | null) => void;
+}>();
 
 export function applyMainWindowGlassTint(tint = DEFAULT_GLASS_TINT): void {
-  for (const win of getMainWindows()) micaTintUpdates.get(win)?.(tint);
+  for (const win of getMainWindows()) micaTintUpdates.get(win)?.commit(tint);
 }
 
 function initialGlassState(contents: WebContents): InitialGlassState {
@@ -100,9 +103,9 @@ function initialGlassState(contents: WebContents): InitialGlassState {
   return state;
 }
 
-let initialAppearanceRegistered = false;
-function registerInitialAppearance(): void {
-  if (initialAppearanceRegistered) return;
+let windowAppearanceRegistered = false;
+function registerWindowAppearance(): void {
+  if (windowAppearanceRegistered) return;
   ipcMain.on(CHANNELS.settings.initialAppearance, (event: IpcMainEvent) => {
     const frame = event.senderFrame;
     const owned = getMainWindows().some((win) => !win.isDestroyed() && win.webContents === event.sender);
@@ -120,7 +123,14 @@ function registerInitialAppearance(): void {
     }
     event.returnValue = result;
   });
-  initialAppearanceRegistered = true;
+  ipcMain.on(CHANNELS.settings.previewGlassTint, (event: IpcMainEvent, alpha: unknown) => {
+    const frame = event.senderFrame;
+    if (!frame || frame !== event.sender.mainFrame || !isRendererIndexUrl(frame.url)) return;
+    if (alpha !== null && (typeof alpha !== "number" || !Number.isFinite(alpha) || alpha < 0 || alpha > 1)) return;
+    const win = getMainWindows().find((candidate) => !candidate.isDestroyed() && candidate.webContents === event.sender);
+    if (win) micaTintUpdates.get(win)?.preview(alpha);
+  });
+  windowAppearanceRegistered = true;
 }
 
 // Open one main app window. Several may be open at once; the first live one owns the primary conversation (see `app-state.ts`). Returns the window, or
@@ -130,7 +140,7 @@ export function createWindow(
 ): MainWindow | null {
   // One-shot runs have no desktop surface and must not allocate a renderer.
   if (options.headless) return null;
-  registerInitialAppearance();
+  registerWindowAppearance();
   const showBootstrapSplash = options.showBootstrapSplash ?? true;
   const hostPreload = preloadPreferences("preload");
   if (!existsSync(hostPreload.preload)) {
@@ -187,16 +197,26 @@ export function createWindow(
   });
   if (glass && glassMaterial === "mica") {
     let tint = appearance.glassTint ?? DEFAULT_GLASS_TINT;
+    let previewAlpha: number | null = null;
     const syncMicaWash = (): void => {
       if (win.isDestroyed()) return;
-      const alpha = nativeTheme.shouldUseDarkColors && !nativeTheme.prefersReducedTransparency ? glassTintAlpha(tint) : 0;
+      const alpha = nativeTheme.shouldUseDarkColors && !nativeTheme.prefersReducedTransparency && !nativeTheme.inForcedColorsMode
+        ? previewAlpha ?? glassTintAlpha(tint)
+        : 0;
       const alphaHex = Math.round(255 * alpha).toString(16).padStart(2, "0");
       win.contentView.setBackgroundColor(`#${alphaHex}000000`);
     };
-    micaTintUpdates.set(win, (value) => {
-      tint = value;
+    const preview = (alpha: number | null): void => {
+      if (previewAlpha === alpha) return;
+      previewAlpha = alpha;
       syncMicaWash();
+    };
+    micaTintUpdates.set(win, {
+      commit: (value) => { tint = value; syncMicaWash(); },
+      preview,
     });
+    win.webContents.on("did-navigate", () => preview(null));
+    win.webContents.on("render-process-gone", () => preview(null));
     syncMicaWash();
     nativeTheme.on("updated", syncMicaWash);
     win.once("closed", () => {
