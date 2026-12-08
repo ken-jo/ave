@@ -216,12 +216,12 @@ work-board/workflow/stage-workspaces.ts#dropWhole: releaseIn()
 work-board/workflow/stage-workspaces.ts#gitOut: git.run()
 work-board/workflow/stage-workspaces.ts#gitProject: git.run(), git.run(), git.run(), git.run()
 work-board/workflow/stage-workspaces.ts#hasCreationReceipt: git.run()
-work-board/workflow/stage-workspaces.ts#hasLfsPointers: scan(), isLfsPointer()
+work-board/workflow/stage-workspaces.ts#hasLfsPointers: scan(), worktreeLfsPointer(), isHeadLfsPointer()
 work-board/workflow/stage-workspaces.ts#identityOf: git.run()
 work-board/workflow/stage-workspaces.ts#ignoreRulesOf: git.run()
 work-board/workflow/stage-workspaces.ts#integrateFolder: hashSeedFile(), hashSeedFile(), hashSeedFile(), copySeedFiles(), at.run.remove()
 work-board/workflow/stage-workspaces.ts#integrateGit: identityOf(), assertRepository(), driversIn(), merging(), unmerged(), abort(), inJoin(), assertRepository(), inJoin(), unmerged().catch(), inJoin(), abort()
-work-board/workflow/stage-workspaces.ts#isLfsPointer: openSource(), source.stat(), source.read(), source.close()
+work-board/workflow/stage-workspaces.ts#isHeadLfsPointer: scan(), scan()
 work-board/workflow/stage-workspaces.ts#merging: inJoin()
 work-board/workflow/stage-workspaces.ts#openIn: gitProject(), git.floorHolds(), git.drivers(), usesFilter(), commonDirOf(), refStoreOf(), chain.run.anchor(), chain.project.remove().catch(), dropPin().catch(), assertRepository(), git.run(), assertRepository(), git.run().catch(), recordRegistration(), checkOut(), gitIn()(), releaseIn().catch(), at.project.remove().catch()
 work-board/workflow/stage-workspaces.ts#openJoinFolder: open()
@@ -248,5 +248,6 @@ work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(
 work-board/workflow/stage-workspaces.ts#sourceGitIn: assertRepository(), git.run(), git.run()
 work-board/workflow/stage-workspaces.ts#sweep: options.removable().catch(), serial().catch(), clearIgnoreFolders(), recoverStageIndexes(), serial().catch(), removableNow().catch(), dropWhole()
 work-board/workflow/stage-workspaces.ts#unmerged: inJoin()
-work-board/workflow/stage-workspaces.ts#usesFilter: gitOut(), gitOut()"
+work-board/workflow/stage-workspaces.ts#usesFilter: gitOut(), gitOut()
+work-board/workflow/stage-workspaces.ts#worktreeLfsPointer: openSource(), source.stat(), source.read(), source.close()"
 `;

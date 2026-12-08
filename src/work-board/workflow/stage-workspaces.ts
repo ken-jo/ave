@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { createLogger } from "../../lib/logger.js";
-import { isSensitivePath } from "../../permissions/sensitive-paths.js";
+import { createSensitivePathMatcher, isSensitivePath } from "../../permissions/sensitive-paths.js";
 import { aveHome, getAveHomePrivacyFailure } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { canonicalWorkflowJson, resultHashOf } from "../../shared/workflow-template-output.js";
@@ -68,7 +68,7 @@ const chunked = <T>(items: readonly T[], size = 200): T[][] => Array.from({ leng
 const LFS_POINTER_MAX_BYTES = 1024;
 const LFS_POINTER = /^version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?\n(?:ext-\d+-[^\s]+ sha256:[0-9a-f]{64}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize \d+\r?\n?$/u;
 
-async function isLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>): Promise<boolean> {
+async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>): Promise<boolean | "seed"> {
   const segments = path.split("/");
   const parent = root.walk(segments.slice(0, -1));
   const name = segments[segments.length - 1];
@@ -76,7 +76,8 @@ async function isLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<N
   const source = await openSource(parent, [name]);
   try {
     const stat = await source.stat({ bigint: true });
-    if (seedIds.has(`${stat.dev}:${stat.ino}`) || stat.size === 0n || stat.size > BigInt(LFS_POINTER_MAX_BYTES)) return false;
+    if (seedIds.has(`${stat.dev}:${stat.ino}`)) return "seed";
+    if (stat.size === 0n || stat.size > BigInt(LFS_POINTER_MAX_BYTES)) return false;
     const size = Number(stat.size);
     // Bound the read even if the file grows after stat.
     const bytes = Buffer.alloc(size + 1);
@@ -705,6 +706,18 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     };
   }
 
+  /** Only called for paths selected from the verified HEAD tree. Bound the blob read by its recorded size. */
+  async function isHeadLfsPointer(scan: ReturnType<typeof gitIn>, head: string, path: string): Promise<boolean> {
+    const info = ["cat-file", "-Z", "--batch-check=%(objectname) %(objecttype) %(objectsize)"];
+    const metadata = answered(info, await scan(info, { stdin: `${head}:${path}${NUL}` }));
+    const object = /^([0-9a-f]{40}|[0-9a-f]{64}) (\w+) (\d+)\0$/u.exec(metadata);
+    if (object === null) throw new Error("Git checkout object could not be verified");
+    const [, oid, type, size] = object;
+    if (type !== "blob" || Number(size) === 0 || Number(size) > LFS_POINTER_MAX_BYTES) return false;
+    const read = ["cat-file", "blob", END_OF_OPTIONS, oid];
+    return LFS_POINTER.test(answered(read, await scan(read, { exact: "latin1" })));
+  }
+
   async function hasLfsPointers(scan: ReturnType<typeof gitIn>, held: OwnedDir, head: string, tracked: readonly string[], seedIds: ReadonlySet<NodeId>, isCurrent: () => boolean): Promise<boolean> {
     const args = ["check-attr", "-z", "--stdin", `--source=${head}`, "filter"];
     let found = false;
@@ -716,7 +729,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (!isCurrent()) return false;
         const field = index * 3;
         if (fields[field] !== path || fields[field + 1] !== "filter") throw new Error("Git returned unexpected filter attributes");
-        if (!found && fields[field + 2] === "lfs" && await isLfsPointer(held, path, seedIds)) found = true;
+        if (found || fields[field + 2] !== "lfs") continue;
+        const pointer = await worktreeLfsPointer(held, path, seedIds);
+        found = pointer === "seed" ? await isHeadLfsPointer(scan, head, path) : pointer;
       }
     }
     return found;
@@ -788,8 +803,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const readTree = runScanGit(scratch, scratch, objectDirectory, held);
         const scan: ReturnType<typeof gitIn> = (args, call) => readTree(args, { ...call, committedAttributes: { emptyFile: join(scratch.path, emptyName) } });
         const list = ["ls-tree", "-r", "--name-only", "-z", END_OF_OPTIONS, head];
+        // Filter protected names without inspecting key material at paths that could hold seeds.
+        const sensitiveName = createSensitivePathMatcher("read", undefined, undefined, { keyMaterialByName: true });
+        const sensitiveForScan = options.sensitive ?? ((path: string) => sensitiveName(path) !== null);
         const tracked = nul(answered(list, await scan(list, { exact: true })))
-          .filter(path => isRecordFilePath(path) && !sensitive(join(held.path, path)));
+          .filter(path => isRecordFilePath(path) && !sensitiveForScan(join(held.path, path)));
         return await hasLfsPointers(scan, held, head, tracked, seedIds, isCurrent) ? { gitLfsPointerFiles: true } : {};
       } finally {
         await at.run.remove(basename(scratch.path), scratch.id);

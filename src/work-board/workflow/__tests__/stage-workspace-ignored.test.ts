@@ -10,6 +10,7 @@ import { createHostGit, type HostGit } from "../host-git.js";
 import { boardRunState } from "../run-state.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
 import { holdDir } from "../owned-fs.js";
+import * as ownedFs from "../owned-fs.js";
 import { RUN_FILE } from "../workspace-layout.js";
 import { recoverPrivateStageIndexes } from "../worktree-seal.js";
 import { autoStageOf, stageOf, writeUnder } from "./stage-fixtures.js";
@@ -78,6 +79,60 @@ it("checks the checkout for LFS pointers without reading a seed moved to a track
   expect(await handle.provider.prepare(handle.run, stage, 1)).toMatchObject({
     ok: true, workspace: { gitLfsPointerFiles: true },
   });
+});
+
+it("warns for a pointer committed to the current stage HEAD on a former seed inode", async () => {
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+  writeUnder(fx.repo, ".gitattributes", "*.txt filter=lfs\n");
+  fx.commitAll("declare pointer attribute");
+  writeUnder(fx.repo, "keep.local", pointer);
+  const handle = fx.start({ seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const stage = stageOf("s1");
+  const first = await handle.provider.prepare(handle.run, stage, 1);
+  if (!first.ok) throw new Error("Expected a stage worktree");
+  const root = first.workspace.root;
+  const seedId = lstatSync(join(root, "keep.local"), { bigint: true }).ino;
+  expect(first.workspace.gitLfsPointerFiles).toBeUndefined();
+  renameSync(join(root, "keep.local"), join(root, "a.txt"));
+  fx.userGit(root, "add", "--", "a.txt");
+  fx.userGit(root, "commit", "-qm", "track the pointer");
+  expect(fx.userGit(root, "show", "HEAD:a.txt")).toBe(pointer.trim());
+  expect(fx.userGit(root, "check-attr", "--source=HEAD", "filter", "--", "a.txt")).toBe("a.txt: filter: lfs");
+  expect(lstatSync(join(root, "a.txt"), { bigint: true }).ino).toBe(seedId);
+  const reopened = await handle.provider.prepare(handle.run, stage, 2);
+  expect(reopened).toMatchObject({ ok: true, workspace: { gitLfsPointerFiles: true } });
+});
+
+it("leaves an uncommitted seed unread when its tracked path holds no pointer at HEAD", async () => {
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+  writeUnder(fx.repo, ".gitattributes", "*.txt filter=lfs\n");
+  fx.commitAll("declare pointer attribute");
+  writeUnder(fx.repo, "keep.local", pointer);
+  const handle = fx.start({ seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const path = join(root, "a.txt");
+  renameSync(join(root, "keep.local"), path);
+  expect(fx.userGit(root, "show", "HEAD:a.txt")).toBe("one");
+  expect(readFileSync(path, "utf8")).toBe(pointer);
+
+  const openSource = ownedFs.openSource;
+  const read = vi.fn(() => { throw new Error("Seed bytes must remain unread"); });
+  const spy = vi.spyOn(ownedFs, "openSource").mockImplementation(async (parent, segments) => {
+    const source = await openSource(parent, segments);
+    if (join(parent.path, ...segments) === path) vi.spyOn(source, "read").mockImplementation(read);
+    return source;
+  });
+  try {
+    const reopened = await handle.provider.prepare(handle.run, stageOf("s1"), 2);
+    if (!reopened.ok) throw new Error("Expected a reopened stage worktree");
+    expect(reopened.workspace.gitLfsPointerFiles).toBeUndefined();
+    expect(reopened.workspace.gitLfsScanWarning).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("seals an empty checkout without creating a commit", async () => {

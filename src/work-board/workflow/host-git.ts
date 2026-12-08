@@ -67,14 +67,15 @@ const OWN_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_ALLOW_P
 interface HostGitResult { code: number; stdout: string; stderr: string }
 /** `worktree`: the registration and the folder git works on, given to it outright; it then reads no `.git` file to find them.
  * `exact`: the answer holds names the caller compares, looks up on disk or hands back to git, so it must be text as it stands: one
- * that is not would be read as other names, and is refused as `not-text`. `repository`: verified routing for an isolated call; the caller
+ * that is not would be read as other names, and is refused as `not-text` when `exact` is true. Use `"latin1"` to preserve each stdout
+ * byte as a code unit for binary classification. `repository`: verified routing for an isolated call; the caller
  * checks the supplied object directory for on-disk alternates. `paths`: the paths the call is about, each given to git as
  * that one path and never as a pattern; an argument list carries none. `deadline` is a `performance.now()` timestamp for preflight and launch.
  * `bytes`: git runs in the C locale, so a pattern it is given matches a name byte for byte; in the host's own locale, one whose
  * characters the name's bytes are not would match no part of it. */
 interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
   refreshLaunch?: () => Promise<boolean>; canLaunch?: () => boolean;
-  [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean; bytes?: boolean;
+  [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean | "latin1"; bytes?: boolean;
   staging?: { index: string; alternate: string }; objectDirectory?: string; stdinFd?: number;
   repository?: { gitDir: string; commonDir: string; objectDirectory: string; workTree?: string };
   committedAttributes?: { emptyFile: string };
@@ -333,7 +334,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
 
   async function run(cwd: string, args: readonly string[], call: HostGitCall = {}): Promise<HostGitResult> {
     const { code, stdout, stderr } = await raw(cwd, args, call);
-    if (call.exact !== true) return { code, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8") };
+    if (call.exact !== true) return { code, stdout: stdout.toString(call.exact === "latin1" ? "latin1" : "utf8"), stderr: stderr.toString("utf8") };
     try { return { code, stdout: STRICT_TEXT.decode(stdout), stderr: stderr.toString("utf8") }; } catch { throw new HostGitError("not-text", "git's answer holds a name that is no text"); }
   }
 
