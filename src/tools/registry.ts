@@ -58,7 +58,7 @@ function offeredInSession(tool: Tool, sessionId: string | undefined): boolean {
 function schemaEntryForTool(tool: Tool, inputSchema: unknown): ToolSchemaEntry {
   return {
     name: tool.name,
-    description: tool.description,
+    get description() { return tool.description; },
     input_schema: inputSchema,
     source: tool.source,
     category: tool.category,

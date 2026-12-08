@@ -58,6 +58,7 @@ import { createDynamicTool, type Tool } from "../base.js";
 import { BashTool, PowerShellTool } from "../shell-tools.js";
 import { ToolExecutor, type ToolCallMeta } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
+import { rebuildToolSchemas } from "../../engine/turn/tool-scope.js";
 import { cardGate, defined, sessionGate } from "../../__tests__/support/forced-shell-card.js";
 import { commandRouteLabel, shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
@@ -209,6 +210,50 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     childProcessMock.execFileSync.mockImplementation((file: string, args: readonly string[], options?: object) =>
       /[\\/]ave-path-kind\.exe$/i.test(file) ? childProcessMock.actualExecFileSync(file, args, options)
         : args.join(" ").includes("AVE_PROBE_RHS") ? "parent\0AB가😀\0" : "__ave_shell_ok__");
+  });
+
+  it("refreshes shell guidance on an existing model tool list as containment and Bash change", () => {
+    partialWindowsSandbox();
+    const enableContainer = () => setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
+    enableContainer();
+    const interpreter = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+      cmd: "bash.exe", windowsFlavor: "msys", shellArgs: () => [],
+    });
+    try {
+      const registry = new ToolRegistry();
+      registry.registerBatch([new BashTool(), new PowerShellTool()]);
+      const schemas = rebuildToolSchemas(registry, {
+        activePluginIds: new Set(), activeToolNames: new Set(), forcedToolNames: new Set(),
+        includeBuiltins: true, includeMcp: false, includeEgress: false, deferral: false,
+      });
+      const bash = schemas.find((tool) => tool.name === "bash");
+      const powershell = schemas.find((tool) => tool.name === "powershell");
+      const bashGuidance = "On this machine Git Bash runs on the host and asks for approval each time; prefer the PowerShell tool for commands that don't need Bash.";
+      const powershellGuidance = "PowerShell runs isolated on this machine, and a standalone Get-Location in an approved project can run without an approval prompt.";
+      const expectGuidance = (shown: boolean) => {
+        expect(bash?.description.includes(bashGuidance)).toBe(shown);
+        expect(powershell?.description.includes(powershellGuidance)).toBe(shown);
+      };
+      expectGuidance(true);
+      setShellSandboxRequestedAtBoot(false);
+      expectGuidance(false);
+      setShellSandboxRequestedAtBoot(true);
+      expectGuidance(true);
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+        mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: null }, "proxy-only"));
+      expectGuidance(false);
+      enableContainer();
+      interpreter.mockReturnValue({ cmd: "wsl.exe", windowsFlavor: "wsl", shellArgs: () => [] });
+      expectGuidance(false);
+      interpreter.mockReturnValue({ cmd: "bash.exe", windowsFlavor: "msys", shellArgs: () => [] });
+      for (const platform of ["darwin", "linux"] as const) {
+        setProcessPlatform(platform);
+        expectGuidance(false);
+      }
+    } finally {
+      interpreter.mockRestore();
+    }
   });
 
   afterEach(() => {
