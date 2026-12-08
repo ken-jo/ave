@@ -9,7 +9,7 @@ import { canonicalWorkflowJson, resultHashOf } from "../../shared/workflow-templ
 import { GIT_LFS_SCAN_WARNING, type StageWorkspace, type TemplateStage, type WorkspaceRefusal as Refusal } from "../../shared/workflow-template-types.js";
 import { isStageId } from "../template-graph.js";
 import { type NameReader, plainFolderIgnore, projectFoldsCase } from "./folder-ignore.js";
-import { createHostGit, type HostGit, HostGitError } from "./host-git.js";
+import { createHostGit, type HostGit, type HostGitDrivers, HostGitError } from "./host-git.js";
 import { type FolderId, holdDir, type NodeId, openSource, type OwnedDir, OwnedFsError, type Pin, realDirId, realWithin, type SourceRoot } from "./owned-fs.js";
 import type { JoinConflict } from "./shipped-shapes.js";
 import type { RemovedRunProject, RunRef, StageWorkspaceProvider } from "./stage-workspace.js";
@@ -19,6 +19,11 @@ import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FI
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
 const log = createLogger("work-board-stage-workspace");
+
+function blockingRequiredFilters(drivers: HostGitDrivers): readonly string[] {
+  // A stage can carry stock system LFS pointers. Checkout still disables the driver.
+  return drivers.stockSystemLfs ? drivers.requiredFilters.filter(name => name !== "lfs") : drivers.requiredFilters;
+}
 
 type ConflictFile = JoinConflict["files"][number];
 /** A run folder as one call holds it: its record, and the directories `<worktrees>/<project>/<run>` as they were when it was read.
@@ -354,7 +359,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   async function checkOut(at: Held, key: string, folder: OwnedDir, required: readonly string[], isCurrent?: () => boolean): Promise<void> {
     await assertRepository(at);
     const drivers = await driversIn(at, key, folder);
-    if (drivers.requiredFilters.some(name => !required.includes(name))) throw new Error("a filter is required in the worktree alone");
+    if (blockingRequiredFilters(drivers).some(name => !required.includes(name))) throw new Error("a filter is required in the worktree alone");
     if (isCurrent?.() === false) throw new Error("the stage attempt is no longer current");
     answered(["reset"], await gitIn(at, key, folder)(["reset", "--hard", "-q"], { drivers: drivers.config }));
   }
@@ -540,7 +545,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (!(await git.floorHolds())) return refused("git-unavailable");
         const drivers = await git.drivers(project.root, undefined, { requiresFloor: true });
         // A filter the repository requires for checkout is never run, so such a repository gets no git workspace.
-        if (drivers.requiredFilters.length > 0 && await usesFilter(project.root, drivers.requiredFilters)) return refused("git-unavailable");
+        const blocked = blockingRequiredFilters(drivers);
+        if (blocked.length > 0 && await usesFilter(project.root, blocked)) return refused("git-unavailable");
         const repo = await commonDirOf(project.root);
         // Refs a format keeps in a folder of its own choosing, a worktree's among them, are out of reach of the run's cleanup.
         const store = await refStoreOf(project.root, repo);
@@ -622,7 +628,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const added = await git.run(project.root, ["worktree", "add", "--no-checkout", END_OF_OPTIONS, joined.path, branch], { drivers: [...gitRun.drivers.config, ...ABSOLUTE_LINKS], requiresFloor: true }).catch(() => undefined);
       if (await recordRegistration(at, JOIN_DIR, at.run.child(JOIN_DIR, joined.id)) === undefined || added?.code !== 0) throw new Error("the integration worktree was not made");
       joined.check();
-      await checkOut(at, JOIN_DIR, joined, gitRun.drivers.requiredFilters);
+      await checkOut(at, JOIN_DIR, joined, blockingRequiredFilters(gitRun.drivers));
       joined.check();
       if (answered(["symbolic-ref"], await gitIn(at, JOIN_DIR, joined)(["symbolic-ref", "-q", "HEAD"])).trim() !== ref) throw new Error("the integration worktree is not on the run's branch");
       roots.set(basename(runRoot), runRoot);
@@ -769,7 +775,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (await recordRegistration(at, stage.id, at.run.child(stageDirName(stage.id), held.id)) === undefined || added?.code !== 0) throw new Error("the stage worktree was not made");
       if (!isCurrent()) return "workspace-unavailable";
       held.check();
-      await checkOut(at, stage.id, held, drivers.requiredFilters, isCurrent);
+      await checkOut(at, stage.id, held, blockingRequiredFilters(drivers), isCurrent);
       if (!isCurrent()) return "workspace-unavailable";
       held.check();
       // A tracked secret file is not handed to a stage. It is found, and then removed, by its name: one that is no text is neither.

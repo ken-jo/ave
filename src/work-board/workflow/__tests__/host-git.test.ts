@@ -289,10 +289,21 @@ describe("host git", () => {
       return child;
     };
   }
-  const named = { code: 0, stdout: "filter.a.clean\ncat\0filter.a.required\0filter.b.required\nfalse\0" };
+  const named = { code: 0, stdout: "local\0filter.a.clean\ncat\0local\0filter.a.required\0local\0filter.b.required\nfalse\0" };
+
+  it("matches scoped required entries in order before trusting the effective values", async () => {
+    const listed = { code: 0, stdout: "system\0filter.a.required\0local\0filter.a.required\nfalse\0" };
+    const normalized = { code: 0, stdout: "system\0filter.a.required\ntrue\0local\0filter.a.required\nfalse\0" };
+    replying(listed, normalized);
+    expect((await createHostGit({ env }).drivers(base)).requiredFilters).toEqual([]);
+    replying(listed, { ...normalized, stdout: normalized.stdout.replace("local\0", "global\0") });
+    expect(await reasonOf(createHostGit({ env }).drivers(base))).toBe("unavailable");
+    replying({ ...listed, stdout: listed.stdout.replace("system\0", "unexpected\0") }, normalized);
+    expect(await reasonOf(createHostGit({ env }).drivers(base))).toBe("unavailable");
+  });
 
   it("the configuration command's answers are taken as it writes them: entries ended by NUL, a required filter as true or false", async () => {
-    replying(named, { code: 0, stdout: "filter.a.required\ntrue\0filter.b.required\nfalse\0" });
+    replying(named, { code: 0, stdout: "local\0filter.a.required\ntrue\0local\0filter.b.required\nfalse\0" });
     const drivers = await createHostGit({ env }).drivers(base);
     expect(drivers.requiredFilters).toEqual(["a"]);
     for (const name of ["a", "b"]) expect(drivers.config, name).toContain(`filter.${name}.required=false`);
@@ -304,26 +315,26 @@ describe("host git", () => {
   it.each<[string, { code: number; stdout?: string; stderr?: string }[]]>([
     ["finds nothing and writes a diagnostic", [{ code: 1, stderr: "warning: fixture\n" }]],
     ["succeeds and writes nothing", [{ code: 0 }]],
-    ["leaves its last entry open", [{ code: 0, stdout: "filter.a.clean\ncat" }]],
-    ["names a key that was not asked for", [{ code: 0, stdout: "core.editor\nvi\0" }, { code: 1 }]],
-    ["gives a required filter a value that is neither true nor false", [named, { code: 0, stdout: "filter.a.required\nyes\0filter.b.required\nfalse\0" }]],
-    ["gives a required filter no value where it was asked for a boolean", [named, { code: 0, stdout: "filter.a.required\0filter.b.required\nfalse\0" }]],
+    ["leaves its last entry open", [{ code: 0, stdout: "local\0filter.a.clean\ncat" }]],
+    ["names a key that was not asked for", [{ code: 0, stdout: "local\0core.editor\nvi\0" }, { code: 1 }]],
+    ["gives a required filter a value that is neither true nor false", [named, { code: 0, stdout: "local\0filter.a.required\nyes\0local\0filter.b.required\nfalse\0" }]],
+    ["gives a required filter no value where it was asked for a boolean", [named, { code: 0, stdout: "local\0filter.a.required\0local\0filter.b.required\nfalse\0" }]],
     ["finds no required filter after it listed two", [named, { code: 1 }]],
-    ["lists the required filters in another order than before", [named, { code: 0, stdout: "filter.b.required\nfalse\0filter.a.required\ntrue\0" }]],
-    ["names a required filter it had not listed", [{ code: 0, stdout: "filter.a.clean\ncat\0" }, { code: 0, stdout: "filter.a.required\ntrue\0" }]],
-    ["finds no required filter and writes a diagnostic", [{ code: 0, stdout: "filter.a.clean\ncat\0" }, { code: 1, stderr: "warning: fixture\n" }]],
+    ["lists the required filters in another order than before", [named, { code: 0, stdout: "local\0filter.b.required\nfalse\0local\0filter.a.required\ntrue\0" }]],
+    ["names a required filter it had not listed", [{ code: 0, stdout: "local\0filter.a.clean\ncat\0" }, { code: 0, stdout: "local\0filter.a.required\ntrue\0" }]],
+    ["finds no required filter and writes a diagnostic", [{ code: 0, stdout: "local\0filter.a.clean\ncat\0" }, { code: 1, stderr: "warning: fixture\n" }]],
   ])("a configuration command that %s gave no answer: the drivers are not known", async (_what, replies) => {
     replying(...replies);
     expect(await reasonOf(createHostGit({ env }).drivers(base))).toBe("unavailable");
   });
 
   it.each(["Filter.a.clean", "filter.a.Clean", "FILTER.a.required", "Merge.a.driver", "merge.a.DRIVER"])("a key in a spelling the configuration command never writes (%s) is no answer: a section and a variable are told in lower case alone", async (key) => {
-    replying({ code: 0, stdout: `${key}\ncat\0` }, { code: 1 });
+    replying({ code: 0, stdout: `local\0${key}\ncat\0` }, { code: 1 });
     expect(await reasonOf(createHostGit({ env }).drivers(base))).toBe("unavailable");
   });
 
   it("a driver's name is taken as the bytes git wrote: one that is no text is not switched off under another name, and a value's bytes are of no account", async () => {
-    const key = (...name: number[]): Buffer => Buffer.concat([Buffer.from("filter."), Buffer.from(name), Buffer.from(".clean\n"), Buffer.from([0xff, 0]), Buffer.from("merge.Up.driver\ntrue\0")]);
+    const key = (...name: number[]): Buffer => Buffer.concat([Buffer.from("local\0filter."), Buffer.from(name), Buffer.from(".clean\n"), Buffer.from([0xff, 0]), Buffer.from("local\0merge.Up.driver\ntrue\0")]);
     // A byte no text holds, a sequence cut short, and one that spells a character the long way.
     for (const name of [[0x78, 0xff, 0x79], [0xed, 0x95], [0xc0, 0xaf]]) {
       replying({ code: 0, stdout: key(...name) }, { code: 1 });
@@ -358,7 +369,7 @@ describe("host git", () => {
 
   it("a driver name the call cannot carry is still told as that, whatever character makes it so", async () => {
     for (const name of ["a\rb", "a=b"]) {
-      replying({ code: 0, stdout: `filter.${name}.clean\ncat\0` }, { code: 1 });
+      replying({ code: 0, stdout: `local\0filter.${name}.clean\ncat\0` }, { code: 1 });
       expect(await reasonOf(createHostGit({ env }).drivers(base)), JSON.stringify(name)).toBe("driver-name");
     }
   });
