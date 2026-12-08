@@ -32,21 +32,21 @@ describe("closed repository read arguments", () => {
       for (const revisions of [["A", "B"], ["A..B"], ["A...B"]]) {
         const command = revisions.length === 1 ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
         expect(readOnlyGitArguments(["git", "diff", output, ...revisions]))
-          .toEqual([...GLOBAL_ARGUMENTS, ...command, ...DIFF_ARGUMENTS, output, ...revisions, "--"]);
+          .toEqual([...GLOBAL_ARGUMENTS, "--attr-source=B", ...command, ...DIFF_ARGUMENTS, output, ...revisions, "--"]);
       }
     },
   );
   it("preserves the requested commit comparison output options", () => {
     const outputs = ["--stat", "--numstat", "--shortstat", "--name-status"];
     expect(readOnlyGitArguments(["git", "diff", ...outputs, "A", "B"]))
-      .toEqual([...GLOBAL_ARGUMENTS, "diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, ...outputs, "A", "B", "--"]);
+      .toEqual([...GLOBAL_ARGUMENTS, "--attr-source=B", "diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, ...outputs, "A", "B", "--"]);
   });
   it.each([
     { inputs: ["HEAD~1"], revision: "HEAD~1", output: "--patch" },
     { inputs: ["--stat", "HEAD"], revision: "HEAD", output: "--stat" },
   ])("owns show $inputs with output $output", ({ inputs, revision, output }) => {
     expect(readOnlyGitArguments(["git", "show", ...inputs]))
-      .toEqual([...GLOBAL_ARGUMENTS, "show", ...HISTORY_ARGUMENTS.map(arg => arg === "--no-patch" ? output : arg), "--format=medium", revision, "--"]);
+      .toEqual([...GLOBAL_ARGUMENTS, `--attr-source=${revision}`, "show", ...HISTORY_ARGUMENTS.map(arg => arg === "--no-patch" ? output : arg), "--format=medium", revision, "--"]);
   });
   it.each([
     { input: ["git", "log"], output: ["log", ...HISTORY_ARGUMENTS, "--format=medium", "--"] },
@@ -55,9 +55,9 @@ describe("closed repository read arguments", () => {
     { input: ["git", "log", "--max-count", "999999", "main...HEAD", "--no-patch"], output: ["log", ...HISTORY_ARGUMENTS, "--format=medium", "--max-count=999999", "main...HEAD", "--"] },
     { input: ["git", "show", "--no-patch", "HEAD"], output: ["show", ...HISTORY_ARGUMENTS, "--format=medium", "HEAD", "--"] },
     { input: ["git", "show", "--no-patch", "--oneline"], output: ["show", ...HISTORY_ARGUMENTS, "--format=oneline", "--abbrev-commit", "--"] },
-    { input: ["git", "diff", "HEAD~1", "HEAD", "--name-only"], output: ["diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, "--name-only", "HEAD~1", "HEAD", "--"] },
-    { input: ["git", "diff", "--name-status", "main", "HEAD"], output: ["diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, "--name-status", "main", "HEAD", "--"] },
-    { input: ["git", "diff", "main", "HEAD", "--raw"], output: ["diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, "--raw", "main", "HEAD", "--"] },
+    { input: ["git", "diff", "HEAD~1", "HEAD", "--name-only"], output: ["--attr-source=HEAD", "diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, "--name-only", "HEAD~1", "HEAD", "--"] },
+    { input: ["git", "diff", "--name-status", "main", "HEAD"], output: ["--attr-source=HEAD", "diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, "--name-status", "main", "HEAD", "--"] },
+    { input: ["git", "diff", "main", "HEAD", "--raw"], output: ["--attr-source=HEAD", "diff-tree", "-r", "--no-commit-id", "--abbrev", ...DIFF_ARGUMENTS, "--raw", "main", "HEAD", "--"] },
     { input: ["git", "rev-parse", "--verify", "--quiet", "HEAD"], output: ["rev-parse", "--verify", "--quiet", "HEAD"] },
     { input: ["git", "rev-parse", "--verify", "HEAD~1"], output: ["rev-parse", "--verify", "HEAD~1"] },
     { input: ["git", "branch", "--list"], output: ["branch", "--no-sort", "--sort=refname", "--list", "--no-column", "--no-color"] },

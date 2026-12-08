@@ -569,23 +569,45 @@ describe("native repository read controls", () => {
     await expect(inspectGitStatusIndex(repository.gitDirectory)).resolves.toBeUndefined();
   }));
 
+  it("renders revision patches and stats independently of untracked attributes", control(() => {
+    const cases = [
+      { args: ["show", "HEAD"], text: "+changed" },
+      { args: ["show", "--stat", "HEAD"], text: "alpha.txt | 2" },
+      { args: ["diff", "--stat", "HEAD~1", "HEAD"], text: "alpha.txt | 2" },
+      { args: ["diff", "--numstat", "HEAD~1..HEAD"], text: "1\t1\talpha.txt" },
+      { args: ["diff", "--shortstat", "HEAD~1...HEAD"], text: "2 insertions(+), 2 deletions(-)" },
+    ];
+    const baseline = cases.map(({ args, text }) => {
+      const output = succeed(guarded(checked(args)));
+      expect(output).toContain(text);
+      return output;
+    });
+
+    writeFileSync(join(cwd, ".gitattributes"), "alpha.txt -diff\n");
+    expect(cases.map(({ args }) => succeed(guarded(checked(args))))).toEqual(baseline);
+  }));
+
   it.each(["diff.fixture.textconv", "diff.fixture.command", "diff.external"])(
-    "disables %s for patch and stat output", control((key) => {
+    "disables %s for patch and stat output with committed attributes", control((key) => {
       const helper = script("attribute-driver", 'printf "executed\\n" > "$CONTROL_MARKER"\ncat "$1"');
       writeFileSync(join(cwd, ".gitattributes"), "alpha.txt diff=fixture\n");
+      writeFileSync(join(cwd, "alpha.txt"), "changed again\n");
+      succeed(native(["add", ".gitattributes", "alpha.txt"]));
+      succeed(native(["-c", "commit.gpgSign=false", "commit", "-m", "add a committed diff driver"]));
+      unlinkSync(join(cwd, ".gitattributes"));
       configure(key, helper.helper);
       const env = { CONTROL_MARKER: helper.marker };
       const nativeOpt = key === "diff.fixture.textconv" ? "--textconv" : "--ext-diff";
-      succeed(native(["show", nativeOpt, "HEAD"], env));
+      succeed(native(["--attr-source=HEAD", "show", nativeOpt, "HEAD"], env));
       expect(existsSync(helper.marker)).toBe(true);
       unlinkSync(helper.marker);
 
       for (const [args, output] of [
         [["show", "HEAD"], "+changed"],
-        [["show", "--stat", "HEAD"], "2 files changed"],
-        [["diff", "--stat", "HEAD~1", "HEAD"], "2 files changed"],
-        [["diff", "--stat", "HEAD~1..HEAD"], "2 files changed"],
-        [["diff", "--stat", "HEAD~1...HEAD"], "2 files changed"],
+        [["show", "--stat", "HEAD"], "alpha.txt"],
+        [["diff", "--stat", "HEAD~1", "HEAD"], "alpha.txt"],
+        [["diff", "--stat", "HEAD~1..HEAD"], "alpha.txt"],
+        [["diff", "--stat", "HEAD~1...HEAD"], "alpha.txt"],
       ] as const) {
         expect(succeed(guarded(checked(args), env))).toContain(output);
         expect(existsSync(helper.marker)).toBe(false);

@@ -85,7 +85,8 @@ function historyArguments(command: "log" | "show", args: readonly string[]): rea
   const { revision, count, oneline, noPatch, stat } = operands;
   if (command === "show" && ((!noPatch && revision === undefined) || (noPatch && stat))) return null;
   const output = command === "log" || noPatch ? "--no-patch" : stat ? "--stat" : "--patch";
-  return [command, ...DIFF_ARGUMENTS, "--no-show-signature", output, "--no-use-mailmap",
+  const attributeSource = revision !== undefined && output !== "--no-patch" ? [`--attr-source=${revision.value}`] : [];
+  return [...attributeSource, command, ...DIFF_ARGUMENTS, "--no-show-signature", output, "--no-use-mailmap",
     "--no-notes", "--no-decorate", "--date=default", "--encoding=UTF-8",
     ...(oneline ? ["--format=oneline", "--abbrev-commit"] : ["--format=medium"]),
     ...(count === undefined ? [] : [`--max-count=${count}`]), ...(revision === undefined ? [] : [revision.value]), "--"];
@@ -119,7 +120,8 @@ function differenceArguments(args: readonly string[]): readonly string[] | null 
   if (outputs.has("--raw") && (range || outputs.size > 1)) return null;
   // The range form needs native merge-base semantics for three-dot comparisons.
   const command = range ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
-  return [...command, ...DIFF_ARGUMENTS, ...outputs, ...revisions.map(revision => revision.value), "--"];
+  const rightRevision = revisions.at(-1)!.value.split(/\.{2,3}/).at(-1)!;
+  return [`--attr-source=${rightRevision}`, ...command, ...DIFF_ARGUMENTS, ...outputs, ...revisions.map(revision => revision.value), "--"];
 }
 
 function verifiedRevisionIndex(args: readonly string[]): number | undefined {
