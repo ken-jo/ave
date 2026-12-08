@@ -17,6 +17,7 @@ const STANDALONE_INDEX_CONFIG = ["-c", "core.splitIndex=false", "-c", "splitInde
 
 const SEAL_PREFIX = "ave-seal-";
 const LOCK_MARKER = "index-lock.json";
+const ROLLBACK_MARKER = "rollback-unresolved";
 const log = createLogger("worktree-seal");
 
 function indexMetadata(admin: OwnedDir) {
@@ -53,8 +54,8 @@ export async function recoverPrivateStageIndexes(admin: OwnedDir): Promise<void>
     if (!name.startsWith(SEAL_PREFIX)) continue;
     const scratch = admin.existing(name);
     if (scratch === undefined) continue;
-    // The backup can be the only copy of the original staged state, even if the lock is gone.
-    if (scratch.entryId("previous-index") !== undefined) continue;
+    // A failed rollback can leave the only copy of the original staged state here, even if the lock is gone.
+    if (scratch.entryId(ROLLBACK_MARKER) !== undefined) continue;
     await retireSealLock(admin, scratch);
     await admin.remove(name, scratch.id);
   }
@@ -215,7 +216,13 @@ export async function withPrivateStageIndex<Staged, Result>(
             admin.replaceFileFrom("index", scratch, "previous-index", backupId, verifyPublishedIndex);
           }
         } catch (restoreError) {
-          preserveScratch = true;
+          try {
+            scratch.writeFileAtomic(ROLLBACK_MARKER, "");
+          } catch {
+            log.warn("Stage index rollback marker write failed at %s", basename(scratch.path));
+          } finally {
+            preserveScratch = true;
+          }
           log.warn("Stage index rollback failed. Scratch retained at %s", basename(scratch.path));
           throw restoreError;
         }
