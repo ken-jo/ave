@@ -521,7 +521,7 @@ describe("git stage workspaces", () => {
     const kinds = ["ls-files", "check-attr", "check-ignore", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--name-only"];
     const names = calls.filter(({ args }) => !args.includes("--diff-filter=U") && kinds.some(kind => args.includes(kind)));
     expect.soft(names.filter(call => !call.exact).map(call => call.args.join(" "))).toEqual([]);
-    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "check-ignore", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--name-only"]);
+    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--name-only"]);
   });
 
   it.each([

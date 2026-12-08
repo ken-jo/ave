@@ -90,15 +90,13 @@ const commit = (value: unknown): boolean => typeof value === "string" && OBJECT_
 export const isRecordFilePath = (value: unknown): boolean => typeof value === "string" && value.split("/").every(name => name !== "" && name !== "." && name !== ".." && !/[:\\\0]/u.test(name));
 export interface SeedIdentity { path: string; id: NodeId; kind: "copy" | "link" }
 export interface GitNameRules { ignoreCase: boolean; precomposeUnicode: boolean }
-export interface SeedEvidence { entries: SeedIdentity[]; nameRules?: GitNameRules }
+/** What a git stage was seeded with, and the Git name rules its seeds were chosen and its seal is staged under. */
+export interface SeedEvidence { entries: SeedIdentity[]; nameRules: GitNameRules }
 export function isSeedEvidence(value: unknown): value is SeedEvidence {
   if (!isObject(value) || !Array.isArray(value.entries)) return false;
   const rules = value.nameRules;
-  if (rules !== undefined && (!isObject(rules) || typeof rules.ignoreCase !== "boolean" || typeof rules.precomposeUnicode !== "boolean")) return false;
-  return value.entries.every(entry =>
-    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "copy" || entry.kind === "link")
-    // Earlier records carried directory identity and case evidence instead of pinned Git rules.
-    && (rules !== undefined || (isNodeId(entry.parentId) && typeof entry.foldsCase === "boolean")));
+  return isObject(rules) && typeof rules.ignoreCase === "boolean" && typeof rules.precomposeUnicode === "boolean" && value.entries.every(entry =>
+    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "copy" || entry.kind === "link"));
 }
 const located = (value: unknown, path: string): boolean => isObject(value) && absolute(value[path]) && isNodeId(value.id);
 

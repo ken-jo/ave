@@ -1,6 +1,6 @@
 import { hasExactKeys, isRecord } from "./is-record.js";
 
-const SEED_FAILURE_CODES = ["unsafe-pattern", "unsafe-path", "selection-failed", "ignore-changed", "materialization-failed", "cleanup-failed"] as const;
+const SEED_FAILURE_CODES = ["unsafe-pattern", "unsafe-path", "selection-failed", "ignore-changed", "not-ignored-in-run", "materialization-failed", "cleanup-failed"] as const;
 
 export type WorktreeSeedFailure = { path: string | null } & (
   | { code: typeof SEED_FAILURE_CODES[number]; kind: "copy" | "link" }

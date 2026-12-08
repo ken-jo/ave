@@ -7,6 +7,7 @@ import { aveHome, getAveHomePrivacyFailure } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { canonicalWorkflowJson, resultHashOf } from "../../shared/workflow-template-output.js";
 import type { TemplateStage } from "../../shared/workflow-template-types.js";
+import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import { isStageId } from "../template-graph.js";
 import { type NameReader, plainFolderIgnore, projectFoldsCase } from "./folder-ignore.js";
 import { createHostGit, type HostGit, HostGitError } from "./host-git.js";
@@ -17,7 +18,7 @@ import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DI
 import { isRecordFilePath, isSeedEvidence, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type SeedEvidence, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
 import { maskWorkflowText } from "./run-read-projection.js";
 import { stageWorktreeChanges } from "./worktree-seal.js";
-import { gitNameConfig, readGitNameRules, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
+import { gitNameConfig, readGitNameRules, runIgnored, runIgnoreRulesIn, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
@@ -837,7 +838,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     });
   }
 
-  async function sealGit(run: RunRef, at: Held, stageId: string, entry: StageEntry, stage: OwnedDir, evidence: SeedEvidence): ReturnType<StageWorkspaceProvider["seal"]> {
+  async function sealGit(run: RunRef, at: Held, stageId: string, entry: StageEntry, stage: OwnedDir, evidence: SeedEvidence | undefined): ReturnType<StageWorkspaceProvider["seal"]> {
     const root = at.live?.root;
     const dir = stage.path;
     // The worktree link decides which repository the host's git writes to; a changed one is not followed.
@@ -847,10 +848,21 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const drivers = (await driversIn(at, stageId, stage)).config;
     const inStage = gitIn(at, stageId, stage);
     const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
-    const sourceGit = await sourceGitIn(at);
-    const nameConfig = gitNameConfig(evidence.nameRules ?? await readGitNameRules(sourceGit));
-    const failures = await stageWorktreeChanges(stage, evidence, (args, call) => out(args, { ...call, drivers }),
-      (args, call) => sourceGit(args, { ...call, drivers: nameConfig }));
+    // The seal asks nothing of the source checkout: only the stage's own rules and its seeds' recorded identities decide.
+    const staging = [...drivers, ...evidence === undefined ? [] : gitNameConfig(evidence.nameRules)];
+    const stageGit = (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => out(args, { ...call, drivers: staging });
+    let failures: WorktreeSeedFailure[] = [];
+    if (evidence === undefined || evidence.entries.length === 0) {
+      await stageGit(["add", "-A"]);
+    } else {
+      const scratch = at.run.makeTemp(IGNORE_PREFIX);
+      try {
+        const rules = await runIgnoreRulesIn(git, scratch, evidence.nameRules);
+        failures = await stageWorktreeChanges(stage, evidence, stageGit, paths => runIgnored(git, stage, rules, paths));
+      } finally {
+        await at.run.remove(basename(scratch.path), scratch.id);
+      }
+    }
     if (failures.length) {
       entry.sealWarnings = failures.map(failure => ({
         ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path),
@@ -896,8 +908,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (stage === undefined) return { ok: false as const, code: "workspace-unavailable" as const };
       const held = stage;
       // Released worktrees before seed evidence had no ignored seeds. Remove this branch when their ready records can no longer be resumed.
-      const evidence = entry.seedEvidence === undefined ? { entries: [] } : entry.seedEvidence;
-      if (!isSeedEvidence(evidence)) return { ok: false as const, code: "seed-unreadable" as const };
+      const evidence = entry.seedEvidence;
+      if (evidence !== undefined && !isSeedEvidence(evidence)) return { ok: false as const, code: "seed-unreadable" as const };
       // One seal per attempt: a repeated call returns it without another snapshot.
       if (entry.sealed === true) return {
         ok: true as const, ...(entry.sealCommit !== undefined && { sealCommit: entry.sealCommit }),

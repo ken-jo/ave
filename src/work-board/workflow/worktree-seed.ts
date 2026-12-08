@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
@@ -74,6 +75,64 @@ function linkFolders(candidates: readonly string[], ignored: readonly string[], 
 
 export type SourceGit = (args: readonly string[], call?: Parameters<GitRun>[2]) => ReturnType<GitRun>;
 
+/** Where a stage's own ignore rules are asked: an empty repository of the host's and an empty excludes file. Neither the project's
+ * shared `info/exclude` nor a user or system excludes file decides, so only the `.gitignore` files of the stage's work tree do. */
+export interface RunIgnoreRules { readonly gitDir: string; readonly excludesFile: string; readonly nameRules: GitNameRules }
+
+export async function runIgnoreRulesIn(git: HostGit, scratch: OwnedDir, nameRules: GitNameRules): Promise<RunIgnoreRules> {
+  scratch.writeFileAtomic("excludes", "");
+  const repo = scratch.make("rules");
+  const made = await git.run(repo.path, ["init", "--quiet", "--template="], { isolated: true, exact: true, requiresFloor: true });
+  repo.check();
+  if (made.code !== 0 || made.stderr !== "") throw new Error("The stage ignore matcher could not be made");
+  return { gitDir: join(repo.path, ".git"), excludesFile: join(scratch.path, "excludes"), nameRules };
+}
+
+/** Git refuses a whole check when one path lies beyond a link or a file, and never lists a path through one. A missing parent is fine. */
+export function reachableIn(dir: OwnedDir, path: string): boolean {
+  let current = dir.path;
+  for (const name of path.split("/").slice(0, -1)) {
+    current = join(current, name);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat === undefined) return true;
+    if (!stat.isDirectory()) return false;
+  }
+  return true;
+}
+
+// Each answer lists at most its own input, so a batch this size stays far below the host's output cap.
+const IGNORE_BATCH_BYTES = 1024 * 1024;
+
+/** The paths among `paths` that Git ignores in `workTree` under `rules`. Paths must be reachable; see `reachableIn`. */
+export async function runIgnored(git: HostGit, workTree: OwnedDir, rules: RunIgnoreRules, paths: readonly string[]): Promise<Set<string>> {
+  const call = {
+    isolated: true, exact: true, requiresFloor: true, worktree: { gitDir: rules.gitDir, workTree: workTree.path },
+    drivers: [...gitNameConfig(rules.nameRules), "-c", `core.excludesFile=${rules.excludesFile}`],
+  };
+  const ignored = new Set<string>();
+  for (let start = 0; start < paths.length;) {
+    const batch: string[] = [];
+    for (let bytes = 0; start < paths.length && (batch.length === 0 || bytes + Buffer.byteLength(paths[start]) < IGNORE_BATCH_BYTES); start += 1) {
+      bytes += Buffer.byteLength(paths[start]) + 1;
+      batch.push(paths[start]);
+    }
+    workTree.check();
+    const { code, stdout, stderr } = await git.run(workTree.path, ["check-ignore", "--no-index", "-z", "--stdin"], { ...call, stdin: batch.map(path => `${path}\0`).join("") });
+    workTree.check();
+    const answer = stdout === "" ? [] : stdout.endsWith("\0") ? stdout.slice(0, -1).split("\0") : undefined;
+    if (stderr !== "" || answer === undefined || code !== (answer.length === 0 ? 1 : 0)) throw new Error("The stage ignore rules could not be verified");
+    // Git answers in input order and names each ignored input once.
+    let at = 0;
+    for (const path of answer) {
+      while (at < batch.length && batch[at] !== path) at += 1;
+      if (at === batch.length) throw new Error("The stage ignore answer does not match its inputs");
+      ignored.add(path);
+      at += 1;
+    }
+  }
+  return ignored;
+}
+
 export async function readGitNameRules(git: SourceGit): Promise<GitNameRules> {
   async function flag(key: string): Promise<boolean> {
     const { code, stdout, stderr } = await git(["config", "--type=bool", "--get", key], { exact: true });
@@ -129,6 +188,26 @@ export async function seedGitWorktree(
       warn("ignore-changed", path.replace(/\/$/u, ""));
       return false;
     };
+    // A path is seeded only where the stage's own committed rules ignore it, so its seal never has to tell it apart from output.
+    const ignoredInRun = async (
+      at: OwnedDir, paths: readonly string[], spelling: (path: string) => string, tracked: (path: string) => boolean,
+    ): Promise<string[]> => {
+      check();
+      const reachable = paths.filter(path => {
+        if (reachableIn(target, path)) return true;
+        warn("materialization-failed", path);
+        return false;
+      });
+      if (reachable.length === 0) return [];
+      const rules = await runIgnoreRulesIn(git, at, nameRules);
+      const ignored = await runIgnored(git, target, rules, reachable.map(spelling));
+      check();
+      return reachable.filter(path => {
+        if (ignored.has(spelling(path)) && !tracked(path)) return true;
+        warn("not-ignored-in-run", path);
+        return false;
+      });
+    };
     function select<T>(paths: readonly string[], identify: (path: string) => T): { path: string; sourceEntry: T }[] {
       return paths.flatMap(path => {
         check();
@@ -145,7 +224,8 @@ export async function seedGitWorktree(
       const ignored = await read(source.path, [...IGNORED_ARGS, "--exclude-standard"]);
       const matched = await read(source.path, [...IGNORED_ARGS, `--exclude-from=${patternFile}`]);
       if (kind === "copy") {
-        const files = select(includePaths(ignored, matched, tracked, linked), file => selectSourceFile(source, file.split("/")));
+        const eligible = await ignoredInRun(scratch, includePaths(ignored, matched, tracked, linked), file => file, () => false);
+        const files = select(eligible, file => selectSourceFile(source, file.split("/")));
         for (const { path: file, sourceEntry: selected } of files) {
           try {
             if (!(await stillIgnored(file))) continue;
@@ -169,7 +249,9 @@ export async function seedGitWorktree(
       const stdin = candidates.map(candidate => `${candidate}/\0`).join("");
       const ignoredFolders = await read(source.path, CHECK_IGNORE_ARGS, { stdin }, true);
       const matchedFolders = await read(matcher.path, CHECK_IGNORE_ARGS, { stdin, isolated: true, drivers: ["-c", `core.excludesFile=${patternFile}`] }, true);
-      const folders = select(linkFolders(candidates, ignoredFolders, matchedFolders, whole), folder => {
+      const eligible = await ignoredInRun(scratch, linkFolders(candidates, ignoredFolders, matchedFolders, whole), folder => `${folder}/`,
+        folder => tracked.some(file => file.startsWith(`${folder}/`)));
+      const folders = select(eligible, folder => {
         const original = holdDir(source.path, source.id).walk(folder.split("/"));
         if (original === undefined) throw new Error("The link source is missing");
         original.check();

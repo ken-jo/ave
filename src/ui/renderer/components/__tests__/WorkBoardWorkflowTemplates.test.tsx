@@ -494,9 +494,9 @@ it.each(["en", "ko"] as const)("renders the isolation refusal and PATH folders i
   expect(screen.getByText("~/tools/bin")).toBeVisible();
 });
 
-const SEED_FAILURE_CODES = ["unsafe-pattern", "unsafe-path", "selection-failed", "ignore-changed", "materialization-failed", "cleanup-failed"] as const;
+const SEED_FAILURE_CODES = ["unsafe-pattern", "unsafe-path", "selection-failed", "ignore-changed", "not-ignored-in-run", "materialization-failed", "cleanup-failed"] as const;
 
-it("renders every stage workspace seed failure in Korean from its code, kind and path", async () => {
+it("renders every stage workspace seed failure, including a path the run does not ignore, in Korean from its code, kind and path", async () => {
   await loadLocaleMessages("ko");
   setLocale("ko");
   const view = render(<WorkflowStageEvidence stageName={id => id} stage={{

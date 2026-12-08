@@ -3,12 +3,11 @@ import { join } from "node:path";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
 import type { NodeId, OwnedDir } from "./owned-fs.js";
-import { isRecordFilePath, type SeedEvidence, type SeedIdentity } from "./workspace-record.js";
-import type { SourceGit } from "./worktree-seed.js";
+import { isRecordFilePath, type SeedEvidence } from "./workspace-record.js";
+import { reachableIn } from "./worktree-seed.js";
 
 const PATHSPEC_FILE = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 const DIFF_PATHS = ["--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"];
-const literalSpecs = (paths: string[]): string => paths.map(path => `:(literal)${path}\0`).join("");
 type GitOutput = (args: readonly string[], call?: Parameters<HostGit["run"]>[2]) => Promise<string>;
 
 function gitPaths(output: string): string[] {
@@ -17,91 +16,77 @@ function gitPaths(output: string): string[] {
   return output.slice(0, -1).split("\0");
 }
 
-async function sourceIgnored(paths: ReadonlySet<string>, git: SourceGit): Promise<Set<string>> {
-  // The relative prefix prevents a leading colon in a filename from becoming pathspec magic.
-  const stdin = [...paths].map(path => `./${path}\0`).join("");
-  const { code, stdout, stderr } = await git(["check-ignore", "--no-index", "--stdin", "-z", "--verbose", "--non-matching"], { stdin, exact: true });
-  const fields = gitPaths(stdout);
-  if ((code !== 0 && code !== 1) || stderr !== "" || fields.length !== paths.size * 4) {
-    throw new Error("The source ignore check could not be verified");
-  }
-  const ignored = new Set<string>();
-  const remaining = new Set(paths);
-  let matched = false;
-  for (let i = 0; i < fields.length; i += 4) {
-    const [file, line, pattern, input] = fields.slice(i, i + 4);
-    const path = input.slice(2);
-    if (!input.startsWith("./") || !remaining.delete(path) ||
-        (pattern === "" ? file !== "" || line !== "" : file === "" || !/^[1-9]\d*$/u.test(line))) {
-      throw new Error("The source ignore response does not match its inputs");
-    }
-    if (pattern !== "") matched = true;
-    if (pattern !== "" && !pattern.startsWith("!")) ignored.add(path);
-  }
-  if (matched !== (code === 0)) throw new Error("The source ignore status does not match its response");
-  return ignored;
-}
-
-/** Read identities without traversing symlinks or junctions. */
-function pathIds(stage: OwnedDir, path: string): { id: NodeId; leaf: boolean }[] {
-  const parts = path.replace(/\/$/u, "").split("/");
+/** Identities along a path, without traversing symlinks or junctions. The walk stops at the first entry that is not a directory. */
+function pathIds(stage: OwnedDir, path: string): NodeId[] {
+  const parts = path.split("/");
   if (parts.some(part => part === "" || part === "." || part === "..") ||
-      (process.platform === "win32" && !isRecordFilePath(parts.join("/")))) throw new Error("Invalid Git status path");
-  const ids: { id: NodeId; leaf: boolean }[] = [];
+      (process.platform === "win32" && !isRecordFilePath(path))) throw new Error("Invalid Git status path");
+  const ids: NodeId[] = [];
   let current = stage.path;
-  for (const [index, part] of parts.entries()) {
+  for (const part of parts) {
     current = join(current, part);
     const stat = lstatSync(current, { bigint: true, throwIfNoEntry: false });
     if (stat === undefined) break;
-    ids.push({ id: `${stat.dev}:${stat.ino}`, leaf: index === parts.length - 1 });
+    ids.push(`${stat.dev}:${stat.ino}`);
     if (!stat.isDirectory()) break;
   }
   return ids;
 }
 
-const seedPath = (seed: SeedIdentity): string => seed.kind === "link" ? `${seed.path}/` : seed.path;
+/**
+ * Stage the changes of a passed stage that was seeded, with `git add -A` as for any stage. Seeds are chosen only where the stage's own committed rules ignore them, so the
+ * add passes them over by itself. Two things can still put seed bytes in its way, and each is held out by an exclude pathspec:
+ * - the stage changed a `.gitignore` file, so a recorded spelling is no longer ignored (`ignoredInRun` asks the stage's rules again);
+ * - Git lists a seed under another name: a rename, a hard link, a link entry a directory-only rule does not match, or a case or
+ *   Unicode spelling the file system resolves to a recorded location although Git's name rules keep them apart. Only the file
+ *   system can tell these, so each listed path is compared with the seeds' identities and with what now stands at each recorded spelling.
+ * Every exclude is a recorded spelling or a prefix of a path Git listed, with directories and no links above it, so Git matches it as given.
+ */
+export async function stageWorktreeChanges(stage: OwnedDir, evidence: SeedEvidence, git: GitOutput,
+  ignoredInRun: (paths: readonly string[]) => Promise<ReadonlySet<string>>): Promise<WorktreeSeedFailure[]> {
+  const reachable = evidence.entries.map(seed => seed.path).filter(path => reachableIn(stage, path));
+  const stillIgnored = await ignoredInRun(reachable);
+  const excluded = new Set(reachable.filter(path => !stillIgnored.has(path)));
 
-export async function stageWorktreeChanges(stage: OwnedDir, evidence: SeedEvidence, git: GitOutput, sourceGit: SourceGit): Promise<WorktreeSeedFailure[]> {
   const seeds = new Map(evidence.entries.map(seed => [seed.id, seed.kind]));
-  // Enumerate worktree changes without staging them. NUL delimiters preserve Git's exact path spelling.
-  const candidates = gitPaths(await git(["ls-files", "--others", "--modified", "--deleted", "--exclude-standard", "--deduplicate", "-z"], { exact: true }));
-  const deleted = new Set(gitPaths(await git(["diff-files", "--diff-filter=D", ...DIFF_PATHS], { exact: true })));
-  const staged = gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true }));
-  const paths = new Set([...candidates, ...staged]);
-  const ignored = await sourceIgnored(new Set([...paths, ...evidence.entries.map(seedPath)]), sourceGit);
-  stage.check();
-
-  // Git can report a different Unicode spelling without matching it on stdin.
-  // Resolve aliases only for seed locations Git still confirms are ignored.
-  const ignoredLocations = new Set<NodeId>();
+  // What now stands at a recorded spelling and is not the seed itself: a replacement, or output written there.
+  const locations = new Set<NodeId>();
   for (const seed of evidence.entries) {
-    if (!ignored.has(seedPath(seed))) continue;
-    const entry = pathIds(stage, seed.path).at(-1);
-    if (entry?.leaf) ignoredLocations.add(entry.id);
+    const ids = pathIds(stage, seed.path);
+    const leaf = ids.length === seed.path.split("/").length ? ids.at(-1) : undefined;
+    if (leaf !== undefined && !seeds.has(leaf)) locations.add(leaf);
   }
-  const excluded = new Set<string>();
+  const candidates = gitPaths(await git(["ls-files", "--others", "--modified", "--deleted", "--exclude-standard", "--deduplicate", "-z"], { exact: true }));
+  const staged = gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true }));
+  stage.check();
   const failures: WorktreeSeedFailure[] = [];
-  for (const path of paths) {
+  for (const listed of new Set([...candidates, ...staged])) {
+    // Git lists an untracked nested repository as a folder, with a trailing slash.
+    const path = listed.replace(/\/$/u, "");
     const ids = pathIds(stage, path);
-    const isSeed = ids.some(({ id, leaf }) => seeds.get(id) === "link" || (leaf && seeds.has(id)));
-    if (isSeed) {
-      excluded.add(path);
-    } else if (ignored.has(path) || ids.some(({ id }) => ignoredLocations.has(id))) {
-      excluded.add(path);
-      failures.push({ kind: "output", code: "seed-location-output-omitted", path });
+    const last = path.split("/").length - 1;
+    const at = ids.findIndex((id, index) => locations.has(id) || seeds.get(id) === "link" || (index === last && seeds.has(id)));
+    if (at === -1) continue;
+    const held = path.split("/").slice(0, at + 1).join("/");
+    excluded.add(held);
+    if (locations.has(ids[at]) && !failures.some(failure => failure.path === held)) {
+      failures.push({ kind: "output", code: "seed-location-output-omitted", path: held });
     }
   }
-  const reset = staged.filter(path => excluded.has(path));
-  const remove: string[] = [];
-  const add: string[] = [];
-  for (const path of candidates) {
-    if (excluded.has(path)) continue;
-    if (deleted.has(path)) remove.push(path);
-    else add.push(path);
+
+  const isExcluded = (path: string): boolean => {
+    for (let index = path.indexOf("/"); index !== -1; index = path.indexOf("/", index + 1)) {
+      if (excluded.has(path.slice(0, index))) return true;
+    }
+    return excluded.has(path);
+  };
+  const reset = staged.filter(isExcluded);
+  if (reset.length) await git(["reset", "-q", "HEAD", ...PATHSPEC_FILE], { stdin: reset.map(path => `:(literal)${path}\0`).join("") });
+  if (excluded.size === 0) await git(["add", "-A"]);
+  else await git(["add", "-A", ...PATHSPEC_FILE], { stdin: `.\0${[...excluded].map(path => `:(exclude,literal)${path}\0`).join("")}` });
+  // The add matched every exclude as given, or this refuses the seal before anything is committed.
+  if (gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true })).some(isExcluded)) {
+    throw new Error("A held-out seed path was staged");
   }
-  if (reset.length) await git(["reset", "-q", "HEAD", ...PATHSPEC_FILE], { stdin: literalSpecs(reset) });
-  // A deleted file may have become a directory. Remove its exact index entry without recursively adding that directory.
-  if (remove.length) await git(["update-index", "--force-remove", "-z", "--stdin"], { stdin: remove.map(path => `${path}\0`).join("") });
-  if (add.length) await git(["add", "-A", ...PATHSPEC_FILE], { stdin: literalSpecs(add) });
   return failures;
 }
