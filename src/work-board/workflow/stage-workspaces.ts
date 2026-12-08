@@ -503,7 +503,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return undefined;
   }
 
-  /** Before each step that changes the repository. */
+  /** Verify the open project's repository before using the run's worktree registrations. */
   async function assertRepository(at: Held): Promise<void> {
     const mismatch = await repositoryMismatch(at);
     if (mismatch !== undefined) throw new Error(`the repository is not the one the run was opened in (${mismatch.field})`);
@@ -677,13 +677,21 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
 
   async function scanLfsPointers(at: Held, stageId: string, held: OwnedDir, isCurrent: () => boolean, checkoutHead?: string): Promise<Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning">> {
     try {
-      const inStage = gitIn(at, stageId, held);
-      const headArgs = ["rev-parse", "--verify", END_OF_OPTIONS, "HEAD^{commit}"];
-      const head = checkoutHead ?? answered(headArgs, await inStage(headArgs)).trim();
+      if (checkoutHead === undefined) await assertRepository(at);
       const gitDir = at.live?.gitDir;
-      if (gitDir === undefined || at.file.repo === undefined || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) throw new Error("Git checkout commit could not be verified");
+      if (gitDir === undefined || at.file.repo === undefined) throw new Error("Git repository could not be verified");
       const objectDirectory = holdDir(gitDir, at.file.repo.id).existing("objects");
       if (objectDirectory === undefined) throw new Error("Git object directory could not be verified");
+      // Git can load alternates from disk even with isolated metadata and transport disabled.
+      const hasLocalObjects = (): boolean => {
+        const info = objectDirectory.existing("info");
+        return info?.entryId("alternates") === undefined && info?.entryId("http-alternates") === undefined;
+      };
+      if (!hasLocalObjects()) return { gitLfsScanWarning: GIT_LFS_SCAN_WARNING };
+      const inStage = gitIn(at, stageId, held);
+      const headArgs = ["rev-parse", "--verify", END_OF_OPTIONS, "HEAD^{commit}"];
+      const head = checkoutHead ?? answered(headArgs, await inStage(headArgs, { canLaunch: hasLocalObjects })).trim();
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) throw new Error("Git checkout commit could not be verified");
       // Git always consults info/attributes in its common directory. Give this scan its own metadata and share only the object store.
       const scratch = at.run.makeTemp(".lfs-scan-");
       try {
@@ -692,10 +700,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         scratch.writeFileAtomic(emptyName, "");
         const scan: ReturnType<typeof gitIn> = async (args, call) => {
           scratch.check();
-          objectDirectory.check();
           held.check();
           return git.run(held.path, args, {
-            ...call, requiresFloor: true, worktree: { gitDir: scratch.path, workTree: held.path },
+            ...call, requiresFloor: true, canLaunch: hasLocalObjects, worktree: { gitDir: scratch.path, workTree: held.path },
             committedAttributes: { emptyFile: join(scratch.path, emptyName), objectDirectory: objectDirectory.path },
           });
         };

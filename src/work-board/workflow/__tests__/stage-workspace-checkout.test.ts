@@ -1,11 +1,11 @@
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { GIT_LFS_SCAN_WARNING } from "../../../shared/workflow-template-types.js";
 import { createHostGit } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { RUN_FILE } from "../workspace-layout.js";
+import { RUN_FILE, stageDirName } from "../workspace-layout.js";
 import { stageOf, writeUnder } from "./stage-fixtures.js";
 import { gitFixture, type GitFixture } from "./stage-git-fixture.js";
 import { stageRunHarness } from "./stage-run-harness.js";
@@ -99,7 +99,50 @@ it("starts the stage and records an unknown LFS scan for a Latin-1 filter name",
   });
 });
 
-it("clears the recorded pointer flag when Request changes reuses a hydrated checkout", async () => {
+it("reports an unknown LFS scan without asking Git to read from an alternate object store", async () => {
+  const scan = vi.fn();
+  await withGitRun(async (fixture, harness, projectRoot) => {
+    writeUnder(fixture.repo, ".gitattributes", "large.bin filter=lfs\n");
+    writeUnder(fixture.repo, "large.bin", POINTER);
+    fixture.commitAll("pointer with committed attributes");
+    const version = await harness.confirm([stageOf("inspect")], { scope: { kind: "project", projectRoot } });
+    const id = await harness.addItem(version, projectRoot);
+    const started = harness.start(id, harness.local(version, projectRoot));
+    const [child] = await harness.untilLive(1, id);
+    expect(child.input.instructions).not.toContain("<git_lfs_pointer_files>");
+    child.finish();
+    await started;
+    expect(scan).not.toHaveBeenCalled();
+    expect((await harness.stageRun(id, "inspect")).workspace).toHaveProperty("gitLfsScanWarning", GIT_LFS_SCAN_WARNING);
+    expect(await harness.engine.projectTemplateRuns([await harness.item(id)], {})).toMatchObject([{
+      workflowRun: { stages: [{ gitLfsScanWarning: GIT_LFS_SCAN_WARNING }] },
+    }]);
+  }, (git, fixture) => ({
+    ...git,
+    run: async (cwd, args, call) => {
+      if (call?.committedAttributes !== undefined) scan(args);
+      const result = await git.run(cwd, args, call);
+      if (args[0] === "ls-files" && basename(cwd) === stageDirName("inspect")) {
+        const hash = fixture.userGit(fixture.repo, "rev-parse", "HEAD:.gitattributes");
+        const objects = join(fixture.repo, ".git", "objects");
+        const outside = join(fixture.base, "outside-objects");
+        const prefix = hash.slice(0, 2);
+        const filename = hash.slice(2);
+        mkdirSync(join(outside, prefix), { recursive: true });
+        renameSync(join(objects, prefix, filename), join(outside, prefix, filename));
+        expect(existsSync(join(objects, prefix, filename))).toBe(false);
+        writeUnder(fixture.repo, ".git/objects/info/alternates", `${outside.replaceAll("\\", "/")}\n`);
+      }
+      return result;
+    },
+  }));
+});
+
+it.each([
+  { contents: "pointer", hydrated: false },
+  { contents: "hydrated file", hydrated: true },
+])("rescans the retained checkout with a $contents after Request changes", async ({ hydrated }) => {
+  const attributes = vi.fn();
   await withGitRun(async (fixture, harness, projectRoot) => {
     writeUnder(fixture.repo, ".gitattributes", "large.bin filter=lfs\n");
     writeUnder(fixture.repo, "large.bin", POINTER);
@@ -114,20 +157,35 @@ it("clears the recorded pointer flag when Request changes reuses a hydrated chec
     await started;
     const root = (await harness.stageRun(id, "inspect")).workspace?.root;
     if (!root) throw new Error("Expected a stage checkout");
-    writeUnder(root, "large.bin", "Hydrated contents\n");
-    expect(await harness.decide(id, "inspect", "request_changes", "Use the hydrated file")).toMatchObject({ ok: true });
+    if (hydrated) writeUnder(root, "large.bin", "Hydrated contents\n");
+    expect(await harness.decide(id, "inspect", "request_changes", "Inspect the file again")).toMatchObject({ ok: true });
     const [second] = await harness.untilLive(1, id);
-    expect(second.input.instructions).not.toContain("<git_lfs_pointer_files>");
+    expect(second.input.instructions.includes("<git_lfs_pointer_files>")).toBe(!hydrated);
     second.finish();
     const item = await harness.untilStage(id, "inspect", "awaiting_gate");
     const stage = await harness.stageRun(id, "inspect");
     expect(stage).toMatchObject({ attempt: 2, workspace: { root } });
-    expect(stage.workspace).not.toHaveProperty("gitLfsPointerFiles");
+    expect(stage.workspace?.gitLfsPointerFiles).toBe(hydrated ? undefined : true);
+    expect(stage.workspace).not.toHaveProperty("gitLfsScanWarning");
+    expect(attributes).toHaveBeenCalledTimes(2);
+    expect(attributes).toHaveBeenLastCalledWith({
+      code: 0,
+      stderr: "",
+      stdout: [".gitattributes", "a.txt", "b.txt", "large.bin"]
+        .map(path => `${path}\0filter\0${path === "large.bin" ? "lfs" : "unspecified"}\0`).join(""),
+    });
     const runRoot = item.record?.runWorkspace?.runRoot;
     if (!runRoot) throw new Error("Expected a run workspace");
     const record = JSON.parse(readFileSync(join(runRoot, RUN_FILE), "utf8"));
-    expect(record.stages.inspect).not.toHaveProperty("gitLfsPointerFiles");
-  });
+    expect(record.stages.inspect.gitLfsPointerFiles).toBe(hydrated ? undefined : true);
+  }, git => ({
+    ...git,
+    run: async (cwd, args, call) => {
+      const result = await git.run(cwd, args, call);
+      if (args[0] === "check-attr" && call?.committedAttributes !== undefined) attributes(result);
+      return result;
+    },
+  }));
 });
 
 it("records Git LFS pointers and warns only stages whose checkout contains one", async () => {
