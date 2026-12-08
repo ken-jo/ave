@@ -161,6 +161,21 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           expect(verdict, detail).toMatchObject(expectedVerdict);
         }
         if (!elevated) {
+          for (const [command, output] of [
+            ["git status", "On branch main"], ["git log -n 3", "first"],
+            ["git show --no-patch HEAD", "second"], [`git diff --name-status ${firstCommit} HEAD`, "M\ta.txt"],
+            ["git show HEAD~1", "+first"], ["git diff --stat HEAD~1 HEAD", "1 file changed"],
+          ] as const) {
+            check.mockClear();
+            const result = await run(command);
+            expect(check.mock.results.map(({ value }) => [value?.decision, value?.reasonCode]), `${command}: ${String(result?.content)}`)
+              .toContainEqual(["allow", "verified-host-read"]);
+            expect(result?.is_error, `${command}: ${String(result?.content)}`).toBeUndefined();
+            expect(result?.content, command).toContain(output);
+          }
+          expect(permissionLog.events.filter(event => event.event === "permission_decision" && event.decision === "allow"))
+            .toEqual(Array.from({ length: 6 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
+
           const linked = join(root, "linked");
           const moved = join(root, "moved-checkout");
           fixtureGit("worktree", "add", "-qb", "linked-branch", linked, "HEAD");
@@ -195,7 +210,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           bindStageWorkspace(SESSION_ID, stage);
           await assertVerifiedReads("stage-branch", stage);
           expect(permissionLog.events.filter(event => event.event === "permission_decision" && event.decision === "allow"))
-            .toEqual(Array.from({ length: 16 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
+            .toEqual(Array.from({ length: 22 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
 
           // Both directories are individually approved. Drive the real permit validator and
           // guarded child release, with an ordinary config change after the route has been allowed.
@@ -250,7 +265,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           expect(result?.is_error, command).toBe(true);
           expect(cards, `${command}: ${String(result?.content)}`).toHaveLength(previousCards + 1);
         };
-        for (const command of ["git log -3", "git diff", `git diff --stat ${firstCommit} HEAD`, "git show HEAD"]) await keepsCard(command);
+        for (const command of ["git log -3", "git diff", "git diff --cached", "git diff --stat HEAD~1", "git show"]) await keepsCard(command);
         if (!elevated) {
           const stage = join(aveHome, "worktrees", "project", "fixture00001", "stage");
           const container = join(aveHome, "worktrees", "container");

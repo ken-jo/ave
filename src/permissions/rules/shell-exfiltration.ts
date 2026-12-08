@@ -1,4 +1,5 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 import { homedir } from "node:os";
@@ -50,6 +51,12 @@ const literalWords = new WeakMap<ShellWord, string | undefined>();
 export function literalShellWord(word: ShellWord): string | undefined {
   if (!literalWords.has(word)) literalWords.set(word, literalRuleWord(word.source.raw, "bash"));
   return literalWords.get(word);
+}
+
+export function literalShellArgv(words: readonly ShellWord[]): (string | undefined)[] {
+  const argv = words.map(literalShellWord);
+  if (argv[0] !== "git" || !argv.includes(undefined)) return argv;
+  return literalGitRevisionArgv(argv, words.map(word => staticShellWord(word) === word.source.raw ? word.source.raw : undefined));
 }
 // Dynamic programming keeps wildcard work proportional to token length times
 // the fixed sensitive-name catalogue; it never enumerates input expansions.
@@ -472,7 +479,7 @@ function inspectRedirect(redirect: ShellRedirect, cwd: string | undefined, conte
 }
 function inspectCommand(command: ShellCommand, cwd: string | undefined, context: ShellFloorContext, singleOuter: boolean, budget: LiteralBodyBudget, inspectPowerShellBody: PowerShellBodyInspector): StaticPass {
   const pass: StaticPass = { sensitive: null, exfiltration: null, network: false, readsPath: false, commandCount: 1 };
-  const argv = command.words.map((word) => literalShellWord(word));
+  const argv = literalShellArgv(command.words);
   const raw = command.words.map((word) => word.source.raw);
   if (argv.some((word) => word === undefined)) pass.unproven = SHELL_RUNTIME_EVALUATION_REASON;
   for (const assignment of command.assignments) { inspectWord(assignment.value, cwd, context, pass); for (const element of assignment.elements ?? []) inspectWord(element, cwd, context, pass); pass.unproven ??= SHELL_RUNTIME_EVALUATION_REASON; }

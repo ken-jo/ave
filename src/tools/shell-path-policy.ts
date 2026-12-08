@@ -2,6 +2,7 @@ import { readShellOptionValue as readOptionValue } from "../shared/shell-option-
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { isAbsolute, join, posix, win32 } from "node:path";
+import { gitRevisionOperandIndices } from "../permissions/rules/git-readonly-argv.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
@@ -10,7 +11,7 @@ import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGue
 import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
-import { withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { isReadOnlyShellLeaf } from "../permissions/reviewer/host-risk-inspector.js";
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
@@ -46,7 +47,7 @@ const SHELL_DEVICE_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 /** Native aliases must not evade the deny floor or acquire wider path authority. */
-function windowsShellPathViolation(path: string, label: string, effect: PathEffect, canonicalize: (path: string) => string = canonicalizePathForMatch): ShellPathPolicyViolation | null {
+function windowsShellPathViolation(path: string, label: string, effect: PathEffect, canonicalize: (path: string) => string = canonicalizePathForMatch, missingRevision?: string): ShellPathPolicyViolation | null {
   if (process.platform !== "win32") return null;
   const slashed = path.replaceAll("\\", "/");
   const namespaced = /^\/\/[?.]\//.test(slashed);
@@ -69,7 +70,9 @@ function windowsShellPathViolation(path: string, label: string, effect: PathEffe
   };
   // Refuse short-name-like components even if they exist; alias replacement can change identity before execution.
   // Device namespaces, streams, and trimmed components have no authority until exact identity is known.
-  if (namespaced || normalized !== ordinary || components.some(part => /~\d+(?:\.|$)/.test(part))) return {
+  const pathPrefix = missingRevision !== undefined && (ordinary === missingRevision || ordinary.endsWith(`/${missingRevision}`))
+    ? components.slice(0, -missingRevision.split("/").length) : components;
+  if (namespaced || normalized !== ordinary || pathPrefix.some(part => /~\d+(?:\.|$)/.test(part))) return {
     kind: "invalid-path",
     reason: `Shell path policy: ambiguous native path is not supported: ${label}`,
     candidate: label,
@@ -77,6 +80,14 @@ function windowsShellPathViolation(path: string, label: string, effect: PathEffe
   };
   // Bare DOS device names identify devices; explicit device namespaces remain refused.
   return null;
+}
+
+function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
+  try {
+    return localFs.lstat(admitLocalRoute(join(cwd, revision)).verdict) === undefined;
+  } catch {
+    return false;
+  }
 }
 
 export function validateShellWorkingDirectory(
@@ -103,8 +114,9 @@ export function findResolvedShellPathViolation(
   effect: PathEffect,
   blockReadsOutsideWorkingDirectories: boolean,
   canonicalize: (path: string) => string = canonicalizePathForMatch,
+  missingRevision?: string,
 ): ShellPathPolicyViolation | null {
-  const admission = checkResolvedShellPathAdmission(absolute, label, effect, canonicalize);
+  const admission = checkResolvedShellPathAdmission(absolute, label, effect, canonicalize, missingRevision);
   if (admission !== undefined) return admission;
   if (!pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) return null;
   return checkShellPathBoundary(absolute, label, sandboxRoot, extraAllowedDirectories);
@@ -116,8 +128,9 @@ function checkResolvedShellPathAdmission(
   label: string,
   effect: PathEffect,
   canonicalize: (path: string) => string,
+  missingRevision?: string,
 ): ShellPathPolicyViolation | null | undefined {
-  const nativeViolation = windowsShellPathViolation(absolute, label, effect, canonicalize);
+  const nativeViolation = windowsShellPathViolation(absolute, label, effect, canonicalize, missingRevision);
   if (nativeViolation) return nativeViolation;
   const canonicalPath = caseFoldForMatch(canonicalize(absolute));
   const sensitive = isAdmissionDeniedPath(caseFoldForMatch(absolute), effect, canonicalize) ?? isAdmissionDeniedPath(canonicalPath, effect, canonicalize);
@@ -1756,7 +1769,7 @@ function findShellPathPolicyViolationInDecision(
   }
   // Operands of a command on a host fault path continued past its starting directory: only writes are checked.
   let commandWritesOnly = false;
-  const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory"): void => {
+  const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
     if (commandWritesOnly && (effect !== "write" || role === "directory")) return;
     if (evidence && role === "directory") effect = "read";
     // Public standard-stream operands identify child descriptors; host resolution would inspect different resources.
@@ -1771,8 +1784,9 @@ function findShellPathPolicyViolationInDecision(
       evidence.push({ ...opaqueEvidenceForPath!({ lexical: guestPath, canonical: guestPath, effect }), ...(deleting ? { deleteIntent: true as const } : {}) });
       return;
     }
+    const missingRevision = role === "git-revision" && cwd !== null && /~\d+(?:[./]|$)/.test(path) && isMissingWindowsRevisionPath(cwd, path) ? path : undefined;
     if (!evidence) {
-      const nativeViolation = windowsShellPathViolation(path, label, effect);
+      const nativeViolation = windowsShellPathViolation(path, label, effect, canonicalizePathForMatch, missingRevision);
       if (nativeViolation) throw new PathPolicyError(nativeViolation);
     }
     // Check prepared HOME and OS home tilde anchors without granting either workspace authority.
@@ -1836,20 +1850,20 @@ function findShellPathPolicyViolationInDecision(
       });
       return;
     }
-    if (pending) { pending.push({ absolute, label, effect }); return; }
+    if (pending) { pending.push({ absolute, label, effect, missingRevision }); return; }
     const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize);
     if (violation) throw new PathPolicyError(violation);
   };
   // On Windows the resolved operands of every cwd state are judged after the walk, in walk order, so their lookups share one
   // batched pin (pinAll chunks argv at 32,767 - 4,096 command-line units per launch). The first deferred violation still wins over anything the walk raised
   // after it, so outcomes match judging each operand as it is reached.
-  const pending: { absolute: string; label: string; effect: PathEffect }[] | undefined = !evidence && process.platform === "win32" ? [] : undefined;
+  const pending: { absolute: string; label: string; effect: PathEffect; missingRevision: string | undefined }[] | undefined = !evidence && process.platform === "win32" ? [] : undefined;
   const firstPendingViolation = (): ShellPathPolicyViolation | null => {
     if (!pending?.length) return null;
     const confined = pending.filter(entry => pathEffectIsConfined(entry.effect, blockReadsOutsideWorkingDirectories));
     if (confined.length > 0) pinSandboxLookups([...confined.map(entry => entry.absolute), sandboxRoot, ...extraAllowedDirectories]);
-    for (const { absolute, label, effect } of pending.splice(0)) {
-      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize);
+    for (const { absolute, label, effect, missingRevision } of pending.splice(0)) {
+      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision);
       if (violation) return violation;
     }
     return null;
@@ -2016,6 +2030,10 @@ function findShellPathPolicyViolationInDecision(
         checkPath(wrapperCwd.value, wrapperCwd.word.source.raw, wrapperCwd.cwd, "write", false, "directory");
       }
       if(!dataOnly && implicitGitCommand !== "config" && implicitGitCommand !== "remote"){
+        const gitRevisions = !evidence && process.platform === "win32" && head === "git" && projectedCwd !== null
+          && event.original.words.every(word => staticShellWord(word) !== undefined)
+          && words.every((word, index) => staticShellWord(word) === argv[index] && argv[index] !== undefined)
+          ? gitRevisionOperandIndices(knownArgv) : undefined;
         let optionsEnded=false;
         for(let index=1;index<knownArgv.length;index++){
           const argument=knownArgv[index]!;
@@ -2036,7 +2054,8 @@ function findShellPathPolicyViolationInDecision(
             const operandEffect = evidence ? isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index]) ? "write" : "read" : effect;
             checkPath(path, words[index]!.source.raw, projectedCwd,
               copySource || inputFile || (index === 1 && hostScriptReads.includes(path)) ? "read" : operandEffect,
-              ["rm", "rmdir", "unlink"].includes(verb));
+              ["rm", "rmdir", "unlink"].includes(verb),
+              path === argument && gitRevisions?.has(index) ? "git-revision" : undefined);
           }
         }
         for(const path of projectedSlots.extraCandidates){

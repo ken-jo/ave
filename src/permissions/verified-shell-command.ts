@@ -13,7 +13,7 @@ import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executa
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import type { HostShellExecutionPlan } from "./host-shell-execution-plan.js";
-import { literalShellWord, parseShellFloorCommand } from "./rules/shell-exfiltration.js";
+import { literalShellArgv, parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { literalStandalonePowerShellArgv, parsePowerShellCommand, type ParsedPowerShellCommand } from "./rules/powershell-exfiltration.js";
 import type { ParsedShellCommand } from "./rules/shell-prefix-policy.js";
 import { bindVerifiedArgvProof } from "./rules/verified-argv-authority.js";
@@ -363,7 +363,7 @@ export async function prepareVerifiedShellCommand(identity: VerifiedShellIdentit
     const root = parsed.analysis.program;
     const command = root.kind === "command" ? root : root.kind === "sequence" && root.statements.length === 1 ? root.statements[0] : undefined;
     if (command?.kind !== "command" || command.assignments.length !== 0 || command.redirects.length !== 0 || command.testForm !== undefined) return undefined;
-    const argv = command.words.map(literalShellWord);
+    const argv = literalShellArgv(command.words);
     if (!literalArgv(argv)) return undefined;
     const readOptions = command.source.raw.trim() === identity.command.trim() ? hostRead : undefined;
     plan = legacy ? await proveNative(argv, identity.cwd, signal, readOptions, "bash")
