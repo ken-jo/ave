@@ -129,12 +129,15 @@ function makeHarness() {
     }),
     guide: (outcome: Outcome) => step(() => settleGuide(outcome)),
     /** `between` lands once the guide reply's drain has reserved `key` (or never does), before its deferred send starts. */
-    guideThenBeforeSend: (outcome: Outcome, key: string, between: "hold" | "admitForeign") => act(async () => {
+    guideThenBeforeSend: (outcome: Outcome, key: string, between: "hold" | "admitForeign" | "unmount") => act(async () => {
       settleGuide(outcome);
       for (let i = 0; i < 16 && !reserved(key); i += 1) await Promise.resolve();
       if (between === "hold") {
         blocked = true;
         flushSync(render);
+      } else if (between === "unmount") {
+        mounted = false;
+        unmount();
       } else {
         turnRunning = true;
         emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() });
@@ -289,6 +292,17 @@ const rows: Row[] = [
     main: ["B"],
     expected: ["B"],
     pending: [],
+  },
+  {
+    name: "older guide drain: unmount lands before the deferred send",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      await h.guideThenBeforeSend("accept", "B", "unmount");
+    },
+    main: [],
+    expected: [],
+    pending: ["B"],
+    maxAttempts: 0,
   },
   // rv1 review P2-3: B's own turn ends, a different turn is admitted and C queued, then B's adapter accepts.
   {
