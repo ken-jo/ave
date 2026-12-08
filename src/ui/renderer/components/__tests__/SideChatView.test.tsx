@@ -13,7 +13,7 @@ import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 import type { AveApi } from "../../types.js";
 import { ChatContextProvider, type ChatContextValue } from "../../context/ChatContext.js";
 import { ApprovalSurfaceProvider } from "../../hooks/use-approval.js";
-import { approvalRequest, approvalSurfaceStub, deferred } from "../../../../../test/renderer/helpers.js";
+import { approvalRequest, approvalSurfaceStub, deferred, pasteComposerImage } from "../../../../../test/renderer/helpers.js";
 import { pinPaneChatImageTarget } from "../../preview/composer-targets.js";
 import { makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
@@ -473,6 +473,38 @@ describe("SideChatView — processing detail parity", () => {
 });
 
 describe("SideChatView — the main composer's input system", () => {
+  it("holds a pasted image when a delayed after-turn enqueue is refused", async () => {
+    const { api, acceptTurn } = makeApi();
+    const side = api.sideChat;
+    if (!side) throw new Error("Expected the side chat API");
+    const enqueue = side.queueInput;
+    if (!enqueue) throw new Error("Expected the side queue API");
+    const refusal = deferred<Awaited<ReturnType<typeof enqueue>>>();
+    side.queueInput = vi.fn<typeof enqueue>((command, sessionId, intent) =>
+      command.kind === "add" ? refusal.promise : enqueue(command, sessionId, intent));
+    renderView(api, { hasApiKey: true });
+    await startTurn("side turn");
+    await acceptTurn(1);
+    const { textarea, view } = sideComposer();
+    const { release, path } = pasteComposerImage(textarea);
+    await view.findByTestId("attachment-chip");
+    const original = textarea.value;
+    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+    expect(textarea.value).toBe("");
+    expect(view.queryByTestId("attachment-chip")).toBeNull();
+    expect(release).not.toHaveBeenCalled();
+
+    await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
+    expect(release).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
+    expect(textarea.value).toBe(original);
+    expect(view.getByTestId("attachment-chip")).toBeVisible();
+    expect(release).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.change(textarea, { target: { value: "" } }); });
+    expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
   it("recalls the side conversation's earlier prompt with ArrowUp", async () => {
     const { api } = makeApi();
     renderView(api);

@@ -4,32 +4,43 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
+import { CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../../../shared/conversation-input-command.js";
 import { BusyEnterModeRow } from "../../components/BusyEnterModeRow.js";
 import { Composer, type ComposerHandle } from "../../components/Composer.js";
 import { MessageQueuePanel } from "../../components/MessageQueuePanel.js";
+import { RefusedConversationDrafts } from "../../components/RefusedConversationDrafts.js";
 import type { Attachment } from "../../types/attachments.js";
 import { rendererShortcutPlatform } from "../use-shortcuts.js";
 import { useConversationInput } from "../use-conversation-input.js";
+import { useComposerDraft } from "../use-composer-draft.js";
+import { discardDeletedSessionDrafts } from "../../state/refused-conversation-drafts.js";
 
 type QueueCommand = (command: ConversationInputCommand) => Promise<ConversationInputReply>;
 
-function BusyComposer({ command, onWarning, subscribe }: {
+function BusyComposer({ command, onWarning, subscribe, sessionId = "session", initialAppSource }: {
   command: QueueCommand;
   onWarning: (message: string) => void;
   subscribe?: (listener: (state: ConversationInputState) => void) => () => void;
+  sessionId?: string;
+  initialAppSource?: string;
 }) {
   const composerRef = useRef<ComposerHandle>(null);
-  const [question, setQuestion] = useState("");
+  const { draft, setDraft, setQuestion } = useComposerDraft();
+  const question = draft.text;
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const restoreAppDraft = (text: string, appSource: string) => setDraft({ text, appSource });
   const input = useConversationInput({
-    command, subscribe, composerRef, currentSessionId: "session", question, attachments,
+    command, subscribe, composerRef, currentSessionId: sessionId, question, attachments,
+    appSource: draft.appSource, draftIdentity: draft, restoreAppDraft,
     setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(), onComposerWarning: onWarning,
   });
   return (
     <>
       <MessageQueuePanel store={input.store} onSendNow={input.sendNow} heldByApproval={input.held} />
+      <RefusedConversationDrafts drafts={input.refusedDrafts} canRestore={input.canRestoreDraft} onRestore={input.restoreRefusedDraft} />
+      {initialAppSource && <button type="button" onClick={() => restoreAppDraft("app draft", initialAppSource)}>Stage app draft</button>}
       <BusyEnterModeRow mode="steer" onSendOtherMode={input.sendOtherMode} disabled={!question.trim()} />
       <Composer
         ref={composerRef}
@@ -46,25 +57,28 @@ function BusyComposer({ command, onWarning, subscribe }: {
   );
 }
 
-async function renderBusyComposer(beforeAdd: () => Promise<ConversationInputReply | undefined>) {
-  const queue = new ConversationInputQueue();
+async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCommand, { kind: "add" }>) => Promise<ConversationInputReply | undefined>,
+  { queue = new ConversationInputQueue(), initialAppSource }: { queue?: ConversationInputQueue; initialAppSource?: string } = {}) {
   let revision = 0;
-  const command: QueueCommand = async input => {
+  const command = vi.fn<QueueCommand>(async input => {
     if (input.kind === "add") {
-      const refusal = await beforeAdd();
+      const refusal = await beforeAdd(input);
       if (refusal) return refusal;
       queue.add(input.text, input.mode);
       revision++;
     }
     return { ok: true, snapshot: queue.snapshot(), held: false, running: true, revision };
-  };
+  });
   const warning = vi.fn();
-  await act(async () => { render(<BusyComposer command={command} onWarning={warning} />); });
-  const textarea = screen.getByRole<HTMLTextAreaElement>("textbox");
-  const type = (text: string) => fireEvent.change(textarea, { target: { value: textarea.value + text } });
-  const sendAfter = () => fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+  const view = (sessionId: string) => <BusyComposer key={sessionId} sessionId={sessionId} command={command} onWarning={warning} initialAppSource={initialAppSource} />;
+  const mounted = render(view("session"));
+  await act(async () => {});
+  const field = () => screen.getByRole<HTMLTextAreaElement>("textbox");
+  const type = (text: string) => fireEvent.input(field(), { target: { value: field().value + text } });
+  const sendAfter = () => fireEvent.keyDown(field(), { key: "Enter", altKey: true });
   const rows = () => screen.queryAllByTestId("message-queue-row-text").map(row => row.textContent);
-  return { textarea, type, sendAfter, rows, warning };
+  const switchSession = (sessionId: string) => act(async () => { mounted.rerender(view(sessionId)); });
+  return { textarea: field(), field, type, sendAfter, rows, warning, command, switchSession };
 }
 
 describe("after-turn composer submissions", () => {
@@ -127,6 +141,22 @@ describe("after-turn composer submissions", () => {
     expect(composer.textarea.value).toBe("");
   });
 
+  it("queues the next keyboard draft before an intervening render or host reply", async () => {
+    const pending = deferred<undefined>();
+    const composer = await renderBusyComposer(() => pending.promise);
+
+    composer.type("first queued draft");
+    act(() => {
+      composer.sendAfter();
+      composer.type("second queued draft");
+      composer.sendAfter();
+    });
+    await act(async () => { pending.resolve(undefined); });
+
+    expect(composer.rows()).toEqual(["first queued draft", "second queued draft"]);
+    expect(composer.textarea.value).toBe("");
+  });
+
   it("keeps newly typed text and shows the refusal when a queued draft is rejected", async () => {
     const refusal = deferred<ConversationInputReply>();
     const composer = await renderBusyComposer(() => refusal.promise);
@@ -137,23 +167,66 @@ describe("after-turn composer submissions", () => {
     await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
 
     expect(composer.textarea.value).toBe("newer draft");
-    expect(composer.warning).toHaveBeenCalledWith(t("formatIpcError.invalidInput"));
+    const restore = screen.getByRole<HTMLButtonElement>("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(restore).toBeDisabled();
+    expect(screen.getByText(t("messageQueuePanel.draftRefused", { reason: t("formatIpcError.invalidInput") }))).toBeVisible();
     expect(composer.rows()).toEqual([]);
+    fireEvent.change(composer.textarea, { target: { value: "" } });
+    fireEvent.click(restore);
+    expect(composer.textarea.value).toBe("refused draft");
   });
 
-  it("restores the latest refused submission into an empty composer", async () => {
+  it("keeps each refusal in its original session after remount and restores its provenance on request", async () => {
     const first = deferred<ConversationInputReply>();
     const second = deferred<ConversationInputReply>();
     const beforeAdd = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    const composer = await renderBusyComposer(beforeAdd);
+    const appSource = "app:fixture";
+    const composer = await renderBusyComposer(beforeAdd, { initialAppSource: appSource });
 
-    composer.type("older draft");
+    fireEvent.click(screen.getByRole("button", { name: "Stage app draft" }));
     composer.sendAfter();
     composer.type("latest draft");
     composer.sendAfter();
-    await act(async () => { first.resolve({ ok: false, error: "invalid-input" }); });
-    expect(composer.textarea.value).toBe("");
+    await composer.switchSession("other-session");
     await act(async () => { second.resolve({ ok: false, error: "invalid-input" }); });
-    expect(composer.textarea.value).toBe("latest draft");
+    await act(async () => { first.resolve({ ok: false, error: "invalid-input" }); });
+    const restoreButtons = () => screen.queryAllByRole("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(restoreButtons()).toHaveLength(0);
+    await composer.switchSession("session");
+    expect(composer.field().value).toBe("");
+    expect(restoreButtons()).toHaveLength(2);
+    fireEvent.click(restoreButtons()[0]);
+    expect(composer.field().value).toBe("app draft");
+    expect(beforeAdd).toHaveBeenCalledTimes(2);
+    await act(async () => { composer.sendAfter(); });
+    expect(beforeAdd).toHaveBeenLastCalledWith(expect.objectContaining({ text: "app draft", appSource }));
+    fireEvent.click(restoreButtons()[0]);
+    expect(composer.field().value).toBe("latest draft");
+  });
+
+  it("refuses locally when the latest host snapshot is full", async () => {
+    const queue = new ConversationInputQueue();
+    for (let index = 0; index < CONVERSATION_INPUT_MAX_ROWS; index++) queue.add(`queued ${index}`, "queue");
+    const composer = await renderBusyComposer(async () => undefined, { queue });
+    composer.type("keep this draft");
+    composer.sendAfter();
+    expect(composer.textarea.value).toBe("keep this draft");
+    expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
+    expect(composer.warning).toHaveBeenCalledWith(t("messageQueuePanel.fullNotice"));
+  });
+
+  it("does not keep pending or refused drafts after the owning session is deleted", async () => {
+    const pending = deferred<ConversationInputReply>();
+    const beforeAdd = vi.fn().mockResolvedValueOnce({ ok: false, error: "invalid-input" }).mockReturnValueOnce(pending.promise);
+    const composer = await renderBusyComposer(beforeAdd);
+    composer.type("refused before deletion");
+    await act(async () => { composer.sendAfter(); });
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.restoreDraft") })).toBeVisible();
+
+    composer.type("pending at deletion");
+    composer.sendAfter();
+    act(() => discardDeletedSessionDrafts("session"));
+    await act(async () => { pending.resolve({ ok: false, error: "session-changed" }); });
+    expect(screen.queryByRole("button", { name: t("messageQueuePanel.restoreDraft") })).toBeNull();
   });
 });

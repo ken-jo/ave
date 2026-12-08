@@ -1,0 +1,1 @@
+export const CONVERSATION_INPUT_MAX_ROWS = 50;

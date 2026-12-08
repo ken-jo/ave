@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import type React from "react";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type {
@@ -7,15 +8,18 @@ import type {
   ConversationInputReply,
   ConversationInputState,
 } from "../../../shared/conversation-input-command.js";
+import { CONVERSATION_INPUT_MAX_ROWS } from "../../../shared/conversation-input-limits.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
 import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
 import type { Attachment } from "../types/attachments.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
+import { getRefusedDrafts, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
 import { augmentFileReferenceMarkers } from "../utils/compose.js";
 import type { ComposerSendOptions } from "./use-send-message.js";
 import { matchesShortcut } from "./use-shortcuts.js";
+import { retainDraftAttachments } from "./use-attachment-reclaim.js";
 
 type QueueCommand = (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot) => Promise<ConversationInputReply>;
 
@@ -47,6 +51,7 @@ interface ConversationInputParams {
   appSource?: string;
   draftIdentity?: object;
   attachments: Attachment[];
+  attachmentNCounter?: { current: number };
   busyEnterMode?: "steer" | "queue";
   registerQueueTestSeam?: boolean;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
@@ -66,7 +71,7 @@ interface ConversationInputParams {
 
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
-  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, busyEnterMode = "steer",
+  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
   setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onComposerWarning, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t } = useTranslation();
@@ -80,7 +85,28 @@ export function useConversationInput({
     draftRef.current = { currentSessionId, draftIdentity, appSource, attachments, question };
   }
   const submittedDrafts = useRef(new WeakSet<typeof draftRef.current>());
-  const queueSubmissionCount = useRef(0);
+  const refusedDrafts = useSyncExternalStore(subscribeToRefusedDrafts, () => getRefusedDrafts(currentSessionId));
+  const canRestoreDraft = !question && attachments.length === 0 && Boolean(currentSessionId);
+
+  const restoreRefusedDraft = useCallback((id: number) => {
+    const current = draftRef.current;
+    if (!current.currentSessionId || current.question || current.attachments.length) return;
+    const draft = takeRefusedDraft(current.currentSessionId, id, restoreAppDraft !== undefined);
+    if (!draft) return;
+    // The receiving composer acquires its own path holds in this commit.
+    flushSync(() => {
+      if (draft.appSource === undefined) setQuestion(draft.question);
+      else restoreAppDraft?.(draft.question, draft.appSource);
+      if (attachmentNCounter) {
+        for (const attachment of draft.attachments) {
+          attachmentNCounter.current = Math.max(attachmentNCounter.current, attachment.n);
+        }
+      }
+      setAttachments(draft.attachments);
+    });
+    draft.releaseAttachments();
+    composerRef.current?.focus();
+  }, [attachmentNCounter, composerRef, restoreAppDraft, setAttachments, setQuestion]);
 
   useEffect(() => {
     const attachment = { sessionId: currentSessionId };
@@ -106,11 +132,14 @@ export function useConversationInput({
     if (!generation || !command) return false;
     try {
       const reply = await command({ ...mutation, generation }, intent);
-      if (attachmentRef.current !== attachment) return false;
+      const sameAttachment = attachmentRef.current === attachment;
+      // After-turn admission belongs to the submitted draft even if its composer has moved on.
+      if (!sameAttachment && !(mutation.kind === "add" && mutation.mode === "queue")) return false;
       if (!reply.ok) {
         onRefusal?.(reply.error);
         return false;
       }
+      if (!sameAttachment) return true;
       if (reply.revision > (stateRef.current?.revision ?? 0)) {
         stateRef.current = reply;
         setState(reply);
@@ -171,6 +200,12 @@ export function useConversationInput({
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
     if (isSubmitBlocked() || !command || !stateRef.current || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    const now = Date.now();
+    if (mode === "queue" && stateRef.current.snapshot.rows.filter(row =>
+      row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off").length >= CONVERSATION_INPUT_MAX_ROWS) {
+      onComposerWarning?.(t("messageQueuePanel.fullNotice"));
+      return;
+    }
     submittedDrafts.current.add(draft);
     const mutation = {
       kind: "add",
@@ -179,29 +214,22 @@ export function useConversationInput({
       ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
     } satisfies ConversationInputMutation;
     if (mode === "queue") {
-      const attachment = attachmentRef.current;
-      // Start the next draft in this input event, before the host acknowledges the queue row.
-      const submission = ++queueSubmissionCount.current;
-      clearSubmittedDraft(draft, true);
-      let refusal: string | undefined;
-      void mutate(mutation, undefined, error => { refusal = error; }).then(accepted => {
-        if (accepted || attachmentRef.current !== attachment) return;
-        const current = draftRef.current;
-        if (current.currentSessionId !== draft.currentSessionId) return;
-        if (queueSubmissionCount.current === submission && !current.question && current.attachments.length === 0) {
-          if (draft.appSource === undefined) setQuestion(draft.question);
-          else restoreAppDraft?.(draft.question, draft.appSource);
-          setAttachments(draft.attachments);
-        }
-        onComposerWarning?.(formatIpcError(refusal, undefined));
+      const settle = trackQueueDraft(draft.currentSessionId, {
+        question: draft.question, appSource: draft.appSource, attachments: draft.attachments,
+        releaseAttachments: retainDraftAttachments(draft.attachments),
       });
+      let refusal: string | undefined;
+      const admission = mutate(mutation, undefined, error => { refusal = error; });
+      // Commit the clear before the next native input can read the old textarea value or draft identity.
+      flushSync(() => clearSubmittedDraft(draft, true));
+      void admission.then(accepted => settle(accepted, refusal));
       return;
     }
     void mutate(mutation).then(accepted => {
       if (accepted) clearSubmittedDraft(draft, true);
       else submittedDrafts.current.delete(draft);
     });
-  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, setQuestion, setAttachments, restoreAppDraft, onComposerWarning]);
+  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, onComposerWarning, t]);
 
   const submitOtherMode = useCallback(() => {
     const draft = draftRef.current;
@@ -310,6 +338,9 @@ export function useConversationInput({
     store,
     streaming,
     held,
+    refusedDrafts,
+    canRestoreDraft,
+    restoreRefusedDraft,
     paused: state?.snapshot.paused === true,
     handleComposerSend,
     sendOtherMode: submitOtherMode,

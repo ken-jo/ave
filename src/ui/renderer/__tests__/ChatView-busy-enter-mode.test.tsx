@@ -1,8 +1,9 @@
 import "../../../../test/renderer/setup.js";
 import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
-import { act, fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
+import { pasteComposerImage } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
 import { chatSidePanelLauncherTestId, TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 
@@ -10,6 +11,7 @@ import { deferred } from "../../../__tests__/support/deferred.js";
 import type { AveApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
+import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
 
 function byTestId<T extends HTMLElement>(root: ParentNode, id: string): T {
   const element = root.querySelector<T>(`[data-testid="${id}"]`);
@@ -127,6 +129,32 @@ describe("main chat busy Enter mode", () => {
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "queue", text: "after this" }));
   });
 
+  it("holds a pasted image through a delayed queue refusal and manual restore", async () => {
+    const app = await renderApp({ hasApiKey: true });
+    const textarea = await waitFor(() => byTestId<HTMLTextAreaElement>(app.container, TEST_IDS.composerTextarea));
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+    const main = within(byTestId(app.container, "chat-main-column"));
+    const refusal = deferred<ConversationInputReply>();
+    app.api.chatQueueInput.mockReturnValueOnce(refusal.promise);
+    const { release, path } = pasteComposerImage(textarea);
+    await main.findByTestId("attachment-chip");
+    const original = textarea.value;
+    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+    expect(textarea.value).toBe("");
+    expect(main.queryByTestId("attachment-chip")).toBeNull();
+    expect(release).not.toHaveBeenCalled();
+
+    await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
+    expect(release).not.toHaveBeenCalled();
+    fireEvent.click(main.getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
+    expect(textarea.value).toBe(original);
+    expect(main.getByTestId("attachment-chip")).toBeVisible();
+    expect(release).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.change(textarea, { target: { value: "" } }); });
+    expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
   it("queues on Enter when the setting says so and offers steering instead", async () => {
     const app = await renderBusyChat("queue");
     expect(app.row.getAttribute("data-busy-enter-mode")).toBe("queue");
@@ -159,13 +187,16 @@ describe("main chat busy Enter mode", () => {
     const added = () => app.api.chatQueueInput.mock.calls.map(([command]) => command).filter(command => command.kind === "add");
     const enter = () => fireEvent.keyDown(app.textarea, { key: "Enter" });
     app.type("first draft");
+    const send = byTestId(app.container, "composer-send-button");
     await act(async () => {
       enter();
-      fireEvent.click(byTestId(app.container, "composer-send-button"));
+      fireEvent.click(send);
       fireEvent.click(byTestId(app.container, "composer-busy-enter-other"));
     });
     expect(added()).toHaveLength(1);
     await act(async () => { refused.resolve(); });
+    expect(app.textarea.value).toBe("");
+    fireEvent.click(within(byTestId(app.container, "chat-main-column")).getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
     expect(app.textarea.value).toBe("first draft");
     await act(async () => { enter(); });
     expect(added()).toHaveLength(2);

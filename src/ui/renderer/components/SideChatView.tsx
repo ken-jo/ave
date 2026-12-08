@@ -20,6 +20,7 @@ import type { ConversationInputCommand, ConversationInputState } from "../../../
 import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
+import { RefusedConversationDrafts } from "./RefusedConversationDrafts.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
 import { collectPromptHistory } from "../utils/prompt-history.js";
@@ -325,7 +326,6 @@ function SideChatSession({
   useEffect(() => () => publishSideChatSurface?.(null), [publishSideChatSurface]);
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  // This side chat clears its composer when it sends and never puts a draft back, so nothing needs holding during a send.
   useAttachmentReclaim(attachments);
   const attachmentNCounter = useRef(0);
   const composerRef = useRef<ComposerHandle | null>(null);
@@ -456,6 +456,9 @@ function SideChatSession({
     streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
+    refusedDrafts,
+    canRestoreDraft,
+    restoreRefusedDraft,
     resume: resumeQueue,
   } = useConversationInput({
     command: queueCommand,
@@ -465,6 +468,7 @@ function SideChatSession({
     currentSessionId: sessionId ?? "",
     question: draft,
     attachments,
+    attachmentNCounter,
     setQuestion: setDraft,
     setAttachments,
     onAsk: handleAsk,
@@ -628,6 +632,7 @@ function SideChatSession({
           onResume={resumeQueue}
           paused={queuePaused}
         />
+        <RefusedConversationDrafts drafts={refusedDrafts} canRestore={canRestoreDraft} onRestore={restoreRefusedDraft} />
         {/* The same no-credential affordance the main dock shows, in the strip
             above the input box. `hasApiKey` is the app's readiness verdict, so a
             keyless-ready session never shows it and `null` (probe unresolved)

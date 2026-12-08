@@ -251,7 +251,8 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
     expect(requests.filter((body) => lastUserText(body) === queuedText)).toHaveLength(0);
     finishInitialTurn!();
 
-    const transcript = mainWindow.getByTestId("chat-main-column");
+    // The transcript can commit a steer before the queue receives its delivery acknowledgement.
+    const transcript = mainWindow.getByTestId("chat-main-column").getByTestId("chat-transcript-log");
     await expect(transcript.getByText("Initial response completed.", { exact: true })).toBeVisible();
     const queueLabel = transcript.getByText(t("chatView.queueInjectLabel"), { exact: true });
     if (mode === "queue") await expect(queueLabel).toBeVisible();

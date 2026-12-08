@@ -10,6 +10,22 @@ import { expect, vi } from "vitest";
 export { relativeLuminance } from "../contrast-helpers.js";
 export { deferred } from "../../src/__tests__/support/deferred.js";
 
+/** Exercise the composer's clipboard save and reclaim paths with a synthetic image. */
+export function pasteComposerImage(textarea: HTMLTextAreaElement) {
+  const path = "/tmp/composer-clipboard.png";
+  const file = new File(["image"], "clipboard.png", { type: "image/png" });
+  const release = vi.fn(async () => ({ ok: true }));
+  const saveClipboardImage = vi.fn(async () => ({
+    ok: true, path, mimeType: file.type, width: 1, height: 1, bytes: file.size, dataUrl: "data:image/png;base64,aW1hZ2U=",
+  }));
+  Object.assign(window.ave, { attach: { ...window.ave.attach, release, saveClipboardImage } });
+  fireEvent.paste(textarea, { clipboardData: {
+    files: [file],
+    items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+  } });
+  return { path, release };
+}
+
 // Supply empty approval context when rendering dock-owning bodies outside the app.
 /** Window notices are visible only after opening the bell; return the matching row for its actions. */
 export async function openWindowNotice(container: HTMLElement, text: string): Promise<HTMLElement> {

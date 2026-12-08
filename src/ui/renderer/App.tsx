@@ -2,6 +2,7 @@ import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } 
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { conversationDeleteError } from "./utils/conversation-delete-error.js";
+import { discardDeletedSessionDrafts } from "./state/refused-conversation-drafts.js";
 import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
@@ -1863,6 +1864,7 @@ export function App() {
         if (!result.canceled) statusPushToast({ severity: "error", message: conversationDeleteError(result.error, t) });
         return;
       }
+      discardDeletedSessionDrafts(sessionId);
       if (!result.wasLoaded) return;
       // Restart the deleted conversation’s idle holder under its current project.
       const holder = tileHoldingSession(tileSessions, sessionId);

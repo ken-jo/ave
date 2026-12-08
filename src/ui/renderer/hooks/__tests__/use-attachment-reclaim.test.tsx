@@ -2,7 +2,7 @@
 import "../../../../../test/renderer/setup.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { useAttachmentReclaim } from "../use-attachment-reclaim.js";
+import { retainDraftAttachments, useAttachmentReclaim } from "../use-attachment-reclaim.js";
 import type { Attachment } from "../../types/attachments.js";
 
 const image: Attachment = {
@@ -75,5 +75,15 @@ describe("useAttachmentReclaim", () => {
     hook.unmount();
     expect(release).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledWith([image.path, file.path]);
+  });
+
+  it("keeps a queued attachment across unmount while releasing a separately picked file at the same path", () => {
+    const otherPick = { ...file, id: "file-3", n: 3 };
+    const hook = mount([file, otherPick]);
+    const settle = retainDraftAttachments([file]);
+    hook.unmount();
+    expect(release).toHaveBeenCalledExactlyOnceWith([file.path]);
+    settle();
+    expect(release.mock.calls).toEqual([[[file.path]], [[file.path]]]);
   });
 });

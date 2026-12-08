@@ -82,6 +82,7 @@ import { formatTokensExact } from "../../lib/cost-format.js";
 import { MemorySaveNoticeRows, useComposerTextFlag, useMemorySaveNotices, type MemoryNotice } from "./components/MemorySaveNotices.js";
 import { MemoryFixCard } from "./components/MemoryFixCard.js";
 import { AppDraftBanner, type AppDraftBannerProps } from "./components/AppDraftBanner.js";
+import { RefusedConversationDrafts } from "./components/RefusedConversationDrafts.js";
 import { matchesShortcut } from "./hooks/use-shortcuts.js";
 
 /** Chat state comes from context; user-action callbacks remain explicit props. */
@@ -654,6 +655,9 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
+    refusedDrafts,
+    canRestoreDraft,
+    restoreRefusedDraft,
     resume: resumeQueue,
     clear: clearQueue,
   } = useConversationInput({
@@ -667,6 +671,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     appSource,
     draftIdentity,
     attachments,
+    attachmentNCounter,
     setQuestion,
     setAttachments,
     restoreAppDraft,
@@ -928,6 +933,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
       <ChatComposerDock
         dockColumnClass={dockColumnClass}
         notices={<>
+          <RefusedConversationDrafts drafts={refusedDrafts} canRestore={canRestoreDraft && !sessionChangePending} onRestore={restoreRefusedDraft} />
           <InterruptedTurnBanner
             offer={interruptedOffer}
             onContinue={() => {

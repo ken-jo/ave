@@ -9,6 +9,7 @@
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { isAppMessageOrigin } from "../shared/mcp-app-message-source.js";
 import { groupQueueItems } from "../shared/conversation-input-grouping.js";
+import { CONVERSATION_INPUT_MAX_ROWS } from "../shared/conversation-input-limits.js";
 
 export type ConversationInputMode = "steer" | "queue";
 
@@ -35,7 +36,6 @@ export interface ConversationInputClaim {
   readonly turnId?: string;
 }
 
-const MAX_ITEMS = 50;
 const MAX_ITEM_CHARS = 8000;
 const TTL_MS = 30 * 60 * 1000;
 const PENDING = { state: "pending" } as const;
@@ -57,7 +57,7 @@ export class ConversationInputQueue {
     if (this.retired) return;
     this.prune();
     const value = text.trim();
-    if (!value || value.length > MAX_ITEM_CHARS || this.rows.length >= MAX_ITEMS) return;
+    if (!value || value.length > MAX_ITEM_CHARS || this.rows.length >= CONVERSATION_INPUT_MAX_ROWS) return;
     if (appSource !== undefined && !isAppMessageOrigin(appSource)) return;
     const now = Date.now();
     const id = createDlpSafeUuid();
