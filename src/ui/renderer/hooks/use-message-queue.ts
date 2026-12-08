@@ -12,7 +12,7 @@ import type { ComposerSendOptions } from "./use-send-message.js";
 import type { Attachment } from "../types/attachments.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
-import type { ChatStreamEvent } from "../../../lib/chat-stream-state.js";
+import { CHAT_ACTIVITY_IDLE_FRAME, type ChatStreamEvent } from "../../../lib/chat-stream-state.js";
 import { captureComposerKeyboardIntent, type ComposerHandle, type ComposerSurface } from "../components/Composer.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { augmentFileReferenceMarkers } from "../utils/compose.js";
@@ -40,14 +40,14 @@ const DEV_STORE_KEY: Record<ComposerSurface, "__ave_message_queue_store__" | "__
 
 /** Rows an owed drain may send: every pending row, or only a guide batch that was reserved when its turn ended. */
 type DrainScope = "all" | ReadonlySet<string>;
-/** `normal` pays a debt when its blocker clears; `early` pays a newer turn's debt at an older guide's reply; `retry` is the
- * one replay of a refused early payment; `explicit` is Send Now, Esc or Cmd-Enter. */
-type DrainAttemptKind = "normal" | "early" | "retry" | "explicit";
+/** `normal` pays a debt when its blocker clears; `early` pays a newer turn's debt at an older guide's reply, or again once the
+ * host lease that refused it frees; `explicit` is Send Now, Esc or Cmd-Enter. */
+type DrainAttemptKind = "normal" | "early" | "explicit";
 type DrainResume =
   | { phase: "idle" }
   /** A completed turn's drain is unpaid, waiting for the hold, a guide reply or an unadmitted start to clear. */
   | { phase: "owed"; gen: number; scope: DrainScope; early?: true }
-  /** An early payment was refused; the next trigger pays it once. */
+  /** The host refused an early payment as busy; its idle signal or a hold release pays it. */
   | { phase: "released"; gen: number; scope: DrainScope };
 interface DrainInFlight {
   phase: "in-flight";
@@ -65,14 +65,16 @@ interface DrainInFlight {
   admitted: boolean;
   /** A trigger arrived while this send was in flight; a refusal replays it once. */
   latched: boolean;
-  /** A callback refresh or hold release arrived meanwhile: the wake-up at which main would have spent its held drain. */
-  woken: boolean;
+  /** The host reported its lease free, or a hold released, meanwhile; a busy refusal of an early payment replays it. */
+  leaseFreed: boolean;
   /** A done arrived meanwhile: `contingent` is paid only after acceptance, `durable` after either outcome. */
   after: "none" | "contingent" | "durable";
 }
-/** The queue's single drain owner: idle → owed → in-flight → idle | released → in-flight (retry) → idle. */
+/** The queue's single drain owner: idle → owed → in-flight → idle | released → (host idle) → in-flight → idle. */
 type DrainState = DrainResume | DrainInFlight;
 const IDLE: DrainResume = { phase: "idle" };
+/** The host send handler's refusal while the conversation lease is held (a turn, a session mutation or a transition). */
+const HOST_BUSY_REFUSAL = "streaming-active";
 
 function mergeDrainScope(left: DrainScope, right: DrainScope): DrainScope {
   return left === "all" || right === "all" ? "all" : new Set([...left, ...right]);
@@ -182,10 +184,6 @@ export function useMessageQueue({
   const turnEpochRef = useRef(0);
   const completedTurnEpochRef = useRef<number | null>(null);
   const previousStreamingRef = useRef(streaming);
-  /** The send callback committed with this queue's own send's stream rise or fall; those renders are not drain wake-ups. */
-  const ownRenderCallbackRef = useRef<UseMessageQueueParams["onAsk"] | null>(null);
-  /** The stream is up for this queue's own send. */
-  const ownStreamRef = useRef(false);
   const wasSubmitBlockedRef = useRef(chatSubmitBlocked);
   // A turn-parking approval (the turn's own or an owned child's) holds automatic delivery too. A turn that ends meanwhile
   // leaves its drain owed; the hold's release pays it.
@@ -200,12 +198,13 @@ export function useMessageQueue({
 
   const drain = useMemo(() => {
     /** Run the owed drain if nothing blocks it. A trigger that arrives while a send is in flight is latched instead. `wake` marks
-     * main's drain wake-ups (callback refresh, hold release); only they replay a refused early payment. */
-    function pump({ early = false, wake = false }: { early?: boolean; wake?: boolean } = {}): void {
+     * main's drain wake-ups (callback refresh, hold release); `lease` marks the host's idle signal or a hold release, the only
+     * triggers that pay an early payment the host refused as busy. */
+    function pump({ early = false, wake = false, lease = false }: { early?: boolean; wake?: boolean; lease?: boolean } = {}): void {
       const state = drainRef.current;
       if (state.phase === "in-flight") {
         state.latched = true;
-        if (wake) state.woken = true;
+        if (lease) state.leaseFreed = true;
         return;
       }
       if (state.phase === "idle" || !liveRef.current) return;
@@ -216,16 +215,16 @@ export function useMessageQueue({
         drainRef.current = IDLE;
         return;
       }
-      // A refused early payment is replayed once, and only at a wake-up, never on a streaming edge or start settlement.
-      if (state.phase === "released" && !wake) return;
+      // Renders carry no lease information, so a busy-refused early payment waits for the host to report its lease free.
+      if (state.phase === "released" && !lease) return;
       if (chatSubmitBlockedRef.current || handoff || foreignStartRef.current.active) return;
-      const kind: DrainAttemptKind = state.phase === "released" ? "retry" : early || (state.phase === "owed" && state.early) ? "early" : "normal";
+      const kind: DrainAttemptKind = state.phase === "released" || early || (state.phase === "owed" && state.early) ? "early" : "normal";
       drainRef.current = IDLE;
       start({
         kind,
         debt: state,
         ...(state.scope === "all" ? {} : { itemIds: state.scope }),
-        // Only an early payment returns its debt on refusal, and only once, so a wake-up cannot loop on a refused send.
+        // Only an early payment returns its debt (see settle): a busy refusal waits for the next host idle signal.
         resume: kind === "early" ? { phase: "released", gen: state.gen, scope: state.scope } : IDLE,
       });
     }
@@ -249,7 +248,7 @@ export function useMessageQueue({
       const deliveryEpoch = ++queueDeliveryEpochRef.current;
       const flight: DrainInFlight = {
         phase: "in-flight", kind, resume, debt, turnGen: admissionGenRef.current, requests: new Set(), admitted: false, latched: false,
-        woken: false, after: "none",
+        leaseFreed: false, after: "none",
       };
       drainRef.current = flight;
       /** Another turn owns the surface or an automatic send would land under a blocker. */
@@ -259,6 +258,8 @@ export function useMessageQueue({
         let accepted = false;
         let heldBeforeNextGroup = false;
         let cancelled = false;
+        /** The first refused group's host refusal code; undefined when the renderer or transport failed it. */
+        let refusal: string | undefined;
         try {
           // Superseded before the first adapter call (unmount, reset, interrupt): the claimed rows go back to the queue.
           if (queueDeliveryEpochRef.current !== deliveryEpoch) {
@@ -293,9 +294,10 @@ export function useMessageQueue({
               deliveryState.accepted = true;
               messageQueueStore.commitReservation(reservationId);
             };
-            const refuse = () => {
+            const refuse = (code?: string) => {
               if (deliveryState.disposition !== "pending") return;
               deliveryState.disposition = "refused";
+              refusal = code;
               messageQueueStore.releaseReservation(reservationId);
             };
             queueDeliveryInflightRef.current.set(deliveryState.sendRequestId, accept);
@@ -333,7 +335,7 @@ export function useMessageQueue({
         } finally {
           if (queueDeliveryEpochRef.current === deliveryEpoch && drainRef.current === flight) {
             if (cancelled) cancel(flight);
-            else settle(flight, accepted, heldBeforeNextGroup);
+            else settle(flight, accepted, heldBeforeNextGroup, refusal);
           }
         }
       };
@@ -342,7 +344,7 @@ export function useMessageQueue({
       else void send();
     }
 
-    function settle(flight: DrainInFlight, accepted: boolean, heldBeforeNextGroup: boolean): void {
+    function settle(flight: DrainInFlight, accepted: boolean, heldBeforeNextGroup: boolean, refusal: string | undefined): void {
       const owedNow: DrainState = { phase: "owed", gen: admissionGenRef.current, scope: "all" };
       if (accepted) {
         // Acceptance is an admission: earlier debts are paid. A done seen meanwhile, or groups left behind a hold, owe anew.
@@ -350,10 +352,22 @@ export function useMessageQueue({
         pump();
         return;
       }
-      drainRef.current = flight.after === "durable" ? owedNow : flight.resume;
-      if (flight.after === "durable") pump();
-      // A refused early payment replays only a wake-up that arrived during it; other latched triggers do not retry it.
-      else if (flight.latched && (flight.kind !== "early" || flight.woken)) pump({ wake: flight.woken });
+      if (flight.after === "durable") {
+        drainRef.current = owedNow;
+        pump();
+        return;
+      }
+      // A busy host keeps an early payment for its idle signal. A failure without a host code (a renderer gate, the transport)
+      // owes it once more at the next trigger, as main's held drain would; any other host refusal spends it.
+      let resume = flight.resume;
+      if (flight.kind === "early" && resume.phase === "released" && refusal !== HOST_BUSY_REFUSAL) {
+        resume = refusal === undefined ? { phase: "owed", gen: resume.gen, scope: resume.scope } : IDLE;
+      }
+      drainRef.current = resume;
+      if (resume.phase === "released") {
+        // The lease freed while the refused send was in flight: replay now rather than wait for the next idle signal.
+        if (flight.leaseFreed) pump({ lease: true });
+      } else if (flight.latched && (flight.kind !== "early" || resume.phase === "owed")) pump();
     }
 
     /** No adapter call was made: the debt stands unless a newer admission superseded it. */
@@ -386,22 +400,13 @@ export function useMessageQueue({
       // cannot have started one.
       const state = drainRef.current;
       if (state.phase !== "in-flight" || state.requests.size === 0) foreignStartRef.current = { ...foreignStartRef.current, active: true };
-      else {
-        ownRenderCallbackRef.current = onAsk;
-        ownStreamRef.current = true;
-      }
       startQueueTurn();
-    } else if (!streaming && previousStreamingRef.current) {
-      // The own send's rollback or finish commits a fresh callback too.
-      if (ownStreamRef.current) ownRenderCallbackRef.current = onAsk;
-      ownStreamRef.current = false;
-      if (foreignStartRef.current.active) {
-        foreignStartRef.current = { ...foreignStartRef.current, active: false };
-        drain.pump();
-      }
+    } else if (!streaming && previousStreamingRef.current && foreignStartRef.current.active) {
+      foreignStartRef.current = { ...foreignStartRef.current, active: false };
+      drain.pump();
     }
     previousStreamingRef.current = streaming;
-  }, [streaming, onAsk, startQueueTurn, drain]);
+  }, [streaming, startQueueTurn, drain]);
 
   // dev/e2e runtime test hook — Playwright launches production-built renderer assets, so this must use preload runtime env
   // instead of build-time NODE_ENV.
@@ -532,6 +537,11 @@ export function useMessageQueue({
 
   useEffect(() => {
     const unsub = subscribeStream((ev) => {
+      // The host's lease is free: a busy-refused early payment may go now. The frame is turn-less, so no turn filter applies.
+      if (ev.type === CHAT_ACTIVITY_IDLE_FRAME) {
+        drain.pump({ lease: true });
+        return;
+      }
       // Admission belongs to the request even when a newer request owns the visible turn.
       if (ev.type === "user_message" && ev.sendRequestId !== undefined) queueDeliveryInflightRef.current.get(ev.sendRequestId)?.();
       // Superseded frames cannot drive the visible turn or its queue drain.
@@ -631,8 +641,7 @@ export function useMessageQueue({
     onAskRef.current = onAsk;
     const holdReleased = wasSubmitBlockedRef.current && !chatSubmitBlocked;
     wasSubmitBlockedRef.current = chatSubmitBlocked;
-    // The queue's own send's rise and fall carry a fresh callback too; only main's wake-ups (another refresh, a hold release) count.
-    if (!chatSubmitBlocked) drain.pump({ wake: holdReleased || onAsk !== ownRenderCallbackRef.current });
+    if (!chatSubmitBlocked) drain.pump({ wake: true, lease: holdReleased });
   }, [chatSubmitBlocked, onAsk, drain]);
 
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves
