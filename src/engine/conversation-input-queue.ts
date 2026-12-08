@@ -95,6 +95,7 @@ export class ConversationInputQueue {
 
   resume(): void {
     this.paused = false;
+    this.rows = this.rows.map(row => row.delivery.state === "paused" ? { ...row, delivery: PENDING } : row);
   }
 
   pause(): void {

@@ -14,6 +14,7 @@ import { deferred } from "../../../__tests__/test-helpers.js";
 import type { IpcDeps } from "../../types.js";
 import { BRANCH_CONTINUATION_REFUSED, USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
 import * as shellTasks from "../../../tools/shell-tools.js";
+import * as fileMentionContext from "../../handlers/file-mention-context.js";
 import {
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
   MCP_RESOURCE_FENCE_OPEN,
@@ -2818,14 +2819,55 @@ describe("host input queue through the main chat adapter", () => {
     expect(f.readQueue().snapshot.rows).toHaveLength(0);
   });
 
-  it("rechecks authoritative readiness after a refusal, with no renderer frame", async () => {
+  it("returns an unadmitted row through a readiness refusal and retries once on host recovery", async () => {
     const f = await fixture();
-    f.ready(false);
-    f.add("B");
-    await expect(f.send("independent admitted turn")).resolves.toMatchObject(clean);
-    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["independent admitted turn"]);
-    f.ready(true);
-    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["independent admitted turn", "B"]));
+    const release = deferred<void>();
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext").mockImplementationOnce(async (_loop, input) => {
+      await release.promise;
+      return { input };
+    });
+    try {
+      f.add("B");
+      await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
+      const attempt = f.activity.activeTurn();
+      if (!attempt) throw new Error("Missing admission attempt");
+      f.ready(false);
+      release.resolve();
+      await expect(attempt).resolves.toEqual({ ok: false, error: "queue-blocked" });
+      expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
+      expect(expansion).toHaveBeenCalledOnce();
+      expect(f.loop.runTurn).not.toHaveBeenCalled();
+
+      f.ready(true);
+      await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["B"]));
+      expect(expansion).toHaveBeenCalledTimes(2);
+      expect(f.readQueue().snapshot.rows).toEqual([]);
+    } finally {
+      release.resolve();
+      expansion.mockRestore();
+    }
+  });
+
+  it("keeps an admission with an unknown result paused until an explicit retry", async () => {
+    const f = await fixture();
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext")
+      .mockRejectedValueOnce(new Error("fixture transport closed"));
+    try {
+      f.add("retry only by request");
+      await vi.waitFor(() => expect(f.readQueue().snapshot).toMatchObject({
+        paused: true, rows: [{ text: "retry only by request", delivery: { state: "paused" } }],
+      }));
+      f.ready(false);
+      f.ready(true);
+      expect(expansion).toHaveBeenCalledOnce();
+      expect(f.loop.runTurn).not.toHaveBeenCalled();
+
+      f.invoke({ kind: "resume", generation: f.generation });
+      await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+      expect(f.readQueue().snapshot).toMatchObject({ paused: false, rows: [] });
+    } finally {
+      expansion.mockRestore();
+    }
   });
 
   it.each(["injected", "returned"] as const)("advances past old guidance %s after a newer turn completes", async disposition => {
