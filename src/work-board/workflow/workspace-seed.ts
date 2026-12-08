@@ -4,7 +4,7 @@ import { type FileHandle, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { compileGlobMatcher, containsGlobMetacharacter } from "../../lib/glob-matcher.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
-import { type NodeId, type OwnedDir, OwnedFsError, openSource, type SourceRoot } from "./owned-fs.js";
+import { type NodeId, type OwnedDir, OwnedFsError, openSource, type SelectedSourceFile, type SourceRoot } from "./owned-fs.js";
 
 export const MAX_SEED_FILES = 5_000;
 export const MAX_SEED_BYTES = 512 * 1024 * 1024;
@@ -165,9 +165,10 @@ export async function hashSeedFile(root: SourceRoot, path: string): Promise<{ sh
  * held folder, and the file is a new one: a file or link already at its name is unlinked, never written through. With `expect`, a copy
  * whose content is not the sha256 given for its path is removed again and the call throws.
  */
-export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths: readonly string[], expect?: ReadonlyMap<string, string>, fromProject = false, authority?: AbortSignal): Promise<CopiedSeedFile[]> {
+export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths: readonly string[], expect?: ReadonlyMap<string, string>, fromProject = false, authority?: AbortSignal, options?: { exclusive: boolean; check: () => void; selected?: SelectedSourceFile; onCreated?: (path: string, id: NodeId) => void }): Promise<CopiedSeedFile[]> {
   const assertConsumable = (): void => {
     authority?.throwIfAborted();
+    options?.check();
     if (fromProject && !isHostWorkspaceConsumable(source.path)) throw new SeedStop("seed-unreadable");
   };
   const copied: CopiedSeedFile[] = [];
@@ -176,22 +177,32 @@ export async function copySeedFiles(source: SourceRoot, target: OwnedDir, paths:
     if (segments === null) throw new Error("seed path is not a relative path");
     const leaf = segments.at(-1) as string;
     assertConsumable();
-    const handle = await openSource(source, segments);
+    const handle = await openSource(source, segments, options?.selected);
     try {
       assertConsumable();
       const dir = target.ensurePath(segments.slice(0, -1));
-      const { fd, id } = dir.createFile(leaf, { replace: true });
-      let made: { sha256: string; size: number };
-      try { made = await digest(handle, { fd, held: () => { authority?.throwIfAborted(); dir.check(); } }); } finally { closeSync(fd); }
-      dir.check();
-      if (dir.entryId(leaf) !== id) throw new OwnedFsError("changed", "the copy was replaced while it was written");
-      const wanted = expect?.get(path);
-      if (wanted !== undefined && wanted !== made.sha256) {
-        await dir.remove(leaf, id);
-        throw new OwnedFsError("changed", "the source is not the content that was recorded");
+      const { fd, id } = dir.createFile(leaf, { replace: options?.exclusive !== true });
+      try {
+        let made: { sha256: string; size: number };
+        try {
+          options?.onCreated?.(path, id);
+          made = await digest(handle, { fd, held: () => { authority?.throwIfAborted(); options?.check(); dir.check(); } });
+        } finally {
+          closeSync(fd);
+        }
+        dir.check();
+        if (dir.entryId(leaf) !== id) throw new OwnedFsError("changed", "the copy was replaced while it was written");
+        const wanted = expect?.get(path);
+        if (wanted !== undefined && wanted !== made.sha256) {
+          await dir.remove(leaf, id);
+          throw new OwnedFsError("changed", "the source is not the content that was recorded");
+        }
+        assertConsumable();
+        copied.push({ path: segments.join("/"), ...made, directory: dir, id });
+      } catch (error) {
+        if (options?.exclusive) await dir.remove(leaf, id);
+        throw error;
       }
-      assertConsumable();
-      copied.push({ path: segments.join("/"), ...made, directory: dir, id });
     } finally {
       await handle.close();
     }

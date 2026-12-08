@@ -1191,22 +1191,26 @@ export function judgedPathNamesOpenedFile(judged: string, opened: BigIntStats): 
  * The file is opened without following a link in its last name where the platform can refuse one, read through that one
  * handle, and its bytes count only if the path still names that file after the read (`judgedPathNamesOpenedFile`).
  */
-function keyMaterialEvidence(path: string): "none" | "key" | "unknown" {
-  return withLocalityDecision(() => readKeyMaterialEvidence(path));
+function keyMaterialEvidence(path: string, openedDescriptor?: number): "none" | "key" | "unknown" {
+  return withLocalityDecision(() => readKeyMaterialEvidence(path, openedDescriptor));
 }
 
-function readKeyMaterialEvidence(path: string): "none" | "key" | "unknown" {
+function readKeyMaterialEvidence(path: string, openedDescriptor?: number): "none" | "key" | "unknown" {
   let descriptor: number | undefined;
   try {
-    // A spelling the walk refuses is unknown, never a missing file.
-    const { verdict } = admitLocalRoute(path);
-    const named = localFs.lstatBigint(verdict);
-    if (named === undefined) return "none";
-    if (named.isDirectory()) return "none";
-    if (!named.isFile()) return "unknown";
-    descriptor = localFs.open(verdict, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    if (openedDescriptor === undefined) {
+      // A spelling the walk refuses is unknown, never a missing file.
+      const { verdict } = admitLocalRoute(path);
+      const named = localFs.lstatBigint(verdict);
+      if (named === undefined || named.isDirectory()) return "none";
+      if (!named.isFile()) return "unknown";
+      descriptor = localFs.open(verdict, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    } else {
+      descriptor = openedDescriptor;
+    }
     const opened = fstatSync(descriptor, { bigint: true });
     if (!opened.isFile()) return "unknown";
+    if (openedDescriptor !== undefined && !judgedPathNamesOpenedFile(path, opened)) return "unknown";
     const wanted = Number(opened.size > BigInt(KEY_MATERIAL_SCAN_BYTES) ? BigInt(KEY_MATERIAL_SCAN_BYTES) : opened.size);
     const bytes = Buffer.alloc(wanted);
     let filled = 0;
@@ -1220,9 +1224,9 @@ function readKeyMaterialEvidence(path: string): "none" | "key" | "unknown" {
     return keyMaterialEvidenceOf(bytes.subarray(0, filled),
       filled !== wanted || opened.size > BigInt(KEY_MATERIAL_SCAN_BYTES) ? Number.POSITIVE_INFINITY : Number(opened.size));
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOTDIR" ? "none" : "unknown";
+    return openedDescriptor === undefined && (error as NodeJS.ErrnoException).code === "ENOTDIR" ? "none" : "unknown";
   } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
+    if (openedDescriptor === undefined && descriptor !== undefined) closeSync(descriptor);
   }
 }
 
@@ -1273,6 +1277,8 @@ interface SensitivePathMatcherOptions {
   includeKeyMaterial?: boolean;
   keyMaterialByName?: boolean;
   resolveNativePath?: (path: string) => string;
+  /** A caller-owned descriptor to inspect when a grant covers the path and the path still names the open file. */
+  keyMaterialDescriptor?: number;
 }
 
 export function createSensitivePathMatcher(effect: PathEffect = "write", spend?: () => void, canonicalize: (path: string) => string = canonicalizePathForMatch, options: SensitivePathMatcherOptions = {}): (absPath: string) => string | null {
@@ -1348,7 +1354,7 @@ function createPathSensitivityMatcher(
     const evidence = !inspectable ? "unknown"
       : content !== undefined ? keyMaterialEvidenceOf(content, contentSize)
       : native === undefined ? "unknown"
-      : nativeInspectionPath === undefined ? keyMaterialEvidence(native) : state.boundEvidence ?? "unknown";
+      : nativeInspectionPath === undefined ? keyMaterialEvidence(native, options.keyMaterialDescriptor) : state.boundEvidence ?? "unknown";
     const result = !inspectable || evidence === "key" || (audience === "agent" && evidence === "unknown");
     return result;
   };

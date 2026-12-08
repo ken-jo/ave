@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { replaceStagedFile } from "../../lib/atomic-file.js";
@@ -103,7 +103,7 @@ export function realDirId(path: string, unread?: "known"): NodeId | undefined {
 export function realWithin(outer: string, inner: string): boolean {
   const real = (value: string): string => process.platform === "win32" ? realpathSync.native(value).toLowerCase() : realpathSync.native(value);
   const rel = relative(real(outer), real(inner));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 /** One name inside a held folder: never a path, and on Windows never one that ends in a dot or a space, which is dropped there: such
@@ -123,30 +123,33 @@ function unlinkEntry(path: string | Buffer): void {
 }
 
 export interface SourceRoot { readonly path: string; readonly id: NodeId }
+export interface SelectedSourceFile { readonly parent: OwnedDir; readonly name: string; readonly version: string }
+
+const versionOf = (stat: BigIntStats): string => `${idOf(stat)}:${stat.mtimeNs}:${stat.ctimeNs}`;
 
 /** One level of a chain: `own` checks that level alone, `check` every level from the root down. */
 interface Level { own(): void; check(): void }
 
-/**
- * Opens a regular file for reading under a root that must still be the real directory with `id`. No parent is a link, and the handle is
- * the file that was looked at: its id equals the one its name had.
- */
-export async function openSource(root: SourceRoot, segments: readonly string[]): Promise<FileHandle> {
-  const top = stats(root.path);
-  if (!realDir(top)) throw new OwnedFsError("not-plain", "the source folder is not a real directory");
-  if (idOf(top) !== root.id) throw new OwnedFsError("changed", "the source folder is not the one that was held");
-  let path = root.path;
-  for (const segment of segments.slice(0, -1)) {
-    path = join(path, entryName(segment));
-    if (!realDir(stats(path))) throw new OwnedFsError("not-plain", "a source parent is not a real directory");
-  }
-  path = join(path, entryName(segments.at(-1) ?? ""));
-  const seen = stats(path);
-  if (seen === undefined || !seen.isFile()) throw new OwnedFsError("not-plain", "the source is not a regular file");
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+/** Capture the regular file and the identity of each directory from the source root to its parent. */
+export function selectSourceFile(root: SourceRoot, segments: readonly string[]): SelectedSourceFile {
+  const parent = holdDir(root.path, root.id).walk(segments.slice(0, -1));
+  const name = entryName(segments.at(-1) ?? "");
+  const version = parent?.fileVersion(name);
+  if (parent === undefined || version === undefined) throw new OwnedFsError("not-plain", "the source is not a regular file");
+  return { parent, name, version };
+}
+
+/** Recheck the directory chain and file identity against the opened handle before returning it for reads. */
+export async function openSource(root: SourceRoot, segments: readonly string[], selected = selectSourceFile(root, segments)): Promise<FileHandle> {
+  const { parent, name, version } = selected;
+  const path = join(parent.path, name);
+  if (path !== join(root.path, ...segments) || parent.fileVersion(name) !== version) throw new OwnedFsError("changed", "the selected source changed");
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || idOf(opened) !== idOf(seen)) throw new OwnedFsError("changed", "the source changed while it was opened");
+    if (!opened.isFile() || versionOf(opened) !== version || parent.fileVersion(name) !== version) {
+      throw new OwnedFsError("changed", "the source changed while it was opened");
+    }
     return handle;
   } catch (error) {
     await handle.close();
@@ -182,6 +185,8 @@ export interface OwnedDir {
    * before and after (`moved` otherwise): a folder that took a held one's place says nothing of what the held one holds. */
   entryId(name: string, kind?: "single-link-file"): NodeId | undefined;
   list(): string[];
+  /** A new directory link. The source and destination parent must still be the held directories. */
+  linkDirectory(name: string, source: OwnedDir, onCreated: (id: NodeId | undefined) => void): void;
   /** A new regular file. With `replace`, a file or link of that name is unlinked first: the name, never what it points at. */
   createFile(name: string, options?: { replace?: boolean }): { fd: number; id: NodeId };
   /** Written beside the name and renamed over it, so a link planted at either name is replaced, not written through. */
@@ -217,7 +222,7 @@ class Dir implements OwnedDir {
     const stat = stats(path);
     if (!realDir(stat)) throw new OwnedFsError("not-plain", "what was made is not a real directory");
     const dir = new Dir(this, path, idOf(stat));
-    this.check();
+    dir.check();
     return dir;
   }
 
@@ -322,8 +327,30 @@ class Dir implements OwnedDir {
     return readdirSync(this.path);
   }
 
+  // Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/worktreeSymlink.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
+  linkDirectory(name: string, source: OwnedDir, onCreated: (id: NodeId | undefined) => void): void {
+    const path = join(this.path, entryName(name));
+    source.check();
+    this.check();
+    symlinkSync(source.path, path, process.platform === "win32" ? "junction" : "dir");
+    let linked: NodeId | undefined;
+    try { linked = this.entryId(name); } finally { onCreated(linked); }
+    try {
+      source.check();
+      if (linked === undefined || !stats(path)?.isSymbolicLink() || realpathSync.native(path) !== realpathSync.native(source.path)) {
+        throw new OwnedFsError("changed", "the directory link changed while it was made");
+      }
+      this.check();
+      source.check();
+    } catch (error) {
+      if (linked !== undefined && this.entryId(name) === linked && stats(path)?.isSymbolicLink()) unlinkEntry(path);
+      throw error;
+    }
+  }
+
   createFile(name: string, options: { replace?: boolean } = {}): { fd: number; id: NodeId } {
     const path = join(this.path, entryName(name));
+    this.check();
     const stat = stats(path);
     if (stat !== undefined) {
       if (!stat.isFile() && !stat.isSymbolicLink()) throw new OwnedFsError("not-plain", "the name holds something that is no file");
@@ -335,7 +362,9 @@ class Dir implements OwnedDir {
     // Exclusive creation follows no link.
     const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
     try {
-      return { fd, id: idOf(fstatSync(fd, { bigint: true })) };
+      const id = idOf(fstatSync(fd, { bigint: true }));
+      if (this.entryId(name) !== id) throw new OwnedFsError("changed", "the new file was replaced");
+      return { fd, id };
     } catch (error) {
       closeSync(fd);
       throw error;
@@ -367,7 +396,7 @@ class Dir implements OwnedDir {
     this.check();
     const stat = stats(join(this.path, entryName(name)));
     this.check();
-    return stat?.isFile() ? `${idOf(stat)}:${stat.mtimeNs}:${stat.ctimeNs}` : undefined;
+    return stat?.isFile() ? versionOf(stat) : undefined;
   }
 
   hashFile(name: string): { sha256: string; size: number } | undefined {

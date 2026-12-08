@@ -510,6 +510,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     : item.templateRunState === "awaiting_retry" ? "retry"
     : item.templateRunState === "attempts_exhausted" ? "exhausted" : undefined;
   const needsYou = live !== undefined && runNeedsYou(live, toolApprovalPending, attention !== undefined);
+  // Every stage attempt keeps its own entry, so the card says so while any is held; Run Details lists each one.
+  const seedWarned = live?.seedWarnings !== undefined && Object.keys(live.seedWarnings).length > 0;
   const narrationLine = (className: string) => (
     live?.heldNotice ? (
       <p role="status" className={className} data-testid="work-board-run-held">{live.heldNotice}</p>
@@ -542,6 +544,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         )}
         {` · ${toolApproval.toolName}`}
       </p>
+    ) : seedWarned ? (
+      <p role="status" className={className} data-testid="work-board-run-seed-warning">{t("workBoard.seedWarningNotice")}</p>
     ) : templateRun ? null : (
       <p className={className} data-testid="work-board-live-narration" title={narration?.text}>
         {narration ? (
@@ -609,8 +613,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
               {item.detail && (
                 <div className="mt-1.5 grid [contain:inline-size]">
                   <p
-                    aria-hidden={!templateRun || toolApproval !== undefined || Boolean(live.heldNotice)}
-                    className={`${templateRun && !toolApproval && !live.heldNotice ? "" : "invisible "}col-start-1 row-start-1 line-clamp-2 break-words text-dense leading-relaxed [overflow-wrap:anywhere]`}
+                    aria-hidden={!templateRun || toolApproval !== undefined || Boolean(live.heldNotice) || seedWarned}
+                    className={`${templateRun && !toolApproval && !live.heldNotice && !seedWarned ? "" : "invisible "}col-start-1 row-start-1 line-clamp-2 break-words text-dense leading-relaxed [overflow-wrap:anywhere]`}
                   >
                     {item.detail}
                   </p>

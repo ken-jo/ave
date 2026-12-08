@@ -70,6 +70,7 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
     "permissions-policy",
     "permissions-approval-dialog",
     "permissions-work-board-approvals",
+    "permissions-work-board-worktrees",
     "permissions-os-sandbox",
     "permissions-network",
     "permissions-rules",

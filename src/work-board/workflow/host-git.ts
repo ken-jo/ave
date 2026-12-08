@@ -1,7 +1,8 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { getIsPackaged, isConfigured, isPackagedElectronProcess } from "../../boot/dev-flags.js";
 import { createLogger } from "../../lib/logger.js";
 import { forceKillManagedChildProcess } from "../../main/managed-child-processes.js";
@@ -66,14 +67,16 @@ const OWN_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_ALLOW_P
 interface HostGitResult { code: number; stdout: string; stderr: string }
 /** `worktree`: the registration and the folder git works on, given to it outright; it then reads no `.git` file to find them.
  * `exact`: the answer holds names the caller compares, looks up on disk or hands back to git, so it must be text as it stands: one
- * that is not would be read as other names, and is refused as `not-text`. `repository`: verified routing for an isolated call; the caller
+ * that is not would be read as other names, and is refused as `not-text` when `exact` is true. Use `"latin1"` to preserve each stdout
+ * byte as a code unit for binary classification. `repository`: verified routing for an isolated call; the caller
  * checks the supplied object directory for on-disk alternates. `paths`: the paths the call is about, each given to git as
  * that one path and never as a pattern; an argument list carries none. `deadline` is a `performance.now()` timestamp for preflight and launch.
  * `bytes`: git runs in the C locale, so a pattern it is given matches a name byte for byte; in the host's own locale, one whose
  * characters the name's bytes are not would match no part of it. */
 interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
   refreshLaunch?: () => Promise<boolean>; canLaunch?: () => boolean;
-  [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean; bytes?: boolean;
+  [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean | "latin1"; bytes?: boolean;
+  staging?: { index: string; alternate: string }; objectDirectory?: string; stdinFd?: number;
   repository?: { gitDir: string; commonDir: string; objectDirectory: string; workTree?: string };
   committedAttributes?: { emptyFile: string };
   worktree?: { gitDir: string; workTree: string }; paths?: readonly string[]; requiresFloor?: boolean; deadline?: number }
@@ -102,6 +105,19 @@ function checkDeadline(deadline: number | undefined): void {
   if (deadline !== undefined && performance.now() >= deadline) throw gitTimedOut();
 }
 
+export interface HostGitDrivers {
+  config: string[];
+  requiredFilters: string[];
+  stockSystemLfs?: true;
+}
+
+const CONFIG_SCOPES = new Set(["system", "global", "local", "worktree", "command"]);
+const STOCK_LFS_COMMANDS = [
+  ["filter.lfs.clean", "git-lfs clean -- %f"],
+  ["filter.lfs.smudge", "git-lfs smudge -- %f"],
+  ["filter.lfs.process", "git-lfs filter-process"],
+] as const;
+
 export interface HostGit {
   /** Runs one hardened git process. A non-zero exit is returned, never thrown; only a process that could not run or finish throws: one
    * that ended without an exit code, or whose pipes stayed open after it ended, is `terminated`. `isolated` runs it on no configuration but the repository's own and the call's.
@@ -110,7 +126,7 @@ export interface HostGit {
   /** `-c` entries that switch off every filter and merge driver the repository's configuration names, and the filter drivers it marks
    * required. With `worktree`, the configuration is read as a call given that worktree reads it: a file included for that
    * registration or its branch, and the worktree's own, name drivers that git in the project root never sees. */
-  drivers(cwd: string, worktree?: HostGitCall["worktree"], options?: Pick<HostGitCall, "requiresFloor">): Promise<{ config: string[]; requiredFilters: string[] }>;
+  drivers(cwd: string, worktree?: HostGitCall["worktree"], options?: Pick<HostGitCall, "requiresFloor">): Promise<HostGitDrivers>;
   /** Preflight the current program. A call with `requiresFloor` also checks the resolved program on each launch attempt. */
   floorHolds(): Promise<boolean>;
 }
@@ -173,13 +189,26 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       GIT_NO_REPLACE_OBJECTS: "1",
     };
     const chosen = call[WORKFLOW_PUSH] ? pushEnv : call.isolated === true ? isolated : env;
-    return call.bytes === true ? byteLocaleEnv(chosen) : chosen;
+    const locale = call.bytes === true ? byteLocaleEnv(chosen) : chosen;
+    return {
+      ...locale,
+      ...(call.objectDirectory !== undefined && { GIT_OBJECT_DIRECTORY: call.objectDirectory }),
+      ...(call.staging !== undefined && {
+        GIT_INDEX_FILE: call.staging.index,
+        // Git accepts a C-quoted path so a path-list delimiter in a directory stays literal.
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: `"${call.staging.alternate.replace(/["\\]/gu, "\\$&")}"`,
+      }),
+    };
   };
 
   /** What git wrote, as the bytes it wrote. */
   async function raw(cwd: string, args: readonly string[], call: HostGitCall = {}): Promise<{ code: number; stdout: Buffer; stderr: Buffer }> {
     call.signal?.throwIfAborted();
     if (args.includes("--")) throw new Error("a path reaches git only as one of the call's paths");
+    if (call.stdinFd !== undefined && (call.stdin !== undefined || call.holdPreparedRef !== undefined)) throw new Error("Git stdin has two owners");
+    if (call.repository !== undefined && (call.staging !== undefined || call.objectDirectory !== undefined || call.worktree !== undefined)) {
+      throw new Error("Git repository routing has two owners");
+    }
     const { deadline } = call;
     const resolve = resolver(call.requiresFloor === true);
     checkDeadline(deadline);
@@ -228,10 +257,11 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       if (timeLeft() <= 0) return reject(gitTimedOut());
       call.signal?.throwIfAborted();
       if (call.canLaunch && !call.canLaunch()) return reject(new HostGitError("authority-revoked", "Git launch authority was revoked"));
-      const started = spawnHostGitIfWorkspaceFree(cwd, git.path, args, { cwd, env: programEnv(launchEnv(call), git), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }, call.deadline);
+      const started = spawnHostGitIfWorkspaceFree(cwd, git.path, args, { cwd, env: programEnv(launchEnv(call), git), windowsHide: true,
+        stdio: [call.stdinFd ?? "pipe", "pipe", "pipe"] }, call.deadline);
       if (started === "held") return reject(new HostGitError("held", "the workspace is held by a sandboxed command"));
       if (started === "no-folder") return reject(new HostGitError("unavailable", "the folder git would run in does not exist"));
-      const child = started as ChildProcessWithoutNullStreams;
+      const child = started as ChildProcessByStdio<Writable | null, Readable, Readable>;
       const out: Buffer[] = [];
       const err: Buffer[] = [];
       let size = 0;
@@ -261,7 +291,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
       // reach, would otherwise hold the caller, and with it the run's queue, for good.
       const abandon = (): void => {
         abandoning ??= setTimeout(() => {
-          for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
+          for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
           settleAfterPreparedWork(() => reject(failure ?? new HostGitError("terminated", "git ended and left its pipes open")));
         }, teardownMs);
       };
@@ -287,7 +317,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
           const release = (): void => {
             if (lock.signal.aborted) return;
             releasing = true;
-            child.stdin.end("abort\n");
+            child.stdin?.end("abort\n");
           };
           preparedWork = Promise.resolve().then(() => hold(lock.signal)).then(release, release);
         }
@@ -309,35 +339,42 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
           else resolve({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
         });
       });
-      child.stdin.on("error", () => undefined);
-      if (call.holdPreparedRef) child.stdin.write(call.stdin ?? "");
-      else child.stdin.end(call.stdin ?? "");
+      child.stdin?.on("error", () => undefined);
+      if (call.holdPreparedRef) child.stdin?.write(call.stdin ?? "");
+      else child.stdin?.end(call.stdin ?? "");
     });
   }
 
   async function run(cwd: string, args: readonly string[], call: HostGitCall = {}): Promise<HostGitResult> {
     const { code, stdout, stderr } = await raw(cwd, args, call);
-    if (call.exact !== true) return { code, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8") };
+    if (call.exact !== true) return { code, stdout: stdout.toString(call.exact === "latin1" ? "latin1" : "utf8"), stderr: stderr.toString("utf8") };
     try { return { code, stdout: STRICT_TEXT.decode(stdout), stderr: stderr.toString("utf8") }; } catch { throw new HostGitError("not-text", "git's answer holds a name that is no text"); }
   }
 
-  async function drivers(cwd: string, worktree?: HostGitCall["worktree"], options: Pick<HostGitCall, "requiresFloor"> = {}): Promise<{ config: string[]; requiredFilters: string[] }> {
+  async function drivers(cwd: string, worktree?: HostGitCall["worktree"], options: Pick<HostGitCall, "requiresFloor"> = {}): Promise<HostGitDrivers> {
     const unread = (): HostGitError => new HostGitError("unavailable", "git configuration could not be read");
-    // An answer is taken only in the form the command writes it: each entry ended by NUL, its key first and, after a line break, its
+    // Git writes a NUL-delimited scope before each NUL-delimited entry. The entry starts with its key and, after a line break, its
     // value, or the key alone where the configuration gives it none. Nothing configured is exit 1 with nothing written at all. Any
     // other failure is a configuration git itself does not take, and any other form is no answer. It is read byte for byte, each
     // byte one character here: a name is a file's bytes, and read as text first, one that is no text would come out as another. Git
     // matches the pattern in the C locale for the same reason: in a UTF-8 one, `.*` matches no name that is no text, and such a
     // driver would be left out of the answer and stay active.
-    const listed = async (...args: string[]): Promise<[key: string, value: string | undefined][]> => {
-      const read = await raw(cwd, ["config", "--null", ...args], { ...options, worktree, bytes: true });
+    const listed = async (...args: string[]): Promise<{ scope: string; key: string; value: string | undefined }[]> => {
+      const read = await raw(cwd, ["config", "--null", "--show-scope", ...args], { ...options, worktree, bytes: true });
       if (read.code === 1 && read.stdout.length === 0 && read.stderr.length === 0) return [];
       const bytes = read.stdout.toString("latin1");
       if (read.code !== 0 || !bytes.endsWith("\0")) throw unread();
-      return bytes.slice(0, -1).split("\0").map((entry) => {
+      const fields = bytes.slice(0, -1).split("\0");
+      if (fields.length % 2 !== 0) throw unread();
+      const entries = [];
+      for (let index = 0; index < fields.length; index += 2) {
+        const scope = fields[index];
+        const entry = fields[index + 1];
+        if (!CONFIG_SCOPES.has(scope)) throw unread();
         const at = entry.indexOf("\n");
-        return at < 0 ? [entry, undefined] : [entry.slice(0, at), entry.slice(at + 1)];
-      });
+        entries.push(at < 0 ? { scope, key: entry, value: undefined } : { scope, key: entry.slice(0, at), value: entry.slice(at + 1) });
+      }
+      return entries;
     };
     // The name a key holds, as the text a `-c` entry carries; undefined for bytes that are no text. A leading byte order mark is
     // part of the name.
@@ -348,7 +385,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
     const merges = new Set<string>();
     const names = new Map<string, string>();
     const named = await listed("--get-regexp", "^(filter|merge)\\..*\\.(clean|smudge|process|required|driver)$");
-    for (const [key] of named) {
+    for (const { key } of named) {
       // Git writes a section and a variable in lower case, and a name between them as the configuration spells it.
       if (!/^(filter|merge)\..*\.(clean|smudge|process|required|driver)$/su.test(key)) throw unread();
       const name = nameOf(key);
@@ -359,16 +396,24 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
     }
     // Asked of git as the boolean it reads there: a key with no value and a number other than 0 are true, an empty value is false, the
     // last one given decides, and a value that is neither fails the call. It answers for the very keys the first listing named, in
-    // their order, each with `true` or `false`: an answer that differs is of another configuration, or is none.
+    // the same scopes and order, each with `true` or `false`: an answer that differs is of another configuration, or is none.
     const requiredFilters = new Set<string>();
     const required = await listed("--type=bool", "--get-regexp", "^filter\\..*\\.required$");
-    const asked = named.map(([key]) => key).filter(key => /^filter\..*\.required$/su.test(key));
-    if (required.length !== asked.length || required.some(([key, value], index) => key !== asked[index] || (value !== "true" && value !== "false"))) throw unread();
-    for (const [key, value] of required) {
+    const asked = named.filter(({ key }) => /^filter\..*\.required$/su.test(key));
+    if (required.length !== asked.length || required.some(({ scope, key, value }, index) =>
+      scope !== asked[index].scope || key !== asked[index].key || (value !== "true" && value !== "false"))) throw unread();
+    for (const { key, value } of required) {
       const name = names.get(key) as string;
       if (value === "true") requiredFilters.add(name);
       else requiredFilters.delete(name);
     }
+    const effective = new Map(named.map(entry => [entry.key, entry]));
+    const stockSystemLfs = process.platform === "win32" && requiredFilters.has("lfs")
+      && effective.get("filter.lfs.required")?.scope === "system"
+      && STOCK_LFS_COMMANDS.every(([key, value]) => {
+        const entry = effective.get(key);
+        return entry?.scope === "system" && entry.value === value;
+      });
     return {
       config: [
         ...[...filters].flatMap(name => ["clean=", "smudge=", "process=", "required=false"].flatMap(field => ["-c", `filter.${name}.${field}`])),
@@ -376,6 +421,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
         ...[...merges].flatMap(name => ["-c", `merge.${name}.driver=exit 1`]),
       ],
       requiredFilters: [...requiredFilters],
+      ...stockSystemLfs ? { stockSystemLfs: true } : {},
     };
   }
 

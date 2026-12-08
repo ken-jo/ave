@@ -982,7 +982,19 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           return null;
         }
         const sealed: WorkItemStageRun = event.type === "seal_saved" && stage.workspace
-          ? { ...stage, workspace: { ...stage.workspace, sealCommit: event.sealCommit } }
+          ? {
+              ...stage,
+              ...(event.sealCommit !== undefined && { workspace: { ...stage.workspace, sealCommit: event.sealCommit } }),
+              ...(event.seedFailures?.length && { seedAttempts: [
+                ...(stage.seedAttempts ?? []).filter(entry => entry.attempt !== stage.attempt), {
+                  attempt: stage.attempt,
+                  failures: [
+                    ...(stage.seedAttempts?.find(entry => entry.attempt === stage.attempt)?.failures.filter(failure => failure.kind !== "output") ?? []),
+                    ...event.seedFailures,
+                  ],
+                },
+              ] }),
+            }
           : { ...stage, status: "failed", failure: "error" };
         return { ...current, stageRuns: current.stageRuns.map(run => run === stage ? sealed : run) };
       }
@@ -1075,7 +1087,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     }
     const record = written.run;
     if (!graph || state.finishing) {
-      if (seal && record.settled !== undefined) notifyItemChanged(state.itemId);
+      if (seal && (record.settled !== undefined || event.type === "seal_saved")) notifyItemChanged(state.itemId);
       return null;
     }
     let shown = false;
@@ -1156,8 +1168,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           .catch(() => undefined);
         return false;
       }
-      if (sealed.sealCommit !== undefined) {
-        const event = { type: "seal_saved", stageId, attempt: stage.attempt, sealCommit: sealed.sealCommit } as const;
+      if (sealed.sealCommit !== undefined || sealed.seedFailures?.length) {
+        const event = { type: "seal_saved", stageId, attempt: stage.attempt, sealCommit: sealed.sealCommit, seedFailures: sealed.seedFailures } as const;
         await enqueue(state, () => handle(state, event)).catch(() => undefined);
       }
       return true;
@@ -1450,6 +1462,33 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       if (runRoot === undefined || !isUnder(runRoot, prepared.workspace.root)) throw new WorkflowInvariantError("workspace-missing");
       const stageRoot = prepared.workspace.root;
 
+      const storePrepared = (update: (active: WorkItemStageRun) => WorkItemStageRun): Promise<void> =>
+        serializeWrite(state, () => writeRun(state, current => {
+          const active = current.stageRuns.find(candidate => candidate.stageId === stageId);
+          if (!isCurrent() || current.settled !== undefined || active?.attempt !== attempt || active.status !== "running") return null;
+          return { ...current, stageRuns: current.stageRuns.map(candidate => candidate === active ? update(active) : candidate) };
+        })).then(stored => {
+          if (stored.run !== null) return;
+          if (halted(state, stageId)) throw new WorkflowInvariantError("run-stopped");
+          if (holdsWrite(state, stored.reason)) throw new WorkflowInvariantError("run-write-held");
+          throw stored.reason === "row-gone" ? new WorkflowInvariantError("run-stopped") : new WorkflowInvariantError("run-state-failed", writeFault(stored.reason));
+        });
+      const failures = prepared.seedFailures?.map(failure => ({
+        ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path),
+      }));
+      if (failures?.length) {
+        await beforeDeadline(() => storePrepared(active => ({
+          ...active, seedAttempts: [
+            ...(active.seedAttempts ?? []).filter(entry => entry.attempt !== attempt), { attempt, failures },
+          ],
+        })));
+        emit({
+          itemId: state.itemId, phase: "executing", stageId, attempt,
+          reasonCode: "workspace-seed-warning", seedFailures: failures,
+          message: failures.map(({ kind, path }) => `Could not ${kind}${path === null ? "" : ` ${JSON.stringify(path)}`} into the stage workspace.`).join(" "),
+        });
+      }
+
       const runKey = state.ref.runKey;
       let toolchainReadRoots: string[] | undefined;
       if (lane === "unattended") {
@@ -1491,16 +1530,9 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         gitLfsPointerFiles: prepared.workspace.gitLfsPointerFiles,
         ...(revision ? { revision } : {}), ...(version.setupCommands ? { setupCommands: version.setupCommands } : {}), ...(gateSuffix ? { gateSuffix } : {}),
       });
-      const stored = await beforeDeadline(() => serializeWrite(state, () => writeRun(state, current => {
-        const active = current.stageRuns.find(candidate => candidate.stageId === stageId);
-        if (!isCurrent() || current.settled !== undefined || active?.attempt !== attempt || active.status !== "running") return null;
-        return { ...current, stageRuns: current.stageRuns.map(candidate => candidate === active ? { ...candidate, workspace: { ...prepared.workspace }, ...(toolchainReadRoots && { toolchainReadRoots }) } : candidate) };
+      await beforeDeadline(() => storePrepared(active => ({
+        ...active, workspace: { ...prepared.workspace }, ...(toolchainReadRoots && { toolchainReadRoots }),
       })));
-      if (stored.run === null) {
-        if (halted(state, stageId)) throw new WorkflowInvariantError("run-stopped");
-        if (holdsWrite(state, stored.reason)) throw new WorkflowInvariantError("run-write-held");
-        throw stored.reason === "row-gone" ? new WorkflowInvariantError("run-stopped") : new WorkflowInvariantError("run-state-failed", writeFault(stored.reason));
-      }
 
       // Recheck the run source after preparing the child. The provisional write separately checks the live remote authority at launch.
       if ((await authorise()).lane !== lane) throw new WorkflowInvariantError("run-not-authorised", "source-not-authorised");

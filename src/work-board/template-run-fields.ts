@@ -1,5 +1,6 @@
 import { isRecord } from "../shared/is-record.js";
 import { canonicalWorkflowJson } from "../shared/workflow-template-output.js";
+import { isWorktreeSeedFailure } from "../shared/worktree-seed-failure.js";
 import { GIT_LFS_SCAN_WARNING, ISOLATION_UNPROVEN_REASONS, MAX_STAGE_TOOLCHAIN_ROOTS, STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS, type IsolationUnproven, type WorkflowRunRecord } from "../shared/workflow-template-types.js";
 import { hasTemplateKeys, parseRequestedOutputDecl, isGraphHash, isStageId, isTemplateId, isTemplateVersion, isWorkspaceGlob, requireTemplate, WorkflowTemplateError } from "./template-graph.js";
 import { MAX_LANE_DENIALS_PER_STAGE } from "./workflow/run-budget.js";
@@ -22,7 +23,7 @@ function workspace(value: unknown, run: boolean): boolean {
     ? optional(value, "branch", v => text(v, 256)) && optional(value, "outputDir", text)
     : optional(value, "sealCommit", v => text(v, 128)) && optional(value, "manifest", files)
       && optional(value, "gitLfsPointerFiles", flag => flag === true && value.kind === "git")
-      && optional(value, "gitLfsScanWarning", warning => warning === GIT_LFS_SCAN_WARNING && value.kind === "git" && value.gitLfsPointerFiles === undefined));
+      && optional(value, "gitLfsScanWarning", warning => warning === GIT_LFS_SCAN_WARNING && value.kind === "git"));
 }
 function requestedOutput(value: unknown): boolean {
   if (!isRecord(value) || !isTemplateId(value.id) || !isRecord(value.decl) || typeof value.summary !== "string" || value.summary.length > 400 || typeof value.args !== "string" || Buffer.byteLength(value.args, "utf8") > 32 * 1024) return false;
@@ -44,6 +45,14 @@ function joins(value: unknown): boolean {
     && optional(join, "conflict", conflict) && (join.status !== "conflict" || join.conflict !== undefined) && optional(join, "decidedAt", timestamp))
     && new Set(value.map(join => (join as { joinId: string }).joinId)).size === value.length;
 }
+function seedAttempts(value: unknown, currentAttempt: number): boolean {
+  return Array.isArray(value) && value.length <= currentAttempt
+    && value.every((entry, index) => hasTemplateKeys(entry, ["attempt", "failures"])
+      && typeof entry.attempt === "number" && Number.isInteger(entry.attempt)
+      && entry.attempt > (index === 0 ? 0 : value[index - 1].attempt) && entry.attempt <= currentAttempt
+      && Array.isArray(entry.failures) && entry.failures.length > 0 && entry.failures.every(isWorktreeSeedFailure));
+}
+
 function validStage(value: unknown): boolean {
   if (!isRecord(value) || !isStageId(value.stageId) || !Number.isInteger(value.attempt) || (value.attempt as number) < 1 || (value.attempt as number) > 3 || !STAGE_STATUSES.includes(value.status as string)) return false;
   for (const key of ["startedAt", "endedAt", "childSessionId", "output"]) if (value[key] !== undefined && typeof value[key] !== "string") return false;
@@ -57,6 +66,7 @@ function validStage(value: unknown): boolean {
     || !optional(value, "blocked", v => isRecord(v) && ["envelope-missing", "isolation-unproven", "lane-unavailable"].includes(v.code as string) && timestamp(v.at)
       && optional(v, "reason", reason => v.code === "isolation-unproven" && ISOLATION_UNPROVEN_REASONS.includes(reason as IsolationUnproven)))
     || !optional(value, "toolchainReadRoots", v => list(v, MAX_STAGE_TOOLCHAIN_ROOTS, path => text(path, 4096)))
+    || !optional(value, "seedAttempts", v => seedAttempts(v, value.attempt as number))
     || !optional(value, "requestedOutputs", v => uniqueEntries(v, 10, requestedOutput))
     || !optional(value, "outputExecutions", v => uniqueEntries(v, 10, e => isRecord(e) && isTemplateId(e.id) && ["pending", "done", "failed", "denied"].includes(e.status as string) && optional(e, "at", timestamp) && optional(e, "detail", d => typeof d === "string" && d.length <= 8192)))
     || !optional(value, "deniedCalls", v => list(v, MAX_LANE_DENIALS_PER_STAGE, call =>

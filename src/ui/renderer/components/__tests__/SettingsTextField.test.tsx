@@ -95,4 +95,15 @@ describe("SettingsTextField", () => {
     expect(((await findByTestId("field")) as HTMLInputElement).disabled).toBe(true);
     expect(((await findByTestId("field-save")) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("renders a multi-line box whose Enter adds a line and whose Save commits every line", async () => {
+    const { findByTestId, onCommit } = renderField({ multiline: true, value: "a", normalize: (raw) => raw });
+    const box = await findByTestId("field");
+    expect(box.tagName).toBe("TEXTAREA");
+    fireEvent.change(box, { target: { value: "a\nb" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.click(await findByTestId("field-save"));
+    expect(onCommit).toHaveBeenCalledWith("a\nb");
+  });
 });

@@ -144,6 +144,7 @@ export class BootContext {
   declare subAgentRunnerRef: { fn: SubAgentRunner | undefined };
   /** Root conversation of a session (sub-agent ancestry); shared by session approvals and the judge. */
   declare resolveRootSessionId: (sessionId: string) => string;
+  declare disposeStageWorkspaces?: () => void;
   declare idleScheduler: IdleSchedulerService | undefined;
 
   // ── Marketplace (setupMarketplace) ─────────────────────────────────────────
@@ -272,6 +273,7 @@ const BOOT_CONTEXT_FIELDS = [
   "askUserQuestionGate",
   "subAgentRunnerRef",
   "resolveRootSessionId",
+  "disposeStageWorkspaces",
   "idleScheduler",
   "pluginMarketplace",
   "refreshActiveLlmWildcard",

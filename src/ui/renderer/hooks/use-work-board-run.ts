@@ -1,4 +1,5 @@
 import type { WorkflowRunView, WorkflowStageActivityUpdate } from "../../../shared/workflow-run-view.js";
+import type { WorktreeSeedFailure } from "../../../shared/worktree-seed-failure.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AveApi } from "../types.js";
 import type {
@@ -81,6 +82,9 @@ export interface WorkItemRunState {
   workflowRun?: WorkflowRunView;
   workflowRunAt?: string;
   stageActivity?: Record<string, WorkflowStageActivityUpdate>;
+  /** Ignored files a stage workspace could not be seeded with, one entry per stage attempt keyed `stageId:attempt`, so a later stage's
+   * warning never replaces an earlier one's. Run Details reads the same failures from the run's stage records once the run settles. */
+  seedWarnings?: Record<string, { stageId: string; attempt: number; failures: WorktreeSeedFailure[] }>;
 }
 
 export type WorkflowStageUpdate = Pick<RunProgressEventPayload, "judgedBy" | "at"> & {
@@ -457,6 +461,17 @@ export function useWorkBoardRun(
           }
           if (ev.subAgentSessionId !== undefined) {
             update(ev.itemId, cur => ({ ...cur, sessionIds: withSession(cur.sessionIds, ev.subAgentSessionId) }));
+            return;
+          }
+          if (ev.reasonCode === "workspace-seed-warning") {
+            const { stageId, attempt, seedFailures } = ev;
+            if (stageId === undefined || attempt === undefined || !seedFailures?.length) {
+              throw new Error("work-board seed warning reported without its stage, attempt or failures");
+            }
+            update(ev.itemId, cur => ({
+              ...cur,
+              seedWarnings: { ...cur.seedWarnings, [`${stageId}:${attempt}`]: { stageId, attempt, failures: seedFailures } },
+            }));
             return;
           }
           const { stageId, attempt, phase } = ev;

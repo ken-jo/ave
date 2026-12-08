@@ -1,3 +1,5 @@
+import type { WorktreeSeedFailure } from "./worktree-seed-failure.js";
+
 /** Workspace refusals have matching reason codes in the catalogs. */
 export const WORKSPACE_REFUSALS = [
   "workspace-unavailable", "home-boundary-unverified", "git-unavailable", "inputs-need-project", "seed-too-large", "seed-unreadable", "identity-missing", "volume-unsupported", "workspace-identity-changed",
@@ -148,6 +150,7 @@ export interface WorkItemStageRun {
   workspace?: StageWorkspace & { sealCommit?: string; manifest?: OutputFile[] };
   blocked?: { code: LaneBlockCode; at: string; reason?: IsolationUnproven };
   toolchainReadRoots?: string[];
+  seedAttempts?: { attempt: number; failures: WorktreeSeedFailure[] }[];
   requestedOutputs?: RequestedOutput[];
   outputExecutions?: OutputExecution[];
   usage?: { rounds: number; startedAt: string; denials: number; costUsd?: number };

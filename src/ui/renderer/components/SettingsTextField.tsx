@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
+import { Textarea } from "../../../components/ui/textarea.js";
 import { useTranslation } from "../../../i18n/react.js";
 
 export interface SettingsTextFieldProps {
@@ -22,6 +23,8 @@ export interface SettingsTextFieldProps {
   readonly placeholder?: string;
   /** Defaults to trimming. Return the value the store should hold. */
   readonly normalize?: (raw: string) => string;
+  /** One entry per line in a text area; Enter adds a line and only Save commits. */
+  readonly multiline?: boolean;
   /** Spacing for the surrounding layout — the field's own styling is fixed. */
   readonly className?: string;
   /** Rendered under the help line — env-forced notices, bounds, warnings. */
@@ -40,6 +43,7 @@ export function SettingsTextField({
   placeholder,
   normalize = trimOnly,
   validate,
+  multiline = false,
   className,
   children,
 }: SettingsTextFieldProps) {
@@ -68,19 +72,35 @@ export function SettingsTextField({
   return (
     <div className={`space-y-2${className ? ` ${className}` : ""}`}>
       <Label className="text-body-sm font-medium" htmlFor={id}>{label}</Label>
-      <div className="flex items-center gap-2">
-        <Input
-          id={id}
-          value={draft}
-          placeholder={placeholder}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
-          disabled={disabled}
-          aria-invalid={validationError !== null}
-          aria-describedby={validationError !== null ? `${id}-error` : undefined}
-          className="flex-1"
-          data-testid={id}
-        />
+      <div className={`flex gap-2 ${multiline ? "items-end" : "items-center"}`}>
+        {multiline ? (
+          <Textarea
+            id={id}
+            value={draft}
+            placeholder={placeholder}
+            onChange={(e) => setDraft(e.target.value)}
+            disabled={disabled}
+            aria-invalid={validationError !== null}
+            aria-describedby={validationError !== null ? `${id}-error` : undefined}
+            className="flex-1 font-mono"
+            rows={3}
+            spellCheck={false}
+            data-testid={id}
+          />
+        ) : (
+          <Input
+            id={id}
+            value={draft}
+            placeholder={placeholder}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
+            disabled={disabled}
+            aria-invalid={validationError !== null}
+            aria-describedby={validationError !== null ? `${id}-error` : undefined}
+            className="flex-1"
+            data-testid={id}
+          />
+        )}
         <Button
           type="button"
           size="sm"
