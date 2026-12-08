@@ -100,6 +100,7 @@ describe("git stage workspaces", () => {
     expect(existsSync(join(first, "kept.txt"))).toBe(true);
 
     write(first, "from-s1.txt", "s1\n");
+    userGit(first, "add", "--", stageMarkerOf(handle.run.runId, "s1"));
     await sealed(handle, "s1");
     expect(userGit(first, "ls-tree", "--name-only", "HEAD").split("\n")).not.toContain(stageMarkerOf(handle.run.runId, "s1"));
     expect(await handle.provider.integrate(handle.run, "j1", ["s1"])).toEqual({ ok: true });
@@ -107,6 +108,17 @@ describe("git stage workspaces", () => {
     const third = await stageRoot(handle, "s3");
     expect(readFileSync(join(third, "from-s1.txt"), "utf8")).toBe("s1\n");
     expect(existsSync(join(second, "from-s1.txt"))).toBe(false);
+  });
+
+  it("refuses to seal a stage that committed its host ownership marker", async () => {
+    const handle = start();
+    expect(await handle.provider.open(handle.run, repo)).toMatchObject({ ok: true });
+    const root = await stageRoot(handle, "s1");
+    const marker = stageMarkerOf(handle.run.runId, "s1");
+    userGit(root, "add", "--", marker);
+    userGit(root, "commit", "-qm", "stage output");
+
+    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
   });
 
   it("the join merges both stages onto ave/workflow/<run> and leaves the user's branch, index and files unchanged", async () => {

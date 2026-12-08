@@ -1049,7 +1049,15 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const drivers = (await driversIn(at, stageId, stage)).config;
     const inStage = gitIn(at, stageId, stage);
     const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
-    const excludePaths = entry.removalAnchor === undefined ? undefined : [stageMarkerOf(run.runId, stageId)];
+    const marker = stageMarkerOf(run.runId, stageId);
+    const excludePaths = entry.removalAnchor === undefined ? undefined : [marker];
+    if (excludePaths !== undefined) {
+      // A marker committed by the stage would also enter the join through its history.
+      const markerHistory = await out(["log", "--full-history", "-m", "-1", "--no-show-signature", "--format=%H", `${entry.base}..HEAD`], { drivers, paths: excludePaths });
+      const markerInHead = await out(["ls-tree", "--name-only", "-z", "HEAD"], { drivers, paths: excludePaths, exact: true });
+      if (markerHistory !== "" || markerInHead !== "") return { ok: false, code: "workspace-unavailable" };
+      await out(["rm", "-f", "--cached", "--ignore-unmatch"], { drivers, paths: excludePaths });
+    }
     await out(["add", "-A"], { drivers, excludePaths });
     // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
     const staged = nul(await out(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"], { drivers, exact: true }));

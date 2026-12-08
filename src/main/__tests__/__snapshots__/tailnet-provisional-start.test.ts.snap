@@ -245,7 +245,7 @@ work-board/workflow/stage-workspaces.ts#retryStageRemoval: clearReceipt(), asser
 work-board/workflow/stage-workspaces.ts#schedulePendingRemovals: releaseIn()
 work-board/workflow/stage-workspaces.ts#seal: sealGit(), sealFolder()
 work-board/workflow/stage-workspaces.ts#sealFolder: listSeedFiles(), hashSeedFile()
-work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(), driversIn(), out(), out(), assertRepository(), out(), inStage(), assertRepository(), out(), out()
+work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(), driversIn(), out(), out(), out(), out(), out(), assertRepository(), out(), inStage(), assertRepository(), out(), out()
 work-board/workflow/stage-workspaces.ts#sweep: options.removable().catch(), serial().catch(), clearIgnoreFolders(), serial().catch(), removableNow().catch(), dropWhole()
 work-board/workflow/stage-workspaces.ts#unmerged: inJoin()
 work-board/workflow/stage-workspaces.ts#usesFilter: gitOut(), gitOut()"
