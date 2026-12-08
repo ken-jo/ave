@@ -67,7 +67,7 @@ export function useConversationInput({
   draftRef.current = { draftIdentity, appSource, attachments, question };
 
   useEffect(() => {
-    const attachment = {};
+    const attachment = { sessionId: currentSessionId };
     attachmentRef.current = attachment;
     stateRef.current = undefined;
     setState(undefined);
@@ -100,6 +100,20 @@ export function useConversationInput({
       return false;
     }
   }, [command]);
+
+  // The dev test seam submits through the same guarded command as the composer.
+  useEffect(() => {
+    const w = window as unknown as {
+      ave?: { env?: { isDev?: boolean; isE2E?: boolean } };
+      __ave_message_queue_store__?: { add(text: string): Promise<boolean> };
+    };
+    if (!otherModeShortcut || !w.ave?.env?.isDev || !w.ave?.env?.isE2E) return;
+    const surface = { add: (text: string) => mutate({ kind: "add", mode: "queue", text }) };
+    w.__ave_message_queue_store__ = surface;
+    return () => {
+      if (w.__ave_message_queue_store__ === surface) delete w.__ave_message_queue_store__;
+    };
+  }, [otherModeShortcut, mutate]);
 
   const rows = useMemo(() => displayRows(state), [state]);
   const store = useMemo<MessageQueueView>(() => ({
@@ -169,7 +183,7 @@ export function useConversationInput({
     }
     if (blocked) return;
     const text = includeDraft ? draft.question.trim() : "";
-    if (ids.length === 0 && (!includeDraft || !streaming || !text || text.startsWith("/") || draft.attachments.length > 0)) {
+    if (ids.length === 0 && (!includeDraft || !streaming || !stateRef.current || !text || text.startsWith("/") || draft.attachments.length > 0)) {
       if (!includeDraft) void onAbort();
       else if (text || draft.attachments.length) void onAsk(draft.question,
         captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });

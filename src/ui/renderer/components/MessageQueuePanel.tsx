@@ -129,9 +129,7 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
                     text: item.text, position, count: reordered.length,
                   }));
                 };
-                const moved = store.move(item.id, direction);
-                if (moved) void moved.then(announce);
-                else announce(store.getItems());
+                void store.move(item.id, direction).then(announce);
               }}
             />
           ))}

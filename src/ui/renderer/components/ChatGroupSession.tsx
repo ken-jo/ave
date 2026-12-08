@@ -1130,15 +1130,12 @@ export function ChatGroupSession({
               ...opts,
               onRefused: () => {
                 opts?.onRefused?.();
-                if (opts?.queueDelivery === undefined && opts?.inputOrigin !== "queue-auto") {
-                  setComposerDraft((current) => current.text ? current : { ...current, text: q, appSource });
-                }
+                setComposerDraft((current) => current.text ? current : { ...current, text: q, appSource });
               },
             });
           }
           return handleAsk(q, "default", intent, opts);
         }}
-        /** opts 의 inputOrigin / injectHint 가 그대로 handleAsk 4번째 인자로 전달 — queue-auto inject path 활성. */
         onRunMcpPrompt={handleRunMcpPrompt}
         onRunPluginPrompt={handleRunPluginPrompt}
         onEditSave={handleEditSave}

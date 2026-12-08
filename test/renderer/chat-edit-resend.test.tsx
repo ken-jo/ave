@@ -4,7 +4,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, fireEvent, waitFor, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderApp } from "./render-app.js";
-import { clearQueueStoreHandle, deferred, getQueueStore, submitChatMessage } from "./helpers.js";
+import { deferred, submitChatMessage } from "./helpers.js";
 import { MOCK_DEFAULT_SESSION_ID } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 
@@ -363,33 +363,6 @@ describe("Return here — rewind without resending", () => {
     expect(composer(container).value).toBe("");
   });
 
-  it("discards the queued messages, which were written to be said after this point", async () => {
-    const pendingSend = deferred<{ ok: true }>();
-    const { container, api } = await renderApp({
-      history: answeredTurn,
-      aveEnv: { isDev: true, isE2E: true },
-    });
-    await waitFor(() => expect(container.textContent).toContain("an answer to be discarded"));
-
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
-    await submitChatMessage(container, "a turn in flight");
-    await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(getQueueStore()).toBeDefined());
-    await submitChatMessage(container, "say this next");
-    await waitFor(() => expect(getQueueStore()!.size()).toBe(1));
-    await act(async () => {
-      pendingSend.resolve({ ok: true });
-      await pendingSend.promise;
-    });
-
-    await act(async () => {
-      fireEvent.click(await returnHereButton(container));
-      fireEvent.click(await screen.findByRole("button", { name: "대화만 복원" }));
-    });
-
-    await waitFor(() => expect(getQueueStore()!.size()).toBe(0));
-  });
-
   it("offers three modes and discloses shell limits before restoring", async () => {
     const { container, api } = await renderApp({ history: answeredTurn });
     await waitFor(() => expect(container.textContent).toContain("an answer to be discarded"));
@@ -448,6 +421,5 @@ describe("Return here — rewind without resending", () => {
 });
 
 afterEach(() => {
-  clearQueueStoreHandle();
   vi.unstubAllGlobals();
 });

@@ -1,7 +1,6 @@
 import { createElement, type ReactElement } from "react";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
-import type { MessageQueueStore } from "../../src/ui/renderer/state/message-queue-store.js";
 import { SETTINGS_TABS } from "../../src/shared/settings-tabs.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
@@ -190,17 +189,6 @@ export async function focusTile(tile: RenderedTile): Promise<void> {
   await act(async () => {
     fireEvent.mouseDown(frame);
   });
-}
-
-// Enable development and E2E flags to expose the live message queue store.
-export function getQueueStore(): MessageQueueStore | undefined {
-  return (window as unknown as { __ave_message_queue_store__?: MessageQueueStore })
-    .__ave_message_queue_store__;
-}
-
-export function clearQueueStoreHandle(): void {
-  delete (window as unknown as { __ave_message_queue_store__?: unknown })
-    .__ave_message_queue_store__;
 }
 
 // Address settings tabs by stable ids and scope away from unrelated tablists.

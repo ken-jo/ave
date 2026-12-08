@@ -373,7 +373,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         && typeof event.streamId === "number" && event.streamId > maxStreamIdRef.current) {
         resetStreamState();
         activeSendRequestIdRef.current = event.sendRequestId;
-        const entry: ChatEntry = { kind: "user", text: event.text ?? "", createdAt: Date.now() };
+        const entry: ChatEntry = {
+          kind: "user", text: event.text ?? "", createdAt: Date.now(),
+          ...(event.origin === "queue-auto" ? { injectHint: "queue" } : {}),
+        };
         activeUserEntryRef.current = entry;
         setEntries(previous => [...previous, entry]);
         setStreaming(true);
@@ -495,7 +498,8 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     return () => {
       if (!runtime.retained) runtime.unsubscribe?.();
     };
-  }, [runtime, api, resetStreamState, resetStreamAccumulators, isCurrentTurnEvent, recordSessionId, setStreaming, t]);
+  }, [runtime, api, resetStreamState, resetStreamAccumulators, isCurrentTurnEvent, recordSessionId, setStreaming, t,
+    viewMountedRef, sessionChangeIntentRef, sessionIdRef, maxStreamIdRef, activeSendRequestIdRef, activeUserEntryRef, setEntries]);
 
   const onProviderFallbackRef = useRef(options?.onProviderFallback);
   useLayoutEffect(() => { onProviderFallbackRef.current = options?.onProviderFallback; });

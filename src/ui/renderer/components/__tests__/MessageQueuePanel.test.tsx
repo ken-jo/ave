@@ -3,15 +3,41 @@ import "../../../../../test/renderer/setup.ts";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MessageQueuePanel } from "../MessageQueuePanel.js";
-import { MessageQueueStore } from "../../state/message-queue-store.js";
+import { ConversationInputQueue, type ConversationInputClaim } from "../../../../engine/conversation-input-queue.js";
+import type { MessageQueueItem, MessageQueueView } from "../../state/message-queue-store.js";
 
-function renderQueuePanel() {
-  const store = new MessageQueueStore();
-  store.add("first queued message");
-  store.add("second queued message");
+function renderQueuePanel(hold = false, texts = ["first queued message", "second queued message"]) {
+  const queue = new ConversationInputQueue();
+  for (const text of texts) queue.add(text, "steer");
+  const listeners = new Set<() => void>();
+  const display = (): readonly MessageQueueItem[] => queue.snapshot().rows.map(row => ({
+    ...row,
+    ...(row.delivery.state === "reserved" ? { handoffReservationId: row.delivery.requestId } : {}),
+    ...(row.delivery.state === "handed-off" ? { handedOffAs: row.delivery.handoffId } : {}),
+  }));
+  let items = display();
+  const update = (action: () => void) => {
+    action();
+    items = display();
+    for (const listener of listeners) listener();
+  };
+  const store: MessageQueueView = {
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    getItems: () => items,
+    update: (id, text) => update(() => queue.edit(id, text)),
+    remove: id => update(() => queue.remove(id)),
+    move: async (id, direction) => { update(() => queue.move(id, direction)); return items; },
+    toggleSelect: id => update(() => queue.select(id, !items.find(row => row.id === id)?.selected)),
+  };
+  const reserve = (ids?: ReadonlySet<string>): ConversationInputClaim => {
+    let claim: ConversationInputClaim | undefined;
+    update(() => queue.tryClaim(row => { claim = row; return true; }, { ids, turnId: "active-turn" }));
+    if (!claim) throw new Error("Queue claim was refused");
+    return claim;
+  };
   const onSendNow = vi.fn();
-  render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={false} />);
-  return { store, onSendNow };
+  render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={hold} />);
+  return { store, onSendNow, reserve, queue, update };
 }
 
 describe("MessageQueuePanel keyboard navigation", () => {
@@ -63,7 +89,7 @@ describe("MessageQueuePanel keyboard navigation", () => {
     expect(store.getItems().map((item) => item.text)).toEqual(["second queued message", "first queued message"]);
     expect(document.activeElement).toBe(firstRow);
     expect(firstRow).toHaveAttribute("aria-posinset", "2");
-    expect(screen.getByRole("status")).toHaveTextContent("first queued message");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("first queued message"));
   });
 
   it("reorders with Alt and arrow keys while ordinary arrows only navigate", async () => {
@@ -80,8 +106,11 @@ describe("MessageQueuePanel keyboard navigation", () => {
   });
 
   it("keeps delivering rows fixed and does not reorder while editing", () => {
-    const { store } = renderQueuePanel();
-    act(() => store.markHandedOff([store.getItems()[0].id], "first queued message"));
+    const { store, queue, reserve, update } = renderQueuePanel();
+    act(() => {
+      const claim = reserve(new Set([store.getItems()[0].id]));
+      update(() => queue.handOff(claim.requestId, claim.requestId));
+    });
     expect(screen.getAllByTestId("message-queue-row-move-up")).toHaveLength(1);
     expect(screen.getByTestId("message-queue-row-move-up")).toBeDisabled();
     fireEvent.click(screen.getByTestId("message-queue-row-edit-button"));
@@ -124,10 +153,7 @@ describe("MessageQueuePanel colour contract", () => {
   });
 
   it("disables send-now while a pending approval holds the queue", () => {
-    const store = new MessageQueueStore();
-    store.add("held message");
-    const onSendNow = vi.fn();
-    render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval />);
+    const { onSendNow } = renderQueuePanel(true, ["held message"]);
     const sendNow = screen.getByTestId("message-queue-row-send-now-button") as HTMLButtonElement;
     expect(sendNow.disabled).toBe(true);
     fireEvent.click(sendNow);
@@ -137,9 +163,9 @@ describe("MessageQueuePanel colour contract", () => {
 
 describe("MessageQueuePanel guide reservation", () => {
   it("shows progress before acceptance and prevents pointer and keyboard mutation", () => {
-    const { store, onSendNow } = renderQueuePanel();
-    let reservation!: NonNullable<ReturnType<MessageQueueStore["reservePending"]>>;
-    act(() => { reservation = store.reservePending()!; });
+    const { store, onSendNow, reserve, queue, update } = renderQueuePanel();
+    let reservation!: ConversationInputClaim;
+    act(() => { reservation = reserve(); });
     const rows = screen.getAllByTestId("message-queue-row");
     expect(screen.getAllByTestId("message-queue-row-handoff-in-progress")).toHaveLength(2);
     expect(screen.queryByTestId("message-queue-row-handed-off")).toBeNull();
@@ -152,23 +178,19 @@ describe("MessageQueuePanel guide reservation", () => {
     fireEvent.doubleClick(screen.getAllByTestId("message-queue-row-text")[0]);
     expect(screen.queryByTestId("message-queue-row-edit")).toBeNull();
     expect(store.getItems().map((item) => item.text)).toEqual(["first queued message", "second queued message"]);
-    expect(store.hasSelected()).toBe(false);
+    expect(store.getItems().some(item => item.selected)).toBe(false);
     expect(onSendNow).not.toHaveBeenCalled();
-    act(() => store.settleReservation(reservation.id));
+    act(() => update(() => queue.refuse(reservation.requestId)));
     expect(screen.queryByTestId("message-queue-row-handoff-in-progress")).toBeNull();
     expect(screen.getAllByTestId("message-queue-row-send-now-button")).toHaveLength(2);
   });
 
   it("keeps a pending neighbour from crossing a reservation and changes the badge only after acceptance", () => {
-    const { store } = renderQueuePanel();
-    const second = store.takeOne(store.getItems()[1].id)!;
-    let reservation!: NonNullable<ReturnType<MessageQueueStore["reservePending"]>>;
-    act(() => {
-      reservation = store.reservePending()!;
-      store.add(second.text);
-    });
+    const { store, reserve, queue, update } = renderQueuePanel();
+    let reservation!: ConversationInputClaim;
+    act(() => { reservation = reserve(new Set([store.getItems()[0].id])); });
     expect(screen.getByTestId("message-queue-row-move-up")).toBeDisabled();
-    act(() => store.settleReservation(reservation.id, "first queued message"));
+    act(() => update(() => queue.handOff(reservation.requestId, reservation.requestId)));
     expect(screen.queryByTestId("message-queue-row-handoff-in-progress")).toBeNull();
     expect(screen.getByTestId("message-queue-row-handed-off")).toBeVisible();
   });

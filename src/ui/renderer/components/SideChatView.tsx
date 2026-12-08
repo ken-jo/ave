@@ -418,23 +418,12 @@ function SideChatSession({
         } } : {}),
       };
       const settle = (turn: Promise<void>) => turn.finally(() => void onSessionsChanged?.());
-      if (opts?.inputOrigin === "queue-auto") {
-        return settle(send(text, {
-          injectHint: opts.injectHint,
-          inputOrigin: "queue-auto",
-          ...(opts.queueDelivery ? { sendRequestId: opts.queueDelivery.sendRequestId } : {}),
-          ...(opts.onAccepted ? { onAccepted: opts.onAccepted } : {}),
-          ...(opts.onRefused ? { onRefused: opts.onRefused } : {}),
-          ...origin,
-        }));
-      }
       const composed = composeOutgoing({ raw: text, activePreset: null, attachments });
       setDraft("");
       setAttachments([]);
       return settle(send(composed.text, {
         attachments: composed.attachments,
         ...(opts?.injectHint ? { injectHint: opts.injectHint } : {}),
-        ...(opts?.queueDelivery ? { sendRequestId: opts.queueDelivery.sendRequestId } : {}),
         ...(intent ? { userIntent: intent } : {}),
         ...(opts?.onAccepted ? { onAccepted: opts.onAccepted } : {}),
         ...(opts?.onRefused ? { onRefused: opts.onRefused } : {}),

@@ -141,15 +141,12 @@ export const SEND_MODE_ORIGIN: Record<SendMode, ChatSendInputOrigin> = {
 
 export interface ComposerSendOptions {
   injectHint?: "queue" | "interrupt";
-  inputOrigin?: "queue-auto";
   appSource?: string;
-  /** The queue store, not the composer, owns this text until the host prelude or invoke proves acceptance. */
-  queueDelivery?: { accepted: boolean; sendRequestId: string };
   /** The host-chrome template selection behind a plugin-prompt send; main resolves and validates it. */
   pluginPromptId?: string;
   /** A confirmed suggestion runs independently of the composer. */
   preserveComposer?: boolean;
-  /** Settle queue ownership explicitly; resolving the send promise alone does not prove admission. */
+  /** Notify the caller after the host accepts the send. */
   onAccepted?: () => void;
   /** Includes host refusal and local gates that return before IPC admission. */
   onRefused?: () => void;
@@ -215,12 +212,11 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // Explicit keyboard interruption is independent of the message's app provenance.
       const appInterrupt = mode === "app-message" && opts?.injectHint === "interrupt" && userIntent !== undefined;
       const interrupt = (mode === "default" || mode === "mcp-prompt" || mode === "plugin-prompt" || appInterrupt)
-        && streaming
-        && opts?.inputOrigin !== "queue-auto";
+        && streaming;
       // Renderer only performs UX-level shortcuts for typed composer input. Main owns the authoritative trust-origin
       // classification.
 
-      if (mode === "default" && opts?.inputOrigin !== "queue-auto") {
+      if (mode === "default") {
         if (await handleCompactCommand(trimmed)) {
           if (debugStreamEnabled) debugLog("handleAsk", "skip:compact-command-handled");
           setQuestion("");
@@ -279,7 +275,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // provider input; normal files retain Ave's governed read-tool flow.
       // Missing/pending capability projections fail closed rather than relying
       // on an inactive API-key vendor setting.
-      const interactiveComposerSend = mode === "default" && opts?.inputOrigin !== "queue-auto";
+      const interactiveComposerSend = mode === "default";
       const hasImageAttachment = interactiveComposerSend
         && attachments.some((attachment) => attachment.kind === "image");
       const hasFileAttachment = interactiveComposerSend
@@ -329,7 +325,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // `[Resource #1]` with no attachment behind it: a dangling reference that resends
       // as a marker the model cannot resolve, silently.
       const draftAttachments = attachments;
-      const clearComposer = opts?.inputOrigin !== "queue-auto" && !opts?.preserveComposer;
+      const clearComposer = !opts?.preserveComposer;
       if (clearComposer) setQuestion("");
       // Staged modes send the enveloped text VERBATIM — composeOutgoing's composer affordances (attachment markers, persona
       // prompt) belong to typed input only.
@@ -339,7 +335,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       const outgoing = composed.text;
       const displayText = interactiveComposerSend ? augmentFileReferenceMarkers(trimmed, draftAttachments) : trimmed;
 
-      const outgoingAttachments = opts?.inputOrigin === "queue-auto" ? [] : composed.attachments;
+      const outgoingAttachments = composed.attachments;
       // Staged modes skip only the user-bubble append. The imported_trigger marker
       // already represents the plugin-authored / app-authored prompt visibly, and
       // rendering the wrapped envelope as a user bubble would misattribute authorship.
@@ -362,19 +358,13 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         const result = await api.chatSend(
           outgoing,
           outgoingAttachments,
-          mode === "app-message" ? "app-emitted" : opts?.inputOrigin === "queue-auto" ? "queue-auto" : SEND_MODE_ORIGIN[mode],
-
-          opts?.inputOrigin === "queue-auto"
-            ? undefined
-            : mode === "default" || appInterrupt ? userIntent : undefined,
-          opts?.inputOrigin === "queue-auto"
-            ? undefined
-            : mode === "default" ? composed.personaPromptId : undefined,
+          SEND_MODE_ORIGIN[mode],
+          mode === "default" || appInterrupt ? userIntent : undefined,
+          mode === "default" ? composed.personaPromptId : undefined,
           {
             expectedSessionId: currentSessionId,
             ...(interrupt ? { interrupt: true } : {}),
             ...(pluginPromptId ? { pluginPromptId } : {}),
-            ...(opts?.queueDelivery ? { sendRequestId: opts.queueDelivery.sendRequestId } : {}),
           },
         );
         const refusal = chatSendRefusal(result);
@@ -388,12 +378,10 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           setAttachments([]);
         }
       } catch (err) {
-        const queueDeliveryAccepted = opts?.queueDelivery?.accepted === true;
-        if (queueDeliveryAccepted) notifyAccepted();
-        else notifyRefused();
-        const restoreDraft = mode === "default" && opts?.queueDelivery === undefined && opts?.inputOrigin !== "queue-auto";
+        notifyRefused();
+        const restoreDraft = mode === "default";
         if (currentSessionIdRef.current !== currentSessionId) {
-          if (!queueDeliveryAccepted && restoreDraft) {
+          if (restoreDraft) {
             const parked = takeComposerDraft(currentSessionId);
             parkComposerDraft(currentSessionId, parked.text || q, parked.appSource, parked.pendingAppDrafts);
           }
@@ -416,34 +404,28 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           ? "app.sendNeedsKeyboard"
           : resolveIpcErrorKey(code);
         const message = mappedKey ? t(mappedKey) : t("app.errorGeneric", { message: rawMessage });
-        if (queueDeliveryAccepted) {
-          // The host already published this queue row. A later bookkeeping/transport failure is a turn error, not an admission
-          // refusal: keep the accepted bubble and never return its text to the queue or composer.
-          setErrorWithThought(message);
+        // On refusal remove the optimistic bubble before adding its notice and restore the draft because main recorded no turn.
+        if (mode === "default") dropUserEntry(displayText);
+        // An interrupting send that failed took the badge (and the user-stop mark) back unless the host reports it did abort the
+        // running turn: refused after the abort, that turn's own closing frame finalizes it as interrupted.
+        if (interrupt && !(err instanceof ChatSendRefusedError && err.interrupted)) unmarkLastAssistantInterrupted?.();
+        if (interrupt && err instanceof ChatSendRefusedError) {
+          // The running turn is not closed here with an error: refused at admission it goes on untouched.
+          appendSystemEntry(message);
         } else {
-          // On refusal remove the optimistic bubble before adding its notice and restore the draft because main recorded no turn.
-          if (mode === "default") dropUserEntry(displayText);
-          // An interrupting send that failed took the badge (and the user-stop mark) back unless the host reports it did abort the
-          // running turn: refused after the abort, that turn's own closing frame finalizes it as interrupted.
-          if (interrupt && !(err instanceof ChatSendRefusedError && err.interrupted)) unmarkLastAssistantInterrupted?.();
-          if (interrupt && err instanceof ChatSendRefusedError) {
-            // The running turn is not closed here with an error: refused at admission it goes on untouched.
-            appendSystemEntry(message);
-          } else {
-            setErrorWithThought(message);
+          setErrorWithThought(message);
+        }
+        if (restoreDraft) {
+          // Text AND attachments, together. They are one thing: the composer derives its
+          // chips from the markers in the body, so a body restored without its
+          // attachments is a draft with dangling references. Restored only when the
+          // composer is still empty, so a draft started during the send wins.
+          if (draftAttachments.length > 0) {
+            setAttachments((current) => (current.length > 0 ? current : draftAttachments));
           }
-          if (restoreDraft) {
-            // Text AND attachments, together. They are one thing: the composer derives its
-            // chips from the markers in the body, so a body restored without its
-            // attachments is a draft with dangling references. Restored only when the
-            // composer is still empty, so a draft started during the send wins.
-            if (draftAttachments.length > 0) {
-              setAttachments((current) => (current.length > 0 ? current : draftAttachments));
-            }
-            // Restore only user-authored drafts, never staged provenance envelopes; functional updates preserve text typed while the
-            // send was in flight.
-            setQuestion((current) => (current.length > 0 ? current : q));
-          }
+          // Restore only user-authored drafts, never staged provenance envelopes; functional updates preserve text typed while the
+          // send was in flight.
+          setQuestion((current) => (current.length > 0 ? current : q));
         }
       } finally {
         const turnMatch = turnRequestRef.current === requestId;

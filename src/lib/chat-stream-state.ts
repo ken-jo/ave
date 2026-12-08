@@ -419,6 +419,7 @@ export function applyUserMessageFrame(
         kind: "user",
         text,
         origin: frame.origin,
+        ...(frame.origin === "queue-auto" ? { injectHint: "queue" as const } : {}),
         createdAt: Date.now(),
         ...(frame.messageId !== undefined ? { messageId: frame.messageId } : {}),
       },
