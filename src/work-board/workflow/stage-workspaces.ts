@@ -68,20 +68,22 @@ const chunked = <T>(items: readonly T[], size = 200): T[][] => Array.from({ leng
 const LFS_POINTER_MAX_BYTES = 1024;
 const LFS_POINTER = /^version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?\n(?:ext-\d+-[^\s]+ sha256:[0-9a-f]{64}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize \d+\r?\n?$/u;
 
-const sensitiveSeedName = createSensitivePathMatcher("read", undefined, undefined, { keyMaterialByName: true });
+async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>, matchName: (path: string) => string | null, sensitive?: StageWorkspaceOptions["sensitive"]): Promise<boolean | "seed"> {
+  const absolutePath = join(root.path, path);
+  if (matchName(absolutePath) !== null) return false;
 
-async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>, sensitive?: StageWorkspaceOptions["sensitive"]): Promise<boolean | "seed"> {
   const segments = path.split("/");
   const parent = root.walk(segments.slice(0, -1));
   const name = segments[segments.length - 1];
-  if (!parent?.isFile(name)) return false;
+  if (!parent?.isFile(name)) {
+    if (parent?.entryId(name) === undefined) throw new Error("Git LFS candidate is missing");
+    return false;
+  }
   const source = await openSource(parent, [name]);
   try {
     const stat = await source.stat({ bigint: true });
-    const absolutePath = join(parent.path, name);
-    if (seedIds.has(`${stat.dev}:${stat.ino}`)) {
-      return sensitiveSeedName(absolutePath) === null ? "seed" : false;
-    }
+    // Seed worktree bytes are excluded even when content inspection is granted.
+    if (seedIds.has(`${stat.dev}:${stat.ino}`)) return "seed";
     if (stat.size === 0n || stat.size > BigInt(LFS_POINTER_MAX_BYTES)) return false;
     if (sensitive?.(absolutePath) ?? (createSensitivePathMatcher("read", undefined, undefined, {
       keyMaterialDescriptor: source.fd,
@@ -726,23 +728,30 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return LFS_POINTER.test(answered(read, await scan(read, { exact: "latin1" })));
   }
 
-  async function hasLfsPointers(scan: ReturnType<typeof gitIn>, held: OwnedDir, head: string, tracked: readonly string[], seedIds: ReadonlySet<NodeId>, isCurrent: () => boolean): Promise<boolean> {
+  async function scanLfsCandidates(scan: ReturnType<typeof gitIn>, held: OwnedDir, head: string, tracked: readonly string[], seedIds: ReadonlySet<NodeId>, isCurrent: () => boolean): Promise<Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning">> {
     const args = ["check-attr", "-z", "--stdin", `--source=${head}`, "filter"];
-    let found = false;
+    const matchName = createSensitivePathMatcher("read", undefined, undefined, { includeKeyMaterial: false });
+    const result: Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning"> = {};
     for (const paths of chunked(tracked, 4096)) {
-      if (!isCurrent()) return false;
+      if (!isCurrent()) return {};
       const fields = answered(args, await scan(args, { stdin: `${paths.join(NUL)}${NUL}`, exact: true })).split(NUL);
       if (fields.length !== paths.length * 3 + 1 || fields.at(-1) !== "") throw new Error("Git returned incomplete filter attributes");
       for (const [index, path] of paths.entries()) {
-        if (!isCurrent()) return false;
+        if (!isCurrent()) return {};
         const field = index * 3;
         if (fields[field] !== path || fields[field + 1] !== "filter") throw new Error("Git returned unexpected filter attributes");
-        if (found || fields[field + 2] !== "lfs") continue;
-        const pointer = await worktreeLfsPointer(held, path, seedIds, options.sensitive);
-        found = pointer === "seed" ? await isHeadLfsPointer(scan, head, path) : pointer;
+        if (fields[field + 2] !== "lfs") continue;
+        try {
+          const pointer = await worktreeLfsPointer(held, path, seedIds, matchName, options.sensitive);
+          if (pointer === "seed" ? await isHeadLfsPointer(scan, head, path) : pointer) {
+            result.gitLfsPointerFiles = true;
+          }
+        } catch {
+          result.gitLfsScanWarning = GIT_LFS_SCAN_WARNING;
+        }
       }
     }
-    return found;
+    return result;
   }
 
   /** Discover the open project's common directory without starting Git on unverified metadata. */
@@ -812,7 +821,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const scan: ReturnType<typeof gitIn> = (args, call) => readTree(args, { ...call, committedAttributes: { emptyFile: join(scratch.path, emptyName) } });
         const list = ["ls-tree", "-r", "--name-only", "-z", END_OF_OPTIONS, head];
         const tracked = nul(answered(list, await scan(list, { exact: true }))).filter(isRecordFilePath);
-        return await hasLfsPointers(scan, held, head, tracked, seedIds, isCurrent) ? { gitLfsPointerFiles: true } : {};
+        return await scanLfsCandidates(scan, held, head, tracked, seedIds, isCurrent);
       } finally {
         await at.run.remove(basename(scratch.path), scratch.id);
       }

@@ -155,6 +155,32 @@ it("reports a tracked certificate LFS pointer in a workspace with a key-inspecti
   }
 });
 
+it("keeps LFS guidance for an ordinary pointer when a protected directory is replaced", async context => {
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+  writeUnder(fx.repo, ".gitattributes", "*.bin filter=lfs\n");
+  writeUnder(fx.repo, ".ssh/blocked.bin", "fixture\n");
+  writeUnder(fx.repo, "z.bin", pointer);
+  fx.commitAll("track LFS candidates");
+  const handle = fx.start();
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const stage = stageOf("s1");
+  const first = await handle.provider.prepare(handle.run, stage, 1);
+  expect(first).toMatchObject({ ok: true, workspace: { gitLfsPointerFiles: true } });
+  if (!first.ok) throw new Error("Expected a stage worktree");
+  const protectedDir = join(first.workspace.root, ".ssh");
+  if (existsSync(protectedDir)) renameSync(protectedDir, join(first.workspace.root, "saved-dir"));
+  try {
+    symlinkSync("missing-fixture-directory", protectedDir, "dir");
+  } catch (error) {
+    if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") context.skip();
+    throw error;
+  }
+  const reopened = await handle.provider.prepare(handle.run, stage, 2);
+  if (!reopened.ok) throw new Error("Expected a reopened stage worktree");
+  expect(reopened.workspace.gitLfsPointerFiles).toBe(true);
+  expect(reopened.workspace.gitLfsScanWarning).toBeUndefined();
+});
+
 it("seals an empty checkout without creating a commit", async () => {
   fx.userGit(fx.repo, "rm", "--", ".gitignore", "a.txt", "b.txt");
   fx.userGit(fx.repo, "commit", "-qm", "empty checkout");

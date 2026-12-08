@@ -23,7 +23,7 @@ function workspace(value: unknown, run: boolean): boolean {
     ? optional(value, "branch", v => text(v, 256)) && optional(value, "outputDir", text)
     : optional(value, "sealCommit", v => text(v, 128)) && optional(value, "manifest", files)
       && optional(value, "gitLfsPointerFiles", flag => flag === true && value.kind === "git")
-      && optional(value, "gitLfsScanWarning", warning => warning === GIT_LFS_SCAN_WARNING && value.kind === "git" && value.gitLfsPointerFiles === undefined));
+      && optional(value, "gitLfsScanWarning", warning => warning === GIT_LFS_SCAN_WARNING && value.kind === "git"));
 }
 function requestedOutput(value: unknown): boolean {
   if (!isRecord(value) || !isTemplateId(value.id) || !isRecord(value.decl) || typeof value.summary !== "string" || value.summary.length > 400 || typeof value.args !== "string" || Buffer.byteLength(value.args, "utf8") > 32 * 1024) return false;
