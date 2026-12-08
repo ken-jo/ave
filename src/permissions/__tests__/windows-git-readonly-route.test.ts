@@ -35,7 +35,10 @@ const BASH = WINDOWS_VERIFIED_BASH_INSTALLATIONS[0]?.executable ?? "";
 const ENGINE = process.platform === "win32" && existsSync(GIT) && existsSync(BASH)
   ? spawnSync(GIT, ["--version"], { encoding: "utf8" }).stdout : "";
 const PROVEN_ENGINE = isSupportedGitVersion(ENGINE, "win32");
-const READS = ["git log", "git log --oneline -n 1", "git show --no-patch HEAD", "git diff 'HEAD~1' HEAD --name-status", "git status", "git status --porcelain"] as const;
+const READS = [
+  "git log", "git log --oneline -n 1", "git show --no-patch HEAD", "git show HEAD~1",
+  "git diff 'HEAD~1' HEAD --name-status", "git diff --stat HEAD~1 HEAD", "git status", "git status --porcelain",
+] as const;
 
 let root: string;
 let repo: string;
@@ -206,7 +209,9 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     expect(Object.keys(run.env).filter(key => !key.startsWith("GIT_")).sort()).toEqual(["LANG", "LC_ALL", "MSYS2_ARG_CONV_EXCL", "MSYS_NO_PATHCONV", "PATH"]);
     expect(run.env).toMatchObject({ PATH: "/usr/bin:/bin", MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_PAGER: "" });
     if (command === "git log") expect(run.stdout).toContain("signed commit");
-    if (command.startsWith("git diff")) expect(run.stdout).toBe("M\tb.bin\n");
+    if (command.endsWith("--name-status")) expect(run.stdout).toBe("M\tb.bin\n");
+    if (command === "git diff --stat HEAD~1 HEAD") expect(run.stdout).toContain("1 file changed");
+    if (command === "git show HEAD~1") expect(run.stdout).toContain("signed commit");
     expect(fired()).toEqual([]);
   });
 

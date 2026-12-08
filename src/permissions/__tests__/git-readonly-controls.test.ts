@@ -569,12 +569,68 @@ describe("native repository read controls", () => {
     await expect(inspectGitStatusIndex(repository.gitDirectory)).resolves.toBeUndefined();
   }));
 
+  it("renders revision patches and stats independently of untracked attributes", control(() => {
+    const cases = [
+      { args: ["show", "HEAD"], text: "+changed" },
+      { args: ["show", "--stat", "HEAD"], text: "alpha.txt | 2" },
+      { args: ["diff", "--stat", "HEAD~1", "HEAD"], text: "alpha.txt | 2" },
+      { args: ["diff", "--numstat", "HEAD~1..HEAD"], text: "1\t1\talpha.txt" },
+      { args: ["diff", "--shortstat", "HEAD~1...HEAD"], text: "2 insertions(+), 2 deletions(-)" },
+    ];
+    const baseline = cases.map(({ args, text }) => {
+      const output = succeed(guarded(checked(args)));
+      expect(output).toContain(text);
+      return output;
+    });
+
+    writeFileSync(join(cwd, ".gitattributes"), "alpha.txt -diff\n");
+    expect(cases.map(({ args }) => succeed(guarded(checked(args))))).toEqual(baseline);
+  }));
+
+  it.each(["diff.noprefix", "diff.mnemonicPrefix"])(
+    "pins patch prefixes with local %s enabled", control((key) => {
+      configure(key, "true");
+      const output = succeed(guarded(checked(["show", "HEAD"])));
+      expect(output).toContain("diff --git a/alpha.txt b/alpha.txt");
+      expect(output).toContain("--- a/alpha.txt\n+++ b/alpha.txt");
+    }),
+  );
+
+  it.each(["diff.fixture.textconv", "diff.fixture.command", "diff.external"])(
+    "disables %s for patch and stat output with committed attributes", control((key) => {
+      const helper = script("attribute-driver", 'printf "executed\\n" > "$CONTROL_MARKER"\ncat "$1"');
+      writeFileSync(join(cwd, ".gitattributes"), "alpha.txt diff=fixture\n");
+      writeFileSync(join(cwd, "alpha.txt"), "changed again\n");
+      succeed(native(["add", ".gitattributes", "alpha.txt"]));
+      succeed(native(["-c", "commit.gpgSign=false", "commit", "-m", "add a committed diff driver"]));
+      unlinkSync(join(cwd, ".gitattributes"));
+      configure(key, helper.helper);
+      const env = { CONTROL_MARKER: helper.marker };
+      const nativeOpt = key === "diff.fixture.textconv" ? "--textconv" : "--ext-diff";
+      succeed(native(["--attr-source=HEAD", "show", nativeOpt, "HEAD", "--", "alpha.txt"], env));
+      expect(existsSync(helper.marker)).toBe(true);
+      unlinkSync(helper.marker);
+
+      for (const [args, output] of [
+        [["show", "HEAD"], "+changed"],
+        [["show", "--stat", "HEAD"], "alpha.txt"],
+        [["diff", "--stat", "HEAD~1", "HEAD"], "alpha.txt"],
+        [["diff", "--stat", "HEAD~1..HEAD"], "alpha.txt"],
+        [["diff", "--stat", "HEAD~1...HEAD"], "alpha.txt"],
+      ] as const) {
+        expect(succeed(guarded(checked(args), env))).toContain(output);
+        expect(existsSync(helper.marker)).toBe(false);
+      }
+    }),
+  );
+
   it("rejects cached split-index writes and preserves timestamps for every admitted command family", control(() => {
     expect(readOnlyGitArguments(["git", "diff", "--cached", "--name-only"])).toBeNull();
     expect(readOnlyGitArguments(["git", "diff", "--staged", "--raw", "HEAD"])).toBeNull();
     const cases = [
       ["log", "-n", "1"], ["log", "--oneline", "--max-count=1"], ["show", "--no-patch", "HEAD"],
       ["diff", "HEAD~1", "HEAD", "--name-only"], ["diff", "HEAD~1", "HEAD", "--name-status"], ["diff", "HEAD~1", "HEAD", "--raw"],
+      ["show", "HEAD"], ["diff", "--stat", "HEAD~1", "HEAD"], ["diff", "--stat", "HEAD~1..HEAD"], ["diff", "--stat", "HEAD~1...HEAD"],
       ["rev-parse", "--show-toplevel"], ["rev-parse", "--show-prefix"], ["rev-parse", "--git-dir"], ["rev-parse", "--absolute-git-dir"],
       ["rev-parse", "--is-inside-work-tree"], ["rev-parse", "--is-bare-repository"], ["rev-parse", "--verify", "HEAD"],
       ["branch", "--list"], ["branch", "--list", "--all"], ["branch", "--list", "--remotes"],
