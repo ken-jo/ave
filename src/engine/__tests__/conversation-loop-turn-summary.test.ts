@@ -135,7 +135,7 @@ function visibleToolSchemas(toolRegistry: ToolRegistry): ToolSchema[] {
 
 it("keeps shell choice guidance current on the wire across tool rounds", async () => {
   const model = "gpt-4.1";
-  const fetchResponse = vi.fn<typeof fetch>(async () => {
+  const fetchResponse = vi.fn<typeof fetch>(async (): Promise<Response> => {
     const firstRound = fetchResponse.mock.calls.length === 1;
     const chunk = {
       id: "fixture-shell-guidance", model,
