@@ -450,6 +450,7 @@ export async function queryLoop(
         text: string;
         source?: GuidanceInjectionSource;
         historyMessage: ReturnType<typeof self.history.append>;
+        steering?: true;
       }>;
       round: number;
     };
@@ -487,6 +488,7 @@ export async function queryLoop(
           callbacks?.onGuidanceInjected?.(row.text, {
             messageId: row.historyMessage.meta.messageId,
             ...(row.source ? { source: row.source } : {}),
+            ...(row.steering ? { steering: true as const } : {}),
           });
         } catch {
           // Renderer notification failure must not invalidate a committed round.
@@ -637,7 +639,8 @@ export async function queryLoop(
         const groups: typeof kept[] = [];
         for (const entry of kept) {
           const previous = groups.at(-1);
-          if (previous && previous[0]?.source?.kind === entry.source?.kind) previous.push(entry);
+          if (previous && !entry.steering && !previous[0]?.steering
+            && previous[0]?.source?.kind === entry.source?.kind) previous.push(entry);
           else groups.push([entry]);
         }
         for (const group of groups) {
@@ -645,9 +648,10 @@ export async function queryLoop(
           const promptText = groups.length === 1 ? joined : group.map((entry) => entry.text).join("\n\n");
           const displayText = groups.length === 1 && group.every((entry) => entry.displayText === undefined)
             ? joined : group.map((entry) => entry.displayText ?? entry.text).join("\n\n");
+          const steering = group[0]?.steering === true && parseStagedEnvelope(group[0].text) === null;
           const historyMessage = self.history.append({
             role: "user",
-            content: source ? promptText : t("be_conversationLoop.guidanceInjectionHeader", { joined: promptText }),
+            content: source || steering ? (steering ? group[0]!.text : promptText) : t("be_conversationLoop.guidanceInjectionHeader", { joined: promptText }),
             // Mixed child/user batches must not become parent-authored evidence.
             meta: {
               hostInjectionId: randomUUID(),
@@ -655,7 +659,8 @@ export async function queryLoop(
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
-          delivery.rows.push({ text: displayText, ...(source ? { source } : {}), historyMessage });
+          delivery.rows.push({ text: steering ? group[0]!.text : displayText, ...(source ? { source } : {}),
+            ...(steering ? { steering: true as const } : {}), historyMessage });
         }
       }
 
@@ -1231,7 +1236,10 @@ export async function queryLoop(
       if (thoughtContent.length > 0) {
         self.tracer.step("REASONING_ACCUMULATE", { round: roundIndex, thoughtLen: thoughtContent.length });
       }
+      const continuesForGuidance = (pendingToolCalls.length === 0 || stopReason === "end_turn")
+        && self.guidanceQueue.length > 0 && assistantRoundsRun + 1 < effectiveMaxRounds;
       callbacks?.onAssistantRound?.({
+        ...(continuesForGuidance ? { continuesForGuidance: true as const } : {}),
         roundIndex,
         text: mergedText,
         thought: mergedThought,
@@ -1255,7 +1263,7 @@ export async function queryLoop(
       attemptedToolCalls += pendingToolCalls.length;
       if (pendingToolCalls.length === 0 || stopReason === "end_turn") {
         // Queued guidance takes effect before ending the turn; the cap still reports undelivered entries.
-        if (self.guidanceQueue.length > 0 && assistantRoundsRun < effectiveMaxRounds) {
+        if (continuesForGuidance) {
           self.tracer.step("GUIDANCE_INJECTED", {
             round: roundIndex,
             note: "extending turn — guide queued at end-turn boundary",

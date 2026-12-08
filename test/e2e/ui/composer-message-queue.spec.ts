@@ -133,7 +133,10 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
 });
 
-test('queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "↪ 큐에서" hint 로 표시', async ({ mainWindow, t }, testInfo) => {
+for (const mode of ["queue", "steer"] as const) {
+test(mode === "queue"
+  ? 'queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "↪ 큐에서" hint 로 표시'
+  : "busy Enter steers verbatim and renders the reply in the running turn", async ({ mainWindow, t }, testInfo) => {
   const initialText = "Start the first response";
   const queuedText = "끝나면 요약";
   type ModelRequest = {
@@ -209,7 +212,7 @@ test('queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "�
     await expect.poll(() => typeof finishInitialTurn).toBe("function");
     await expect(mainWindow.locator(MAIN + '[data-testid="composer-cancel-button"]')).toBeVisible();
     await textarea.fill(queuedText);
-    await textarea.press("Enter");
+    await textarea.press(mode === "queue" ? "Alt+Enter" : "Enter");
     await expect(mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]')).toHaveText(queuedText);
     // Enqueuing must not send a second provider request before the first turn ends.
     expect(requests.filter((body) => lastUserText(body) === initialText)).toHaveLength(1);
@@ -218,12 +221,15 @@ test('queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "�
 
     const transcript = mainWindow.getByTestId("chat-main-column");
     await expect(transcript.getByText("Initial response completed.", { exact: true })).toBeVisible();
-    await expect(transcript.getByText(t("chatView.queueInjectLabel"), { exact: true })).toBeVisible();
+    const queueLabel = transcript.getByText(t("chatView.queueInjectLabel"), { exact: true });
+    if (mode === "queue") await expect(queueLabel).toBeVisible();
+    else await expect(queueLabel).toHaveCount(0);
     await expect(transcript.getByText(queuedText, { exact: true })).toBeVisible();
     await expect(transcript.getByText("Queued response delivered.", { exact: true })).toBeVisible();
     await expect(mainWindow.locator(MAIN + '[data-testid="message-queue-panel"]')).toHaveCount(0);
     expect(requests.filter((body) => lastUserText(body) === initialText)).toHaveLength(1);
     expect(requests.filter((body) => lastUserText(body) === queuedText)).toHaveLength(1);
+    expect(requests).toHaveLength(2);
     await testInfo.attach("queue-delivery", {
       body: JSON.stringify({ readiness, requests }, null, 2),
       contentType: "application/json",
@@ -238,3 +244,4 @@ test('queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "�
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+}

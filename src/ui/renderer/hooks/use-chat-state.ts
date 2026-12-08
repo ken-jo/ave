@@ -174,7 +174,7 @@ export function useChatState(
                 createdAt: Date.now(),
                 ...rowId,
               }
-            : { kind: "user", text, injectHint: "queue", createdAt: Date.now(), ...rowId },
+            : { kind: "user", text, ...(ev.steering ? {} : { injectHint: "queue" as const }), createdAt: Date.now(), ...rowId },
         ]);
         return;
       }
@@ -303,7 +303,7 @@ export function useChatState(
             stopReason: ev.stopReason,
           });
         }
-        const phase = ev.stopReason === "end_turn" && ev.hasToolCalls !== true ? "final" : "work";
+        const phase = ev.stopReason === "end_turn" && !ev.hasToolCalls && !ev.continuesForGuidance ? "final" : "work";
         if (finalAssistantRoundClosedRef.current) {
           if (debugStreamEnabled) {
             debugLog("stream", "assistant_round:ignored-after-final-round", {

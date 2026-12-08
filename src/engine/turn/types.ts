@@ -59,6 +59,7 @@ interface GuidanceInjectionRow {
   messageId: string;
   // Child-report framing applies only when every entry is child-authored.
   source?: GuidanceInjectionSource;
+  steering?: true;
 }
 
 // Decisions classify loop branches, not individual provider calls.
@@ -106,6 +107,7 @@ export interface TurnCallbacks {
     thought: string;
     stopReason: "end_turn" | "tool_use" | "max_tokens";
     hasToolCalls: boolean;
+    continuesForGuidance?: true;
     messageId: string;
   }) => void;
   onTurnComplete?: (fullText: string) => void;

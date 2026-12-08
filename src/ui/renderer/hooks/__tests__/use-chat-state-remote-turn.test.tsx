@@ -26,6 +26,16 @@ describe("useChatState — remote-origin turn rendering", () => {
     if ("title" in subAgentReport) expect(result.current.entries[0]).toHaveProperty("subAgentTitle", "worker");
   });
 
+  it("renders the response to steering after an intermediate provider end turn", () => {
+    const { result, dispatch } = setup();
+    dispatch({ type: "assistant_round", streamId: 1, stopReason: "end_turn", continuesForGuidance: true, text: "Initial reply" });
+    dispatch({ type: "assistant_round", streamId: 1, stopReason: "end_turn", text: "Steered reply" });
+    dispatch({ type: "guidance_injected", streamId: 1, steering: true, text: "Keep it short" });
+    dispatch({ type: "done", streamId: 1 });
+    expect(result.current.entries).toContainEqual(expect.objectContaining({ kind: "assistant", text: "Steered reply" }));
+    expect(result.current.entries.find(row => row.kind === "user")).not.toHaveProperty("injectHint");
+  });
+
   it("renders a bridge turn as user bubble + live assistant stream, like a local turn", () => {
     const { result, dispatch } = setup();
 

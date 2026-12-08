@@ -37,6 +37,7 @@ export function createConversationInputSteerer(
       if (text === undefined) return false;
       const handoffId = claim.requestId;
       const result = loop.queueGuidanceWithDisposition(text, {
+        ...(source === undefined ? { steering: true as const } : {}),
         onInjected: () => {
           queue.settleHandoff(turnId, handoffId, true);
           reconcile();

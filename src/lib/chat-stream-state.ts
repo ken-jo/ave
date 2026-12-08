@@ -60,6 +60,8 @@ export type ChatStreamEvent = {
   stopReason?: "end_turn" | "tool_use" | "max_tokens";
   endedByEndTurn?: true;
   hasToolCalls?: boolean;
+  continuesForGuidance?: true;
+  steering?: true;
   removedMessages?: number;
   freedTokens?: number;
   /** Use actual post-compact tokens when present, otherwise subtract freed tokens from the last estimate. */

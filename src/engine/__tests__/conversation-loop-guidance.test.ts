@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ConversationInputBinding, createConversationInputSteerer } from "../../ipc/handlers/conversation-input.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { GenericMessage, LLMProvider, StreamEvent } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -93,6 +94,54 @@ class DeferredGate<T> {
 }
 
 describe("ConversationLoop guidance queue + boundary inject", () => {
+  it.each(["queue", "steer"] as const)("delivers busy %s input at its selected boundary", async mode => {
+    const provider = new FakeProvider([
+      ...endTurnScript("Initial response completed."),
+      ...endTurnScript("Follow-up delivered."),
+    ]);
+    const loop = makeLoop(provider);
+    const rounds = vi.fn();
+    const injected = vi.fn();
+    const text = "끝나면 요약";
+    let active: ReturnType<ConversationLoop["runTurn"]> | null = null;
+    let followUp: Promise<unknown> | undefined;
+    const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      isBusy: () => active !== null,
+      isCurrent: () => true,
+      isHeld: () => false,
+      isReady: () => true,
+      publish: () => {},
+      steer: createConversationInputSteerer(loop, () => active, input => input, () => binding.reconcile()),
+      send: (claim, admission) => {
+        expect(admission.canEnter()).toBe(true);
+        admission.enter();
+        active = followUp = loop.runTurn(claim.rows[0].text, {}, undefined, { inputOrigin: "queue-auto" });
+        return true;
+      },
+    });
+    provider.beforeNextTurn = () => {
+      expect(binding.command({ kind: "add", mode, text, generation: binding.current().generation }, false).ok).toBe(true);
+      expect(provider.requests).toHaveLength(1);
+    };
+    active = loop.runTurn("Start the first response", { onAssistantRound: rounds, onGuidanceInjected: injected });
+    const result = await active;
+    active = null;
+    binding.observeOutcome(result);
+    binding.reconcile();
+    await followUp;
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests[1]?.findLast(row => row.role === "user")?.content).toBe(text);
+    expect(binding.current().snapshot().rows).toEqual([]);
+    if (mode === "steer") {
+      expect(result.text).toBe("Follow-up delivered.");
+      expect(rounds.mock.calls[0]?.[0]).toMatchObject({ stopReason: "end_turn", continuesForGuidance: true });
+      expect(injected).toHaveBeenCalledWith(text, expect.objectContaining({ steering: true }));
+    } else {
+      expect(result.text).toBe("Initial response completed.");
+      expect(injected).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([false, true])("keeps host reports out of user steering with concurrent user input: %s", async (mixed) => {
     const provider = new FakeProvider([
       [{ type: "tool_call", id: "t1", name: "noop_tool", input: {} },

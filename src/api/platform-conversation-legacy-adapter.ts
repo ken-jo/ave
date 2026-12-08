@@ -71,6 +71,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         thought: event.round.ownerDetail.thought,
         stopReason: event.round.stopReason,
         hasToolCalls: event.round.hasToolCalls,
+        ...(event.round.continuesForGuidance ? { continuesForGuidance: true as const } : {}),
       }));
     case "tool.started":
       return streamFrame(streamChannel, withStreamId({
@@ -152,6 +153,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
       return streamFrame(streamChannel, withStreamId({
         type: "guidance_injected",
         text: event.text,
+        ...(event.steering ? { steering: true as const } : {}),
         messageId: event.ownerDetail.messageId,
         ...(event.subAgentReport ? { subAgentReport: event.subAgentReport } : {}),
       }));

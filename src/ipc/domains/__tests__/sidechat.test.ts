@@ -1360,7 +1360,9 @@ describe("pane chat send origin through the real loop to the host terminal", () 
 });
 
 describe("host input queue through the side-chat adapter", () => {
-  it.each(["rail", "pane"] as const)("steers a live %s turn and pauses its after-turn row on Stop", async kind => {
+  it.each([
+    ["rail", "end_turn"], ["pane", "end_turn"], ["rail", "interrupted"], ["pane", "interrupted"],
+  ] as const)("steers a live %s turn and settles its after-turn row on %s", async (kind, outcome) => {
     const owner = Object.assign(rendererContents(), { send: vi.fn() });
     const event = ev("file:///index.html", 1, owner);
     const rail = makeSideLoop();
@@ -1422,13 +1424,19 @@ describe("host input queue through the side-chat adapter", () => {
       const receipt = loop.queueGuidanceWithDisposition.mock.calls[0]?.[1];
       if (!receipt) throw new Error("Missing steering receipt");
       receipt.onInjected();
-      await abort(event, { sendRequestId: requestId });
-      await first;
-      expect(command({ kind: "snapshot" })).toMatchObject({
-        snapshot: { paused: true, rows: [{ text: "after the turn" }] },
-      });
-      expect(loop.runTurn).toHaveBeenCalledOnce();
-      command({ kind: "resume", generation });
+      if (outcome === "interrupted") {
+        await abort(event, { sendRequestId: requestId });
+        await first;
+        expect(command({ kind: "snapshot" })).toMatchObject({
+          snapshot: { paused: true, rows: [{ text: "after the turn" }] },
+        });
+        expect(loop.runTurn).toHaveBeenCalledOnce();
+        command({ kind: "resume", generation });
+      } else {
+        loop.hasActiveTurn.mockReturnValue(false);
+        running.resolve({ route: "chat", stopReason: "end_turn" });
+        await first;
+      }
       await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "after the turn"]));
       expect(command({ kind: "snapshot" })).toMatchObject({ snapshot: { paused: false, rows: [] } });
     } finally {

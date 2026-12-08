@@ -2764,6 +2764,21 @@ describe("host input queue through the main chat adapter", () => {
     expect(f.loop.runTurn).toHaveBeenCalledOnce();
   });
 
+  it("admits an after-turn row once after the active main turn completes", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const first = f.send("Start the first response");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    const queued = f.add("끝나면 요약");
+    expect(queued).toMatchObject({ ok: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
+    expect(f.guide).not.toHaveBeenCalled();
+    running.resolve(clean);
+    await first;
+    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["Start the first response", "끝나면 요약"]));
+    expect(f.readQueue().snapshot.rows).toEqual([]);
+  });
+
   it("delivers when the hold clears during an unadmitted session lookup", async () => {
     const f = await fixture();
     f.hold(true);

@@ -62,6 +62,7 @@ interface ConversationAssistantRound {
   readonly text: string;
   readonly stopReason: "end_turn" | "tool_use" | "max_tokens";
   readonly hasToolCalls: boolean;
+  readonly continuesForGuidance?: true;
   /** Reasoning is intentionally owner-only by default. */
   readonly ownerDetail: {
     readonly thought: string;
@@ -163,6 +164,7 @@ export type PlatformConversationEvent =
   | {
     readonly kind: "guidance.applied";
     readonly text: string;
+    readonly steering?: true;
     readonly subAgentReport?: { readonly title?: string };
     // Injection row IDs remain owner-only history handles.
     readonly ownerDetail: { readonly messageId: string };

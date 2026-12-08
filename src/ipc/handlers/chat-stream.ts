@@ -139,7 +139,7 @@ export async function runStreamedTurn(
         const visible = suggestedRepliesFilter.feed(text);
         if (visible) send({ kind: "assistant.text.delta", text: visible });
       },
-      onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId }) =>
+      onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId, continuesForGuidance }) =>
         send({
           kind: "assistant.round.completed",
           round: {
@@ -147,6 +147,7 @@ export async function runStreamedTurn(
             text: stripSuggestedReplies(text),
             stopReason,
             hasToolCalls,
+            ...(continuesForGuidance ? { continuesForGuidance } : {}),
             ownerDetail: { thought, messageId },
           },
         }),
@@ -292,6 +293,7 @@ export async function runStreamedTurn(
       onGuidanceInjected: (text, row) => send({
         kind: "guidance.applied",
         text,
+        ...(row.steering ? { steering: true as const } : {}),
         ...(row.source
           ? { subAgentReport: row.source.title === undefined ? {} : { title: row.source.title } }
           : {}),

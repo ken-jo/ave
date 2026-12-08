@@ -443,7 +443,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         const thought = thoughtRef.current;
         setEntries((p) => applyReasoningDelta(p, thought));
       } else if (ev.type === "assistant_round") {
-        const phase = ev.stopReason === "end_turn" && ev.hasToolCalls !== true ? "final" : "work";
+        const phase = ev.stopReason === "end_turn" && !ev.hasToolCalls && !ev.continuesForGuidance ? "final" : "work";
         if (finalAssistantRoundClosedRef.current) return;
         const thought = ev.thought ?? thoughtRef.current;
         const rawText = ev.text || streamRef.current;
