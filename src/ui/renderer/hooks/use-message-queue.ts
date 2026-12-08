@@ -586,10 +586,11 @@ export function useMessageQueue({
         }
         foreignStartRef.current = { ...foreignStartRef.current, active: false };
         // With nothing pending behind an outstanding guide, only that batch is owed (it drains if the reply does not deliver it).
+        // An older turn's batch is not this turn's debt: as on main, it waits for the next turn end rather than its reply.
         const handoff = guideFlushInflightRef.current;
-        const scope: DrainScope = chatSubmitBlockedRef.current || !handoff || messageQueueStore.getPending().length > 0
-          ? "all"
-          : handoff.ids;
+        const onlyGuideBatch = !chatSubmitBlockedRef.current && handoff !== null && messageQueueStore.getPending().length === 0;
+        if (onlyGuideBatch && handoff.gen !== admissionGenRef.current && state.phase === "idle") return;
+        const scope: DrainScope = onlyGuideBatch ? handoff.ids : "all";
         drainRef.current = {
           phase: "owed",
           gen: admissionGenRef.current,
