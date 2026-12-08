@@ -12,7 +12,6 @@ import { type NameReader, plainFolderIgnore, projectFoldsCase } from "./folder-i
 import { createHostGit, type HostGit, HostGitError } from "./host-git.js";
 import { type FolderId, holdDir, type NodeId, openSource, type OwnedDir, OwnedFsError, type Pin, realDirId, realWithin, type SourceRoot } from "./owned-fs.js";
 import type { JoinConflict } from "./shipped-shapes.js";
-import { createStageRemovalRetry } from "./stage-removal-retry.js";
 import type { RemovedRunProject, RunRef, StageWorkspaceProvider } from "./stage-workspace.js";
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
 import { isRecordFilePath, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
@@ -90,8 +89,6 @@ async function isLfsPointer(root: OwnedDir, path: string): Promise<boolean> {
 
 /** Stage workspaces under `<aveHome>/worktrees`: a git worktree per stage for a git project, a seeded plain folder otherwise. */
 export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}): StageWorkspaceProvider & { dispose(): void } {
-  const removals = createStageRemovalRetry();
-  let disposed = false;
   const removalAbort = new AbortController();
   const git = options.git ?? createHostGit();
   const plainCeiling = options.plainCeiling === undefined ? undefined : realpathSync.native(options.plainCeiling);
@@ -181,9 +178,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const file = chain === null ? null : readRunFile({ runRoot, ...chain });
       if (chain === null || file === null || file.runId !== run.runId || file.itemId !== run.itemId) continue;
       roots.set(slug, runRoot);
-      const at = { runRoot, file, ...chain, ...liveOf(file, run.projectRoot) };
-      schedulePendingRemovals(at);
-      return at;
+      return { runRoot, file, ...chain, ...liveOf(file, run.projectRoot) };
     }
     return null;
   }
@@ -646,78 +641,31 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
 
   /** The stage's folder and its entry. The folder goes only as the directory the record names; of a stage that got no further than its
    * entry, whatever holds its name is unlinked, never followed. Its registration follows it, and is checked before the folder goes: a
-   * stage is not left half released. With `repo` false the repository is left as it is; with `recorded`, only a registration the record
-   * already holds is taken. */
-  async function removeStage(at: Held, stageId: string, repo = true, recorded = false): Promise<void> {
+   * stage is not left half released. With `repo` false the repository is left as it is. */
+  async function removeStage(at: Held, stageId: string, repo = true): Promise<void> {
     const { file } = at;
     const name = stageDirName(stageId);
     const dir = file.stages[stageId]?.dir;
     if (repo && file.kind === "git") {
       await assertRepository(at);
-      if (dir !== undefined && !recorded) await recordRegistration(at, stageId, at.run.child(name, dir));
+      if (dir !== undefined) await recordRegistration(at, stageId, at.run.child(name, dir));
       const registration = file.registrations[stageId];
       if (registration !== undefined) ownRegistration(at, stageId, registration);
     }
-    try { await at.run.remove(name, dir); } catch (error) {
-      if (dir !== undefined && !(error instanceof OwnedFsError)) deferStageRemoval(at, stageId, repo);
-      throw error;
-    }
+    await at.run.remove(name, dir);
     removalAbort.signal.throwIfAborted();
     // Written before the registration goes: a folder made at the name after a stop is then none the run made, whatever id it got.
     const entry = file.stages[stageId];
     if (entry?.dir !== undefined) {
       entry.ready = false;
       delete entry.dir;
-      delete entry.pendingRemoval;
+      delete entry.gitLfsPointerFiles;
       writeRunFile(at, file);
     }
     if (repo) await removeRegistration(at, stageId);
     removalAbort.signal.throwIfAborted();
     delete file.stages[stageId];
     writeRunFile(at, file);
-  }
-
-  /** After a stage's removal failed, say on a file another process still holds open, its row is marked for a later run of this same
-   * removal. Nothing is written into or beside the folder: the retry goes by the row and its directory ID, as every other cleanup does. */
-  function deferStageRemoval(at: Held, stageId: string, repo: boolean): void {
-    const entry = at.file.stages[stageId];
-    if (entry === undefined || removalAbort.signal.aborted) return;
-    if (entry.pendingRemoval === undefined) {
-      try {
-        entry.ready = false;
-        delete entry.gitLfsPointerFiles;
-        entry.pendingRemoval = { repo };
-        writeRunFile(at, at.file);
-      } catch (error) {
-        log.warn("a stage workspace that could not be removed is left for the next cleanup (run=%s, stage=%s): %s", at.file.runId, stageId, (error as Error).message);
-        return;
-      }
-    }
-    schedulePendingRemovals(at);
-  }
-
-  /** Queues the retry of each removal the record marks. A Git run's waits for a call that names its project; a retry that cannot go on
-   * ends, and the row is left for the next release, discard or sweep. */
-  function schedulePendingRemovals(seen: Held): void {
-    for (const [stageId, entry] of Object.entries(seen.file.stages)) {
-      const { pendingRemoval: pending, dir } = entry;
-      if (pending === undefined || dir === undefined) continue;
-      if (pending.repo && seen.file.kind === "git" && seen.live === undefined) continue;
-      removals.schedule(JSON.stringify([seen.runRoot, ownerOf(seen.file), stageId, dir]), () => serial(seen.file.runId, async () => {
-        if (disposed || seen.project.entryId(basename(seen.runRoot)) !== seen.run.id) return true;
-        const file = readRunFile(seen);
-        if (file === null || ownerOf(file) !== ownerOf(seen.file)) return true;
-        const row = file.stages[stageId];
-        if (row?.pendingRemoval === undefined || row.dir !== dir) return true;
-        await removeStage({ ...seen, file }, stageId, row.pendingRemoval.repo, true);
-        return true;
-      }).catch((error: unknown) => {
-        if (disposed) return true;
-        // The guard's answer, a folder or registration that is no longer the run's, ends the retry; a busy one is tried again.
-        log.warn("deferred stage workspace removal could not finish (run=%s, stage=%s): %s", seen.file.runId, stageId, (error as Error).message);
-        return error instanceof OwnedFsError;
-      }));
-    }
   }
 
   async function hasLfsPointers(scan: ReturnType<typeof gitIn>, held: OwnedDir, head: string, tracked: readonly string[], isCurrent: () => boolean): Promise<boolean> {
@@ -1581,7 +1529,6 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const selected = await options.removable?.().catch(() => undefined);
     for (const seen of recordedRuns().runs) {
       const { runId, itemId } = seen.file;
-      schedulePendingRemovals({ ...seen, ...liveOf(seen.file, projects?.get(runId)) });
       if (active.has(runId)) {
         // A run that goes on keeps its stages and its output; what a stop during a seeding left of the ignore matcher still goes.
         await serial(runId, async () => {
@@ -1610,22 +1557,13 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
   };
 
-  // Pending stage removals recorded before a restart are retried once the provider is up.
-  const startupHome = aveHome();
-  const startup = setTimeout(() => {
-    if (aveHome() !== startupHome) return;
-    for (const seen of recordedRuns().runs) schedulePendingRemovals(seen);
-  }, 0);
-  startup.unref();
   return {
     open, prepare, seal, integrate, openJoinFolder, release, discard, sweep,
-    /** Ends the retries. A removal under way commits no record change after it: release and discard reject with an AbortError, and
-     * prepare refuses with `workspace-unavailable`. */
+    /** A stage, integration-folder or registration removal under way commits no record change once it returns: release and discard
+     * reject with an AbortError, and prepare refuses with `workspace-unavailable`. Other record writes, such as a registration recorded
+     * before a removal, are not held back. */
     dispose() {
-      disposed = true;
       removalAbort.abort();
-      clearTimeout(startup);
-      removals.dispose();
     },
   };
 }

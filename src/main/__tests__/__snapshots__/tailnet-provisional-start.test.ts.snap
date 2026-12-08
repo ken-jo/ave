@@ -241,7 +241,6 @@ work-board/workflow/stage-workspaces.ts#removeRegistration: assertRepository(), 
 work-board/workflow/stage-workspaces.ts#removeStage: assertRepository(), recordRegistration(), at.run.remove(), removeRegistration()
 work-board/workflow/stage-workspaces.ts#repositoryMismatch: git.floorHolds(), commonDirOf().catch(), refStoreOf().catch()
 work-board/workflow/stage-workspaces.ts#scanLfsPointers: runScanGit()(), runScanGit()(), scan(), hasLfsPointers(), at.run.remove()
-work-board/workflow/stage-workspaces.ts#schedulePendingRemovals: removeStage()
 work-board/workflow/stage-workspaces.ts#seal: sealGit(), sealFolder()
 work-board/workflow/stage-workspaces.ts#sealFolder: listSeedFiles(), hashSeedFile()
 work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(), driversIn(), out(), out(), assertRepository(), out(), inStage(), assertRepository(), out(), out()
