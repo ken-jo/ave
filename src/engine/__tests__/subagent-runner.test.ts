@@ -448,7 +448,7 @@ describe("unattended sub-agent lifetime", () => {
 it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s relative tool calls", async lane => {
   const dir = mkdtempSync(join(tmpdir(), "ave-stage-cwd-"));
   const home = join(await realpath(dir), "home");
-  const stage = join(home, "worktrees", "project", "abcdefghijkl", "gather");
+  const stage = join(home, "worktrees", "board-7", "abcdefghijkl", "gather");
   const otherStage = join(stage, "..", "other");
   const defaultRoot = join(home, "workspace");
   for (const folder of [stage, otherStage, defaultRoot]) await mkdir(folder, { recursive: true });

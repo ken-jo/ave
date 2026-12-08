@@ -105,7 +105,8 @@ async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: Readonl
 }
 
 /** Stage workspaces under `<aveHome>/worktrees`: a git worktree per stage for a git project, a seeded plain folder otherwise. */
-export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}): StageWorkspaceProvider {
+export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}): StageWorkspaceProvider & { dispose(): void } {
+  const removalAbort = new AbortController();
   const git = options.git ?? createHostGit();
   const plainCeiling = options.plainCeiling === undefined ? undefined : realpathSync.native(options.plainCeiling);
   const sensitive = options.sensitive ?? ((path: string) => isSensitivePath(path, "read") !== null);
@@ -337,6 +338,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const found = ownRegistration(at, key, registration);
     if (found !== undefined) await found.worktrees.remove(found.name, registration.id);
     await dropAdminPin(at, key);
+    removalAbort.signal.throwIfAborted();
     delete at.file.registrations[key];
     writeRunFile(at, at.file);
   }
@@ -680,14 +682,17 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (registration !== undefined) ownRegistration(at, stageId, registration);
     }
     await at.run.remove(name, dir);
+    removalAbort.signal.throwIfAborted();
     // Written before the registration goes: a folder made at the name after a stop is then none the run made, whatever id it got.
     const entry = file.stages[stageId];
     if (entry?.dir !== undefined) {
       entry.ready = false;
       delete entry.dir;
+      delete entry.gitLfsPointerFiles;
       writeRunFile(at, file);
     }
     if (repo) await removeRegistration(at, stageId);
+    removalAbort.signal.throwIfAborted();
     delete file.stages[stageId];
     writeRunFile(at, file);
   }
@@ -1485,6 +1490,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (file.kind === "git") {
       if (repo && file.joinDir !== undefined) await recordRegistration(at, JOIN_DIR, at.run.child(JOIN_DIR, file.joinDir));
       await at.run.remove(JOIN_DIR, file.joinDir);
+      removalAbort.signal.throwIfAborted();
       if (file.joinDir !== undefined) {
         delete file.joinDir;
         writeRunFile(at, file);
@@ -1699,5 +1705,13 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
   };
 
-  return { open, prepare, seal, integrate, openJoinFolder, release, discard, sweep };
+  return {
+    open, prepare, seal, integrate, openJoinFolder, release, discard, sweep,
+    /** After disposal, a guarded removal commit is skipped when reached, and release and discard reject with an AbortError.
+     * If an awaited removal fails first, release and discard propagate the original filesystem error.
+     * Prepare preserves an existing refusal code and returns `workspace-unavailable` if stale-stage replacement fails. */
+    dispose() {
+      removalAbort.abort();
+    },
+  };
 }
