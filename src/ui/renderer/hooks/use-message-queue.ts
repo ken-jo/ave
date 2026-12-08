@@ -65,8 +65,8 @@ interface DrainInFlight {
   admitted: boolean;
   /** A trigger arrived while this send was in flight; a refusal replays it once. */
   latched: boolean;
-  /** A rising streaming edge arrived after the adapter call; it is this send's only if the send is accepted. */
-  unownedEdge: boolean;
+  /** A callback refresh or hold release arrived meanwhile: the wake-up at which main would have spent its held drain. */
+  woken: boolean;
   /** A done arrived meanwhile: `contingent` is paid only after acceptance, `durable` after either outcome. */
   after: "none" | "contingent" | "durable";
 }
@@ -194,22 +194,33 @@ export function useMessageQueue({
   }, []);
 
   const drain = useMemo(() => {
-    /** Run the owed drain if nothing blocks it. A trigger that arrives while a send is in flight is latched instead. */
-    function pump({ early = false }: { early?: boolean } = {}): void {
+    /** Run the owed drain if nothing blocks it. A trigger that arrives while a send is in flight is latched instead. `wake` marks
+     * main's drain wake-ups (callback refresh, hold release); only they replay a refused early payment. */
+    function pump({ early = false, wake = false }: { early?: boolean; wake?: boolean } = {}): void {
       const state = drainRef.current;
       if (state.phase === "in-flight") {
         state.latched = true;
+        if (wake) state.woken = true;
         return;
       }
       if (state.phase === "idle" || !liveRef.current) return;
-      if (chatSubmitBlockedRef.current || guideFlushInflightRef.current || foreignStartRef.current.active) return;
+      const handoff = guideFlushInflightRef.current;
+      // A wake-up while an older guide still owns its batch, with nothing pending behind it, spends the newer turn's debt (main
+      // consumes its held drain and finds nothing).
+      if (wake && handoff && state.gen !== handoff.gen && messageQueueStore.getPending().length === 0) {
+        drainRef.current = IDLE;
+        return;
+      }
+      // A refused early payment is replayed once, and only at a wake-up, never on a streaming edge or start settlement.
+      if (state.phase === "released" && !wake) return;
+      if (chatSubmitBlockedRef.current || handoff || foreignStartRef.current.active) return;
       const kind: DrainAttemptKind = state.phase === "released" ? "retry" : early || (state.phase === "owed" && state.early) ? "early" : "normal";
       drainRef.current = IDLE;
       start({
         kind,
         debt: state,
         ...(state.scope === "all" ? {} : { itemIds: state.scope }),
-        // Only an early payment returns its debt on refusal, and only once, so a refresh cannot loop on a refused send.
+        // Only an early payment returns its debt on refusal, and only once, so a wake-up cannot loop on a refused send.
         resume: kind === "early" ? { phase: "released", gen: state.gen, scope: state.scope } : IDLE,
       });
     }
@@ -233,7 +244,7 @@ export function useMessageQueue({
       const deliveryEpoch = ++queueDeliveryEpochRef.current;
       const flight: DrainInFlight = {
         phase: "in-flight", kind, resume, debt, turnGen: admissionGenRef.current, requests: new Set(), admitted: false, latched: false,
-        unownedEdge: false, after: "none",
+        woken: false, after: "none",
       };
       drainRef.current = flight;
       /** Another turn owns the surface or an automatic send would land under a blocker. */
@@ -334,10 +345,10 @@ export function useMessageQueue({
         pump();
         return;
       }
-      // The refused send started no turn, so a stream still running is someone else's start: wait for it to end or be admitted.
-      if (flight.unownedEdge && previousStreamingRef.current) foreignStartRef.current = { ...foreignStartRef.current, active: true };
       drainRef.current = flight.after === "durable" ? owedNow : flight.resume;
-      if (flight.after === "durable" || flight.latched) pump();
+      if (flight.after === "durable") pump();
+      // A refused early payment replays only a wake-up that arrived during it; other latched triggers do not retry it.
+      else if (flight.latched && (flight.kind !== "early" || flight.woken)) pump({ wake: flight.woken });
     }
 
     /** No adapter call was made: the debt stands unless a newer admission superseded it. */
@@ -366,11 +377,10 @@ export function useMessageQueue({
 
   useEffect(() => {
     if (streaming && !previousStreamingRef.current) {
-      // A launch that has not called its adapter cannot own the start. One that has may (its optimistic start) or may not (a send
-      // from outside while ours is in preflight); its settlement decides.
+      // Our own dispatched send's optimistic stream start is not a foreign turn; a launch that has not called its adapter yet
+      // cannot have started one.
       const state = drainRef.current;
-      if (state.phase === "in-flight" && state.requests.size > 0) state.unownedEdge = true;
-      else foreignStartRef.current = { ...foreignStartRef.current, active: true };
+      if (state.phase !== "in-flight" || state.requests.size === 0) foreignStartRef.current = { ...foreignStartRef.current, active: true };
       startQueueTurn();
     } else if (!streaming && previousStreamingRef.current && foreignStartRef.current.active) {
       foreignStartRef.current = { ...foreignStartRef.current, active: false };
@@ -605,7 +615,7 @@ export function useMessageQueue({
   // Hold release and a refreshed send callback are drain triggers; automatic sends use the latest committed callback.
   useEffect(() => {
     onAskRef.current = onAsk;
-    if (!chatSubmitBlocked) drain.pump();
+    if (!chatSubmitBlocked) drain.pump({ wake: true });
   }, [chatSubmitBlocked, onAsk, drain]);
 
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves
