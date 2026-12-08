@@ -4,6 +4,7 @@ import { type FileHandle, open } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { replaceStagedFile } from "../../lib/atomic-file.js";
+import { renameDirectorySyncOnce } from "../../lib/transient-fs-lock-retry.js";
 import { pinWindowsPaths, type WindowsPathFacts } from "../../shared/windows-path-facts.js";
 
 /**
@@ -35,6 +36,59 @@ export const isFolderId = (value: unknown, anchor?: string): value is FolderId =
 type OwnedFsReason = "moved" | "not-plain" | "exists" | "changed" | "no-id" | "no-link";
 export class OwnedFsError extends Error {
   constructor(readonly reason: OwnedFsReason, message: string) { super(message); this.name = "OwnedFsError"; }
+}
+
+/** Final removal takes place in the host-owned pin directory, away from the original name. */
+function retiredName(pin: Pin): string {
+  return `${pin.name}.retired`;
+}
+
+/** The host publishes this slot only after verifying the original and removing its contents. */
+function retiredFolder(expect: FolderId, pin: Pin): OwnedDir | undefined {
+  const name = retiredName(pin);
+  if (pin.dir.entryId(name) === undefined) return undefined;
+  const parts = ANCHORED.exec(expect);
+  if (parts === null) throw new OwnedFsError("changed", "the retired folder has no recorded anchor");
+  const [, id, marker, inode] = parts;
+  const folder = pin.dir.child(name, id);
+  if (folder === undefined || pin.dir.entryId(pin.name) !== id.slice(0, id.indexOf(":") + 1) + inode) {
+    throw new OwnedFsError("changed", "the retirement pin changed");
+  }
+  if (process.platform === "win32") {
+    const path = realpathSync.native(pin.dir.path);
+    const stat = stats(folder.path);
+    if (!realDir(stat) || windowsReparsePoint(pinWindowsPaths([join(path, name)])[0], stat)) {
+      throw new OwnedFsError("not-plain", "the retired folder is not a plain directory");
+    }
+  }
+  if (folder.entryId(marker) !== undefined && folder.mark(marker, pin) !== expect) {
+    throw new OwnedFsError("changed", "the retired folder's anchor changed");
+  }
+  return folder;
+}
+
+export function hasRetiredFolder(expect: FolderId, pin: Pin): boolean {
+  return retiredFolder(expect, pin) !== undefined;
+}
+
+function removeRetiredFolder(expect: FolderId, pin: RemovalPin): void {
+  const folder = retiredFolder(expect, pin);
+  if (folder === undefined) return;
+  const marker = ANCHORED.exec(expect)?.[2] as string;
+  const entries = folder.list();
+  if (entries.some(name => name !== marker && name !== pin.preserve)) {
+    throw new OwnedFsError("changed", "the retired folder contains unexpected entries");
+  }
+  if (pin.preserve !== undefined && entries.includes(pin.preserve)) {
+    folder.readFile(pin.preserve);
+    folder.check();
+    unlinkSync(join(folder.path, pin.preserve));
+  }
+  if (entries.includes(marker)) {
+    if (folder.mark(marker, pin) !== expect) throw new OwnedFsError("changed", "the retired folder's anchor changed");
+    unlinkSync(join(folder.path, marker));
+  }
+  if (!folder.removeSelfIfEmpty()) throw new OwnedFsError("changed", "the retired folder gained entries");
 }
 
 const stats = (path: string | Buffer): BigIntStats | undefined => lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -440,6 +494,11 @@ class Dir implements OwnedDir {
     signal?.throwIfAborted();
     const path = join(this.path, entryName(name));
     this.check();
+    if (expect !== undefined && pin !== undefined && hasRetiredFolder(expect, pin)) {
+      await this.retried(Buffer.from(join(pin.dir.path, retiredName(pin))), { own: () => pin.dir.check(), check: () => pin.dir.check() },
+        () => removeRetiredFolder(expect, pin), undefined, signal);
+      return;
+    }
     const stat = stats(path);
     if (stat === undefined) return;
     if (expect !== undefined && !isRecorded(path, stat, expect)) throw new OwnedFsError("changed", "the entry is not the one that was recorded");
@@ -549,31 +608,22 @@ class Dir implements OwnedDir {
       }
     }
     await this.retried(path, parent, () => {
-      level.check();
       if (anchor === undefined) {
+        level.check();
         rmdirSync(path);
         return;
       }
-      const marker = join(folder.path, anchor.name);
-      const preserve = anchor.pin.preserve;
-      const previous = preserve === undefined ? undefined : folder.readFile(preserve);
-      unlinkSync(marker);
-      try {
-        if (preserve !== undefined && previous !== undefined) unlinkSync(join(folder.path, preserve));
-        rmdirSync(path);
-      } catch (error) {
-        if (codeOf(error) !== "ENOENT") {
-          parent.check();
-          ownDirectory();
-          anchor.pin.dir.check();
-          linkSync(join(anchor.pin.dir.path, anchor.pin.name), marker);
-          if (preserve !== undefined && previous !== undefined && folder.entryId(preserve) === undefined) {
-            const { fd } = folder.createFile(preserve);
-            try { writeFileSync(fd, previous); } finally { closeSync(fd); }
-          }
+      const { pin } = anchor;
+      if (!hasRetiredFolder(anchor.id, pin)) {
+        level.check();
+        const name = retiredName(pin);
+        if (pin.dir.entryId(name) !== undefined) throw new OwnedFsError("exists", "the retirement slot is occupied");
+        if (folder.list().some(name => name !== anchor.name && name !== pin.preserve)) {
+          throw Object.assign(new Error("the folder gained entries during removal"), { code: "ENOTEMPTY" });
         }
-        throw error;
+        renameDirectorySyncOnce(folder.path, join(pin.dir.path, name));
       }
+      removeRetiredFolder(anchor.id, pin);
     }, undefined, signal);
   }
 

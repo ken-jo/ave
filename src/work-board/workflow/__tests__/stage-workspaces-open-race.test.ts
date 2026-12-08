@@ -6,7 +6,7 @@ import { aveHome } from "../../../shared/ave-home.js";
 import { createHostGit, type HostGit, HostGitError } from "../host-git.js";
 import type { OwnedDir } from "../owned-fs.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
-import { ADMIN_MARK, JOIN_DIR, OUT_DIR, RUN_FILE, runRootOf, runSlug, stagePinOf } from "../workspace-layout.js";
+import { ADMIN_MARK, JOIN_DIR, OUT_DIR, RUN_FILE, runBranch, runRootOf, runSlug, stagePinOf } from "../workspace-layout.js";
 import { removeLink, stageOf } from "./stage-fixtures.js";
 import { type GitFixture, type GitHandle, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
@@ -904,7 +904,7 @@ onWindows("a record edited to name an admin folder on another share or a device 
   }
 });
 
-it.each(["EXDEV", "EPERM", "ENOTSUP"])("a volume that gives a file no second name (%s) gets no workspace, and nothing of the attempt stays", async (code) => {
+it.each(["EXDEV", "EPERM", "ENOTSUP"])("a volume that gives a file no second name (%s) refuses preparation and preserves an unpinned registration", async (code) => {
   const fx = createFixture();
   try {
     const handle = fx.start();
@@ -918,12 +918,12 @@ it.each(["EXDEV", "EPERM", "ENOTSUP"])("a volume that gives a file no second nam
     const open = await handle.provider.open(handle.run, fx.repo);
     if (!open.ok) throw new Error("expected a workspace");
     const slug = basename(open.workspace.runRoot);
-    // Only a stage's registration is refused its pin: the stage goes, and its admin folder with it.
+    // The refused stage and its registration stay linked so a later call can verify them.
     between.unlinked = { ending: ".s1.pin", code };
     expect(await handle.provider.prepare(handle.run, stageOf("s1"), 1)).toEqual({ ok: false, code: "volume-unsupported" });
-    expect(existsSync(join(open.workspace.runRoot, "s1"))).toBe(false);
-    expect(readdirSync(join(fx.repo, ".git", "worktrees"))).toEqual([JOIN_DIR]);
-    expect(readdirSync(projectFolder).sort()).toEqual([slug, `${slug}.pin`, `${slug}._join.pin`].sort());
+    expect(existsSync(join(open.workspace.runRoot, "s1", ".git"))).toBe(true);
+    expect(listing(join(fx.repo, ".git", "worktrees"))).toEqual([JOIN_DIR, "s1"]);
+    expect(readdirSync(projectFolder).sort()).toEqual([slug, `${slug}.pin`, `${slug}._join.pin`, `${slug}.s1.stage.pin`].sort());
   } finally {
     between.unlinked = undefined;
     await fx.done();
@@ -938,17 +938,19 @@ const projectFolderOf = (fx: GitFixture, handle: GitHandle): string => {
 const listing = (path: string): string[] => existsSync(path) ? readdirSync(path).sort() : [];
 
 it.each([
-  ["refuses the pin alone, as a permission does, while it gives the probe one", { ending: ".pin", code: "EPERM", pinOnly: true }, "workspace-unavailable"],
-  ["refuses the integration worktree's pin", { ending: "._join.pin", code: "ENOTSUP" }, "volume-unsupported"],
-] as const)("an open on a volume that %s is refused, and nothing of the attempt stays", async (_, unlinked, code) => {
+  [{ ending: ".pin", code: "EPERM", pinOnly: true }, "workspace-unavailable", false],
+  [{ ending: "._join.pin", code: "ENOTSUP" }, "volume-unsupported", true],
+] as const)("refuses opening a workspace when pin publication fails ($1)", async (unlinked, code, retainsRegistration) => {
   const fx = createFixture();
   try {
     const handle = fx.start();
     between.unlinked = unlinked;
     expect(await handle.provider.open(handle.run, fx.repo)).toEqual({ ok: false, code });
-    expect(listing(projectFolderOf(fx, handle))).toEqual([]);
-    expect(listing(join(fx.repo, ".git", "worktrees"))).toEqual([]);
-    expect(fx.userGit(fx.repo, "for-each-ref", "--format=%(refname)", "refs/heads/ave")).toBe("");
+    const slug = runSlug(handle.run.itemId, handle.run.runId);
+    expect(listing(projectFolderOf(fx, handle))).toEqual(retainsRegistration ? [slug, `${slug}.pin`] : []);
+    expect(listing(join(fx.repo, ".git", "worktrees"))).toEqual(retainsRegistration ? [JOIN_DIR] : []);
+    expect(fx.userGit(fx.repo, "for-each-ref", "--format=%(refname)", "refs/heads/ave"))
+      .toBe(retainsRegistration ? `refs/heads/${runBranch(handle.run.runId)}` : "");
   } finally {
     between.unlinked = undefined;
     await fx.done();
@@ -1064,7 +1066,7 @@ it("a stop right before any write of a record leaves a run whose later release r
       const key = (path: string): string => resolve(path).toLowerCase();
       const admins = listing(join(fx.repo, ".git", "worktrees")).map(name => join(fx.repo, ".git", "worktrees", name))
         .filter(admin => existsSync(join(admin, "gitdir")) && key(readFileSync(join(admin, "gitdir"), "utf8").trim()).startsWith(key(runRoot) + sep));
-      const own = (path: string): boolean => key(path) === key(projectFolder) || (key(dirname(path)) === key(projectFolder) && basename(path).startsWith(`${slug}.`))
+      const own = (path: string): boolean => key(path) === key(projectFolder) || key(path).startsWith(`${key(join(projectFolder, slug))}.`)
         || [runRoot, ...admins].some(root => key(path) === key(root) || key(path).startsWith(key(root) + sep));
       between.gone = [];
       // As after a restart: a provider that knows nothing of the run finds it by its record.
