@@ -1,6 +1,6 @@
 import { isRecord } from "../shared/is-record.js";
 import { canonicalWorkflowJson } from "../shared/workflow-template-output.js";
-import { ISOLATION_UNPROVEN_REASONS, MAX_STAGE_TOOLCHAIN_ROOTS, STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS, type IsolationUnproven, type WorkflowRunRecord } from "../shared/workflow-template-types.js";
+import { GIT_LFS_SCAN_WARNING, ISOLATION_UNPROVEN_REASONS, MAX_STAGE_TOOLCHAIN_ROOTS, STAGE_TOOL_CALLS_REFUSED, WORKSPACE_REFUSALS, type IsolationUnproven, type WorkflowRunRecord } from "../shared/workflow-template-types.js";
 import { hasTemplateKeys, parseRequestedOutputDecl, isGraphHash, isStageId, isTemplateId, isTemplateVersion, isWorkspaceGlob, requireTemplate, WorkflowTemplateError } from "./template-graph.js";
 import { MAX_LANE_DENIALS_PER_STAGE } from "./workflow/run-budget.js";
 const STAGE_STATUSES = ["waiting", "running", "awaiting_gate", "passed", "failed", "cancelled", "rejected"];
@@ -21,7 +21,8 @@ function workspace(value: unknown, run: boolean): boolean {
   return optional(value, "baseCommit", v => text(v, 128)) && (run
     ? optional(value, "branch", v => text(v, 256)) && optional(value, "outputDir", text)
     : optional(value, "sealCommit", v => text(v, 128)) && optional(value, "manifest", files)
-      && optional(value, "gitLfsPointerFiles", flag => flag === true && value.kind === "git"));
+      && optional(value, "gitLfsPointerFiles", flag => flag === true && value.kind === "git")
+      && optional(value, "gitLfsScanWarning", warning => warning === GIT_LFS_SCAN_WARNING && value.kind === "git" && value.gitLfsPointerFiles === undefined));
 }
 function requestedOutput(value: unknown): boolean {
   if (!isRecord(value) || !isTemplateId(value.id) || !isRecord(value.decl) || typeof value.summary !== "string" || value.summary.length > 400 || typeof value.args !== "string" || Buffer.byteLength(value.args, "utf8") > 32 * 1024) return false;

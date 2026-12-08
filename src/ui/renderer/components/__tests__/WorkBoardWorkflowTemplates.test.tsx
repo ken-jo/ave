@@ -1,4 +1,4 @@
-import { STAGE_TOOL_CALLS_REFUSED } from "../../../../shared/workflow-template-types.js";
+import { GIT_LFS_SCAN_WARNING, STAGE_TOOL_CALLS_REFUSED } from "../../../../shared/workflow-template-types.js";
 import { useState } from "react";
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
@@ -479,6 +479,14 @@ it.each(["en", "ko"] as const)("renders the saved stage refusal reason in %s", a
   render(<WorkflowStageEvidence stageName={id => id}
     stage={{ stageId: "summarize", attempt: 1, status: "failed", failure: "error", failureReason: STAGE_TOOL_CALLS_REFUSED }} />);
   expect(screen.getByText(t(STAGE_TOOL_CALLS_REFUSED))).toBeVisible();
+});
+
+it.each(["en", "ko"] as const)("renders an LFS scan warning on a successful stage in %s", async locale => {
+  await loadLocaleMessages(locale);
+  setLocale(locale);
+  render(<WorkflowStageEvidence stageName={id => id}
+    stage={{ stageId: "summarize", attempt: 1, status: "passed", gitLfsScanWarning: GIT_LFS_SCAN_WARNING }} />);
+  expect(screen.getByText(t(GIT_LFS_SCAN_WARNING))).toBeVisible();
 });
 
 it.each(["en", "ko"] as const)("renders the isolation refusal and PATH folders in %s", async locale => {

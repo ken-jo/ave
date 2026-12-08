@@ -6,7 +6,7 @@ import { isSensitivePath } from "../../permissions/sensitive-paths.js";
 import { aveHome, getAveHomePrivacyFailure } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { canonicalWorkflowJson, resultHashOf } from "../../shared/workflow-template-output.js";
-import type { TemplateStage, WorkspaceRefusal as Refusal } from "../../shared/workflow-template-types.js";
+import { GIT_LFS_SCAN_WARNING, type StageWorkspace, type TemplateStage, type WorkspaceRefusal as Refusal } from "../../shared/workflow-template-types.js";
 import { isStageId } from "../template-graph.js";
 import { type NameReader, plainFolderIgnore, projectFoldsCase } from "./folder-ignore.js";
 import { createHostGit, type HostGit, HostGitError } from "./host-git.js";
@@ -658,20 +658,58 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     writeRunFile(at, file);
   }
 
-  async function hasLfsPointers(inStage: ReturnType<typeof gitIn>, held: OwnedDir, tracked: readonly string[], isCurrent: () => boolean): Promise<boolean> {
-    const args = ["check-attr", "--cached", "-z", "--stdin", "filter"];
+  async function hasLfsPointers(scan: ReturnType<typeof gitIn>, held: OwnedDir, head: string, tracked: readonly string[], isCurrent: () => boolean): Promise<boolean> {
+    const args = ["check-attr", "-z", "--stdin", `--source=${head}`, "filter"];
+    let found = false;
     for (const paths of chunked(tracked, 4096)) {
       if (!isCurrent()) return false;
-      const fields = answered(args, await inStage(args, { stdin: `${paths.join(NUL)}${NUL}`, exact: true })).split(NUL);
+      const fields = answered(args, await scan(args, { stdin: `${paths.join(NUL)}${NUL}`, exact: true })).split(NUL);
       if (fields.length !== paths.length * 3 + 1 || fields.at(-1) !== "") throw new Error("Git returned incomplete filter attributes");
       for (const [index, path] of paths.entries()) {
         if (!isCurrent()) return false;
         const field = index * 3;
         if (fields[field] !== path || fields[field + 1] !== "filter") throw new Error("Git returned unexpected filter attributes");
-        if (fields[field + 2] === "lfs" && await isLfsPointer(held, path)) return true;
+        if (!found && fields[field + 2] === "lfs" && await isLfsPointer(held, path)) found = true;
       }
     }
-    return false;
+    return found;
+  }
+
+  async function scanLfsPointers(at: Held, stageId: string, held: OwnedDir, isCurrent: () => boolean, checkoutHead?: string): Promise<Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning">> {
+    try {
+      const inStage = gitIn(at, stageId, held);
+      const headArgs = ["rev-parse", "--verify", END_OF_OPTIONS, "HEAD^{commit}"];
+      const head = checkoutHead ?? answered(headArgs, await inStage(headArgs)).trim();
+      const gitDir = at.live?.gitDir;
+      if (gitDir === undefined || at.file.repo === undefined || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) throw new Error("Git checkout commit could not be verified");
+      const objectDirectory = holdDir(gitDir, at.file.repo.id).existing("objects");
+      if (objectDirectory === undefined) throw new Error("Git object directory could not be verified");
+      // Git always consults info/attributes in its common directory. Give this scan its own metadata and share only the object store.
+      const scratch = at.run.makeTemp(".lfs-scan-");
+      try {
+        await gitOut(scratch.path, ["init", "--bare", "--template=", `--object-format=${head.length === 64 ? "sha256" : "sha1"}`], { isolated: true });
+        const emptyName = "empty-attributes";
+        scratch.writeFileAtomic(emptyName, "");
+        const scan: ReturnType<typeof gitIn> = async (args, call) => {
+          scratch.check();
+          objectDirectory.check();
+          held.check();
+          return git.run(held.path, args, {
+            ...call, requiresFloor: true, worktree: { gitDir: scratch.path, workTree: held.path },
+            committedAttributes: { emptyFile: join(scratch.path, emptyName), objectDirectory: objectDirectory.path },
+          });
+        };
+        const list = ["ls-tree", "-r", "--name-only", "-z", END_OF_OPTIONS, head];
+        const tracked = nul(answered(list, await scan(list, { exact: true })))
+          .filter(path => isRecordFilePath(path) && !sensitive(join(held.path, path)));
+        return await hasLfsPointers(scan, held, head, tracked, isCurrent) ? { gitLfsPointerFiles: true } : {};
+      } finally {
+        await at.run.remove(basename(scratch.path), scratch.id);
+      }
+    } catch {
+      // A missing or undecodable scan is unknown. The checkout is usable and the run carries a warning.
+      return { gitLfsScanWarning: GIT_LFS_SCAN_WARNING };
+    }
   }
 
   async function prepareGit(at: Held, stage: TemplateStage, held: OwnedDir, isCurrent: () => boolean): Promise<Refusal | null> {
@@ -696,22 +734,17 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const inStage = gitIn(at, stage.id, held);
       const tracked = nul(answered(["ls-files"], await inStage(["ls-files", "-z"], { exact: true })));
       held.check();
-      const visible: string[] = [];
       for (const path of tracked) {
         if (!isCurrent()) return "workspace-unavailable";
-        if (!sensitive(join(held.path, path))) {
-          if (isRecordFilePath(path)) visible.push(path);
-          continue;
-        }
+        if (!sensitive(join(held.path, path))) continue;
         const segments = path.split("/");
         await held.walk(segments.slice(0, -1))?.remove(segments.at(-1) as string);
       }
-      const gitLfsPointerFiles = await hasLfsPointers(inStage, held, visible, isCurrent);
       if (!isCurrent()) return "workspace-unavailable";
       const link = exactText(held.readFile(".git"));
       if (link === undefined) throw new Error("the stage folder has no worktree link");
       const entry = file.stages[stage.id];
-      if (entry) Object.assign(entry, { ready: true, base: head, link, ...(gitLfsPointerFiles && { gitLfsPointerFiles: true }) });
+      if (entry) Object.assign(entry, { ready: true, base: head, link });
       writeRunFile(at, file);
       return null;
     } catch (error) {
@@ -784,10 +817,19 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const { file } = found;
       const name = stageDirName(stage.id);
       const existing = file.stages[stage.id];
-      const ready = (dir: OwnedDir, entry: StageEntry) => ({ ok: true as const, workspace: {
-        root: dir.path, kind: file.kind, ...(entry.base !== undefined && { baseCommit: entry.base }),
-        ...(entry.gitLfsPointerFiles && { gitLfsPointerFiles: entry.gitLfsPointerFiles }),
-      } });
+      const ready = async (dir: OwnedDir, entry: StageEntry, checkoutHead?: string) => {
+        const lfs = file.kind === "git" ? await scanLfsPointers(found, stage.id, dir, isCurrent, checkoutHead) : {};
+        if (!isCurrent()) return unavailable;
+        dir.check();
+        if (entry.gitLfsPointerFiles !== lfs.gitLfsPointerFiles) {
+          if (lfs.gitLfsPointerFiles) entry.gitLfsPointerFiles = true;
+          else delete entry.gitLfsPointerFiles;
+          writeRunFile(found, file);
+        }
+        return { ok: true as const, workspace: {
+          root: dir.path, kind: file.kind, ...(entry.base !== undefined && { baseCommit: entry.base }), ...lfs,
+        } };
+      };
       let there: OwnedDir | undefined;
       if (existing?.ready === true && existing.dir !== undefined) {
         try { there = found.run.child(name, existing.dir); } catch { /* not the folder the record names: handled as a stale entry below */ }
@@ -832,7 +874,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (file.stages[stage.id] !== undefined) await removeStage(found, stage.id).catch(() => undefined);
         return { ok: false, code: refused ?? unavailable.code };
       }
-      return ready(held, entry);
+      const prepared = await ready(held, entry, entry.base);
+      if (!prepared.ok) await removeStage(found, stage.id).catch(() => undefined);
+      return prepared;
     });
   }
 

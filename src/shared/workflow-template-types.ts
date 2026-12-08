@@ -1,14 +1,16 @@
 /** Workspace refusals have matching reason codes in the catalogs. */
 export const WORKSPACE_REFUSALS = [
-  "workspace-unavailable", "home-boundary-unverified", "git-unavailable", "inputs-need-project", "seed-too-large", "seed-unreadable", "identity-missing", "volume-unsupported",
+  "workspace-unavailable", "home-boundary-unverified", "git-unavailable", "inputs-need-project", "seed-too-large", "seed-unreadable", "identity-missing", "volume-unsupported", "workspace-identity-changed",
 ] as const;
 export type WorkspaceRefusal = typeof WORKSPACE_REFUSALS[number];
+export const GIT_LFS_SCAN_WARNING = "workflowTemplates.gitLfsScanWarning";
 
 export interface StageWorkspace {
   root: string;
   kind: "git" | "folder";
   baseCommit?: string;
   gitLfsPointerFiles?: true;
+  gitLfsScanWarning?: typeof GIT_LFS_SCAN_WARNING;
 }
 
 export type TemplateDecisionActor = { who: string } & (

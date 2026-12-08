@@ -73,6 +73,7 @@ interface HostGitResult { code: number; stdout: string; stderr: string }
 interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
   refreshLaunch?: () => Promise<boolean>; canLaunch?: () => boolean;
   [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean; bytes?: boolean;
+  committedAttributes?: { emptyFile: string; objectDirectory: string };
   worktree?: { gitDir: string; workTree: string }; paths?: readonly string[]; requiresFloor?: boolean; deadline?: number }
 /** Bytes as the text they are and nothing else: no byte replaced, no leading mark dropped. Throws for bytes that are no text. */
 const STRICT_TEXT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -159,6 +160,12 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
   const teardownMs = options.teardownMs ?? GIT_TEARDOWN_MS;
 
   const launchEnv = (call: HostGitCall): NodeJS.ProcessEnv => {
+    if (call.committedAttributes) return {
+      ...isolated,
+      GIT_ATTR_NOSYSTEM: "1",
+      GIT_OBJECT_DIRECTORY: call.committedAttributes.objectDirectory,
+      GIT_NO_REPLACE_OBJECTS: "1",
+    };
     const chosen = call[WORKFLOW_PUSH] ? pushEnv : call.isolated === true ? isolated : env;
     return call.bytes === true ? byteLocaleEnv(chosen) : chosen;
   };
@@ -172,6 +179,7 @@ export function createHostGit(options: { env?: NodeJS.ProcessEnv; resolve?: Host
     checkDeadline(deadline);
     const config = call[WORKFLOW_PUSH] ? WORKFLOW_PUSH_CONFIG : HARDENED_CONFIG;
     const configArgs = [...config.flatMap(entry => ["-c", entry]), ...(call.drivers ?? [])];
+    if (call.committedAttributes) configArgs.push("-c", `core.attributesFile=${call.committedAttributes.emptyFile}`);
     const full = [
       ...call.worktree === undefined ? [] : [`--git-dir=${call.worktree.gitDir}`, `--work-tree=${call.worktree.workTree}`],
       ...args,
