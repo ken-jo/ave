@@ -290,6 +290,7 @@ export const en = {
   "reasonCodes.identity-missing": "The project's repository has no git user name and email, so this template run's work cannot be saved. Set them, then try again.",
   "reasonCodes.volume-unsupported": "Template run workspaces need a drive that supports hard links for the Ave home folder and the project's repository, so this template cannot run here.",
   "reasonCodes.workspace-identity-changed": "This stage's workspace is no longer the folder the run made, so it cannot be released for a retry. It was left as it is.",
+  "reasonCodes.workspace-binding-failed": "The stage could not start because its session could not be bound to its workspace.",
   "reasonCodes.outputs-unavailable": "A stage of this template asks for outputs, which template runs cannot make yet.",
   "reasonCodes.template-run-unavailable": "Template runs are not available right now.",
   "reasonCodes.stage-failed": "A workflow stage failed and needs review.",

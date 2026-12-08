@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
-import { isStageId } from "../template-graph.js";
+import { isStageId, PROJECT_HASH_ALPHABET } from "../../shared/stage-workspace-path.js";
 
 /** `<aveHome>/worktrees/<project>/<run>/<stage>`: one folder per stage. The `_` names are host-only and can never be stage ids. */
 export const WORKTREES_DIR = "worktrees";
@@ -22,8 +22,6 @@ export const IGNORE_PREFIX = "_ignore-";
 export const isIgnoreFolder = (name: string): boolean => name === "_ignore" || name.startsWith(IGNORE_PREFIX);
 
 const sha256 = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
-
-const PROJECT_HASH_ALPHABET = "abcdefghijklmnop";
 
 const projectPathKey = (root: string): string => root.replace(/\\/g, "/").replace(/\/+$/u, "");
 

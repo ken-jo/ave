@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isStageId } from "../shared/stage-workspace-path.js";
 import { canonicalWorkflowJson } from "../shared/workflow-template-output.js";
 import type { StageEnvelope, StageGenerationTool, RequestedOutputKind, RequestedOutputDecl, TemplateScope, TemplateGraph, TemplateStage, WorkflowTemplateDraftInput, WorkflowTemplateErrorCode, EnvelopeRefusal, StageInputDecl } from "../shared/workflow-template-types.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -7,6 +8,8 @@ import { hasOnlyKeys, isPlainRecord, isRecord } from "../shared/is-record.js";
 
 import type { EnvelopeToolRef, UnattendedQualification } from "../shared/workflow-template-types.js";
 import type { ToolEffectResolver } from "../permissions/tool-effect-evidence.js";
+
+export { isStageId };
 
 export class WorkflowTemplateError extends Error {
   constructor(readonly code: WorkflowTemplateErrorCode, message: string = code, readonly refusals?: EnvelopeRefusal[], readonly field?: string, readonly tool?: EnvelopeToolRef) { super(message); this.name = "WorkflowTemplateError"; }
@@ -17,7 +20,6 @@ export function requireTemplate(condition: unknown, code: WorkflowTemplateErrorC
 export function isTemplateId(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value); }
 export function isGraphHash(value: unknown): value is string { return typeof value === "string" && /^[a-f0-9]{64}$/.test(value); }
 export function isTemplateVersion(value: unknown): value is number { return Number.isSafeInteger(value) && (value as number) > 0; }
-export function isStageId(value: unknown): value is string { return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value); }
 export function isWorkspaceGlob(value: unknown): value is string { return typeof value === "string" && value.length > 0 && value.length <= 2048 && ![...value].some(character => character.charCodeAt(0) < 32) && !/^(?:[a-z]:|[/\\])/i.test(value) && !value.split(/[/\\]/).includes(".."); }
 function text(value: unknown, max: number): value is string { return typeof value === "string" && value.trim().length > 0 && value.length <= max; }
 export function hasTemplateKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {

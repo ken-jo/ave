@@ -1,9 +1,16 @@
 /** A template run's permission scope: the engine links each stage child with its stage and the run's lane, tells its end, and ends the
  * scope once, when the run is over. */
+import { mkdirSync, realpathSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { decidePermission } from "../../../permissions/decision-pipeline.js";
 import { registerRunSession, runGrantKeyOfSession, runSessionOf, __resetRunGrantsForTest } from "../../../permissions/run-grants.js";
 import { createRunScopeHooks } from "../../../permissions/run-scope.js";
+import { bindStageWorkspace, boundStageWorkspace, unbindStageWorkspace } from "../../../permissions/stage-workspace-binding.js";
 import { listSessionApprovals, lookupUserDecision, recordApproval, __resetSessionStoreForTest } from "../../../permissions/user-approval-store.js";
+import { aveHome } from "../../../shared/ave-home.js";
+import { createStageWorkspaceProvider } from "../stage-workspaces.js";
+import { legacyRunRootsOf, RUN_FILE } from "../workspace-layout.js";
 import { autoStageOf, runScopePermissions, stageOf } from "./stage-fixtures.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 import type { StageRunEngineDeps } from "../stage-run-engine.js";
@@ -199,9 +206,70 @@ it("rolls back a partially initialized run scope and preserves another run's ses
   }
 });
 
-it("records an interrupted stage when the workspace bind fails with sub-agents disabled", async () => {
+it("refuses to bind a stage when only unowned workspace folders can be found", async () => {
+  const stage = autoStageOf("a");
+  const openedBy = createStageWorkspaceProvider();
+  // A fresh provider has to locate the run from disk.
+  const prepare = vi.fn(createStageWorkspaceProvider().prepare);
+  const bind = vi.fn(bindStageWorkspace);
+  const decoys: string[] = [];
+  const h = await stageRunHarness({
+    workspace: {
+      open: async (run, projectRoot) => {
+        if (projectRoot === undefined) throw new Error("Expected a project root");
+        const opened = await openedBy.open(run, projectRoot);
+        if (!opened.ok) throw new Error(`Workspace open refused: ${opened.code}`);
+        const canonical = realpathSync.native(projectRoot);
+        const project = process.platform === "win32" ? canonical.toLowerCase() : canonical;
+        for (const root of legacyRunRootsOf(aveHome(), project, run.itemId, run.runId)) {
+          const decoy = join(root, stage.id);
+          mkdirSync(decoy, { recursive: true });
+          decoys.push(realpathSync.native(decoy));
+        }
+        renameSync(join(opened.workspace.runRoot, RUN_FILE), join(projectRoot, RUN_FILE));
+        return opened;
+      },
+      prepare,
+    },
+    workflow: { workspaceBinding: { bind, unbind: unbindStageWorkspace } },
+  });
+  try {
+    const version = await h.confirm([stage]);
+    const id = await h.addItem(version, h.dir);
+    await h.start(id, h.local(version, h.dir));
+
+    expect(decoys).toHaveLength(2);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await expect(prepare.mock.results[0]?.value).resolves.toEqual({ ok: false, code: "workspace-unavailable" });
+    expect(await h.stageRun(id, stage.id)).toMatchObject({ status: "failed", failureReason: "reasonCodes.workspace-unavailable" });
+    expect(h.children).toEqual([]);
+    expect(bind).not.toHaveBeenCalled();
+
+    const manager = runScopePermissions();
+    const sessionId = "ordinary-session";
+    for (const cwd of decoys) {
+      await manager.ensureProjectRulesLoaded(cwd);
+      const path = join(cwd, "notes.txt");
+      const checked = manager.checkDetailed("read_file", "builtin", "read", null, {
+        sessionId,
+        projectRulesCwd: cwd,
+        paths: [{ lexical: path, canonical: path, effect: "read" }],
+      });
+      expect(boundStageWorkspace(sessionId)).toBeUndefined();
+      expect(checked.pipelineRequest?.floor).toEqual({ code: "protected-path", reason: "application-home" });
+      if (!checked.pipelineRequest) throw new Error("Expected a permission request");
+      expect(decidePermission({ ...checked.pipelineRequest, mode: "default", headless: false }).outcome).toBe("ask-forced");
+      expect(decidePermission({ ...checked.pipelineRequest, mode: "default", headless: true }).outcome).toBe("deny");
+    }
+  } finally {
+    await h.cleanup();
+  }
+});
+
+it("reports the workspace bind failure and refuses to start the stage", async () => {
   const unbind = vi.fn();
-  const h = await stageRunHarness({ workflow: {
+  const script = vi.fn(() => ({ ok: true, summary: "worked", stopReason: "end_turn" as const }));
+  const h = await stageRunHarness({ script, workflow: {
     workspaceBinding: {
       bind: () => { throw new Error("Stage workspace disappeared"); },
       unbind,
@@ -212,8 +280,10 @@ it("records an interrupted stage when the workspace bind fails with sub-agents d
     const id = await h.addItem(version);
     await h.start(id, h.local(version));
     const [stage] = h.children;
-    expect(await h.stageRun(id, "a")).toMatchObject({ failure: "interrupted" });
-    expect(h.interrupts).toEqual([stage.sessionId]);
+    expect(await h.stageRun(id, "a")).toMatchObject({
+      status: "failed", failure: "error", failureReason: "reasonCodes.workspace-binding-failed",
+    });
+    expect(script).not.toHaveBeenCalled();
     expect(unbind).toHaveBeenCalledExactlyOnceWith(stage.sessionId);
   } finally {
     await h.cleanup();
