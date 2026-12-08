@@ -982,7 +982,19 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           return null;
         }
         const sealed: WorkItemStageRun = event.type === "seal_saved" && stage.workspace
-          ? { ...stage, workspace: { ...stage.workspace, sealCommit: event.sealCommit } }
+          ? {
+              ...stage,
+              ...(event.sealCommit !== undefined && { workspace: { ...stage.workspace, sealCommit: event.sealCommit } }),
+              ...(event.seedFailures?.length && { seedAttempts: [
+                ...(stage.seedAttempts ?? []).filter(entry => entry.attempt !== stage.attempt), {
+                  attempt: stage.attempt,
+                  failures: [
+                    ...(stage.seedAttempts?.find(entry => entry.attempt === stage.attempt)?.failures.filter(failure => failure.kind !== "output") ?? []),
+                    ...event.seedFailures,
+                  ],
+                },
+              ] }),
+            }
           : { ...stage, status: "failed", failure: "error" };
         return { ...current, stageRuns: current.stageRuns.map(run => run === stage ? sealed : run) };
       }
@@ -1075,7 +1087,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     }
     const record = written.run;
     if (!graph || state.finishing) {
-      if (seal && record.settled !== undefined) notifyItemChanged(state.itemId);
+      if (seal && (record.settled !== undefined || event.type === "seal_saved")) notifyItemChanged(state.itemId);
       return null;
     }
     let shown = false;
@@ -1156,8 +1168,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           .catch(() => undefined);
         return false;
       }
-      if (sealed.sealCommit !== undefined) {
-        const event = { type: "seal_saved", stageId, attempt: stage.attempt, sealCommit: sealed.sealCommit } as const;
+      if (sealed.sealCommit !== undefined || sealed.seedFailures?.length) {
+        const event = { type: "seal_saved", stageId, attempt: stage.attempt, sealCommit: sealed.sealCommit, seedFailures: sealed.seedFailures } as const;
         await enqueue(state, () => handle(state, event)).catch(() => undefined);
       }
       return true;

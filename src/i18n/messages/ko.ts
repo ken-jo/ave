@@ -7449,6 +7449,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowTemplates.seedFailure.ignore-changed": "경로가 더 이상 무시 대상이 아니거나 폴더에 추적 중인 파일이 있었습니다.",
   "workflowTemplates.seedFailure.materialization-failed": "파일이나 폴더를 안전하게 복사하거나 연결하지 못했습니다.",
   "workflowTemplates.seedFailure.cleanup-failed": "패턴 확인용 임시 폴더를 지우지 못했습니다.",
+  "workflowTemplates.seedFailure.seed-location-output-omitted": "원본 체크아웃에서 무시하는 경로의 결과물을 커밋에서 제외했습니다.",
   "workflowTemplates.stageBlock.envelope-missing": "이 단계에 실행 권한 범위가 없습니다. 새 템플릿 버전을 확정하세요.",
   "workflowTemplates.stageBlock.isolation-unproven": "이 단계의 격리를 확인하지 못했습니다.",
   "workflowTemplates.stageBlock.lane-unavailable": "예약 단계의 실행 정보와 템플릿 버전을 확인하지 못했습니다.",

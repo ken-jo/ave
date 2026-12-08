@@ -501,19 +501,24 @@ it("renders every stage workspace seed failure in Korean from its code, kind and
   setLocale("ko");
   const view = render(<WorkflowStageEvidence stageName={id => id} stage={{
     stageId: "gather", attempt: 1, status: "passed",
-    seedAttempts: [{ attempt: 1, failures: SEED_FAILURE_CODES.map((code, index) => ({
-      code, kind: index % 2 === 0 ? "copy" : "link", path: index === 2 ? null : `seed-${code}`,
-    })) }],
+    seedAttempts: [{ attempt: 1, failures: [
+      ...SEED_FAILURE_CODES.map((code, index) => ({
+        code, kind: index % 2 === 0 ? "copy" as const : "link" as const, path: index === 2 ? null : `seed-${code}`,
+      })),
+      { code: "seed-location-output-omitted", kind: "output", path: "reports/deliverable.md" },
+    ] }],
   }} />);
   const section = within(view.getByTestId("workflow-stage-seed-warnings"));
   expect(section.getByText(t("workflowTemplates.seedWarnings"))).toBeVisible();
   expect(t("workflowTemplates.seedWarnings")).toBe(messages.ko?.["workflowTemplates.seedWarnings"]);
-  for (const key of ["workflowTemplates.seedKind.copy", "workflowTemplates.seedKind.link", ...SEED_FAILURE_CODES.map(code => `workflowTemplates.seedFailure.${code}`)]) {
+  for (const key of ["workflowTemplates.seedKind.copy", "workflowTemplates.seedKind.link", ...SEED_FAILURE_CODES.map(code => `workflowTemplates.seedFailure.${code}`), "workflowTemplates.seedFailure.seed-location-output-omitted"]) {
     expect(messages.en[key], key).toBeTruthy();
     expect(messages.ko?.[key], key).toBeTruthy();
   }
   const rows = section.getAllByRole("listitem").filter(row => row.querySelector("ul") === null);
-  expect(rows).toHaveLength(SEED_FAILURE_CODES.length);
+  expect(rows).toHaveLength(SEED_FAILURE_CODES.length + 1);
+  expect(rows.at(-1)).toHaveTextContent("reports/deliverable.md");
+  expect(rows.at(-1)).toHaveTextContent(t("workflowTemplates.seedFailure.seed-location-output-omitted"));
   SEED_FAILURE_CODES.forEach((code, index) => {
     expect(rows[index]).toHaveTextContent(t(`workflowTemplates.seedFailure.${code}`));
     expect(rows[index]).toHaveTextContent(t(index % 2 === 0 ? "workflowTemplates.seedKind.copy" : "workflowTemplates.seedKind.link"));

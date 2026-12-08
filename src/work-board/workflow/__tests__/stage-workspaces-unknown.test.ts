@@ -18,9 +18,9 @@ it("thins only repeated read-only probes, and only on Windows", () => {
   expect(kept("exit 1 with stderr", "linux")).toEqual(list.filter(call => !call.startsWith("drivers #")));
   expect(kept("thrown", "linux")).toEqual(list);
   const commonDir = "rev-parse --path-format=absolute --git-common-dir";
-  expect(kept("thrown", "win32").filter(call => call.startsWith(commonDir))).toEqual([`${commonDir} #1`, `${commonDir} #23`]);
-  expect(kept("thrown", "win32").filter(call => call.startsWith("config --file"))).toHaveLength(23);
-  expect(kept("exit 1 with stderr", "win32").filter(call => call.startsWith("config --file"))).toEqual(["config --file * #1", "config --file * #23"]);
+  expect(kept("thrown", "win32").filter(call => call.startsWith(commonDir))).toEqual([`${commonDir} #1`, `${commonDir} #27`]);
+  expect(kept("thrown", "win32").filter(call => call.startsWith("config --file"))).toHaveLength(27);
+  expect(kept("exit 1 with stderr", "win32").filter(call => call.startsWith("config --file"))).toEqual(["config --file * #1", "config --file * #27"]);
   expect(kept("thrown", "win32").filter(call => !call.startsWith(commonDir))).toEqual(list.filter(call => !call.startsWith(commonDir)));
 });
 

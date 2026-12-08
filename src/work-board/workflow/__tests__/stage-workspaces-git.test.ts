@@ -3,6 +3,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { aveHome } from "../../../shared/ave-home.js";
 import { type HostGit, HostGitError } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
@@ -10,6 +11,7 @@ import { JOIN_DIR, RUN_FILE, runBranch } from "../workspace-layout.js";
 import { removeLink, removeTree, stageOf, writeUnder as write } from "./stage-fixtures.js";
 import { type GitFixture, gitFixture, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
+withSourceHostResources();
 let fx: GitFixture;
 let base: string;
 let repo: string;
@@ -516,10 +518,10 @@ describe("git stage workspaces", () => {
     write(root, "[n]ew.txt", "kept out\n");
     const seal = await sealed(handle, "s1");
     expect.soft(seal === undefined ? "no commit" : userGit(repo, "show", "--name-status", "--format=", seal)).toBe("A\tnew.txt");
-    const kinds = ["ls-files", "check-attr", "check-ignore", "--show-toplevel", "--git-common-dir", "--name-only"];
+    const kinds = ["ls-files", "check-attr", "check-ignore", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--name-only"];
     const names = calls.filter(({ args }) => !args.includes("--diff-filter=U") && kinds.some(kind => args.includes(kind)));
     expect.soft(names.filter(call => !call.exact).map(call => call.args.join(" "))).toEqual([]);
-    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "--show-toplevel", "--git-common-dir", "--name-only"]);
+    expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "check-ignore", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--name-only"]);
   });
 
   it.each([

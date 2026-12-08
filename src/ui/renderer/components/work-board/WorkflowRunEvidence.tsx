@@ -40,9 +40,9 @@ export function WorkflowStageEvidence({ stage, stageName, retry }: {
         const occurrence = (repeated.get(failure) ?? 0) + 1;
         repeated.set(failure, occurrence);
         return <li key={`${failure}:${occurrence}`}>
-          {t(`workflowTemplates.seedKind.${kind}`)}
-          {path !== null && <>{" · "}<code>{revealHiddenCharacters(path, { lineBreaks: true })}</code></>}
-          {" · "}{t(`workflowTemplates.seedFailure.${code}`)}
+          {kind !== "output" && <>{t(`workflowTemplates.seedKind.${kind}`)}{" · "}</>}
+          {path !== null && <><code>{revealHiddenCharacters(path, { lineBreaks: true })}</code>{" · "}</>}
+          {t(`workflowTemplates.seedFailure.${code}`)}
         </li>;
       })}</ul>
     </li>;

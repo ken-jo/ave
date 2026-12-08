@@ -7447,6 +7447,7 @@ export const en = {
   "workflowTemplates.seedFailure.ignore-changed": "The path was no longer ignored, or the folder held tracked files.",
   "workflowTemplates.seedFailure.materialization-failed": "The file or folder could not be safely copied or linked.",
   "workflowTemplates.seedFailure.cleanup-failed": "The temporary matching folder could not be removed.",
+  "workflowTemplates.seedFailure.seed-location-output-omitted": "Output omitted because the source checkout ignores this location.",
   "workflowTemplates.stageBlock.envelope-missing": "This stage has no capability envelope. Confirm a new template version.",
   "workflowTemplates.stageBlock.isolation-unproven": "Isolation could not be verified for this stage.",
   "workflowTemplates.stageBlock.lane-unavailable": "This scheduled stage could not verify its run and template version.",

@@ -15,8 +15,9 @@ import type { JoinConflict } from "./shipped-shapes.js";
 import type { RemovedRunProject, RunRef, StageWorkspaceProvider, WORKSPACE_REFUSALS } from "./stage-workspace.js";
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
 import { isRecordFilePath, isSeedEvidence, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type SeedEvidence, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
+import { maskWorkflowText } from "./run-read-projection.js";
 import { stageWorktreeChanges } from "./worktree-seal.js";
-import { seedGitWorktree, type WorktreeSeedPatterns } from "./worktree-seed.js";
+import { gitNameConfig, readGitNameRules, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
@@ -636,6 +637,30 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     writeRunFile(at, file);
   }
 
+  async function sourceGitIn(at: Held): Promise<SourceGit> {
+    await assertRepository(at);
+    const root = at.live?.root;
+    const common = at.live?.gitDir;
+    const source = at.file.project;
+    if (root === undefined || common === undefined || source === undefined) throw new Error("The worktree source is unavailable");
+    const exact = { exact: true, requiresFloor: true };
+    const found = await git.run(root, ["rev-parse", "--path-format=absolute", "--show-prefix", "--absolute-git-dir", "--git-common-dir"], exact);
+    const match = /^\n([^\n]+)\n([^\n]+)\n$/u.exec(found.stdout);
+    if (found.code !== 0 || found.stderr !== "" || match === null ||
+        !samePath(realpathSync.native(match[2]), common)) throw new Error("The source Git checkout could not be verified");
+    const gitDir = realpathSync.native(match[1]);
+    const gitDirId = realDirId(gitDir);
+    const check = (): boolean => gitDirId !== undefined && realDirId(gitDir) === gitDirId
+      && realDirId(root) === source.id && isHostWorkspaceConsumable(root);
+    return async (args, call) => {
+      const result = await git.run(root, args, {
+        ...call, requiresFloor: true, worktree: { gitDir, workTree: root }, canLaunch: check,
+      });
+      if (!check()) throw new Error("The source Git checkout changed");
+      return result;
+    };
+  }
+
   async function prepareGit(at: Held, stage: TemplateStage, held: OwnedDir, isCurrent: () => boolean): Promise<Refusal | null> {
     const { file } = at;
     const root = at.live?.root;
@@ -664,12 +689,14 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         await held.walk(segments.slice(0, -1))?.remove(segments.at(-1) as string);
       }
       if (!isCurrent()) return "workspace-unavailable";
+      const sourceGit = await sourceGitIn(at);
+      const nameRules = await readGitNameRules(sourceGit);
       let seeds: Awaited<ReturnType<typeof seedGitWorktree>> | undefined;
       const patterns = options.seedPatterns?.();
       if (patterns?.worktreeIncludeFiles?.length || patterns?.worktreeSymlinkFolders?.length) {
         const source = file.project;
         if (source === undefined) throw new Error("the stage worktree has no source project");
-        seeds = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, tracked, patterns, () => {
+        seeds = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, sourceGit, nameRules, tracked, patterns, () => {
           if (!isCurrent() || realDirId(root) !== source.id || !isHostWorkspaceConsumable(root)) {
             throw new Error("the stage worktree source is no longer available");
           }
@@ -683,7 +710,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (entry) Object.assign(entry, {
         ready: true, base: head, link,
         ...(seeds?.failures.length && { seedFailures: seeds.failures }),
-        seedEvidence: { entries: seeds?.entries ?? [] } satisfies SeedEvidence,
+        seedEvidence: { entries: seeds?.entries ?? [], nameRules } satisfies SeedEvidence,
       });
       writeRunFile(at, file);
       return null;
@@ -810,7 +837,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     });
   }
 
-  async function sealGit(run: RunRef, at: Held, stageId: string, entry: StageEntry, stage: OwnedDir, evidence: SeedEvidence): Promise<{ ok: true; sealCommit?: string } | { ok: false; code: Refusal }> {
+  async function sealGit(run: RunRef, at: Held, stageId: string, entry: StageEntry, stage: OwnedDir, evidence: SeedEvidence): ReturnType<StageWorkspaceProvider["seal"]> {
     const root = at.live?.root;
     const dir = stage.path;
     // The worktree link decides which repository the host's git writes to; a changed one is not followed.
@@ -820,7 +847,15 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const drivers = (await driversIn(at, stageId, stage)).config;
     const inStage = gitIn(at, stageId, stage);
     const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
-    await stageWorktreeChanges(stage, evidence, (args, call) => out(args, { ...call, drivers }));
+    const sourceGit = await sourceGitIn(at);
+    const nameConfig = gitNameConfig(evidence.nameRules ?? await readGitNameRules(sourceGit));
+    const failures = await stageWorktreeChanges(stage, evidence, (args, call) => out(args, { ...call, drivers }),
+      (args, call) => sourceGit(args, { ...call, drivers: nameConfig }));
+    if (failures.length) {
+      entry.sealWarnings = failures.map(failure => ({
+        ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path),
+      }));
+    }
     // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
     const staged = nul(await out(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"], { drivers, exact: true }));
     for (const paths of chunked(staged.filter(path => sensitive(join(dir, path))))) {
@@ -834,10 +869,13 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       await out(["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", `Stage ${stageId}\n\n${trailers(run, stageId)}`], { drivers });
     }
     const head = (await out(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
-    return head === entry.base ? { ok: true } : { ok: true, sealCommit: head };
+    return {
+      ok: true, ...(head !== entry.base && { sealCommit: head }),
+      ...(entry.sealWarnings !== undefined && { seedFailures: entry.sealWarnings }),
+    };
   }
 
-  async function sealFolder(entry: StageEntry, stage: OwnedDir): Promise<{ ok: true } | { ok: false; code: Refusal }> {
+  async function sealFolder(entry: StageEntry, stage: OwnedDir): ReturnType<StageWorkspaceProvider["seal"]> {
     const listed = await listSeedFiles(stage.path, entry.outputs ?? ["**"], seedRules());
     if (!listed.ok) return listed;
     // A name the record cannot hold as a file's path would be hashed under another spelling and then make the whole record unreadable.
@@ -861,9 +899,12 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const evidence = entry.seedEvidence === undefined ? { entries: [] } : entry.seedEvidence;
       if (!isSeedEvidence(evidence)) return { ok: false as const, code: "seed-unreadable" as const };
       // One seal per attempt: a repeated call returns it without another snapshot.
-      if (entry.sealed === true) return { ok: true as const, ...(entry.sealCommit !== undefined ? { sealCommit: entry.sealCommit } : {}) };
+      if (entry.sealed === true) return {
+        ok: true as const, ...(entry.sealCommit !== undefined && { sealCommit: entry.sealCommit }),
+        ...(entry.sealWarnings !== undefined && { seedFailures: entry.sealWarnings }),
+      };
       try {
-        const sealed: { ok: true; sealCommit?: string } | { ok: false; code: Refusal } = found.file.kind === "git" ? await sealGit(run, found, stageId, entry, held, evidence) : await sealFolder(entry, held);
+        const sealed = found.file.kind === "git" ? await sealGit(run, found, stageId, entry, held, evidence) : await sealFolder(entry, held);
         if (!sealed.ok) return sealed;
         entry.sealed = true;
         if (sealed.sealCommit !== undefined) entry.sealCommit = sealed.sealCommit;

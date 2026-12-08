@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { type HostGit, HostGitError } from "../host-git.js";
 import { RUN_FILE } from "../workspace-layout.js";
 import { stageOf, writeUnder as write } from "./stage-fixtures.js";
@@ -85,6 +86,7 @@ const discardAndSweep: Lifecycle = async (fx, git, stop) => {
 
 const LIFECYCLES = { "git run": gitRun, "folder in a repository": folderInRepo, "discard and sweep": discardAndSweep } as const;
 type LifecycleName = keyof typeof LIFECYCLES;
+withSourceHostResources();
 const copyFixture = seedGitFixtures();
 
 /** Runs `name` on a fixture of its own, with git failing the call `fails` names in the way `kind` says. */
@@ -167,6 +169,8 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "add -A --pathspec-from-file=- #1",
     "add -A --pathspec-from-file=- #2",
     "check-attr -z --stdin #1",
+    "check-ignore --no-index --stdin #1",
+    "check-ignore --no-index --stdin #2",
     "commit -q --no-verify #1",
     "commit -q --no-verify #2",
     "config --file * #1",
@@ -185,6 +189,10 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "config --file * #21",
     "config --file * #22",
     "config --file * #23",
+    "config --file * #24",
+    "config --file * #25",
+    "config --file * #26",
+    "config --file * #27",
     "config --file * #3",
     "config --file * #4",
     "config --file * #5",
@@ -198,8 +206,14 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "config --get user.name #1",
     "config --get user.name #2",
     "config --get user.name #3",
+    "config --type=bool --get #1",
+    "config --type=bool --get #2",
+    "config --type=bool --get #3",
+    "config --type=bool --get #4",
     "diff --cached --name-only #1",
     "diff --cached --name-only #2",
+    "diff --cached --name-only #3",
+    "diff --cached --name-only #4",
     "diff --cached --quiet #1",
     "diff --cached --quiet #2",
     "diff --name-only -z #1",
@@ -244,6 +258,10 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "rev-parse --path-format=absolute --git-common-dir #21",
     "rev-parse --path-format=absolute --git-common-dir #22",
     "rev-parse --path-format=absolute --git-common-dir #23",
+    "rev-parse --path-format=absolute --git-common-dir #24",
+    "rev-parse --path-format=absolute --git-common-dir #25",
+    "rev-parse --path-format=absolute --git-common-dir #26",
+    "rev-parse --path-format=absolute --git-common-dir #27",
     "rev-parse --path-format=absolute --git-common-dir #3",
     "rev-parse --path-format=absolute --git-common-dir #4",
     "rev-parse --path-format=absolute --git-common-dir #5",
@@ -251,6 +269,10 @@ export const CALLS: Record<LifecycleName, readonly string[]> = {
     "rev-parse --path-format=absolute --git-common-dir #7",
     "rev-parse --path-format=absolute --git-common-dir #8",
     "rev-parse --path-format=absolute --git-common-dir #9",
+    "rev-parse --path-format=absolute --show-prefix #1",
+    "rev-parse --path-format=absolute --show-prefix #2",
+    "rev-parse --path-format=absolute --show-prefix #3",
+    "rev-parse --path-format=absolute --show-prefix #4",
     "rev-parse --show-toplevel #1",
     "rev-parse --verify --end-of-options #1",
     "rev-parse --verify --end-of-options #2",

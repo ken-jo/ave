@@ -1,8 +1,10 @@
-import { type BigIntStats, lstatSync, realpathSync } from "node:fs";
-import { basename, join } from "node:path";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
-import { type NodeId, nodeIdOf, type OwnedDir } from "./owned-fs.js";
+import type { NodeId, OwnedDir } from "./owned-fs.js";
 import { isRecordFilePath, type SeedEvidence, type SeedIdentity } from "./workspace-record.js";
+import type { SourceGit } from "./worktree-seed.js";
 
 const PATHSPEC_FILE = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 const DIFF_PATHS = ["--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"];
@@ -15,79 +17,85 @@ function gitPaths(output: string): string[] {
   return output.slice(0, -1).split("\0");
 }
 
-interface SeedLocations {
-  foldsCase: boolean;
-  names: Map<string, SeedIdentity["kind"]>;
-  byLiveId?: Map<NodeId, string[]>;
-}
-
-function seedKindAt(parent: string, name: string, stat: BigIntStats | undefined, locations: SeedLocations | undefined): SeedIdentity["kind"] | undefined {
-  const exact = locations?.names.get(name);
-  if (exact !== undefined || !locations?.foldsCase || stat === undefined) return exact;
-  // Let the filesystem resolve the recorded spelling, including its own Unicode rules.
-  if (locations.byLiveId === undefined) {
-    locations.byLiveId = new Map();
-    for (const leaf of locations.names.keys()) {
-      const id = nodeIdOf(join(parent, leaf));
-      if (id === undefined) continue;
-      const names = locations.byLiveId.get(id) ?? [];
-      names.push(leaf);
-      locations.byLiveId.set(id, names);
-    }
+async function sourceIgnored(paths: ReadonlySet<string>, git: SourceGit): Promise<Set<string>> {
+  // The relative prefix prevents a leading colon in a filename from becoming pathspec magic.
+  const stdin = [...paths].map(path => `./${path}\0`).join("");
+  const { code, stdout, stderr } = await git(["check-ignore", "--no-index", "--stdin", "-z", "--verbose", "--non-matching"], { stdin, exact: true });
+  const fields = gitPaths(stdout);
+  if ((code !== 0 && code !== 1) || stderr !== "" || fields.length !== paths.size * 4) {
+    throw new Error("The source ignore check could not be verified");
   }
-  const names = locations.byLiveId.get(`${stat.dev}:${stat.ino}`);
-  if (names === undefined) return undefined;
-  if (stat.isDirectory() || stat.nlink === 1n) return locations.names.get(names[0]);
-  // Distinct hard links can share an ID. Resolve their actual names without following symbolic links.
-  if (stat.isSymbolicLink()) throw new Error("The worktree seed location matches a multiply linked symbolic link");
-  const spelling = basename(realpathSync.native(join(parent, name)));
-  const leaf = names.find(candidate => basename(realpathSync.native(join(parent, candidate))) === spelling);
-  return leaf === undefined ? undefined : locations.names.get(leaf);
+  const ignored = new Set<string>();
+  const remaining = new Set(paths);
+  let matched = false;
+  for (let i = 0; i < fields.length; i += 4) {
+    const [file, line, pattern, input] = fields.slice(i, i + 4);
+    const path = input.slice(2);
+    if (!input.startsWith("./") || !remaining.delete(path) ||
+        (pattern === "" ? file !== "" || line !== "" : file === "" || !/^[1-9]\d*$/u.test(line))) {
+      throw new Error("The source ignore response does not match its inputs");
+    }
+    if (pattern !== "") matched = true;
+    if (pattern !== "" && !pattern.startsWith("!")) ignored.add(path);
+  }
+  if (matched !== (code === 0)) throw new Error("The source ignore status does not match its response");
+  return ignored;
 }
 
-/** Check each level before traversing it so neither seed check follows a directory link. */
-function isSeedPath(stage: OwnedDir, path: string, seeds: ReadonlySet<string>, links: ReadonlySet<string>, locations: ReadonlyMap<NodeId, SeedLocations>): boolean {
+/** Read identities without traversing symlinks or junctions. */
+function pathIds(stage: OwnedDir, path: string): { id: NodeId; leaf: boolean }[] {
   const parts = path.replace(/\/$/u, "").split("/");
   if (parts.some(part => part === "" || part === "." || part === "..") ||
       (process.platform === "win32" && !isRecordFilePath(parts.join("/")))) throw new Error("Invalid Git status path");
+  const ids: { id: NodeId; leaf: boolean }[] = [];
   let current = stage.path;
-  let parentId = stage.id;
   for (const [index, part] of parts.entries()) {
-    const next = join(current, part);
-    const stat = lstatSync(next, { bigint: true, throwIfNoEntry: false });
-    const last = index === parts.length - 1;
-    const id = stat === undefined ? undefined : `${stat.dev}:${stat.ino}`;
-    if (id !== undefined && (links.has(id) || (last && seeds.has(id)))) return true;
-    const kind = seedKindAt(current, part, stat, locations.get(parentId));
-    if (kind === "link" || (last && kind === "copy")) return true;
-    if (id === undefined || !stat?.isDirectory()) return false;
-    current = next;
-    parentId = id;
+    current = join(current, part);
+    const stat = lstatSync(current, { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined) break;
+    ids.push({ id: `${stat.dev}:${stat.ino}`, leaf: index === parts.length - 1 });
+    if (!stat.isDirectory()) break;
   }
-  return false;
+  return ids;
 }
 
-export async function stageWorktreeChanges(stage: OwnedDir, evidence: SeedEvidence, git: GitOutput): Promise<void> {
-  const seeds = new Set(evidence.entries.map(seed => seed.id));
-  const links = new Set(evidence.entries.filter(seed => seed.kind === "link").map(seed => seed.id));
-  const locations = new Map<NodeId, SeedLocations>();
-  for (const seed of evidence.entries) {
-    const parent = locations.get(seed.parentId) ?? { foldsCase: seed.foldsCase, names: new Map() };
-    if (parent.foldsCase !== seed.foldsCase) throw new Error("Conflicting worktree name rules for a seed parent");
-    parent.names.set(basename(seed.path), seed.kind);
-    locations.set(seed.parentId, parent);
-  }
-  const isSeed = (path: string): boolean => isSeedPath(stage, path, seeds, links, locations);
+const seedPath = (seed: SeedIdentity): string => seed.kind === "link" ? `${seed.path}/` : seed.path;
+
+export async function stageWorktreeChanges(stage: OwnedDir, evidence: SeedEvidence, git: GitOutput, sourceGit: SourceGit): Promise<WorktreeSeedFailure[]> {
+  const seeds = new Map(evidence.entries.map(seed => [seed.id, seed.kind]));
   // Enumerate worktree changes without staging them. NUL delimiters preserve Git's exact path spelling.
   const candidates = gitPaths(await git(["ls-files", "--others", "--modified", "--deleted", "--exclude-standard", "--deduplicate", "-z"], { exact: true }));
   const deleted = new Set(gitPaths(await git(["diff-files", "--diff-filter=D", ...DIFF_PATHS], { exact: true })));
-  const staged = seeds.size === 0 ? [] : gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true }));
+  const staged = gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true }));
+  const paths = new Set([...candidates, ...staged]);
+  const ignored = await sourceIgnored(new Set([...paths, ...evidence.entries.map(seedPath)]), sourceGit);
   stage.check();
-  const reset = staged.filter(isSeed);
+
+  // Git can report a different Unicode spelling without matching it on stdin.
+  // Resolve aliases only for seed locations Git still confirms are ignored.
+  const ignoredLocations = new Set<NodeId>();
+  for (const seed of evidence.entries) {
+    if (!ignored.has(seedPath(seed))) continue;
+    const entry = pathIds(stage, seed.path).at(-1);
+    if (entry?.leaf) ignoredLocations.add(entry.id);
+  }
+  const excluded = new Set<string>();
+  const failures: WorktreeSeedFailure[] = [];
+  for (const path of paths) {
+    const ids = pathIds(stage, path);
+    const isSeed = ids.some(({ id, leaf }) => seeds.get(id) === "link" || (leaf && seeds.has(id)));
+    if (isSeed) {
+      excluded.add(path);
+    } else if (ignored.has(path) || ids.some(({ id }) => ignoredLocations.has(id))) {
+      excluded.add(path);
+      failures.push({ kind: "output", code: "seed-location-output-omitted", path });
+    }
+  }
+  const reset = staged.filter(path => excluded.has(path));
   const remove: string[] = [];
   const add: string[] = [];
   for (const path of candidates) {
-    if (isSeed(path)) continue;
+    if (excluded.has(path)) continue;
     if (deleted.has(path)) remove.push(path);
     else add.push(path);
   }
@@ -95,4 +103,5 @@ export async function stageWorktreeChanges(stage: OwnedDir, evidence: SeedEviden
   // A deleted file may have become a directory. Remove its exact index entry without recursively adding that directory.
   if (remove.length) await git(["update-index", "--force-remove", "-z", "--stdin"], { stdin: remove.map(path => `${path}\0`).join("") });
   if (add.length) await git(["add", "-A", ...PATHSPEC_FILE], { stdin: literalSpecs(add) });
+  return failures;
 }

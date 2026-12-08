@@ -1,9 +1,9 @@
 import { basename, join } from "node:path";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
-import { holdDir, type NodeId, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
+import { holdDir, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
 import { IGNORE_PREFIX } from "./workspace-layout.js";
-import { isRecordFilePath, type SeedIdentity } from "./workspace-record.js";
+import { type GitNameRules, isRecordFilePath, type SeedIdentity } from "./workspace-record.js";
 import { copySeedFiles } from "./workspace-seed.js";
 
 export interface WorktreeSeedPatterns {
@@ -72,42 +72,36 @@ function linkFolders(candidates: readonly string[], ignored: readonly string[], 
   return folders.filter(folder => !containingFolder(folder, selected));
 }
 
-/** Probe the actual destination parent, including filesystems with a per-directory case rule. */
-function probeCaseFolding(parent: OwnedDir): boolean {
-  const probe = parent.makeTemp(".case-");
-  let alternate: NodeId | undefined;
-  let removed: boolean;
-  try {
-    alternate = parent.entryId(basename(probe.path).toUpperCase());
-  } finally {
-    removed = probe.removeSelfIfEmpty();
+export type SourceGit = (args: readonly string[], call?: Parameters<GitRun>[2]) => ReturnType<GitRun>;
+
+export async function readGitNameRules(git: SourceGit): Promise<GitNameRules> {
+  async function flag(key: string): Promise<boolean> {
+    const { code, stdout, stderr } = await git(["config", "--type=bool", "--get", key], { exact: true });
+    if (stderr === "" && code === 1 && stdout === "") return false;
+    if (stderr !== "" || code !== 0 || (stdout !== "true\n" && stdout !== "false\n")) {
+      throw new Error("Git name rules could not be verified");
+    }
+    return stdout === "true\n";
   }
-  if (!removed) throw new Error("The worktree name probe could not be removed");
-  if (alternate !== undefined && alternate !== probe.id) throw new Error("The worktree name probe is ambiguous");
-  return alternate === probe.id;
+  return { ignoreCase: await flag("core.ignorecase"), precomposeUnicode: await flag("core.precomposeUnicode") };
+}
+
+export function gitNameConfig(rules: GitNameRules): string[] {
+  return ["-c", `core.ignorecase=${rules.ignoreCase}`, "-c", `core.precomposeUnicode=${rules.precomposeUnicode}`];
 }
 
 // Portions adapted from microsoft/vscode extensions/git/src/repository.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
 // Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/shared/worktreeIsolation.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
 export async function seedGitWorktree(
-  source: SourceRoot, target: OwnedDir, run: OwnedDir, git: HostGit, tracked: readonly string[],
+  source: SourceRoot, target: OwnedDir, run: OwnedDir, git: HostGit, sourceGit: SourceGit, nameRules: GitNameRules, tracked: readonly string[],
   patterns: WorktreeSeedPatterns, check: () => void,
 ): Promise<{ failures: WorktreeSeedFailure[]; entries: SeedIdentity[] }> {
   const failures: WorktreeSeedFailure[] = [];
   const entries: SeedIdentity[] = [];
-  const caseRules = new Map<NodeId, boolean>();
-  const locationOf = (parent: OwnedDir): Pick<SeedIdentity, "parentId" | "foldsCase"> => {
-    let foldsCase = caseRules.get(parent.id);
-    if (foldsCase === undefined) {
-      foldsCase = probeCaseFolding(parent);
-      caseRules.set(parent.id, foldsCase);
-    }
-    return { parentId: parent.id, foldsCase };
-  };
   let evidenceIncomplete = false;
   const linked = new Set<string>();
-  async function seed(kind: WorktreeSeedFailure["kind"], configured: readonly string[]): Promise<void> {
-    const warn = (code: WorktreeSeedFailure["code"], path: string | null = null): void => {
+  async function seed(kind: SeedIdentity["kind"], configured: readonly string[]): Promise<void> {
+    const warn = (code: Exclude<WorktreeSeedFailure["code"], "seed-location-output-omitted">, path: string | null = null): void => {
       if (path === null && failures.some(failure => failure.kind === kind && failure.code === code && failure.path === null)) return;
       failures.push({ kind, code, path });
     };
@@ -118,7 +112,8 @@ export async function seedGitWorktree(
 
     const read = async (cwd: string, args: readonly string[], options?: Parameters<GitRun>[2], noMatch = false): Promise<string[]> => {
       check();
-      const result = await git.run(cwd, args, { ...options, exact: true, requiresFloor: true });
+      const call = { ...options, exact: true, requiresFloor: true, drivers: [...gitNameConfig(nameRules), ...options?.drivers ?? []] };
+      const result = cwd === source.path ? await sourceGit(args, call) : await git.run(cwd, args, call);
       check();
       if (result.stderr !== "" || (result.code !== 0 && !(noMatch && result.code === 1 && result.stdout === ""))) {
         throw new Error("Git could not match worktree seed patterns");
@@ -157,7 +152,7 @@ export async function seedGitWorktree(
             // Keep seal protection even if a later write or cleanup fails.
             await copySeedFiles(source, target, [file], undefined, true, undefined, {
               exclusive: true, check, selected,
-              onCreated: (path, id, parent) => { entries.push({ path, id, kind, ...locationOf(parent) }); },
+              onCreated: (path, id) => { entries.push({ path, id, kind }); },
             });
           } catch {
             warn("materialization-failed", file);
@@ -189,10 +184,9 @@ export async function seedGitWorktree(
           if (realWithin(original.path, target.path)) throw new Error("The link source contains the stage worktree");
           const parent = target.ensurePath(folder.split("/").slice(0, -1));
           check();
-          const location = locationOf(parent);
           parent.linkDirectory(basename(folder), original, id => {
             if (id === undefined) evidenceIncomplete = true;
-            else entries.push({ path: folder, id, kind, ...location });
+            else entries.push({ path: folder, id, kind });
           });
           linked.add(`${folder}/`);
         } catch {
