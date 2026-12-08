@@ -20,7 +20,7 @@ import { registerWindowEventListeners } from "./window-event-listeners.js";
 import type { InitialAppearanceResult, InitialGlassState } from "../shared/initial-appearance.js";
 import { CHANNELS } from "../contract/app-contract.js";
 import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
-import { normalizeAppearance } from "../shared/appearance-settings.js";
+import { DEFAULT_GLASS_TINT, glassTintAlpha, normalizeAppearance } from "../shared/appearance-settings.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { resolveAppIconPath } from "./app-icon.js";
 import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
@@ -81,6 +81,12 @@ function readCurrentAppearance() {
 // Initial glass availability is stable for each document. The native ground also follows live reduced-transparency changes;
 // a window created opaque stays opaque until a new window is opened.
 const glassStates = new WeakMap<WebContents, InitialGlassState>();
+
+const micaTintUpdates = new WeakMap<MainWindow, (tint: number) => void>();
+
+export function applyMainWindowGlassTint(tint = DEFAULT_GLASS_TINT): void {
+  for (const win of getMainWindows()) micaTintUpdates.get(win)?.(tint);
+}
 
 function initialGlassState(contents: WebContents): InitialGlassState {
   const state = glassStates.get(contents);
@@ -179,6 +185,25 @@ export function createWindow(
     unsubscribeTheme();
     if (glass && glassMaterial === "vibrancy") nativeTheme.removeListener("updated", syncTransparency);
   });
+  if (glass && glassMaterial === "mica") {
+    let tint = appearance.glassTint ?? DEFAULT_GLASS_TINT;
+    const syncMicaWash = (): void => {
+      if (win.isDestroyed()) return;
+      const alpha = nativeTheme.shouldUseDarkColors && !nativeTheme.prefersReducedTransparency ? glassTintAlpha(tint) : 0;
+      const alphaHex = Math.round(255 * alpha).toString(16).padStart(2, "0");
+      win.contentView.setBackgroundColor(`#${alphaHex}000000`);
+    };
+    micaTintUpdates.set(win, (value) => {
+      tint = value;
+      syncMicaWash();
+    });
+    syncMicaWash();
+    nativeTheme.on("updated", syncMicaWash);
+    win.once("closed", () => {
+      micaTintUpdates.delete(win);
+      nativeTheme.removeListener("updated", syncMicaWash);
+    });
+  }
   // Read now: a closed window's id is what its terminals are recorded under.
   const windowId = win.id;
   // Point-to-point sends (menu actions, dialogs) follow the window in use.

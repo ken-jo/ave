@@ -130,9 +130,9 @@ describe("CustomTitleBar", () => {
       expect(queryByTestId("custom-titlebar-darwin")).toBeNull();
     });
 
-    it("lets the window material show through the band, as on macOS", () => {
+    it("puts the scheme tint on the glass titlebar band", () => {
       const { getByTestId } = render(<CustomTitleBar />);
-      expect(getByTestId("custom-titlebar")).toHaveClass("ave-glass-clear");
+      expect(getByTestId("custom-titlebar")).toHaveClass("ave-glass-titlebar");
     });
 
     it("renders minimize, maximize, and close buttons", () => {

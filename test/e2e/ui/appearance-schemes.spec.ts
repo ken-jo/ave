@@ -13,6 +13,10 @@ test('appearance mode and schemes update painted UI', async ({ app, mainWindow }
   for (const mode of ['dark', 'light'] as const) {
     await page.getByTestId(`appearance-mode-${mode}`).click();
     await expect(page.locator('html')).toHaveAttribute('data-shell', mode);
+    await expect.poll(() => app.evaluate(({ nativeTheme }) => ({
+      source: nativeTheme.themeSource,
+      dark: nativeTheme.shouldUseDarkColors,
+    }))).toEqual({ source: mode, dark: mode === 'dark' });
     for (const scheme of SCHEMES.filter((candidate) => candidate.shell === mode)) {
       await page.locator(`[data-scheme-id="${scheme.id}"]`).click();
       await expect(page.locator('html')).toHaveAttribute('data-scheme', scheme.id);

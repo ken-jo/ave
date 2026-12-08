@@ -711,6 +711,10 @@ describe("curated color schemes", () => {
     expect(rules.length).toBeGreaterThanOrEqual(3);
     for (const [selector, paint] of rules) expect(paint, selector).toMatch(/^hsl\(var\(--surface\)/);
   });
+  it("shares the scheme surface and slider alpha between the glass titlebar and sidebar", () => {
+    const css = readRepoFile("src/styles.css");
+    expect(css).toMatch(/html\[data-glass\] \.ave-glass-titlebar,\s*html\[data-glass\] \.ave-glass-tint\s*\{\s*background-color:\s*hsl\(var\(--surface\) \/ var\(--glass-tint-alpha\)\);\s*\}/);
+  });
   it("lets glass swap only the signal graphic for a 3:1 colour, never a text colour", () => {
     // Inside the glass tint, every token a text utility reads must point at a glass colour solved for body text; the
     // signal graphics (halo, pane glow, dot ring) are declared again there so they draw with the glass fill, not the opaque one.
