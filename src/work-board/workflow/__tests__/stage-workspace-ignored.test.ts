@@ -7,6 +7,7 @@ import { withSourceHostResources } from "../../../__tests__/support/source-host-
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { within } from "../../../__tests__/support/signal-wait.js";
 import { allowKeyMaterialInspection } from "../../../permissions/sensitive-paths.js";
+import { GIT_LFS_SCAN_WARNING } from "../../../shared/workflow-template-types.js";
 import { createHostGit, type HostGit } from "../host-git.js";
 import { boardRunState } from "../run-state.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
@@ -1171,4 +1172,49 @@ it("retains seed failures across stages and retries after the run completes", as
       });
     }
   });
+});
+
+it("keeps policy removals out of scan warnings", async () => {
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+  writeUnder(fx.repo, ".gitattributes", "*.pem filter=lfs\n*.bin filter=lfs\n");
+  writeUnder(fx.repo, "a.pem", "fixture\n");
+  writeUnder(fx.repo, "z.bin", pointer);
+  fx.commitAll("track LFS candidates");
+  const handle = fx.start();
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const prepared = await handle.provider.prepare(handle.run, stageOf("s1"), 1);
+  if (!prepared.ok) throw new Error("Expected a stage worktree");
+  expect(existsSync(join(prepared.workspace.root, "a.pem"))).toBe(false);
+  expect(prepared.workspace.gitLfsPointerFiles).toBe(true);
+  expect(prepared.workspace.gitLfsScanWarning).toBeUndefined();
+  const reopened = await handle.provider.prepare(handle.run, stageOf("s1"), 2);
+  expect(reopened).toMatchObject({ ok: true, workspace: { gitLfsPointerFiles: true } });
+  if (!reopened.ok) throw new Error("Expected a reopened stage worktree");
+  expect(reopened.workspace.gitLfsScanWarning).toBeUndefined();
+});
+
+it("warns when a granted LFS candidate disappears after checkout", async () => {
+  const withdraw = allowKeyMaterialInspection(path => basename(path) === "a.pem");
+  try {
+    writeUnder(fx.repo, ".gitattributes", "a.pem filter=lfs\n");
+    writeUnder(fx.repo, "a.pem", "fixture\n");
+    fx.commitAll("track a granted LFS candidate");
+    const git: HostGit = {
+      ...fx.git,
+      run: async (cwd, args, options) => {
+        const result = await fx.git.run(cwd, args, options);
+        if (args[0] === "check-attr" && options?.committedAttributes !== undefined && result.code === 0) {
+          unlinkSync(join(cwd, "a.pem"));
+        }
+        return result;
+      },
+    };
+    const handle = fx.start({ git });
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    expect(await handle.provider.prepare(handle.run, stageOf("s1"), 1)).toMatchObject({
+      ok: true, workspace: { gitLfsScanWarning: GIT_LFS_SCAN_WARNING },
+    });
+  } finally {
+    withdraw();
+  }
 });

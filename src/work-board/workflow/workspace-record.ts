@@ -31,6 +31,8 @@ export interface StageEntry {
   sealWarnings?: WorktreeSeedFailure[];
   /** Git seed evidence is checked at seal time so a damaged entry can report a seed refusal. */
   seedEvidence?: unknown;
+  /** Tracked paths removed from this checkout by sensitive-path policy. */
+  policyRemovedPaths?: string[];
   gitLfsPointerFiles?: true;
   /** Folder: the output globs, what was seeded (path → sha256) and the sealed manifest. */
   outputs?: string[];
@@ -124,6 +126,7 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
     && [entry.seedFailures, entry.sealWarnings].every(field => optional(field, failures => value.kind === "git" && Array.isArray(failures) && failures.every(isWorktreeSeedFailure)))
     && (value.kind === "git" || entry.seedEvidence === undefined)
+    && optional(entry.policyRemovedPaths, paths => value.kind === "git" && entry.ready === true && Array.isArray(paths) && paths.every(isRecordFilePath))
     && optional(entry.gitLfsPointerFiles, flag => flag === true && value.kind === "git" && entry.ready === true)
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));
 }

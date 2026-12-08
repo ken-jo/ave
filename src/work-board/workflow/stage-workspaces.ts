@@ -68,7 +68,7 @@ const chunked = <T>(items: readonly T[], size = 200): T[][] => Array.from({ leng
 const LFS_POINTER_MAX_BYTES = 1024;
 const LFS_POINTER = /^version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?\n(?:ext-\d+-[^\s]+ sha256:[0-9a-f]{64}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize \d+\r?\n?$/u;
 
-async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>, matchName: (path: string) => string | null, sensitive?: StageWorkspaceOptions["sensitive"]): Promise<boolean | "seed"> {
+async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: ReadonlySet<NodeId>, removedByPolicy: boolean, matchName: (path: string) => string | null, sensitive?: StageWorkspaceOptions["sensitive"]): Promise<boolean | "seed"> {
   const absolutePath = join(root.path, path);
   if (matchName(absolutePath) !== null) return false;
 
@@ -76,7 +76,7 @@ async function worktreeLfsPointer(root: OwnedDir, path: string, seedIds: Readonl
   const parent = root.walk(segments.slice(0, -1));
   const name = segments[segments.length - 1];
   if (!parent?.isFile(name)) {
-    if (parent?.entryId(name) === undefined) throw new Error("Git LFS candidate is missing");
+    if (!removedByPolicy && parent?.entryId(name) === undefined) throw new Error("Git LFS candidate is missing");
     return false;
   }
   const source = await openSource(parent, [name]);
@@ -728,7 +728,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return LFS_POINTER.test(answered(read, await scan(read, { exact: "latin1" })));
   }
 
-  async function scanLfsCandidates(scan: ReturnType<typeof gitIn>, held: OwnedDir, head: string, tracked: readonly string[], seedIds: ReadonlySet<NodeId>, isCurrent: () => boolean): Promise<Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning">> {
+  async function scanLfsCandidates(scan: ReturnType<typeof gitIn>, held: OwnedDir, head: string, tracked: readonly string[], seedIds: ReadonlySet<NodeId>, policyRemovedPaths: ReadonlySet<string>, isCurrent: () => boolean): Promise<Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning">> {
     const args = ["check-attr", "-z", "--stdin", `--source=${head}`, "filter"];
     const matchName = createSensitivePathMatcher("read", undefined, undefined, { includeKeyMaterial: false });
     const result: Pick<StageWorkspace, "gitLfsPointerFiles" | "gitLfsScanWarning"> = {};
@@ -742,7 +742,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (fields[field] !== path || fields[field + 1] !== "filter") throw new Error("Git returned unexpected filter attributes");
         if (fields[field + 2] !== "lfs") continue;
         try {
-          const pointer = await worktreeLfsPointer(held, path, seedIds, matchName, options.sensitive);
+          const pointer = await worktreeLfsPointer(held, path, seedIds, policyRemovedPaths.has(path), matchName, options.sensitive);
           if (pointer === "seed" ? await isHeadLfsPointer(scan, head, path) : pointer) {
             result.gitLfsPointerFiles = true;
           }
@@ -780,6 +780,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (evidence !== undefined && !isSeedEvidence(evidence)) throw new Error("Worktree seed evidence could not be verified");
       // A repeated prepare can find a seed renamed or hard-linked to a tracked path.
       const seedIds = new Set(evidence?.entries.map(seed => seed.id));
+      const policyRemovedPaths = new Set(entry.policyRemovedPaths);
       const { live, file: { project, repo } } = at;
       if (live === undefined || project === undefined || repo === undefined) throw new Error("Git repository could not be verified");
       const projectDir = holdDir(live.root, project.id);
@@ -821,7 +822,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const scan: ReturnType<typeof gitIn> = (args, call) => readTree(args, { ...call, committedAttributes: { emptyFile: join(scratch.path, emptyName) } });
         const list = ["ls-tree", "-r", "--name-only", "-z", END_OF_OPTIONS, head];
         const tracked = nul(answered(list, await scan(list, { exact: true }))).filter(isRecordFilePath);
-        return await scanLfsCandidates(scan, held, head, tracked, seedIds, isCurrent);
+        return await scanLfsCandidates(scan, held, head, tracked, seedIds, policyRemovedPaths, isCurrent);
       } finally {
         await at.run.remove(basename(scratch.path), scratch.id);
       }
@@ -852,12 +853,17 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       // A tracked secret file is not handed to a stage. It is found, and then removed, by its name: one that is no text is neither.
       const inStage = gitIn(at, stage.id, held);
       const tracked = nul(answered(["ls-files"], await inStage(["ls-files", "-z"], { exact: true })));
+      const policyRemovedPaths: string[] = [];
       held.check();
       for (const path of tracked) {
         if (!isCurrent()) return "workspace-unavailable";
         if (!sensitive(join(held.path, path))) continue;
         const segments = path.split("/");
-        await held.walk(segments.slice(0, -1))?.remove(segments.at(-1) as string);
+        const parent = held.walk(segments.slice(0, -1));
+        const name = segments[segments.length - 1];
+        if (parent?.entryId(name) === undefined) continue;
+        await parent.remove(name);
+        if (isRecordFilePath(path)) policyRemovedPaths.push(path);
       }
       if (!isCurrent()) return "workspace-unavailable";
       let seeds: Awaited<ReturnType<typeof seedGitWorktree>> | undefined;
@@ -887,6 +893,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (entry) Object.assign(entry, {
         ready: true, base: head, link,
         ...(seeds?.failures.length && { seedFailures: seeds.failures }),
+        ...(policyRemovedPaths.length > 0 && { policyRemovedPaths }),
         seedEvidence,
       });
       writeRunFile(at, file);
