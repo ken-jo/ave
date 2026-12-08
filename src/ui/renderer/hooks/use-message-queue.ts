@@ -241,6 +241,11 @@ export function useMessageQueue({
         let heldBeforeNextGroup = false;
         let cancelled = false;
         try {
+          // Superseded before the first adapter call (unmount, reset, interrupt): the claimed rows go back to the queue.
+          if (queueDeliveryEpochRef.current !== deliveryEpoch) {
+            messageQueueStore.releaseReservation(firstReservation.id);
+            return;
+          }
           let reservation: ReturnType<MessageQueueStore["reservePending"]> = firstReservation;
           let first = true;
           while (reservation && queueDeliveryEpochRef.current === deliveryEpoch) {
