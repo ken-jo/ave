@@ -80,6 +80,73 @@ it("seals ordinary changes without hashing files and links ignored only in the s
   expect(readFileSync(join(fx.repo, "node_modules/lib/index.js"), "utf8")).toBe("dependency");
 });
 
+it.for([
+  { seed: ".env", replacement: ".env" },
+  { seed: "inputs/settings.local", replacement: "inputs/settings.local" },
+  { seed: ".env", replacement: ".ENV" },
+  { seed: "inputs/settings.local", replacement: "inputs/Settings.LOCAL" },
+])("excludes a seed saved by atomic replacement as $replacement", async ({ seed, replacement }, { skip }) => {
+  if (replacement !== seed) {
+    mkdirSync(join(fx.base, "CaseProbe"));
+    if (!existsSync(join(fx.base, "caseprobe"))) skip();
+  }
+  const trackedIgnores = "/*.local\n/node_modules/\n/mixed/\n";
+  writeUnder(fx.repo, ".gitignore", trackedIgnores);
+  fx.userGit(fx.repo, "add", ".gitignore");
+  fx.userGit(fx.repo, "commit", "-qm", "track independent ignore rules");
+  writeUnder(fx.repo, seed, "seed fixture input\n");
+  writeUnder(fx.repo, ".gitignore", `${trackedIgnores}/${seed}\n`);
+  const handle = fx.start({ seedPatterns: () => ({ worktreeIncludeFiles: [seed] }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const original = join(root, seed);
+  const input = readFileSync(original, "utf8");
+  expect(input).toBe("seed fixture input\n");
+  const originalId = lstatSync(original, { bigint: true }).ino;
+  const temporary = join(dirname(original), "replacement.tmp");
+  if (replacement !== seed) {
+    renameSync(original, temporary);
+    renameSync(temporary, join(root, replacement));
+  }
+  writeFileSync(temporary, `${input}saved fixture edit\n`);
+  renameSync(temporary, join(root, replacement));
+  expect(lstatSync(original, { bigint: true }).ino).not.toBe(originalId);
+  const candidates = fx.userGit(root, "ls-files", "--others", "--exclude-standard").split("\n");
+  const saved = candidates.find(path => path.toLowerCase() === seed.toLowerCase());
+  if (saved === undefined) throw new Error("Expected the replacement in Git's candidate list");
+  if (replacement !== seed) expect(saved).not.toBe(seed);
+  const oid = fx.userGit(root, "hash-object", "--", saved);
+  writeUnder(root, "a.txt", "stage output\n");
+  const commit = await sealed(handle, "s1");
+  expect(commit).toBeDefined();
+  expect.soft((await fx.git.run(fx.repo, ["cat-file", "-e", oid])).code).toBe(1);
+  expect(fx.userGit(root, "ls-tree", "-r", "--name-only", commit ?? "")).toBe(".gitignore\na.txt\nb.txt");
+});
+
+it("excludes a replacement directory at a link location and keeps output in a new seed parent", async () => {
+  writeUnder(fx.repo, ".gitignore", "/.env\n/*.local\n/mixed/\n");
+  fx.userGit(fx.repo, "add", ".gitignore");
+  fx.userGit(fx.repo, "commit", "-qm", "track independent ignore rules");
+  writeUnder(fx.repo, ".gitignore", "/.env\n/*.local\n/mixed/\n/node_modules/\n/inputs/settings\n");
+  writeUnder(fx.repo, "inputs/settings", "seed fixture input");
+  const handle = fx.start({ seedPatterns: () => ({
+    worktreeIncludeFiles: ["inputs/settings"], worktreeSymlinkFolders: ["node_modules/"],
+  }) });
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  expect(readFileSync(join(root, "inputs/settings"), "utf8")).toBe("seed fixture input");
+  expect(lstatSync(join(root, "node_modules")).isSymbolicLink()).toBe(true);
+  renameSync(join(root, "inputs"), join(root, "moved-inputs"));
+  renameSync(join(root, "node_modules"), join(root, "moved-link"));
+  writeUnder(root, "inputs/settings", "independent output in a new directory");
+  writeUnder(root, "node_modules/replacement", "input below the recorded link location");
+  const oid = fx.userGit(root, "hash-object", "--", "node_modules/replacement");
+  const commit = await sealed(handle, "s1");
+  expect(commit).toBeDefined();
+  expect((await fx.git.run(fx.repo, ["cat-file", "-e", oid])).code).toBe(1);
+  expect(fx.userGit(root, "ls-tree", "-r", "--name-only", commit ?? "")).toBe(".gitignore\na.txt\nb.txt\ninputs/settings");
+});
+
 it.skipIf(process.platform !== "darwin")("excludes seeds when a checkout parent has another case spelling", async ({ skip }) => {
   mkdirSync(join(fx.base, "CaseProbe"));
   if (!existsSync(join(fx.base, "caseprobe"))) skip();
@@ -120,7 +187,8 @@ it.skipIf(process.platform !== "darwin")("excludes seeds when a checkout parent 
 it.each([
   { title: "pre-feature entry", evidence: undefined, expected: { ok: true } },
   { title: "marker without identities", evidence: {}, expected: { ok: false, code: "seed-unreadable" } },
-  { title: "marker with an invalid identity", evidence: { entries: [{ path: "input", kind: "copy", id: "invalid" }] }, expected: { ok: false, code: "seed-unreadable" } },
+  { title: "marker with an invalid identity", evidence: { entries: [{ path: "input", kind: "copy", id: "invalid", parentId: "1:2", foldsCase: false }] }, expected: { ok: false, code: "seed-unreadable" } },
+  { title: "marker with an identity but no location", evidence: { entries: [{ path: "input", kind: "copy", id: "1:2" }] }, expected: { ok: false, code: "seed-unreadable" } },
 ])("seals a workspace record with $title according to its seed evidence", async ({ evidence, expected }) => {
   const handle = fx.start();
   expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });

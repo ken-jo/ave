@@ -1,7 +1,7 @@
 import { basename, join } from "node:path";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
-import { holdDir, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
+import { holdDir, type NodeId, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
 import { IGNORE_PREFIX } from "./workspace-layout.js";
 import { isRecordFilePath, type SeedIdentity } from "./workspace-record.js";
 import { copySeedFiles } from "./workspace-seed.js";
@@ -72,6 +72,21 @@ function linkFolders(candidates: readonly string[], ignored: readonly string[], 
   return folders.filter(folder => !containingFolder(folder, selected));
 }
 
+/** Probe the actual destination parent, including filesystems with a per-directory case rule. */
+function probeCaseFolding(parent: OwnedDir): boolean {
+  const probe = parent.makeTemp(".case-");
+  let alternate: NodeId | undefined;
+  let removed: boolean;
+  try {
+    alternate = parent.entryId(basename(probe.path).toUpperCase());
+  } finally {
+    removed = probe.removeSelfIfEmpty();
+  }
+  if (!removed) throw new Error("The worktree name probe could not be removed");
+  if (alternate !== undefined && alternate !== probe.id) throw new Error("The worktree name probe is ambiguous");
+  return alternate === probe.id;
+}
+
 // Portions adapted from microsoft/vscode extensions/git/src/repository.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
 // Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/shared/worktreeIsolation.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
 export async function seedGitWorktree(
@@ -80,6 +95,15 @@ export async function seedGitWorktree(
 ): Promise<{ failures: WorktreeSeedFailure[]; entries: SeedIdentity[] }> {
   const failures: WorktreeSeedFailure[] = [];
   const entries: SeedIdentity[] = [];
+  const caseRules = new Map<NodeId, boolean>();
+  const locationOf = (parent: OwnedDir): Pick<SeedIdentity, "parentId" | "foldsCase"> => {
+    let foldsCase = caseRules.get(parent.id);
+    if (foldsCase === undefined) {
+      foldsCase = probeCaseFolding(parent);
+      caseRules.set(parent.id, foldsCase);
+    }
+    return { parentId: parent.id, foldsCase };
+  };
   let evidenceIncomplete = false;
   const linked = new Set<string>();
   async function seed(kind: WorktreeSeedFailure["kind"], configured: readonly string[]): Promise<void> {
@@ -132,7 +156,8 @@ export async function seedGitWorktree(
             if (!(await stillIgnored(file))) continue;
             // Keep seal protection even if a later write or cleanup fails.
             await copySeedFiles(source, target, [file], undefined, true, undefined, {
-              exclusive: true, check, selected, onCreated: (path, id) => { entries.push({ path, id, kind }); },
+              exclusive: true, check, selected,
+              onCreated: (path, id, parent) => { entries.push({ path, id, kind, ...locationOf(parent) }); },
             });
           } catch {
             warn("materialization-failed", file);
@@ -164,9 +189,10 @@ export async function seedGitWorktree(
           if (realWithin(original.path, target.path)) throw new Error("The link source contains the stage worktree");
           const parent = target.ensurePath(folder.split("/").slice(0, -1));
           check();
+          const location = locationOf(parent);
           parent.linkDirectory(basename(folder), original, id => {
             if (id === undefined) evidenceIncomplete = true;
-            else entries.push({ path: folder, id, kind });
+            else entries.push({ path: folder, id, kind, ...location });
           });
           linked.add(`${folder}/`);
         } catch {

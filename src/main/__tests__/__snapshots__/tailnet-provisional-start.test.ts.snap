@@ -192,7 +192,7 @@ work-board/workflow/stage-run-engine.ts#scheduledProject: deps.attachments.getAt
 work-board/workflow/stage-run-engine.ts#seal: store.runBoardSnapshot(), workspace.seal().catch(), enqueue().catch(), enqueue().catch()
 work-board/workflow/stage-run-engine.ts#settleProvisionalRun: records.update(), records.settleUnstarted()
 work-board/workflow/stage-run-engine.ts#showOnRow: store.setRunResult().catch()
-work-board/workflow/stage-run-engine.ts#spawnStageChild: beforeDeadline(), beforeDeadline(), beforeDeadline(), authorise(), beforeDeadline(), beforeDeadline(), authorise(), beforeDeadline(), beforeDeadline(), beforeDeadline(), authorise(), beforeDeadline(), running
+work-board/workflow/stage-run-engine.ts#spawnStageChild: beforeDeadline(), beforeDeadline(), beforeDeadline(), authorise(), beforeDeadline(), beforeDeadline(), authorise(), beforeDeadline(), beforeDeadline(), beforeDeadline(), beforeDeadline(), authorise(), beforeDeadline(), running
 work-board/workflow/stage-run-engine.ts#start: adopted(), store.get(), records.get(), checkStart(), beginStart(), firstResult()
 work-board/workflow/stage-run-engine.ts#startScheduled: (async () => { try { const version = await resolvePinned(pin); stepsOf(version); const { record, attachment } = await deps.attachments.readScheduleRunAuthority(pin.templateId, attachmentId); const stored = record?.versions.find(entry => entry.version === pin.version) ?? null; const projectRoot = attachment?.approvedScope.kind === "project" ? attachment.approvedScope.projectRoot : undefined; const verdict = deps.authoriseRunSource({ phase: "start", source, runPin: pin, template: record?.template ?? null, stored, storedHashMatches: stored === null || stored.graphHash === pin.graphHash, attachment, runProjectRoot: projectRoot, scopeAuthorised: deps.scopeAuthorised, unattendedAllowed, }); if (!verdict.ok) return { ok: false, code: verdict.code, ...("tool" in verdict ? { tool: verdict.tool } : {}) } as const; if (!deps.outputs && version.stages.some(stageDeclaresOutputs)) { return { ok: false, code: "outputs-unavailable" } as const; } const created = await store.create({ title, templateId: pin.templateId, projectRoot }); if (created.status !== "created") return { ok: false, code: created.reason } as const; deps.holdItem(created.itemId); return { ok: true, created, checked: { projectRoot, version } } as const; } catch (error) { const fault = pinFault(error); if (!fault) log.warn("scheduled template start check failed: %s", errorMessage(error)); return { ok: false, code: fault ?? "run-state-unavailable" } as const; } })(), adopted(), verdictFor(), beginStart(), rollbackScheduledStart()
 work-board/workflow/stage-run-engine.ts#stateFor: runProjectOf()
@@ -227,7 +227,7 @@ work-board/workflow/stage-workspaces.ts#out: inStage()
 work-board/workflow/stage-workspaces.ts#preflight: repositoryMismatch()
 work-board/workflow/stage-workspaces.ts#prepare: removeStage(), prepareGit(), prepareFolder(), removeStage().catch()
 work-board/workflow/stage-workspaces.ts#prepareFolder: listSeedFiles(), copySeedFiles(), plain.done()
-work-board/workflow/stage-workspaces.ts#prepareGit: git.drivers(), gitOut(), assertRepository(), git.run().catch(), recordRegistration(), checkOut(), gitIn()(), held.walk().remove(), removeStage().catch()
+work-board/workflow/stage-workspaces.ts#prepareGit: git.drivers(), gitOut(), assertRepository(), git.run().catch(), recordRegistration(), checkOut(), gitIn()(), held.walk().remove(), seedGitWorktree(), removeStage().catch()
 work-board/workflow/stage-workspaces.ts#recordRegistration: found.held.anchor(), found.worktrees.remove().catch(), dropAdminPin().catch()
 work-board/workflow/stage-workspaces.ts#refStillAt: git.run()
 work-board/workflow/stage-workspaces.ts#refStoreOf: git.run()
@@ -239,7 +239,7 @@ work-board/workflow/stage-workspaces.ts#removeStage: assertRepository(), recordR
 work-board/workflow/stage-workspaces.ts#repositoryMismatch: git.floorHolds(), commonDirOf().catch(), refStoreOf().catch()
 work-board/workflow/stage-workspaces.ts#seal: sealGit(), sealFolder()
 work-board/workflow/stage-workspaces.ts#sealFolder: listSeedFiles(), hashSeedFile()
-work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(), driversIn(), out(), out(), assertRepository(), out(), inStage(), assertRepository(), out(), out()
+work-board/workflow/stage-workspaces.ts#sealGit: identityOf(), assertRepository(), driversIn(), stageWorktreeChanges(), out(), assertRepository(), out(), inStage(), assertRepository(), out(), out()
 work-board/workflow/stage-workspaces.ts#sweep: options.removable().catch(), serial().catch(), clearIgnoreFolders(), serial().catch(), removableNow().catch(), dropWhole()
 work-board/workflow/stage-workspaces.ts#unmerged: inJoin()
 work-board/workflow/stage-workspaces.ts#usesFilter: gitOut(), gitOut()"

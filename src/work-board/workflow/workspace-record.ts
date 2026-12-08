@@ -87,11 +87,12 @@ const commit = (value: unknown): boolean => typeof value === "string" && OBJECT_
 /** A file of a stage folder or of the output folder as a seal lists it: names joined by `/`, none of them empty, `.` or `..`, and none
  * holding `:`, `\` or NUL. So it is relative, stays below its folder and names no drive, share or stream. */
 export const isRecordFilePath = (value: unknown): boolean => typeof value === "string" && value.split("/").every(name => name !== "" && name !== "." && name !== ".." && !/[:\\\0]/u.test(name));
-export interface SeedIdentity { path: string; id: NodeId; kind: "copy" | "link" }
+export interface SeedIdentity { path: string; id: NodeId; kind: "copy" | "link"; parentId: NodeId; foldsCase: boolean }
 export interface SeedEvidence { entries: SeedIdentity[] }
 export function isSeedEvidence(value: unknown): value is SeedEvidence {
   return isObject(value) && Array.isArray(value.entries) && value.entries.every(entry =>
-    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "copy" || entry.kind === "link"));
+    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "copy" || entry.kind === "link")
+    && isNodeId(entry.parentId) && typeof entry.foldsCase === "boolean");
 }
 const located = (value: unknown, path: string): boolean => isObject(value) && absolute(value[path]) && isNodeId(value.id);
 
