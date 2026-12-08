@@ -2,6 +2,7 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
+import { flushSync } from "react-dom";
 import { useMessageQueue, type UseMessageQueueParams } from "../use-message-queue.js";
 import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 
@@ -24,12 +25,16 @@ function makeHarness() {
   const attempts: Attempt[] = [];
   const violations: string[] = [];
   const rows = new Map<string, string>();
-  const guides: { resolve: (value: GuideResult) => void; reject: (reason: Error) => void; settled: boolean }[] = [];
+  /** The session each row was queued in; only the current session's rows must survive to the report. */
+  const rowSession = new Map<string, string>();
+  /** Rows the engine took as guidance; an adapter send of any of them is a duplicate. */
+  const guided = new Set<string>();
+  const guides: { text: string; resolve: (value: GuideResult) => void; reject: (reason: Error) => void; settled: boolean }[] = [];
+  let mounted = true;
   let blocked = false;
   let streaming = true;
   let sessionId = "session";
   let turnRunning = false;
-  let replaced = false;
   let nextPolicy: "accept" | "pend" = "accept";
   const label = (text: string) => [...rows.keys()].filter((key) => text.includes(rows.get(key) ?? "\0")).sort().join("+");
 
@@ -37,6 +42,8 @@ function makeHarness() {
     const auto = opts?.inputOrigin === "queue-auto";
     if (auto && blocked) violations.push(`automatic send under hold: ${label(text)}`);
     if (auto && turnRunning) violations.push(`automatic send into a newer turn: ${label(text)}`);
+    if (!mounted) violations.push(`send after unmount: ${label(text)}`);
+    for (const row of label(text).split("+")) if (guided.has(row)) violations.push(`row ${row} sent after guide delivery`);
     for (const other of attempts) {
       if (other.state !== "accepted" && other.state !== "pending") continue;
       const overlap = label(text).split("+").filter((row) => row && label(other.text).split("+").includes(row));
@@ -73,12 +80,12 @@ function makeHarness() {
 
   let onAsk = makeOnAsk();
   const guide = {
-    inject: vi.fn((_text: string) => new Promise<GuideResult>((resolve, reject) => { guides.push({ resolve, reject, settled: false }); })),
+    inject: vi.fn((text: string) => new Promise<GuideResult>((resolve, reject) => { guides.push({ text, resolve, reject, settled: false }); })),
     onError: vi.fn(),
   };
   const subscribeStream = (handler: (event: ChatStreamEvent) => void) => { emitFrame = handler; return () => {}; };
   type Props = { sessionId: string; streaming: boolean; blocked: boolean; onAsk: UseMessageQueueParams["onAsk"] };
-  const { result, rerender } = renderHook((props: Props) => useMessageQueue({
+  const { result, rerender, unmount } = renderHook((props: Props) => useMessageQueue({
     surface: "main", subscribeStream, composerRef: { current: null }, currentSessionId: props.sessionId,
     question: "", attachments: [], streaming: props.streaming, setQuestion: () => {}, setAttachments: () => {},
     onAsk: props.onAsk, guide, onAbort: vi.fn(), chatSubmitBlocked: props.blocked,
@@ -94,9 +101,20 @@ function makeHarness() {
   const store = () => result.current.messageQueueStore;
   const emit = (event: ChatStreamEvent) => step(() => emitFrame(event));
   const livePending = () => attempts.filter((attempt) => attempt.state === "pending" && attempt.settle);
+  const settleGuide = (outcome: Outcome) => {
+    const reply = guides.find((entry) => !entry.settled);
+    if (!reply) return;
+    reply.settled = true;
+    if (outcome === "accept") {
+      for (const row of label(reply.text).split("+")) if (row) guided.add(row);
+      reply.resolve({ ok: true });
+    } else if (outcome === "refuse") reply.resolve({ ok: false, error: "no-active-turn" });
+    else reply.reject(new Error("guide unavailable"));
+  };
+  const reserved = (key: string) => store().getItems().some((item) => item.text === rows.get(key) && item.handoffReservationId !== undefined);
 
   return {
-    add: (key: string) => step(() => { rows.set(key, `row-${key}-text`); store().add(`row-${key}-text`); }),
+    add: (key: string) => step(() => { rows.set(key, `row-${key}-text`); rowSession.set(key, sessionId); store().add(`row-${key}-text`); }),
     toolEnd: () => emit({ type: "tool_end" }),
     done: () => step(() => { turnRunning = false; emitFrame({ type: "done" }); }),
     /** A turn this queue did not send is admitted. */
@@ -109,19 +127,33 @@ function makeHarness() {
       turnRunning = true;
       emitFrame({ type: "user_message", sendRequestId: id });
     }),
-    guide: (outcome: Outcome) => step(() => {
-      const reply = guides.find((entry) => !entry.settled);
-      if (!reply) return;
-      reply.settled = true;
-      if (outcome === "accept") reply.resolve({ ok: true });
-      else if (outcome === "refuse") reply.resolve({ ok: false, error: "no-active-turn" });
-      else reply.reject(new Error("guide unavailable"));
+    guide: (outcome: Outcome) => step(() => settleGuide(outcome)),
+    /** `between` lands once the guide reply's drain has reserved `key` (or never does), before its deferred send starts. */
+    guideThenBeforeSend: (outcome: Outcome, key: string, between: "hold" | "admitForeign") => act(async () => {
+      settleGuide(outcome);
+      for (let i = 0; i < 16 && !reserved(key); i += 1) await Promise.resolve();
+      if (between === "hold") {
+        blocked = true;
+        flushSync(render);
+      } else {
+        turnRunning = true;
+        emitFrame({ type: "user_message", sendRequestId: crypto.randomUUID() });
+      }
+      await flush();
     }),
+    /** The engine reports the accepted guide text as delivered. */
+    guidanceInjected: () => emit({ type: "guidance_injected", text: guides.filter((entry) => entry.settled).at(-1)?.text ?? "" }),
+    /** A stray adapter send of `key`, outside the queue; the harness must flag it as a duplicate when the row was guided. */
+    strayAutoSend: (key: string) => step(() => { void onAsk(rows.get(key) ?? "", undefined, { inputOrigin: "queue-auto" }); }),
+    /** Removes `key` from the queue without sending it. */
+    dropRow: (key: string) => step(() => { const item = store().getItems().find((entry) => entry.text === rows.get(key)); if (item) store().remove(item.id); }),
+    unmount: () => step(() => { mounted = false; unmount(); }),
+    setStreaming: (on: boolean) => step(() => { streaming = on; render(); }),
+    attemptCount: () => attempts.length,
     hold: (on: boolean) => step(() => { blocked = on; render(); }),
     /** The caller re-renders with a fresh send callback, as the chat tile does on every render. */
     refresh: () => step(() => { onAsk = makeOnAsk(); render(); }),
-    streamingEdge: () => step(() => { streaming = false; render(); streaming = true; render(); }),
-    replaceSession: () => step(() => { replaced = true; sessionId = `${sessionId}-next`; render(); }),
+    replaceSession: () => step(() => { sessionId = `${sessionId}-next`; render(); }),
     pendNext: () => { nextPolicy = "pend"; },
     /** Settles the newest pending send; a no-op when none is pending. */
     settle: (outcome: Outcome) => step(() => { livePending().at(-1)?.settle?.(outcome); }),
@@ -137,7 +169,7 @@ function makeHarness() {
         const text = rows.get(key) ?? "";
         const sent = delivered.some((entry) => entry.split("+").includes(key));
         const kept = items.some((item) => item.text === text);
-        if (!sent && !kept && !replaced) violations.push(`row ${key} lost`);
+        if (!sent && !kept && !guided.has(key) && rowSession.get(key) === sessionId) violations.push(`row ${key} lost`);
         if (sent && items.some((item) => item.text === text && item.handedOffAs !== undefined)) violations.push(`row ${key} sent after guide hand-off`);
       }
       const pending = store().getPending().map((item) => label(item.text)).sort();
@@ -156,6 +188,8 @@ interface Row {
   expected: string[];
   /** Send attempts allowed, where the row bounds retries. */
   maxAttempts?: number;
+  /** Rows still pending at the end, where the drain's scope decides them. */
+  pending?: string[];
 }
 
 /** Turn 1 hands A to a guide and ends; turn 2 is admitted and ends while that guide reply is outstanding. */
@@ -198,6 +232,7 @@ const rows: Row[] = [
     script: async (h) => { await olderGuideBehindNewerTurn(h); await h.add("B"); await h.guide(outcome); },
     main: [],
     expected: outcome === "accept" ? [] : ["A"],
+    pending: ["B"],
   })),
   {
     name: "rv2: hold starts after the newer done, older guide refuses, then release",
@@ -207,6 +242,92 @@ const rows: Row[] = [
     },
     main: [],
     expected: ["A"],
+    pending: ["B"],
+  },
+  // rv1 review P2-5 (rv2): the same hold order with the guide accepting or failing.
+  ...(["accept", "reject"] as const).map((outcome): Row => ({
+    name: `rv2: hold starts after the newer done, older guide ${outcome}, then release`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h); await h.add("B"); await h.hold(true); await h.guide(outcome); await h.hold(false);
+    },
+    main: [],
+    expected: outcome === "accept" ? [] : ["A"],
+    pending: ["B"],
+  })),
+  // rv1 review P2-1: the guide's own turn ended with its batch reserved; B arrives and a hold starts before the reply.
+  ...(["accept", "reject"] as const).map((outcome): Row => ({
+    name: `same-turn guide ${outcome} under a hold that starts after done, late B`,
+    script: async (h) => {
+      await h.admitForeign(); await h.add("A"); await h.toolEnd(); await h.done(); await h.add("B");
+      await h.hold(true); await h.guide(outcome); await h.hold(false);
+    },
+    main: outcome === "accept" ? ["B"] : ["A+B"],
+    expected: outcome === "accept" ? ["B"] : ["A+B"],
+    pending: [],
+  })),
+  // rv1 review P2-2: the older guide's drain reserved B; a hold or a newer admission lands before its deferred send.
+  {
+    name: "older guide drain: hold lands before the deferred send",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      await h.guideThenBeforeSend("accept", "B", "hold");
+      expect(h.attemptCount()).toBe(0);
+      await h.hold(false);
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+  },
+  {
+    name: "older guide drain: newer admission lands before the deferred send",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      await h.guideThenBeforeSend("accept", "B", "admitForeign");
+      expect(h.attemptCount()).toBe(0);
+      await h.done();
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+  },
+  // rv1 review P2-3: B's own turn ends, a different turn is admitted and C queued, then B's adapter accepts.
+  {
+    name: "accepted send does not continue into a newer running turn",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.admitPending(); await h.done();
+      await h.admitForeign(); await h.add("C"); await h.settle("accept");
+      expect(h.attemptCount()).toBe(1);
+      await h.done();
+    },
+    main: ["B", "C"],
+    expected: ["B", "C"],
+    pending: [],
+  },
+  // rv1 review P2-4: the queue unmounts with the same session still selected.
+  {
+    name: "unmount: older guide accepts afterwards",
+    script: async (h) => { await olderGuideBehindNewerTurn(h, ["B"]); await h.unmount(); await h.guide("accept"); },
+    main: [],
+    expected: [],
+    pending: ["B"],
+  },
+  {
+    name: "unmount: older guide fails afterwards",
+    script: async (h) => { await olderGuideBehindNewerTurn(h, ["B"]); await h.unmount(); await h.guide("reject"); },
+    main: [],
+    expected: [],
+    pending: ["A", "B"],
+  },
+  {
+    name: "unmount: an in-flight send accepts afterwards",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.add("C"); await h.unmount(); await h.settle("accept");
+    },
+    main: [],
+    expected: ["B"],
+    pending: ["C"],
   },
   // rv3: the resumed send is admitted, B is queued during its turn, and that turn's done precedes the send's settlement.
   ...([false, true] as const).map((held): Row => ({
@@ -248,6 +369,17 @@ const rows: Row[] = [
     main: ["A+B"],
     expected: ["A+B"],
   },
+  {
+    name: "rv5: refused Send Now from a running admitted turn, its done under a hold",
+    script: async (h) => {
+      await h.admitForeign(); await h.add("A"); await h.add("B");
+      h.pendNext(); await h.sendNow("A");
+      await h.hold(true); await h.done(); await h.settle("refuse"); await h.hold(false);
+    },
+    main: ["A+B"],
+    expected: ["A+B"],
+    pending: [],
+  },
   // rv5b: same-turn guide, B pending at done, C added before the guide accepts.
   {
     name: "rv5: same-turn guide accepts with B pending at done and C added after",
@@ -268,17 +400,35 @@ const rows: Row[] = [
     expected: ["B"],
   })),
   // rv7: the callback refresh (and the send's own optimistic streaming edge) lands while the resumed send is pending.
-  ...([false, true] as const).map((edge): Row => ({
-    name: `rv7: callback refresh during the resumed send, then refusal${edge ? " after its own streaming edge" : ""}`,
+  ...(["refuse", "reject"] as const).map((outcome): Row => ({
+    name: `rv7: callback refresh during the resumed send, then ${outcome === "refuse" ? "refusal" : "failure"}`,
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
-      h.pendNext(); await h.guide("accept");
-      if (edge) await h.streamingEdge();
-      await h.refresh(); await h.settle("refuse");
+      h.pendNext(); await h.guide("accept"); await h.refresh(); await h.settle(outcome);
     },
     main: ["B"],
     expected: ["B"],
   })),
+  {
+    name: "rv7: the resumed send's own rising streaming edge, refusal, then callback refresh",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
+      h.pendNext(); await h.guide("accept"); await h.setStreaming(true); await h.settle("refuse"); await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 2,
+  },
+  {
+    name: "rv7: the resumed send's own rising streaming edge, callback refresh, then refusal",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
+      h.pendNext(); await h.guide("accept"); await h.setStreaming(true); await h.refresh(); await h.settle("refuse");
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 2,
+  },
   // rv8: a newer turn is admitted and finishes while the resumed send holds B; the send is then settled.
   {
     name: "rv8: newer turn finishes during the resumed send, then refusal",
@@ -356,14 +506,29 @@ const rows: Row[] = [
 ];
 
 describe("queue owed-drain event orders", () => {
-  it.each(rows)("$name", async ({ script, main, expected, maxAttempts }) => {
+  it.each(rows)("$name", async ({ script, main, expected, maxAttempts, pending: stillPending }) => {
     const h = makeHarness();
     await script(h);
-    const { delivered, violations, attempts } = h.report();
+    const { delivered, pending, violations, attempts } = h.report();
     expect(violations).toEqual([]);
     const sent = new Set(delivered.flatMap((entry) => entry.split("+")));
     expect(main.flatMap((entry) => entry.split("+")).filter((row) => row && !sent.has(row))).toEqual([]);
     expect(delivered).toEqual(expected);
     if (maxAttempts !== undefined) expect(attempts).toBeLessThanOrEqual(maxAttempts);
+    if (stillPending !== undefined) expect(pending).toEqual(stillPending);
+  });
+});
+
+describe("queue owed-drain harness", () => {
+  it("flags an adapter send of a row the engine took as guidance", async () => {
+    const h = makeHarness();
+    await h.add("A"); await h.toolEnd(); await h.guide("accept"); await h.guidanceInjected(); await h.strayAutoSend("A");
+    expect(h.report().violations).toContain("row A sent after guide delivery");
+  });
+
+  it("flags a row queued after a session replacement and then lost", async () => {
+    const h = makeHarness();
+    await h.add("A"); await h.replaceSession(); await h.add("C"); await h.dropRow("C");
+    expect(h.report().violations).toEqual(["row C lost"]);
   });
 });
