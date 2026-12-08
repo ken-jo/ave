@@ -184,7 +184,7 @@ it.each([true, false])("leaves a replacement output and its run record during st
   const sentinel = join(outputDir, "result");
   writeFileSync(sentinel, "replacement output");
   const recordPath = join(runRoot, RUN_FILE);
-  const record = JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord;
+  const record = JSON.parse(readFileSync(recordPath, "utf8")) as WorkspaceRecord & { outAnchor?: string; wholeRemoval?: { targets?: unknown } };
   // The replacement is named by a record without creation proof, as in an older run.
   record.outDir = holdDir(outputDir).id;
   delete record.outAnchor;

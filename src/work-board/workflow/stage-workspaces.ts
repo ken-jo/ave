@@ -1405,16 +1405,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     try { at.run.check(); } catch { return [{ field: "self", side: "host" }]; }
     if (readRunFile(at) === null) return [{ field: "record", side: "host" }];
     const found: Mismatch[] = [];
-    const node = (field: string, name: string, id: NodeId | undefined, anchor: FolderId | undefined): void => {
+    const node = (field: string, name: string, id: NodeId | undefined): void => {
       try {
-        if (anchor !== undefined) {
-          const pin = stagePin(at, name);
-          if (hasRetiredFolder(anchor, pin)) return;
-          const dir = at.run.child(name, anchor);
-          if (dir !== undefined && dir.mark(stageMarkerOf(file.runId, name), pin) !== anchor) {
-            throw new OwnedFsError("changed", "the folder's ownership anchor changed");
-          }
-        } else if (id !== undefined) at.run.child(name, id);
+        if (id !== undefined) at.run.child(name, id);
         else if (at.run.entryId(name) !== undefined) throw new OwnedFsError("changed", "the folder is not recorded");
       } catch { found.push({ field, side: "host" }); }
     };
@@ -1435,8 +1428,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       } catch { /* the workspace stays when any stage could not be verified */ }
       found.push({ field: `stages.${stageId}.dir`, side: "host" });
     }
-    if (file.kind === "git") node("joinDir", JOIN_DIR, file.joinDir, file.joinAnchor);
-    if (file.kind === "folder") node("outDir", OUT_DIR, file.outDir, file.outAnchor);
+    if (file.kind === "git") node("joinDir", JOIN_DIR, file.joinDir);
+    if (file.kind === "folder") node("outDir", OUT_DIR, file.outDir);
     return found;
   }
 
@@ -1487,10 +1480,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (!repo && firstReport(at, "repo", fields(mismatches, "repo"))) log.warn("a run's repository is left as it is: %s is not what its record names (run=%s)", fields(mismatches, "repo"), file.runId);
     const folderName = file.kind === "git" ? JOIN_DIR : OUT_DIR;
     const id = file.kind === "git" ? file.joinDir : file.outDir;
-    const anchor = file.kind === "git" ? file.joinAnchor : file.outAnchor;
     const dropsFolder = file.kind === "git" || output === "drop";
     const verifyFolder = (): boolean => {
-      if (anchor !== undefined || at.run.entryId(folderName) === undefined) return true;
+      if (at.run.entryId(folderName) === undefined) return true;
       const folder = id === undefined ? undefined : at.run.child(folderName, id);
       return folder !== undefined && hasCreationRecord(at, folderName, folder);
     };
@@ -1501,7 +1493,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
     const removeFolder = async (): Promise<void> => {
       if (!verifyFolder()) throw new OwnedFsError("changed", "the folder has no creation ownership record");
-      await at.run.remove(folderName, anchor ?? id, "verify-reparse", signal, anchor === undefined ? undefined : stagePin(at, folderName));
+      await at.run.remove(folderName, id, "verify-reparse", signal);
       if (at.run.entryId(folderName) !== undefined) throw new OwnedFsError("changed", "a replacement run folder entry was left in place");
     };
     try {
@@ -1514,7 +1506,6 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         await removeFolder();
         if (file.joinDir !== undefined) {
           delete file.joinDir;
-          delete file.joinAnchor;
           writeRunFile(at, file);
         }
         if (repo) {
