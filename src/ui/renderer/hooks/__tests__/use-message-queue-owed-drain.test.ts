@@ -132,12 +132,17 @@ function makeHarness() {
     /** `between` lands once the guide reply's drain has reserved `key` (or never does), before its deferred send starts.
      * With `when: "handedOff"` it lands once the reply has settled `key` as guidance, before the reply's queued drain. */
     guideThenBeforeSend: (
-      outcome: Outcome, key: string, between: "hold" | "admitForeign" | "unmount" | "foreignRise", when: "reserved" | "handedOff" = "reserved",
+      outcome: Outcome, key: string, between: "hold" | "refreshThenHold" | "admitForeign" | "unmount" | "foreignRise", when: "reserved" | "handedOff" = "reserved",
     ) => act(async () => {
       settleGuide(outcome);
       const ready = when === "reserved" ? reserved : handedOff;
       for (let i = 0; i < 16 && !ready(key); i += 1) await Promise.resolve();
       if (between === "hold") {
+        blocked = true;
+        flushSync(render);
+      } else if (between === "refreshThenHold") {
+        onAsk = makeOnAsk();
+        flushSync(render);
         blocked = true;
         flushSync(render);
       } else if (between === "foreignRise") {
@@ -161,6 +166,8 @@ function makeHarness() {
     dropRow: (key: string) => step(() => { const item = store().getItems().find((entry) => entry.text === rows.get(key)); if (item) store().remove(item.id); }),
     unmount: () => step(() => { mounted = false; unmount(); }),
     setStreaming: (on: boolean) => step(() => { streaming = on; render(); }),
+    /** A send outside the queue reaches its optimistic streaming state, committed with a fresh send callback. */
+    foreignStartWithRefresh: () => step(() => { streaming = true; onAsk = makeOnAsk(); render(); }),
     attemptCount: () => attempts.length,
     hold: (on: boolean) => step(() => { blocked = on; render(); }),
     /** The caller re-renders with a fresh send callback, as the chat tile does on every render. */
@@ -285,6 +292,50 @@ const rows: Row[] = [
       await h.guideThenBeforeSend("accept", "A", "hold", "handedOff");
       expect(h.attemptCount()).toBe(0);
       await h.hold(false);
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+  },
+  // rv3 review P2-1: a callback refresh lands between the same-turn reply's settlement and the hold.
+  {
+    name: "same-turn guide accept, callback refresh then hold before the reply's drain, late B",
+    script: async (h) => {
+      await h.admitForeign(); await h.add("A"); await h.toolEnd(); await h.done(); await h.add("B");
+      await h.guideThenBeforeSend("accept", "A", "refreshThenHold", "handedOff");
+      expect(h.attemptCount()).toBe(0);
+      await h.hold(false);
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+  },
+  // rv3 review P2-2: the early send of A is in its adapter when a foreign send starts streaming; the refusal must not retry
+  // across that start.
+  {
+    name: "older guide refusal: foreign start during the early send's adapter call, then refusal",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h); await h.setStreaming(false);
+      h.pendNext(); await h.guide("refuse");
+      await h.foreignStartWithRefresh(); await h.settle("refuse");
+      expect(h.attemptCount()).toBe(1);
+      await h.admitForeign();
+      expect(h.attemptCount()).toBe(1);
+      await h.done();
+    },
+    main: ["A"],
+    expected: ["A"],
+    pending: [],
+  },
+  // rv3 review P3: the early launch is cancelled by a foreign start that ends unadmitted; the payment is refused once and a
+  // callback refresh retries it.
+  {
+    name: "older guide drain: cancelled by a foreign start that falls, refused, then callback refresh",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
+      await h.guideThenBeforeSend("accept", "B", "foreignRise");
+      expect(h.attemptCount()).toBe(0);
+      h.pendNext(); await h.setStreaming(false); await h.settle("refuse"); await h.refresh();
     },
     main: ["B"],
     expected: ["B"],
