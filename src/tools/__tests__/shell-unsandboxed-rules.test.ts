@@ -1095,7 +1095,7 @@ describe("headless saved shell rules", () => {
   });
 });
 
-function useNativeGitFixture(git: string) {
+function mockNativeGitResolver(git: string) {
   // Use the native engine even when its installed path cannot qualify as a protected production candidate.
   const resolveOriginalGit = hostGit.resolveHostGit;
   function resolveFixtureGit(policy: "verified"): Promise<string | null>;
@@ -1113,10 +1113,11 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       return skip("Native Git is below the recipe version floor");
     }
     const git = realpathSync(execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim());
-    const resolver = useNativeGitFixture(git);
+    const resolver = mockNativeGitResolver(git);
     // Run the real repository walk in this thread so it shares the fixture filesystem setup.
     const inspection = (await inProcessRepositoryInspectionModule()).inspectGitRepositoryAsync;
     const inspector = vi.spyOn(gitInspector, "inspectGitRepositoryAsync").mockImplementation(inspection);
+    dir = realpathSync(dir);
     stabilizeFixtureAncestorStats(dir);
     const dispatch = shellPermit.withHostShellExecutionHandoff;
     const released = vi.fn();
@@ -1226,7 +1227,7 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
       return skip("Native Git is below the recipe version floor");
     }
     const git = realpathSync(execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim());
-    const resolver = useNativeGitFixture(git);
+    const resolver = mockNativeGitResolver(git);
     stabilizeFixtureAncestorStats(dir);
     const inspector = vi.spyOn(gitInspector, "inspectGitRepositoryAsync").mockImplementation(async cwd => inspectGitRepository(cwd));
     onTestFinished(() => {
