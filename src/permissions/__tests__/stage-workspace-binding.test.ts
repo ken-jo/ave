@@ -14,7 +14,7 @@ import { PermissionManager } from "../permission-manager.js";
 import { bindStageWorkspace, boundStageWorkspace, createStageWorkspacesMatcher, isBoundStageWorkspacePath, isOwnStageWorkspacePath, unbindStageWorkspace } from "../stage-workspace-binding.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";
-import { runRootOf } from "../../work-board/workflow/workspace-layout.js";
+import { legacyRunRootsOf, runRootOf } from "../../work-board/workflow/workspace-layout.js";
 
 installVerifiedAveHomePrivacy();
 
@@ -101,6 +101,14 @@ describe("stage workspace binding", () => {
     expect(boundStageWorkspace(OTHER)).toBe(realpathSync.native(stage));
   });
 
+  it("binds a stage at the legacy hex project run root", () => {
+    const [, legacyHexRoot] = legacyRunRootsOf(home, "D:/projects/example-project", 7, "layout-run");
+    if (legacyHexRoot === undefined) throw new Error("Missing legacy hex project run root");
+    const stage = join(legacyHexRoot, "probe");
+    mkdirSync(stage, { recursive: true });
+    bindStageWorkspace(OTHER, stage);
+    expect(boundStageWorkspace(OTHER)).toBe(realpathSync.native(stage));
+  });
   it.each(["workspace_xyz", "_foo", "workspace_ABCDEFGHIJKLMNOP", "example-project"])("refuses the project segment %s", project => {
     const stage = join(home, "worktrees", project, "abcdef123456", "probe");
     mkdirSync(stage, { recursive: true });
