@@ -1572,6 +1572,8 @@ B${i}
         channel: "ave:chat:stream",
         payload: expect.objectContaining({ type: "done", streamId: 1 }),
       },
+      // The freed conversation lease follows the turn's done, for the owner's queue only.
+      { channel: "ave:chat:stream", payload: { type: "activity_idle", chatGroupId: "main" } },
     ]);
   });
 
