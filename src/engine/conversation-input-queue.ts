@@ -195,7 +195,7 @@ export class ConversationInputQueue {
   private finishClaim(requestId: string, delivery: Delivery): boolean {
     if (this.claim?.requestId !== requestId) return false;
     this.rows = this.rows.map(row => row.delivery.state === "reserved" && row.delivery.requestId === requestId
-      ? { ...row, delivery }
+      ? { ...row, delivery, selected: delivery.state === "handed-off" ? false : row.selected }
       : row);
     this.claim = undefined;
     return true;

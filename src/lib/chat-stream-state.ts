@@ -1154,6 +1154,35 @@ export function isTranscriptFrame(ev: ChatStreamEvent): boolean {
   return TRANSCRIPT_FRAME_TYPES.has(ev.type);
 }
 
+export function isNewerChatStream(event: ChatStreamEvent, lastStreamId: number): boolean {
+  return typeof event.streamId === "number" && event.streamId > lastStreamId;
+}
+
+/** Record identities before scheduling renderer updates, including rounds that produce no visible row. */
+export class TranscriptBoundaries {
+  private streamId: number | undefined;
+  private applied = new Set<string>();
+
+  accept(event: ChatStreamEvent): boolean {
+    const identity = event.type === "assistant_round"
+      ? (event.messageId ?? event.roundIndex)
+      : event.type === "guidance_injected" && event.roundBoundary ? event.messageId : undefined;
+    if (identity === undefined) return true;
+    if (event.streamId !== this.streamId) {
+      this.streamId = event.streamId;
+      this.applied.clear();
+    }
+    const key = `${event.type}:${identity}`;
+    if (this.applied.has(key)) return false;
+    this.applied.add(key);
+    return true;
+  }
+
+  clear(): void {
+    this.applied.clear();
+  }
+}
+
 /** Ignore invalid or unowned frames; text and closing branches retain hook-local state. */
 export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent): ChatEntry[] {
   switch (ev.type) {

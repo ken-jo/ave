@@ -311,6 +311,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   /** Which groups' loops were released; one spy per group, see the body. */
   releasedGroupIds: () => string[];
   emitChatStream: (ev: ChatStreamEvent) => void;
+  emitChatQueueRunning: (chatGroupId: string, running: boolean) => void;
   emitChatQueueHeld: (chatGroupId: string, held: boolean) => void;
   /** `ave:chat:fallback` addressed to one tile, as preload's per-group filter delivers it. */
   emitChatFallback: (chatGroupId: string, payload: { from: string; to: string }) => void;
@@ -348,8 +349,9 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     const queue = new ConversationInputQueue();
     const listeners = new Set<(state: ConversationInputState) => void>();
     let held = false;
+    let running = false;
     let revision = 0;
-    const state = () => ({ snapshot: queue.snapshot(), held, revision });
+    const state = () => ({ snapshot: queue.snapshot(), held, running, revision });
     const publish = () => {
       revision++;
       const next = state();
@@ -369,6 +371,11 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
         listeners.add(handler);
         return () => { listeners.delete(handler); };
       }),
+      setRunning(value: boolean) {
+        if (running === value) return;
+        running = value;
+        publish();
+      },
       setHeld(value: boolean) {
         held = value;
         publish();
@@ -1055,6 +1062,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       chatStreamHandlers.forEach((h) => h(ev));
       groupStreamHandlers.forEach((handlers) => handlers.forEach((h) => h(ev)));
     },
+    emitChatQueueRunning: (chatGroupId, running) => inputFixture(chatGroupId).setRunning(running),
     emitChatQueueHeld: (chatGroupId, held) => inputFixture(chatGroupId).setHeld(held),
     emitChatFallback: (chatGroupId, payload) =>
       chatFallbackHandlers.get(chatGroupId)?.forEach((h) => h(payload)),

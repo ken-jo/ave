@@ -31,6 +31,7 @@ function handleStaleRow(onStale: (() => void) | undefined) {
 function displayRows(state: ConversationInputState | undefined): readonly MessageQueueItem[] {
   return state?.snapshot.rows.map(row => ({
     ...row,
+    selected: row.selected && (row.delivery.state === "pending" || row.delivery.state === "paused"),
     paused: state.snapshot.paused || row.delivery.state === "paused",
     ...(row.delivery.state === "reserved" ? { handoffReservationId: row.delivery.requestId } : {}),
     ...(row.delivery.state === "handed-off" ? { handedOffAs: row.delivery.handoffId } : {}),
@@ -46,7 +47,6 @@ interface ConversationInputParams {
   appSource?: string;
   draftIdentity?: object;
   attachments: Attachment[];
-  streaming: boolean;
   busyEnterMode?: "steer" | "queue";
   registerQueueTestSeam?: boolean;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
@@ -66,7 +66,7 @@ interface ConversationInputParams {
 
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
-  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, streaming, busyEnterMode = "steer",
+  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, busyEnterMode = "steer",
   setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onComposerWarning, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t } = useTranslation();
@@ -147,8 +147,9 @@ export function useConversationInput({
     },
     toggleSelect: id => { void mutate({ kind: "select", id, selected: !rows.find(row => row.id === id)?.selected }); },
   }), [mutate, rows]);
+  const streaming = state?.running === true;
   const held = state?.held === true;
-  const blocked = chatSubmitBlocked || held;
+  const isSubmitBlocked = useCallback(() => chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked]);
 
   const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
     if (draftRef.current !== submitted) return;
@@ -169,7 +170,7 @@ export function useConversationInput({
 
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
-    if (blocked || !command || !stateRef.current || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    if (isSubmitBlocked() || !command || !stateRef.current || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
     submittedDrafts.current.add(draft);
     const mutation = {
       kind: "add",
@@ -200,7 +201,7 @@ export function useConversationInput({
       if (accepted) clearSubmittedDraft(draft, true);
       else submittedDrafts.current.delete(draft);
     });
-  }, [blocked, command, mutate, clearSubmittedDraft, setQuestion, setAttachments, restoreAppDraft, onComposerWarning]);
+  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, setQuestion, setAttachments, restoreAppDraft, onComposerWarning]);
 
   const submitOtherMode = useCallback(() => {
     const draft = draftRef.current;
@@ -219,39 +220,39 @@ export function useConversationInput({
       clearSubmittedDraft(draft);
       return;
     }
-    if (blocked) return;
-    if (streaming) {
+    if (isSubmitBlocked()) return;
+    if (stateRef.current?.running) {
       enqueue(busyEnterMode);
     } else if (draft.appSource === undefined) {
       sendDraft(draft, intent);
     } else {
       sendDraft(draft, undefined, { appSource: draft.appSource });
     }
-  }, [interceptSubmit, blocked, streaming, enqueue, busyEnterMode, sendDraft, clearSubmittedDraft]);
+  }, [interceptSubmit, isSubmitBlocked, enqueue, busyEnterMode, sendDraft, clearSubmittedDraft]);
 
-  const pending = useMemo(() => rows.filter(row => row.handedOffAs === undefined && row.handoffReservationId === undefined), [rows]);
   const interrupt = useCallback((ids: string[], includeDraft = false) => {
     const draft = draftRef.current;
+    const running = stateRef.current?.running === true;
     if (includeDraft && submittedDrafts.current.has(draft)) return;
     if (includeDraft && draft.appSource === undefined
-      && !pending.some(row => ids.includes(row.id) && row.appSource !== undefined) && interceptSubmit?.(draft.question.trim())) {
+      && !stateRef.current?.snapshot.rows.some(row => ids.includes(row.id) && row.appSource !== undefined) && interceptSubmit?.(draft.question.trim())) {
       submittedDrafts.current.add(draft);
       clearSubmittedDraft(draft);
       return;
     }
-    if (blocked) return;
+    if (isSubmitBlocked()) return;
     if (includeDraft && ids.length > 0 && draft.attachments.length > 0) {
       onComposerWarning?.(t("messageQueuePanel.sendAttachmentSeparately"));
       return;
     }
     const text = includeDraft ? draft.question.trim() : "";
-    if (ids.length === 0 && (!streaming || !stateRef.current || !text || text.startsWith("/") || draft.attachments.length > 0)) {
+    if (ids.length === 0 && (!running || !text || text.startsWith("/") || draft.attachments.length > 0)) {
       if (includeDraft && (text || draft.attachments.length)) sendDraft(draft,
         captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });
       return;
     }
     if (text) submittedDrafts.current.add(draft);
-    if (streaming) onQueueInterrupt?.("requested");
+    if (running) onQueueInterrupt?.("requested");
     void mutate({
       kind: "interrupt",
       ids,
@@ -259,30 +260,31 @@ export function useConversationInput({
     }, captureComposerKeyboardIntent(), error => {
       if (error === "queue-blocked") onComposerWarning?.(formatIpcError(error, undefined));
     }).then(accepted => {
-      if (!accepted && streaming) onQueueInterrupt?.("refused");
+      if (!accepted && running) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
       if (!accepted && text) submittedDrafts.current.delete(draft);
     });
-  }, [pending, interceptSubmit, clearSubmittedDraft, blocked, sendDraft, mutate, streaming, onComposerWarning, onQueueInterrupt, t]);
+  }, [interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onComposerWarning, onQueueInterrupt, t]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const ownsTarget = composerRef.current?.textarea() === event.target;
       if (!ownsTarget || blockingSurfaceCovers(event.target)) return;
-      const selected = pending.filter(row => row.selected).map(row => row.id);
+      const selected = stateRef.current?.snapshot.rows.filter(row => row.selected
+        && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [];
       if (matchesShortcut("composer.sendNow", event)) {
         event.preventDefault();
         interrupt(selected, true);
-      } else if (streaming && event.key === "Escape") {
+      } else if (stateRef.current?.running && event.key === "Escape") {
         event.preventDefault();
         if (selected.length) {
           for (const id of selected) void mutate({ kind: "select", id, selected: false });
-        } else if (!blocked) {
+        } else if (!isSubmitBlocked()) {
           void onAbort();
         }
       } else if (guide && !event.isComposing && matchesShortcut("composer.guide", event)) {
         const draft = draftRef.current;
-        if (!draft.question.trim() || blocked) return;
+        if (!draft.question.trim() || isSubmitBlocked()) return;
         event.preventDefault();
         if (submittedDrafts.current.has(draft)) return;
         submittedDrafts.current.add(draft);
@@ -302,10 +304,11 @@ export function useConversationInput({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composerRef, pending, streaming, guide, blocked, interrupt, mutate, clearSubmittedDraft, t, onAbort]);
+  }, [composerRef, guide, isSubmitBlocked, interrupt, mutate, clearSubmittedDraft, t, onAbort]);
 
   return {
     store,
+    streaming,
     held,
     paused: state?.snapshot.paused === true,
     handleComposerSend,

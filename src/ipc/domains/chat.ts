@@ -894,6 +894,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       },
       isReady: readiness.isReady,
       isBusy: () => activity.isBusy() || loop.hasActiveTurn(),
+      isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
       send: (claim, admission, finish, keyboard) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
         const source = queueAppSource(claim.rows);

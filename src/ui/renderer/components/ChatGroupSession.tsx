@@ -351,7 +351,7 @@ export function ChatGroupSession({
 
   const {
     entries, streaming, isCompacting, compactTriggerSource, isRecoveryExhausted,
-    beginStreamingRequest, finishStreamingRequest, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
+    beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
     editingEntryIdx, setEditingEntryIdx, editBusy,
     handleEditSave, handleRetryEffort, handleContinueFromLastUser,
     resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
@@ -554,7 +554,7 @@ export function ChatGroupSession({
   const { handleAsk: sendMessage } = useSendMessage({
     api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey: env.checkApiKey, composeOutgoing,
     appendUserEntry, dropUserEntry, resetStreamAccumulators,
-    beginStreamingRequest, finishStreamingRequest,
+    beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership,
     markLastAssistantInterrupted: markInterruptedBySend, unmarkLastAssistantInterrupted: unmarkInterruptedBySend,
     appendSystemEntry, setErrorWithThought, handleCompactCommand, sessionLoad, applyLoadedSession,
     refreshSessions: env.refreshSessions, attachments, setAttachments,

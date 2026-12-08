@@ -23,6 +23,7 @@ export type ConversationInputMutation = ConversationInputCommand extends infer C
 export interface ConversationInputState {
   readonly snapshot: ReturnType<ConversationInputQueue["snapshot"]>;
   readonly held: boolean;
+  readonly running: boolean;
   readonly revision: number;
 }
 

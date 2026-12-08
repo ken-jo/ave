@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
+import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import { cleanup, fireEvent, render, screen, act, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +24,20 @@ import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
 beforeEach(() => { vi.stubGlobal("ave", makeMockAveNamespace().ns); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+type SideChatApi = NonNullable<AveApi["sideChat"]>;
+
 function makeApi() {
+  const queue = new ConversationInputQueue();
+  const queueListeners = new Set<Parameters<SideChatApi["onQueueUpdated"]>[0]>();
+  let running = false;
+  let revision = 0;
+  const queueState = () => ({ snapshot: queue.snapshot(), held: false, running, revision });
+  const publishRunning = (value: boolean) => {
+    if (running === value) return;
+    running = value;
+    revision++;
+    for (const listener of queueListeners) listener({ ...queueState(), sessionId: "side-1" });
+  };
   // Two subscribers share the side stream — the transcript reducer and the message queue's drain — so the seam fans every
   // frame out to all of them, in subscription order, exactly as the preload channel does.
   const handlers = new Set<(e: ChatStreamEvent) => void>();
@@ -31,13 +45,27 @@ function makeApi() {
   const spies = {
     send: vi.fn(async (_input: string, _attachments?: unknown[], _originSessionId?: string, _sendRequestId?: string) => ({ ok: true as const, result: {} })),
     new: vi.fn(async () => ({ ok: true as const, sessionId: "side-2" })),
-    abort: vi.fn(async () => ({ ok: true as const })),
+    abort: vi.fn(async () => {
+      publishRunning(false);
+      return { ok: true as const };
+    }),
     listShellTasks: vi.fn(async (): Promise<ShellTask[]> => []),
     controlShellTask: vi.fn(async () => ({ ok: true as const, shellId: "side-command" })),
   };
   const api = {
     sideChat: {
       ...spies,
+      queueInput: (async command => {
+        if (command.kind === "interrupt" && command.draft) {
+          await spies.abort();
+          await spies.send(command.draft.text);
+        }
+        return { ok: true, ...queueState() };
+      }) satisfies SideChatApi["queueInput"],
+      onQueueUpdated: (listener: Parameters<SideChatApi["onQueueUpdated"]>[0]) => {
+        queueListeners.add(listener);
+        return () => { queueListeners.delete(listener); };
+      },
       load: vi.fn(),
       list: vi.fn(),
       onStream: (h: (e: ChatStreamEvent) => void) => {
@@ -56,8 +84,12 @@ function makeApi() {
     api,
     emitFallback: (event: { from: string; to: string; streamId?: number }) => act(() => { for (const handler of fallbackHandlers) handler(event); }),
     dispatch: (e: ChatStreamEvent) => { for (const h of handlers) h(e); },
-    emit: (e: ChatStreamEvent) => act(() => { for (const h of handlers) h(e); }),
-    acceptTurn: (streamId: number) => act(() => {
+    emit: (e: ChatStreamEvent) => act(() => {
+      if (e.type === "done" || e.type === "error") publishRunning(false);
+      for (const h of handlers) h(e);
+    }),
+    acceptTurn: (streamId: number) => act(async () => {
+      publishRunning(true);
       for (const h of handlers) h({
         type: "user_message", sessionId: "side-1", streamId, sendRequestId: spies.send.mock.calls.at(-1)![3],
       });
@@ -108,7 +140,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const { api, acceptTurn, emitFallback } = makeApi();
     renderView(api);
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
     const event = { streamId: 1, from: "primary/model-a", to: "secondary/model-b" };
     emitFallback(event);
     const dock = within(screen.getByTestId("side-chat-composer-dock"));
@@ -126,7 +158,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const { api, acceptTurn, emitFallback, emit } = makeApi();
     renderView(api);
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
     if (transition === "interrupt") {
       fireEvent.keyDown(sideComposer().textarea, { key: "Escape" });
     } else {
@@ -138,7 +170,7 @@ describe("SideChatView — New button gating during streaming", () => {
     emitFallback(event);
     expect(screen.queryByTestId("status-toast-message")).toBeNull();
     await startTurn("next turn");
-    acceptTurn(2);
+    await acceptTurn(2);
     emitFallback(event);
     expect(screen.queryByTestId("status-toast-message")).toBeNull();
     emitFallback({ ...event, streamId: 2 });
@@ -151,7 +183,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const rail = renderView(api);
     const railView = within(rail.container);
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
     const pane = renderView(api, undefined, {
       boundSurface: { kind: "terminal", tabId: "fallback-pane", name: "Terminal", detail: null, detailTitle: null },
     });
@@ -160,7 +192,7 @@ describe("SideChatView — New button gating during streaming", () => {
     fireEvent.change(paneView.getByTestId("composer-textarea"), { target: { value: "pane turn" } });
     fireEvent.click(paneView.getByTestId("composer-send-button"));
     await act(async () => {});
-    acceptTurn(2);
+    await acceptTurn(2);
     const event = { from: "primary/model-a", to: "secondary/model-b" };
     emitFallback({ ...event, streamId: 1 });
     expect(within(railView.getByTestId("side-chat-composer-dock")).getByTestId("status-toast-message")).toHaveTextContent(t("useChatState.fallbackToast", event));
@@ -242,7 +274,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const { api, acceptTurn, emitFallback } = makeApi();
     renderView(api);
     await startTurn();
-    acceptTurn(3);
+    await acceptTurn(3);
     const event = { from: "primary/model-a", to: "secondary/model-b" };
     emitFallback({ ...event, streamId: 4 });
     emitFallback(event);
@@ -257,7 +289,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const boundSurface = { kind: "terminal" as const, tabId: "terminal-pane", name: "Terminal 1", detail: null, detailTitle: null };
     const first = renderView(api, { hasApiKey: true, settingsLoaded: true }, { boundSurface });
     await startTurn("continue on the terminal");
-    acceptTurn(1);
+    await acceptTurn(1);
     emit({ type: "text_delta", streamId: 1, text: "before " });
     first.unmount();
     expect(spies.abort).not.toHaveBeenCalled();
@@ -284,7 +316,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const user = userEvent.setup();
     renderView(api);
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
 
     const { view } = sideComposer();
     const trigger = view.getByTestId("composer-shortcuts-button");
@@ -323,7 +355,7 @@ describe("SideChatView — New button gating during streaming", () => {
     api.chatControlShellTask = mainControl;
     renderView(api);
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
     fireEvent.keyDown(sideComposer().textarea, { key: "b", ctrlKey: true });
     await waitFor(() => expect(spies.controlShellTask).toHaveBeenCalledWith("side-1", "background", undefined));
     expect(mainControl).not.toHaveBeenCalled();
@@ -334,7 +366,7 @@ describe("SideChatView — New button gating during streaming", () => {
     const { api, emit, acceptTurn } = makeApi();
     renderView(api, { hasApiKey: true, settingsLoaded: true, llmContextWindow: 100_000, autoCompactEnabled: true, contextOverflowPct: 0.1 });
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
     emit({ type: "compact_notice", streamId: 1, removedMessages: 3, freedTokens: 100, estimatedAfter: getUsableContext(100_000) * 1.09, summary: "Side decisions" });
     const notice = screen.getByTestId("composer-context-notice");
     expect(notice.closest('[data-testid="side-chat-composer-dock"]')).not.toBeNull();
@@ -355,7 +387,7 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(newBtn.disabled).toBe(false);
 
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
     emit({ type: "text_delta", text: "streaming…", streamId: 1 });
 
     // Streaming → New is disabled (no mid-stream session swap).
@@ -398,7 +430,7 @@ describe("SideChatView — New button gating during streaming", () => {
     renderView(api, { hasApiKey: true, usageAvailable: false });
 
     await startTurn();
-    acceptTurn(1);
+    await acceptTurn(1);
     emit({ type: "assistant_round", text: "answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1 } as ChatStreamEvent);
     emit({
       type: "turn_summary",
@@ -421,7 +453,7 @@ describe("SideChatView — processing detail parity", () => {
     const { api, emit, acceptTurn } = makeApi();
     renderView(api, { processingDisplayLevel: "tools" });
     await startTurn("inspect");
-    acceptTurn(1);
+    await acceptTurn(1);
 
     emit({ type: "reasoning_delta", text: "side reasoning", streamId: 1 });
     emit({ type: "text_delta", text: "side intermediate", streamId: 1 });
@@ -472,7 +504,7 @@ describe("SideChatView — the main composer's input system", () => {
     const { textarea } = sideComposer();
 
     await startTurn("first");
-    acceptTurn(1);
+    await acceptTurn(1);
     emit({ type: "text_delta", text: "working…", streamId: 1 });
 
     fireEvent.change(textarea, { target: { value: "now instead" } });
@@ -494,7 +526,7 @@ describe("SideChatView — the main composer's input system", () => {
       const { textarea } = sideComposer();
 
       await startTurn("first");
-      acceptTurn(1);
+      await acceptTurn(1);
       emit({ type: "text_delta", text: "working…", streamId: 1 });
 
       fireEvent.change(textarea, { target: { value: "now instead" } });
@@ -518,7 +550,7 @@ describe("SideChatView — the main composer's input system", () => {
     const { textarea } = sideComposer();
 
     await startTurn("first");
-    acceptTurn(1);
+    await acceptTurn(1);
     emit({ type: "text_delta", text: "working…", streamId: 1 });
 
     fireEvent.keyDown(textarea, { key: "Escape" });
@@ -544,7 +576,7 @@ describe("SideChatView — the main composer's input system", () => {
     const { view } = sideComposer();
 
     await startTurn("first");
-    acceptTurn(1);
+    await acceptTurn(1);
     emit({ type: "text_delta", text: "working…", streamId: 1 });
     expect(view.getByTestId("composer-cancel-button")).toBeTruthy();
 

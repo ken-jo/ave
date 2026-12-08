@@ -1,6 +1,6 @@
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 import { afterAll, afterEach, beforeAll, describe, it, expect, vi, beforeEach } from "vitest";
-import { configureHostResources } from "../../../main/host-resources.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import path from "node:path";
 import os from "node:os";
 import { existsSync, mkdtempSync, realpathSync } from "node:fs";
@@ -52,7 +52,7 @@ vi.mock("../../../shared/chat-history.js", () => ({
 }));
 // Authorize an explicit project so metadata tests exercise the real workspace authority.
 let explicitTestProjectRoot: string | undefined;
-beforeAll(() => configureHostResources({ resourcePath: path.resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 afterAll(() => {
   if (explicitTestProjectRoot !== undefined) {
     expect(existsSync(explicitTestProjectRoot), "Explicit project fixture must be removed").toBe(false);
@@ -2771,12 +2771,12 @@ describe("host input queue through the main chat adapter", () => {
     const first = f.send("Start the first response");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
     const queued = f.add("끝나면 요약");
-    expect(queued).toMatchObject({ ok: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
+    expect(queued).toMatchObject({ ok: true, running: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
     expect(f.guide).not.toHaveBeenCalled();
     running.resolve(clean);
     await first;
     await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["Start the first response", "끝나면 요약"]));
-    expect(f.readQueue().snapshot.rows).toEqual([]);
+    await vi.waitFor(() => expect(f.readQueue()).toMatchObject({ running: false, snapshot: { rows: [] } }));
   });
 
   it("delivers when the hold clears during an unadmitted session lookup", async () => {

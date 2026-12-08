@@ -1,4 +1,5 @@
 import "../../../../test/renderer/setup.js";
+import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
@@ -29,7 +30,10 @@ async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
   app.api.chatSend.mockImplementation(() => new Promise(() => {}));
   fireEvent.change(textarea, { target: { value: "first" } });
   await act(async () => { fireEvent.click(byTestId(app.container, "composer-send-button")); });
-  await act(async () => { app.emitChatStream({ type: "text_delta", streamId: 1, text: "partial answer" }); });
+  await act(async () => {
+    app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true);
+    app.emitChatStream({ type: "text_delta", streamId: 1, text: "partial answer" });
+  });
   const row = await waitFor(() => {
     const element = app.container.querySelector<HTMLElement>('[data-testid="composer-busy-enter-row"]');
     if (!element) throw new Error("busy Enter row not rendered");
@@ -41,6 +45,44 @@ async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
 }
 
 describe("main chat busy Enter mode", () => {
+  it("shows Stop for a host-admitted turn with no pending local send", async () => {
+    const app = await renderApp({ hasApiKey: true });
+    await waitFor(() => byTestId(app.container, TEST_IDS.composerTextarea));
+
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+    expect(byTestId(app.container, "composer-cancel-button")).toBeTruthy();
+    expect(byTestId(app.container, "composer-busy-enter-row")).toBeTruthy();
+    expect(app.api.chatSend).not.toHaveBeenCalled();
+
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, false); });
+    expect(app.container.querySelector('[data-testid="composer-cancel-button"]')).toBeNull();
+  });
+
+
+  it("queues both rapid Alt+Enter drafts while only the host reports a running turn", async () => {
+    const app = await renderApp({ hasApiKey: true });
+    const textarea = await waitFor(() => byTestId<HTMLTextAreaElement>(app.container, TEST_IDS.composerTextarea));
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+    const add = app.api.chatQueueInput.getMockImplementation();
+    if (!add) throw new Error("Missing queue fixture");
+    const accepted = deferred<void>();
+    app.api.chatQueueInput.mockImplementation(async command => {
+      if (command.kind === "add") await accepted.promise;
+      return add(command);
+    });
+    const typeAndQueue = (text: string) => {
+      fireEvent.change(textarea, { target: { value: textarea.value + text } });
+      fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+    };
+
+    typeAndQueue("first");
+    typeAndQueue("second");
+    await act(async () => { accepted.resolve(); });
+    const added = app.api.chatQueueInput.mock.calls.flatMap(([command]) => command.kind === "add" ? [command.text] : []);
+    expect(added).toEqual(["first", "second"]);
+    expect(textarea.value).toBe("");
+  });
+
   it("shows a queue-blocked Send Now refusal in main chat", async () => {
     const app = await renderBusyChat("queue");
     app.type("held draft");
@@ -178,7 +220,8 @@ describe("busy Enter setting across chat surfaces", () => {
 
     const queue = new ConversationInputQueue();
     let revision = 0;
-    const state = () => ({ snapshot: queue.snapshot(), held: false, revision });
+    let running = false;
+    const state = () => ({ snapshot: queue.snapshot(), held: false, running, revision });
     const listeners = new Set<Parameters<typeof side.onQueueUpdated>[0]>();
     const queueInput = vi.fn<NonNullable<AveApi["sideChat"]>["queueInput"]>(async command => {
       if (command.kind === "add") {
@@ -208,6 +251,9 @@ describe("busy Enter setting across chat surfaces", () => {
     const request = vi.mocked(side.send).mock.calls[0]?.[3];
     if (!request) throw new Error("Side turn was not submitted");
     await act(async () => {
+      running = true;
+      revision++;
+      for (const listener of listeners) listener({ ...state(), sessionId: MOCK_SIDE_CHAT_SESSION_ID });
       for (const stream of streams) stream({ type: "user_message", sessionId: MOCK_SIDE_CHAT_SESSION_ID, streamId: 1, sendRequestId: request });
     });
 
@@ -244,6 +290,7 @@ describe("busy Enter setting across chat surfaces", () => {
     await act(async () => { fireEvent.click(byTestId(view, "composer-cancel-button")); });
     expect(side.abort).toHaveBeenCalledWith(request);
 
+    running = false;
     queue.pause();
     revision++;
     const commandCount = queueInput.mock.calls.length;

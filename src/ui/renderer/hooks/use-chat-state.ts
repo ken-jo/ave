@@ -11,9 +11,11 @@ import {
   dropPendingLlmStatusAssistant,
   finalizeStreamingAssistant,
   finalizeStreamingReasoning,
+  isNewerChatStream,
   isTranscriptFrame,
   markTurnAssistantInterrupted,
   setAssistantError,
+  TranscriptBoundaries,
   upsertStreamingAssistant,
   type ChatEntry,
 } from "../../../lib/chat-stream-state.js";
@@ -86,6 +88,9 @@ export function useChatState(
   const streamRef = useRef("");
   const thoughtRef = useRef("");
   const activeStreamIdRef = useRef<number | null>(null);
+  // Keep the latest admitted host stream even after its terminal frame so an older invoke cannot settle it.
+  const hostSubmittedStreamIdRef = useRef(-1);
+  const boundariesRef = useRef(new TranscriptBoundaries());
   // The stream an interrupt send marked as cut short. Its closing frame may never come (the turn can reject instead of
   // settling), so the first frame of a newer stream closes it here and takes its place.
   const supersededStreamIdRef = useRef<number | null>(null);
@@ -99,6 +104,7 @@ export function useChatState(
       );
     }
     activeStreamIdRef.current = null;
+    boundariesRef.current.clear();
     supersededStreamIdRef.current = null;
   }, []);
   const streamingRequestRef = useRef(0);
@@ -173,7 +179,7 @@ export function useChatState(
         } else if (activeStreamIdRef.current !== streamId) {
           if (
             activeStreamIdRef.current === supersededStreamIdRef.current
-            && streamId > activeStreamIdRef.current
+            && isNewerChatStream(ev, activeStreamIdRef.current)
           ) {
             // A newer stream is speaking: the interrupted one is over whether
             // or not its own closing frame ever arrives. Close it the way its
@@ -214,7 +220,12 @@ export function useChatState(
           }
         }
       }
+      if (!boundariesRef.current.accept(ev)) return;
       if (ev.type === "user_message") {
+        if (ev.hostSubmitted && streamId !== null && streamId > hostSubmittedStreamIdRef.current) {
+          hostSubmittedStreamIdRef.current = streamId;
+          setStreaming(true);
+        }
         // Turn-input row from the shared timeline. applyUserMessageFrame is the
         // single normalization point: it appends a row for turns an external
         // surface submitted (bridge/Tailnet/loopback), and for the origins this
@@ -335,6 +346,7 @@ export function useChatState(
         setEntries((p) => setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice));
         streamRef.current = "";
         thoughtRef.current = "";
+        if (streamId === hostSubmittedStreamIdRef.current) setStreaming(false);
         releaseActiveStream();
         finalAssistantRoundClosedRef.current = false;
       } else if (ev.type === "redact_notice") {
@@ -424,6 +436,7 @@ export function useChatState(
             });
           }
         }
+        if (streamId === hostSubmittedStreamIdRef.current) setStreaming(false);
         releaseActiveStream();
         finalAssistantRoundClosedRef.current = false;
       }
@@ -494,6 +507,11 @@ export function useChatState(
     if (!aliveRef.current) return;
     onProviderFallback(t("useChatState.fallbackToast", { from, to }));
   }), [api, onProviderFallback]);
+
+  const captureHostStreamOwnership = useCallback(() => {
+    const streamId = hostSubmittedStreamIdRef.current;
+    return () => hostSubmittedStreamIdRef.current === streamId;
+  }, []);
 
   const beginStreamingRequest = useCallback(() => {
     const requestId = ++streamingRequestRef.current;
@@ -810,6 +828,7 @@ export function useChatState(
     isRecoveryExhausted,
     beginStreamingRequest,
     finishStreamingRequest,
+    captureHostStreamOwnership,
     markLastAssistantInterrupted,
     unmarkLastAssistantInterrupted,
     editingEntryIdx,

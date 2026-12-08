@@ -6,6 +6,8 @@ import { t } from "../../../i18n/runtime.js";
 import {
   applyReasoningDelta,
   applyTranscriptFrame,
+  isNewerChatStream,
+  TranscriptBoundaries,
   dropPendingLlmStatusAssistant,
   finalizeStreamingAssistant,
   finalizeStreamingReasoning,
@@ -138,6 +140,7 @@ function createSideChatRuntime(retained: boolean) {
     thoughtRef: runtimeRef(""),
     finalAssistantRoundClosedRef: runtimeRef(false),
     terminalStreamClosedRef: runtimeRef(false),
+    boundaries: new TranscriptBoundaries(),
     activeStreamIdRef: runtimeRef<number | null>(null),
     activeStreamSessionIdRef: runtimeRef<string | null>(null),
     maxStreamIdRef: runtimeRef<number>(-1),
@@ -391,7 +394,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         && viewMountedRef.current && sessionChangeIntentRef.current === null
         && (!railApi || activeRailChats.get(railApi) === runtime)
         && event.sessionId && event.sessionId === sessionIdRef.current && event.sendRequestId
-        && typeof event.streamId === "number" && event.streamId > maxStreamIdRef.current) {
+        && isNewerChatStream(event, maxStreamIdRef.current)) {
         resetStreamState();
         activeSendRequestIdRef.current = event.sendRequestId;
         const entry: ChatEntry = {
@@ -406,6 +409,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       if (terminalStreamClosedRef.current) return;
 
       const ev = event;
+      if (!runtime.boundaries.accept(ev)) return;
       if (ev.type === "user_message") {
         if (isStreamingRef.current
           && activeSendRequestIdRef.current !== null
@@ -910,7 +914,7 @@ function judgeStreamFrame(
   if (activeStreamId.current === null) {
     // Between turns: adopt this frame's streamId ONLY if it is newer than any id we have already seen. A lower/equal id is a
     // straggler from a finished turn and is dropped (never adopted as the "new" turn).
-    if (streamId <= maxStreamId.current) return false;
+    if (!isNewerChatStream(event, maxStreamId.current)) return false;
     activeStreamId.current = streamId;
     maxStreamId.current = streamId;
     return true;

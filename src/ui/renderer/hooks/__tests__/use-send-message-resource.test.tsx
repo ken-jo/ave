@@ -153,6 +153,7 @@ function setup(options?: {
     resetStreamAccumulators,
     beginStreamingRequest,
     finishStreamingRequest: vi.fn(),
+    captureHostStreamOwnership: () => () => true,
     setErrorWithThought,
     handleCompactCommand: options?.handleCompactCommand ?? vi.fn(),
     sessionLoad: options?.sessionLoad ?? vi.fn(),

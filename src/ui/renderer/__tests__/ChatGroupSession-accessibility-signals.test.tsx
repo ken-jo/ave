@@ -1,4 +1,5 @@
 import "../../../../test/renderer/setup.js";
+import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
@@ -34,7 +35,10 @@ async function renderBackgroundApp() {
   };
   const startTurn = async () => {
     await send("first");
-    await act(async () => { app.emitChatStream({ type: "text_delta", streamId: 1, text: "partial answer" }); });
+    await act(async () => {
+      app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true);
+      app.emitChatStream({ type: "text_delta", streamId: 1, text: "partial answer" });
+    });
     return waitFor(() => {
       const stop = app.container.querySelector<HTMLButtonElement>('[data-testid="composer-cancel-button"]');
       if (!stop) throw new Error("stop button not rendered");

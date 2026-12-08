@@ -651,6 +651,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
+    streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
     resume: resumeQueue,
@@ -666,7 +667,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     appSource,
     draftIdentity,
     attachments,
-    streaming,
     setQuestion,
     setAttachments,
     restoreAppDraft,
@@ -984,7 +984,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         onSelectPlugin={onSelectPlugin}
         hasApiKey={hasApiKey}
         viewMode={viewMode}
-        streaming={streaming}
+        streaming={composerStreaming}
         onInsertSlashCommand={handleInsertSlashCommand}
         onRunMcpPrompt={onRunMcpPrompt}
         onRunPluginPrompt={onRunPluginPrompt}

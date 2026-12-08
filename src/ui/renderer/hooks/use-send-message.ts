@@ -73,6 +73,7 @@ export interface UseSendMessageDeps {
   resetStreamAccumulators: ChatState["resetStreamAccumulators"];
   beginStreamingRequest: ChatState["beginStreamingRequest"];
   finishStreamingRequest: ChatState["finishStreamingRequest"];
+  captureHostStreamOwnership: ChatState["captureHostStreamOwnership"];
   markLastAssistantInterrupted?: ChatState["markLastAssistantInterrupted"];
   unmarkLastAssistantInterrupted?: ChatState["unmarkLastAssistantInterrupted"];
   appendSystemEntry: ChatState["appendSystemEntry"];
@@ -165,7 +166,7 @@ export interface UseSendMessageResult {
 export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
   const {
     api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey, composeOutgoing,
-    appendUserEntry, dropUserEntry, resetStreamAccumulators, beginStreamingRequest, finishStreamingRequest,
+    appendUserEntry, dropUserEntry, resetStreamAccumulators, beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership,
     markLastAssistantInterrupted,
     unmarkLastAssistantInterrupted,
     appendSystemEntry,
@@ -319,6 +320,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       const requestId = ++nextRequestIdRef.current;
       const previousRequest = activeRequestRef.current;
       const request = { streamingId: beginStreamingRequest(), settled: false };
+      const ownsHostStream = captureHostStreamOwnership();
       activeRequestRef.current = request;
       const streamingRequestId = request.streamingId;
       if (debugStreamEnabled) debugLog("handleAsk", "begin", { requestId, streamingRequestId });
@@ -382,6 +384,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           setAttachments([]);
         }
       } catch (err) {
+        if (!ownsHostStream()) return;
         notifyRefused();
         if (activeRequestRef.current !== request) return;
         const restoreDraft = mode === "default";
@@ -450,7 +453,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         }
         if (turnMatch) {
           activeRequestRef.current = null;
-          finishStreamingRequest(request.streamingId);
+          if (ownsHostStream()) finishStreamingRequest(request.streamingId);
         }
       }
     },
@@ -467,6 +470,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       resetStreamAccumulators,
       beginStreamingRequest,
       finishStreamingRequest,
+      captureHostStreamOwnership,
       setErrorWithThought,
       unmarkLastAssistantInterrupted,
       appendSystemEntry,

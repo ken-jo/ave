@@ -735,7 +735,7 @@ describe("a turn parked on an approval, with two tiles", () => {
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {
-    const { container, api, emitApproval, emitChatQueueHeld } = await renderApp({ hasApiKey: true });
+    const { container, api, emitApproval, emitChatQueueHeld, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
     const [primary, second] = await splitIntoTwoTiles(container);
     if (!primary || !second) throw new Error("Missing split chat tiles");
 
@@ -743,6 +743,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     api.chatSend.mockImplementationOnce(() => new Promise(() => {}));
     await submitChatMessage(second.element, "첫 질문");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
+    await act(async () => { emitChatQueueRunning(second.chatGroupId, true); });
     await submitChatMessage(second.element, "이어서 부탁");
     await waitFor(() =>
       expect(second.element.querySelector('[data-testid="message-queue-panel"]')).not.toBeNull(),

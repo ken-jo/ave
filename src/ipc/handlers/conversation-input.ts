@@ -63,6 +63,7 @@ interface ConversationInputOwner {
   isHeld(): boolean;
   isReady(): boolean;
   isBusy(): boolean;
+  isTurnRunning(): boolean;
   send(claim: ConversationInputClaim, admission: { canEnter(): boolean; enter(): void }, finish: (result: unknown) => void, keyboard: boolean): boolean;
   stop?(): void;
   steer?(queue: ConversationInputQueue): void;
@@ -208,11 +209,12 @@ export class ConversationInputBinding {
   publish = (): ConversationInputState => {
     const snapshot = this.current().snapshot();
     const held = this.owner.isCurrent() && this.owner.isHeld();
+    const running = this.owner.isCurrent() && this.owner.isTurnRunning();
     const previous = this.lastState;
-    if (previous && previous.held === held && previous.snapshot.rows === snapshot.rows
+    if (previous && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
       && previous.snapshot.generation === snapshot.generation && previous.snapshot.paused === snapshot.paused
       && previous.snapshot.retired === snapshot.retired) return previous;
-    const state = { snapshot, held, revision: ++this.revision };
+    const state = { snapshot, held, running, revision: ++this.revision };
     this.lastState = state;
     if (!this.disposed && this.owner.isCurrent()) this.owner.publish(state);
     return state;

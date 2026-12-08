@@ -1398,6 +1398,7 @@ describe("host input queue through the side-chat adapter", () => {
       await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
       const snapshot = command({ kind: "snapshot" });
       if (!snapshot.ok) throw new Error(snapshot.error);
+      expect(snapshot.running).toBe(true);
       const { generation } = snapshot.snapshot;
       expect(command({ kind: "add", generation, mode: "steer", text: "app input", appSource: "app:example" })).toEqual({
         ok: false, error: "invalid-input",
@@ -1438,7 +1439,7 @@ describe("host input queue through the side-chat adapter", () => {
         await first;
       }
       await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "after the turn"]));
-      expect(command({ kind: "snapshot" })).toMatchObject({ snapshot: { paused: false, rows: [] } });
+      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: false, rows: [] } }));
     } finally {
       running.resolve({ route: "chat", stopReason: "interrupted" });
       owner.emit("did-navigate");

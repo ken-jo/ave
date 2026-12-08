@@ -33,6 +33,7 @@ export type RenderAppReturn = {
   api: MockAveApi;
   releasedGroupIds: () => string[];
   emitChatStream: (ev: unknown) => void;
+  emitChatQueueRunning: ReturnType<typeof makeMockAveApi>["emitChatQueueRunning"];
   emitChatQueueHeld: ReturnType<typeof makeMockAveApi>["emitChatQueueHeld"];
   emitChatFallback: ReturnType<typeof makeMockAveApi>["emitChatFallback"];
   emitAgentSpawnEvent: ReturnType<typeof makeMockAveApi>["emitAgentSpawnEvent"];
@@ -60,6 +61,7 @@ export async function renderApp(opts: RenderAppOpts = {}): Promise<RenderAppRetu
     api,
     releasedGroupIds,
     emitChatStream,
+    emitChatQueueRunning,
     emitChatQueueHeld,
     emitChatFallback,
     emitAgentSpawnEvent,
@@ -95,6 +97,7 @@ export async function renderApp(opts: RenderAppOpts = {}): Promise<RenderAppRetu
     api,
     releasedGroupIds,
     emitChatStream,
+    emitChatQueueRunning,
     emitChatQueueHeld,
     emitChatFallback,
     emitAgentSpawnEvent,

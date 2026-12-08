@@ -453,6 +453,7 @@ function SideChatSession({
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
+    streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
     resume: resumeQueue,
@@ -464,7 +465,6 @@ function SideChatSession({
     currentSessionId: sessionId ?? "",
     question: draft,
     attachments,
-    streaming: isStreaming,
     setQuestion: setDraft,
     setAttachments,
     onAsk: handleAsk,
@@ -662,7 +662,7 @@ function SideChatSession({
             onDropFiles={handleDropFiles}
             imageAttachmentLimits={subscriptionRuntimePolicy?.imageAttachmentLimits}
             onSend={handleComposerSend}
-            onSendOtherMode={isStreaming ? sendOtherMode : undefined}
+            onSendOtherMode={composerStreaming ? sendOtherMode : undefined}
             commandActions={NO_COMMAND_ACTIONS}
             inlinePlugins={NO_INLINE_PLUGINS}
             onSelectPlugin={NOOP_SELECT_PLUGIN}
@@ -673,13 +673,13 @@ function SideChatSession({
             onImageAttachmentLimitExceeded={emitImageAttachmentLimitExceeded}
             placeholder={computeComposerPlaceholder({
               hasApiKey,
-              streaming: isStreaming,
+              streaming: composerStreaming,
               busyEnterMode,
               subscriptionUnavailable: runtimeUnavailable,
               subscriptionPending: runtimePending,
             })}
           />
-          {isStreaming ? (
+          {composerStreaming ? (
             <BusyEnterModeRow
               mode={busyEnterMode}
               onSendOtherMode={sendOtherMode}
@@ -716,7 +716,7 @@ function SideChatSession({
                 ? <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />
                 : <ShortcutsButton />}
               <TurnControlButton
-                isBusy={isStreaming}
+                isBusy={composerStreaming}
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
                 onSend={handleBottomSend}

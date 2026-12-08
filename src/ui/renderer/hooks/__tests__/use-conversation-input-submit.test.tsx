@@ -5,21 +5,26 @@ import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import { t } from "../../../../i18n/runtime.js";
-import type { ConversationInputCommand, ConversationInputReply } from "../../../../shared/conversation-input-command.js";
+import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../../../shared/conversation-input-command.js";
 import { BusyEnterModeRow } from "../../components/BusyEnterModeRow.js";
 import { Composer, type ComposerHandle } from "../../components/Composer.js";
 import { MessageQueuePanel } from "../../components/MessageQueuePanel.js";
 import type { Attachment } from "../../types/attachments.js";
+import { rendererShortcutPlatform } from "../use-shortcuts.js";
 import { useConversationInput } from "../use-conversation-input.js";
 
 type QueueCommand = (command: ConversationInputCommand) => Promise<ConversationInputReply>;
 
-function BusyComposer({ command, onWarning }: { command: QueueCommand; onWarning: (message: string) => void }) {
+function BusyComposer({ command, onWarning, subscribe }: {
+  command: QueueCommand;
+  onWarning: (message: string) => void;
+  subscribe?: (listener: (state: ConversationInputState) => void) => () => void;
+}) {
   const composerRef = useRef<ComposerHandle>(null);
   const [question, setQuestion] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const input = useConversationInput({
-    command, composerRef, currentSessionId: "session", question, attachments, streaming: true,
+    command, subscribe, composerRef, currentSessionId: "session", question, attachments,
     setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(), onComposerWarning: onWarning,
   });
   return (
@@ -51,7 +56,7 @@ async function renderBusyComposer(beforeAdd: () => Promise<ConversationInputRepl
       queue.add(input.text, input.mode);
       revision++;
     }
-    return { ok: true, snapshot: queue.snapshot(), held: false, revision };
+    return { ok: true, snapshot: queue.snapshot(), held: false, running: true, revision };
   };
   const warning = vi.fn();
   await act(async () => { render(<BusyComposer command={command} onWarning={warning} />); });
@@ -63,6 +68,50 @@ async function renderBusyComposer(beforeAdd: () => Promise<ConversationInputRepl
 }
 
 describe("after-turn composer submissions", () => {
+  it("clears selection when a row leaves the pending queue and returns after an unconsumed handoff", async () => {
+    const queue = new ConversationInputQueue();
+    const id = queue.add("selected steer", "steer");
+    if (!id) throw new Error("Missing queued steer");
+    const release = deferred<void>();
+    const listeners = new Set<(state: ConversationInputState) => void>();
+    let revision = 0;
+    const state = () => ({ snapshot: queue.snapshot(), held: false, running: true, revision });
+    const publish = () => {
+      revision++;
+      for (const listener of listeners) listener(state());
+    };
+    const subscribe = (listener: (state: ConversationInputState) => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    const command = vi.fn<QueueCommand>(async input => {
+      if (input.kind === "select") {
+        queue.select(input.id, input.selected);
+        publish();
+      }
+      if (input.kind === "interrupt") await release.promise;
+      return { ok: true, ...state() };
+    });
+
+    await act(async () => { render(<BusyComposer command={command} subscribe={subscribe} onWarning={vi.fn()} />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })); });
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.deselectAriaLabel") })).toBeTruthy();
+    await act(async () => {
+      expect(queue.tryClaim(claim => queue.handOff(claim.requestId, "handoff"), { turnId: "turn" })).toBe(true);
+      publish();
+      queue.settleHandoff("turn", "handoff", false);
+      publish();
+    });
+
+    const textarea = screen.getByRole("textbox");
+    const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.keyDown(textarea, { key: "Enter", ...primary });
+    expect(command.mock.calls.some(([input]) => input.kind === "interrupt" && input.ids.includes(id))).toBe(false);
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })).toBeTruthy();
+    await act(async () => release.resolve());
+  });
+
+
   it.each(["Alt+Enter", "Send after"] as const)("queues exact drafts when the next submission uses %s before the first reply", async action => {
     const pending = deferred<undefined>();
     const composer = await renderBusyComposer(() => pending.promise);

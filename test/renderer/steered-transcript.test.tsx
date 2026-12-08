@@ -55,6 +55,7 @@ interface Scenario {
   reject?: true;
   afterRun?: true;
   refuse?: true;
+  hostSuccessor?: "interrupt" | "drain";
 }
 
 const SCENARIOS = {
@@ -110,6 +111,8 @@ const SCENARIOS = {
   [TerminalPath.Superseded]: [
     { name: "successor prelude before old done or error", guide: true, partial: true },
     { name: "late rejection after the successor prelude", guide: true, partial: true, reject: true },
+    { name: "old invoke rejects during a host Send Now successor", reject: true, hostSuccessor: "interrupt" },
+    { name: "old invoke rejects during an automatically drained successor", reject: true, hostSuccessor: "drain" },
   ],
   [TerminalPath.OwnerRevoked]: [
     { name: "replaced transcript ignores revoked stream and dropped guidance", result: "interrupted" },
@@ -166,14 +169,17 @@ function mountSurface(surface: typeof SURFACES[number]) {
   }).result;
   const side = renderHook(() => useSideChat(api, surface === "pane" ? { paneTabId: "side-chat:steer-test" } : {})).result;
   const wire: ChatStreamEvent[] = [];
-  const sink = (streamId: number) => createLegacyChatStreamEventSink((_channel, payload) => {
-    const frame = payload as ChatStreamEvent;
+  const emit = (frame: ChatStreamEvent) => {
     wire.push(frame);
     if (isMain) emitChatStream(frame);
     else sideListener?.(frame);
-  }, { streamId, sessionId: SESSION_ID, sendRequestId: send.mock.calls.at(-1)?.[3] });
+  };
+  const sink = (streamId: number, sendRequestId = send.mock.calls.at(-1)?.[3]) => createLegacyChatStreamEventSink(
+    (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, sessionId: SESSION_ID, sendRequestId },
+  );
   return {
-    wire, sink, abort,
+    wire, emit, sink, abort,
+    armInterrupt: () => { if (isMain) main.current.markLastAssistantInterrupted(); },
     entries: () => isMain ? main.current.entries : side.current.entries,
     streaming: () => isMain ? main.current.streaming : side.current.isStreaming,
     send: (text: string, invoke: () => Promise<{ ok: true; result: unknown } | { ok: false; error: string }>, queue = false) => {
@@ -213,6 +219,44 @@ const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
+  it.each(["guidance_injected", "assistant_round"] as const)("ignores replayed %s during a newer draft on the same stream", async type => {
+    const view = mountSurface(surface);
+    const finish = deferred<{ ok: true; result: unknown }>();
+    let pending!: Promise<void>;
+    let running!: Promise<TurnResult>;
+    await act(async () => {
+      pending = view.send("Start", () => {
+        const sink = view.sink(10);
+        const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+          round(callbacks, FIRST, "first-row", { continuesForGuidance: true });
+          callbacks.onTextDelta?.(NEXT);
+          deliver(callbacks);
+          round(callbacks, NEXT, "second-row", { roundIndex: 1, continuesForGuidance: true });
+          await finish.promise;
+          return { text: "", toolCalls: [], route: "chat", stopReason: "end_turn" };
+        } } as unknown as ConversationLoop;
+        running = runStreamedTurn(loop, "Start", sink, { inputOrigin: "user-keyboard" });
+        return finish.promise;
+      });
+    });
+    const replay = view.wire.findLast(frame => frame.type === type);
+    if (!replay) throw new Error("Missing boundary frame");
+    await act(async () => {
+      view.emit({ type: "reasoning_delta", streamId: 10, text: "New thought" });
+      view.emit({ type: "text_delta", streamId: 10, text: PARTIAL });
+    });
+    const beforeReplay = view.entries();
+    expect(beforeReplay.find(row => row.kind === "assistant" && row.text === PARTIAL)).toMatchObject({ streaming: true });
+    await act(async () => view.emit({ ...replay }));
+    expect(view.entries()).toBe(beforeReplay);
+    await act(async () => view.emit({ type: "text_delta", streamId: 10, text: " continues" }));
+    expect(view.entries().find(row => row.kind === "assistant" && row.text === `${PARTIAL} continues`)).toMatchObject({ streaming: true });
+    await act(async () => {
+      finish.resolve({ ok: true, result: {} });
+      await Promise.all([pending, running]);
+    });
+  });
+
   it.each(cases.filter(({ path }) => surface === "main" || path !== TerminalPath.PreEntryCancel))("$path: $name", async ({ path, scenario }) => {
     const view = mountSurface(surface);
     const isMain = surface === "main";
@@ -221,6 +265,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     const abortController = new AbortController();
     const queue = new ConversationInputBinding(() => 1, {
       isCurrent: () => true, isReady: () => true, isHeld: () => false, isBusy: () => true,
+      isTurnRunning: () => true,
       send: () => false, publish: () => {}, stop: () => abortController.abort(),
     });
     const first = FIRST + (scenario.firstSuffix ?? "");
@@ -335,6 +380,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         callbacks.onError?.("Turn failed", scenario.notice === "cap" ? undefined : scenario.notice);
       }
     });
+    let settleSuccessor: (() => void) | undefined;
     switch (path) {
       case TerminalPath.Completed:
       case TerminalPath.ReportedFailure:
@@ -360,6 +406,24 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         expect(view.entries().find(row => row.kind === "assistant" && row.text === PARTIAL)).toMatchObject({ streaming: true });
         break;
       case TerminalPath.Superseded:
+        if (scenario.hostSuccessor) {
+          await act(async () => {
+            if (scenario.hostSuccessor === "interrupt") view.armInterrupt();
+            else dispatch({ kind: "turn.completed" });
+            const next = view.sink(firstStream + 1, "host-queued-send");
+            next({
+              kind: "user.message",
+              origin: scenario.hostSuccessor === "interrupt" ? "user-keyboard" : "queue-auto",
+              ownerDetail: { text: NEXT_PROMPT, messageId: "next-user", hostSubmitted: true },
+            });
+            next({ kind: "assistant.text.delta", text: "Successor" });
+            settleSuccessor = () => {
+              next({ kind: "assistant.text.delta", text: " text" });
+              next({ kind: "turn.completed" });
+            };
+          });
+          break;
+        }
         await act(async () => {
           await view.send(NEXT_PROMPT, async () => {
             const next = view.sink(firstStream + 1);
@@ -388,6 +452,13 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       await pending;
       await earlyRun;
     });
+    if (settleSuccessor) {
+      expect(view.entries().find(row => row.kind === "assistant" && row.text === "Successor"))
+        .toMatchObject({ streaming: true });
+      expect(view.streaming()).toBe(true);
+      await act(async () => { settleSuccessor?.(); });
+      expect(view.streaming()).toBe(false);
+    }
     const entries = view.entries();
     rendered.rerender(transcript(entries, view.streaming(), isMain));
     if (path === TerminalPath.OwnerRevoked) {

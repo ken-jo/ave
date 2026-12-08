@@ -107,6 +107,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     let followUp: Promise<unknown> | undefined;
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       isBusy: () => active !== null,
+      isTurnRunning: () => active !== null,
       isCurrent: () => true,
       isHeld: () => false,
       isReady: () => true,
