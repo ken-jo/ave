@@ -2730,6 +2730,7 @@ export const en = {
   "formatIpcError.checkpointNotFound": "The checkpoint could not be found.",
   "formatIpcError.sessionMismatch": "The session does not match.",
   "formatIpcError.streamingActive": "A response is still being generated. Stop it or wait for it to finish, then send again.",
+  "formatIpcError.queueBlocked": "The queue is busy. Wait a moment and try again.",
   "formatIpcError.sessionOpenInPane": "This chat is open in a terminal or page pane. Continue it there.",
   "formatIpcError.paneChatEnded": "This pane's chat ended before the message was sent. Nothing was sent.",
   "formatIpcError.preferenceRefreshServiceUnavailable": "The settings refresh service is unavailable.",

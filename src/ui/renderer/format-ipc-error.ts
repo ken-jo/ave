@@ -527,6 +527,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "session-mismatch": "formatIpcError.sessionMismatch",
   "session-delete-failed": "sidebar.deleteConversationFailed",
   "streaming-active": "formatIpcError.streamingActive",
+  "queue-blocked": "formatIpcError.queueBlocked",
+  "stale-row": "messageQueuePanel.staleRow",
   "session-open-in-pane": "formatIpcError.sessionOpenInPane",
   "pane-chat-ended": "formatIpcError.paneChatEnded",
   // ── Tiled chat groups ──
