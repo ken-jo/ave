@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { createLogger } from "../../lib/logger.js";
-import { createSensitivePathMatcher, isSensitivePath } from "../../permissions/sensitive-paths.js";
+import { createSensitivePathMatcher, isSensitivePath, SensitiveReadEvidenceChangedError } from "../../permissions/sensitive-paths.js";
 import { aveHome, getAveHomePrivacyFailure } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { canonicalWorkflowJson, resultHashOf } from "../../shared/workflow-template-output.js";
@@ -42,6 +42,7 @@ export interface StageWorkspaceOptions {
   git?: HostGit;
   /** The secret-file test; the default is the permission layer's own. */
   sensitive?: (absolutePath: string) => boolean;
+  _beforeSensitivityRecheckForTest?: () => void;
   seedLimits?: { files: number; bytes: number };
   seedPatterns?: () => WorktreeSeedPatterns | undefined;
   /** Which runs may lose their output folder: those with no record whose item is gone, as the stores are now. With none, or an
@@ -115,6 +116,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   const git = options.git ?? createHostGit();
   const plainCeiling = options.plainCeiling === undefined ? undefined : realpathSync.native(options.plainCeiling);
   const sensitive = options.sensitive ?? ((path: string) => isSensitivePath(path, "read") !== null);
+  const scanSensitivePaths = (root: string, paths: readonly string[]): string[] => options.sensitive === undefined
+    ? sensitiveStagePaths(root, paths, options._beforeSensitivityRecheckForTest)
+    : paths.filter(path => sensitive(join(root, path)));
   const roots = new Map<string, string>();
   const chains = new Map<string, Promise<unknown>>();
 
@@ -866,9 +870,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const tracked = nul(answered(["ls-files"], await inStage(["ls-files", "-z"], { exact: true })));
       const policyRemovedPaths: string[] = [];
       held.check();
-      for (const path of tracked) {
+      if (!isCurrent()) return "workspace-unavailable";
+      const sensitivePaths = scanSensitivePaths(held.path, tracked);
+      for (const path of sensitivePaths) {
         if (!isCurrent()) return "workspace-unavailable";
-        if (!sensitive(join(held.path, path))) continue;
         const segments = path.split("/");
         const parent = held.walk(segments.slice(0, -1));
         const name = segments[segments.length - 1];
@@ -910,6 +915,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       writeRunFile(at, file);
       return null;
     } catch (error) {
+      if (error instanceof SensitiveReadEvidenceChangedError) log.warn("Sensitive path evidence changed during stage preparation");
       await removeStage(at, stage.id).catch(() => undefined);
       return noLink(error) ? "volume-unsupported" : "git-unavailable";
     }
@@ -1082,9 +1088,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
     // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
     const staged = nul(await out(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"], { drivers, exact: true }));
-    const sensitivePaths = options.sensitive === undefined
-      ? sensitiveStagePaths(dir, staged)
-      : staged.filter(path => sensitive(join(dir, path)));
+    const sensitivePaths = scanSensitivePaths(dir, staged);
     for (const paths of chunked(sensitivePaths)) {
       await assertRepository(at);
       // Each is the one file that was checked: read as a pattern, a name would take other files out of the commit, or none.
@@ -1137,7 +1141,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (sealed.sealCommit !== undefined) entry.sealCommit = sealed.sealCommit;
         writeRunFile(found, found.file);
         return sealed;
-      } catch {
+      } catch (error) {
+        if (error instanceof SensitiveReadEvidenceChangedError) log.warn("Sensitive path evidence changed during stage seal");
         return { ok: false as const, code: "workspace-unavailable" as const };
       }
     });

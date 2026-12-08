@@ -7,6 +7,7 @@ import { withSourceHostResources } from "../../../__tests__/support/source-host-
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { within } from "../../../__tests__/support/signal-wait.js";
 import { allowKeyMaterialInspection, isSensitivePath } from "../../../permissions/sensitive-paths.js";
+import { aveHome } from "../../../shared/ave-home.js";
 import { GIT_LFS_SCAN_WARNING } from "../../../shared/workflow-template-types.js";
 import { createHostGit, type HostGit } from "../host-git.js";
 import { boardRunState } from "../run-state.js";
@@ -837,7 +838,9 @@ it.each(["unavailable", "truncated", "unexpected"] as const)("refuses to seal wi
 it("seals the same outputs as one sensitivity check per staged name", async () => {
   const seedPatterns = () => ({ worktreeIncludeFiles: [".env", "keep.local"], worktreeSymlinkFolders: ["node_modules/"] });
   const legacy = fx.start({ seedPatterns, sensitive: path => isSensitivePath(path, "read") !== null });
-  const batched = fx.start({ seedPatterns });
+  const beforeRecheck = vi.fn();
+  const recheck = { seedPatterns, _beforeSensitivityRecheckForTest: beforeRecheck };
+  const batched = fx.start(recheck);
   const expected = ["generated/.env.example", "generated/report.txt"];
   if (process.platform !== "win32") expected.push("generated/report-link");
 
@@ -851,10 +854,68 @@ it("seals the same outputs as one sensitivity check per staged name", async () =
     writeUnder(root, "generated/.npmrc", "fixture secret");
     writeUnder(root, "generated/.ssh/notes.txt", "fixture store");
     if (process.platform !== "win32") symlinkSync("report.txt", join(root, "generated/report-link"));
+    beforeRecheck.mockClear();
     const commit = await sealed(handle, "s1");
     const published = fx.userGit(root, "diff", "--name-only", "HEAD^", commit ?? "").split("\n");
     expect(published).toEqual(expected.toSorted());
+    expect(beforeRecheck).toHaveBeenCalledTimes(handle === batched ? 1 : 0);
   }
+});
+
+it.each(["retargeted", "replaced"] as const)("refuses a seal when an application anchor is %s after scanning", async change => {
+  const initial = join(fx.base, "initial-target");
+  mkdirSync(initial);
+  const anchor = join(aveHome(), "subscription-runtimes");
+  const link = (target: string) => symlinkSync(target, anchor, "junction");
+  link(initial);
+  let changeAnchor: (() => void) | undefined;
+  const recheck = { _beforeSensitivityRecheckForTest: () => changeAnchor?.() };
+  try {
+    const handle = fx.start(recheck);
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    const root = await stageRoot(handle, "s1");
+    const head = fx.userGit(root, "rev-parse", "HEAD");
+    writeUnder(root, "generated/output.txt", "ordinary output");
+    changeAnchor = vi.fn(() => {
+      if (change === "retargeted") {
+        unlinkSync(anchor);
+        link(join(root, "generated"));
+      } else {
+        renameSync(initial, join(fx.base, "previous-target"));
+        mkdirSync(initial);
+      }
+    });
+    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+    expect(changeAnchor).toHaveBeenCalledOnce();
+    expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+  } finally {
+    unlinkSync(anchor);
+  }
+});
+
+it("scans all tracked names before preparation removes the same paths as the per-name check", async () => {
+  const trackedSecrets = [".npmrc", "nested/.ssh/key"];
+  for (const path of trackedSecrets) writeUnder(fx.repo, path, "tracked secret");
+  fx.commitAll("track sensitive names");
+  let checkout: string | undefined;
+  const run: HostGit["run"] = (cwd, args, call) => {
+    if (args[0] === "ls-files" && call?.worktree !== undefined) checkout = cwd;
+    return fx.git.run(cwd, args, call);
+  };
+  const beforeRecheck = vi.fn(() => {
+    if (checkout === undefined) throw new Error("The checkout was not listed");
+    for (const path of trackedSecrets) expect(existsSync(join(checkout, path))).toBe(true);
+  });
+  const recheck = { git: { ...fx.git, run }, _beforeSensitivityRecheckForTest: beforeRecheck };
+  const legacy = fx.start({ sensitive: path => isSensitivePath(path, "read") !== null });
+  const batched = fx.start(recheck);
+  const tracked = fx.userGit(fx.repo, "ls-files", "-z").slice(0, -1).split("\0");
+  for (const handle of [legacy, batched]) {
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    const root = await stageRoot(handle, "s1");
+    expect(tracked.filter(path => !existsSync(join(root, path)))).toEqual(trackedSecrets);
+  }
+  expect(beforeRecheck).toHaveBeenCalledOnce();
 });
 
 it("seals many outputs within the Git output cap", async () => {
