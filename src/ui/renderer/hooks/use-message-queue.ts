@@ -40,8 +40,8 @@ const DEV_STORE_KEY: Record<ComposerSurface, "__ave_message_queue_store__" | "__
 
 /** Rows an owed drain may send: every pending row, or only a guide batch that was reserved when its turn ended. */
 type DrainScope = "all" | ReadonlySet<string>;
-/** `normal` pays a debt when its blocker clears; `early` pays a newer turn's debt at an older guide's reply, or again once the
- * host lease that refused it frees; `explicit` is Send Now, Esc or Cmd-Enter. */
+/** `normal` pays a debt when its blocker clears; `early` pays a newer turn's debt at an older guide's reply, a debt a hold or an
+ * unadmitted start deferred, or again once the host lease that refused it frees; `explicit` is Send Now, Esc or Cmd-Enter. */
 type DrainAttemptKind = "normal" | "early" | "explicit";
 type DrainResume =
   | { phase: "idle" }
@@ -67,10 +67,11 @@ interface DrainInFlight {
   requests: Set<string>;
   /** A turn was admitted while this send was in flight. */
   admitted: boolean;
-  /** A trigger arrived while this send was in flight; an uncoded refusal replays it once while the debt's speculative allowance
-   * lasts, and drops it after. */
+  /** A trigger arrived while this send was in flight. An uncoded refusal of a speculative send replays it once while the debt's
+   * allowance lasts; once the allowance is spent it is dropped, and the held debt waits for main's next wake-up. */
   latched: boolean;
-  /** The host reported its lease free, or a hold released, meanwhile; a busy refusal of an early payment replays it. */
+  /** The host reported its lease free, or a hold released, meanwhile. A busy refusal of an early payment replays it while the
+   * allowance lasts; an unadmitted explicit send keeps it on the restored busy-refused debt (`woken`). */
   leaseFreed: boolean;
   /** A done arrived meanwhile: `contingent` is paid only after acceptance, `durable` after either outcome. */
   after: "none" | "contingent" | "durable";
@@ -88,6 +89,11 @@ export const MAX_SPECULATIVE_FAILURES = 2;
 /** The speculative failures a debt has spent; undefined for a debt main would pay as is. */
 function spentOf(debt: DrainResume): number | undefined {
   return debt.phase === "idle" ? undefined : debt.spent;
+}
+/** The debt an unadmitted flight hands back, keeping the host idle signal it latched for a busy-refused payment. */
+function resumeOf(flight: DrainInFlight): DrainResume {
+  const { resume } = flight;
+  return resume.phase === "released" && flight.leaseFreed ? { ...resume, woken: true } : resume;
 }
 
 function mergeDrainScope(left: DrainScope, right: DrainScope): DrainScope {
@@ -235,9 +241,17 @@ export function useMessageQueue({
       // Renders carry no lease information, so a busy-refused early payment waits for the host to report its lease free.
       if (state.phase === "released" && !lease && !state.woken) return;
       if (frame && state.phase !== "released") return;
+      // A debt whose allowance is spent is main's held drain: only main's own wake-ups (a callback refresh or a hold release)
+      // pay it, never a settlement, a finalizer or a stream edge.
+      if (state.phase === "owed" && state.spent === MAX_SPECULATIVE_FAILURES && !wake) return;
       if (chatSubmitBlockedRef.current || handoff || foreignStartRef.current.active) {
         // Keep the host's signal: no later host work may send another.
         if (state.phase === "released" && lease) drainRef.current = { ...state, woken: true };
+        // A debt a hold or an unadmitted start defers is main's held drain: until main's wake-up, later triggers may only pay it
+        // speculatively, so a failure there keeps the fallback.
+        else if (!handoff && state.phase === "owed" && !state.early && state.spent === undefined) {
+          drainRef.current = { ...state, early: true };
+        }
         return;
       }
       const heldDrain = state.phase === "owed" && state.spent === MAX_SPECULATIVE_FAILURES;
@@ -399,7 +413,7 @@ export function useMessageQueue({
       // An explicit send that was not admitted leaves the earlier debt as it was, as main leaves its held drain; the next trigger
       // pays it, not this settlement.
       if (flight.kind === "explicit") {
-        drainRef.current = flight.resume;
+        drainRef.current = resumeOf(flight);
         return;
       }
       // A newer turn was admitted during the send: it supersedes the debt (as an admission clears main's held drain), and its
@@ -522,7 +536,7 @@ export function useMessageQueue({
   /** An explicit delivery (Send Now, Esc, Cmd-Enter) supersedes an automatic flight; a refusal restores the earlier debt. */
   const sendExplicitly = useCallback((options: { itemIds?: ReadonlySet<string>; intent: UserKeyboardIntentSnapshot; composerItemId?: string }) => {
     const state = drainRef.current;
-    const resume: DrainResume = state.phase === "in-flight" ? state.resume : state;
+    const resume: DrainResume = state.phase === "in-flight" ? resumeOf(state) : state;
     drain.start({ kind: "explicit", resume, deferSend: false, ...options });
   }, [drain]);
 
@@ -766,7 +780,7 @@ export function useMessageQueue({
       const combined = [formatQueueInject(taken), text].filter(Boolean).join("\n");
       queueDeliveryEpochRef.current += 1;
       const state = drainRef.current;
-      if (state.phase === "in-flight") drainRef.current = state.resume;
+      if (state.phase === "in-flight") drainRef.current = resumeOf(state);
       setQuestion("");
       startQueueTurn();
       trackForeignStart(onAsk(combined, captureComposerKeyboardIntent(), { injectHint: "interrupt",
