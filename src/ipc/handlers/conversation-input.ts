@@ -146,6 +146,7 @@ export class ConversationInputBinding {
     const queue = this.current();
     if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
       queue.retire();
+      this.intent = undefined;
     } else if (!this.intent?.interrupting && (result instanceof Error || (result && typeof result === "object"
       && "stopReason" in result && result.stopReason !== undefined && result.stopReason !== "end_turn"))) {
       this.intent = undefined;
@@ -163,8 +164,10 @@ export class ConversationInputBinding {
     const queue = this.current();
     const busy = this.owner.isBusy();
     if (!this.canDispatch(queue)) {
-      if (!busy && this.intent?.interrupting) this.intent = undefined;
-    } else if (busy) {
+      this.publish();
+      return;
+    }
+    if (busy) {
       if (!this.intent) this.owner.steer?.(queue);
     } else {
       const intent = this.intent;
@@ -172,26 +175,31 @@ export class ConversationInputBinding {
         const result = this.owner.send(claim, {
           canEnter: () => this.canDispatch(queue),
           enter: () => {
-            if (queue.admit(claim.requestId)) this.publish();
+            if (!queue.admit(claim.requestId)) return;
+            if (selected && this.intent === selected) {
+              const remaining = new Set(selected.ids);
+              for (const row of claim.rows) remaining.delete(row.id);
+              this.intent = remaining.size > 0 ? { ids: remaining, keyboard: false, interrupting: false } : undefined;
+            }
+            this.publish();
           },
         }, receipt => {
           const refusal = queueRefusal(receipt);
-          const returned = queue.refuse(claim.requestId, refusal === "queue-blocked" || refusal === "streaming-active"
-            ? undefined : refusal ?? "send-failed");
-          if (returned && selected) this.intent = undefined;
+          const recoverable = refusal === "queue-blocked" || refusal === "streaming-active";
+          if (!queue.refuse(claim.requestId, recoverable ? undefined : refusal ?? "send-failed")) return;
+          if (selected && this.intent === selected && !recoverable) {
+            this.intent = undefined;
+            queue.pause();
+          }
           this.publish();
+          if (refusal === "queue-blocked") this.reconcile();
         }, selected?.keyboard ?? false);
-        if (result && selected) {
-          const remaining = new Set(selected.ids);
-          for (const row of claim.rows) remaining.delete(row.id);
-          this.intent = remaining.size > 0 ? { ids: remaining, keyboard: false, interrupting: false } : undefined;
-        }
         return result;
       }, selected ?? {});
       if (!intent) claimNext();
       else if (!claimNext(intent) && !queue.snapshot().rows.some(row => intent.ids.has(row.id))) {
         this.intent = undefined;
-        claimNext();
+        queue.pause();
       }
     }
     this.publish();

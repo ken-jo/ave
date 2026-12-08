@@ -2924,6 +2924,49 @@ describe("host input queue through the main chat adapter", () => {
     }
   });
 
+  it.each(["readiness", "hold", "admission"] as const)("keeps an accepted Send Now ahead of older rows through %s", async blocker => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    const release = deferred<void>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const previous = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("older");
+    f.add("selected");
+    const id = f.readQueue().snapshot.rows.find(row => row.text === "selected")?.id;
+    if (!id) throw new Error("Missing selected row");
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext");
+    if (blocker === "admission") expansion.mockImplementationOnce(async (_loop, input) => {
+      await release.promise;
+      return { input };
+    });
+    try {
+      expect(f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
+      expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+      if (blocker === "hold") f.hold(true);
+      else if (blocker === "readiness") f.ready(false);
+      running.resolve({ ...clean, stopReason: "interrupted" });
+      await previous;
+      if (blocker === "admission") {
+        await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
+        const attempt = f.activity.activeTurn();
+        if (!attempt) throw new Error("Missing selected admission attempt");
+        f.ready(false);
+        release.resolve();
+        await expect(attempt).resolves.toMatchObject({ error: "queue-blocked" });
+      }
+      expect(f.loop.runTurn).toHaveBeenCalledOnce();
+      if (blocker === "hold") f.hold(false);
+      else f.ready(true);
+      await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "selected", "older"]));
+      expect(f.loop.runTurn.mock.calls[1]?.at(-1)).toMatchObject({ inputOrigin: "user-keyboard" });
+      expect(f.loop.runTurn.mock.calls[2]?.at(-1)).toMatchObject({ inputOrigin: "queue-auto" });
+    } finally {
+      release.resolve();
+      expansion.mockRestore();
+    }
+  });
+
   it("sends only the requested row from a paused queue until Resume", async () => {
     const f = await fixture();
     const running = deferred<typeof clean>();
