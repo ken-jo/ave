@@ -293,7 +293,7 @@ interface RoutinesFile {
 }
 
 const LLM_ROUTINE_CAP_ERROR =
-  `RoutinesStore.add: LLM session routine cap reached (${MAX_LLM_SESSION_ROUTINES}); dismiss or remove a pending or recurring LLM routine first`;
+  `RoutinesStore: LLM session routine cap reached (${MAX_LLM_SESSION_ROUTINES}); dismiss or remove a pending or recurring LLM routine first`;
 
 function isLiveLlmRoutine(routine: RoutineRecord): boolean {
   return routine.execution === "llm-session" && !routine.dismissedAt
@@ -1107,7 +1107,7 @@ export class RoutinesStore {
   // A user edit from the schedule panel, validated exactly as add validates. Null for an unknown or dismissed item.
   async edit(
     id: string,
-    patch: RoutineEditPatch & { execution?: "llm-session" },
+    patch: RoutineEditPatch,
     proof?: HostDecisionProof,
     ownerTypedPrompt?: true,
   ): Promise<RoutineRecord | null> {
@@ -1117,15 +1117,11 @@ export class RoutinesStore {
         assertHostDecisionProof(proof);
         if (Object.keys(patch).some(key => key !== "title" && key !== "schedule")) throw new WorkflowTemplateError("invalid-input");
       }
-      if (patch.execution !== undefined && patch.execution !== "llm-session") {
-        throw new Error("RoutinesStore.edit: execution must be 'llm-session'");
-      }
       if (patch.schedule !== undefined && r.trigger !== "schedule") {
         throw new Error("RoutinesStore.edit: a shutdown item has no schedule");
       }
       const next: StoredRoutine = {
         ...r,
-        execution: patch.execution ?? r.execution,
         schedule: r.schedule && { ...r.schedule },
         ...(patch.prePrompt !== undefined ? { prePrompt: patch.prePrompt } : {}),
         ...(patch.notificationTitle !== undefined ? { notificationTitle: patch.notificationTitle } : {}),

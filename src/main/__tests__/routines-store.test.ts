@@ -448,21 +448,11 @@ describe("RoutinesStore v2 — LLM session sub-cap", () => {
     await expect(store.edit(live.id, { title: "Updated briefing" })).resolves.toMatchObject({ title: "Updated briefing" });
   }));
 
-  it("rejects converting a notification-only routine to LLM execution at the cap", withRoutinesStore(async ({ store }) => {
+  it("allows rescheduling a live routine at the cap", withRoutinesStore(async ({ store }) => {
     await addRecurringRoutines(store, MAX_LLM_SESSION_ROUTINES - 1);
-    const last = await store.add({ ...llmInput, schedule: { at: futureIso() } });
-    const notification = await store.add({
-      ...TEST_OWNER,
-      trigger: "schedule",
-      execution: "notification-only",
-      schedule: { at: futureIso() },
-      notificationTitle: "Briefing",
-    });
-    const patch = { execution: "llm-session", prePrompt: llmInput.prePrompt } as const;
-    await expect(store.edit(notification.id, patch)).rejects.toThrow(/LLM session routine cap/);
-    expect(store.list().find((routine) => routine.id === notification.id)?.execution).toBe("notification-only");
-    expect(await store.remove(last.id)).toBe(true);
-    await expect(store.edit(notification.id, patch)).resolves.toMatchObject(patch);
+    const live = await store.add({ ...llmInput, schedule: { at: futureIso() } });
+    const schedule = { at: futureIso(3_600_000) };
+    await expect(store.edit(live.id, { schedule })).resolves.toMatchObject({ schedule });
   }));
 
   it.each(["shutdown", "paused recurring", "missing-plugins one-shot"] as const)(
