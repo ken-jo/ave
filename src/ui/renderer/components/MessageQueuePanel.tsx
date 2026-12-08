@@ -1,7 +1,7 @@
 /** Use info foreground tokens; accent is a surface tint and is unreadable as text or a border on light themes. */
 import { chatSurface } from "./chat-surface.js";
 import { useSyncExternalStore, useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { ChevronDown, ChevronRight, MessageSquarePlus, ArrowUp, ArrowDown, Check, X, Pencil } from "lucide-react";
+import { ChevronDown, ChevronRight, MessageSquarePlus, ArrowUp, ArrowDown, Check, X, Pencil, Pause, Play } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Input } from "../../../components/ui/input.js";
 import { isQueueItemPending, type MessageQueueView, type MessageQueueItem } from "../state/message-queue-store.js";
@@ -45,6 +45,8 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
   }, [expanded, items.length]);
 
   if (items.length === 0) return null;
+  // A refused row can pause on its own while the queue itself keeps running.
+  const showPaused = paused === true || items.some((item) => item.paused && isQueueItemPending(item));
 
   const focusRow = (index: number) => {
     if (items.length === 0) return;
@@ -94,10 +96,26 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
         ) : null}
       </button>
 
-      {onResume && paused && (
-        <button type="button" onClick={onResume} disabled={heldByApproval} className="px-3 pb-2 text-micro">
-          {t("messageQueuePanel.resume")}
-        </button>
+      {onResume && showPaused && (
+        <div
+          role="status"
+          className="mx-2 mb-2 flex min-w-0 items-center gap-2 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-2 py-1"
+          data-testid="message-queue-paused-notice"
+        >
+          <Pause className="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
+          <span className="min-w-0 flex-1 text-micro text-foreground">{t("messageQueuePanel.pausedNotice")}</span>
+          <button
+            type="button"
+            onClick={onResume}
+            disabled={heldByApproval}
+            aria-label={t("messageQueuePanel.resumeAriaLabel")}
+            data-testid="message-queue-resume"
+            className="inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border bg-background px-1.5 text-tiny font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
+          >
+            <Play className="h-3 w-3" aria-hidden="true" />
+            {t("messageQueuePanel.resume")}
+          </button>
+        </div>
       )}
       {expanded && (
         <ul
@@ -338,7 +356,28 @@ function MessageQueueRow({
           {t("messageQueuePanel.handedOffBadge")}
         </span>
       )}
-      {!editing && !locked && item.paused && <span>{t("messageQueuePanel.paused")}</span>}
+      {!editing && item.mode && (
+        <span
+          className={
+            "shrink-0 rounded border px-1.5 py-0.5 text-tiny font-medium " +
+            (item.mode === "steer" ? "border-info/(--opacity-medium) text-foreground" : "border-border text-muted-foreground")
+          }
+          title={t(item.mode === "steer" ? "messageQueuePanel.modeSteerTitle" : "messageQueuePanel.modeQueueTitle")}
+          data-testid="message-queue-row-mode"
+          data-mode={item.mode}
+        >
+          {t(item.mode === "steer" ? "messageQueuePanel.modeSteer" : "messageQueuePanel.modeQueue")}
+        </span>
+      )}
+      {!editing && !locked && item.paused && (
+        <span
+          className="shrink-0 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-1.5 py-0.5 text-tiny font-medium text-foreground"
+          title={t("messageQueuePanel.pausedTitle")}
+          data-testid="message-queue-row-paused"
+        >
+          {t("messageQueuePanel.paused")}
+        </span>
+      )}
       {!editing && !locked && (
         /* One action cluster, uniform 20px hit targets and a single gap so the
            actions read as a row.

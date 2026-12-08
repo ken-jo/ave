@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.ts";
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MessageQueuePanel } from "../MessageQueuePanel.js";
 import { ConversationInputQueue, type ConversationInputClaim } from "../../../../engine/conversation-input-queue.js";
 import type { MessageQueueItem, MessageQueueView } from "../../state/message-queue-store.js";
@@ -193,5 +193,91 @@ describe("MessageQueuePanel guide reservation", () => {
     act(() => update(() => queue.handOff(reservation.requestId, reservation.requestId)));
     expect(screen.queryByTestId("message-queue-row-handoff-in-progress")).toBeNull();
     expect(screen.getByTestId("message-queue-row-handed-off")).toBeVisible();
+  });
+});
+
+describe("MessageQueuePanel row modes and pause", () => {
+  function renderModes(options: { paused?: boolean; hold?: boolean } = {}) {
+    const queue = new ConversationInputQueue();
+    queue.add("steer this turn", "steer");
+    queue.add("send after the turn", "queue");
+    if (options.paused) queue.pause();
+    const listeners = new Set<() => void>();
+    const display = (): readonly MessageQueueItem[] => queue.snapshot().rows.map(row => ({
+      ...row, paused: queue.snapshot().paused || row.delivery.state === "paused",
+    }));
+    let items = display();
+    const update = (action: () => void) => {
+      action();
+      items = display();
+      for (const listener of listeners) listener();
+    };
+    const store: MessageQueueView = {
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getItems: () => items,
+      update: (id, text) => update(() => queue.edit(id, text)),
+      remove: id => update(() => queue.remove(id)),
+      move: async (id, direction) => { update(() => queue.move(id, direction)); return items; },
+      toggleSelect: id => update(() => queue.select(id, !items.find(row => row.id === id)?.selected)),
+    };
+    const onSendNow = vi.fn();
+    const onResume = vi.fn();
+    const view = render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={options.hold ?? false}
+      paused={queue.snapshot().paused} onResume={onResume} />);
+    onResume.mockImplementation(() => {
+      update(() => queue.resume());
+      view.rerender(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={false}
+        paused={queue.snapshot().paused} onResume={onResume} />);
+    });
+    return { queue, onSendNow, onResume, update };
+  }
+
+  it("labels each row with the mode it will be delivered in", () => {
+    renderModes();
+    const modes = screen.getAllByTestId("message-queue-row-mode");
+    expect(modes.map(mode => [mode.getAttribute("data-mode"), mode.textContent])).toEqual([["steer", "바로 반영"], ["queue", "끝난 뒤"]]);
+    expect(modes[0]).toHaveAttribute("title", "진행 중인 응답의 다음 안전한 지점에 전달됩니다.");
+    expect(screen.queryByTestId("message-queue-paused-notice")).toBeNull();
+  });
+
+  it("edits, removes and sends a row now from its own actions", () => {
+    const { queue, onSendNow } = renderModes();
+    const [first] = screen.getAllByTestId("message-queue-row");
+    fireEvent.click(within(first).getByRole("button", { name: "수정" }));
+    const input = screen.getByRole("textbox", { name: "큐 항목 텍스트 수정" });
+    fireEvent.change(input, { target: { value: "steer differently" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(queue.snapshot().rows[0]?.text).toBe("steer differently");
+
+    const second = screen.getAllByTestId("message-queue-row")[1];
+    fireEvent.click(within(second).getByRole("button", { name: "지금 보내기: 현재 응답을 멈추고 이 메시지를 보냅니다" }));
+    expect(onSendNow).toHaveBeenCalledWith(expect.objectContaining({ text: "send after the turn", mode: "queue" }));
+
+    fireEvent.click(within(second).getByRole("button", { name: "제거" }));
+    expect(queue.snapshot().rows.map(row => row.text)).toEqual(["steer differently"]);
+  });
+
+  it("shows a paused queue with a resume action that clears the pause", () => {
+    const { queue, onResume } = renderModes({ paused: true });
+    expect(screen.getByTestId("message-queue-paused-notice")).toHaveAttribute("role", "status");
+    expect(screen.getAllByTestId("message-queue-row-paused")).toHaveLength(2);
+    const resume = screen.getByRole("button", { name: "대기 중인 메시지 계속 보내기" });
+    fireEvent.click(resume);
+    expect(onResume).toHaveBeenCalledOnce();
+    expect(queue.snapshot().paused).toBe(false);
+    expect(screen.queryByTestId("message-queue-paused-notice")).toBeNull();
+    expect(screen.queryByTestId("message-queue-row-paused")).toBeNull();
+  });
+
+  it("offers resume for a single paused row while the queue itself runs", () => {
+    const { update, queue } = renderModes();
+    act(() => update(() => queue.tryClaim(claim => { queue.refuse(claim.requestId, "provider-error"); return true; })));
+    expect(screen.getAllByTestId("message-queue-row-paused")).toHaveLength(1);
+    expect(screen.getByTestId("message-queue-paused-notice")).toBeTruthy();
+  });
+
+  it("keeps resume disabled while an approval holds the queue", () => {
+    renderModes({ paused: true, hold: true });
+    expect(screen.getByRole("button", { name: "대기 중인 메시지 계속 보내기" })).toBeDisabled();
   });
 });

@@ -7,6 +7,8 @@ export interface MessageQueueItem {
   createdAt: number;
 
   expiresAt: number;
+  /** "steer" reaches the running turn at a safe point; "queue" waits for the turn to end. */
+  mode?: "steer" | "queue";
   paused?: boolean;
   /** Owns a guide request awaiting acceptance; these rows remain visible but cannot be sent again. */
   handoffReservationId?: string;
