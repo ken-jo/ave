@@ -4115,6 +4115,7 @@ export const en = {
   "messageQueuePanel.pausedTitle": "Not sent automatically. Resume the queue or use Now.",
   "messageQueuePanel.sendAttachmentSeparately": "Draft saved. Deselect the queued messages to send the draft with its attachments.",
   "messageQueuePanel.staleRow": "This message can no longer be edited or removed from the queue.",
+  "messageQueuePanel.rowRefusalNotice": "Some messages could not be sent. Other messages can still go through.",
   "messageQueuePanel.pausedNotice": "Queue paused because the last response was stopped or failed. Nothing is sent until you resume.",
   "messageQueuePanel.resume": "Resume",
   "messageQueuePanel.resumeAriaLabel": "Resume sending queued messages",

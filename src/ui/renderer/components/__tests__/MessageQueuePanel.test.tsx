@@ -300,7 +300,9 @@ describe("MessageQueuePanel row modes and pause", () => {
     const { update, queue } = renderModes();
     act(() => update(() => queue.tryClaim(claim => { queue.refuse(claim.requestId, "provider-error"); return true; })));
     expect(screen.getAllByTestId("message-queue-row-paused")).toHaveLength(1);
-    expect(screen.getByTestId("message-queue-paused-notice")).toBeTruthy();
+    expect(screen.queryByTestId("message-queue-paused-notice")).toBeNull();
+    expect(screen.getByTestId("message-queue-row-refusal-notice")).toHaveTextContent("보내지 못한 메시지가 있습니다. 다른 메시지는 계속 전송됩니다.");
+    expect(screen.getByRole("button", { name: "대기 중인 메시지 계속 보내기" })).toBeEnabled();
   });
 
   it("keeps resume disabled while an approval holds the queue", () => {

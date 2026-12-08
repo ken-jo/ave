@@ -4117,6 +4117,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "messageQueuePanel.pausedTitle": "자동으로 보내지 않습니다. 대기열을 계속 보내거나 '즉시'를 누르세요.",
   "messageQueuePanel.sendAttachmentSeparately": "작성 중인 메시지를 보관했습니다. 첨부와 함께 보내려면 대기열 메시지의 선택을 해제하세요.",
   "messageQueuePanel.staleRow": "이 메시지는 대기열에서 더 이상 수정하거나 제거할 수 없습니다.",
+  "messageQueuePanel.rowRefusalNotice": "보내지 못한 메시지가 있습니다. 다른 메시지는 계속 전송됩니다.",
   "messageQueuePanel.pausedNotice": "마지막 응답이 중단되었거나 실패해 대기열을 일시 중지했습니다. 계속 보내기를 누르기 전에는 아무것도 보내지 않습니다.",
   "messageQueuePanel.resume": "계속 보내기",
   "messageQueuePanel.resumeAriaLabel": "대기 중인 메시지 계속 보내기",

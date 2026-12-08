@@ -46,8 +46,7 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
 
   const announcementRegion = <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</span>;
   const announceStale = () => setAnnouncement(t("messageQueuePanel.staleRow"));
-  // A refused row can pause on its own while the queue itself keeps running.
-  const showPaused = paused === true || items.some((item) => item.paused && isQueueItemPending(item));
+  const rowRefused = items.some((item) => item.paused && isQueueItemPending(item));
 
   const focusRow = (index: number) => {
     if (items.length === 0) return;
@@ -97,15 +96,17 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
         ) : null}
       </button>
 
-      {onResume && showPaused && (
+      {(paused || rowRefused) && (
         <div
           role="status"
           className="mx-2 mb-2 flex min-w-0 items-center gap-2 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-2 py-1"
-          data-testid="message-queue-paused-notice"
+          data-testid={paused ? "message-queue-paused-notice" : "message-queue-row-refusal-notice"}
         >
           <Pause className="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
-          <span className="min-w-0 flex-1 text-micro text-foreground">{t("messageQueuePanel.pausedNotice")}</span>
-          <button
+          <span className="min-w-0 flex-1 text-micro text-foreground">
+            {t(paused ? "messageQueuePanel.pausedNotice" : "messageQueuePanel.rowRefusalNotice")}
+          </span>
+          {onResume && <button
             type="button"
             onClick={onResume}
             disabled={heldByApproval}
@@ -115,7 +116,7 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
           >
             <Play className="h-3 w-3" aria-hidden="true" />
             {t("messageQueuePanel.resume")}
-          </button>
+          </button>}
         </div>
       )}
       {expanded && (
