@@ -1490,10 +1490,19 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         item, stage, workspaceRoot: stageRoot, inputs: stageInputsOf(version, stage, record.stageRuns),
         ...(revision ? { revision } : {}), ...(version.setupCommands ? { setupCommands: version.setupCommands } : {}), ...(gateSuffix ? { gateSuffix } : {}),
       });
+      const failures = prepared.seedFailures?.map(failure => ({
+        ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path),
+      }));
       const stored = await beforeDeadline(() => serializeWrite(state, () => writeRun(state, current => {
         const active = current.stageRuns.find(candidate => candidate.stageId === stageId);
         if (!isCurrent() || current.settled !== undefined || active?.attempt !== attempt || active.status !== "running") return null;
-        return { ...current, stageRuns: current.stageRuns.map(candidate => candidate === active ? { ...candidate, workspace: { ...prepared.workspace }, ...(toolchainReadRoots && { toolchainReadRoots }) } : candidate) };
+        const seedAttempts = failures?.length && [
+          ...(active.seedAttempts ?? []).filter(entry => entry.attempt !== attempt), { attempt, failures },
+        ];
+        return { ...current, stageRuns: current.stageRuns.map(candidate => candidate === active ? {
+          ...candidate, workspace: { ...prepared.workspace },
+          ...(toolchainReadRoots && { toolchainReadRoots }), ...(seedAttempts && { seedAttempts }),
+        } : candidate) };
       })));
       if (stored.run === null) {
         if (halted(state, stageId)) throw new WorkflowInvariantError("run-stopped");
@@ -1501,9 +1510,10 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         throw stored.reason === "row-gone" ? new WorkflowInvariantError("run-stopped") : new WorkflowInvariantError("run-state-failed", writeFault(stored.reason));
       }
 
-      if (prepared.warnings?.length) emit({
+      if (failures?.length) emit({
         itemId: state.itemId, phase: "executing", stageId, attempt,
-        reasonCode: "workspace-seed-warning", message: prepared.warnings.join(" "),
+        reasonCode: "workspace-seed-warning", seedFailures: failures,
+        message: failures.map(({ kind, path }) => `Could not ${kind}${path === null ? "" : ` ${JSON.stringify(path)}`} into the stage workspace.`).join(" "),
       });
 
       // Recheck the run source after preparing the child. The provisional write separately checks the live remote authority at launch.

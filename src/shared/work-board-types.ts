@@ -1,6 +1,7 @@
 import type { PendingWorkflowDecision, WorkflowRunPinView, WorkflowRunView, WorkflowStageActivityUpdate } from "./workflow-run-view.js";
 import type { RemoteProvisionalStart, TemplateVersionPin } from "./workflow-template-types.js";
 import type { EnvelopeToolRef, WorkItemStageRun } from "./workflow-template-types.js";
+import type { WorktreeSeedFailure } from "./worktree-seed-failure.js";
 
 /** Keep board contracts renderer-safe. Overdue is derived on read for incomplete items past due, never persisted. */
 
@@ -424,6 +425,7 @@ export interface WorkBoardRunEvent {
   /** Snapshot and stage-session activity projections. Neither instructs or authorizes the engine. */
   workflowRun?: WorkflowRunView;
   stageActivity?: WorkflowStageActivityUpdate;
+  seedFailures?: WorktreeSeedFailure[];
   /** How the stage's pass condition was judged, when reported by the scheduler. */
   judgedBy?: NonNullable<WorkItemStageRun["gate"]>["judgedBy"];
   /** Template runs: the run-authority code that refused the start or ended the run, with the tool it names when it names one. */

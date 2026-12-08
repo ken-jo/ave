@@ -141,6 +141,9 @@ export function projectWorkflowRun(
         ...(outputExecutions?.length && { outputExecutions: outputExecutions.map(({ id, status, detail }) => ({ id, status, ...(detail !== undefined && { detail: maskWorkflowText(detail) }) })) }),
         ...(hash && retryIds?.length && { outputRetry: { hash, ids: retryIds } }),
         ...(stage.toolchainReadRoots?.length && { toolchainReadRoots: stage.toolchainReadRoots.map(maskWorkflowText) }),
+        ...(stage.seedAttempts?.length && { seedAttempts: stage.seedAttempts.map(({ attempt, failures }) => ({
+          attempt, failures: failures.map(failure => ({ ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path) })),
+        })) }),
         ...(stage.blocked && { blocked: { ...stage.blocked } }),
         ...(stage.failureReason !== undefined && { failureReason: stage.failureReason }),
         ...(stage.deniedCalls?.length ? { deniedCalls: stage.deniedCalls.map(({ toolName, code }) => ({ toolName: maskWorkflowText(toolName), code })) } : {}),

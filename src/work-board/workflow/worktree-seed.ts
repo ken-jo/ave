@@ -1,19 +1,19 @@
 import { basename, join } from "node:path";
+import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
-import { holdDir, type OwnedDir, realWithin, type SourceRoot } from "./owned-fs.js";
-import { maskWorkflowText } from "./run-read-projection.js";
+import { holdDir, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
 import { IGNORE_PREFIX } from "./workspace-layout.js";
 import { isRecordFilePath } from "./workspace-record.js";
 import { copySeedFiles } from "./workspace-seed.js";
 
 export interface WorktreeSeedPatterns {
-  worktreeIncludeFiles?: readonly string[];
-  worktreeSymlinkFolders?: readonly string[];
+  worktreeIncludeFiles?: readonly string[] | null;
+  worktreeSymlinkFolders?: readonly string[] | null;
 }
 
 type GitRun = HostGit["run"];
-type Operation = "link" | "copy";
 const IGNORED_ARGS = ["ls-files", "--others", "--ignored", "-z"];
+const CHECK_IGNORE_ARGS = ["check-ignore", "-z", "--stdin"];
 
 function pathsOf(output: string): string[] {
   return output.split("\0").filter(Boolean);
@@ -77,20 +77,22 @@ function linkFolders(candidates: readonly string[], ignored: readonly string[], 
 export async function seedGitWorktree(
   source: SourceRoot, target: OwnedDir, run: OwnedDir, git: HostGit, tracked: readonly string[],
   patterns: WorktreeSeedPatterns, check: () => void,
-): Promise<string[]> {
-  const warnings = new Set<string>();
+): Promise<{ failures: WorktreeSeedFailure[]; seededPaths: string[] }> {
+  const failures: WorktreeSeedFailure[] = [];
+  const seededPaths = new Set<string>();
   const linked = new Set<string>();
-  const warn = (operation: Operation, subject: string, path?: string): void => {
-    warnings.add(maskWorkflowText(`Could not ${operation}${path === undefined ? "" : ` ${JSON.stringify(path)}`} into the stage workspace: ${subject}.`));
-  };
-
-  async function seed(operation: Operation, configured: readonly string[]): Promise<void> {
+  async function seed(kind: WorktreeSeedFailure["kind"], configured: readonly string[]): Promise<void> {
+    const warn = (code: WorktreeSeedFailure["code"], path: string | null = null): void => {
+      if (path === null && failures.some(failure => failure.kind === kind && failure.code === code && failure.path === null)) return;
+      failures.push({ kind, code, path });
+    };
     const sanitized = safePatterns(configured);
-    if (sanitized.length !== configured.length) warn(operation, "an unsafe pattern was ignored");
+    if (sanitized.length !== configured.length) warn("unsafe-pattern");
     if (sanitized.length === 0) return;
     let scratch: OwnedDir | undefined;
 
     const read = async (cwd: string, args: readonly string[], options?: Parameters<GitRun>[2], noMatch = false): Promise<string[]> => {
+      check();
       const result = await git.run(cwd, args, { ...options, exact: true, requiresFloor: true });
       check();
       if (result.stderr !== "" || (result.code !== 0 && !(noMatch && result.code === 1 && result.stdout === ""))) {
@@ -98,10 +100,22 @@ export async function seedGitWorktree(
       }
       return pathsOf(result.stdout).filter(path => {
         if (isRecordFilePath(path.replace(/\/$/u, "")) && !path.split("/").some(name => name.toLowerCase() === ".git")) return true;
-        warn(operation, "Git returned an unsafe path");
+        warn("unsafe-path");
         return false;
       });
     };
+    const stillIgnored = async (path: string): Promise<boolean> => {
+      if ((await read(source.path, CHECK_IGNORE_ARGS, { stdin: `${path}\0` }, true)).includes(path)) return true;
+      warn("ignore-changed", path.replace(/\/$/u, ""));
+      return false;
+    };
+    function select<T>(paths: readonly string[], identify: (path: string) => T): { path: string; sourceEntry: T }[] {
+      return paths.flatMap(path => {
+        check();
+        try { return [{ path, sourceEntry: identify(path) }]; }
+        catch { warn("materialization-failed", path); return []; }
+      });
+    }
 
     try {
       check();
@@ -110,13 +124,17 @@ export async function seedGitWorktree(
       const patternFile = join(scratch.path, "patterns");
       const ignored = await read(source.path, [...IGNORED_ARGS, "--exclude-standard"]);
       const matched = await read(source.path, [...IGNORED_ARGS, `--exclude-from=${patternFile}`]);
-      if (operation === "copy") {
-        for (const file of includePaths(ignored, matched, tracked, linked)) {
-          check();
+      if (kind === "copy") {
+        const files = select(includePaths(ignored, matched, tracked, linked), file => selectSourceFile(source, file.split("/")));
+        for (const { path: file, sourceEntry: selected } of files) {
           try {
-            await copySeedFiles(source, target, [file], undefined, true, undefined, { exclusive: true, check });
+            if (!(await stillIgnored(file))) continue;
+            // Keep seal protection even if a later write or cleanup fails.
+            await copySeedFiles(source, target, [file], undefined, true, undefined, {
+              exclusive: true, check, selected, onCreated: path => { seededPaths.add(path); },
+            });
           } catch {
-            warn(operation, "the selected file could not be copied", file);
+            warn("materialization-failed", file);
           }
         }
         return;
@@ -128,26 +146,37 @@ export async function seedGitWorktree(
       const matcher = scratch.make("matcher");
       await read(matcher.path, ["init", "--quiet", "--template="], { isolated: true });
       const stdin = candidates.map(candidate => `${candidate}/\0`).join("");
-      const args = ["check-ignore", "--no-index", "-z", "--stdin"];
-      const ignoredFolders = await read(source.path, args, { stdin }, true);
-      const matchedFolders = await read(matcher.path, args, { stdin, isolated: true, drivers: ["-c", `core.excludesFile=${patternFile}`] }, true);
-      for (const folder of linkFolders(candidates, ignoredFolders, matchedFolders, whole)) {
-        check();
+      const ignoredFolders = await read(source.path, CHECK_IGNORE_ARGS, { stdin }, true);
+      const matchedFolders = await read(matcher.path, CHECK_IGNORE_ARGS, { stdin, isolated: true, drivers: ["-c", `core.excludesFile=${patternFile}`] }, true);
+      const folders = select(linkFolders(candidates, ignoredFolders, matchedFolders, whole), folder => {
+        const original = holdDir(source.path, source.id).walk(folder.split("/"));
+        if (original === undefined) throw new Error("The link source is missing");
+        original.check();
+        return original;
+      });
+      for (const { path: folder, sourceEntry: original } of folders) {
         try {
-          linkWorktreeFolder(source, target, folder, check);
+          const trackedChildren = await read(source.path, ["ls-files", "--cached", "-z"], { paths: [`${folder}/`] });
+          if (trackedChildren.length !== 0) { warn("ignore-changed", folder); continue; }
+          if (!(await stillIgnored(`${folder}/`))) continue;
+          original.check();
+          if (realWithin(original.path, target.path)) throw new Error("The link source contains the stage worktree");
+          const parent = target.ensurePath(folder.split("/").slice(0, -1));
+          check();
+          parent.linkDirectory(basename(folder), original, () => { seededPaths.add(folder); });
           linked.add(`${folder}/`);
         } catch {
-          warn(operation, "the selected folder could not be linked", folder);
+          warn("materialization-failed", folder);
         }
       }
     } catch {
-      warn(operation, "the selected paths could not be determined");
+      warn("selection-failed");
     } finally {
       if (scratch !== undefined) {
         try {
           await run.remove(basename(scratch.path), scratch.id);
         } catch {
-          warn(operation, "the pattern matcher could not be removed");
+          warn("cleanup-failed");
         }
       }
     }
@@ -155,17 +184,5 @@ export async function seedGitWorktree(
 
   await seed("link", patterns.worktreeSymlinkFolders ?? []);
   await seed("copy", patterns.worktreeIncludeFiles ?? []);
-  return [...warnings];
-}
-
-// Portions adapted from microsoft/vscode src/vs/platform/agentHost/node/worktreeSymlink.ts @ 0b25cc730fb3ae93e9a3d113634217fe28e4bafd, Copyright (c) Microsoft Corporation, MIT License.
-function linkWorktreeFolder(source: SourceRoot, target: OwnedDir, folder: string, check: () => void): void {
-  const segments = folder.split("/");
-  const original = holdDir(source.path, source.id).walk(segments);
-  if (original === undefined || realWithin(original.path, target.path)) {
-    throw new Error("The link source is missing or contains the stage worktree");
-  }
-  const parent = target.ensurePath(segments.slice(0, -1));
-  check();
-  parent.linkDirectory(basename(folder), original);
+  return { failures, seededPaths: [...seededPaths] };
 }

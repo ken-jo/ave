@@ -38,7 +38,7 @@ export interface WorkflowStageInputView {
   truncated: boolean;
 }
 
-export interface WorkflowStageView extends Pick<WorkItemStageRun, "stageId" | "attempt" | "status" | "childSessionId" | "startedAt" | "endedAt" | "failure" | "failureReason" | "blocked" | "toolchainReadRoots" | "gate" | "outputExecutions"> {
+export interface WorkflowStageView extends Pick<WorkItemStageRun, "stageId" | "attempt" | "status" | "childSessionId" | "startedAt" | "endedAt" | "failure" | "failureReason" | "blocked" | "toolchainReadRoots" | "seedAttempts" | "gate" | "outputExecutions"> {
   deniedCalls?: WorkItemStageRun["deniedCalls"];
   result?: string;
   resultHash?: string;

@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { UUID_PATTERN } from "../../shared/uuid.js";
+import { isWorktreeSeedFailure, type WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import { isStageId } from "../template-graph.js";
 import { type FolderId, isFolderId, type NodeId, realDirId } from "./owned-fs.js";
 import { ADMIN_MARK, JOIN_DIR, legacyRunRootsOf, RUN_MARK, runBranch, runRootOf, stageDirName } from "./workspace-layout.js";
@@ -26,7 +27,9 @@ export interface StageEntry {
   base?: string;
   link?: string;
   sealCommit?: string;
-  warnings?: string[];
+  seedFailures?: WorktreeSeedFailure[];
+  /** Git paths reserved for this workspace's seeds and excluded from host sealing. */
+  seededPaths?: string[];
   /** Folder: the output globs, what was seeded (path → sha256) and the sealed manifest. */
   outputs?: string[];
   seeded?: Record<string, string>;
@@ -105,7 +108,8 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
   if (!Object.entries(value.registrations).every(([key, entry]) => (key === JOIN_DIR || isStageId(key)) && isObject(entry) && absolute(entry.admin) && isFolderId(entry.id, ADMIN_MARK) && absolute(entry.gitdir))) return false;
   return Object.entries(value.stages).every(([id, entry]) => isStageId(id) && isObject(entry) && typeof entry.ready === "boolean" && Number.isInteger(entry.attempt)
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
-    && optional(entry.warnings, warnings => value.kind === "git" && Array.isArray(warnings) && warnings.every(text))
+    && optional(entry.seedFailures, failures => value.kind === "git" && Array.isArray(failures) && failures.every(isWorktreeSeedFailure))
+    && optional(entry.seededPaths, paths => value.kind === "git" && Array.isArray(paths) && paths.every(isRecordFilePath))
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));
 }
 

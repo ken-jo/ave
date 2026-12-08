@@ -1,3 +1,5 @@
+import type { WorktreeSeedFailure } from "./worktree-seed-failure.js";
+
 export type TemplateDecisionActor = { who: string } & (
   | { origin: "local-desktop"; auditId?: never }
   | { origin: "tailnet-surface"; auditId: string }
@@ -132,6 +134,7 @@ export interface WorkItemStageRun {
   workspace?: { root: string; kind: "git" | "folder"; baseCommit?: string; sealCommit?: string; manifest?: OutputFile[] };
   blocked?: { code: LaneBlockCode; at: string; reason?: IsolationUnproven };
   toolchainReadRoots?: string[];
+  seedAttempts?: { attempt: number; failures: WorktreeSeedFailure[] }[];
   requestedOutputs?: RequestedOutput[];
   outputExecutions?: OutputExecution[];
   usage?: { rounds: number; startedAt: string; denials: number; costUsd?: number };

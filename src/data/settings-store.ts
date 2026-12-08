@@ -121,6 +121,8 @@ import {
   normalizeDiagnostics,
   normalizeUpstreamProxy,
   normalizeFeatureFlags,
+  isWorktreeSeedPatternList,
+  WORKTREE_SEED_FIELDS,
   normalizeMarketplace,
   normalizeProjectRootList,
   normalizeProjectLabels,
@@ -522,10 +524,10 @@ export interface FeatureFlags {
    * conversation / This workspace / Always, or Deny once). Off: such connections are denied without asking; granted hosts still work and plugin workers are unaffected. On by default. */
   shellEgressAsk?: boolean;
   isolatedCommandLocalPorts?: boolean;
-  /** Git ignore patterns for ignored files copied to new stage worktrees. */
-  worktreeIncludeFiles?: string[];
-  /** Git ignore patterns for wholly ignored directories linked into new stage worktrees. */
-  worktreeSymlinkFolders?: string[];
+  /** Git ignore patterns for copied files. Null marks a malformed stored field. */
+  worktreeIncludeFiles?: string[] | null;
+  /** Git ignore patterns for linked directories. Null marks a malformed stored field. */
+  worktreeSymlinkFolders?: string[] | null;
 }
 
 /** §E2 Diagnostics bundle + production log retention settings. - includeCrashDumps: include raw crash-dump binaries in the bundle (opt-in). - logRetentionDays: retention window for `~/.ave/logs/`. Default
@@ -1319,6 +1321,14 @@ export class SettingsService {
     partial: Parameters<SettingsService["patch"]>[0],
     { admission, notifyLlmListeners = false, validateMarketplaceContent }: NonNullable<Parameters<SettingsService["patch"]>[1]>,
   ): Promise<AppSettings> {
+    const featurePatch = partial.features;
+    if (featurePatch) {
+      for (const key of WORKTREE_SEED_FIELDS) {
+        if (Object.hasOwn(featurePatch, key) && !isWorktreeSeedPatternList(featurePatch[key])) {
+          throw new Error(`Invalid features.${key}: expected a list of strings`);
+        }
+      }
+    }
     if (partial.chat?.subAgentMaxRounds !== undefined && !isSubAgentMaxRounds(partial.chat.subAgentMaxRounds)) throw new Error("Invalid sub-agent round budget");
     if (partial.telemetry?.level !== undefined && !isTelemetryLevel(partial.telemetry.level)) throw new Error("Invalid telemetry level");
     const terminalFontPatch = partial.appearance?.terminalFont;

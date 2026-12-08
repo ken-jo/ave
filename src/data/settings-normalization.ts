@@ -1225,17 +1225,22 @@ export function normalizeA2ARemote(input: unknown): A2ARemoteSettings {
   return result;
 }
 
+export const WORKTREE_SEED_FIELDS = ["worktreeIncludeFiles", "worktreeSymlinkFolders"] as const;
+
+export function isWorktreeSeedPatternList(value: unknown): value is string[] {
+  return Array.isArray(value) && [...value].every(pattern => typeof pattern === "string");
+}
+
 export function normalizeFeatureFlags(input: unknown): FeatureFlags {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return {};
   }
   const obj = input as Record<string, unknown>;
   const result: FeatureFlags = {};
-  for (const key of ["worktreeIncludeFiles", "worktreeSymlinkFolders"] as const) {
+  for (const key of WORKTREE_SEED_FIELDS) {
+    if (!Object.hasOwn(obj, key)) continue;
     const patterns = obj[key];
-    if (Array.isArray(patterns) && patterns.every((pattern): pattern is string => typeof pattern === "string")) {
-      result[key] = [...patterns];
-    }
+    result[key] = isWorktreeSeedPatternList(patterns) ? [...patterns] : null;
   }
   if (typeof obj.idlePreferenceRefresh === "boolean") {
     result.idlePreferenceRefresh = obj.idlePreferenceRefresh;

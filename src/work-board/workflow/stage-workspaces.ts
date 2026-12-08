@@ -663,12 +663,12 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         await held.walk(segments.slice(0, -1))?.remove(segments.at(-1) as string);
       }
       if (!isCurrent()) return "workspace-unavailable";
-      let warnings: string[] = [];
+      let seeds: Awaited<ReturnType<typeof seedGitWorktree>> | undefined;
       const patterns = options.seedPatterns?.();
       if (patterns?.worktreeIncludeFiles?.length || patterns?.worktreeSymlinkFolders?.length) {
         const source = file.project;
         if (source === undefined) throw new Error("the stage worktree has no source project");
-        warnings = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, tracked, patterns, () => {
+        seeds = await seedGitWorktree({ path: root, id: source.id }, held, at.run, git, tracked, patterns, () => {
           if (!isCurrent() || realDirId(root) !== source.id || !isHostWorkspaceConsumable(root)) {
             throw new Error("the stage worktree source is no longer available");
           }
@@ -679,7 +679,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const link = exactText(held.readFile(".git"));
       if (link === undefined) throw new Error("the stage folder has no worktree link");
       const entry = file.stages[stage.id];
-      if (entry) Object.assign(entry, { ready: true, base: head, link, ...(warnings.length > 0 && { warnings }) });
+      if (entry) Object.assign(entry, {
+        ready: true, base: head, link,
+        ...(seeds?.failures.length && { seedFailures: seeds.failures }),
+        ...(seeds?.seededPaths.length && { seededPaths: seeds.seededPaths }),
+      });
       writeRunFile(at, file);
       return null;
     } catch (error) {
@@ -755,7 +759,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const ready = (dir: OwnedDir, entry: StageEntry | undefined) => ({
         ok: true as const,
         workspace: { root: dir.path, kind: file.kind, ...(entry?.base !== undefined && { baseCommit: entry.base }) },
-        ...(entry?.warnings !== undefined && { warnings: entry.warnings }),
+        ...(entry?.seedFailures !== undefined && { seedFailures: entry.seedFailures }),
       });
       let there: OwnedDir | undefined;
       if (existing?.ready === true && existing.dir !== undefined) {
@@ -815,7 +819,22 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const drivers = (await driversIn(at, stageId, stage)).config;
     const inStage = gitIn(at, stageId, stage);
     const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
-    await out(["add", "-A"], { drivers });
+    const seededPaths = entry.seededPaths;
+    if (seededPaths?.length) {
+      const specArgs = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+      const resetSpecs = seededPaths.map(path => `:(top,literal)${path}\0`).join("");
+      await out(["reset", "-q", "HEAD", ...specArgs], { drivers, stdin: resetSpecs });
+      // Escaped globs match the exact names without Git treating an already ignored exclusion as an explicit add.
+      const exclusions = seededPaths.map(path => {
+        const escaped = path.replace(/[*?[]/gu, "\\$&");
+        const pattern = escaped.startsWith("\\") ? escaped : `\\${escaped}`;
+        return `:(top,glob,exclude)${pattern}\0:(top,glob,exclude)${pattern}/**\0`;
+      }).join("");
+      // Exclude the paths before Git can hash seed bytes into the shared object store.
+      await out(["add", "-A", ...specArgs], { drivers, stdin: exclusions });
+    } else {
+      await out(["add", "-A"], { drivers });
+    }
     // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
     const staged = nul(await out(["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"], { drivers, exact: true }));
     for (const paths of chunked(staged.filter(path => sensitive(join(dir, path))))) {
