@@ -3,7 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { flushSync } from "react-dom";
-import { MAX_UNCODED_FAILURES, useMessageQueue, type UseMessageQueueParams } from "../use-message-queue.js";
+import { MAX_SPECULATIVE_FAILURES, useMessageQueue, type UseMessageQueueParams } from "../use-message-queue.js";
 import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 
 type SendOptions = NonNullable<Parameters<UseMessageQueueParams["onAsk"]>[2]>;
@@ -775,9 +775,9 @@ const rows: Row[] = [
     expected: [],
     maxAttempts: 2,
   },
-  // Residual: a turn is admitted between the idle signal and the payment it starts; the payment waits for the next idle
-  // signal instead of retrying on callback refreshes. Upper bound: at most main + 2 dispatches, and none across the three
-  // refreshes (waiting === afterRefreshes), so a future retry loop fails this row.
+  // Residual: a turn is admitted between the idle signal and the payment it starts. Both busy refusals use up the speculative
+  // allowance, so the debt is main's held drain: the first refresh pays it once and later triggers send nothing. Upper bound:
+  // main + 2 dispatches.
   {
     name: "residual: busy again after the idle signal waits for the next one",
     script: async (h) => {
@@ -792,7 +792,7 @@ const rows: Row[] = [
     main: ["B"],
     expected: ["B"],
     maxAttempts: 3,
-    marks: { waiting: 2, afterRefreshes: 2 },
+    marks: { waiting: 2, afterRefreshes: 3 },
   },
   // A non-busy host refusal is not owed again: the same input would be refused the same way.
   {
@@ -867,16 +867,58 @@ const rows: Row[] = [
       await olderGuideBehindNewerTurn(h, ["B"]);
       h.pendNext(); await h.guide("accept");
       // Fail every send and refresh after each; the budget, not the script, decides how many sends there are.
-      for (let failed = 0; h.attemptCount() > failed && failed <= MAX_UNCODED_FAILURES + 1; failed++) {
+      for (let failed = 0; h.attemptCount() > failed && failed <= MAX_SPECULATIVE_FAILURES + 1; failed++) {
         await h.settle("reject"); h.pendNext(); await h.refresh();
       }
-      await h.refresh(); await h.refresh();
-      expect(h.attemptCount()).toBe(MAX_UNCODED_FAILURES + 1);
+      // Later refreshes still fail (main sends here, once).
+      for (let i = 0; i < 2; i += 1) { h.pendNext(); await h.refresh(); await h.settle("reject"); }
+      h.mark("final");
     },
     main: [],
     expected: [],
     maxAttempts: 3, // main + 2
     pending: ["B"],
+    marks: { final: MAX_SPECULATIVE_FAILURES + 1 },
+  },
+  // rv10: every speculative send fails during the outage, each one's own render latching the next. Main sends nothing before
+  // recovery, so its held drain pays on the independent refresh after it; the used-up allowance must leave that payment.
+  ...([false, true] as const).map((persists): Row => ({
+    name: `rv10: three speculative uncoded failures during an outage, then ${persists ? "the failure persists" : "one refresh after recovery"}`,
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept");
+      for (let i = 0; i <= MAX_SPECULATIVE_FAILURES; i += 1) {
+        h.pendNext(); await h.ownOptimisticRender();
+        h.pendNext(); await h.settle("reject");
+      }
+      h.mark("outage");
+      if (persists) { h.pendNext(); await h.refresh(); await h.settle("reject"); }
+      await h.refresh(); await h.refresh();
+    },
+    main: persists ? [] : ["B"],
+    expected: persists ? [] : ["B"],
+    maxAttempts: 3,
+    marks: { outage: MAX_SPECULATIVE_FAILURES },
+    ...(persists ? { pending: ["B"] } : {}),
+  })),
+  // rv10 P3: a busy refusal and uncoded failures share one allowance.
+  {
+    name: "rv10: busy refusal, one idle frame, then uncoded failures, then recovery",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]);
+      h.pendNext(); await h.guide("accept"); await h.settle("refuse", BUSY);
+      h.pendNext(); await h.hostIdle();
+      for (let i = 0; i < MAX_SPECULATIVE_FAILURES; i += 1) {
+        h.pendNext(); await h.ownOptimisticRender();
+        h.pendNext(); await h.settle("reject");
+      }
+      h.mark("outage");
+      await h.refresh(); await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    maxAttempts: 3,
+    marks: { outage: MAX_SPECULATIVE_FAILURES },
   },
   {
     name: "rv8: session replaced before refusal",
