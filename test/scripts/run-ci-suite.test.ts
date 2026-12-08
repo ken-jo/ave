@@ -718,6 +718,8 @@ describe("the must-run set", () => {
     "src/permissions/__tests__/risk-classifier.test.ts": "`git grep` is a shell command it classifies, never runs",
     "src/shared/__tests__/shell-recursive-traversal.test.ts": "`git grep` is an argv it classifies as walking, never runs",
     "src/work-board/workflow/__tests__/stage-workspaces-git.test.ts": "runs ls-files on the temporary repository it creates",
+    "src/work-board/workflow/__tests__/stage-workspace-checkout.test.ts": "matches ls-tree argv inside a fake Git runner over temporary repositories",
+    "src/work-board/workflow/__tests__/stage-workspaces-ownership.test.ts": "asserts the ls-tree verb a fake Git runner received, never runs it",
   };
 
   it.each([
