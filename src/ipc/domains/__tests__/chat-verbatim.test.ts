@@ -2924,6 +2924,22 @@ describe("host input queue through the main chat adapter", () => {
     }
   });
 
+  it.each(["edit", "remove"] as const)("reports stale-row for a late %s after admission", async kind => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const first = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("original pending text");
+    const id = f.readQueue().snapshot.rows[0]?.id;
+    if (!id) throw new Error("Missing pending row");
+    running.resolve(clean);
+    await first;
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(2));
+    expect(f.invoke({ kind, id, generation: f.generation, ...(kind === "edit" ? { text: "late edit" } : {}) }))
+      .toEqual({ ok: false, error: "stale-row" });
+  });
+
   it.each(["readiness", "hold", "admission"] as const)("keeps an accepted Send Now ahead of older rows through %s", async blocker => {
     const f = await fixture();
     const running = deferred<typeof clean>();

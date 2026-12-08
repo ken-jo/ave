@@ -65,18 +65,22 @@ export class ConversationInputQueue {
     return id;
   }
 
-  edit(id: string, text: string): void {
+  edit(id: string, text: string): "invalid-input" | "stale-row" | undefined {
     const value = text.trim();
-    if (!value || value.length > MAX_ITEM_CHARS) return;
-    this.update(id, row => ({ ...row, text: value, delivery: PENDING }));
+    if (!value || value.length > MAX_ITEM_CHARS) return "invalid-input";
+    if (!this.update(id, row => ({ ...row, text: value, delivery: PENDING }))) return "stale-row";
   }
 
   select(id: string, selected: boolean): void {
     this.update(id, row => ({ ...row, selected }));
   }
 
-  remove(id: string): void {
-    this.rows = this.rows.filter(row => row.id !== id || !this.isEditable(row));
+  remove(id: string): boolean {
+    this.prune();
+    const next = this.rows.filter(row => row.id !== id || !this.isEditable(row));
+    if (next.length === this.rows.length) return false;
+    this.rows = next;
+    return true;
   }
 
   move(id: string, direction: -1 | 1): void {
@@ -198,9 +202,12 @@ export class ConversationInputQueue {
     return row.delivery.state === "pending" || row.delivery.state === "paused";
   }
 
-  private update(id: string, fn: (row: ConversationInputRow) => ConversationInputRow): void {
+  private update(id: string, fn: (row: ConversationInputRow) => ConversationInputRow): boolean {
     this.prune();
-    this.rows = this.rows.map(row => row.id === id && this.isEditable(row) ? fn(row) : row);
+    const row = this.rows.find(candidate => candidate.id === id && this.isEditable(candidate));
+    if (!row) return false;
+    this.rows = this.rows.map(candidate => candidate === row ? fn(row) : candidate);
+    return true;
   }
 
   private prune(): void {

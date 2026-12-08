@@ -44,7 +44,8 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
     return () => cancelAnimationFrame(frame);
   }, [expanded, items.length]);
 
-  if (items.length === 0) return null;
+  const announcementRegion = <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</span>;
+  const announceStale = () => setAnnouncement(t("messageQueuePanel.staleRow"));
   // A refused row can pause on its own while the queue itself keeps running.
   const showPaused = paused === true || items.some((item) => item.paused && isQueueItemPending(item));
 
@@ -54,7 +55,7 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
     rowRefs.current[next]?.focus();
   };
 
-  return (
+  const queuePanel = items.length > 0 ? (
     <div
       className={`${chatSurface()} mb-2 min-w-0 text-micro text-input-bar-foreground`}
       data-testid="message-queue-panel"
@@ -130,8 +131,8 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
               onToggle={() => store.toggleSelect(item.id)}
               onSendNow={() => onSendNow(item)}
               sendNowDisabled={heldByApproval}
-              onRemove={() => store.remove(item.id)}
-              onEdit={(next) => store.update(item.id, next)}
+              onRemove={() => { setAnnouncement(""); store.remove(item.id, announceStale); }}
+              onEdit={(next) => { setAnnouncement(""); store.update(item.id, next, announceStale); }}
               onMoveFocus={(delta) => focusRow(index + delta)}
               position={index + 1}
               count={items.length}
@@ -153,9 +154,9 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
           ))}
         </ul>
       )}
-      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</span>
     </div>
-  );
+  ) : null;
+  return <>{queuePanel}{announcementRegion}</>;
 }
 
 interface MessageQueueRowProps {

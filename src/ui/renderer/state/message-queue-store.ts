@@ -24,8 +24,8 @@ export function isQueueItemPending(item: MessageQueueItem): boolean {
 export interface MessageQueueView {
   getItems(): readonly MessageQueueItem[];
   subscribe(listener: () => void): () => void;
-  update(id: string, text: string): void;
-  remove(id: string): void;
+  update(id: string, text: string, onStale?: () => void): void;
+  remove(id: string, onStale?: () => void): void;
   move(id: string, direction: -1 | 1): Promise<readonly MessageQueueItem[]>;
   toggleSelect(id: string): void;
 }

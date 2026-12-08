@@ -91,13 +91,17 @@ export function useConversationInput({
     };
   }, [currentSessionId, command, subscribe]);
 
-  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot) => {
+  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onStale?: () => void) => {
     const generation = stateRef.current?.snapshot.generation;
     const attachment = attachmentRef.current;
     if (!generation || !command) return false;
     try {
       const reply = await command({ ...mutation, generation }, intent);
-      if (!reply.ok || attachmentRef.current !== attachment) return false;
+      if (attachmentRef.current !== attachment) return false;
+      if (!reply.ok) {
+        if (reply.error === "stale-row") onStale?.();
+        return false;
+      }
       if (reply.revision > (stateRef.current?.revision ?? 0)) {
         stateRef.current = reply;
         setState(reply);
@@ -126,8 +130,8 @@ export function useConversationInput({
   const store = useMemo<MessageQueueView>(() => ({
     getItems: () => rows,
     subscribe: subscribeToSnapshot,
-    update: (id, text) => { void mutate({ kind: "edit", id, text }); },
-    remove: id => { void mutate({ kind: "remove", id }); },
+    update: (id, text, onStale) => { void mutate({ kind: "edit", id, text }, undefined, onStale); },
+    remove: (id, onStale) => { void mutate({ kind: "remove", id }, undefined, onStale); },
     move: async (id, direction) => {
       await mutate({ kind: "move", id, direction });
       return displayRows(stateRef.current);

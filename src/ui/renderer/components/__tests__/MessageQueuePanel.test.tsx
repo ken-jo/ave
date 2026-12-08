@@ -197,6 +197,33 @@ describe("MessageQueuePanel guide reservation", () => {
 });
 
 describe("MessageQueuePanel row modes and pause", () => {
+  it.each(["edit", "remove"] as const)("announces a stale %s even when the admitted row disappears", async action => {
+    const row = { id: "pending", text: "original", selected: false, createdAt: 0, expiresAt: 1 };
+    const rows = [row];
+    const empty: MessageQueueItem[] = [];
+    const change = vi.fn<(onStale?: () => void) => void>();
+    const store: MessageQueueView = {
+      getItems: () => rows,
+      subscribe: () => () => {},
+      update: (_id, _text, onStale?: () => void) => change(onStale),
+      remove: (_id, onStale?: () => void) => change(onStale),
+      move: async () => [row],
+      toggleSelect: () => {},
+    };
+    const onSendNow = vi.fn();
+    const panel = render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={false} />);
+    fireEvent.click(screen.getByRole("button", { name: action === "edit" ? "수정" : "제거" }));
+    if (action === "edit") {
+      const input = screen.getByRole("textbox", { name: "큐 항목 텍스트 수정" });
+      fireEvent.change(input, { target: { value: "changed" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    }
+    expect(change).toHaveBeenCalledOnce();
+    panel.rerender(<MessageQueuePanel store={{ ...store, getItems: () => empty }} onSendNow={onSendNow} heldByApproval={false} />);
+    act(() => { change.mock.calls[0]?.[0]?.(); });
+    expect(await screen.findByRole("status")).toHaveTextContent("이 메시지는 대기열에서 더 이상 수정하거나 제거할 수 없습니다.");
+  });
+
   function renderModes(options: { paused?: boolean; hold?: boolean } = {}) {
     const queue = new ConversationInputQueue();
     queue.add("steer this turn", "steer");

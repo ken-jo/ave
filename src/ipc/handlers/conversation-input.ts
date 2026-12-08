@@ -227,7 +227,7 @@ export class ConversationInputBinding {
       return { ok: false as const, error: "session-changed" };
     }
     if (("id" in command && this.intent?.ids.has(command.id)) || (command.kind === "clear" && this.intent)) {
-      return { ok: false as const, error: "streaming-active" };
+      return { ok: false as const, error: command.kind === "edit" || command.kind === "remove" ? "stale-row" : "streaming-active" };
     }
     switch (command.kind) {
       case "snapshot": return { ok: true as const, ...this.publish() };
@@ -238,8 +238,14 @@ export class ConversationInputBinding {
         }
         break;
       }
-      case "edit": queue.edit(command.id, command.text); break;
-      case "remove": queue.remove(command.id); break;
+      case "edit": {
+        const error = queue.edit(command.id, command.text);
+        if (error) return { ok: false as const, error };
+        break;
+      }
+      case "remove":
+        if (!queue.remove(command.id)) return { ok: false as const, error: "stale-row" };
+        break;
       case "move": queue.move(command.id, command.direction); break;
       case "select": queue.select(command.id, command.selected); break;
       case "resume": queue.resume(); break;
