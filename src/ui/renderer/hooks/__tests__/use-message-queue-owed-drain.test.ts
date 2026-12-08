@@ -171,6 +171,12 @@ function makeHarness() {
     setStreaming: (on: boolean) => step(() => { streaming = on; render(); }),
     /** A send outside the queue reaches its optimistic streaming state, committed with a fresh send callback. */
     foreignStartWithRefresh: () => step(() => { streaming = true; onAsk = makeOnAsk(); render(); }),
+    /** The queue's own pending send commits its optimistic stream start with the tile's fresh callback; without a pending send
+     * (main makes none here) there is no such render. */
+    ownOptimisticRender: () => step(() => {
+      if (livePending().length === 0) return;
+      streaming = true; onAsk = makeOnAsk(); render();
+    }),
     /** The stream falls in a render that also carries a fresh send callback. */
     streamFallWithRefresh: () => step(() => { streaming = false; onAsk = makeOnAsk(); render(); }),
     /** The user removes `key` from the queue. */
@@ -458,7 +464,25 @@ const rows: Row[] = [
     main: ["B"],
     expected: ["B"],
     pending: [],
-    marks: { settled: 1, beforeAdmission: 2 },
+    marks: { settled: 1, beforeAdmission: 1 },
+  },
+  // rv6 review P2: a same-session host mutation holds the lease with no turn frames; the early payment's own optimistic render
+  // is not a wake-up, so the refresh after the lease clears still pays main's held drain.
+  {
+    name: "older guide accept with B pending: busy through the early send, own render, refresh after the lease clears",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h, ["B"]); await h.streamFallWithRefresh();
+      h.pendNext(); await h.guide("accept");
+      await h.ownOptimisticRender();
+      h.pendNext(); await h.settle("refuse"); await h.settle("refuse");
+      await h.setStreaming(false);
+      h.mark("beforeRelease");
+      await h.refresh();
+    },
+    main: ["B"],
+    expected: ["B"],
+    pending: [],
+    marks: { beforeRelease: 1 },
   },
   // rv1 review P2-3: B's own turn ends, a different turn is admitted and C queued, then B's adapter accepts.
   {
