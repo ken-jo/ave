@@ -31,6 +31,7 @@ function makeHarness() {
   const guided = new Set<string>();
   const guides: { text: string; resolve: (value: GuideResult) => void; reject: (reason: Error) => void; settled: boolean }[] = [];
   let mounted = true;
+  const marks: Record<string, number> = {};
   let blocked = false;
   let streaming = true;
   let sessionId = "session";
@@ -169,6 +170,8 @@ function makeHarness() {
     /** A send outside the queue reaches its optimistic streaming state, committed with a fresh send callback. */
     foreignStartWithRefresh: () => step(() => { streaming = true; onAsk = makeOnAsk(); render(); }),
     attemptCount: () => attempts.length,
+    /** Records the attempt count under `name`; rows assert marks on this branch only, not on main's floor replay. */
+    mark: (name: string) => { marks[name] = attempts.length; },
     hold: (on: boolean) => step(() => { blocked = on; render(); }),
     /** The caller re-renders with a fresh send callback, as the chat tile does on every render. */
     refresh: () => step(() => { onAsk = makeOnAsk(); render(); }),
@@ -192,7 +195,7 @@ function makeHarness() {
         if (sent && items.some((item) => item.text === text && item.handedOffAs !== undefined)) violations.push(`row ${key} sent after guide hand-off`);
       }
       const pending = store().getPending().map((item) => label(item.text)).sort();
-      return { delivered, pending, violations, attempts: attempts.length };
+      return { delivered, pending, violations, attempts: attempts.length, marks };
     },
   };
 }
@@ -209,6 +212,8 @@ interface Row {
   maxAttempts?: number;
   /** Rows still pending at the end, where the drain's scope decides them. */
   pending?: string[];
+  /** Attempt counts at named checkpoints on this branch (main's floor replay does not assert them). */
+  marks?: Record<string, number>;
 }
 
 /** Turn 1 hands A to a guide and ends; turn 2 is admitted and ends while that guide reply is outstanding. */
@@ -243,15 +248,17 @@ const rows: Row[] = [
     name: `P3 sole reserved row: older guide ${outcome}`,
     script: async (h) => { await olderGuideBehindNewerTurn(h); await h.guide(outcome); },
     main: [],
-    expected: outcome === "accept" ? [] : ["A"],
+    // Only the older guide's batch was owed at the newer done; as on main, its reply drains nothing.
+    expected: [],
+    pending: outcome === "accept" ? [] : ["A"],
   })),
   // rv2: B is added after the newer completion; only the guide's row is owed.
   ...(["refuse", "reject", "accept"] as const).map((outcome): Row => ({
     name: `rv2: row added after the newer done, older guide ${outcome}`,
     script: async (h) => { await olderGuideBehindNewerTurn(h); await h.add("B"); await h.guide(outcome); },
     main: [],
-    expected: outcome === "accept" ? [] : ["A"],
-    pending: ["B"],
+    expected: [],
+    pending: outcome === "accept" ? ["B"] : ["A", "B"],
   })),
   {
     name: "rv2: hold starts after the newer done, older guide refuses, then release",
@@ -260,8 +267,8 @@ const rows: Row[] = [
       await h.hold(false);
     },
     main: [],
-    expected: ["A"],
-    pending: ["B"],
+    expected: [],
+    pending: ["A", "B"],
   },
   // rv1 review P2-5 (rv2): the same hold order with the guide accepting or failing.
   ...(["accept", "reject"] as const).map((outcome): Row => ({
@@ -270,8 +277,8 @@ const rows: Row[] = [
       await olderGuideBehindNewerTurn(h); await h.add("B"); await h.hold(true); await h.guide(outcome); await h.hold(false);
     },
     main: [],
-    expected: outcome === "accept" ? [] : ["A"],
-    pending: ["B"],
+    expected: [],
+    pending: outcome === "accept" ? ["B"] : ["A", "B"],
   })),
   // rv1 review P2-1: the guide's own turn ended with its batch reserved; B arrives and a hold starts before the reply.
   ...(["accept", "reject"] as const).map((outcome): Row => ({
@@ -317,17 +324,34 @@ const rows: Row[] = [
     script: async (h) => {
       await olderGuideBehindNewerTurn(h); await h.setStreaming(false);
       h.pendNext(); await h.guide("refuse");
-      await h.foreignStartWithRefresh(); await h.settle("refuse");
+      h.mark("early"); await h.foreignStartWithRefresh(); await h.settle("refuse");
       // No retry across the foreign start: at most the first attempt, and none at its admission.
       const attempts = h.attemptCount();
       expect(attempts).toBeLessThanOrEqual(1);
       await h.admitForeign();
       expect(h.attemptCount()).toBe(attempts);
+      h.mark("admitted");
       await h.done();
     },
     main: ["A"],
     expected: ["A"],
     pending: [],
+    marks: { early: 0, admitted: 0 },
+  },
+  // rv4 review P2: the queue's own refused send tears its stream down while a foreign request still awaits admission.
+  {
+    name: "older guide refusal: foreign start survives a falling edge before its admission",
+    script: async (h) => {
+      await olderGuideBehindNewerTurn(h); await h.setStreaming(false);
+      h.pendNext(); await h.guide("refuse");
+      await h.foreignStartWithRefresh(); await h.settle("refuse"); await h.setStreaming(false); await h.refresh();
+      h.mark("beforeAdmission");
+      await h.admitForeign(); await h.done();
+    },
+    main: ["A"],
+    expected: ["A"],
+    pending: [],
+    marks: { beforeAdmission: 0 },
   },
   // rv3 review P3: the early launch is cancelled by a foreign start that ends unadmitted; the payment is refused once and a
   // callback refresh retries it.
@@ -445,7 +469,8 @@ const rows: Row[] = [
       if (held) await h.hold(false);
     },
     main: ["A+B"],
-    expected: ["A", "B"],
+    // No early payment of A: B joins it at the resumed turn's done, as on main.
+    expected: ["A+B"],
   })),
   // rv4: a different turn is admitted and completes while the resumed send is unadmitted; the send is then refused.
   ...([false, true] as const).map((held): Row => ({
@@ -517,24 +542,28 @@ const rows: Row[] = [
     name: "rv7: the resumed send's own rising streaming edge, refusal, then callback refresh",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
-      h.pendNext(); await h.guide("accept"); await h.setStreaming(true); await h.settle("refuse"); await h.refresh();
+      h.pendNext(); await h.guide("accept"); h.mark("early"); await h.setStreaming(true); await h.settle("refuse"); await h.refresh();
       // The refused send's optimistic stream ends (the adapter finishes its streaming request on every outcome).
       await h.setStreaming(false);
+      h.mark("retry");
     },
     main: ["B"],
     expected: ["B"],
     maxAttempts: 2,
+    marks: { early: 1, retry: 2 },
   },
   {
     name: "rv7: the resumed send's own rising streaming edge, callback refresh, then refusal",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]); await h.setStreaming(false);
-      h.pendNext(); await h.guide("accept"); await h.setStreaming(true); await h.refresh(); await h.settle("refuse");
+      h.pendNext(); await h.guide("accept"); h.mark("early"); await h.setStreaming(true); await h.refresh(); await h.settle("refuse");
       await h.setStreaming(false);
+      h.mark("retry");
     },
     main: ["B"],
     expected: ["B"],
     maxAttempts: 2,
+    marks: { early: 1, retry: 2 },
   },
   // rv8: a newer turn is admitted and finishes while the resumed send holds B; the send is then settled.
   {
@@ -613,16 +642,17 @@ const rows: Row[] = [
 ];
 
 describe("queue owed-drain event orders", () => {
-  it.each(rows)("$name", async ({ script, main, expected, maxAttempts, pending: stillPending }) => {
+  it.each(rows)("$name", async ({ script, main, expected, maxAttempts, pending: stillPending, marks: expectedMarks }) => {
     const h = makeHarness();
     await script(h);
-    const { delivered, pending, violations, attempts } = h.report();
+    const { delivered, pending, violations, attempts, marks } = h.report();
     expect(violations).toEqual([]);
     const sent = new Set(delivered.flatMap((entry) => entry.split("+")));
     expect(main.flatMap((entry) => entry.split("+")).filter((row) => row && !sent.has(row))).toEqual([]);
     expect(delivered).toEqual(expected);
     if (maxAttempts !== undefined) expect(attempts).toBeLessThanOrEqual(maxAttempts);
     if (stillPending !== undefined) expect(pending).toEqual(stillPending);
+    if (expectedMarks !== undefined) expect(marks).toEqual(expectedMarks);
   });
 });
 
