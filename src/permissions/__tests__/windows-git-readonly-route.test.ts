@@ -214,11 +214,12 @@ describe.runIf(process.platform === "win32")("Windows verified git read on the r
     const index = opened.mock.calls.findIndex(([path]) => path === backlink);
     expect(index).toBeGreaterThanOrEqual(0);
     const fd = opened.mock.results[index]?.value;
-    const openOrder = opened.mock.invocationCallOrder[index]!;
+    const openOrder = opened.mock.invocationCallOrder[index];
+    if (openOrder === undefined) throw new Error("Missing registration pointer open");
     const closeOrder = closed.mock.invocationCallOrder.find((order, i) => order > openOrder && closed.mock.calls[i]?.[0] === fd);
-    expect(closeOrder).toBeDefined();
+    if (closeOrder === undefined) throw new Error("Missing registration pointer close");
     expect(read.mock.invocationCallOrder.some((order, i) =>
-      order > openOrder && order < closeOrder! && read.mock.calls[i]?.[0] === fd)).toBe(false);
+      order > openOrder && order < closeOrder && read.mock.calls[i]?.[0] === fd)).toBe(false);
   });
 
   it("does not open a denied ref first seen after the common policy walk", async () => {

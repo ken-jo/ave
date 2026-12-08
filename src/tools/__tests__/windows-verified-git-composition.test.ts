@@ -15,6 +15,7 @@ import { __resetShellResolverCache, getCachedBashInterpreter, prepareWindowsBash
 import { configureHostResources } from "../../main/host-resources.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
+import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
 import { disposeGitRepositoryInspectionWorker, lastGitRepositoryInspectionRefusal } from "../../permissions/rules/git-repository-inspection-client.js";
@@ -195,6 +196,49 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           await assertVerifiedReads("stage-branch", stage);
           expect(permissionLog.events.filter(event => event.event === "permission_decision" && event.decision === "allow"))
             .toEqual(Array.from({ length: 16 }, () => expect.objectContaining({ sandboxRoute: "host", reasonCode: "verified-host-read" })));
+
+          // Both directories are individually approved. Drive the real permit validator and
+          // guarded child release, with an ordinary config change after the route has been allowed.
+          fixtureGit("worktree", "add", "--quiet", "--detach", linked, "HEAD");
+          const config = join(project, ".git", "config");
+          const original = readFileSync(config);
+          const dispatch = shellPermit.withHostShellExecutionHandoff;
+          const repositoryHandoff = vi.fn();
+          const validateRepository = vi.fn();
+          let changeBeforeValidation = false;
+          const handoff = vi.spyOn(shellPermit, "withHostShellExecutionHandoff").mockImplementation(async (authorization, launch, prepare, validateInputs) => {
+            if (!validateInputs) return dispatch(authorization, launch, prepare);
+            return dispatch(authorization, hold => {
+              repositoryHandoff();
+              return launch(hold);
+            }, prepare, async () => {
+              if (changeBeforeValidation) writeFileSync(config, Buffer.concat([original, Buffer.from("\n[branch \"handoff-fixture\"]\n")]));
+              const current = await validateInputs();
+              validateRepository(current);
+              return current;
+            });
+          });
+          try {
+            const launch = () => run("git log -n 3", { cwd: linked, workspace: linked });
+            const accepted = await launch();
+            expect(accepted?.content).toContain("second");
+            expect(validateRepository).toHaveBeenCalledExactlyOnceWith(true);
+            expect(repositoryHandoff).toHaveBeenCalledTimes(1);
+            validateRepository.mockClear();
+            repositoryHandoff.mockClear();
+            check.mockClear();
+            changeBeforeValidation = true;
+            const refused = await launch();
+            expect(check.mock.results.map(({ value }) => [value?.decision, value?.reasonCode])).toContainEqual(["allow", "verified-host-read"]);
+            expect(validateRepository).toHaveBeenCalledExactlyOnceWith(false);
+            expect(repositoryHandoff).not.toHaveBeenCalled();
+            expect(refused?.is_error).toBe(true);
+            expect(refused?.content).toContain("repository metadata changed");
+          } finally {
+            handoff.mockRestore();
+            writeFileSync(config, original);
+            fixtureGit("worktree", "remove", linked);
+          }
         }
         expect(cards).toHaveLength(1);
         expect(readFileSync(join(project, ".git", "index"))).toEqual(index);
