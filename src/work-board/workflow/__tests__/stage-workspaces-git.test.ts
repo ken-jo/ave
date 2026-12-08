@@ -11,6 +11,7 @@ import { JOIN_DIR, RUN_FILE, runBranch } from "../workspace-layout.js";
 import { removeLink, removeTree, stageOf, writeUnder as write } from "./stage-fixtures.js";
 import { type GitFixture, gitFixture, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
+withSourceHostResources();
 let fx: GitFixture;
 let base: string;
 let repo: string;
@@ -518,7 +519,7 @@ describe("git stage workspaces", () => {
     write(root, "[n]ew.txt", "kept out\n");
     const seal = await sealed(handle, "s1");
     expect.soft(seal === undefined ? "no commit" : userGit(repo, "show", "--name-status", "--format=", seal)).toBe("A\tnew.txt");
-    const kinds = ["ls-files", "check-attr", "check-ignore", "--show-toplevel", "--git-common-dir", "--name-only"];
+    const kinds = ["ls-files", "check-attr", "check-ignore", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--name-only"];
     const names = calls.filter(({ args }) => !args.includes("--diff-filter=U") && kinds.some(kind => args.includes(kind)));
     expect.soft(names.filter(call => !call.exact).map(call => call.args.join(" "))).toEqual([]);
     expect.soft(kinds.filter(kind => names.some(({ args }) => args.includes(kind)))).toEqual(["ls-files", "check-attr", "--show-toplevel", "--git-common-dir", "--name-only"]);

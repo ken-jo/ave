@@ -3,8 +3,10 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 useConfigurationOwner();
+withSourceHostResources();
 
 import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, statSync } from "node:fs";
@@ -4596,4 +4598,58 @@ describe("SettingsService shortcuts change notification", () => {
     await s.patch({ chat: { autoCompact: false } });
     expect(listener).toHaveBeenCalledOnce();
   });
+});
+
+it("persists worktree seed patterns with Git ignore syntax intact", async () => {
+  const userDataPath = mkdtempSync(join(tmpdir(), "settings-worktree-seed-"));
+  const options = { encryption: mockedElectron.safeStorage, userDataPath };
+  try {
+    const service = new SettingsService(options);
+    expect(service.getSaved("features")).toMatchObject({ worktreeIncludeFiles: [], worktreeSymlinkFolders: [] });
+    const patterns = {
+      worktreeIncludeFiles: ["/local/*.txt", "!local/cache.txt", "\\#fixture "],
+      worktreeSymlinkFolders: ["node_modules/"],
+    };
+    await service.patch({ features: patterns });
+    expect(new SettingsService(options).getSaved("features")).toMatchObject(patterns);
+  } finally {
+    await cleanupTmpDir(userDataPath);
+  }
+});
+
+it("exposes a malformed saved seed list and defaults only its absent sibling", async () => {
+  const userDataPath = mkdtempSync(join(tmpdir(), "settings-worktree-seed-"));
+  const options = { encryption: mockedElectron.safeStorage, userDataPath };
+  try {
+    writeFileSync(join(userDataPath, "ave-settings.json"), currentSettingsJson({
+      features: { worktreeIncludeFiles: [".env", 7] },
+    }));
+    const service = new SettingsService(options);
+    expect(service.get("features")).toMatchObject({ worktreeIncludeFiles: null, worktreeSymlinkFolders: [] });
+    expect(service.getSaved("features")).toMatchObject({ worktreeIncludeFiles: null, worktreeSymlinkFolders: [] });
+    await service.patch({ features: { worktreeSymlinkFolders: ["deps/"] } });
+    expect(new SettingsService(options).getSaved("features")).toMatchObject({ worktreeIncludeFiles: null, worktreeSymlinkFolders: ["deps/"] });
+    await service.patch({ features: { worktreeIncludeFiles: [] } });
+    expect(new SettingsService(options).getSaved("features")).toMatchObject({ worktreeIncludeFiles: [], worktreeSymlinkFolders: ["deps/"] });
+  } finally {
+    await cleanupTmpDir(userDataPath);
+  }
+});
+
+it("rejects a malformed seed patch before applying any fields", async () => {
+  const userDataPath = mkdtempSync(join(tmpdir(), "settings-worktree-seed-"));
+  const options = { encryption: mockedElectron.safeStorage, userDataPath };
+  try {
+    const service = new SettingsService(options);
+    await service.patch({ features: { worktreeIncludeFiles: [".env"], worktreeSymlinkFolders: ["deps/"] } });
+    const malformed = { features: { worktreeIncludeFiles: [], worktreeSymlinkFolders: ["cache/", 7] } };
+    await expect(service.patch(malformed as unknown as Parameters<SettingsService["patch"]>[0]))
+      .rejects.toThrow("Invalid features.worktreeSymlinkFolders");
+    await expect(service.patch({ features: { worktreeIncludeFiles: null } })).rejects.toThrow("Invalid features.worktreeIncludeFiles");
+    const original = { worktreeIncludeFiles: [".env"], worktreeSymlinkFolders: ["deps/"] };
+    expect(service.get("features")).toMatchObject(original);
+    expect(new SettingsService(options).getSaved("features")).toMatchObject(original);
+  } finally {
+    await cleanupTmpDir(userDataPath);
+  }
 });

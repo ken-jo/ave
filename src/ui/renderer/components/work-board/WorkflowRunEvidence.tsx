@@ -30,6 +30,23 @@ export function WorkflowStageEvidence({ stage, stageName, retry }: {
     repeatedCalls.set(call, occurrence);
     return <li key={`${call}:${occurrence}`}>{stageDisplayName(toolName)} · <code>{code}</code></li>;
   });
+  // Rendered from each failure's code, kind and path, so the warning reads in the user's language after the run settles too.
+  const seedAttempts = stage.seedAttempts?.map(({ attempt, failures }) => {
+    const repeated = new Map<string, number>();
+    return <li key={attempt}>
+      {t("workflowTemplates.attempt", { attempt })}
+      <ul className="list-disc pl-5">{failures.map(({ code, kind, path }) => {
+        const failure = `${kind}:${code}:${path ?? ""}`;
+        const occurrence = (repeated.get(failure) ?? 0) + 1;
+        repeated.set(failure, occurrence);
+        return <li key={`${failure}:${occurrence}`}>
+          {kind !== "output" && <>{t(`workflowTemplates.seedKind.${kind}`)}{" · "}</>}
+          {path !== null && <><code>{revealHiddenCharacters(path, { lineBreaks: true })}</code>{" · "}</>}
+          {t(`workflowTemplates.seedFailure.${code}`)}
+        </li>;
+      })}</ul>
+    </li>;
+  });
   return (
     <div className="space-y-3">
       {stage.blocked && <p className="text-destructive">{t(`workflowTemplates.stageBlock.${stage.blocked.reason ?? stage.blocked.code}`)}</p>}
@@ -40,6 +57,10 @@ export function WorkflowStageEvidence({ stage, stageName, retry }: {
         <ul className="list-disc pl-5">{[...new Set(stage.toolchainReadRoots)].map(root =>
           <li key={root}>{revealHiddenCharacters(root, { lineBreaks: true })}</li>)}
         </ul>
+      </section>}
+      {!!seedAttempts?.length && <section className="space-y-1" data-testid="workflow-stage-seed-warnings">
+        <h4 className="font-semibold">{t("workflowTemplates.seedWarnings")}</h4>
+        <ul className="space-y-1">{seedAttempts}</ul>
       </section>}
       {stage.breaker && <p>
         {t(stage.breaker.open ? "workflowTemplates.breakerOpen" : "workflowTemplates.breakerClosed", {

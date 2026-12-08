@@ -565,7 +565,8 @@ export async function wireConversation(
   permissionManager.setUnattendedToolEffectResolver(unattendedEffects);
   const observeWorkflowSkills = ctx.host.desktop ? observeWorkflowSkillMemory(workBoardStore, skillMemory) : undefined;
   const workflow = workflowEngineExtensions(workBoardStore, ctx.workflowTemplateStore, permissionManager,
-    governedWorkflowOutput(toolRegistry, conversationLoop.toolExecutor, approvalGate, id => ctx.mcpManager.transportEndpoint(id)), unattendedEffects);
+    governedWorkflowOutput(toolRegistry, conversationLoop.toolExecutor, approvalGate, id => ctx.mcpManager.transportEndpoint(id)), unattendedEffects,
+    () => settingsService.getSaved("features"));
   ctx.disposeStageWorkspaces = workflow.workspace.dispose;
   const workBoardEngine: WorkBoardEngine = createWorkBoardEngine({
     store: workBoardStore,

@@ -62,6 +62,7 @@ import { HookTrustReview } from "../components/permissions/HookTrustReview.js";
 import { EnvForcedNotice, useEnvForcedSettings } from "../components/EnvForcedNotice.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { WorkBoardApprovalSettingsContent } from "./WorkBoardApprovalSettingsContent.js";
+import { WorkBoardWorktreeSettingsContent, worktreeSeedListsOf, type WorktreeSeedLists } from "./WorkBoardWorktreeSettingsContent.js";
 import { isWorkBoardToolApprovalSurface, type WorkBoardToolApprovalSurface } from "../../../shared/work-board-types.js";
 import { getApi } from "../api-client.js";
 import { isIpcErrorResult } from "../types.js";
@@ -425,7 +426,7 @@ export function PermissionsTab({
   onDiscardExactDeny?: () => void;
 } = {}) {
   const { t } = useTranslation();
-  useAppSettingsControls(["permissions-os-sandbox", "permissions-approval-dialog", "permissions-work-board-approvals", "permissions-network"]);
+  useAppSettingsControls(["permissions-os-sandbox", "permissions-approval-dialog", "permissions-work-board-approvals", "permissions-work-board-worktrees", "permissions-network"]);
   const editor = useSettingsEditor();
   const editorReloadEpoch = editor?.reloadEpoch;
   const editorEnabled = editor !== null;
@@ -512,6 +513,7 @@ export function PermissionsTab({
   // Plugin-worker confinement: its own setting, so the shell toggle above never confines workers
   // and this one never confines shells. `AVE_PLUGIN_WORKER_CONFINEMENT=1` is OR-ed with it at boot.
   const [workBoardApprovalSurface, setWorkBoardApprovalSurface] = useState<WorkBoardToolApprovalSurface | "invalid" | null>(null);
+  const [worktreeSeedLists, setWorktreeSeedLists] = useState<WorktreeSeedLists | "invalid" | null>(null);
   const [workerConfinementEnabled, setWorkerConfinementEnabled] = useState(false);
   const [workerConfinementBusy, setWorkerConfinementBusy] = useState(false);
   // With the variable set, extension confinement is on for this run whatever is stored, so the row shows the effective state, checked
@@ -594,6 +596,7 @@ export function PermissionsTab({
         // preference and without failing the other sections this read feeds.
         const surface = settingsRes.workBoard?.toolApprovalSurface;
         setWorkBoardApprovalSurface(isWorkBoardToolApprovalSurface(surface) ? surface : "invalid");
+        setWorktreeSeedLists(worktreeSeedListsOf(settingsRes.features));
       }),
     ]);
   }, [settle, readDirectories]);
@@ -1657,6 +1660,11 @@ export function PermissionsTab({
         <WorkBoardApprovalSettingsContent
           stored={workBoardApprovalSurface}
           loadNotice={panelLoadNotice("work-board-approvals", ["settings"])}
+        />
+
+        <WorkBoardWorktreeSettingsContent
+          stored={worktreeSeedLists}
+          loadNotice={panelLoadNotice("work-board-worktrees", ["settings"])}
         />
 
         <RecentlyDeniedPanel showEmpty />
