@@ -10,6 +10,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { gitReadOnlyEnvironment } from "../rules/git-readonly-argv.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";
+import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 
 withSourceHostResources();
 
@@ -463,6 +464,15 @@ describe("checked repository metadata inputs", () => {
   });
 
   it("admits an empty two-link Ave marker at a registration's ave.id slot", () => {
+    // A Windows marker is bound to its pin identity, so the simulated pin reports each object's real FILE_ID_INFO.
+    const simulatedPin = vi.mocked(windowsPathFacts.pinWindowsPaths).getMockImplementation();
+    if (process.platform === "win32" && simulatedPin !== undefined) {
+      vi.mocked(windowsPathFacts.pinWindowsPaths).mockImplementation(paths => simulatedPin(paths).map((row, index) => {
+        const path = paths[index];
+        const handle = path === undefined ? undefined : windowsHandleMetadata(path);
+        return handle === undefined ? row : { ...row, volumeSerial: handle.volumeSerial, fileId: handle.fileId };
+      }));
+    }
     const { admin, checkout } = registerLinkedWorktree();
     fs.writeFileSync(join(admin, "ave.id"), "");
     fs.linkSync(join(admin, "ave.id"), join(root, "marker-pin"));

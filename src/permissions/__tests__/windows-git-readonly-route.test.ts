@@ -17,6 +17,7 @@ import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-cl
 import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
 import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
 import { completeVerifiedShellRepositoryProbe, holdVerifiedShellInputs, prepareVerifiedShellCommand, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellResultRefusal } from "../verified-shell-command.js";
+import { consumeObligations } from "../admitted-obligation.js";
 
 // The DACL walk and its worker are covered by windows-installation-proof-client.test.ts; here the proof answers ready
 // for the real install so the owned recipe runs against the real Git for Windows.
@@ -30,6 +31,7 @@ vi.mock("../rules/windows-installation-proof-client.js", () => ({
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs", { spy: true });
 vi.mock("../rules/verified-read-inputs.js", { spy: true });
+vi.mock("../admitted-obligation.js", { spy: true });
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 withSourceHostResources();
 
@@ -459,5 +461,29 @@ describe.runIf(process.platform === "win32")("Ave registration marker slot on th
     linkSync(join(stage.admin, "AVE.ID"), join(root, "upper-pin"));
     expect(readdirSync(stage.admin)).toContain("AVE.ID");
     expect(await plan("git status", stage.checkout)).toBeUndefined();
+  });
+
+  it("asks when the marker's metadata read observes another object than its walk pin", async () => {
+    const stage = registerStage("stage", "stage-branch");
+    expect(await plan("git log -n 3", repo)).toBeDefined();
+    // From the walk's first post-pin read on, the slot reports an ordinary empty two-link file with another
+    // identity, as after a replacement that left the directory evidence unchanged. Only the pin binding sees it.
+    const native = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const slot = stage.slot.toLowerCase();
+    const pinned = () => vi.mocked(consumeObligations).mock.calls.some((call, index) => call[1] === "git-pin"
+      && (vi.mocked(consumeObligations).mock.results[index]?.value as readonly { target: string }[] | undefined)
+        ?.some(entry => entry.target.toLowerCase() === slot));
+    vi.mocked(consumeObligations).mockClear();
+    const previous = vi.mocked(nodeFs.lstatSync).getMockImplementation() ?? native.lstatSync;
+    let replaced = false;
+    vi.mocked(nodeFs.lstatSync).mockImplementation(((path: nodeFs.PathLike, options?: nodeFs.StatSyncOptions) => {
+      const stat = previous(path, options);
+      if (!String(path).toLowerCase().endsWith(slot)) return stat;
+      replaced ||= pinned();
+      if (!replaced || typeof stat?.ino !== "bigint") return stat;
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: stat.ino + 1n });
+    }) as typeof nodeFs.lstatSync);
+    expect(await plan("git log -n 3", repo)).toBeUndefined();
+    expect(replaced).toBe(true);
   });
 });
