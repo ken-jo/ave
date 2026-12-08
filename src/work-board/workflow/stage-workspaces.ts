@@ -682,14 +682,16 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
 
   /** Discover the open project's common directory without starting Git on unverified metadata. */
   function holdScanRepository(project: OwnedDir, repo: NonNullable<WorkspaceRecord["repo"]>): OwnedDir {
-    const marker = join(project.path, ".git");
+    project.check();
+    const marker = realpathSync.native(join(project.path, ".git"));
     let admin = marker;
-    if (project.isFile(".git")) {
-      const link = /^gitdir: ([^\r\n\0]+)\r?\n?$/u.exec(exactText(project.readFile(".git")) ?? "")?.[1];
+    if (lstatSync(marker).isFile()) {
+      const gitfile = holdDir(dirname(marker)).readFile(basename(marker));
+      const link = /^gitdir: ([^\r\n\0]+)\r?\n?$/u.exec(exactText(gitfile) ?? "")?.[1];
       if (link === undefined) throw new Error("Git project link could not be verified");
-      admin = resolve(project.path, link);
+      admin = realpathSync.native(resolve(project.path, link));
     }
-    const gitDir = holdDir(realpathSync.native(admin));
+    const gitDir = holdDir(admin);
     const routing = exactText(gitDir.readFile("commondir"))?.replace(/\r?\n$/u, "");
     if (routing !== undefined && (routing === "" || /[\r\n\0]/u.test(routing))) throw new Error("Git common directory could not be verified");
     const common = routing === undefined ? gitDir.path : realpathSync.native(resolve(gitDir.path, routing));

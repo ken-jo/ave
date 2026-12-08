@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -33,6 +33,41 @@ async function withGitRun(
 }
 
 const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 42\n`;
+
+it("keeps LFS pointer guidance when .git is a symlink to a gitfile", async context => {
+  await withGitRun(async (fixture, harness, projectRoot) => {
+    writeUnder(fixture.repo, "pointer.bin", POINTER);
+    writeUnder(fixture.repo, ".gitattributes", "pointer.bin filter=lfs\n");
+    const head = fixture.commitAll("pointer with committed attributes");
+    const marker = join(fixture.repo, ".git");
+    renameSync(marker, join(fixture.base, "separate.git"));
+    writeFileSync(join(fixture.base, "git-marker"), "gitdir: ../separate.git\n");
+    try {
+      symlinkSync("../git-marker", marker, "file");
+    } catch (error) {
+      if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") context.skip();
+      throw error;
+    }
+    expect(fixture.userGit(projectRoot, "rev-parse", "HEAD")).toBe(head);
+
+    const version = await harness.confirm([stageOf("inspect")], { scope: { kind: "project", projectRoot } });
+    const id = await harness.addItem(version, projectRoot);
+    const started = harness.start(id, harness.local(version, projectRoot));
+    const [child] = await harness.untilLive(1, id);
+    child.finish();
+    const item = await harness.untilStage(id, "inspect", "awaiting_gate");
+    await started;
+
+    const workspace = (await harness.stageRun(id, "inspect")).workspace;
+    const [details] = await harness.engine.projectTemplateRuns([item], {});
+    expect({
+      kind: workspace?.kind,
+      guidance: child.input.instructions.includes("<git_lfs_pointer_files>"),
+      warning: workspace?.gitLfsScanWarning,
+      detailsWarning: details?.workflowRun?.stages[0]?.gitLfsScanWarning,
+    }).toEqual({ kind: "git", guidance: true, warning: undefined, detailsWarning: undefined });
+  });
+});
 
 it("reads only committed attributes when selecting stage LFS candidates", async () => {
   const responses = vi.fn();
