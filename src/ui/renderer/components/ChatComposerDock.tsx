@@ -461,6 +461,7 @@ export function ChatComposerDock({
           onDropFiles={onDropFiles}
           imageAttachmentLimits={subscriptionRuntimePolicy?.imageAttachmentLimits}
           onSend={onComposerSend}
+          onSendOtherMode={streaming ? onSendOtherMode : undefined}
           suggestedReplies={suggestedReplies}
           commandActions={commandActions}
           inlinePlugins={plugins}
@@ -551,9 +552,7 @@ export function ChatComposerDock({
             composerSendDisabled || (question.trim().length === 0 && attachments.length === 0)
           }
           onSend={onBottomSend}
-          busySendLabel={busyEnterMode && onSendOtherMode
-            ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria", { shortcut: "Enter" })
-            : undefined}
+          busyEnterMode={onSendOtherMode ? busyEnterMode : undefined}
           isStopDisabled={pendingApprovals.length > 0}
           onCancel={onCancel}
         />

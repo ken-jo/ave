@@ -1,8 +1,61 @@
+import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
+import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
+import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
+import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { onSubscriptionRuntimeStatusChanged } from "../../main/subscription-runtime-service.js";
 import type { IpcDeps } from "../types.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../../engine/conversation-input-queue.js";
 import { ConversationInputCommandSchema, type ConversationInputState } from "../../shared/conversation-input-command.js";
+
+export function createConversationInputSteerer(
+  loop: ConversationLoop,
+  activeTurn: () => Promise<unknown> | null,
+  sanitize: (input: string) => string | undefined,
+  reconcile: () => void,
+): (queue: ConversationInputQueue) => void {
+  const turnIds = new WeakMap<Promise<unknown>, string>();
+  return queue => {
+    const active = activeTurn();
+    if (!active || !loop.hasActiveTurn()) return;
+    const turnId = turnIds.get(active) ?? createDlpSafeUuid();
+    turnIds.set(active, turnId);
+    queue.tryClaim(claim => {
+      const source = queueAppSource(claim.rows);
+      const input = formatQueueInject(claim.rows);
+      try {
+        if (parseFileMentionReferences(input).length > 0) {
+          queue.refuse(claim.requestId);
+          return true;
+        }
+      } catch {
+        queue.refuse(claim.requestId, "file-reference-invalid");
+        return true;
+      }
+      const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source));
+      if (text === undefined) return false;
+      const handoffId = claim.requestId;
+      const result = loop.queueGuidanceWithDisposition(text, {
+        onInjected: () => {
+          queue.settleHandoff(turnId, handoffId, true);
+          reconcile();
+        },
+        onDropped: () => {
+          queue.settleHandoff(turnId, handoffId, false);
+          reconcile();
+        },
+      });
+      if (result === "queued") {
+        queue.handOff(claim.requestId, handoffId);
+        logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
+      } else {
+        queue.refuse(claim.requestId);
+      }
+      return true;
+    }, { turnId });
+  };
+}
 
 interface ConversationInputOwner {
   isCurrent(): boolean;
@@ -156,7 +209,7 @@ export class ConversationInputBinding {
     return state;
   };
 
-  command(raw: unknown, allowSteering: boolean, keyboard = false) {
+  command(raw: unknown, allowAppSource: boolean, keyboard = false) {
     const parsed = ConversationInputCommandSchema.safeParse(raw);
     if (!parsed.success) return { ok: false as const, error: "invalid-input" };
     const command = parsed.data;
@@ -170,7 +223,7 @@ export class ConversationInputBinding {
     switch (command.kind) {
       case "snapshot": return { ok: true as const, ...this.publish() };
       case "add": {
-        if ((!allowSteering && (command.mode === "steer" || command.appSource !== undefined))
+        if ((!allowAppSource && command.appSource !== undefined)
           || queue.add(command.text, command.mode, command.appSource) === undefined) {
           return { ok: false as const, error: "invalid-input" };
         }
@@ -187,7 +240,7 @@ export class ConversationInputBinding {
         if (this.intent || !this.canDispatch(queue)) return { ok: false as const, error: "queue-blocked" };
         const ids = new Set(command.ids);
         if (command.draft !== undefined) {
-          if (!allowSteering && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
+          if (!allowAppSource && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
           const id = queue.add(command.draft.text, "queue", command.draft.appSource);
           if (!id) return { ok: false as const, error: "invalid-input" };
           ids.add(id);

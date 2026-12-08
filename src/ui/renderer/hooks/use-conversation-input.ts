@@ -41,7 +41,7 @@ interface ConversationInputParams {
   attachments: Attachment[];
   streaming: boolean;
   busyEnterMode?: "steer" | "queue";
-  otherModeShortcut?: boolean;
+  registerQueueTestSeam?: boolean;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   onAsk: (text: string, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => void | Promise<void>;
@@ -58,7 +58,7 @@ interface ConversationInputParams {
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, streaming, busyEnterMode = "steer",
-  setQuestion, setAttachments, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, otherModeShortcut,
+  setQuestion, setAttachments, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t } = useTranslation();
   const [state, setState] = useState<ConversationInputState>();
@@ -108,13 +108,13 @@ export function useConversationInput({
       ave?: { env?: { isDev?: boolean; isE2E?: boolean } };
       __ave_message_queue_store__?: { add(text: string): Promise<boolean> };
     };
-    if (!otherModeShortcut || !w.ave?.env?.isDev || !w.ave?.env?.isE2E) return;
+    if (!registerQueueTestSeam || !w.ave?.env?.isDev || !w.ave?.env?.isE2E) return;
     const surface = { add: (text: string) => mutate({ kind: "add", mode: "queue", text }) };
     w.__ave_message_queue_store__ = surface;
     return () => {
       if (w.__ave_message_queue_store__ === surface) delete w.__ave_message_queue_store__;
     };
-  }, [otherModeShortcut, mutate]);
+  }, [registerQueueTestSeam, mutate]);
 
   const rows = useMemo(() => displayRows(state), [state]);
   const store = useMemo<MessageQueueView>(() => ({
@@ -208,10 +208,6 @@ export function useConversationInput({
       if (matchesShortcut("composer.sendNow", event)) {
         event.preventDefault();
         interrupt(selected, true);
-      } else if (otherModeShortcut && streaming && !event.isComposing && event.key === "Enter"
-        && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
-        event.preventDefault();
-        submitOtherMode();
       } else if (streaming && event.key === "Escape") {
         event.preventDefault();
         if (selected.length) {
@@ -233,7 +229,7 @@ export function useConversationInput({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composerRef, pending, streaming, guide, blocked, interrupt, mutate, clearSubmittedDraft, t, otherModeShortcut, submitOtherMode, onAbort]);
+  }, [composerRef, pending, streaming, guide, blocked, interrupt, mutate, clearSubmittedDraft, t, onAbort]);
 
   return {
     store,

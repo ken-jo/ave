@@ -11,6 +11,7 @@ import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
 import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
+import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
@@ -84,7 +85,7 @@ export type SideChatRuntime = Pick<ChatContextValue,
   | "subscriptionRuntimePolicy" | "subscriptionImageAttachmentProvider" | "subscriptionFileAttachmentProvider"
   | "subscriptionUnavailableProvider" | "subscriptionPendingProvider"
   | "llmVendor" | "llmModel" | "llmRouteModalities" | "processingDisplayLevel" | "usageAvailable"
-  | "llmContextWindow" | "llmInputLimit" | "autoCompactEnabled">;
+  | "llmContextWindow" | "llmInputLimit" | "autoCompactEnabled" | "busyEnterMode">;
 
 interface SideChatViewProps {
   api: AveApi;
@@ -172,6 +173,7 @@ function SideChatSession({
   const { t } = useTranslation();
   const chatContext = useOptionalChatContext();
   const runtime: SideChatRuntime | null = runtimeProp ?? chatContext;
+  const busyEnterMode = runtime?.busyEnterMode ?? "steer";
   // A side chat runs its own session; its approval cards belong in this panel, which holds the claim while hidden as well as
   // while shown.
   const approvals = useApprovalSurface();
@@ -445,6 +447,7 @@ function SideChatSession({
   const {
     store: messageQueueStore,
     handleComposerSend,
+    sendOtherMode,
     sendNow: handleMessageQueueSendNow,
     held: queueHeld,
     paused: queuePaused,
@@ -452,7 +455,7 @@ function SideChatSession({
   } = useConversationInput({
     command: queueCommand,
     subscribe: subscribeQueue,
-    busyEnterMode: "queue",
+    busyEnterMode,
     composerRef,
     currentSessionId: sessionId ?? "",
     question: draft,
@@ -658,6 +661,7 @@ function SideChatSession({
             onDropFiles={handleDropFiles}
             imageAttachmentLimits={subscriptionRuntimePolicy?.imageAttachmentLimits}
             onSend={handleComposerSend}
+            onSendOtherMode={isStreaming ? sendOtherMode : undefined}
             commandActions={NO_COMMAND_ACTIONS}
             inlinePlugins={NO_INLINE_PLUGINS}
             onSelectPlugin={NOOP_SELECT_PLUGIN}
@@ -669,10 +673,18 @@ function SideChatSession({
             placeholder={computeComposerPlaceholder({
               hasApiKey,
               streaming: isStreaming,
+              busyEnterMode,
               subscriptionUnavailable: runtimeUnavailable,
               subscriptionPending: runtimePending,
             })}
           />
+          {isStreaming ? (
+            <BusyEnterModeRow
+              mode={busyEnterMode}
+              onSendOtherMode={sendOtherMode}
+              disabled={composerSendDisabled || queueHeld || approvalHead !== null || draft.trim().length === 0}
+            />
+          ) : null}
           {/* Compact action row: the shared attach + shortcuts + turn control,
               without the main dock's slash picker, persona, and status sub-row —
               those act on the main loop (its commands, its persona, its context
@@ -707,6 +719,8 @@ function SideChatSession({
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
                 onSend={handleBottomSend}
+                busyEnterMode={busyEnterMode}
+                isStopDisabled={queueHeld || approvalHead !== null}
                 onCancel={abort}
               />
             </div>

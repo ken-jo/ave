@@ -1360,6 +1360,83 @@ describe("pane chat send origin through the real loop to the host terminal", () 
 });
 
 describe("host input queue through the side-chat adapter", () => {
+  it.each(["rail", "pane"] as const)("steers a live %s turn and pauses its after-turn row on Stop", async kind => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const rail = makeSideLoop();
+    const pane = makeSideLoop();
+    pane.getSessionId.mockReturnValue("8980a589-6913-4fa4-b0b4-c909ada6504d");
+    const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:0c3589aa-02" } : undefined;
+    const running = deferred<{ route: string; stopReason: string }>();
+    const activation = new Set<() => void>();
+    const selectedLoop = kind === "rail" ? rail : pane;
+    const loop = Object.assign(selectedLoop, {
+      hasActiveTurn: vi.fn(() => false),
+      onTurnActivated: (listener: () => void) => {
+        activation.add(listener);
+        return () => { activation.delete(listener); };
+      },
+      queueGuidanceWithDisposition: vi.fn((_text: string, _receipt: { onInjected: () => void }) => "queued"),
+    });
+    loop.runTurn.mockReturnValueOnce(running.promise);
+    loop.abortCurrentTurn.mockImplementation(() => {
+      loop.hasActiveTurn.mockReturnValue(false);
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+    });
+    register(rail, makeMainLoop(), true, makeSideChatStore(), makePanePool(() => pane));
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const abort = handlers.get(CHANNELS.sidechat.abort);
+    const queue = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !abort || !queue) throw new Error("Missing side chat handlers");
+    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as ConversationInputReply;
+    const requestId = "c6053b0b-36df-4912-adf4-d042cbb601e3";
+
+    try {
+      const first = send(event, { input: "original", sendRequestId: requestId, surface });
+      await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
+      const snapshot = command({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      const { generation } = snapshot.snapshot;
+      expect(command({ kind: "add", generation, mode: "steer", text: "app input", appSource: "app:example" })).toEqual({
+        ok: false, error: "invalid-input",
+      });
+      expect(command({ kind: "add", generation, mode: "queue", text: "after the turn" })).toMatchObject({ ok: true });
+      expect(command({ kind: "add", generation, mode: "steer", text: "adjust the answer for alice@example.com" })).toMatchObject({ ok: true });
+      expect(loop.queueGuidanceWithDisposition).not.toHaveBeenCalled();
+      loop.hasActiveTurn.mockReturnValue(true);
+      for (const listener of activation) listener();
+
+      expect(loop.queueGuidanceWithDisposition).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^adjust the answer for /), expect.any(Object),
+      );
+      expect(loop.queueGuidanceWithDisposition.mock.calls[0]?.[0]).not.toContain("alice@example.com");
+      expect(sent).toContainEqual(expect.objectContaining({
+        channel: CHANNELS.sidechat.stream, payload: expect.objectContaining({ type: "redact_notice", count: 1 }),
+      }));
+      expect(command({ kind: "snapshot" })).toMatchObject({
+        snapshot: { rows: [
+          { text: "after the turn", delivery: { state: "pending" } },
+          { text: "adjust the answer for alice@example.com", delivery: { state: "handed-off" } },
+        ] },
+      });
+      const receipt = loop.queueGuidanceWithDisposition.mock.calls[0]?.[1];
+      if (!receipt) throw new Error("Missing steering receipt");
+      receipt.onInjected();
+      await abort(event, { sendRequestId: requestId });
+      await first;
+      expect(command({ kind: "snapshot" })).toMatchObject({
+        snapshot: { paused: true, rows: [{ text: "after the turn" }] },
+      });
+      expect(loop.runTurn).toHaveBeenCalledOnce();
+      command({ kind: "resume", generation });
+      await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "after the turn"]));
+      expect(command({ kind: "snapshot" })).toMatchObject({ snapshot: { paused: false, rows: [] } });
+    } finally {
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+    }
+  });
   it("fences queued rail input across a reserved load and settles the new generation", async () => {
     const owner = Object.assign(rendererContents(), { send: vi.fn() });
     const event = ev("file:///index.html", 1, owner);

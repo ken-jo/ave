@@ -28,12 +28,12 @@ import { isValidSessionId } from "../../shared/session-id.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
 import { isChatSendRequestId, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
-import { sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
+import { sanitizeOutgoingInput, sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
 import type { SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
 import type { PaneChatSurface } from "../../shared/browser-surface.js";
 import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
-import { ConversationInputBinding, observeQueueReadiness } from "../handlers/conversation-input.js";
+import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 
 const MAX_PANE_TAB_ID_LENGTH = 256;
 const log = createLogger("sidechat");
@@ -176,6 +176,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     endAfterTurn: { windowId: number; tabId: string } | null;
     queueTarget?: { window: MainWindow; surface?: PaneChatSurface };
     settling?: number;
+    activeSink?: ConversationStreamEventSink;
   }
   const turnsByLoop = new WeakMap<ConversationLoop, LoopTurns>();
   const inputQueueByLoop = new WeakMap<ConversationLoop, ConversationInputBinding>();
@@ -273,6 +274,10 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         }, admission).then(finish, finish);
         return true;
       },
+      steer: createConversationInputSteerer(loop,
+        () => !turns.reserved && turns.endAfterTurn === null ? turns.active : null,
+        input => turns.activeSink && sanitizeOutgoingInput(settingsService, turns.activeSink, input),
+        () => binding.reconcile()),
       publish: state => sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, { ...state, sessionId: loop.getSessionId() }, log),
     });
     binding.observe(readiness.dispose, watchQueueTarget(loop, target));
@@ -280,6 +285,8 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     const offTransition = loop.onSessionTransitionSettled?.(binding.reconcile);
     if (offHold) binding.observe(offHold);
     if (offTransition) binding.observe(offTransition);
+    const offActivation = loop.onTurnActivated?.(binding.reconcile);
+    if (offActivation) binding.observe(offActivation);
     readiness.probe();
     return binding;
   };
@@ -485,6 +492,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       try {
         if (turns.active === turnPromise) {
           turns.active = null;
+          turns.activeSink = undefined;
           turns.sendRequestId = null;
           turns.senderId = null;
           turns.sessionId = null;
@@ -515,9 +523,11 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       }
     });
     turns.active = turnPromise;
+    turns.activeSink = sink;
     turns.sendRequestId = typeof p.sendRequestId === "string" ? p.sendRequestId : null;
     turns.senderId = sender.id;
     turns.sessionId = turnSideChatSessionId;
+    inputQueueByLoop.get(loop)?.reconcile();
     // Cancel on owning-document replacement or death; a reloaded view loses the request id needed to abort.
     const owner = sender;
     const cancelOrphanedTurn = (): void => {

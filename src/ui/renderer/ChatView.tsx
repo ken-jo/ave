@@ -658,7 +658,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     command: api.chatQueueInput,
     subscribe: api.onChatQueueUpdated,
     busyEnterMode,
-    otherModeShortcut: true,
+    registerQueueTestSeam: true,
     composerRef,
     currentSessionId,
     question,

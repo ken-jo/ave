@@ -138,6 +138,7 @@ export interface ComposerProps {
   /** Open via OS default app — for the overlay's open button. */
   openExternal?: OpenAttachmentExternally;
   onSend: (intent: UserKeyboardIntentSnapshot) => void;
+  onSendOtherMode?: () => void;
 
   disabled?: boolean;
   /** Pause editing while the host is changing the conversation that owns this field. */
@@ -224,6 +225,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     discardClipboardImage,
     openExternal,
     onSend,
+    onSendOtherMode,
     disabled = false,
     textareaDisabled = false,
     imagesEnabled = true,
@@ -889,7 +891,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         // Dismiss memory: a new user message means we are transitioning to the next turn — release the dismiss latch so the next
         // suggestion push renders fresh regardless of any prior Escape during this turn.
         clearDismissedReplies();
-        onSend(captureUserKeyboardIntent());
+        if (e.altKey && onSendOtherMode) onSendOtherMode();
+        else onSend(captureUserKeyboardIntent());
       }
     },
     [
@@ -897,6 +900,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       disabled,
       sendDisabled,
       onSend,
+      onSendOtherMode,
       text,
       onTextChange,
       suggestedReplies,

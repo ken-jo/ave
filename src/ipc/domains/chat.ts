@@ -16,7 +16,7 @@ import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } 
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
 import { isRewindMode } from "../../shared/code-rewind.js";
 import { formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
-import { ConversationInputBinding, observeQueueReadiness } from "../handlers/conversation-input.js";
+import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
   BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
 } from "../../shared/chat-origin.js";
@@ -884,7 +884,6 @@ export function registerChatHandlers(deps: IpcDeps): void {
 
   const bindGroupInput = (group: ChatGroupContext, contents: WebContents): ConversationInputBinding => {
     const { loop, surfaceRuntime: { activity, timeline } } = group;
-    const turnIds = new WeakMap<Promise<unknown>, string>();
     const readiness = observeQueueReadiness(loop, group.deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       isCurrent: () => !contents.isDestroyed() && groupTargetContents(group.owner) === contents,
@@ -930,45 +929,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
         return true;
       },
       stop: () => { void interruptActiveTurn(group); },
-      steer: queue => {
-        const active = activity.activeTurn();
-        if (!active || !loop.hasActiveTurn()) return;
-        const turnId = turnIds.get(active) ?? createDlpSafeUuid();
-        turnIds.set(active, turnId);
-        queue.tryClaim(claim => {
-          const source = queueAppSource(claim.rows);
-          const input = formatQueueInject(claim.rows);
-          try {
-            if (parseFileMentionReferences(input).length > 0) {
-              queue.refuse(claim.requestId);
-              return true;
-            }
-          } catch {
-            queue.refuse(claim.requestId, "file-reference-invalid");
-            return true;
-          }
-          const text = sanitizeOutgoingInput(settingsService, group.buildSink(),
-            source === undefined ? input : formatAppMessageEnvelope(input, source));
-          const handoffId = claim.requestId;
-          const result = loop.queueGuidanceWithDisposition(text, {
-            onInjected: () => {
-              queue.settleHandoff(turnId, handoffId, true);
-              binding.reconcile();
-            },
-            onDropped: () => {
-              queue.settleHandoff(turnId, handoffId, false);
-              binding.reconcile();
-            },
-          });
-          if (result === "queued") {
-            queue.handOff(claim.requestId, handoffId);
-            logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
-          } else {
-            queue.refuse(claim.requestId);
-          }
-          return true;
-        }, { turnId });
-      },
+      steer: createConversationInputSteerer(loop, activity.activeTurn,
+        input => sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
       publish: state => sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log),
     });
     binding.observe(readiness.dispose, activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));

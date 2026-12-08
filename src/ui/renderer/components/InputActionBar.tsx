@@ -82,7 +82,7 @@ export interface InputActionBarProps {
 
   onCancel: () => void;
   /** Accessible name of Send while a turn runs, naming what Enter does now. */
-  busySendLabel?: string;
+  busyEnterMode?: "steer" | "queue";
 }
 
 function attachButtonLabel(
@@ -145,7 +145,7 @@ export function InputActionBar({
   onSend,
   isStopDisabled,
   onCancel,
-  busySendLabel,
+  busyEnterMode,
 }: InputActionBarProps) {
   return (
     <div
@@ -193,7 +193,7 @@ export function InputActionBar({
           onSend={onSend}
           isStopDisabled={isStopDisabled}
           onCancel={onCancel}
-          busySendLabel={busySendLabel}
+          busyEnterMode={busyEnterMode}
         />
       </div>
     </div>
@@ -209,7 +209,7 @@ interface TurnControlButtonProps {
   /** See {@link InputActionBarProps.isStopDisabled}. */
   isStopDisabled?: boolean;
   onCancel: () => void;
-  busySendLabel?: string;
+  busyEnterMode?: "steer" | "queue";
 }
 
 /** ONE turn-control button, shared by every composer surface. The draft decides which verb it carries: anything typed (or attached) means the user's next action is "send", so it stays a send button even mid-run; an empty draft during a run leaves "stop" as the only useful action. Idle with an empty draft keeps the
@@ -221,13 +221,15 @@ export function TurnControlButton({
   onSend,
   isStopDisabled = false,
   onCancel,
-  busySendLabel,
+  busyEnterMode,
 }: TurnControlButtonProps) {
   const { t } = useTranslation();
   const showStop = isBusy && !hasDraft;
   const turnControlLabel = showStop
     ? t("bottomActionRow.cancelButton")
-    : isBusy && busySendLabel ? busySendLabel : t("bottomActionRow.sendButton");
+    : isBusy && busyEnterMode
+      ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria", { shortcut: "Enter" })
+      : t("bottomActionRow.sendButton");
   // Stop is actionable unless an approval holds the turn; send is not whenever `isSendDisabled` says so; which covers BOTH "nothing to send"
   // and the runtime blocks (no API key, runtime unavailable). One flag drives the `disabled` attribute and the quiet styling together.
   const turnControlInert = showStop ? isStopDisabled : isSendDisabled;

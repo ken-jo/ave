@@ -2082,14 +2082,14 @@ export function App() {
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel,
+    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode,
     usageAvailable: apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   }), [
     effectiveLlmReady, settingsLoaded, onOpenSettings, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, apiUsageProjectionAvailable,
+    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   ]);
 

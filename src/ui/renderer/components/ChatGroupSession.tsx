@@ -1102,6 +1102,7 @@ export function ChatGroupSession({
     attachments, setAttachments, attachmentNCounter,
     enableThinkingChat: env.enableThinkingChat,
     processingDisplayLevel: env.processingDisplayLevel,
+    busyEnterMode: env.busyEnterMode,
     reasoningAvailable: env.chatReasoningAvailable,
     toggleThinking: env.toggleThinking, costEstimate, costBadgeClass,
     activeVendor: env.apiUsageProjectionAvailable ? env.llmVendor : undefined,

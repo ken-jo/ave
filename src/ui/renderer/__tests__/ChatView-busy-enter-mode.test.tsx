@@ -2,8 +2,11 @@ import "../../../../test/renderer/setup.js";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
-import { MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
-import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
+import { MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
+import { chatSidePanelLauncherTestId, TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
+
+import type { AveApi } from "../types.js";
+import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
 
 function byTestId<T extends HTMLElement>(root: ParentNode, id: string): T {
   const element = root.querySelector<T>(`[data-testid="${id}"]`);
@@ -15,7 +18,7 @@ async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
   const settings = busyEnterMode
     ? { ...MOCK_DEFAULT_SETTINGS, chat: { ...MOCK_DEFAULT_SETTINGS.chat, busyEnterMode } }
     : undefined;
-  const app = await renderApp({ hasApiKey: true, ...(settings ? { settings } : {}) });
+  const app = await renderApp({ hasApiKey: true, sideChat: true, ...(settings ? { settings } : {}) });
   const textarea = await waitFor(() => {
     const field = app.container.querySelector<HTMLTextAreaElement>(testIdSelector(TEST_IDS.composerTextarea));
     if (!field) throw new Error("composer textarea not rendered");
@@ -101,4 +104,89 @@ describe("main chat busy Enter mode", () => {
     expect(app.api.chatSend).toHaveBeenCalledOnce();
   });
 
+});
+
+
+describe("busy Enter setting across chat surfaces", () => {
+  it.each([
+    [undefined, "steer", "queue"],
+    ["queue", "queue", "steer"],
+  ] as const)("uses the same setting (%s) in the main and side composers", async (setting, primary, opposite) => {
+    const app = await renderBusyChat(setting);
+    const side = app.api.sideChat as unknown as NonNullable<AveApi["sideChat"]>;
+    const streams = new Set<Parameters<typeof side.onStream>[0]>();
+    vi.mocked(side.onStream).mockImplementation(listener => {
+      streams.add(listener);
+      return () => { streams.delete(listener); };
+    });
+    vi.mocked(side.send).mockImplementation(() => new Promise(() => {}));
+
+    const queue = new ConversationInputQueue();
+    let revision = 0;
+    const state = () => ({ snapshot: queue.snapshot(), held: false, revision });
+    const listeners = new Set<Parameters<typeof side.onQueueUpdated>[0]>();
+    const queueInput = vi.fn<NonNullable<AveApi["sideChat"]>["queueInput"]>(async command => {
+      if (command.kind === "add") {
+        queue.add(command.text, command.mode);
+        revision++;
+      } else if (command.kind === "resume") {
+        queue.resume();
+        revision++;
+      }
+      return { ok: true, ...state() };
+    });
+    const onQueueUpdated: typeof side.onQueueUpdated = listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    Object.assign(side, { queueInput, onQueueUpdated });
+
+    await act(async () => { fireEvent.click(byTestId(app.container, TEST_IDS.panePanelToggle)); });
+    await act(async () => { fireEvent.click(byTestId(app.container, chatSidePanelLauncherTestId("side-chat"))); });
+    const view = byTestId(app.container, "side-chat-view");
+    const textarea = byTestId<HTMLTextAreaElement>(view, TEST_IDS.composerTextarea);
+    const type = (value: string) => fireEvent.change(textarea, { target: { value } });
+    type("first side turn");
+    await act(async () => { fireEvent.click(byTestId(view, "composer-send-button")); });
+    const request = vi.mocked(side.send).mock.calls[0]?.[3];
+    if (!request) throw new Error("Side turn was not submitted");
+    await act(async () => {
+      for (const stream of streams) stream({ type: "user_message", sessionId: MOCK_SIDE_CHAT_SESSION_ID, streamId: 1, sendRequestId: request });
+    });
+
+    expect(app.row.getAttribute("data-busy-enter-mode")).toBe(primary);
+    expect(byTestId(view, "composer-busy-enter-row").getAttribute("data-busy-enter-mode")).toBe(primary);
+    const other = byTestId<HTMLButtonElement>(view, "composer-busy-enter-other");
+    expect(other.getAttribute("aria-label")).toBe(byTestId(app.container, "composer-busy-enter-other").getAttribute("aria-label"));
+
+    type("Enter draft");
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+    type("shortcut draft");
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: true }); });
+    type("button draft");
+    await act(async () => { fireEvent.click(other); });
+
+    expect(queueInput.mock.calls.map(([command]) => command).filter(command => command.kind === "add"))
+      .toMatchObject([
+        { mode: primary, text: "Enter draft" },
+        { mode: opposite, text: "shortcut draft" },
+        { mode: opposite, text: "button draft" },
+      ]);
+    expect(view.querySelectorAll('[data-testid="message-queue-row-mode"]')).toHaveLength(3);
+    await act(async () => { fireEvent.click(byTestId(view, "composer-cancel-button")); });
+    expect(side.abort).toHaveBeenCalledWith(request);
+
+    queue.pause();
+    revision++;
+    const commandCount = queueInput.mock.calls.length;
+    await act(async () => {
+      for (const listener of listeners) listener({ ...state(), sessionId: MOCK_SIDE_CHAT_SESSION_ID });
+      for (const stream of streams) stream({ type: "done", streamId: 1 });
+    });
+    expect(queueInput.mock.calls).toHaveLength(commandCount);
+    expect(side.send).toHaveBeenCalledOnce();
+    expect(byTestId(view, "message-queue-paused-notice")).toBeTruthy();
+    await act(async () => { fireEvent.click(byTestId(view, "message-queue-resume")); });
+    expect(queueInput.mock.lastCall?.[0]).toMatchObject({ kind: "resume", generation: queue.generation });
+  });
 });
