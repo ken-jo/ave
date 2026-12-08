@@ -155,30 +155,7 @@ export function useChatState(
       }
       const streamId = typeof ev.streamId === "number" ? ev.streamId : null;
       if (ev.type === "guidance_injected") {
-        // 사용자 피드백 (2026-05-15): system entry → user bubble + 작은 hint 배지.
-        const text = typeof ev.text === "string" ? ev.text : "";
-        if (text.length === 0) return;
-        // A sub-agent report is not the user's own queued message — it gets its own box, carrying the child title so the user
-        // knows who reported.
-        const subAgentReport = ev.subAgentReport;
-        // The row the host appended for this injection, so the bubble drawn live names the same row a reloaded transcript names
-        // and the row-addressed actions reach it without waiting for a reload.
-        const rowId = typeof ev.messageId === "string" ? { messageId: ev.messageId } : {};
-        setEntries((p) => [
-          ...p,
-          subAgentReport
-            ? {
-                kind: "user",
-                text,
-                injectHint: "sub-agent",
-                ...(subAgentReport.title !== undefined
-                  ? { subAgentTitle: subAgentReport.title }
-                  : {}),
-                createdAt: Date.now(),
-                ...rowId,
-              }
-            : { kind: "user", text, ...(ev.steering ? {} : { injectHint: "queue" as const }), createdAt: Date.now(), ...rowId },
-        ]);
+        setEntries((p) => applyTranscriptFrame(p, ev));
         return;
       }
       if (ev.type === "guidance_dropped") {

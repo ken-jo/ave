@@ -1149,6 +1149,7 @@ export function parseTurnSummaryEvent(ev: ChatStreamEvent): Pick<
 }
 
 const TRANSCRIPT_FRAME_TYPES: ReadonlySet<ChatStreamEvent["type"]> = new Set<ChatStreamEvent["type"]>([
+  "guidance_injected",
   "permission_review",
   "tool_start",
   "tool_output",
@@ -1164,6 +1165,18 @@ export function isTranscriptFrame(ev: ChatStreamEvent): boolean {
 /** Ignore invalid or unowned frames; text and closing branches retain hook-local state. */
 export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent): ChatEntry[] {
   switch (ev.type) {
+    case "guidance_injected": {
+      if (typeof ev.text !== "string" || ev.text.length === 0) return entries;
+      const report = ev.subAgentReport;
+      return [...entries, {
+        kind: "user",
+        text: ev.text,
+        createdAt: Date.now(),
+        ...(typeof ev.messageId === "string" ? { messageId: ev.messageId } : {}),
+        ...(report ? { injectHint: "sub-agent", ...(report.title !== undefined ? { subAgentTitle: report.title } : {}) }
+          : ev.steering ? {} : { injectHint: "queue" }),
+      }];
+    }
     case "permission_review": {
       if (!ev.reviewStatus || !ev.name || !ev.groupId || ev.toolUseId === undefined) return entries;
       const { reviewStatus, name, toolCategory, source, groupId, toolUseId, displayOrder = 0, verdictLevel, reason, approvalPurpose } = ev;
