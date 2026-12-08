@@ -1,4 +1,5 @@
 import { CornerDownLeft } from "lucide-react";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { busyEnterOtherShortcutLabel } from "../utils/composer-placeholder.js";
 import type { BusyEnterMode } from "../hooks/use-settings-orchestration.js";
@@ -37,7 +38,7 @@ export function BusyEnterModeRow({ mode, onSendOtherMode, disabled }: BusyEnterM
         className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded border border-border px-1.5 text-tiny font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
       >
         {t(other === "steer" ? "composerBusyEnter.steerAction" : "composerBusyEnter.queueAction")}
-        <kbd className="font-sans text-tiny text-muted-foreground">{shortcut}</kbd>
+        <Kbd tone="plain">{shortcut}</Kbd>
       </button>
     </div>
   );
