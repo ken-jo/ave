@@ -664,3 +664,55 @@ it.each(["stage release", "integration release", "retry"] as const)("commits no 
     await fixture?.done();
   }
 });
+
+it("starts only the recorded retry on construction, leaving another run's unpinned Git stage alone", async () => {
+  const fixture = gitFixture();
+  const reached = deferred<void>();
+  const resume = deferred<void>();
+  const second = stageOf("second");
+  const handle = fixture.start({ git: {
+    ...fixture.git,
+    async run(cwd, args, call) {
+      const answer = await fixture.git.run(cwd, args, call);
+      if (args[0] === "worktree" && args[1] === "add" && args.at(-2)?.endsWith(second.id)) {
+        reached.resolve();
+        await resume.promise;
+      }
+      return answer;
+    },
+  } });
+  let preparing: ReturnType<typeof handle.provider.prepare> | undefined;
+  try {
+    const opened = await handle.provider.open(handle.run, fixture.repo);
+    if (!opened.ok) throw new Error("open refused");
+    const gitRoot = opened.workspace.runRoot;
+    preparing = handle.provider.prepare(handle.run, second, 1);
+    await Promise.race([reached.promise, preparing.then(() => { throw new Error("prepare returned early"); })]);
+    handle.provider.dispose();
+    const unpinned = join(gitRoot, second.id);
+    const admin = readFileSync(join(unpinned, ".git"), "utf8").trim().slice("gitdir: ".length);
+    writeFileSync(join(admin, "sentinel"), "keep this registration");
+    const gitRecord = readFileSync(join(gitRoot, RUN_FILE), "utf8");
+
+    const pending = await deferRemoval();
+    pending.provider.dispose();
+    pending.unlock();
+    const spy = vi.mocked((Object.getPrototypeOf(holdDir(gitRoot)) as OwnedDir).remove);
+    spy.mockClear();
+    const restarted = createStageWorkspaceProvider({ git: fixture.git });
+    providers.push(restarted);
+    handle.provider = restarted;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(existsSync(pending.folder)).toBe(false);
+    expect(pending.record().stages[stage.id]).toBeUndefined();
+    expect(spy.mock.contexts.map(context => (context as OwnedDir).path).filter(path => path.startsWith(gitRoot))).toEqual([]);
+    expect(readFileSync(join(admin, "sentinel"), "utf8")).toBe("keep this registration");
+    expect(existsSync(unpinned)).toBe(true);
+    expect(readFileSync(join(gitRoot, RUN_FILE), "utf8")).toBe(gitRecord);
+  } finally {
+    vi.useRealTimers();
+    resume.resolve();
+    await preparing?.catch(() => undefined);
+    await fixture.done();
+  }
+});
