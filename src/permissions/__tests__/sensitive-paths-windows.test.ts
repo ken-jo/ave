@@ -30,7 +30,7 @@ import { describe, expect, it } from "vitest";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { SENSITIVE_PATH_ENTRIES, isSensitivePath } from "../sensitive-paths.js";
+import { SENSITIVE_PATH_ENTRIES, isSensitivePath, SensitiveReadEvidenceChangedError, SensitiveReadEvidenceProbeError } from "../sensitive-paths.js";
 import { getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
 import { inspectPowerShellCommand, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -64,7 +64,10 @@ it("rechecks Windows sensitivity roots for each staged-name scan", () => {
 
     vi.stubEnv("AVE_SECRET_KEY_FILE", "relative-key");
     expect(legacy).toThrow("AVE_SECRET_KEY_FILE must be an absolute file path");
-    expect(() => sensitiveStagePaths(root, names)).toThrow("AVE_SECRET_KEY_FILE must be an absolute file path");
+    expect(() => sensitiveStagePaths(root, names)).toThrow(expect.objectContaining({
+      phase: "first-pass",
+      cause: expect.objectContaining({ message: "AVE_SECRET_KEY_FILE must be an absolute file path" }),
+    }));
   } finally {
     setProcessPlatform(platform);
     vi.unstubAllEnvs();
@@ -100,7 +103,7 @@ it.each(["mapped", "unavailable", "initially unavailable"] as const)("refuses a 
         });
         try { return scan("M:\\stage", paths); }
         catch (error) {
-          observed(error);
+          observed(error, warned.mock.calls.length);
           throw error;
         }
       } finally {
@@ -113,15 +116,21 @@ it.each(["mapped", "unavailable", "initially unavailable"] as const)("refuses a 
     expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
     expect(queries).toBe(change === "initially unavailable" ? 1 : 2);
     if (change !== "mapped") {
-      expect(observed).toHaveBeenCalledWith(probeFailure);
-      expect(warned).toHaveBeenCalledWith(
-        expect.stringContaining("Sensitive path evidence failed"),
+      expect(observed).toHaveBeenCalledWith(expect.any(SensitiveReadEvidenceProbeError), 0);
+      expect(observed.mock.calls[0]?.[0]).toMatchObject({
+        cause: probeFailure,
+        phase: change === "initially unavailable" ? "first-pass" : "recheck",
+        errorClass: "Error",
+        drive: "M:",
+      });
+      expect(warned).toHaveBeenCalledExactlyOnceWith(
+        "[sensitive-paths] Sensitive path evidence failed",
         { errorClass: "Error", drive: "M:" },
       );
       expect(warned.mock.calls.flat()).not.toContain(probeFailure.message);
     } else {
-      expect(observed).toHaveBeenCalledWith(expect.objectContaining({ message: "Sensitive path evidence changed during the scan" }));
-      expect(warned).toHaveBeenCalledWith(expect.stringContaining("Sensitive path evidence changed"));
+      expect(observed).toHaveBeenCalledWith(expect.any(SensitiveReadEvidenceChangedError), 0);
+      expect(warned).toHaveBeenCalledExactlyOnceWith("[sensitive-paths] Sensitive path evidence changed during the scan");
     }
     expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
   } finally {

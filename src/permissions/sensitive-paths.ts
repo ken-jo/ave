@@ -34,7 +34,6 @@ import { basename, dirname, isAbsolute, join, parse, sep, resolve as pathResolve
 import { isDeepStrictEqual } from "node:util";
 import { fileIdentityKey, sameFileIdentity } from "../lib/file-identity.js";
 import { globMatch } from "../lib/glob-matcher.js";
-import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
 import type { PathEffect } from "./allowed-directories.js";
@@ -1322,16 +1321,24 @@ function readSensitivityEvidence() {
   return { roots: { session, keys }, application, fingerprint: { configuredHome, configuredKey, session, keys, targets } };
 }
 
-const sensitivityLog = createLogger("sensitive-paths");
-
-class SensitiveReadEvidenceChangedError extends Error {
+export class SensitiveReadEvidenceChangedError extends Error {
   constructor() { super("Sensitive path evidence changed during the scan"); }
+}
+
+export class SensitiveReadEvidenceProbeError extends Error {
+  constructor(readonly phase: "first-pass" | "recheck", cause: unknown, readonly drive: string | undefined) {
+    super("Sensitive path evidence failed", { cause });
+    this.errorClass = cause instanceof Error ? cause.constructor.name : typeof cause;
+  }
+
+  readonly errorClass: string;
 }
 
 /** Judge a synchronous batch with one matcher and discard its result if the evidence changed. */
 export function filterSensitiveReadPaths(root: string, paths: readonly string[], _beforeRecheckForTest?: () => void): string[] {
   if (paths.length === 0) return [];
   let decision = openLocalityDecision();
+  let phase: SensitiveReadEvidenceProbeError["phase"] = "first-pass";
   try {
     const scanned = withLocalityDecision(() => {
       const evidence = readSensitivityEvidence();
@@ -1339,6 +1346,7 @@ export function filterSensitiveReadPaths(root: string, paths: readonly string[],
       return { sensitive: paths.filter(path => match(join(root, path)) !== null), fingerprint: evidence.fingerprint, recheckDrives: captureDriveLocality() };
     }, decision);
     decision = openLocalityDecision();
+    phase = "recheck";
     _beforeRecheckForTest?.();
     const unchanged = withLocalityDecision(() => {
       const drivesUnchanged = scanned.recheckDrives();
@@ -1347,11 +1355,8 @@ export function filterSensitiveReadPaths(root: string, paths: readonly string[],
     }, decision);
     if (unchanged) return scanned.sensitive;
   } catch (error) {
-    sensitivityLog.warn({ errorClass: error instanceof Error ? error.constructor.name : typeof error, drive: failedLocalityDrive(decision) },
-      "Sensitive path evidence failed");
-    throw error;
+    throw new SensitiveReadEvidenceProbeError(phase, error, failedLocalityDrive(decision));
   }
-  sensitivityLog.warn("Sensitive path evidence changed during the scan");
   throw new SensitiveReadEvidenceChangedError();
 }
 

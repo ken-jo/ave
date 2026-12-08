@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { createLogger } from "../../lib/logger.js";
-import { createSensitivePathMatcher, isSensitivePath } from "../../permissions/sensitive-paths.js";
+import { createSensitivePathMatcher, isSensitivePath, SensitiveReadEvidenceChangedError, SensitiveReadEvidenceProbeError } from "../../permissions/sensitive-paths.js";
 import { aveHome, getAveHomePrivacyFailure } from "../../shared/ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { canonicalWorkflowJson, resultHashOf } from "../../shared/workflow-template-output.js";
@@ -23,6 +23,7 @@ import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FI
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 
 const log = createLogger("work-board-stage-workspace");
+const sensitivityLog = createLogger("sensitive-paths");
 
 function blockingRequiredFilters(drivers: HostGitDrivers): readonly string[] {
   // A stage can carry stock system LFS pointers. Checkout still disables the driver.
@@ -116,9 +117,19 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   const git = options.git ?? createHostGit();
   const plainCeiling = options.plainCeiling === undefined ? undefined : realpathSync.native(options.plainCeiling);
   const sensitive = options.sensitive ?? ((path: string) => isSensitivePath(path, "read") !== null);
-  const scanSensitivePaths = (root: string, paths: readonly string[]): string[] => options.sensitive === undefined
-    ? sensitiveStagePaths(root, paths, options._beforeSensitivityRecheckForTest)
-    : paths.filter(path => sensitive(join(root, path)));
+  function scanSensitivePaths(root: string, paths: readonly string[]): string[] {
+    if (options.sensitive !== undefined) return paths.filter(path => sensitive(join(root, path)));
+    try {
+      return sensitiveStagePaths(root, paths, options._beforeSensitivityRecheckForTest);
+    } catch (error) {
+      if (error instanceof SensitiveReadEvidenceProbeError) {
+        sensitivityLog.warn({ errorClass: error.errorClass, drive: error.drive }, error.message);
+        throw error.cause;
+      }
+      if (error instanceof SensitiveReadEvidenceChangedError) sensitivityLog.warn(error.message);
+      throw error;
+    }
+  }
   const roots = new Map<string, string>();
   const chains = new Map<string, Promise<unknown>>();
 
