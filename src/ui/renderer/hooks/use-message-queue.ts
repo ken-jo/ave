@@ -78,7 +78,7 @@ const IDLE: DrainResume = { phase: "idle" };
 /** The host send handler's refusal while the conversation lease is held (a turn, a session mutation or a transition). */
 const HOST_BUSY_REFUSAL = "streaming-active";
 /** Consecutive sends of one debt that may fail without a host code and leave it owed; the next such failure spends it. */
-const MAX_UNCODED_FAILURES = 2;
+export const MAX_UNCODED_FAILURES = 2;
 
 function mergeDrainScope(left: DrainScope, right: DrainScope): DrainScope {
   return left === "all" || right === "all" ? "all" : new Set([...left, ...right]);
@@ -381,8 +381,9 @@ export function useMessageQueue({
         return;
       }
       // A busy host keeps an early payment for its idle signal; any other host refusal spends it.
-      // No host code means no idle proof, so we keep main's single retry: the debt is owed again at the next trigger.
-      // This send's own renders are such triggers, so a few consecutive uncoded failures leave it owed before it is spent.
+      // No host code means no idle proof, so we keep main's retry at the next trigger. The send's own render is such a trigger
+      // and can use up one retry, so MAX_UNCODED_FAILURES (two) consecutive uncoded failures leave the debt owed and the next
+      // spends it. Row "rv9: two uncoded failures after an own optimistic commit, then a refresh after recovery" needs the second.
       let resume = flight.resume;
       const failures = (flight.debt.phase === "owed" ? flight.debt.failures ?? 0 : 0) + 1;
       if (flight.kind === "early" && resume.phase === "released" && refusal !== HOST_BUSY_REFUSAL) {

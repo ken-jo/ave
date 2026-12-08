@@ -3,7 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { flushSync } from "react-dom";
-import { useMessageQueue, type UseMessageQueueParams } from "../use-message-queue.js";
+import { MAX_UNCODED_FAILURES, useMessageQueue, type UseMessageQueueParams } from "../use-message-queue.js";
 import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 
 type SendOptions = NonNullable<Parameters<UseMessageQueueParams["onAsk"]>[2]>;
@@ -865,14 +865,17 @@ const rows: Row[] = [
     name: "bound: persistent uncoded failures are not retried on every callback refresh",
     script: async (h) => {
       await olderGuideBehindNewerTurn(h, ["B"]);
-      h.pendNext(); await h.guide("accept"); await h.settle("reject");
-      h.pendNext(); await h.refresh(); await h.settle("reject");
-      h.pendNext(); await h.refresh(); await h.settle("reject");
-      await h.refresh(); await h.refresh(); await h.refresh();
+      h.pendNext(); await h.guide("accept");
+      // Fail every send and refresh after each; the budget, not the script, decides how many sends there are.
+      for (let failed = 0; h.attemptCount() > failed && failed <= MAX_UNCODED_FAILURES + 1; failed++) {
+        await h.settle("reject"); h.pendNext(); await h.refresh();
+      }
+      await h.refresh(); await h.refresh();
+      expect(h.attemptCount()).toBe(MAX_UNCODED_FAILURES + 1);
     },
     main: [],
     expected: [],
-    maxAttempts: 3,
+    maxAttempts: 3, // main + 2
     pending: ["B"],
   },
   {
