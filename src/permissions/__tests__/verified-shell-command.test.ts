@@ -1,5 +1,4 @@
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
-import { admittedGitFixtureEntries } from "../../__tests__/support/admitted-git-fixture-entries.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, renameSync, symlinkSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +19,6 @@ import { holdSandboxGitWrites } from "../../shared/host-git.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
 import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
 import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
-import { captureShellWorkingDirectoryIdentity, holdShellWorkingDirectory } from "../shell-working-directory-identity.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 withSourceHostResources();
@@ -33,7 +31,6 @@ vi.mock("node:fs/promises", { spy: true });
 vi.mock("../../shared/host-git-executable.js", { spy: true });
 vi.mock("../../shared/host-git-probe.js", { spy: true });
 vi.mock("../rules/verified-read-inputs.js", { spy: true });
-vi.mock("../shell-working-directory-identity.js", { spy: true });
 vi.mock("../rules/windows-installation-proof-client.js", () => ({ provenWindowsInstallation: vi.fn(async () => null) }));
 vi.mock("../../shared/powershell-startup-policy.js", () => ({ isPowerShellStartupPinned: () => true, POWERSHELL_STARTUP_UNPROVEN_REASON: "startup is unproven" }));
 type ExecFileCallback = (error: Error | null, stdout: string, stderr: string) => void;
@@ -102,57 +99,6 @@ it.skipIf(originalPlatform === "win32")("declines verified recursive search when
   expect(await prepare()).toBeDefined();
   writeFileSync(join(cwd, ".env"), "fixture\n");
   expect(await prepare()).toBeUndefined();
-});
-
-it.each(["darwin", "linux"] as const)("defers linked status probes until the permission decision on %s", async platform => {
-  setProcessPlatform(platform);
-  const checkout = join(cwd, "linked");
-  const gitDirectory = join(cwd, ".git", "worktrees", "linked");
-  mkdirSync(checkout);
-  mkdirSync(gitDirectory, { recursive: true });
-  writeFileSync(join(checkout, ".git"), `gitdir: ${gitDirectory}\n`);
-  writeFileSync(join(gitDirectory, "gitdir"), `${join(checkout, ".git")}\n`);
-  writeFileSync(join(gitDirectory, "commondir"), "../..\n");
-  writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/main\n");
-  const identity = { command: "git status", dialect: "bash" as const, cwd: checkout };
-  const probe = vi.mocked(runWorkspaceGitProbe);
-  probe.mockClear();
-  const prepare = (approvedRoots = [cwd]) => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true, approvedRoots });
-  const admitRead: typeof inspectVerifiedReadInputs = async (path, _targets, _canRead, _signal, _skipRootGitMetadata, captureEntries) => {
-    const identity = captureShellWorkingDirectoryIdentity(path);
-    return identity === undefined ? undefined : { cwd: identity, fingerprint: identity.realpath,
-      ...(captureEntries ? { admittedEntries: admittedGitFixtureEntries(path) } : {}) };
-  };
-  // Use the host's fixture paths while exercising each POSIX route, including on Windows.
-  await vi.mocked(inspectVerifiedReadInputs).withImplementation(admitRead, async () => {
-    await vi.mocked(holdShellWorkingDirectory).withImplementation(() => () => {}, async () => {
-      expect(await prepare([checkout, join(cwd, ".git")])).toBeUndefined();
-      expect(probe).not.toHaveBeenCalled();
-      const refused = await prepare();
-      expect(refused).toBeDefined();
-      expect(probe).not.toHaveBeenCalled();
-      expect(await completeVerifiedShellRepositoryProbe(refused, () => false)).toBe(false);
-      expect(probe).not.toHaveBeenCalled();
-
-      const allowed = await prepare();
-      expect(allowed).toBeDefined();
-      expect(verifiedShellExecution(allowed, identity)).toBeUndefined();
-      await probe.withImplementation(async (_image, args) => args.includes("rev-parse")
-        ? { exitCode: 0, stdout: `${"a".repeat(40)}\n` } : { exitCode: 0, stdout: "" }, async () => {
-        expect(await completeVerifiedShellRepositoryProbe(allowed, () => true)).toBe(true);
-      });
-      expect(probe.mock.calls.map(([, args]) => args.find(arg => arg === "rev-parse" || arg === "ls-tree")))
-        .toEqual(["rev-parse", "ls-tree"]);
-      expect(verifiedShellExecution(allowed, identity)).toBeDefined();
-
-      const changed = await prepare();
-      expect(changed).toBeDefined();
-      probe.mockClear();
-      writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/changed\n");
-      expect(await completeVerifiedShellRepositoryProbe(changed, () => true)).toBe(false);
-      expect(probe).not.toHaveBeenCalled();
-    });
-  });
 });
 
 describe("bound native command authority", () => {

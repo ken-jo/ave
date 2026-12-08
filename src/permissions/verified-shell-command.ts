@@ -26,7 +26,7 @@ import { proveVerifiedLauncherArgv } from "./rules/verified-launcher-argv.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { encodedPowerShellExecutionReason } from "./rules/powershell-encoded-command.js";
 import { isOwnStageWorkspacePath } from "./stage-workspace-binding.js";
-import { captureShellWorkingDirectoryIdentity, holdShellWorkingDirectory, matchesShellWorkingDirectoryIdentity, pinShellWorkingDirectory, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
+import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory } from "./shell-working-directory-identity.js";
 import type { VerifiedInputHold, VerifiedNativePlan } from "./rules/verified-native-plan.js";
 
 export interface VerifiedShellIdentity { readonly command: string; readonly dialect: "bash" | "powershell"; readonly cwd: string }
@@ -117,13 +117,6 @@ function isStageWorktreeGitRead(argv: readonly string[]): boolean {
     || argv.length === 5 && argv[1] === "diff" && argv[2] === "--name-status";
 }
 
-function sharesApprovedGitRoot(root: string, workTree: string, commonDirectory: string): boolean {
-  return [workTree, commonDirectory].every(path => {
-    const suffix = relative(root, path);
-    return !isAbsolute(suffix) && suffix.split(sep, 1)[0] !== "..";
-  });
-}
-
 /** Linked metadata can be outside the shell's held cwd chain. Hold both directories through the read. */
 async function holdGitDirectories(paths: readonly string[]): Promise<VerifiedInputHold> {
   const holds: VerifiedInputHold[] = [];
@@ -135,15 +128,9 @@ async function holdGitDirectories(paths: readonly string[]): Promise<VerifiedInp
     for (const path of paths) {
       const identity = captureShellWorkingDirectoryIdentity(path);
       if (identity?.realpath !== path) throw new Error(VERIFIED_READ_REFUSAL);
-      if (process.platform === "win32") {
-        const held = await pinShellWorkingDirectory(identity);
-        if (held === undefined) throw new Error(VERIFIED_READ_REFUSAL);
-        holds.push(held);
-      } else {
-        const release = holdShellWorkingDirectory(path, identity);
-        if (release === undefined) throw new Error(VERIFIED_READ_REFUSAL);
-        holds.push({ isHeld: () => matchesShellWorkingDirectoryIdentity(path, identity), release });
-      }
+      const held = await pinShellWorkingDirectory(identity);
+      if (held === undefined) throw new Error(VERIFIED_READ_REFUSAL);
+      holds.push(held);
     }
     if (!lease.isHeld()) throw new Error(VERIFIED_READ_REFUSAL);
     return lease;
@@ -172,26 +159,14 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const inspectCommon = (commonDirectory: string) =>
     inspectVerifiedReadInputs(commonDirectory, GIT_COMMON_METADATA_TARGET, hostRead?.canRead, signal, false, true);
   let commonFingerprint: string | undefined;
-  let posixRoot: ShellWorkingDirectoryIdentity | undefined;
-  const repository = await inspectGitRepositoryAsync(cwd, async ({ commonDirectory, workTree }) => {
+  const repository = await inspectGitRepositoryAsync(cwd, windows ? async ({ commonDirectory, workTree }) => {
     if (!metadata || !hostRead || signal?.aborted || !VERIFIED_WORKTREE_COMMANDS.has(argv[1] ?? "")
       || gitHomeLocation(commonDirectory) !== "outside") return undefined;
     if (gitHomeLocation(workTree) !== "outside" && !(isStageWorktreeGitRead(argv) && isOwnStageWorkspacePath(hostRead.sessionId, workTree))) return undefined;
-    if (!windows) {
-      for (const root of hostRead.approvedRoots ?? []) {
-        const physical = tryNativeRealpath(root);
-        if (physical === undefined || !sharesApprovedGitRoot(physical, workTree, commonDirectory)) continue;
-        const identity = captureShellWorkingDirectoryIdentity(physical);
-        if (identity?.realpath !== physical || !hostRead.canRead([{ lexical: root, physical }])) continue;
-        posixRoot = identity;
-        break;
-      }
-      if (!posixRoot) return undefined;
-    }
     const common = await inspectCommon(commonDirectory);
     commonFingerprint = common?.fingerprint;
     return common?.admittedEntries;
-  });
+  } : undefined);
   if (signal?.aborted || repository === null) return undefined;
   const commonDirectory = repository.commonDirectory;
   const hasWorktreeAdministration = commonDirectory !== undefined || repository.hasWorktreeAdministration === true;
@@ -200,9 +175,8 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   const isOwnStage = () => isOwnStageWorkspacePath(hostRead?.sessionId, repository.workTree);
   const stageWorktree = commonDirectory !== undefined && homeLocation === "stage" && isStageWorktreeGitRead(argv) && isOwnStage();
   if (homeLocation !== "outside" && !stageWorktree || commonDirectory !== undefined && gitHomeLocation(commonDirectory) !== "outside") return undefined;
-  const approvedRoot = posixRoot;
   const holdInputs = commonDirectory === undefined ? undefined : () => holdGitDirectories(
-    [...new Set([...(approvedRoot ? [approvedRoot.realpath] : []), commonDirectory, repository.gitDirectory])]);
+    [...new Set([commonDirectory, repository.gitDirectory])]);
   const executable = windowsRoute ? windowsRoute.git.executable : await resolveHostGit("verified");
   if (signal?.aborted || executable === null) return undefined;
   // Git appends hook names to the hooks path, and "/dev/null/<hook>" names a creatable folder on the Windows drive root.
@@ -219,7 +193,6 @@ async function proveNative(argv: readonly string[], cwd: string, signal: AbortSi
   if (!index && !await isAbsent(indexFile) || signal?.aborted) return undefined;
   const available = () => isHostGitWorkspaceAvailable(repository.workTree)
     && (commonDirectory === undefined || isHostGitWorkspaceAvailable(commonDirectory) && gitHomeLocation(commonDirectory) === "outside")
-    && (approvedRoot === undefined || matchesShellWorkingDirectoryIdentity(approvedRoot.realpath, approvedRoot))
     && (!hasWorktreeAdministration || gitHomeLocation(repository.workTree) === homeLocation)
     && (!stageWorktree || isOwnStage())
     && (!windowsRoute || windowsRoute.git.stillCurrent() && windowsRoute.bash.stillCurrent());
