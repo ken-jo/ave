@@ -906,7 +906,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const link = exactText(held.readFile(".git"));
       if (link === undefined) throw new Error("the stage folder has no worktree link");
       const entry = file.stages[stage.id];
-      if (entry) Object.assign(entry, { ready: true, base: head, link });
+      if (entry?.removalAnchor === undefined || heldStage(at, stage.id, entry.removalAnchor, true) === undefined) {
+        throw new OwnedFsError("changed", "the stage ownership pin did not survive checkout");
+      }
+      Object.assign(entry, { ready: true, base: head, link });
       writeRunFile(at, file);
       return null;
     } catch (error) {
