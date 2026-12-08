@@ -3,6 +3,7 @@ import type { EnvelopeToolRef } from "./workflow-template-types.js";
 
 /** Shared routine contracts must remain renderer-safe; the main store re-exports them without pulling filesystem modules into renderer bundles. */
 
+/** Bound the number of stored routine records, including spent and dismissed routines. */
 export const MAX_PERSISTED_ROUTINES = 50;
 
 /** A routine's record keeps its settled runs for this long, and at most `MAX_ROUTINE_RUNS` of them (the store trims on append);
@@ -14,7 +15,7 @@ export const MAX_ROUTINE_RUNS = 500;
  * tens of thousands): a routine listed this many times has more past its last listed one. */
 export const MAX_OCCURRENCES_PER_ROUTINE = 200;
 
-/** Session routines have a tighter cap because each fire starts a model loop and can incur cost. */
+/** Pending and recurring session routines have a tighter cap because each fire starts a model loop and can incur cost. */
 export const MAX_LLM_SESSION_ROUTINES = 10;
 
 /** Bound source identity at both the scheduling tool and store to prevent persisted-file bloat. */

@@ -878,20 +878,21 @@ export class RoutinesStore {
     return withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
       if (record.targetSessionId) this.assertChatLinkable(file, record.targetSessionId);
-      // llm-session sub-cap check (before total cap to give a specific error).
+      // Only remaining automatic fires count toward the model-loop limit.
       if (record.execution === "llm-session") {
         const llmCount = file.routines.filter(
-          (r) => r.execution === "llm-session" && !r.dismissedAt,
+          (r) => r.execution === "llm-session" && !r.dismissedAt
+            && (r.trigger !== "schedule" || (!isOneShotSlotConsumed(r) && !isMissedWhilePaused(r))),
         ).length;
         if (llmCount >= MAX_LLM_SESSION_ROUTINES) {
           throw new Error(
-            `RoutinesStore.add: LLM session routine cap reached (${MAX_LLM_SESSION_ROUTINES}); dismiss/remove old LLM routines first`,
+            `RoutinesStore.add: LLM session routine cap reached (${MAX_LLM_SESSION_ROUTINES}); dismiss or remove a pending or recurring LLM routine first`,
           );
         }
       }
       if (file.routines.length >= MAX_PERSISTED_ROUTINES) {
         throw new Error(
-          `RoutinesStore.add: routine cap reached (${MAX_PERSISTED_ROUTINES}); dismiss/remove old routines first`,
+          `RoutinesStore.add: stored routine cap reached (${MAX_PERSISTED_ROUTINES}); remove a stored routine first`,
         );
       }
       file.routines.push(record);
