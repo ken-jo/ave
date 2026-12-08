@@ -1056,7 +1056,11 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     await assertRepository(at);
     const drivers = (await driversIn(at, stageId, stage)).config;
     const inStage = gitIn(at, stageId, stage);
-    const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => answered(args, await inStage(args, call));
+    const out = async (args: readonly string[], call?: Parameters<HostGit["run"]>[2]): Promise<string> => {
+      if (call?.repository === undefined) return answered(args, await inStage(args, call));
+      return gitOut(dir, args, { ...call, repository: { ...call.repository, workTree: dir },
+        canLaunch: () => { stage.check(); return call.canLaunch?.() !== false; } });
+    };
     const common = at.live?.gitDir;
     if (common === undefined || at.file.repo === undefined) throw new Error("The shared repository could not be verified");
     const sharedObjects = holdDir(common, at.file.repo.id).existing("objects");
@@ -1064,11 +1068,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const admin = holdWorktreeAdmin(stageId, stage, at.file.registrations[stageId], at.live, () => repoWorktrees(at));
     await recoverPrivateStageIndexes(admin);
     const diff = ["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"];
-    const sealDrivers = evidence?.entries.length ? [...drivers, "-c", "core.splitIndex=false"] : drivers;
     return withPrivateStageIndex(admin, sharedObjects, out, async (stageGit, scratch) => {
       let failures: WorktreeSeedFailure[] = [];
       if (evidence === undefined || evidence.entries.length === 0) {
-        await stageGit(["add", "-A"], { drivers: sealDrivers });
+        await stageGit(["add", "-A"], { drivers });
       } else {
         const names = evidence.nameRules;
         if (names === undefined) throw new Error("The seeded stage has no Git name rules");
@@ -1076,23 +1079,23 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         // A writer still running after the child returns can swap an entry between Git reading it and validation.
         const rules = await runIgnoreRulesIn(git, scratch, names);
         failures = await stageWorktreeChanges(stage, evidence.entries,
-          (args, call) => stageGit(args, { ...call, drivers: [...sealDrivers, ...gitNameConfig(names)] }),
+          (args, call) => stageGit(args, { ...call, drivers: [...drivers, ...gitNameConfig(names)] }),
           paths => runIgnored(git, stage, rules, paths));
       }
       // A secret path never enters the commit, as a deletion (the host removed it) or as a new file.
-      const staged = nul(await stageGit(diff, { drivers: sealDrivers, exact: true }));
+      const staged = nul(await stageGit(diff, { drivers, exact: true }));
       const sensitivePaths = scanSensitivePaths(dir, staged);
       for (const paths of chunked(sensitivePaths)) {
         await assertRepository(at);
         // Use literal names so resetting one path cannot affect another.
-        await stageGit(["reset", "-q", "HEAD"], { drivers: sealDrivers, paths });
+        await stageGit(["reset", "-q", "HEAD"], { drivers, paths });
       }
-      const dirty = sensitivePaths.length === 0 ? staged.length > 0 : (await stageGit(diff, { drivers: sealDrivers, exact: true })) !== "";
+      const dirty = sensitivePaths.length === 0 ? staged.length > 0 : (await stageGit(diff, { drivers, exact: true })) !== "";
       return { failures, dirty };
     }, async (commitGit, { failures, dirty }, publishIndex) => {
       if (dirty) {
         await assertRepository(at);
-        await commitGit(["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", `Stage ${stageId}\n\n${trailers(run, stageId)}`], { drivers: sealDrivers });
+        await commitGit(["commit", "-q", "--no-verify", "--no-gpg-sign", "-m", `Stage ${stageId}\n\n${trailers(run, stageId)}`], { drivers });
       }
       const head = (await commitGit(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
       const record = {

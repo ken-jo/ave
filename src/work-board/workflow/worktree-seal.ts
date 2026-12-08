@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, futimesSync, linkSync, lstatSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, futimesSync, linkSync, lstatSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { filterSensitiveReadPaths } from "../../permissions/sensitive-paths.js";
@@ -13,6 +13,7 @@ const PATHSPEC_FILE = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 const DIFF_PATHS = ["--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"];
 type GitOutput = (args: readonly string[], call?: Parameters<HostGit["run"]>[2]) => Promise<string>;
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+const STANDALONE_INDEX_CONFIG = ["-c", "core.splitIndex=false", "-c", "splitIndex.sharedIndexExpire=never"];
 
 const SEAL_PREFIX = "ave-seal-";
 const LOCK_MARKER = "index-lock.json";
@@ -72,10 +73,10 @@ export async function withPrivateStageIndex<Staged, Result>(
     if (!sameIndex(before, indexMetadata(admin)) || (before === undefined) !== (initial === undefined) ||
         (initial !== undefined && before?.size !== BigInt(initial.length))) throw new Error("The stage index changed while copying it");
     const initialHash = initial === undefined ? undefined : createHash("sha256").update(initial).digest("hex");
+    // Round down so Git does not trust a cached stat entry that was ambiguous in the original index.
+    const indexTime = before === undefined ? undefined : Number(before.mtimeNs / 1_000_000_000n);
     const copyInitialIndex = (name: string) => {
-      if (before === undefined || initial === undefined) return undefined;
-      // Round down so Git does not trust a cached stat entry that was ambiguous in the original index.
-      const indexTime = Number(before.mtimeNs / 1_000_000_000n);
+      if (indexTime === undefined || initial === undefined) return undefined;
       const copy = scratch.createFile(name);
       try {
         writeFileSync(copy.fd, initial);
@@ -92,9 +93,44 @@ export async function withPrivateStageIndex<Staged, Result>(
     };
     const privateGit: GitOutput = (args, call) => {
       check();
-      return git(args, { ...call, staging, objectDirectory: objects.path, drivers: [...call?.drivers ?? [], "-c", "pack.packSizeLimit=0"],
+      return git(args, { ...call, staging, objectDirectory: objects.path,
+        drivers: [...call?.drivers ?? [], ...STANDALONE_INDEX_CONFIG, "-c", "pack.packSizeLimit=0"],
         canLaunch: () => { check(); return true; } });
     };
+    // Every split index has a link extension. A byte match can also occur in a standalone index.
+    if (indexTime !== undefined && initial?.includes("link")) {
+      // Reading a split index refreshes its backing file before applying the split-index configuration.
+      // Convert the copy with the scratch directory as its admin directory so that refresh stays there.
+      for (const name of admin.list()) {
+        if (!name.startsWith("sharedindex.")) continue;
+        const oid = name.slice("sharedindex.".length);
+        // A split index's link extension holds the base object ID in binary.
+        if (!OBJECT_ID.test(oid) || !initial.includes(Buffer.from(oid, "hex"))) continue;
+        const bytes = admin.readFile(name);
+        if (bytes === undefined) throw new Error("The stage shared index disappeared while copying it");
+        const copy = scratch.createFile(name);
+        try { writeFileSync(copy.fd, bytes); } finally { closeSync(copy.fd); }
+      }
+      const format = (await git(["rev-parse", "--show-object-format"])).trim();
+      if (format !== "sha1" && format !== "sha256") throw new Error("The stage object format could not be verified");
+      scratch.make("refs");
+      scratch.writeFileAtomic("HEAD", "ref: refs/heads/unused\n");
+      // The conversion may inspect racily clean entries. Only the object format comes from repository configuration.
+      if (format === "sha256") scratch.writeFileAtomic("config", "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n");
+      await git(["update-index", "--no-split-index"], {
+        repository: { gitDir: scratch.path, commonDir: scratch.path, objectDirectory: objects.path },
+        drivers: STANDALONE_INDEX_CONFIG,
+        canLaunch: () => { check(); return true; },
+      });
+      const index = openSync(staging.index, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const stat = fstatSync(index, { bigint: true });
+        if (scratch.entryId("index", "single-link-file") !== `${stat.dev}:${stat.ino}` || stat.nlink !== 1n) {
+          throw new Error("The private stage index changed during conversion");
+        }
+        futimesSync(index, indexTime, indexTime);
+      } finally { closeSync(index); }
+    }
     const staged = await stage(privateGit, scratch);
 
     // A plain add writes loose objects. Pack exactly that private store's objects, with no walk through the shared history.
@@ -145,7 +181,9 @@ export async function withPrivateStageIndex<Staged, Result>(
     verifyIndex();
     const commitGit: GitOutput = (args, call) => {
       checkLock();
-      return git(args, { ...call, staging, objectDirectory: shared.path, canLaunch: () => { checkLock(); return true; } });
+      return git(args, { ...call, staging, objectDirectory: shared.path,
+        drivers: [...call?.drivers ?? [], ...STANDALONE_INDEX_CONFIG],
+        canLaunch: () => { checkLock(); return true; } });
     };
     return await finish(commitGit, staged, recordSeal => {
       const indexId = scratch.entryId("index", "single-link-file");

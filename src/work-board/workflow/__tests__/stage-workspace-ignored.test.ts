@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -193,7 +193,7 @@ it("seals an empty checkout without creating a commit", async () => {
   expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: true });
 });
 
-it("rehashes a same-size edit whose timestamp matches the original index", async () => {
+it.each([false, true])("rehashes a same-size edit whose timestamp matches the original index (split: %s)", async split => {
   fx.userGit(fx.repo, "config", "core.trustctime", "false");
   const handle = fx.start({ seedPatterns: () => ({ worktreeIncludeFiles: ["keep.local"] }) });
   expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
@@ -202,6 +202,7 @@ it("rehashes a same-size edit whose timestamp matches the original index", async
   const time = new Date("2001-02-03T04:05:06Z");
   utimesSync(path, time, time);
   fx.userGit(root, "update-index", "--refresh", "a.txt");
+  if (split) splitStageIndex(root);
   const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
   utimesSync(index, time, time);
   writeUnder(root, "a.txt", "two\n");
@@ -527,7 +528,41 @@ it("seals a stage with no seeds through the plain add", async () => {
   expect(fx.userGit(root, "show", "HEAD:Generated.txt")).toBe("stage output");
 });
 
-it.each(["an empty inventory", "a pre-feature record"] as const)("stages %s privately with a split index", async evidence => {
+function sharedIndexFiles(index: string): string[] {
+  return readdirSync(dirname(index)).filter(name => name.startsWith("sharedindex.")).sort();
+}
+
+function splitStageIndex(root: string) {
+  fx.userGit(root, "config", "core.splitIndex", "true");
+  fx.userGit(root, "config", "splitIndex.maxPercentChange", "0");
+  fx.userGit(root, "config", "splitIndex.sharedIndexExpire", "now");
+  fx.userGit(root, "update-index", "--split-index");
+  const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const entries = fx.userGit(root, "ls-files", "--stage");
+  const shared = sharedIndexFiles(index);
+  expect(shared).toHaveLength(1);
+  const backing = join(dirname(index), shared[0]);
+  // Detect even a metadata-only refresh of the live backing file.
+  const past = new Date(2000, 0, 1);
+  utimesSync(backing, past, past);
+  const modified = lstatSync(backing, { bigint: true }).mtimeNs;
+  const bytes = readFileSync(index);
+  return {
+    checkBacking: () => {
+      expect(sharedIndexFiles(index)).toEqual(shared);
+      expect(lstatSync(backing, { bigint: true }).mtimeNs).toBe(modified);
+    },
+    checkRollback: () => {
+      expect(readFileSync(index)).toEqual(bytes);
+      const backingBeforeRead = lstatSync(backing, { bigint: true, throwIfNoEntry: false });
+      expect(fx.userGit(root, "ls-files", "--stage")).toBe(entries);
+      expect(sharedIndexFiles(index)).toEqual(shared);
+      expect(backingBeforeRead?.mtimeNs).toBe(modified);
+    },
+  };
+}
+
+it.each(["an empty inventory", "a pre-feature record"] as const)("commits output privately with a split index and %s", async evidence => {
   fx.userGit(fx.repo, "config", "core.splitIndex", "true");
   const run = vi.fn<HostGit["run"]>((cwd, args, call) => fx.git.run(cwd, args, call));
   const handle = fx.start({ git: { ...fx.git, run } });
@@ -548,17 +583,28 @@ it.each(["an empty inventory", "a pre-feature record"] as const)("stages %s priv
   const drivers = (await fx.git.drivers(root, worktree, { requiresFloor: true })).config;
   const mainCall = [root, ["add", "-A"], { drivers, worktree, requiresFloor: true }] as const;
   expect((await fx.git.run(...mainCall)).code).toBe(0);
-  const sharedIndex = fx.userGit(root, "rev-parse", "--shared-index-path");
-  expect(sharedIndex).toMatch(/sharedindex\.[0-9a-f]+$/u);
-  expect(sharedIndex).not.toMatch(/sharedindex\.0+$/u);
+  const { checkBacking } = splitStageIndex(root);
+  writeUnder(root, "output.txt", "ordinary output");
   run.mockClear();
-  expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: true });
+  expect(await sealed(handle, "s1")).toBe(fx.userGit(root, "rev-parse", "HEAD"));
+  expect(fx.userGit(root, "show", "HEAD:output.txt")).toBe("ordinary output");
+  expect(fx.userGit(root, "ls-files", "--stage")).toContain("\toutput.txt");
+  expect(fx.userGit(root, "diff", "--cached", "--name-only")).toBe("");
   expect(run.mock.calls.filter(([, args]) => args[0] === "add")).toEqual([[root, ["add", "-A"],
     expect.objectContaining({ worktree, requiresFloor: true, staging: expect.objectContaining({
       index: expect.stringMatching(/ave-seal-[^/\\]+[/\\]index$/u),
     }) })]]);
-  expect(run.mock.calls.some(([, args]) => args[0] === "index-pack" || args[0] === "pack-objects")).toBe(false);
-  expect(fx.userGit(root, "rev-parse", "--shared-index-path")).toBe(sharedIndex);
+  expect(fx.userGit(root, "rev-parse", "--shared-index-path")).toMatch(/^(?:.*sharedindex\.0+)?$/u);
+  checkBacking();
+  for (const [, , call] of run.mock.calls) {
+    if (call?.staging === undefined && call?.repository === undefined) continue;
+    expect(call.drivers).toEqual(expect.arrayContaining(["core.splitIndex=false", "splitIndex.sharedIndexExpire=never"]));
+  }
+  const conversion = run.mock.calls.find(([, args]) => args[0] === "update-index")?.[2]?.repository;
+  expect(conversion?.gitDir).toMatch(/ave-seal-[^/\\]+$/u);
+  expect(conversion?.commonDir).toBe(conversion?.gitDir);
+  fx.userGit(root, "update-index", "--refresh");
+  expect(fx.userGit(root, "rev-parse", "--shared-index-path")).toMatch(/sharedindex\.[0-9a-f]+$/u);
 });
 
 it("keeps the live index and worktree when Git refuses the seal commit", async () => {
@@ -578,7 +624,7 @@ it("keeps the live index and worktree when Git refuses the seal commit", async (
   expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("ordinary output");
 });
 
-it("keeps the live index when writing the seal record fails and reuses the commit on retry", async () => {
+it.each([false, true])("keeps the live index when writing the seal record fails and reuses the commit on retry (split: %s)", async split => {
   const run: HostGit["run"] = async (cwd, args, call) => {
     const result = await fx.git.run(cwd, args, call);
     if (args[0] === "commit" && result.code === 0) mkdirSync(join(dirname(cwd), `${RUN_FILE}.tmp`));
@@ -587,15 +633,17 @@ it("keeps the live index when writing the seal record fails and reuses the commi
   const handle = fx.start({ git: { ...fx.git, run } });
   expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
   const root = await stageRoot(handle, "s1");
+  const splitIndex = split ? splitStageIndex(root) : undefined;
   const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
   const before = readFileSync(index);
   writeUnder(root, "a.txt", "ordinary output");
   expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+  renameSync(join(dirname(root), `${RUN_FILE}.tmp`), join(fx.base, "blocked-record"));
   expect(readFileSync(index).equals(before)).toBe(true);
+  splitIndex?.checkRollback();
   expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("ordinary output");
   const commit = fx.userGit(root, "rev-parse", "HEAD");
   expect(fx.userGit(root, "show", "HEAD:a.txt")).toBe("ordinary output");
-  renameSync(join(dirname(root), `${RUN_FILE}.tmp`), join(fx.base, "blocked-record"));
   expect(await sealed(handle, "s1")).toBe(commit);
   expect(fx.userGit(root, "diff", "--cached", "--name-only")).toBe("");
 });
@@ -904,10 +952,11 @@ it("seals the same outputs as one sensitivity check per staged name", async () =
 });
 
 it.each([
-  { change: "retargeted", seeded: false },
-  { change: "retargeted", seeded: true },
-  { change: "replaced", seeded: false },
-])("preserves the stage index when an application anchor is $change after scanning (seeded: $seeded)", async ({ change, seeded }) => {
+  { change: "retargeted", seeded: false, split: false },
+  { change: "retargeted", seeded: false, split: true },
+  { change: "retargeted", seeded: true, split: false },
+  { change: "replaced", seeded: false, split: false },
+])("preserves the stage index when an application anchor is $change after scanning (seeded: $seeded, split: $split)", async ({ change, seeded, split }) => {
   const initial = join(fx.base, "initial-target");
   mkdirSync(initial);
   const anchor = join(aveHome(), "subscription-runtimes");
@@ -927,6 +976,7 @@ it.each([
     writeUnder(root, "previously-staged.txt", "existing index entry");
     fx.userGit(root, "add", "previously-staged.txt");
     writeUnder(root, "previously-staged.txt", "unstaged edit");
+    const splitIndex = split ? splitStageIndex(root) : undefined;
     const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
     const before = readFileSync(index);
     writeUnder(root, "generated/output.txt", "ordinary output");
@@ -945,6 +995,7 @@ it.each([
     expect(readFileSync(join(root, "generated/output.txt"), "utf8")).toBe("ordinary output");
     expect(readFileSync(join(root, "previously-staged.txt"), "utf8")).toBe("unstaged edit");
     expect(readFileSync(index).equals(before)).toBe(true);
+    splitIndex?.checkRollback();
   } finally {
     unlinkSync(anchor);
   }

@@ -1331,31 +1331,28 @@ class SensitiveReadEvidenceChangedError extends Error {
 /** Judge a synchronous batch with one matcher and discard its result if the evidence changed. */
 export function filterSensitiveReadPaths(root: string, paths: readonly string[], _beforeRecheckForTest?: () => void): string[] {
   if (paths.length === 0) return [];
-  const scanned = withLocalityDecision(() => {
-    const evidence = readSensitivityEvidence();
-    const match = createPathSensitivityMatcher("read", undefined, canonicalizePathForMatch, false, "agent", undefined, 0, undefined, {}, evidence);
-    const sensitive = paths.filter(path => match(join(root, path)) !== null);
-    return { sensitive, fingerprint: evidence.fingerprint, recheckDrives: captureDriveLocality() };
-  }, openLocalityDecision());
-  const recheck = openLocalityDecision();
-  let unchanged: boolean;
+  let decision = openLocalityDecision();
   try {
+    const scanned = withLocalityDecision(() => {
+      const evidence = readSensitivityEvidence();
+      const match = createPathSensitivityMatcher("read", undefined, canonicalizePathForMatch, false, "agent", undefined, 0, undefined, {}, evidence);
+      return { sensitive: paths.filter(path => match(join(root, path)) !== null), fingerprint: evidence.fingerprint, recheckDrives: captureDriveLocality() };
+    }, decision);
+    decision = openLocalityDecision();
     _beforeRecheckForTest?.();
-    unchanged = withLocalityDecision(() => {
+    const unchanged = withLocalityDecision(() => {
       const drivesUnchanged = scanned.recheckDrives();
       const { fingerprint } = readSensitivityEvidence();
       return drivesUnchanged && isDeepStrictEqual(scanned.fingerprint, fingerprint);
-    }, recheck);
+    }, decision);
+    if (unchanged) return scanned.sensitive;
   } catch (error) {
-    sensitivityLog.warn({ errorClass: error instanceof Error ? error.constructor.name : typeof error, drive: failedLocalityDrive(recheck) },
-      "Sensitive path evidence recheck failed");
+    sensitivityLog.warn({ errorClass: error instanceof Error ? error.constructor.name : typeof error, drive: failedLocalityDrive(decision) },
+      "Sensitive path evidence failed");
     throw error;
   }
-  if (!unchanged) {
-    sensitivityLog.warn("Sensitive path evidence changed during the scan");
-    throw new SensitiveReadEvidenceChangedError();
-  }
-  return scanned.sensitive;
+  sensitivityLog.warn("Sensitive path evidence changed during the scan");
+  throw new SensitiveReadEvidenceChangedError();
 }
 
 function createPathSensitivityMatcher(

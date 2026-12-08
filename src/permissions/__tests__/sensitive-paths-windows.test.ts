@@ -71,7 +71,7 @@ it("rechecks Windows sensitivity roots for each staged-name scan", () => {
   }
 });
 
-it.each(["mapped", "unavailable"] as const)("refuses a seal when a candidate drive becomes %s during its scan", async change => {
+it.each(["mapped", "unavailable", "initially unavailable"] as const)("refuses a seal when a candidate drive is %s during its scan", async change => {
   const fx = gitFixture();
   const platform = process.platform;
   const scan = sensitiveStagePaths;
@@ -92,7 +92,9 @@ it.each(["mapped", "unavailable"] as const)("refuses a seal when a candidate dri
         setProcessPlatform("win32");
         if (platform !== "win32") vi.stubEnv("AVE_HOME", "C:\\fixture-profile");
         setWindowsDriveQueryForTest(() => {
-          if (++queries === 1) return String.raw`\Device\HarddiskVolume1`;
+          queries += 1;
+          if (change === "initially unavailable") throw probeFailure;
+          if (queries === 1) return String.raw`\Device\HarddiskVolume1`;
           if (change === "unavailable") throw probeFailure;
           return String.raw`\Device\Mup\fixture-server\fixture-share`;
         });
@@ -109,11 +111,11 @@ it.each(["mapped", "unavailable"] as const)("refuses a seal when a candidate dri
       }
     });
     expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
-    expect(queries).toBe(2);
-    if (change === "unavailable") {
+    expect(queries).toBe(change === "initially unavailable" ? 1 : 2);
+    if (change !== "mapped") {
       expect(observed).toHaveBeenCalledWith(probeFailure);
       expect(warned).toHaveBeenCalledWith(
-        expect.stringContaining("Sensitive path evidence recheck failed"),
+        expect.stringContaining("Sensitive path evidence failed"),
         { errorClass: "Error", drive: "M:" },
       );
       expect(warned.mock.calls.flat()).not.toContain(probeFailure.message);
