@@ -19,7 +19,6 @@ import { requiredTier } from "../../permissions/permission-manager.js";
 import { createToolEffectResolver, unattendedEnvelopeTool } from "../../permissions/tool-effect-evidence.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import type { RunScopeHooks } from "../../permissions/run-scope.js";
-import { createStageWriters } from "../../shared/stage-writers.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -1163,7 +1162,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         state.sealOutcomes.delete(key);
         return false;
       }
-      const sealed = await workspace.seal(state.ref, stageId, stage.attempt).catch((): { ok: false } => ({ ok: false }));
+      const sealed = await workspace.seal(state.ref, stageId).catch((): { ok: false } => ({ ok: false }));
       if (!sealed.ok) {
         await enqueue(state, () => handle(state, { type: "seal_failed", stageId }, undefined, undefined, stage.attempt))
           .catch(() => undefined);
@@ -1628,12 +1627,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         }
         return release;
       };
-      const writerLease = prepared.writers;
-      const writers = writerLease && createStageWriters();
-      let writerStart: Promise<void> | undefined;
-      let running: Promise<SubAgentSpawnResult> | undefined;
       try {
-        if (writerLease) await beforeDeadline(() => writerStart = writerLease.start());
         const launchChild = () => {
           requireLaunch();
           checkDeadline();
@@ -1697,6 +1691,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
             },
           );
         };
+        let running: ReturnType<typeof launchChild> | undefined;
         let launchFailure: { error: unknown } | undefined;
         const pendingStart = state.pendingStart;
         if (pendingStart) {
@@ -1704,7 +1699,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           pendingStart.acceptance ??= store.acceptProvisionalTemplateStart(state.itemId, state.runId, pendingStart.authority,
             canLaunch, () => {
               try {
-                running = writers ? writers.run(launchChild) : launchChild();
+                running = launchChild();
                 void running.catch(() => undefined);
               } catch (error) {
                 // Let the board finish publishing acceptance. Classify launch failure at the launch boundary.
@@ -1718,7 +1713,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           }
           if (launchFailure) throw launchFailure.error;
         }
-        running ??= writers ? writers.run(launchChild) : launchChild();
+        running ??= launchChild();
         if (state.pendingStart) {
           const { onStarted } = state.pendingStart;
           state.pendingStart = undefined;
@@ -1738,21 +1733,11 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           ...(deniedCalls.length ? { deniedCalls } : {}),
         };
       } finally {
-        // A provisional start can time out while its already-linked child is still unwinding.
-        if (writers && running) await running.catch(() => undefined);
-        // The runner has finished its tool calls and joined delegated children before this returns.
-        // A native workload whose holder has no termination proof leaves the persisted attempt active.
-        const drained = writers?.close();
         intake?.close();
         attemptOpen = false;
         unsubscribe?.();
         state.live.delete(stageId);
         releaseStageSession?.();
-        if (drained && writerStart && writerLease) {
-          const recordDrain = writerStart.then(writerLease.drained, () => undefined);
-          if (running) await recordDrain;
-          else detach(() => recordDrain);
-        }
       }
     } catch (error) {
       if (deadline?.signal.aborted && error === deadline.signal.reason) return { budgetFailure: "minutes", usage: snapshotUsage() };

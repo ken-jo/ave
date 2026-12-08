@@ -1,5 +1,6 @@
-import { closeSync, constants, futimesSync, lstatSync, openSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, futimesSync, linkSync, lstatSync, openSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
 import type { NodeId, OwnedDir } from "./owned-fs.js";
@@ -11,19 +12,61 @@ const DIFF_PATHS = ["--name-only", "--no-renames", "--no-ext-diff", "--no-textco
 type GitOutput = (args: readonly string[], call?: Parameters<HostGit["run"]>[2]) => Promise<string>;
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
-/** Git owns the pack installation. Keep the real index locked until every object it needs is readable there. */
+const SEAL_PREFIX = "ave-seal-";
+const LOCK_MARKER = "index-lock.json";
+
+function indexMetadata(admin: OwnedDir) {
+  admin.check();
+  const stat = lstatSync(join(admin.path, "index"), { bigint: true, throwIfNoEntry: false });
+  admin.check();
+  return stat === undefined ? undefined : {
+    id: `${stat.dev}:${stat.ino}`, size: stat.size, mtimeNs: stat.mtimeNs,
+  };
+}
+
+function sameIndex(left: ReturnType<typeof indexMetadata>, right: ReturnType<typeof indexMetadata>): boolean {
+  return left?.id === right?.id && left?.size === right?.size && left?.mtimeNs === right?.mtimeNs;
+}
+
+async function removeSealLock(admin: OwnedDir, scratch: OwnedDir): Promise<void> {
+  const bytes = scratch.readFile(LOCK_MARKER);
+  if (bytes === undefined) return;
+  const marker = JSON.parse(bytes.toString("utf8"));
+  if (typeof marker?.token !== "string" || !/^[a-f0-9-]{36}$/u.test(marker.token) ||
+      typeof marker.id !== "string" || scratch.entryId(marker.token) !== marker.id) {
+    throw new Error("Invalid stage index lock marker");
+  }
+  // The hard link in scratch keeps the inode from being recycled if unrelated Git takes the lock name.
+  if (admin.entryId("index.lock") === marker.id) await admin.remove("index.lock", marker.id);
+}
+
+export async function recoverPrivateStageIndexes(admin: OwnedDir): Promise<void> {
+  for (const name of admin.list()) {
+    if (!name.startsWith(SEAL_PREFIX)) continue;
+    const scratch = admin.existing(name);
+    if (scratch === undefined) continue;
+    await removeSealLock(admin, scratch);
+    await admin.remove(name, scratch.id);
+  }
+}
+
+/** Stage and validate privately, then publish the pack and replace the index under its lock. */
 export async function withPrivateStageIndex(
-  scratch: OwnedDir, admin: OwnedDir, shared: OwnedDir, git: GitOutput, drivers: readonly string[],
-  stage: (git: GitOutput) => Promise<WorktreeSeedFailure[]>,
+  admin: OwnedDir, shared: OwnedDir, git: GitOutput, drivers: readonly string[],
+  stage: (git: GitOutput, scratch: OwnedDir) => Promise<WorktreeSeedFailure[]>,
 ): Promise<WorktreeSeedFailure[]> {
-  const objects = scratch.make("objects");
-  const lock = admin.createFile("index.lock");
-  let lockOpen = true;
+  // The index replacement and the exclusive lock link need to be on the registration's volume.
+  const scratch = admin.makeTemp(SEAL_PREFIX);
   try {
+    const objects = scratch.make("objects");
+    const before = indexMetadata(admin);
     const initial = admin.readFile("index");
-    if (initial !== undefined) {
-      // A fresh timestamp could make Git trust an ambiguous cached stat entry. Round down so the copy is never newer.
-      const indexTime = Math.floor(lstatSync(join(admin.path, "index")).mtimeMs / 1_000);
+    if (!sameIndex(before, indexMetadata(admin)) || (before === undefined) !== (initial === undefined) ||
+        (initial !== undefined && before?.size !== BigInt(initial.length))) throw new Error("The stage index changed while copying it");
+    const initialHash = initial === undefined ? undefined : createHash("sha256").update(initial).digest("hex");
+    if (before !== undefined && initial !== undefined) {
+      // Round down so Git does not trust a cached stat entry that was ambiguous in the original index.
+      const indexTime = Number(before.mtimeNs / 1_000_000_000n);
       const copy = scratch.createFile("index");
       try {
         writeFileSync(copy.fd, initial);
@@ -35,21 +78,19 @@ export async function withPrivateStageIndex(
       scratch.check();
       objects.check();
       shared.check();
-      if (admin.entryId("index.lock", "single-link-file") !== lock.id) throw new Error("The stage index lock changed");
     };
     const privateGit: GitOutput = (args, call) => {
       check();
       return git(args, { ...call, staging, objectDirectory: objects.path, drivers: [...drivers, "-c", "core.splitIndex=false", "-c", "pack.packSizeLimit=0"],
         canLaunch: () => { check(); return true; } });
     };
-    const failures = await stage(privateGit);
-    const index = scratch.readFile("index");
-    if (index === undefined) {
+    const failures = await stage(privateGit, scratch);
+    const indexId = scratch.entryId("index", "single-link-file");
+    if (indexId === undefined) {
       // An empty worktree can have no index, even after a successful add.
       if (initial === undefined) return failures;
       throw new Error("The private stage index disappeared");
     }
-    writeFileSync(lock.fd, index);
 
     // A plain add writes loose objects. Pack exactly that private store's objects, with no walk through the shared history.
     const ids = objects.list().flatMap(prefix => {
@@ -63,23 +104,46 @@ export async function withPrivateStageIndex(
         return id;
       });
     });
+    let packName: string | undefined;
     if (ids.length > 0) {
       const hash = (await privateGit(["pack-objects", "--quiet", join(scratch.path, "seal")], { stdin: `${ids.join("\n")}\n` })).trim();
       if (!OBJECT_ID.test(hash)) throw new Error("Git did not write the stage object pack");
-      const pack = openSync(join(scratch.path, `seal-${hash}.pack`), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      packName = `seal-${hash}.pack`;
+    }
+
+    // Record the inode and token first. The exclusive link leaves recovery evidence even if we stop as soon as the lock appears.
+    const token = randomUUID();
+    const receipt = scratch.createFile(token);
+    closeSync(receipt.fd);
+    scratch.writeFileAtomic(LOCK_MARKER, JSON.stringify({ id: receipt.id, token }));
+    check();
+    if (scratch.entryId(token, "single-link-file") !== receipt.id) throw new Error("The stage index lock receipt changed");
+    linkSync(join(scratch.path, token), join(admin.path, "index.lock"));
+
+    const checkLock = () => {
+      check();
+      if (admin.entryId("index.lock") !== receipt.id) throw new Error("The stage index lock changed");
+    };
+    const verifyIndex = () => {
+      checkLock();
+      if (!sameIndex(before, indexMetadata(admin)) || admin.hashFile("index")?.sha256 !== initialHash ||
+          !sameIndex(before, indexMetadata(admin))) throw new Error("The stage index changed before publication");
+    };
+    verifyIndex();
+    if (packName !== undefined) {
+      // A crash after pack installation and before the index rename leaves only validated unreachable objects.
+      const pack = openSync(join(scratch.path, packName), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
-        await git(["index-pack", "--stdin"], { stdinFd: pack, objectDirectory: shared.path, canLaunch: () => { check(); return true; } });
+        await git(["index-pack", "--stdin"], { stdinFd: pack, objectDirectory: shared.path, canLaunch: () => { checkLock(); return true; } });
       } finally { closeSync(pack); }
     }
-    check();
-    closeSync(lock.fd);
-    lockOpen = false;
-    admin.replaceFileFrom("index", admin, "index.lock", lock.id, check);
+    admin.replaceFileFrom("index", scratch, "index", indexId, verifyIndex);
     return failures;
   } finally {
-    // Windows requires a closed descriptor for the replacement. A failed publication leaves only our own lock to remove.
-    if (lockOpen) closeSync(lock.fd);
-    if (admin.entryId("index.lock") === lock.id) await admin.remove("index.lock");
+    if (admin.entryId(basename(scratch.path)) === scratch.id) {
+      await removeSealLock(admin, scratch);
+      await admin.remove(basename(scratch.path), scratch.id);
+    }
   }
 }
 
@@ -117,6 +181,7 @@ function pathIds(stage: OwnedDir, path: string): NodeId[] {
  */
 export async function stageWorktreeChanges(stage: OwnedDir, entries: readonly SeedIdentity[], git: GitOutput,
   ignoredInRun: (paths: readonly string[]) => Promise<ReadonlySet<string>>): Promise<WorktreeSeedFailure[]> {
+  const seedOids = new Set(entries.flatMap(entry => entry.kind === "copy" ? entry.blobOids : []));
   const reachable = entries.map(seed => seed.path).filter(path => reachableIn(stage, path));
   const stillIgnored = await ignoredInRun(reachable);
   const excluded = new Set(reachable.filter(path => !stillIgnored.has(path)));
@@ -164,15 +229,26 @@ export async function stageWorktreeChanges(stage: OwnedDir, entries: readonly Se
   if (excluded.size === 0) await git(["add", "-A"]);
   else await git(["add", "-A", ...PATHSPEC_FILE], { stdin: `.\0${[...excluded].map(path => `:(exclude,literal)${path}\0`).join("")}` });
   const published = gitPaths(await git(["diff", "--cached", ...DIFF_PATHS, "HEAD"], { exact: true }));
-  const added = new Set(gitPaths(await git(["diff", "--cached", "--diff-filter=A", ...DIFF_PATHS, "HEAD"], { exact: true })));
-  // A tracked file can be changed even if a rule now ignores its name. Newly added paths have no such exception.
+  const present = new Set(gitPaths(await git(["diff", "--cached", "--diff-filter=AMT", ...DIFF_PATHS, "HEAD"], { exact: true })));
+  if (seedOids.size > 0) {
+    const paths = [...present];
+    // Read OIDs separately so long path names and OIDs do not share the Git response budget.
+    for (let offset = 0; offset < paths.length; offset += 20) {
+      const batch = paths.slice(offset, offset + 20);
+      const oids = gitPaths(await git(["ls-files", "-z", "--format=%(objectname)"], { paths: batch, exact: true }));
+      if (oids.length !== batch.length || oids.some(oid => !OBJECT_ID.test(oid) || seedOids.has(oid))) {
+        throw new Error("A staged object overlaps a worktree seed or could not be verified");
+      }
+    }
+  }
+  // A deletion has no staged object and can legitimately have no worktree entry.
   const ignored = await ignoredInRun(published.filter(path => reachableIn(stage, path)));
   stage.check();
   for (const location of seedLocations()) locations.add(location);
   for (const path of published) {
     const ids = pathIds(stage, path);
-    if (added.has(path) && ids.length !== path.split("/").length) throw new Error("A staged addition disappeared");
-    if (isExcluded(path) || (added.has(path) && ignored.has(path)) || heldPrefix(path, ids, locations) !== undefined) {
+    if (present.has(path) && ids.length !== path.split("/").length) throw new Error("A staged file disappeared");
+    if (isExcluded(path) || (present.has(path) && ignored.has(path)) || heldPrefix(path, ids, locations) !== undefined) {
       throw new Error("A held-out seed path was staged");
     }
   }

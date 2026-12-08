@@ -29,8 +29,6 @@ export interface StageEntry {
   sealCommit?: string;
   seedFailures?: WorktreeSeedFailure[];
   sealWarnings?: WorktreeSeedFailure[];
-  /** Git: persisted before a child can start, including attempts that never report an end after a restart. */
-  writers?: "idle" | "active" | "drained";
   /** Git seed evidence is checked at seal time so a damaged entry can report a seed refusal. */
   seedEvidence?: unknown;
   /** Folder: the output globs, what was seeded (path → sha256) and the sealed manifest. */
@@ -90,7 +88,8 @@ const commit = (value: unknown): boolean => typeof value === "string" && OBJECT_
 /** A file of a stage folder or of the output folder as a seal lists it: names joined by `/`, none of them empty, `.` or `..`, and none
  * holding `:`, `\` or NUL. So it is relative, stays below its folder and names no drive, share or stream. */
 export const isRecordFilePath = (value: unknown): boolean => typeof value === "string" && value.split("/").every(name => name !== "" && name !== "." && name !== ".." && !/[:\\\0]/u.test(name));
-export interface SeedIdentity { path: string; id: NodeId; kind: "copy" | "link" }
+export type SeedIdentity = { path: string; id: NodeId } &
+  ({ kind: "copy"; blobOids: [string, ...string[]] } | { kind: "link" });
 export interface GitNameRules { ignoreCase: boolean; precomposeUnicode: boolean }
 /** What a git stage was seeded with, and the Git name rules its seeds were chosen and its seal is staged under. */
 export type SeedEvidence = { entries: []; nameRules?: GitNameRules }
@@ -100,7 +99,8 @@ export function isSeedEvidence(value: unknown): value is SeedEvidence {
   const rules = value.nameRules;
   if (value.entries.length === 0 && rules === undefined) return true;
   return isObject(rules) && typeof rules.ignoreCase === "boolean" && typeof rules.precomposeUnicode === "boolean" && value.entries.every(entry =>
-    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "copy" || entry.kind === "link"));
+    isObject(entry) && isRecordFilePath(entry.path) && isNodeId(entry.id) && (entry.kind === "link" || (entry.kind === "copy" && Array.isArray(entry.blobOids) &&
+      entry.blobOids.length > 0 && entry.blobOids.every(commit))));
 }
 const located = (value: unknown, path: string): boolean => isObject(value) && absolute(value[path]) && isNodeId(value.id);
 
@@ -125,7 +125,6 @@ export function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
     && optional(entry.dir, isNodeId) && (entry.ready !== true || entry.dir !== undefined) && optional(entry.base, commit) && optional(entry.sealCommit, commit)
     && [entry.seedFailures, entry.sealWarnings].every(field => optional(field, failures => value.kind === "git" && Array.isArray(failures) && failures.every(isWorktreeSeedFailure)))
     && (value.kind === "git" || entry.seedEvidence === undefined)
-    && optional(entry.writers, writers => value.kind === "git" && (writers === "idle" || writers === "active" || writers === "drained"))
     && optional(entry.manifest, manifest => Array.isArray(manifest) && manifest.every(item => isObject(item) && isRecordFilePath(item.path))));
 }
 

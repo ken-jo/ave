@@ -4,7 +4,6 @@ import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
-import { holdStageWriter } from "../shared/stage-writers.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { attachSandboxBlock, sandboxBlockForResult, issueFilesystemSandboxBlock } from "../shared/sandbox-block.js";
 import { captureToolApprovalWait } from "./executor-ceiling.js";
@@ -1934,23 +1933,6 @@ function bindForegroundShellHold(
   return held;
 }
 
-function startStageShellProcess<T extends ChildProcess>(start: () => T): { child: T; releaseWriter: (() => void) | undefined } {
-  const releaseWriter = holdStageWriter();
-  let child: T | undefined;
-  try {
-    child = start();
-    return { child, releaseWriter };
-  } finally {
-    if (child?.pid === undefined) releaseWriter?.();
-  }
-}
-
-/** A Windows job receipt proves the tree is empty. A plain process-group exit gives no such proof. */
-function observeStageShellStop(held: HeldWindowsRun | undefined, releaseWriter: (() => void) | undefined): void {
-  if (releaseWriter !== undefined && held !== undefined) {
-    void held.verdict.then(verdict => { if (verdict.kind === "ok") releaseWriter(); }, () => {});
-  }
-}
 const foregroundShellTasks = new Map<string, {
   sessionId: string;
   snapshot: (includeOutput: boolean) => ShellTask;
@@ -2794,7 +2776,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       assertManagedChildProcessAdmissionOpen("tool:bash:background");
       observation = startShellObservation(command, cwd);
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      const { child, releaseWriter } = startStageShellProcess(() => process.platform === "win32"
+      const child = process.platform === "win32"
         ? spawnWindowsJobProcess(shell.cmd, [...argv], { cwd, env }, hold)
         : spawn(shell.cmd, [...argv], {
           cwd,
@@ -2802,10 +2784,9 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
           env,
           shell: false,
           detached: true,
-        }));
+        });
       spawned = child;
       const held = hold?.bind(child);
-      observeStageShellStop(held, releaseWriter);
       const cleanup = transferPreparedShellInvocation(prepared);
       if (held === undefined) child.once("close", cleanup);
       else void held.verdict.then(cleanup);
@@ -3273,7 +3254,6 @@ async function runPosixContainerShell(input: {
       if (launch.spendsPermitAtGrant) assertHostShellSpawnDirectoryCurrent(input.spawnAuthorization);
       else assertHostShellSpawnDirectory(input.spawnAuthorization);
       const authorize = hostShellGrantAuthorizer(input.spawnAuthorization, input.plan);
-      const releaseWriter = holdStageWriter();
       const { child, completion, readiness } = launch.start(label, async grant => {
         const decision = await authorize(grant);
         routeChanged = decision === "route-changed";
@@ -3285,7 +3265,7 @@ async function runPosixContainerShell(input: {
       if (input.transferPreparation) lifecycle.defer(input.transferPreparation());
       started = child.pid !== undefined;
       // Own the spawned supervisor even when output setup throws.
-      void completion.then(exit => { if (!exit.cleanupUnverified) releaseWriter?.(); }, () => {});
+      void completion.catch(() => {});
       const outputCollector = createOutputCollector(child, {
         captureFactory: input.outputCaptureFactory, progress: input.background?.start ? undefined : input.progress,
         observation, cwdProbe: input.cwdProbe, retainForHandoff: input.background !== undefined,
@@ -3570,12 +3550,12 @@ async function spawnWithTimeout(
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:bash");
     const observation = startShellObservation(command, cwd);
-    let started: { child: PipedChild; releaseWriter: (() => void) | undefined };
+    let child: PipedChild;
     try {
       assertPreparedShellAvailable(prepared);
       const target = launchHold?.command(shell.cmd, argv) ?? { executable: shell.cmd, args: [...argv] };
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      started = startStageShellProcess(() => spawn(target.executable, target.args, {
+      child = spawn(target.executable, target.args, {
         windowsHide: true,
         detached: hostPlatform.spawn.detached,
         cwd,
@@ -3583,12 +3563,10 @@ async function spawnWithTimeout(
         // Only generic shell and locale variables pass through.
         env: { ...environment },
         shell: false,
-      }) as PipedChild);
+      }) as PipedChild;
     }
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
-    const { child, releaseWriter } = started;
     const held = bindForegroundShellHold(launchHold, child, sessionId);
-    observeStageShellStop(held, releaseWriter);
     const closed = checkedShellClose(child, waitForClose, held);
     const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal, validateInputs);
     const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
@@ -5097,7 +5075,7 @@ async function spawnPowerShellInMxc(
       if (parserResponse === undefined) markTiming?.("launch");
       else markParserTiming?.("launch");
       if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      const started = startStageShellProcess(() => spawn(target.executable, target.args, {
+      child = spawn(target.executable, target.args, {
         // The launcher runs from its own (per-machine, admin-only) directory, so
         // nothing in the workspace sits beside it; the container's working
         // directory travels in the request.
@@ -5107,15 +5085,13 @@ async function spawnPowerShellInMxc(
         windowsHide: true,
         // The launcher's own environment: the container's is in the request.
         env: launcherEnv,
-      }));
-      child = started.child;
+      });
       launcherSpawned = child.pid !== undefined;
       const launcher = child;
       held = bindForegroundShellHold(cwdHold, launcher, sessionId, bindHeldPolicy === undefined ? undefined : {
         bindReader: (pid, onFailure) => bindHeldPolicy(launcher, pid, onFailure),
         onFailure: () => lifecycle.revoke(),
       });
-      observeStageShellStop(held, started.releaseWriter);
     } catch (error) {
       if (error instanceof HostShellDirectoryHoldError || error instanceof ConversationShellRouteChangedError) throw error;
       confirmContainerAfterLauncherError(error, backendObservation);
@@ -5337,10 +5313,10 @@ async function spawnPowerShell(
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:powershell");
     const observation = startShellObservation(command, cwd);
-    let started: { child: PipedChild; releaseWriter: (() => void) | undefined };
+    let child: PipedChild;
     try {
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      started = startStageShellProcess(() => spawnManagedPowerShell(
+      child = spawnManagedPowerShell(
       executable, (prelude ?? "") + (verified?.command ?? command),
       {
         windowsHide: true,
@@ -5350,11 +5326,9 @@ async function spawnPowerShell(
         env: powerShellExecutionEnvironment(verified, buildHostShellChildEnv(), workbookIdentity),
         shell: false,
       }, verified, launchHold,
-    ) as PipedChild); }
+    ) as PipedChild; }
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
-    const { child, releaseWriter } = started;
     const held = bindForegroundShellHold(launchHold, child, sessionId);
-    observeStageShellStop(held, releaseWriter);
     const closed = checkedShellClose(child, waitForClose, held);
     const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal, validateInputs);
     if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: hostPlatform.spawn.killGroup, label: "tool:powershell" });

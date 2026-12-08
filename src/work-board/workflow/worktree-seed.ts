@@ -2,10 +2,10 @@ import { lstatSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { WorktreeSeedFailure } from "../../shared/worktree-seed-failure.js";
 import type { HostGit } from "./host-git.js";
-import { holdDir, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
+import { holdDir, type NodeId, openSource, type OwnedDir, realWithin, selectSourceFile, type SourceRoot } from "./owned-fs.js";
 import { IGNORE_PREFIX } from "./workspace-layout.js";
 import { type GitNameRules, isRecordFilePath, type SeedIdentity } from "./workspace-record.js";
-import { copySeedFiles } from "./workspace-seed.js";
+import { copySeedFiles, hashSeedFile } from "./workspace-seed.js";
 
 export interface WorktreeSeedPatterns {
   worktreeIncludeFiles?: readonly string[] | null;
@@ -159,6 +159,25 @@ export async function readGitNameRules(git: SourceGit): Promise<GitNameRules> {
   return { ignoreCase: await flag("core.ignorecase"), precomposeUnicode: await flag("core.precomposeUnicode") };
 }
 
+export async function hashSeedBlobs(stage: OwnedDir, path: string, git: SourceGit, drivers: readonly string[]): Promise<[string, ...string[]]> {
+  const segments = path.split("/");
+  const selected = selectSourceFile(stage, segments);
+  const hash = async (mode: string): Promise<string> => {
+    const file = await openSource(stage, segments, selected);
+    try {
+      const result = await git(["hash-object", mode, "--stdin"], { stdinFd: file.fd, drivers });
+      const oid = result.stdout.trim();
+      if (result.code !== 0 || result.stderr !== "" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid)) {
+        throw new Error("Git could not hash a worktree seed");
+      }
+      return oid;
+    } finally { await file.close(); }
+  };
+  const raw = await hash("--no-filters");
+  const normalized = await hash(`--path=${path}`);
+  return raw === normalized ? [raw] : [raw, normalized];
+}
+
 export function gitNameConfig(rules: GitNameRules): string[] {
   return ["-c", `core.ignorecase=${rules.ignoreCase}`, "-c", `core.precomposeUnicode=${rules.precomposeUnicode}`];
 }
@@ -169,6 +188,7 @@ export async function seedGitWorktree(
   source: SourceRoot, target: OwnedDir, run: OwnedDir, git: HostGit, sourceGit: SourceGit,
   names: { source: GitNameRules; stage: GitNameRules }, tracked: readonly string[],
   patterns: WorktreeSeedPatterns, check: () => void,
+  hashBlob: (path: string) => Promise<[string, ...string[]]>,
 ): Promise<{ failures: WorktreeSeedFailure[]; entries: SeedIdentity[] }> {
   const failures: WorktreeSeedFailure[] = [];
   const entries: SeedIdentity[] = [];
@@ -253,14 +273,23 @@ export async function seedGitWorktree(
         const eligible = await ignoredInRun(scratch, includePaths(ignored, matched, tracked, linked), file => file, () => false);
         const files = select(eligible, file => selectSourceFile(source, file.split("/")));
         for (const { path: file, sourceEntry: selected } of files) {
+          let created: NodeId | undefined;
           try {
             if (!(await stillIgnored(file))) continue;
-            // Keep seal protection even if a later write or cleanup fails.
-            await copySeedFiles(source, target, [file], undefined, true, undefined, {
+            const [copied] = await copySeedFiles(source, target, [file], undefined, true, undefined, {
               exclusive: true, check, selected,
-              onCreated: (path, id) => { entries.push({ path, id, kind }); },
+              onCreated: (_path, id) => { created = id; },
             });
+            const blobOids = await hashBlob(file);
+            const actual = await hashSeedFile(target, file);
+            check();
+            if (copied === undefined || actual.sha256 !== copied.sha256 || actual.size !== copied.size ||
+                copied.directory.entryId(basename(file), "single-link-file") !== copied.id) {
+              throw new Error("The copied worktree seed changed");
+            }
+            entries.push({ path: file, id: copied.id, kind, blobOids });
           } catch {
+            if (created !== undefined) evidenceIncomplete = true;
             warn("materialization-failed", file);
           }
         }
@@ -316,6 +345,6 @@ export async function seedGitWorktree(
 
   await seed("link", patterns.worktreeSymlinkFolders ?? []);
   await seed("copy", patterns.worktreeIncludeFiles ?? []);
-  if (evidenceIncomplete) throw new Error("The created worktree link has no seed identity");
+  if (evidenceIncomplete) throw new Error("The created worktree seed has incomplete evidence");
   return { failures, entries };
 }

@@ -243,7 +243,7 @@ const preparedHolderRelease = section(hook, "async function stopPreparedHolder",
 const posixHook = section(hook, "async function runPosixHook", "async function runContainedHook");
 const managedExit = section(managed, "async function waitForManagedProcessGroupExit", "export function observeManagedProcessGroup");
 const managedEngineStop = "const proof = await running.exit.confirmExit(reason);";
-const preparedHolderStop = "if (contained) await stopPreparedHolder(contained, runnable.id, releaseContainedWriter);";
+const preparedHolderStop = "if (contained) await stopPreparedHolder(contained, runnable.id);";
 
 function hookStopsAfterAuthorityRefresh(source: string): boolean {
   return appearsInOrder(source, "await refreshCommandAllowed?.();", "if (abortSignal?.aborted)", preparedHolderStop,
@@ -279,7 +279,7 @@ function directHookStopsAndSettles(source: string): boolean {
 }
 
 function containedHookAwaitsRelease(source: string): boolean {
-  return appearsInOrder(source, "const releaseOnce = () => releasing ??= holder.release().then(input.releaseWriter);",
+  return appearsInOrder(source, "const releaseOnce = () => releasing ??= holder.release();",
     "const stop = (): void => { void releaseOnce().catch", "timedOut = true; stop();",
     'cancelled = true; stop(); settleCancelled("cancelled");', 'input.abortSignal?.addEventListener("abort", onAbort',
     "if (input.abortSignal?.aborted) onAbort()", "writeError = error as Error;\n    stop();",
@@ -341,8 +341,8 @@ const WINDOWS_RELEASE_PATHS = [
   ["Windows hook authority refresh", hookRefresh, hookStopsAfterAuthorityRefresh,
     preparedHolderStop],
   ["prepared Windows hook release", preparedHolderRelease,
-    (source: string) => appearsInOrder(source, "await observeHookRelease(holder.release().then(releaseWriter))", '=== "pending"', "} catch (error) {"),
-    "await observeHookRelease(holder.release().then(releaseWriter))"],
+    (source: string) => appearsInOrder(source, "await observeHookRelease(holder.release())", '=== "pending"', "} catch (error) {"),
+    "await observeHookRelease(holder.release())"],
   ["hook release observation deadline", hookReleaseObserver, hookReleaseObservationIsBounded,
     'timer = setTimeout(() => resolvePending("pending"), containerHolderStopMs());'],
   ["Windows hook stop delegation", hookStop,
