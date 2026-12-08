@@ -1448,6 +1448,13 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
+/* Keep the wash below the scheme tint. The root must stay clear over live native pages. */
+@media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not([data-ave-native-branch]) {
+    --glass-wash-ink: 0 0% 0%;
+    background-color: hsl(var(--glass-wash-ink) / var(--glass-tint-alpha));
+  }
+}
 html[data-glass] .ave-glass-tint {
   --muted-foreground: var(--foreground);
   --destructive: var(--glass-destructive);

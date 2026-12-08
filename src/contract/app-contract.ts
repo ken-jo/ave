@@ -539,7 +539,6 @@ export const CHANNELS = {
   },
   settings: {
     initialAppearance: "ave:settings:initial-appearance",
-    previewGlassTint: "ave:settings:preview-glass-tint",
     get: "ave:settings:get",
     update: "ave:settings:update",
     setApiKey: "ave:settings:set-api-key",

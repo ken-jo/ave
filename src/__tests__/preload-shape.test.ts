@@ -723,7 +723,6 @@ describe("preload contextBridge world shape lock", () => {
             "getPerfStats",
           ],
           "previewClaudeDesktopMcpImport": "function",
-          "previewGlassTint": "function",
           "relaunchApp": "function",
           "remoteA2a": [
             "action",

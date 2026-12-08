@@ -36,7 +36,6 @@ export interface ThemeContextValue {
   setScheme: (shell: ResolvedShell, id: string) => Promise<AppearancePersistenceResult>;
   /** Paint a glass tint now; `persist` also saves it. A slider previews on every step and persists when the drag ends. */
   setGlassTint: (tint: number, persist: boolean) => Promise<AppearancePersistenceResult>;
-  cancelGlassTintPreview: () => void;
   resolved: ResolvedShell;
   scheme: ColorScheme;
   appliedTheme: ResolvedTheme;

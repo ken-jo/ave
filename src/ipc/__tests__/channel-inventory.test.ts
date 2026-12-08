@@ -216,13 +216,6 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
     expect(CHANNEL_GESTURE[CHANNELS.settings.initialAppearance]).toBeUndefined();
   });
 
-  it("keeps window tint previews private to the main renderer", () => {
-    const preview = CHANNELS.settings.previewGlassTint;
-    expect(preview).toBe("ave:settings:preview-glass-tint");
-    expect(isPublicChannel(preview)).toBe(false);
-    expect(CHANNEL_GESTURE[preview]).toBeUndefined();
-  });
-
   it("keeps subscription status invalidation internal and outbound-only", () => {
     const event = CHANNELS.settings.subscriptionRuntimeStatusUpdated;
     expect(event).toBe("ave:settings:subscription:status-updated");

@@ -711,6 +711,12 @@ describe("curated color schemes", () => {
     expect(rules.length).toBeGreaterThanOrEqual(3);
     for (const [selector, paint] of rules) expect(paint, selector).toMatch(/^hsl\(var\(--surface\)/);
   });
+  it("gates the dark glass wash and uses the slider alpha at the root", () => {
+    const css = readRepoFile("src/styles.css");
+    const paint = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root:not\(\[data-ave-native-branch\]\)\s*\{\s*--glass-wash-ink: 0 0% 0%;\s*background-color: hsl\(var\(--glass-wash-ink\) \/ var\(--glass-tint-alpha\)\);/;
+    const gate = /@media \(forced-colors: none\) and \(prefers-reduced-transparency: no-preference\)\s*\{\s*/;
+    expect(css).toMatch(new RegExp(gate.source + paint.source));
+  });
   it("shares the scheme surface and slider alpha between the glass titlebar and sidebar", () => {
     const css = readRepoFile("src/styles.css");
     expect(css).toMatch(/html\[data-glass\] \.ave-glass-titlebar,\s*html\[data-glass\] \.ave-glass-tint\s*\{\s*background-color:\s*hsl\(var\(--surface\) \/ var\(--glass-tint-alpha\)\);\s*\}/);

@@ -1,5 +1,6 @@
 import { test, expect } from './fixtures.js';
 import { openInlineSettings } from './inline-settings.js';
+import { normalizeCssColor } from '../../color-helpers.js';
 import { relativeLuminance } from '../../contrast-helpers.js';
 import { SCHEMES } from '../../../src/ui/renderer/theme/schemes/index.js';
 import { DEFAULT_APPEARANCE } from '../../../src/shared/appearance-settings.js';
@@ -13,10 +14,6 @@ test('appearance mode and schemes update painted UI', async ({ app, mainWindow }
   for (const mode of ['dark', 'light'] as const) {
     await page.getByTestId(`appearance-mode-${mode}`).click();
     await expect(page.locator('html')).toHaveAttribute('data-shell', mode);
-    await expect.poll(() => app.evaluate(({ nativeTheme }) => ({
-      source: nativeTheme.themeSource,
-      dark: nativeTheme.shouldUseDarkColors,
-    }))).toEqual({ source: mode, dark: mode === 'dark' });
     for (const scheme of SCHEMES.filter((candidate) => candidate.shell === mode)) {
       await page.locator(`[data-scheme-id="${scheme.id}"]`).click();
       await expect(page.locator('html')).toHaveAttribute('data-scheme', scheme.id);
@@ -36,6 +33,71 @@ test('appearance mode and schemes update painted UI', async ({ app, mainWindow }
   }
   await page.getByTestId('appearance-mode-system').click();
   await expect(page.locator('[data-scheme-id]')).toHaveCount(12);
+});
+
+test('the dark glass wash follows the live tint and accessibility settings', async ({ app, mainWindow }) => {
+  const page = await openInlineSettings(app, mainWindow, 'appearance');
+  const html = page.locator('html');
+  const root = page.locator('#root');
+  const slider = page.locator('#appearance-glass-tint-input');
+  const readPaint = () => root.evaluate((element) => getComputedStyle(element).backgroundColor).then(normalizeCssColor);
+  const clear = [0, 0, 0, 0];
+  const media = await page.context().newCDPSession(page);
+  const setMedia = (forcedColors: 'none' | 'active', transparency: 'no-preference' | 'reduce') =>
+    media.send('Emulation.setEmulatedMedia', { features: [
+      { name: 'forced-colors', value: forcedColors },
+      { name: 'prefers-reduced-transparency', value: transparency },
+    ] });
+
+  await expect(html).toHaveAttribute('data-platform', process.platform);
+  // Exercise the Windows renderer branch on every background test host.
+  await html.evaluate((element) => {
+    element.setAttribute('data-platform', 'win32');
+    element.setAttribute('data-glass', '');
+    element.setAttribute('data-glass-capable', '');
+  });
+  await setMedia('none', 'no-preference');
+  await page.evaluate(() => window.aveApi.updateSettings({ appearance: { mode: 'dark', glassTint: 40 } }));
+  await expect(slider).toHaveValue('40');
+  await expect.poll(readPaint).toEqual([0, 0, 0, 0.4]);
+
+  await slider.focus();
+  await page.keyboard.down('ArrowRight');
+  await expect.poll(readPaint).toEqual([0, 0, 0, 0.41]);
+  expect(await page.evaluate(async () => (await window.aveApi.getSettings()).appearance.glassTint)).toBe(40);
+  await page.keyboard.up('ArrowRight');
+  await slider.press('Home');
+  await expect.poll(readPaint).toEqual(clear);
+  await expect.poll(() => page.evaluate(async () => (await window.aveApi.getSettings()).appearance.glassTint)).toBe(0);
+  await page.evaluate(() => window.aveApi.updateSettings({ appearance: { glassTint: 40 } }));
+  await expect.poll(readPaint).toEqual([0, 0, 0, 0.4]);
+
+  await page.getByTestId('appearance-mode-light').click();
+  await expect.poll(readPaint).toEqual(clear);
+  await page.getByTestId('appearance-mode-dark').click();
+  await expect.poll(readPaint).toEqual([0, 0, 0, 0.4]);
+
+  await setMedia('none', 'reduce');
+  await expect(slider).toBeDisabled();
+  await expect.poll(readPaint).toEqual(clear);
+  const bodyPaint = await page.locator('body').evaluate((element) => getComputedStyle(element).backgroundColor);
+  expect(normalizeCssColor(bodyPaint)[3]).toBe(1);
+  await setMedia('active', 'no-preference');
+  await expect.poll(readPaint).toEqual(clear);
+  await setMedia('none', 'no-preference');
+  await expect.poll(readPaint).toEqual([0, 0, 0, 0.4]);
+
+  await html.evaluate((element) => element.setAttribute('data-platform', 'darwin'));
+  await expect.poll(readPaint).toEqual(clear);
+  await html.evaluate((element) => {
+    element.setAttribute('data-platform', 'win32');
+    element.removeAttribute('data-glass');
+  });
+  await expect.poll(readPaint).toEqual(clear);
+  await html.evaluate((element) => element.setAttribute('data-glass', ''));
+  await expect.poll(readPaint).toEqual([0, 0, 0, 0.4]);
+  await root.evaluate((element) => element.setAttribute('data-ave-native-branch', ''));
+  await expect.poll(readPaint).toEqual(clear);
 });
 
 test('terminal font preview changes immediately and settings search jumps to its section', async ({ app, mainWindow, t }) => {

@@ -1,17 +1,5 @@
-// @vitest-environment jsdom
-import "../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ok as assertPresent } from "node:assert/strict";
-import { jsx } from "react/jsx-runtime";
-import { act, fireEvent, render } from "@testing-library/react";
 import { DEFAULT_APPEARANCE } from "../../shared/appearance-settings.js";
-import { CHANNELS } from "../../contract/app-contract.js";
-import { MAIN_WINDOW_ROLE_QUERY_KEY } from "../../shared/main-window-role.js";
-import { makeMockAveApi } from "../../../test/renderer/mock-ave-api.js";
-import { SavedToastProvider } from "../../ui/renderer/context/SavedToastContext.js";
-import { AppearanceTab } from "../../ui/renderer/tabs/AppearanceTab.js";
-import { ThemeProvider } from "../../ui/renderer/theme/ThemeProvider.js";
-import type { AppSettings } from "../../ui/renderer/types.js";
 import { release } from "node:os";
 import { resolve } from "node:path";
 import { setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
@@ -35,7 +23,6 @@ const electronMock = vi.hoisted(() => {
     readonly showInactive = vi.fn(() => { this.visible = true; });
     readonly focus = vi.fn();
     readonly setBackgroundColor = vi.fn();
-    readonly contentView = { setBackgroundColor: vi.fn() };
     readonly setVibrancy = vi.fn();
     readonly moveTop = vi.fn();
     readonly restore = vi.fn();
@@ -92,17 +79,16 @@ const electronMock = vi.hoisted(() => {
   }
   const themeListeners = new Set<() => void>();
   const nativeTheme = {
-    prefersReducedTransparency: false, shouldUseDarkColors: false, inForcedColorsMode: false, themeSource: "system",
+    prefersReducedTransparency: false, shouldUseDarkColors: false, themeSource: "system",
     on: vi.fn((_event: string, listener: () => void) => { themeListeners.add(listener); }),
     removeListener: vi.fn((_event: string, listener: () => void) => { themeListeners.delete(listener); }),
   };
-  return { themeListeners, ipcListeners: new Map<string, Listener>(), send: vi.fn<Listener>(), savedAppearance: undefined as unknown, FakeBrowserWindow, nativeTheme, app: { name: "Ave", isPackaged: false, getPath: vi.fn(() => "/tmp/ave-test"), quit: vi.fn() } };
+  return { themeListeners, ipcListeners: new Map<string, Listener>(), savedAppearance: undefined as unknown, FakeBrowserWindow, nativeTheme, app: { name: "Ave", isPackaged: false, getPath: vi.fn(() => "/tmp/ave-test"), quit: vi.fn() } };
 });
 
 vi.mock("electron", () => ({
   app: electronMock.app,
   ipcMain: { on: (channel: string, listener: Listener) => electronMock.ipcListeners.set(channel, listener) },
-  ipcRenderer: { send: electronMock.send },
   BrowserWindow: electronMock.FakeBrowserWindow,
   nativeTheme: electronMock.nativeTheme,
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
@@ -141,33 +127,24 @@ vi.mock("../terminal/pty-manager.js", async (importOriginal) => ({
 const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
 const { BOOTSTRAP_SPLASH_URL } = await import("../bootstrap-splash.js");
-const { applyMainWindowGlassTint, createWindow, getAppWindows, loadMainInterface, rendererIndexUrl, showMainWindow } = await import("../main-window.js");
+const { createWindow, getAppWindows, loadMainInterface, rendererIndexUrl, showMainWindow } = await import("../main-window.js");
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
 const { promptSurfaceResolver } = await import("../../boot/host-runtime.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
-const { appearanceApiSurface } = await import("../../preload/appearance-api-surface.js");
 type FakeWindow = InstanceType<typeof electronMock.FakeBrowserWindow>;
 
 function open(): FakeWindow {
   return createWindow({ showBootstrapSplash: false }) as unknown as FakeWindow;
 }
 
-function appearanceEvent(win: FakeWindow, frameUrl = rendererIndexUrl(), subframe = false) {
+function readAppearance(win: FakeWindow, frameUrl = rendererIndexUrl(), subframe = false): unknown {
   const sender = win.webContents as unknown as { mainFrame: { url: string } };
   sender.mainFrame = { url: frameUrl };
-  return { sender, senderFrame: subframe ? { url: frameUrl } : sender.mainFrame, returnValue: undefined as unknown };
-}
-
-function readAppearance(win: FakeWindow, frameUrl = rendererIndexUrl(), subframe = false): unknown {
-  const event = appearanceEvent(win, frameUrl, subframe);
-  dispatchAppearance(CHANNELS.settings.initialAppearance, event);
-  return event.returnValue;
-}
-
-function dispatchAppearance(channel: unknown, event: ReturnType<typeof appearanceEvent>, ...args: unknown[]): void {
-  const listener = electronMock.ipcListeners.get(String(channel));
+  const event = { sender, senderFrame: subframe ? { url: frameUrl } : sender.mainFrame, returnValue: undefined as unknown };
+  const listener = electronMock.ipcListeners.get("ave:settings:initial-appearance");
   if (!listener) throw new Error("Missing appearance listener");
-  listener(event, ...args);
+  listener(event);
+  return event.returnValue;
 }
 
 describe("main windows", () => {
@@ -208,7 +185,6 @@ describe("main windows", () => {
     appState.releaseDeferredGitMarketplaceLink();
     appState.takePendingGitMarketplaceLink();
     electronMock.savedAppearance = undefined;
-    electronMock.nativeTheme.shouldUseDarkColors = false;
     electronMock.themeListeners.clear();
     electronMock.app.quit.mockClear();
   });
@@ -357,21 +333,6 @@ describe("main windows", () => {
     }
   });
 
-  it("keeps the content view clear on macOS through tint and theme changes", () => {
-    const platform = process.platform;
-    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
-    try {
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      const win = open();
-      applyMainWindowGlassTint(80);
-      for (const listener of electronMock.themeListeners) listener();
-      expect(win.contentView.setBackgroundColor).not.toHaveBeenCalled();
-      win.emit("closed");
-    } finally {
-      Object.defineProperty(process, "platform", { value: platform, configurable: true });
-    }
-  });
-
   describe("on Windows", () => {
     const realPlatform = process.platform;
     function asWindows(release: string): void {
@@ -379,11 +340,9 @@ describe("main windows", () => {
       osRelease.value = release;
     }
     afterEach(() => {
-      vi.useRealTimers();
       Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
       osRelease.value = null;
       electronMock.nativeTheme.prefersReducedTransparency = false;
-      electronMock.nativeTheme.inForcedColorsMode = false;
     });
 
     it("draws Mica from Windows 11 22H2 (build 22621) and tells the renderer", () => {
@@ -392,238 +351,22 @@ describe("main windows", () => {
       expect(win.options).toMatchObject({ backgroundMaterial: "mica", backgroundColor: "#00000000", frame: false });
       expect(win.options).not.toHaveProperty("vibrancy");
       expect(win.options).not.toHaveProperty("transparent");
-      expect(win.options).not.toHaveProperty("titleBarOverlay");
       expect(readAppearance(win)).toMatchObject({ ok: true, glass: "on" });
-    });
-
-    it("uses the default tint on dark startup and follows native theme changes", () => {
-      asWindows("10.0.22621");
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      const win = open();
-      expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#66000000");
-
-      const updateTheme = (dark: boolean, reduced = false) => {
-        electronMock.nativeTheme.shouldUseDarkColors = dark;
-        electronMock.nativeTheme.prefersReducedTransparency = reduced;
-        for (const listener of electronMock.themeListeners) listener();
-      };
-      updateTheme(false);
-      expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#00000000");
-      updateTheme(true);
-      expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#66000000");
-      updateTheme(true, true);
-      expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#00000000");
-      updateTheme(true);
-      expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#66000000");
-
-      win.emit("closed");
-      expect(electronMock.themeListeners.size).toBe(0);
-      updateTheme(false);
-      applyMainWindowGlassTint(0);
-      expect(win.contentView.setBackgroundColor).toHaveBeenCalledTimes(5);
-    });
-
-    it("uses saved and live tint values on every Mica window", () => {
-      asWindows("10.0.22621");
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      electronMock.savedAppearance = { ...DEFAULT_APPEARANCE, glassTint: 20 };
-      const windows = [open(), open()];
-      for (const win of windows) expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#33000000");
-
-      applyMainWindowGlassTint(60);
-      for (const win of windows) expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#99000000");
-
-      applyMainWindowGlassTint(0);
-      for (const win of windows) expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#00000000");
-    });
-
-    it("clears the wash on forced-colors startup and restores it when the contrast theme is turned off", () => {
-      asWindows("10.0.22621");
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      electronMock.nativeTheme.inForcedColorsMode = true;
-      const win = open();
-      expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#00000000");
-      for (const forced of [false, true, false]) {
-        electronMock.nativeTheme.inForcedColorsMode = forced;
-        for (const listener of electronMock.themeListeners) listener();
-        expect(win.contentView.setBackgroundColor).toHaveBeenLastCalledWith(forced ? "#00000000" : "#66000000");
-      }
-    });
-
-    it("refuses tint previews from foreign windows, subframes, other documents and invalid alpha values", () => {
-      asWindows("10.0.22621");
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      const win = open();
-      const foreign = new electronMock.FakeBrowserWindow({});
-      const channel = CHANNELS.settings.previewGlassTint;
-      for (const event of [
-        appearanceEvent(foreign),
-        appearanceEvent(win, rendererIndexUrl(), true),
-        appearanceEvent(win, BOOTSTRAP_SPLASH_URL),
-        appearanceEvent(win, "https://example.test/"),
-      ]) dispatchAppearance(channel, event, 0);
-      for (const alpha of [undefined, "0", -1, 1.01, Infinity, NaN]) {
-        dispatchAppearance(channel, appearanceEvent(win), alpha);
-      }
-      expect(win.contentView.setBackgroundColor).toHaveBeenCalledExactlyOnceWith("#66000000");
-    });
-
-    it("paints at most once per interval per window using the last preview received", () => {
-      asWindows("10.0.22621");
-      vi.useFakeTimers();
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      const first = open();
-      const second = open();
-      const channel = CHANNELS.settings.previewGlassTint;
-      const firstEvent = appearanceEvent(first);
-      const firstPaint = first.contentView.setBackgroundColor;
-      const secondPaint = second.contentView.setBackgroundColor;
-      firstPaint.mockClear();
-      secondPaint.mockClear();
-
-      for (const alpha of [0.1, 0.2, null, 0.6]) dispatchAppearance(channel, firstEvent, alpha);
-      dispatchAppearance(channel, appearanceEvent(second), 0.8);
-      vi.advanceTimersByTime(15);
-      dispatchAppearance(channel, firstEvent, 0.5);
-      expect(firstPaint).not.toHaveBeenCalled();
-      expect(secondPaint).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      expect(firstPaint).toHaveBeenCalledExactlyOnceWith("#80000000");
-      expect(secondPaint).toHaveBeenCalledExactlyOnceWith("#cc000000");
-
-      for (const alpha of [0.2, 0.4, 0.6]) dispatchAppearance(channel, firstEvent, alpha);
-      vi.advanceTimersByTime(15);
-      expect(firstPaint).toHaveBeenCalledTimes(1);
-      vi.advanceTimersByTime(1);
-      expect(firstPaint.mock.calls).toEqual([["#80000000"], ["#99000000"]]);
-      expect(secondPaint).toHaveBeenCalledTimes(1);
-    });
-
-    it.each(["cancel", "commit", "did-navigate", "render-process-gone"])("discards a queued preview on %s", (action) => {
-      asWindows("10.0.22621");
-      vi.useFakeTimers();
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      const win = open();
-      const event = appearanceEvent(win);
-      const channel = CHANNELS.settings.previewGlassTint;
-      const paint = win.contentView.setBackgroundColor;
-      dispatchAppearance(channel, event, 0.2);
-      vi.advanceTimersByTime(16);
-      expect(paint).toHaveBeenLastCalledWith("#33000000");
-      paint.mockClear();
-      dispatchAppearance(channel, event, 0.8);
-
-      if (action === "cancel") dispatchAppearance(channel, event, null);
-      else if (action === "commit") applyMainWindowGlassTint(60);
-      else for (const listener of win.contentsListeners.get(action) ?? []) listener();
-
-      vi.advanceTimersByTime(32);
-      expect(paint).toHaveBeenCalledExactlyOnceWith(action === "commit" ? "#99000000" : "#66000000");
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it("clears the pending preview timer when its window closes", () => {
-      asWindows("10.0.22621");
-      vi.useFakeTimers();
-      const win = open();
-      const paint = win.contentView.setBackgroundColor;
-      dispatchAppearance(CHANNELS.settings.previewGlassTint, appearanceEvent(win), 0.8);
-      expect(vi.getTimerCount()).toBe(1);
-      appState.setTray(null);
-      expect(win.close()).toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-      vi.advanceTimersByTime(16);
-      expect(paint).toHaveBeenCalledExactlyOnceWith("#00000000");
-    });
-
-    it("coalesces slider previews in the owner and applies a saved tint in both windows", async () => {
-      asWindows("10.0.22621");
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      electronMock.nativeTheme.shouldUseDarkColors = true;
-      const first = open();
-      const owner = open();
-      const ownerEvent = appearanceEvent(owner, `${rendererIndexUrl()}?${MAIN_WINDOW_ROLE_QUERY_KEY}=secondary`);
-      electronMock.send.mockImplementation((channel, ...args) => dispatchAppearance(channel, ownerEvent, ...args));
-      const initial = { ...DEFAULT_APPEARANCE, mode: "dark" } as const;
-      const { api } = makeMockAveApi({ settings: { appearance: initial } });
-      const updateSettings = api.updateSettings.getMockImplementation();
-      assertPresent(updateSettings);
-      api.updateSettings.mockImplementation(async (patch) => {
-        const result = await updateSettings(patch);
-        applyMainWindowGlassTint((result as AppSettings).appearance.glassTint);
-        return result;
-      });
-      const rendererApi = { ...api, previewGlassTint: appearanceApiSurface.previewGlassTint };
-      vi.stubGlobal("aveApi", rendererApi);
-      const root = document.documentElement;
-      root.setAttribute("data-glass-capable", "");
-      root.setAttribute("data-glass", "");
-      const frames: FrameRequestCallback[] = [];
-      const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
-      const runFrame = () => act(() => {
-        expect(frames).toHaveLength(1);
-        const callback = frames.shift();
-        assertPresent(callback);
-        callback(0);
-        vi.advanceTimersByTime(16);
-      });
-      try {
-        const view = render(jsx(SavedToastProvider, { value: () => {}, children:
-          jsx(ThemeProvider, { api: rendererApi, initialAppearance: initial, children: jsx(AppearanceTab, {}) }),
-        }));
-        const slider = view.getByRole("slider");
-        fireEvent.change(slider, { target: { value: "20" } });
-        fireEvent.change(slider, { target: { value: "0" } });
-        expect(root.style.getPropertyValue("--glass-tint-alpha")).toBe("0");
-        expect(api.updateSettings).not.toHaveBeenCalled();
-        expect(owner.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#66000000");
-        runFrame();
-        expect(owner.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#00000000");
-        expect(first.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#66000000");
-
-        fireEvent.pointerCancel(slider);
-        runFrame();
-        expect(root.style.getPropertyValue("--glass-tint-alpha")).toBe("0.4");
-        expect(owner.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#66000000");
-
-        fireEvent.change(slider, { target: { value: "60" } });
-        runFrame();
-        expect(root.style.getPropertyValue("--glass-tint-alpha")).toBe("0.6");
-        expect(owner.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#99000000");
-        expect(first.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#66000000");
-        await act(async () => { fireEvent.pointerUp(slider); });
-        runFrame();
-        expect(api.updateSettings).toHaveBeenCalledExactlyOnceWith({ appearance: { glassTint: 60 } });
-        expect(first.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#99000000");
-        expect(owner.contentView.setBackgroundColor).toHaveBeenLastCalledWith("#99000000");
-      } finally {
-        root.removeAttribute("data-glass-capable");
-        root.removeAttribute("data-glass");
-        requestFrame.mockRestore();
-        electronMock.send.mockReset();
-        vi.unstubAllGlobals();
-      }
     });
 
     it("stays opaque but offers the tint control when reduce transparency is on at creation", () => {
       asWindows("10.0.22621");
-      electronMock.nativeTheme.shouldUseDarkColors = true;
       electronMock.nativeTheme.prefersReducedTransparency = true;
       const win = open();
       expect(win.options).not.toHaveProperty("backgroundMaterial");
       expect(readAppearance(win)).toMatchObject({ ok: true, glass: "reduced" });
-      expect(win.contentView.setBackgroundColor).not.toHaveBeenCalled();
-      expect(electronMock.themeListeners.size).toBe(0);
     });
 
     it("stays opaque with no tint control before 22H2", () => {
       asWindows("10.0.19045");
-      electronMock.nativeTheme.shouldUseDarkColors = true;
       const win = open();
       expect(win.options).not.toHaveProperty("backgroundMaterial");
       expect(readAppearance(win)).toMatchObject({ ok: true, glass: "unsupported" });
-      expect(win.contentView.setBackgroundColor).not.toHaveBeenCalled();
-      expect(electronMock.themeListeners.size).toBe(0);
     });
   });
 

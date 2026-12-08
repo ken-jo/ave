@@ -35,7 +35,6 @@ import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootst
 import { createAppBeforeQuitHandler, registerShutdownHook } from "./main/app-shutdown.js";
 import type { AppServices } from "./boot/types.js";
 import {
-  applyMainWindowGlassTint,
   createWindow,
   getAppWindows,
   loadMainInterface,
@@ -230,7 +229,6 @@ async function main() {
     const appearance = services.settingsService.get("appearance");
     syncNativeThemeSource(appearance.mode);
     applyAppZoomLevel(appearance.zoomLevel);
-    applyMainWindowGlassTint(appearance.glassTint);
   });
   // Menu accelerators follow the user's shortcut bindings, so a rebind rebuilds the application and tray menus.
   services.settingsService.onChanged("shortcuts", () => {

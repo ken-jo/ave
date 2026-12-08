@@ -188,6 +188,7 @@ describe("preload — plugin webview asset URLs", () => {
     vi.stubGlobal("document", { documentElement: root, defaultView: null });
     try {
       applyInitialAppearance({ appearance: DEFAULT_APPEARANCE, glass });
+      expect(attributes.get("data-platform")).toBe(process.platform);
       expect(attributes.has("data-glass")).toBe(drawn);
       expect(attributes.has("data-glass-capable")).toBe(capable);
     } finally {

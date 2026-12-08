@@ -3,7 +3,7 @@ import { requirePersistedResult } from "../hooks/use-settings-persistence.js";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AveApi } from "../types.js";
-import { DEFAULT_APPEARANCE, glassTintAlpha, isGlassTint, type AppearanceSettings, type AppearanceMode, type AppearancePersistenceResult } from "../../../shared/appearance-settings.js";
+import { DEFAULT_APPEARANCE, isGlassTint, type AppearanceSettings, type AppearanceMode, type AppearancePersistenceResult } from "../../../shared/appearance-settings.js";
 import { applyAppearance, resolveAppearanceScheme, resolveTheme } from "./resolve-theme.js";
 import { requireScheme } from "./schemes/index.js";
 import { schemeToHostTokens } from "./host-theme-tokens.js";
@@ -18,7 +18,7 @@ declare global {
 }
 
 export interface ThemeProviderProps {
-  api?: Pick<AveApi, "getSettings" | "onSettingsUpdated" | "notifyPluginTheme" | "updateSettings" | "previewGlassTint">;
+  api?: Pick<AveApi, "getSettings" | "onSettingsUpdated" | "notifyPluginTheme" | "updateSettings">;
   initialAppearance?: AppearanceSettings;
   children: ReactNode;
 }
@@ -34,8 +34,6 @@ export function ThemeProvider({ api, initialAppearance, children }: ThemeProvide
   const pendingKeysRef = useRef(new Set<keyof AppearanceSettings>());
   const savedRevisionsRef = useRef<Partial<Record<keyof AppearanceSettings, number>>>({});
   const appearanceRef = useRef(appearance);
-  const previewFrameRef = useRef<number | null>(null);
-  const previewAlphaRef = useRef<number | null>(null);
   appearanceRef.current = appearance;
   const applyAuthoritative = useCallback(() => {
     const next = { ...authoritativeRef.current };
@@ -145,34 +143,14 @@ export function ThemeProvider({ api, initialAppearance, children }: ThemeProvide
     }
     return update(shell === "dark" ? { darkScheme: id as AppearanceSettings["darkScheme"] } : { lightScheme: id as AppearanceSettings["lightScheme"] });
   }, [update]);
-  const queuePreview = useCallback((alpha: number | null) => {
-    if (!api) return;
-    previewAlphaRef.current = alpha;
-    if (previewFrameRef.current !== null) return;
-    previewFrameRef.current = requestAnimationFrame(() => {
-      previewFrameRef.current = null;
-      api.previewGlassTint(previewAlphaRef.current);
-    });
-  }, [api]);
   const setGlassTint = useCallback(async (tint: number, persist: boolean): Promise<AppearancePersistenceResult> => {
     if (!isGlassTint(tint)) { setPersistenceError(t("useSettingsOrchestration.saveFailed")); return { ok: false }; }
-    const pending = update({ glassTint: tint }, persist);
-    const revision = editRevisionsRef.current.glassTint;
-    if (!persist) queuePreview(glassTintAlpha(tint));
-    const result = await pending;
-    if (persist && editRevisionsRef.current.glassTint === revision) queuePreview(null);
-    return result;
-  }, [queuePreview, update]);
-  const cancelGlassTintPreview = useCallback(() => {
-    editRevisionsRef.current.glassTint = (editRevisionsRef.current.glassTint ?? 0) + 1;
-    pendingKeysRef.current.delete("glassTint");
-    applyAuthoritative();
-    queuePreview(null);
-  }, [applyAuthoritative, queuePreview]);
+    return update({ glassTint: tint }, persist);
+  }, [update]);
   const value = useMemo<ThemeContextValue>(() => ({
     appearance, mode: appearance.mode, darkScheme: appearance.darkScheme, lightScheme: appearance.lightScheme,
-    setMode, setScheme, setGlassTint, cancelGlassTintPreview, persistenceError, resolved: scheme.shell, scheme, appliedTheme: applied.theme, appliedRevision: applied.revision,
-  }), [appearance, setMode, setScheme, setGlassTint, cancelGlassTintPreview, persistenceError, scheme, applied]);
+    setMode, setScheme, setGlassTint, persistenceError, resolved: scheme.shell, scheme, appliedTheme: applied.theme, appliedRevision: applied.revision,
+  }), [appearance, setMode, setScheme, setGlassTint, persistenceError, scheme, applied]);
   const hostAppearance = useMemo(() => ({
     shell: applied.theme.shell,
     tokens: hostTokens,

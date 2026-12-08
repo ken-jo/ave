@@ -64,6 +64,7 @@ export function applyInitialAppearance(initial: InitialWindowAppearance | null):
   if (!initial || typeof document === "undefined") return;
   const apply = () => {
     applyAppearance(initial.appearance);
+    document.documentElement.setAttribute("data-platform", process.platform);
     // `data-glass` (material drawn) and `data-glass-capable` (this OS has one; the tint control is offered) are set once, here, and never by
     // applyAppearance: a scheme switch must not clear them.
     if (initial.glass === "on") document.documentElement.setAttribute("data-glass", "");
