@@ -14,6 +14,7 @@ import { NoticeLiveRegion, StatusBar, type StatusBarProps } from "./StatusBar.js
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
+import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
@@ -54,6 +55,9 @@ export interface ChatComposerDockProps {
   queuePaused?: boolean;
   onQueueResume?: () => void;
   onMessageQueueSendNow: (item: MessageQueueItem) => void;
+  /** Main chat: what Enter does while a turn runs, and the opposite action (Alt+Enter). */
+  busyEnterMode?: "steer" | "queue";
+  onSendOtherMode?: () => void;
   question: string;
   /** Prompts typed earlier in this session, oldest first (Up-arrow recall). */
   promptHistory?: readonly string[];
@@ -262,6 +266,8 @@ export function ChatComposerDock({
   queuePaused,
   onQueueResume,
   onMessageQueueSendNow,
+  busyEnterMode,
+  onSendOtherMode,
   question,
   promptHistory,
   statusBar,
@@ -468,6 +474,7 @@ export function ChatComposerDock({
           placeholder={computeComposerPlaceholder({
             hasApiKey,
             streaming,
+            ...(onSendOtherMode ? { busyEnterMode } : {}),
             awaitingApproval: pendingApprovals.length > 0,
             suggestedReplies,
             subscriptionUnavailable: runtimeUnavailable,
@@ -483,6 +490,13 @@ export function ChatComposerDock({
           >
             {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
           </div>
+        ) : null}
+        {streaming && busyEnterMode && onSendOtherMode ? (
+          <BusyEnterModeRow
+            mode={busyEnterMode}
+            onSendOtherMode={onSendOtherMode}
+            disabled={composerSendDisabled || question.trim().length === 0}
+          />
         ) : null}
         <InputActionBar
           statusSlot={
@@ -537,6 +551,9 @@ export function ChatComposerDock({
             composerSendDisabled || (question.trim().length === 0 && attachments.length === 0)
           }
           onSend={onBottomSend}
+          busySendLabel={busyEnterMode && onSendOtherMode
+            ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria", { shortcut: "Enter" })
+            : undefined}
           isStopDisabled={pendingApprovals.length > 0}
           onCancel={() => {
             // ESC handler 와 동일: 큐를 inject + abort (멈춤 X, 입력으로 inject).

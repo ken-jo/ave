@@ -2107,6 +2107,14 @@ export const en = {
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "Please set up your API key first...",
   "composerPlaceholder.streamingHint": "Will be added to the message queue (interrupt immediately with {shortcut})",
+  "composerPlaceholder.streamingSteerHint": "Enter steers this response · {otherShortcut} sends after it · {shortcut} interrupts",
+  "composerPlaceholder.streamingQueueHint": "Enter sends after this response · {otherShortcut} steers it now · {shortcut} interrupts",
+  "composerBusyEnter.enterSteers": "Enter steers the current response",
+  "composerBusyEnter.enterQueues": "Enter sends after the response ends",
+  "composerBusyEnter.steerAction": "Steer now",
+  "composerBusyEnter.queueAction": "Send after",
+  "composerBusyEnter.steerActionAria": "Steer the current response now ({shortcut})",
+  "composerBusyEnter.queueActionAria": "Send after the response ends ({shortcut})",
   "composerPlaceholder.approvalHeldHint": "Messages wait until you answer the approval card",
   "composerPlaceholder.defaultHint": "typing, {pasteModifier}+V, /",
 

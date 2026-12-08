@@ -648,6 +648,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   const {
     store: messageQueueStore,
     handleComposerSend,
+    sendOtherMode,
     sendNow: handleMessageQueueSendNow,
     flush: flushQueueAsUserMessage,
     held: queueHeld,
@@ -962,6 +963,8 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         queuePaused={queuePaused}
         onQueueResume={resumeQueue}
         onMessageQueueSendNow={handleMessageQueueSendNow}
+        busyEnterMode={busyEnterMode ?? "steer"}
+        onSendOtherMode={sendOtherMode}
         question={question}
         promptHistory={promptHistory}
         statusBar={statusBar}

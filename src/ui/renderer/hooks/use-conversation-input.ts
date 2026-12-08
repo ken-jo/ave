@@ -241,6 +241,7 @@ export function useConversationInput({
     held,
     paused: state?.snapshot.paused === true,
     handleComposerSend,
+    sendOtherMode: submitOtherMode,
     sendNow: (row: MessageQueueItem) => interrupt([row.id]),
     flush: () => interrupt(pending.map(row => row.id)),
     clear: () => { void mutate({ kind: "clear" }); },

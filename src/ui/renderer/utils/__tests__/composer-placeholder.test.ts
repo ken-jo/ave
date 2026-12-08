@@ -52,6 +52,14 @@ describe("computeComposerPlaceholder", () => {
     ).toBe("메시지 큐에 추가됩니다 (즉시 인터럽트는 Ctrl+Enter)");
   });
 
+  it("names what Enter does and the opposite shortcut in main chat", () => {
+    expect(computeComposerPlaceholder({ hasApiKey: true, streaming: true, suggestedReplies: EMPTY, busyEnterMode: "steer" }))
+      .toBe("Enter: 응답에 바로 반영 · Alt+Enter: 끝난 뒤 보내기 · Ctrl+Enter: 중단하고 보내기");
+    setPlatform(true);
+    expect(computeComposerPlaceholder({ hasApiKey: true, streaming: true, suggestedReplies: EMPTY, busyEnterMode: "queue" }))
+      .toMatch(/^Enter: 끝난 뒤 보내기 · ⌥Enter: 응답에 바로 반영 · /);
+  });
+
   it("승인 카드가 composer 를 덮으면 큐 안내 대신 승인 대기 안내", () => {
     expect(
       computeComposerPlaceholder({

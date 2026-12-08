@@ -21,6 +21,8 @@ export function computeComposerPlaceholder(opts: {
   suggestedReplies?: SuggestedRepliesSnapshot;
   subscriptionPending?: boolean;
   subscriptionUnavailable?: boolean;
+  /** Set where Alt+Enter sends with the other mode (main chat). */
+  busyEnterMode?: "steer" | "queue";
 }): string {
   if (opts.subscriptionPending) return t("subscriptionProvidersSection.statusChecking");
   if (opts.subscriptionUnavailable) return t("formatIpcError.subscriptionChatUnavailable");
@@ -29,6 +31,12 @@ export function computeComposerPlaceholder(opts: {
     return "";
   }
   if (opts.awaitingApproval) return t("composerPlaceholder.approvalHeldHint");
+  if (opts.streaming && opts.busyEnterMode) {
+    return t(opts.busyEnterMode === "steer" ? "composerPlaceholder.streamingSteerHint" : "composerPlaceholder.streamingQueueHint", {
+      otherShortcut: busyEnterOtherShortcutLabel(),
+      shortcut: shortcutHint("composer.sendNow") ?? "",
+    });
+  }
   if (opts.streaming) return t("composerPlaceholder.streamingHint", { shortcut: shortcutHint("composer.sendNow") ?? "" });
   // Choose the paste modifier by platform, not locale; substitute it into one translatable sentence.
   return t("composerPlaceholder.defaultHint", {

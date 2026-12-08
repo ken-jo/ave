@@ -2109,6 +2109,14 @@ export const ko: Record<MessageCatalogKey, string> = {
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "API 키를 먼저 설정해 주세요...",
   "composerPlaceholder.streamingHint": "메시지 큐에 추가됩니다 (즉시 인터럽트는 {shortcut})",
+  "composerPlaceholder.streamingSteerHint": "Enter: 응답에 바로 반영 · {otherShortcut}: 끝난 뒤 보내기 · {shortcut}: 중단하고 보내기",
+  "composerPlaceholder.streamingQueueHint": "Enter: 끝난 뒤 보내기 · {otherShortcut}: 응답에 바로 반영 · {shortcut}: 중단하고 보내기",
+  "composerBusyEnter.enterSteers": "Enter: 진행 중인 응답에 바로 반영",
+  "composerBusyEnter.enterQueues": "Enter: 응답이 끝난 뒤 보내기",
+  "composerBusyEnter.steerAction": "지금 반영",
+  "composerBusyEnter.queueAction": "끝난 뒤 보내기",
+  "composerBusyEnter.steerActionAria": "진행 중인 응답에 지금 반영 ({shortcut})",
+  "composerBusyEnter.queueActionAria": "응답이 끝난 뒤 보내기 ({shortcut})",
   "composerPlaceholder.approvalHeldHint": "승인 카드에 답할 때까지 메시지는 대기합니다",
   "composerPlaceholder.defaultHint": "typing, {pasteModifier}+V, /",
 
