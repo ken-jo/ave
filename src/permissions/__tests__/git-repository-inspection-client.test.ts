@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setEnvironmentData, Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIXTURE_ANCESTOR_STATS_KEY } from "../../__tests__/support/fixture-ancestor-stat-snapshot.js";
+import { admittedGitFixtureEntries } from "../../__tests__/support/admitted-git-fixture-entries.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { buildMainBoundaryBundle, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { configureHostResources, type HostResources } from "../../main/host-resources.js";
@@ -63,7 +64,7 @@ function standInWorker(behaviour: string): string {
 
 async function inspectInBothThreads(path: string) {
   const expected = inspectGitRepository(path);
-  const actual = await client.inspectGitRepositoryAsync(path);
+  const actual = await client.inspectGitRepositoryAsync(path, async ({ commonDirectory }) => admittedGitFixtureEntries(commonDirectory));
   return { actual, expected };
 }
 
@@ -126,6 +127,30 @@ describe("repository inspection worker", () => {
       expect(expected).not.toBeNull();
       expect(actual).not.toBeNull();
     }
+    expect(actual).toEqual(expected);
+  });
+
+  it("returns both pinned git directories for a linked checkout", async () => {
+    const checkout = join(root, "linked");
+    const commonDirectory = join(cwd, ".git");
+    const gitDirectory = join(commonDirectory, "worktrees", "linked");
+    mkdirSync(checkout);
+    mkdirSync(gitDirectory, { recursive: true });
+    writeFileSync(join(checkout, ".git"), `gitdir: ${gitDirectory}\n`);
+    writeFileSync(join(gitDirectory, "gitdir"), `${join(checkout, ".git")}\n`);
+    writeFileSync(join(gitDirectory, "commondir"), "../..\n");
+    writeFileSync(join(gitDirectory, "HEAD"), "ref: refs/heads/main\n");
+    const sent = vi.spyOn(Worker.prototype, "postMessage");
+    const denyCommon = vi.fn(async () => undefined);
+    try {
+      expect(await client.inspectGitRepositoryAsync(checkout, denyCommon)).toBeNull();
+      expect(denyCommon).toHaveBeenCalledExactlyOnceWith({ commonDirectory, workTree: checkout });
+      expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: checkout, approvedCommon: null }));
+    } finally {
+      sent.mockRestore();
+    }
+    const { actual, expected } = await inspectInBothThreads(checkout);
+    expect(expected).toMatchObject({ gitDirectory, commonDirectory, hasWorktreeAdministration: true });
     expect(actual).toEqual(expected);
   });
 
@@ -234,7 +259,7 @@ describe("repository inspection worker", () => {
     try {
       const failure = await new Promise<unknown>((settle) => {
         worker.once("error", settle);
-        worker.once("online", () => worker.postMessage({ id: 0, cwd }));
+        worker.once("online", () => worker.postMessage({ id: 0, cwd, approvedCommon: null }));
         worker.once("message", (reply) => settle(reply));
       });
       expect(failure).toBeInstanceOf(Error);

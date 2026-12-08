@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { AuthorizeGitCommonDirectory } from "../../permissions/rules/git-repository-inspection-client.js";
 
 /**
  * Test double for git-repository-inspection-client.js: the same synchronous inspection,
@@ -8,6 +9,13 @@ import { vi } from "vitest";
 export async function inProcessRepositoryInspectionModule() {
   const { inspectGitRepository } = await import("../../permissions/rules/git-repository-inputs.js");
   return {
-    inspectGitRepositoryAsync: vi.fn(async (cwd: string) => inspectGitRepository(cwd)),
+    inspectGitRepositoryAsync: vi.fn(async (cwd: string, authorizeCommon?: AuthorizeGitCommonDirectory) => {
+      const result = inspectGitRepository(cwd, null);
+      if (result === null || "stateFingerprint" in result) return result;
+      const entries = await authorizeCommon?.(result);
+      if (!entries) return null;
+      const checked = inspectGitRepository(cwd, { ...result, entries });
+      return checked !== null && "stateFingerprint" in checked ? checked : null;
+    }),
   };
 }

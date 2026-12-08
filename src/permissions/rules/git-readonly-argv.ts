@@ -113,6 +113,18 @@ function differenceOperands(args: readonly string[]) {
   return { outputs, revisions, range };
 }
 
+export function isStageWorktreeGitRead(argv: readonly string[]): boolean {
+  if (argv[0] !== "git") return false;
+  if (argv[1] === "diff" && argv[2] === "--name-status") {
+    const operands = differenceOperands(argv.slice(2));
+    return operands !== null && !operands.range && operands.revisions.length === 2
+      && operands.outputs.size === 1 && operands.outputs.has("--name-status");
+  }
+  return argv.length === 2 && argv[1] === "status"
+    || argv.length === 4 && argv[1] === "show" && argv[2] === "--no-patch" && argv[3] === "HEAD"
+    || argv.length === 4 && argv[1] === "log" && argv[2] === "-n" && argv[3] === "3";
+}
+
 function differenceArguments(args: readonly string[]): readonly string[] | null {
   const operands = differenceOperands(args);
   if (operands === null) return null;
@@ -124,6 +136,9 @@ function differenceArguments(args: readonly string[]): readonly string[] | null 
   // The range form needs native merge-base semantics for three-dot comparisons.
   const command = range ? ["diff"] : ["diff-tree", "-r", "--no-commit-id", "--abbrev"];
   const [, rightRevision = rightOperand.value] = rightOperand.value.split(/\.{2,3}/);
+  // Verified repositories use the default object format. Native range parsing can prefer
+  // a commit while attribute lookup interprets the same short ID as an ambiguous tree-ish.
+  if (range && /^[a-f0-9]{4,39}$/i.test(rightRevision)) return null;
   return [`--attr-source=${rightRevision}`, ...command, ...DIFF_ARGUMENTS, ...outputs, ...revisions.map(revision => revision.value), "--"];
 }
 
@@ -244,7 +259,7 @@ export function gitReadOnlyGlobalArguments(hooksPath: string): readonly string[]
 /** Repository identity is supplied only by the host's metadata inspection. */
 export function gitReadOnlyEnvironment(
   base: Readonly<Record<string, string>>,
-  repository: { readonly gitDirectory: string; readonly workTree: string; readonly referenceBackend: "files" },
+  repository: { readonly gitDirectory: string; readonly commonDirectory?: string; readonly workTree: string; readonly referenceBackend: "files" },
   indexFile: string,
 ): Record<string, string> {
   const environment: Record<string, string> = {};
@@ -253,6 +268,7 @@ export function gitReadOnlyEnvironment(
   }
   return Object.assign(environment, {
     GIT_DIR: repository.gitDirectory,
+    GIT_COMMON_DIR: repository.commonDirectory ?? repository.gitDirectory,
     GIT_WORK_TREE: repository.workTree,
     GIT_CEILING_DIRECTORIES: repository.workTree,
     GIT_DISCOVERY_ACROSS_FILESYSTEM: "0",

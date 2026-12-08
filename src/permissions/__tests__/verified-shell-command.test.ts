@@ -28,6 +28,7 @@ vi.mock("node:child_process", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("../../shared/host-git-executable.js", { spy: true });
+vi.mock("../rules/verified-read-inputs.js", { spy: true });
 vi.mock("../rules/windows-installation-proof-client.js", () => ({ provenWindowsInstallation: vi.fn(async () => null) }));
 vi.mock("../../shared/powershell-startup-policy.js", () => ({ isPowerShellStartupPinned: () => true, POWERSHELL_STARTUP_UNPROVEN_REASON: "startup is unproven" }));
 type ExecFileCallback = (error: Error | null, stdout: string, stderr: string) => void;
@@ -356,7 +357,7 @@ describe("asynchronous Git lookup", () => {
     const { TOOL_TIMEOUT_POLICY } = await import("../../shared/tool-timeout-policy.js");
     expect(childProcess.execFile).toHaveBeenCalledWith("/verified-options/git", ["--version"], expect.objectContaining({
       encoding: "utf8", cwd: dirname("/verified-options/git"), timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, maxBuffer: 4096,
-      env: expect.objectContaining({ LANG: "C", LC_ALL: "C", GIT_INDEX_FILE: join(dirname("/verified-options/git"), ".ave-readonly-index") }),
+      env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
     }), expect.any(Function));
   });
 

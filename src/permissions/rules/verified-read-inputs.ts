@@ -5,6 +5,7 @@ import { lstat, open, opendir, readlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { verifiedFileIdentity } from "../../shared/verified-file-identity.js";
 import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../../shared/windows-drive-type.js";
 import { createPermissionPathEvidence } from "../sensitive-paths.js";
@@ -25,6 +26,7 @@ interface ReadEntry { physical: string; stat?: BigIntStats }
 export interface VerifiedReadInputs {
   readonly cwd: ShellWorkingDirectoryIdentity;
   readonly fingerprint: string;
+  readonly admittedEntries?: ReadonlyMap<string, string>;
 }
 
 export interface VerifiedReadPath {
@@ -150,7 +152,7 @@ function isLocal(path: string, mounts: readonly Mount[]): boolean {
 
 /** Bound the known local read before opening directory entries or letting the native recipe reach them. */
 export async function inspectVerifiedReadInputs(cwd: string, targets: readonly VerifiedReadTarget[], canRead?: VerifyReadPaths,
-  callerSignal?: AbortSignal, skipRootGitMetadata = false): Promise<VerifiedReadInputs | undefined> {
+  callerSignal?: AbortSignal, skipRootGitMetadata = false, captureEntries = false): Promise<VerifiedReadInputs | undefined> {
   const budget = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.verifiedReadInspectionMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, budget]) : budget;
   try {
@@ -165,6 +167,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
       }) && (canRead?.(paths) ?? true));
 
     const signatures = new Map<string, string>();
+    const admittedEntries = captureEntries ? new Map<string, string>() : undefined;
     const statPath = async (path: string): Promise<BigIntStats | undefined> => {
       signal?.throwIfAborted();
       if (!filesystem.local(path)) throw new Error("Verified read requires a local filesystem");
@@ -200,6 +203,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     const remember = (lexical: string, entry: ReadEntry): void => {
       if (signatures.size >= MAX_READ_ENTRIES) throw new Error("Verified read exceeds its admitted inputs");
       const stat = entry.stat;
+      if (stat !== undefined) admittedEntries?.set(entry.physical, verifiedFileIdentity(stat));
       signatures.set(lexical, JSON.stringify([entry.physical, stat === undefined ? null :
         [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)]));
     };
@@ -303,7 +307,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     }
     signal.throwIfAborted();
     const fingerprint = createHash("sha256").update(JSON.stringify([...signatures].sort())).digest("hex");
-    return { cwd: identity, fingerprint };
+    return { cwd: identity, fingerprint, ...(admittedEntries === undefined ? {} : { admittedEntries }) };
   } catch {
     return undefined;
   }
