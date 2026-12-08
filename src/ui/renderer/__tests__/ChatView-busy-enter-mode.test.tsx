@@ -5,6 +5,7 @@ import { renderApp } from "../../../../test/renderer/render-app.js";
 import { MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
 import { chatSidePanelLauncherTestId, TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 
+import { deferred } from "../../../__tests__/support/deferred.js";
 import type { AveApi } from "../types.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
 
@@ -89,8 +90,8 @@ describe("main chat busy Enter mode", () => {
     const app = await renderBusyChat("queue");
     const add = app.api.chatQueueInput.getMockImplementation();
     if (!add) throw new Error("Missing queue fixture");
-    const refused = Promise.withResolvers<void>();
-    const accepted = Promise.withResolvers<void>();
+    const refused = deferred<void>();
+    const accepted = deferred<void>();
     app.api.chatQueueInput.mockImplementation(async command => {
       if (command.kind === "add" && command.text === "first draft") {
         await refused.promise;

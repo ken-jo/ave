@@ -2936,8 +2936,9 @@ describe("host input queue through the main chat adapter", () => {
     running.resolve(clean);
     await first;
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(2));
-    expect(f.invoke({ kind, id, generation: f.generation, ...(kind === "edit" ? { text: "late edit" } : {}) }))
-      .toEqual({ ok: false, error: "stale-row" });
+    const target = { id, generation: f.generation };
+    const command = kind === "edit" ? { ...target, kind, text: "late edit" } : { ...target, kind };
+    expect(f.invoke(command)).toEqual({ ok: false, error: "stale-row" });
   });
 
   it.each(["readiness", "hold", "admission"] as const)("keeps an accepted Send Now ahead of older rows through %s", async blocker => {

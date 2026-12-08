@@ -1445,6 +1445,57 @@ describe("host input queue through the side-chat adapter", () => {
       updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
     }
   });
+  it.each(["rail", "pane"] as const)("keeps accepted Send Now first while %s readiness changes", async kind => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const rail = makeSideLoop();
+    const pane = makeSideLoop();
+    pane.getSessionId.mockReturnValue("8980a589-6913-4fa4-b0b4-c909ada6504d");
+    const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:0c3589aa-02" } : undefined;
+    const readiness = new Set<() => void>();
+    const loop = Object.assign(kind === "rail" ? rail : pane, {
+      hasActiveTurn: () => true,
+      onProviderReadinessChanged: (listener: () => void) => {
+        readiness.add(listener);
+        return () => { readiness.delete(listener); };
+      },
+    });
+    const running = deferred<{ route: string; stopReason: string }>();
+    loop.runTurn.mockReturnValueOnce(running.promise);
+    loop.abortCurrentTurn.mockImplementation(() => {
+      loop.hasProvider.mockReturnValue(false);
+      for (const listener of readiness) listener();
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+    });
+    register(rail, makeMainLoop(), false, makeSideChatStore(), makePanePool(() => pane));
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const queue = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !queue) throw new Error("Missing side chat handlers");
+    const command = (input: ConversationInputCommand, verifiedGesture = false) =>
+      queue(event, input, loop.getSessionId(), verifiedGesture) as ConversationInputReply;
+    try {
+      const first = send(event, { input: "original", surface });
+      await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
+      const snapshot = command({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      const { generation } = snapshot.snapshot;
+      command({ kind: "add", mode: "queue", text: "older", generation });
+      const added = command({ kind: "add", mode: "queue", text: "selected", generation });
+      const selected = added.ok && added.snapshot.rows.find(row => row.text === "selected");
+      if (!selected) throw new Error("Missing selected row");
+      expect(command({ kind: "interrupt", ids: [selected.id], generation }, true)).toMatchObject({ ok: true });
+      await first;
+      expect(loop.runTurn).toHaveBeenCalledOnce();
+      loop.hasProvider.mockReturnValue(true);
+      for (const listener of readiness) listener();
+      await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["original", "selected", "older"]));
+    } finally {
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+    }
+  });
+
   it("fences queued rail input across a reserved load and settles the new generation", async () => {
     const owner = Object.assign(rendererContents(), { send: vi.fn() });
     const event = ev("file:///index.html", 1, owner);

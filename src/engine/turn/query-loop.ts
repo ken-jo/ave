@@ -648,10 +648,11 @@ export async function queryLoop(
           const promptText = groups.length === 1 ? joined : group.map((entry) => entry.text).join("\n\n");
           const displayText = groups.length === 1 && group.every((entry) => entry.displayText === undefined)
             ? joined : group.map((entry) => entry.displayText ?? entry.text).join("\n\n");
-          const steering = group[0]?.steering === true && parseStagedEnvelope(group[0].text) === null;
+          const first = group[0];
+          const steeringText = first?.steering && parseStagedEnvelope(first.text) === null ? first.text : undefined;
           const historyMessage = self.history.append({
             role: "user",
-            content: source || steering ? (steering ? group[0]!.text : promptText) : t("be_conversationLoop.guidanceInjectionHeader", { joined: promptText }),
+            content: steeringText ?? (source ? promptText : t("be_conversationLoop.guidanceInjectionHeader", { joined: promptText })),
             // Mixed child/user batches must not become parent-authored evidence.
             meta: {
               hostInjectionId: randomUUID(),
@@ -659,8 +660,8 @@ export async function queryLoop(
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
-          delivery.rows.push({ text: steering ? group[0]!.text : displayText, ...(source ? { source } : {}),
-            ...(steering ? { steering: true as const } : {}), historyMessage });
+          delivery.rows.push({ text: steeringText ?? displayText, ...(source ? { source } : {}),
+            ...(steeringText === undefined ? {} : { steering: true as const }), historyMessage });
         }
       }
 

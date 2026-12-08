@@ -123,7 +123,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       expect(binding.command({ kind: "add", mode, text, generation: binding.current().generation }, false).ok).toBe(true);
       expect(provider.requests).toHaveLength(1);
     };
-    active = loop.runTurn("Start the first response", { onAssistantRound: rounds, onGuidanceInjected: injected });
+    active = loop.runTurn("Start the first response", { onAssistantRound: rounds, onGuidanceInjected: injected }, undefined, userKeyboardTurn());
     const result = await active;
     active = null;
     binding.observeOutcome(result);
