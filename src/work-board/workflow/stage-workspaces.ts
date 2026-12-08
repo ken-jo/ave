@@ -17,7 +17,7 @@ import type { RemovedRunProject, RunRef, StageWorkspaceProvider } from "./stage-
 import { ADMIN_MARK, adminPinOf, IGNORE_PREFIX, isIgnoreFolder, JOIN_DIR, OUT_DIR, PIN_DIR, RUN_FILE, RUN_MARK, runBranch, runPinOf, runRootOf, runSlug, stageDirName, WORKTREES_DIR } from "./workspace-layout.js";
 import { isRecordFilePath, isSeedEvidence, isWorkspaceRecord, type LiveRepo, type OutputFile, ownerOf, recordFits, type Registration, runFolderOf, type SeedEvidence, type StageEntry, samePath, vetRecordPath, type WorkspaceRecord } from "./workspace-record.js";
 import { maskWorkflowText } from "./run-read-projection.js";
-import { recoverPrivateStageIndexes, sensitiveStagePaths, stageWorktreeChanges, withPrivateStageIndex } from "./worktree-seal.js";
+import { recoverPrivateStageIndexes, sensitiveStagePaths, stageWorktreeChanges, type StageIndexPublication, withPrivateStageIndex } from "./worktree-seal.js";
 import { gitNameConfig, readGitNameRules, runIgnored, runIgnoreRulesIn, seedGitWorktree, type SourceGit, type WorktreeSeedPatterns } from "./worktree-seed.js";
 import { copySeedFiles, hashSeedFile, listSeedFiles, MAX_SEED_BYTES, MAX_SEED_FILES, type SeedRules } from "./workspace-seed.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
@@ -181,8 +181,33 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   const noLink = (error: unknown): boolean => error instanceof OwnedFsError && error.reason === "no-link";
   const devOf = (id: NodeId): string => id.slice(0, id.indexOf(":"));
 
-  function writeRunFile(at: Pick<Held, "run">, file: WorkspaceRecord): void {
-    at.run.writeFileAtomic(RUN_FILE, JSON.stringify(file));
+  function writeRunFile(at: Pick<Held, "run">, file: WorkspaceRecord, options?: { durable: boolean }): void {
+    at.run.writeFileAtomic(RUN_FILE, JSON.stringify(file), options);
+  }
+
+  const sealIdentity = (entry: StageEntry): string => resultHashOf(canonicalWorkflowJson(entry));
+
+  function stageIndexPublication(at: Held, stageId: string): StageIndexPublication {
+    const entry = at.file.stages[stageId];
+    const registration = at.file.registrations[stageId];
+    if (entry === undefined || registration === undefined) throw new Error("The stage publication owner is missing");
+    return {
+      runId: at.file.runId, stageId, attempt: entry.attempt,
+      readSeal() {
+        const version = at.run.fileVersion(RUN_FILE);
+        const file = readRunFile(at);
+        const current = file?.stages[stageId];
+        if (file === null || ownerOf(file) !== ownerOf(at.file) || current?.ready !== true ||
+            current.dir !== entry.dir || current.attempt !== entry.attempt ||
+            file.registrations[stageId]?.id !== registration.id || at.run.fileVersion(RUN_FILE) !== version) {
+          throw new Error("The stage publication owner changed");
+        }
+        if (current.sealed !== true) return null;
+        at.run.syncFile(RUN_FILE);
+        if (at.run.fileVersion(RUN_FILE) !== version) throw new Error("The stage seal record changed");
+        return sealIdentity(current);
+      },
+    };
   }
 
   /** The project the caller has open, as it really is on disk, when the record's path for its project is that one by text. Only the
@@ -230,7 +255,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       if (stageId === JOIN_DIR) continue;
       const owned = ownRegistration(current, stageId, registration);
       const admin = owned?.worktrees.child(owned.name, registration.id);
-      if (admin !== undefined) await recoverPrivateStageIndexes(admin);
+      if (admin !== undefined) await recoverPrivateStageIndexes(admin, stageIndexPublication(current, stageId));
     }
   }
 
@@ -700,7 +725,13 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       await assertRepository(at);
       if (dir !== undefined) await recordRegistration(at, stageId, at.run.child(name, dir));
       const registration = file.registrations[stageId];
-      if (registration !== undefined) ownRegistration(at, stageId, registration);
+      if (registration !== undefined) {
+        const owned = ownRegistration(at, stageId, registration);
+        const admin = owned?.worktrees.child(owned.name, registration.id);
+        if (admin !== undefined && !(await recoverPrivateStageIndexes(admin, stageIndexPublication(at, stageId)))) {
+          throw new Error("The stage index publication could not be resolved");
+        }
+      }
     }
     await at.run.remove(name, dir);
     removalAbort.signal.throwIfAborted();
@@ -985,6 +1016,14 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     return null;
   }
 
+  async function recoverReadyStageIndex(at: Held, stageId: string, stage: OwnedDir): Promise<boolean> {
+    if (at.file.kind !== "git" || at.live === undefined || at.file.project === undefined || at.file.repo === undefined) return true;
+    const common = holdScanRepository(holdDir(at.live.root, at.file.project.id), at.file.repo);
+    const live = { ...at.live, gitDir: common.path };
+    const admin = holdWorktreeAdmin(stageId, stage, at.file.registrations[stageId], live, () => common.existing("worktrees"));
+    return await recoverPrivateStageIndexes(admin, stageIndexPublication(at, stageId)) && admin.entryId("index.lock") === undefined;
+  }
+
   function prepare(run: RunRef, stage: TemplateStage, attempt: number, isCurrent: () => boolean = () => true): ReturnType<StageWorkspaceProvider["prepare"]> {
     return serial(run.runId, async () => {
       const unavailable = { ok: false as const, code: "workspace-unavailable" as const };
@@ -1014,16 +1053,12 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       }
       if (existing !== undefined && there !== undefined) {
         // The same folder again: a repeated call, or a rerun after `Request changes`.
-        if (file.kind === "git" && found.live !== undefined && file.project !== undefined && file.repo !== undefined) {
-          try {
-            const common = holdScanRepository(holdDir(found.live.root, file.project.id), file.repo);
-            const live = { ...found.live, gitDir: common.path };
-            const admin = holdWorktreeAdmin(stage.id, there, file.registrations[stage.id], live, () => common.existing("worktrees"));
-            if (admin.entryId("index.lock") !== undefined) return unavailable;
-          } catch {
-            return unavailable;
-          }
+        try {
+          if (!(await recoverReadyStageIndex(found, stage.id, there))) return unavailable;
+        } catch {
+          return unavailable;
         }
+        if (!isCurrent()) return unavailable;
         if (existing.attempt !== attempt) {
           Object.assign(existing, { attempt, sealed: false, manifest: undefined });
           writeRunFile(found, file);
@@ -1087,8 +1122,10 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const sharedObjects = holdDir(common, at.file.repo.id).existing("objects");
     if (sharedObjects === undefined) throw new Error("The shared object store is missing");
     const admin = holdWorktreeAdmin(stageId, stage, at.file.registrations[stageId], at.live, () => repoWorktrees(at));
-    await recoverPrivateStageIndexes(admin);
-    if (admin.entryId("index.lock") !== undefined) return { ok: false, code: "workspace-unavailable" };
+    const publication = stageIndexPublication(at, stageId);
+    if (!(await recoverPrivateStageIndexes(admin, publication)) || admin.entryId("index.lock") !== undefined) {
+      return { ok: false, code: "workspace-unavailable" };
+    }
     const diff = ["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"];
     return withPrivateStageIndex(admin, sharedObjects, out, async (stageGit, scratch) => {
       let failures: WorktreeSeedFailure[] = [];
@@ -1129,13 +1166,13 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       };
       publishIndex(() => {
         at.file.stages[stageId] = record;
-        writeRunFile(at, at.file);
-      });
+        writeRunFile(at, at.file, { durable: true });
+      }, sealIdentity(record));
       return {
         ok: true, ...(record.sealCommit !== undefined && { sealCommit: record.sealCommit }),
         ...(record.sealWarnings !== undefined && { seedFailures: record.sealWarnings }),
       };
-    });
+    }, publication);
   }
 
   async function sealFolder(entry: StageEntry, stage: OwnedDir): ReturnType<StageWorkspaceProvider["seal"]> {
@@ -1162,11 +1199,14 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       const evidence = entry.seedEvidence;
       if (evidence !== undefined && !isSeedEvidence(evidence)) return { ok: false as const, code: "seed-unreadable" as const };
       // One seal per attempt: a repeated call returns it without another snapshot.
-      if (entry.sealed === true) return {
-        ok: true as const, ...(entry.sealCommit !== undefined && { sealCommit: entry.sealCommit }),
-        ...(entry.sealWarnings !== undefined && { seedFailures: entry.sealWarnings }),
-      };
       try {
+        if (entry.sealed === true) {
+          if (!(await recoverReadyStageIndex(found, stageId, held))) return { ok: false as const, code: "workspace-unavailable" as const };
+          return {
+            ok: true as const, ...(entry.sealCommit !== undefined && { sealCommit: entry.sealCommit }),
+            ...(entry.sealWarnings !== undefined && { seedFailures: entry.sealWarnings }),
+          };
+        }
         if (found.file.kind === "git") return await sealGit(run, found, stageId, entry, held, evidence);
         const sealed = await sealFolder(entry, held);
         if (!sealed.ok) return sealed;

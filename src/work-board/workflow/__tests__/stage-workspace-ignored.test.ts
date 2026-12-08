@@ -17,7 +17,7 @@ import { holdDir } from "../owned-fs.js";
 import * as ownedFs from "../owned-fs.js";
 import { RUN_FILE } from "../workspace-layout.js";
 import { vetRecordPath } from "../workspace-record.js";
-import { recoverPrivateStageIndexes, withPrivateStageIndex } from "../worktree-seal.js";
+import { recoverPrivateStageIndexes, type StageIndexPublication, withPrivateStageIndex } from "../worktree-seal.js";
 import { autoStageOf, stageOf, writeUnder } from "./stage-fixtures.js";
 import { type GitFixture, sealed, seedGitFixtures, stageRoot } from "./stage-git-fixture.js";
 import { stageRunHarness } from "./stage-run-harness.js";
@@ -649,7 +649,7 @@ it.each([false, true])("keeps the live index when writing the seal record fails 
   expect(fx.userGit(root, "diff", "--cached", "--name-only")).toBe("");
 });
 
-it.each([false, true])("preserves the original staged blob and lock when restoring the index fails (marker write fails: %s)", async markerWriteFails => {
+it("preserves the original staged blob and lock through sweep, seal and prepare when restoring fails", async () => {
   const run: HostGit["run"] = async (cwd, args, call) => {
     const result = await fx.git.run(cwd, args, call);
     if (args[0] === "commit" && result.code === 0) mkdirSync(join(dirname(cwd), `${RUN_FILE}.tmp`));
@@ -667,10 +667,9 @@ it.each([false, true])("preserves the original staged blob and lock when restori
   writeUnder(root, "a.txt", "different worktree output");
   const replace = atomicFile.replaceStagedFile;
   const restore = vi.fn(() => { throw Object.assign(new Error("Index is busy"), { code: "EPERM" }); });
-  const writeMarker = vi.fn(() => { throw new Error("Cannot publish rollback marker"); });
   const replaceSpy = vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((...args) => {
-    if (basename(args[0]) === "previous-index") return restore();
-    if (markerWriteFails && basename(args[1]) === "rollback-unresolved") return writeMarker();
+    if (["restore-index", "previous-index"].includes(basename(args[0]))) return restore();
+    if (restore.mock.calls.length > 0) throw new Error("Scratch writes unavailable after failed restore");
     return replace(...args);
   });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -689,22 +688,34 @@ it.each([false, true])("preserves the original staged blob and lock when restori
     expect(execFileSync("git", ["show", ":a.txt"], {
       cwd: root, env: { ...fx.env, GIT_INDEX_FILE: backup }, encoding: "utf8",
     })).toBe("original staged blob");
-    expect(warn).toHaveBeenCalledWith("[worktree-seal] Stage index rollback failed. Scratch retained at %s", scratch);
-    expect(existsSync(join(scratchPath, "rollback-unresolved"))).toBe(!markerWriteFails);
-    if (markerWriteFails) {
-      expect(writeMarker).toHaveBeenCalledOnce();
-      expect(warn).toHaveBeenCalledWith("[worktree-seal] Stage index rollback marker write failed at %s", scratch);
-      expect(existsSync(join(scratchPath, "index-lock.json"))).toBe(true);
-      return;
-    }
-
+    const retained = readdirSync(scratchPath);
+    const published = readFileSync(index);
     renameSync(blocker, join(fx.base, "blocked-record"));
-    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
-    expect(await handle.provider.prepare(handle.run, stageOf("s1"), 1)).toEqual({ ok: false, code: "workspace-unavailable" });
+
     const restarted = createStageWorkspaceProvider({ git: fx.git });
+    const refused = { ok: false, code: "workspace-unavailable" };
     await restarted.sweep([handle.run.runId], new Map([[handle.run.runId, fx.repo]]));
     expect(existsSync(lock)).toBe(true);
+    expect(await restarted.seal(handle.run, "s1")).toEqual(refused);
+    expect(await restarted.prepare(handle.run, stageOf("s1"), 1)).toEqual(refused);
+    expect(restore).toHaveBeenCalledTimes(4);
+    const movedLock = join(fx.base, "held-index-lock");
+    renameSync(lock, movedLock);
+    try {
+      expect(await restarted.prepare(handle.run, stageOf("s1"), 1)).toEqual(refused);
+      expect(await restarted.seal(handle.run, "s1")).toEqual(refused);
+      expect(restore).toHaveBeenCalledTimes(4);
+    } finally {
+      renameSync(movedLock, lock);
+    }
+    expect(readFileSync(index)).toEqual(published);
+    expect(existsSync(lock)).toBe(true);
     expect(readFileSync(backup)).toEqual(original);
+    expect(readdirSync(scratchPath)).toEqual(retained);
+    expect(existsSync(join(scratchPath, "publication-intent"))).toBe(true);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes("Scratch retained"))).toEqual(
+      Array.from({ length: 6 }, () => ["[worktree-seal] Stage index publication unresolved. Scratch retained at %s", scratch]),
+    );
   } finally {
     warn.mockRestore();
     replaceSpy.mockRestore();
@@ -859,42 +870,79 @@ it.each(["owned", "foreign"] as const)("after an interrupted publication recover
   expect(fx.userGit(root, "show", "HEAD:a.txt")).toBe("validated output");
 });
 
-it("retires the owned lock and backup after cleanup fails following a successful seal record write", async () => {
+function stagePublication(runId: string, readSeal: StageIndexPublication["readSeal"] = () => null): StageIndexPublication {
+  return { runId, stageId: "s1", attempt: 1, readSeal };
+}
+
+it("leaves the live index untouched when writing the publication intent fails", async () => {
+  const handle = fx.start();
+  expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+  const root = await stageRoot(handle, "s1");
+  const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const original = readFileSync(index);
+  writeUnder(root, "a.txt", "different worktree output");
+  const replace = atomicFile.replaceStagedFile;
+  const writeIntent = vi.fn(() => { throw new Error("Cannot write stage publication intent"); });
+  const interrupt = vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((...args) => {
+    if (basename(args[1]) === "publication-intent") return writeIntent();
+    return replace(...args);
+  });
+  try {
+    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+    expect(writeIntent).toHaveBeenCalledOnce();
+  } finally {
+    interrupt.mockRestore();
+  }
+  expect(readFileSync(index)).toEqual(original);
+  expect(readdirSync(dirname(index)).filter(name => name === "index.lock" || name.startsWith("ave-seal-"))).toEqual([]);
+  await sealed(handle, "s1");
+  expect(readdirSync(dirname(index)).filter(name => name === "index.lock" || name.startsWith("ave-seal-"))).toEqual([]);
+});
+
+it("retires a journal and its backup when the saved seal matches", async () => {
   const handle = fx.start();
   expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
   const root = await stageRoot(handle, "s1");
   const admin = holdDir(fx.userGit(root, "rev-parse", "--absolute-git-dir"));
   const shared = holdDir(fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "objects"));
   const original = admin.readFile("index");
-  const remove = admin.remove.bind(admin);
-  const failUnlink = vi.fn(() => { throw new Error("Interrupted lock unlink"); });
-  const interrupt = vi.spyOn(admin, "remove").mockImplementation(async (name, id) => {
-    if (name === "index.lock") return failUnlink();
-    return remove(name, id);
-  });
+  const expectedSeal = "a".repeat(64);
+  const publication = stagePublication(handle.run.runId, () => admin.readFile("test-seal-record")?.toString() ?? null);
+  const failUnlink = vi.fn(() => { throw new Error("Interrupted intent unlink"); });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const recordSeal = vi.fn(() => admin.writeFileAtomic("test-seal-record", "sealed"));
   const scratch = await withPrivateStageIndex(admin, shared, async () => {
     throw new Error("Unexpected Git call");
   }, async (_git, scratch) => scratch, async (_git, scratch, publishIndex) => {
-    publishIndex(recordSeal);
+    const remove = scratch.remove.bind(scratch);
+    scratch.remove = async (name, id) => {
+      if (name === "publication-intent") return failUnlink();
+      return remove(name, id);
+    };
+    publishIndex(() => admin.writeFileAtomic("test-seal-record", expectedSeal), expectedSeal);
     return scratch;
-  }).finally(() => {
-    interrupt.mockRestore();
-    warn.mockRestore();
-  });
+  }, publication).finally(() => warn.mockRestore());
 
-  expect(recordSeal).toHaveBeenCalledOnce();
-  expect(admin.readFile("test-seal-record")?.toString()).toBe("sealed");
   expect(failUnlink).toHaveBeenCalledOnce();
   expect(admin.entryId("index.lock")).toBeDefined();
   expect(scratch.readFile("previous-index")).toEqual(original);
-  expect(scratch.entryId("rollback-unresolved")).toBeUndefined();
+  expect(scratch.entryId("publication-intent")).toBeDefined();
   const restarted = holdDir(admin.path);
-  await recoverPrivateStageIndexes(restarted);
+  const warnMismatch = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect(await recoverPrivateStageIndexes(restarted, { ...publication, readSeal: () => "b".repeat(64) })).toBe(false);
+    expect(warnMismatch).toHaveBeenCalledExactlyOnceWith(
+      "[worktree-seal] Stage index publication unresolved. Scratch retained at %s", basename(scratch.path),
+    );
+  } finally {
+    warnMismatch.mockRestore();
+  }
+  expect(restarted.entryId("index.lock")).toBeDefined();
+  expect(scratch.readFile("previous-index")).toEqual(original);
+  expect(scratch.entryId("publication-intent")).toBeDefined();
+  expect(await recoverPrivateStageIndexes(restarted, publication)).toBe(true);
   expect(restarted.entryId("index.lock")).toBeUndefined();
   expect(restarted.entryId(basename(scratch.path))).toBeUndefined();
-  expect(restarted.readFile("test-seal-record")?.toString()).toBe("sealed");
+  expect(restarted.readFile("test-seal-record")?.toString()).toBe(expectedSeal);
 });
 
 it("sweeps an owned lock interrupted after backup creation and before index replacement", async () => {
@@ -910,7 +958,7 @@ it("sweeps an owned lock interrupted after backup creation and before index repl
   const index = join(admin.path, "index");
   const original = readFileSync(index);
   copyFileSync(index, join(scratch.path, "previous-index"));
-  expect(scratch.entryId("rollback-unresolved")).toBeUndefined();
+  expect(scratch.entryId("publication-intent")).toBeUndefined();
 
   const restarted = createStageWorkspaceProvider({ git: fx.git });
   await restarted.sweep([handle.run.runId], new Map([[handle.run.runId, fx.repo]]));
@@ -939,7 +987,7 @@ it("seals on the first retry after scratch cleanup stops partway", async () => {
     throw new Error("Interrupted scratch cleanup");
   });
   try {
-    await expect(recoverPrivateStageIndexes(admin)).rejects.toThrow("Interrupted scratch cleanup");
+    await expect(recoverPrivateStageIndexes(admin, stagePublication(handle.run.runId))).rejects.toThrow("Interrupted scratch cleanup");
     expect(existsSync(lock)).toBe(false);
     expect(existsSync(scratch.path)).toBe(true);
   } finally {

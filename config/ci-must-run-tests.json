@@ -95,6 +95,7 @@
       "src/tools/__tests__/windows-verified-git-composition.test.ts",
       "src/tools/__tests__/xlsx-edit-journal-open.test.ts",
       "src/tools/__tests__/xlsx-edit-skill.test.ts",
+      "src/work-board/workflow/__tests__/stage-workspace-seal-crash.test.ts",
       "test/scripts/ave-home-guard-bundle.test.ts",
       "test/scripts/e2e-xlsx-publication-barrier.test.ts",
       "test/scripts/main-bundle-budget.test.ts",

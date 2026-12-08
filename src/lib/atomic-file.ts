@@ -178,19 +178,19 @@ export function syncExistingFileSync(
   } finally {
     runtime.close(fd);
   }
-  syncParentDirectoryAfterRename(dirname(filePath), runtime);
+  syncDirectorySync(dirname(filePath), runtime);
 }
 
-function syncParentDirectoryAfterRename(
-  parentDir: string,
-  runtime: ParentDirectorySyncRuntime,
+export function syncDirectorySync(
+  directory: string,
+  runtime: ParentDirectorySyncRuntime = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
 ): void {
   if (runtime.platform === "win32") return;
 
   let directoryFd: number | undefined;
   let syncError: unknown;
   try {
-    directoryFd = runtime.open(parentDir);
+    directoryFd = runtime.open(directory);
     runtime.fsync(directoryFd);
   } catch (error) {
     syncError = error;
@@ -323,7 +323,7 @@ function writeUtf8FileAtomicSyncInternal(
       replaceStagedFile(tempPath, filePath, directorySyncRuntime, validate);
     }
     committed = true;
-    syncParentDirectoryAfterRename(parentDir, directorySyncRuntime);
+    syncDirectorySync(parentDir, directorySyncRuntime);
     return true;
   } catch (error) {
     if (error === ATOMIC_WRITE_REFUSED) return false;
