@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
-import { isStageId } from "../template-graph.js";
+import { isStageId, PROJECT_HASH_ALPHABET } from "../../shared/stage-workspace-path.js";
 
 /** `<aveHome>/worktrees/<project>/<run>/<stage>`: one folder per stage. The `_` names are host-only and can never be stage ids. */
 export const WORKTREES_DIR = "worktrees";
@@ -22,8 +22,6 @@ export const IGNORE_PREFIX = "_ignore-";
 export const isIgnoreFolder = (name: string): boolean => name === "_ignore" || name.startsWith(IGNORE_PREFIX);
 
 const sha256 = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
-
-const PROJECT_HASH_ALPHABET = "abcdefghijklmnop";
 
 const projectPathKey = (root: string): string => root.replace(/\\/g, "/").replace(/\/+$/u, "");
 
@@ -51,15 +49,6 @@ export function runRootOf(aveHome: string, canonicalProjectRoot: string | undefi
     : `workspace_${sha256(projectPathKey(canonicalProjectRoot)).slice(0, 16)
       .replace(/[0-9a-f]/gu, digit => PROJECT_HASH_ALPHABET[Number.parseInt(digit, 16)])}`;
   return join(aveHome, WORKTREES_DIR, project, runSlug(itemId, runId));
-}
-
-/** Project segments for new runs and for existing runs that can still prepare stages. */
-export function isStageWorkspaceProjectSegment(segment: string): boolean {
-  if (/^board-[1-9][0-9]*$/u.test(segment) && Number.isSafeInteger(Number(segment.slice("board-".length)))) return true;
-  if (/^workspace_[a-p]{16}$/u.test(segment)) return true;
-  // A resumed run prepares stages in the owned folder located through its workspace record.
-  return /^workspace_[0-9a-f]{16}$/u.test(segment)
-    || (segment.length <= 24 + 1 + 8 && /^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}$/u.test(segment));
 }
 
 /** Exact former paths, used when recognizing owned workspaces already on disk. */

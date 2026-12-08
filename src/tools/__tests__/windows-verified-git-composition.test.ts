@@ -36,6 +36,7 @@ import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
 import { setWindowsDriveTypeForTest } from "../../shared/windows-drive-type.js";
 import { readWindowsDacls } from "../../shared/windows-path-facts.js";
+import { runRootOf } from "../../work-board/workflow/workspace-layout.js";
 import { ToolExecutor, type ToolPermissionContext } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { BashTool, PowerShellTool } from "../shell-tools.js";
@@ -85,6 +86,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
       vi.stubEnv("AVE_HOME", aveHome);
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: aveHome, sid: "S-1-5-21-1" });
       const project = join(root, "project");
+      const stage = join(runRootOf(aveHome, project.toLowerCase(), 1, SESSION_ID), "stage");
       const approvedProject = project.replace(/^[A-Z](?=:)/u, letter => letter.toLowerCase());
       mkdirSync(project);
       const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
@@ -204,7 +206,6 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           fixtureGit("worktree", "remove", sibling);
           fixtureGit("worktree", "remove", linked);
           await assertVerifiedReads("main");
-          const stage = join(aveHome, "worktrees", "project", "fixture00001", "stage");
           mkdirSync(join(stage, ".."), { recursive: true });
           fixtureGit("worktree", "add", "-qb", "stage-branch", stage, "HEAD");
           bindStageWorkspace(SESSION_ID, stage);
@@ -267,7 +268,6 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
         };
         for (const command of ["git log -3", "git diff", "git diff --cached", "git diff --stat HEAD~1", "git show"]) await keepsCard(command);
         if (!elevated) {
-          const stage = join(aveHome, "worktrees", "project", "fixture00001", "stage");
           const stageOptions = { cwd: stage, workspace: stage };
           const dispatchStageRead = shellPermit.withHostShellExecutionHandoff;
           const stageVerifiedLaunch = vi.fn();

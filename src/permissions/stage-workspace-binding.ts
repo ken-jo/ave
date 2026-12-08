@@ -4,7 +4,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { admitLocalRoute, localFs, matcherMemo, withLocalityDecision } from "../shared/local-path-io.js";
 import { inspectPhysicalFilesystemPath, relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
-import { isStageWorkspaceProjectSegment } from "../work-board/workflow/workspace-layout.js";
+import { isStageWorkspaceProjectSegment } from "../shared/stage-workspace-path.js";
 
 /** Host-minted, memory only: a session id to the one real stage folder it works in. Never a path-prefix rule. */
 const bindings = new Map<string, string>();
