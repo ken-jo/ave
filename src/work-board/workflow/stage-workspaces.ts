@@ -1014,6 +1014,16 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       }
       if (existing !== undefined && there !== undefined) {
         // The same folder again: a repeated call, or a rerun after `Request changes`.
+        if (file.kind === "git" && found.live !== undefined && file.project !== undefined && file.repo !== undefined) {
+          try {
+            const common = holdScanRepository(holdDir(found.live.root, file.project.id), file.repo);
+            const live = { ...found.live, gitDir: common.path };
+            const admin = holdWorktreeAdmin(stage.id, there, file.registrations[stage.id], live, () => common.existing("worktrees"));
+            if (admin.entryId("index.lock") !== undefined) return unavailable;
+          } catch {
+            return unavailable;
+          }
+        }
         if (existing.attempt !== attempt) {
           Object.assign(existing, { attempt, sealed: false, manifest: undefined });
           writeRunFile(found, file);
@@ -1078,6 +1088,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (sharedObjects === undefined) throw new Error("The shared object store is missing");
     const admin = holdWorktreeAdmin(stageId, stage, at.file.registrations[stageId], at.live, () => repoWorktrees(at));
     await recoverPrivateStageIndexes(admin);
+    if (admin.entryId("index.lock") !== undefined) return { ok: false, code: "workspace-unavailable" };
     const diff = ["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"];
     return withPrivateStageIndex(admin, sharedObjects, out, async (stageGit, scratch) => {
       let failures: WorktreeSeedFailure[] = [];

@@ -10,8 +10,16 @@ vi.mock("node:fs", async original => {
       throw Object.assign(new Error("Missing fixture drive entry"), { code: "ENOENT" });
     })(fs.realpathSync.native) as typeof fs.realpathSync.native,
   });
-  const lstatSync = ((...args: Parameters<typeof fs.lstatSync>) => isFixtureDrive(args[0]) ? undefined : fs.lstatSync(...args)) as typeof fs.lstatSync;
-  return { ...fs, realpathSync, lstatSync };
+  const lstatSync = ((...args: Parameters<typeof fs.lstatSync>) => {
+    if (!isFixtureDrive(args[0])) return fs.lstatSync(...args);
+    if (/^M:\\commands$/iu.test(String(args[0]))) driveSimulation.readCommands?.();
+    return undefined;
+  }) as typeof fs.lstatSync;
+  const statSync = ((...args: Parameters<typeof fs.statSync>) => {
+    if (!isFixtureDrive(args[0])) return fs.statSync(...args);
+    throw Object.assign(new Error("Missing fixture drive entry"), { code: "ENOENT" });
+  }) as typeof fs.statSync;
+  return { ...fs, realpathSync, lstatSync, statSync };
 });
 vi.mock("node:path", async original => {
   const path = (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDrivePath(await original());
@@ -27,6 +35,7 @@ import { vi } from "vitest";
 import "../../__tests__/support/trusted-powershell.js";
 // Credential-store paths match case-insensitively even when scanned on a POSIX host; both host and sandbox projections must deny them.
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -45,7 +54,59 @@ import { sensitiveStagePaths } from "../../work-board/workflow/worktree-seal.js"
 withSourceHostResources();
 
 const PROFILE = "C:/Users/owner";
-const driveSimulation = vi.hoisted(() => ({ enabled: false }));
+const driveSimulation = vi.hoisted(() => ({ enabled: false, readCommands: undefined as (() => void) | undefined }));
+
+it.each(["first-pass", "recheck"] as const)("refuses a seal on an incomplete Windows anchor lookup starting at %s", async phase => {
+  const fx = gitFixture();
+  const platform = process.platform;
+  const scan = sensitiveStagePaths;
+  const failure = Object.assign(new Error("Cannot read protected anchor"), { code: "EACCES" });
+  const observed = vi.fn();
+  let lookups = 0;
+  try {
+    const handle = fx.start();
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    const root = await stageRoot(handle, "s1");
+    const head = fx.userGit(root, "rev-parse", "HEAD");
+    const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const before = readFileSync(index);
+    writeUnder(root, "output.txt", "ordinary output");
+    vi.spyOn(worktreeSeal, "sensitiveStagePaths").mockImplementation((_root, paths) => {
+      const home = process.env.AVE_HOME;
+      try {
+        driveSimulation.enabled = true;
+        setProcessPlatform("win32");
+        process.env.AVE_HOME = "M:\\";
+        setWindowsDriveQueryForTest(() => String.raw`\Device\HarddiskVolume1`);
+        let fail = phase === "first-pass";
+        driveSimulation.readCommands = () => {
+          lookups += 1;
+          if (fail) throw failure;
+        };
+        return scan("M:\\stage", paths, () => { fail = true; });
+      } catch (error) {
+        observed(error);
+        throw error;
+      } finally {
+        if (home === undefined) delete process.env.AVE_HOME;
+        else process.env.AVE_HOME = home;
+        setWindowsDriveQueryForTest();
+        setProcessPlatform(platform);
+        driveSimulation.readCommands = undefined;
+        driveSimulation.enabled = false;
+      }
+    });
+    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+    expect(observed).toHaveBeenCalledExactlyOnceWith(expect.any(SensitiveReadEvidenceProbeError));
+    expect(observed.mock.calls[0]?.[0]).toMatchObject({ phase, cause: { code: "ENETWORKSHAREPATH", incomplete: true, cause: failure } });
+    expect(lookups).toBeGreaterThan(phase === "first-pass" ? 0 : 1);
+    expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(index)).toEqual(before);
+  } finally {
+    vi.restoreAllMocks();
+    await fx.done();
+  }
+});
 
 it("rechecks Windows sensitivity roots for each staged-name scan", () => {
   const platform = process.platform;

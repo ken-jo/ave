@@ -484,8 +484,22 @@ function isOpaqueNativePath(path: string): boolean {
 
 /** Resolve a policy operand while retaining the stored spelling needed for content inspection. */
 export function resolvePathForPolicy(rawPath: string, spend?: () => void, facts?: PathResolutionFacts): string {
+  try { return resolvePolicyPath(rawPath, spend, facts); }
+  catch (error) {
+    rethrowLocalityFailure(error);
+    if (!isIncompletePolicyLookup(error)) throw error;
+    return reachedSpelling(error, pathResolve(localDriveAlias(rawPath) ?? rawPath));
+  }
+}
+
+function resolvePolicyPath(rawPath: string, spend?: () => void, facts?: PathResolutionFacts): string {
   if (isOpaqueNativePath(rawPath)) return rawPath;
   return withLocalityDecision(() => resolveLocalPathForPolicy(localDriveAlias(rawPath) ?? rawPath, spend, facts));
+}
+
+function isIncompletePolicyLookup(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENETWORKSHAREPATH" &&
+    "incomplete" in error && error.incomplete === true;
 }
 
 /** The spelling a path reaches at a link to a network or device target, which nothing past the link has opened. */
@@ -500,6 +514,7 @@ function resolveLocalPathForPolicy(rawPath: string, spend?: () => void, facts?: 
   try { route = admitLocalRoute(canonical, { maxSymlinkHops: MAX_WALK_UP, facts }); }
   catch (error) {
     rethrowLocalityFailure(error);
+    if (isIncompletePolicyLookup(error)) throw error;
     // Matching stays lexical for opaque network identities, as for direct operands: a link to one is judged by the spelling
     // it reaches, never the local spelling before it. Physical shell resolution separately propagates the error.
     return reachedSpelling(error, canonical);
@@ -527,6 +542,7 @@ function resolveLocalPathForPolicy(rawPath: string, spend?: () => void, facts?: 
         break;
       } catch (error) {
         rethrowLocalityFailure(error);
+        if (isIncompletePolicyLookup(error)) throw error;
         // keep walking
       }
     }
@@ -1299,12 +1315,13 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
 function readSensitivityEvidence() {
   const targets: { native: string; identity: string | undefined }[] = [];
   const canonicalize = (path: string): string => {
-    const native = resolvePathForPolicy(path);
+    const native = resolvePolicyPath(path);
     let identity: string | undefined;
     if (!isOpaqueNativePath(native)) {
       try { identity = fileIdentityKey(localFs.statBigint(admitLocalRoute(native).verdict)); }
       catch (error) {
         rethrowLocalityFailure(error);
+        if (isIncompletePolicyLookup(error)) throw error;
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
         if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ENETWORKSHAREPATH") throw error;
       }

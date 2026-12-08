@@ -53,6 +53,8 @@ export async function recoverPrivateStageIndexes(admin: OwnedDir): Promise<void>
     if (!name.startsWith(SEAL_PREFIX)) continue;
     const scratch = admin.existing(name);
     if (scratch === undefined) continue;
+    // The backup can be the only copy of the original staged state, even if the lock is gone.
+    if (scratch.entryId("previous-index") !== undefined) continue;
     await retireSealLock(admin, scratch);
     await admin.remove(name, scratch.id);
   }
@@ -66,6 +68,7 @@ export async function withPrivateStageIndex<Staged, Result>(
 ): Promise<Result> {
   // The index replacement and the exclusive lock link need to be on the registration's volume.
   const scratch = admin.makeTemp(SEAL_PREFIX);
+  let preserveScratch = false;
   try {
     const objects = scratch.make("objects");
     const before = indexMetadata(admin);
@@ -204,18 +207,24 @@ export async function withPrivateStageIndex<Staged, Result>(
           checkLock();
           if (admin.entryId("index", "single-link-file") !== indexId) throw new Error("The published stage index changed");
         };
-        if (backupId === undefined) {
-          verifyPublishedIndex();
-          unlinkSync(join(admin.path, "index"));
-        } else {
-          admin.replaceFileFrom("index", scratch, "previous-index", backupId, verifyPublishedIndex);
+        try {
+          if (backupId === undefined) {
+            verifyPublishedIndex();
+            unlinkSync(join(admin.path, "index"));
+          } else {
+            admin.replaceFileFrom("index", scratch, "previous-index", backupId, verifyPublishedIndex);
+          }
+        } catch (restoreError) {
+          preserveScratch = true;
+          log.warn("Stage index rollback failed. Scratch retained at %s", basename(scratch.path));
+          throw restoreError;
         }
         throw error;
       }
     });
   } finally {
     try {
-      if (admin.entryId(basename(scratch.path)) === scratch.id) {
+      if (!preserveScratch && admin.entryId(basename(scratch.path)) === scratch.id) {
         await retireSealLock(admin, scratch);
         await admin.remove(basename(scratch.path), scratch.id);
       }
