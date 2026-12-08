@@ -376,6 +376,16 @@ describe.runIf(process.platform === "win32")("Ave registration marker slot on th
   it("runs stage git status and git log -n 3 beside pinned empty Ave registration markers", async () => {
     const stage = registerStage("stage", "stage-branch");
     registerStage("_join", "join-branch");
+    for (const command of ["git status", "git log -n 3"]) {
+      const identity = { command, dialect: "bash" as const, cwd: stage.checkout };
+      const handle = await plan(command, stage.checkout);
+      expect(handle, command).toBeDefined();
+      expect(await verifiedShellLaunchRefusal(handle, identity)).toBeUndefined();
+      const hold = await holdVerifiedShellInputs(handle, identity);
+      expect(hold?.isHeld()).toBe(true);
+      await hold?.release();
+      expect(await verifiedShellResultRefusal(handle, identity)).toBeUndefined();
+    }
     const status = await launch("git status", stage.checkout);
     expect(status.status, status.stderr).toBe(0);
     expect(status.stdout).toContain("On branch stage-branch");
@@ -436,7 +446,18 @@ describe.runIf(process.platform === "win32")("Ave registration marker slot on th
     const identity = { command: "git log -n 3", dialect: "bash" as const, cwd: stage.checkout };
     const handle = await plan(identity.command, identity.cwd);
     expect(handle).toBeDefined();
+    expect(await verifiedShellLaunchRefusal(handle, identity)).toBeUndefined();
     appendFileSync(stage.pin, "x");
     expect(await verifiedShellLaunchRefusal(handle, identity)).toMatch(/repository metadata changed/);
+  });
+
+  it("still asks for an empty two-link marker spelled AVE.ID", async () => {
+    const stage = registerStage("stage", "stage-branch");
+    expect(await plan("git status", stage.checkout)).toBeDefined();
+    unlinkSync(stage.slot);
+    writeFileSync(join(stage.admin, "AVE.ID"), "");
+    linkSync(join(stage.admin, "AVE.ID"), join(root, "upper-pin"));
+    expect(readdirSync(stage.admin)).toContain("AVE.ID");
+    expect(await plan("git status", stage.checkout)).toBeUndefined();
   });
 });

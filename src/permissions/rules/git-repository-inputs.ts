@@ -114,8 +114,9 @@ function readControlFingerprint(path: string, expectedIdentity: string, maxBytes
 // upstream config), but a zero-byte file supplies no input: every route ends at a
 // broken or dangling ref. Size and link count are part of the identity evidence, so
 // growth fails the consistency sweep and launch recheck; a write after the final
-// check is the documented decision-time race. Never read. Tests: "lets %s reach only
-// an empty pinned marker", "stops the launch when the pinned marker grows".
+// check is the same use-time race the sweep below already accepts. Never read.
+// Tests: "lets $route reach only an empty pinned marker", "stops the launch when
+// the pinned marker grows after the decision".
 function isEmptyAveMarker(relative: string, stat: BigIntStats): boolean {
   return /^worktrees\/[^/]+\/ave\.id$/.test(relative) && stat.isFile() && stat.nlink === 2n && stat.size === 0n;
 }
