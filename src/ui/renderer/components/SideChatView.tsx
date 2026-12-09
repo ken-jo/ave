@@ -449,6 +449,7 @@ function SideChatSession({
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
+    handleSendNowShortcut,
     streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
@@ -624,6 +625,7 @@ function SideChatSession({
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={handleMessageQueueSendNow}
+          onSendNowShortcut={handleSendNowShortcut}
           heldByApproval={queueHeld || approvalHead !== null}
           onResume={resumeQueue}
           paused={queuePaused}

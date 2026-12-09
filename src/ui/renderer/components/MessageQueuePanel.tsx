@@ -13,6 +13,7 @@ interface MessageQueuePanelProps {
   store: MessageQueueView;
 
   onSendNow: (item: MessageQueueItem) => void;
+  onSendNowShortcut?: (event: KeyboardEvent) => boolean;
   onResume?: () => void;
   paused?: boolean;
   /** The turn is parked on an approval. Rows drain at the next tool boundary, and a parked turn reaches none until the
@@ -20,7 +21,7 @@ interface MessageQueuePanelProps {
   heldByApproval: boolean;
 }
 
-export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, paused }: MessageQueuePanelProps) {
+export function MessageQueuePanel({ store, onSendNow, onSendNowShortcut, heldByApproval, onResume, paused }: MessageQueuePanelProps) {
   const { t } = useTranslation();
   const sendNowHint = useShortcutHint("composer.sendNow") ?? "";
   const items = useSyncExternalStore<readonly MessageQueueItem[]>(
@@ -52,6 +53,9 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
     <div
       className={`${chatSurface()} mb-2 min-w-0 text-micro text-input-bar-foreground`}
       data-testid="message-queue-panel"
+      onKeyDownCapture={(event) => {
+        if (onSendNowShortcut?.(event.nativeEvent)) event.stopPropagation();
+      }}
     >
       <button
         type="button"
@@ -275,7 +279,8 @@ function MessageQueueRow({
         } else if (e.key === "ArrowUp") {
           e.preventDefault();
           onMoveFocus(-1);
-        } else if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
+        } else if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget
+          && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           e.preventDefault();
           if (!locked) onToggle();
         } else if ((e.key === "Delete" || e.key === "Backspace") && e.target === e.currentTarget) {

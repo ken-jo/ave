@@ -134,7 +134,7 @@ function WorkGroupImpl({ stepCount, streaming, children, turnDurationMs, complet
           in #565; intentional, not a candidate for inline rendering.
         */}
         {!streaming && !completed && stepCount > 0 && (
-          <span className="shrink-0 opacity-50">
+          <span className="shrink-0 text-muted-foreground">
             {t(stepCount === 1 ? "workGroup.stepCount.one" : "workGroup.stepCount.other", { count: stepCount })}
           </span>
         )}

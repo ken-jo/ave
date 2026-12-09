@@ -178,14 +178,13 @@ same `chatSend` call.
 | Gesture | Effect |
 |---|---|
 | `Escape` in this composer, or the stop button, while streaming | Non-empty queue: take every item and send as one interrupting message. Empty queue: abort only. |
-| `Cmd/Ctrl+Enter` in this composer (idle or busy) | Send selected queue items plus the current input as one message; unselected items stay. Empty selection sends the input alone. |
+| Send Now shortcut (`Cmd/Ctrl+Enter` by default) in the composer or its queue panel | Send selected queue items plus the current input as one message; unselected items stay. Empty selection sends the input alone. |
 | Row "send now" | Send that one item; others stay. |
 
 `Escape` precedence while streaming: an open blocking surface (dialog or
 approval) takes it; otherwise, if any queue item is selected, `Escape` only
-clears the selection; otherwise it runs the interrupt above. Keyboard handlers
-check that the event target is this surface's own textarea, since several
-composers can be mounted at once.
+clears the selection; otherwise it runs the interrupt above. Escape applies
+to the owning composer's textarea.
 
 ### Other shortcuts
 

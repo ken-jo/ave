@@ -55,6 +55,7 @@ export interface ChatComposerDockProps {
   queuePaused?: boolean;
   onQueueResume?: () => void;
   onMessageQueueSendNow: (item: MessageQueueItem) => void;
+  onMessageQueueSendNowShortcut: (event: KeyboardEvent) => boolean;
   /** Main chat: what Enter does while a turn runs, and the opposite action (Alt+Enter). */
   busyEnterMode?: "steer" | "queue";
   onSendOtherMode?: () => void;
@@ -266,6 +267,7 @@ export function ChatComposerDock({
   queuePaused,
   onQueueResume,
   onMessageQueueSendNow,
+  onMessageQueueSendNowShortcut,
   busyEnterMode,
   onSendOtherMode,
   question,
@@ -384,6 +386,7 @@ export function ChatComposerDock({
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
+          onSendNowShortcut={onMessageQueueSendNowShortcut}
           heldByApproval={queueHeld || pendingApprovals.length > 0}
           onResume={onQueueResume}
           paused={queuePaused}

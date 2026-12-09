@@ -1,10 +1,11 @@
 import "../../../../../test/renderer/setup.js";
 import { useRef, useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import { CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
+import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../../../shared/conversation-input-command.js";
 import { BusyEnterModeRow } from "../../components/BusyEnterModeRow.js";
@@ -12,7 +13,7 @@ import { Composer, type ComposerHandle } from "../../components/Composer.js";
 import { MessageQueuePanel } from "../../components/MessageQueuePanel.js";
 import { RefusedConversationDrafts } from "../../components/RefusedConversationDrafts.js";
 import type { Attachment } from "../../types/attachments.js";
-import { rendererShortcutPlatform } from "../use-shortcuts.js";
+import { __resetShortcutsForTest, rendererShortcutPlatform, setShortcutSettings } from "../use-shortcuts.js";
 import { useConversationInput } from "../use-conversation-input.js";
 import { useComposerDraft } from "../use-composer-draft.js";
 import { discardDeletedSessionDrafts } from "../../state/refused-conversation-drafts.js";
@@ -38,7 +39,7 @@ function BusyComposer({ command, onWarning, subscribe, sessionId = "session", in
   });
   return (
     <>
-      <MessageQueuePanel store={input.store} onSendNow={input.sendNow} heldByApproval={input.held} />
+      <MessageQueuePanel store={input.store} onSendNow={input.sendNow} onSendNowShortcut={input.handleSendNowShortcut} heldByApproval={input.held} />
       <RefusedConversationDrafts drafts={input.refusedDrafts} canRestore={input.canRestoreDraft} onRestore={input.restoreRefusedDraft} />
       {initialAppSource && <button type="button" onClick={() => restoreAppDraft("app draft", initialAppSource)}>Stage app draft</button>}
       <BusyEnterModeRow mode="steer" onSendOtherMode={input.sendOtherMode} disabled={!question.trim()} />
@@ -82,6 +83,35 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
 }
 
 describe("after-turn composer submissions", () => {
+  afterEach(__resetShortcutsForTest);
+
+  it.each(["default", "remapped"])("sends selected rows and the current draft from a focused unselected row with the %s shortcut", async (binding) => {
+    if (binding === "remapped") {
+      setShortcutSettings({ ...NO_SHORTCUT_OVERRIDES, bindings: { "composer.sendNow": "Ctrl+Shift+F9" } });
+    }
+    const queue = new ConversationInputQueue();
+    const selected = queue.add("selected", "queue");
+    if (!selected) throw new Error("Missing selected row");
+    queue.select(selected, true);
+    queue.add("focused", "queue");
+    const composer = await renderBusyComposer(async () => undefined, { queue });
+    composer.type("current draft");
+    const [, row] = screen.getAllByTestId("message-queue-row");
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    composer.command.mockClear();
+
+    fireEvent.keyDown(row, { key: "Enter", altKey: true });
+    expect(composer.command).not.toHaveBeenCalled();
+
+    const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+    const shortcut = binding === "default" ? { key: "Enter", ...primary } : { key: "F9", ctrlKey: true, shiftKey: true };
+    await act(async () => { fireEvent.keyDown(row, shortcut); });
+    expect(composer.command).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "interrupt", ids: [selected], draft: { text: "current draft" },
+    }), expect.anything());
+  });
+
   it("keeps both Alt+Enter submissions in the composer across the first queue row mount", async () => {
     const composer = await renderBusyComposer(async () => undefined);
     composer.textarea.focus();

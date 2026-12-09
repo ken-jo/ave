@@ -2,12 +2,14 @@
 import "./setup.js";
 import { describe, it, expect } from "vitest";
 import { relativeLuminance } from "./helpers.js";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { AssistantCard } from "../../src/ui/renderer/components/AssistantCard.js";
+import { WorkGroup } from "../../src/ui/renderer/components/WorkGroup.js";
 import { SCHEMES } from "../../src/ui/renderer/theme/schemes/index.js";
 import { resolveTheme } from "../../src/ui/renderer/theme/resolve-theme.js";
 import { assistantEntry } from "../../src/__tests__/test-helpers.js";
+import { t } from "../../src/i18n/runtime.js";
 
 describe("AssistantCard — markdown wrapper classes (light-theme regression guard)", () => {
   it("uses ave-prose and does NOT carry prose-invert", () => {
@@ -57,11 +59,19 @@ function contrastRatio(fgHsl: string, bgHsl: string): number {
 }
 
 describe("Scheme tokens — chat and code text clear WCAG AA", () => {
+  it("renders the work-group step count at full muted foreground opacity", () => {
+    render(<WorkGroup stepCount={1} streaming={false} revision="step-count"><div>Detail</div></WorkGroup>);
+    const count = screen.getByText(t("workGroup.stepCount.one", { count: 1 }));
+    expect(count).toHaveClass("text-muted-foreground");
+    expect(count).not.toHaveClass("opacity-50");
+  });
+
   for (const scheme of SCHEMES) {
-    it(`${scheme.id} body and code text contrast >= 4.5:1`, () => {
-      const { tokens } = resolveTheme(scheme);
+    it(`${scheme.id} body, code and step-count text contrast >= 4.5:1`, () => {
+      const { tokens, surfaces } = resolveTheme(scheme);
       expect(contrastRatio(tokens.foreground, tokens.background)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(tokens["code-fg"], tokens["code-bg"])).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(tokens["muted-foreground"], surfaces["surface-main"])).toBeGreaterThanOrEqual(4.5);
     });
   }
 });

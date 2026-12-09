@@ -297,17 +297,23 @@ export function useConversationInput({
     });
   }, [interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onComposerWarning, onQueueInterrupt, t]);
 
+  const selectedRowIds = useCallback(() => stateRef.current?.snapshot.rows.filter(row => row.selected
+    && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [], []);
+
+  const handleSendNowShortcut = useCallback((event: KeyboardEvent): boolean => {
+    if (event.isComposing || !matchesShortcut("composer.sendNow", event) || blockingSurfaceCovers(event.target)) return false;
+    event.preventDefault();
+    interrupt(selectedRowIds(), true);
+    return true;
+  }, [interrupt, selectedRowIds]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      const ownsTarget = composerRef.current?.textarea() === event.target;
-      if (!ownsTarget || blockingSurfaceCovers(event.target)) return;
-      const selected = stateRef.current?.snapshot.rows.filter(row => row.selected
-        && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [];
-      if (matchesShortcut("composer.sendNow", event)) {
+      if (composerRef.current?.textarea() !== event.target) return;
+      if (handleSendNowShortcut(event) || blockingSurfaceCovers(event.target)) return;
+      if (stateRef.current?.running && event.key === "Escape") {
         event.preventDefault();
-        interrupt(selected, true);
-      } else if (stateRef.current?.running && event.key === "Escape") {
-        event.preventDefault();
+        const selected = selectedRowIds();
         if (selected.length) {
           for (const id of selected) void mutate({ kind: "select", id, selected: false });
         } else if (!isSubmitBlocked()) {
@@ -335,7 +341,7 @@ export function useConversationInput({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composerRef, guide, isSubmitBlocked, interrupt, mutate, clearSubmittedDraft, t, onAbort]);
+  }, [composerRef, guide, isSubmitBlocked, handleSendNowShortcut, selectedRowIds, mutate, clearSubmittedDraft, t, onAbort]);
 
   return {
     store,
@@ -348,6 +354,7 @@ export function useConversationInput({
     handleComposerSend,
     sendOtherMode: submitOtherMode,
     sendNow: (row: MessageQueueItem) => interrupt([row.id]),
+    handleSendNowShortcut,
     clear: () => { void mutate({ kind: "clear" }); },
     resume: () => { void mutate({ kind: "resume" }); },
   };
