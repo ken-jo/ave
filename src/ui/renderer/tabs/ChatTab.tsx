@@ -15,7 +15,8 @@ import {
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { BusyEnterMode } from "../hooks/use-settings-orchestration.js";
-import { busyEnterOtherShortcutLabel } from "../utils/composer-placeholder.js";
+import { Kbd } from "../../../components/ui/kbd.js";
+import { useShortcutHint } from "../hooks/use-shortcuts.js";
 
 import {
   PROCESSING_DISPLAY_LEVELS,
@@ -97,6 +98,7 @@ export function ChatTab({
 }: ChatTabProps) {
   useAppSettingsControls(["chat-optimization", "chat-busy-enter", "chat-stream-smoothing", "chat-processing-display", "chat-experimental"]);
   const { t } = useTranslation();
+  const otherModeHint = useShortcutHint("composer.sendOtherMode");
   const [roundDraft, setRoundDraft] = useState(String(subAgentMaxRounds ?? SUBAGENT_MAX_ROUNDS_DEFAULT));
   const [roundError, setRoundError] = useState(false);
   useEffect(() => { setRoundDraft(String(subAgentMaxRounds ?? SUBAGENT_MAX_ROUNDS_DEFAULT)); setRoundError(false); }, [subAgentMaxRounds]);
@@ -161,7 +163,7 @@ export function ChatTab({
             {t(BUSY_ENTER_HINT_KEYS[busyEnterMode])}
           </p>
           <p className="text-dense text-muted-foreground" data-testid="busy-enter-other-hint">
-            {t("chatTab.busyEnterOtherHint", { shortcut: busyEnterOtherShortcutLabel() })}
+            {t("chatTab.busyEnterOtherHint")} {otherModeHint && <Kbd>{otherModeHint}</Kbd>}
           </p>
         </div>
       </SettingsSection>

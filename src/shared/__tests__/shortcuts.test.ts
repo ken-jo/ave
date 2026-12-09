@@ -302,7 +302,7 @@ describe("shortcutBindingRefusal", () => {
 
   it("refuses a fixed row's key and names the row", () => {
     expect(shortcutBindingRefusal("app.search", "CommandOrControl+C", "darwin", none)).toMatchObject({ reason: "fixed-key" });
-    expect(shortcutBindingRefusal("app.search", "Alt+Enter", "darwin", none)).toEqual({ reason: "fixed-key", ownerId: "tree.openBeside" });
+    expect(shortcutBindingRefusal("app.search", "Alt+Enter", "darwin", none)).toEqual({ reason: "fixed-key", ownerId: "composer.sendOtherMode" });
     const withToggle = { ...none, toggleWindow: "Alt+F1", enabled: true };
     expect(shortcutBindingRefusal("app.search", "Alt+F1", "darwin", withToggle)).toEqual({ reason: "fixed-key", ownerId: "system.toggleWindow" });
   });
@@ -450,6 +450,18 @@ describe("persisted bindings", () => {
   });
 });
 
+
+describe("queue shortcuts", () => {
+  it.each(["darwin", "other"] as const)("registers the fixed other-mode shortcut on %s", platform => {
+    expect(SHORTCUTS.find(shortcut => shortcut.id === "composer.sendOtherMode")).toMatchObject({
+      scope: "composer", readOnly: { reasonKey: "shortcutsTab.readOnly.typing" },
+    });
+    const keys = resolveShortcut("composer.sendOtherMode", NO_SHORTCUT_OVERRIDES, platform);
+    expect(keys).toBe("Alt+Enter");
+    expect(matchesAccelerator(keys, ev("Enter", { altKey: true }), platform)).toBe(true);
+    expect(matchesAccelerator(keys, ev("Enter"), platform)).toBe(false);
+  });
+});
 
 describe("token identity", () => {
   it.each(["darwin", "other"] as const)("records and matches every keypad token on %s", (platform) => {

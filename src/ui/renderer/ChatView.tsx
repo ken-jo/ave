@@ -649,10 +649,11 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     && appSource === undefined && isApprovalSentenceInput(question);
   const {
     store: messageQueueStore,
+    hasQueueSelection,
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
-    handleSendNowShortcut,
+    handleQueueShortcut,
     streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
@@ -972,9 +973,10 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         queuePaused={queuePaused}
         onQueueResume={resumeQueue}
         onMessageQueueSendNow={handleMessageQueueSendNow}
-        onMessageQueueSendNowShortcut={handleSendNowShortcut}
+        onMessageQueueShortcut={handleQueueShortcut}
         busyEnterMode={busyEnterMode ?? "steer"}
         onSendOtherMode={sendOtherMode}
+        hasQueueSelection={hasQueueSelection}
         question={question}
         promptHistory={promptHistory}
         statusBar={statusBar}

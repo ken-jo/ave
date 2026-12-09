@@ -51,9 +51,11 @@ function hslTripleToRgb(triple: string): [number, number, number] {
 }
 
 
-function contrastRatio(fgHsl: string, bgHsl: string): number {
-  const fg = relativeLuminance(hslTripleToRgb(fgHsl));
-  const bg = relativeLuminance(hslTripleToRgb(bgHsl));
+type Rgb = ReturnType<typeof hslTripleToRgb>;
+
+function contrastRatio(foreground: string | Rgb, background: string | Rgb): number {
+  const fg = relativeLuminance(typeof foreground === "string" ? hslTripleToRgb(foreground) : foreground);
+  const bg = relativeLuminance(typeof background === "string" ? hslTripleToRgb(background) : background);
   const [hi, lo] = fg > bg ? [fg, bg] : [bg, fg];
   return (hi + 0.05) / (lo + 0.05);
 }
@@ -74,6 +76,52 @@ describe("Scheme tokens — chat and code text clear WCAG AA", () => {
       expect(contrastRatio(tokens["muted-foreground"], surfaces["surface-main"])).toBeGreaterThanOrEqual(4.5);
     });
   }
+});
+
+describe("Queue chips and controls clear WCAG AA", () => {
+  const opacity = /--opacity-subtle:\s*(\d+)%/u.exec(readFileSync("src/styles.css", "utf-8"));
+  const subtle = Number(opacity?.[1]) / 100;
+
+  function tint(foreground: string, background: string | Rgb): Rgb {
+    const source = hslTripleToRgb(foreground);
+    const ground = typeof background === "string" ? hslTripleToRgb(background) : background;
+    return [
+      source[0] * subtle + ground[0] * (1 - subtle),
+      source[1] * subtle + ground[1] * (1 - subtle),
+      source[2] * subtle + ground[2] * (1 - subtle),
+    ];
+  }
+
+  it.each(SCHEMES)("$id queue text ≥ 4.5:1 and controls ≥ 3:1", scheme => {
+    const { tokens, surfaces } = resolveTheme(scheme);
+    const { foreground, info, warning, muted, ring } = tokens;
+    const panel = tokens["input-bar-bg"];
+    const selected = tint(info, panel);
+    const bubble = tokens["message-user-bg"];
+    const mutedText = tokens["muted-foreground"];
+    const line = tokens["ui-line"];
+    const assertText = (label: string, text: string, ground: string | Rgb) =>
+      expect(contrastRatio(text, ground), label).toBeGreaterThanOrEqual(4.5);
+    const assertUi = (label: string, ink: string, ground: string | Rgb) =>
+      expect(contrastRatio(ink, ground), label).toBeGreaterThanOrEqual(3);
+    assertText("transcript delivery chip", tokens["message-user-fg"], tint(mutedText, bubble));
+    assertText("selected checkbox", tokens["info-foreground"], info);
+    assertUi("empty checkbox edge", line, panel);
+    for (const surface of [panel, selected, muted]) {
+      assertText("mode chip and row actions", foreground, surface);
+      assertUi("mode chip edge", mutedText, surface);
+      assertUi("row focus ring", ring, surface);
+      for (const tone of [info, warning]) {
+        const ground = tint(tone, surface);
+        assertText("status chip", foreground, ground);
+        assertUi("status edge", tone, ground);
+      }
+    }
+    for (const surface of [surfaces["raise-top"], surfaces["raise-bottom"], surfaces.sink]) {
+      assertText("secondary action", tokens["secondary-foreground"], surface);
+      assertUi("secondary action border", line, surface);
+    }
+  });
 });
 
 describe("ave-prose CSS coverage — markdown tables stay readable", () => {

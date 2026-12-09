@@ -865,7 +865,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         // Dismiss memory: a new user message means we are transitioning to the next turn — release the dismiss latch so the next
         // suggestion push renders fresh regardless of any prior Escape during this turn.
         clearDismissedReplies();
-        if (e.altKey && onSendOtherMode) onSendOtherMode();
+        if (onSendOtherMode && matchesShortcut("composer.sendOtherMode", e)) onSendOtherMode();
         else onSend(captureUserKeyboardIntent());
       }
     },

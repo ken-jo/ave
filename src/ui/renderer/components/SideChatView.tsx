@@ -457,10 +457,11 @@ function SideChatSession({
   }, [sideChat, sessionId]);
   const {
     store: messageQueueStore,
+    hasQueueSelection,
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
-    handleSendNowShortcut,
+    handleQueueShortcut,
     streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
@@ -638,10 +639,11 @@ function SideChatSession({
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={handleMessageQueueSendNow}
-          onSendNowShortcut={handleSendNowShortcut}
+          onQueueShortcut={handleQueueShortcut}
           heldByApproval={queueHeld || approvalHead !== null}
           onResume={resumeQueue}
           paused={queuePaused}
+          running={composerStreaming}
         />
         <RefusedConversationDrafts drafts={refusedDrafts} canRestore={canRestoreDraft} onRestore={restoreRefusedDraft} />
         {/* The same no-credential affordance the main dock shows, in the strip
@@ -699,6 +701,7 @@ function SideChatSession({
             <BusyEnterModeRow
               mode={busyEnterMode}
               onSendOtherMode={sendOtherMode}
+              hasQueueSelection={hasQueueSelection}
               disabled={composerSendDisabled || queueHeld || approvalHead !== null || draft.trim().length === 0}
             />
           ) : null}

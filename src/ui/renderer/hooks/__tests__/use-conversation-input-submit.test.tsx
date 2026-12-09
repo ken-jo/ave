@@ -39,7 +39,7 @@ function BusyComposer({ command, onWarning, subscribe, sessionId = "session", in
   });
   return (
     <>
-      <MessageQueuePanel store={input.store} onSendNow={input.sendNow} onSendNowShortcut={input.handleSendNowShortcut} heldByApproval={input.held} />
+      <MessageQueuePanel store={input.store} onSendNow={input.sendNow} onQueueShortcut={input.handleQueueShortcut} heldByApproval={input.held} />
       <RefusedConversationDrafts drafts={input.refusedDrafts} canRestore={input.canRestoreDraft} onRestore={input.restoreRefusedDraft} />
       {initialAppSource && <button type="button" onClick={() => restoreAppDraft("app draft", initialAppSource)}>Stage app draft</button>}
       <BusyEnterModeRow mode="steer" onSendOtherMode={input.sendOtherMode} disabled={!question.trim()} />
@@ -167,7 +167,7 @@ describe("after-turn composer submissions", () => {
     const selectedRows = () => screen.queryAllByTestId("message-queue-row").filter(row => row.dataset.selected === "true");
     const panelHeader = () => screen.getByTestId("message-queue-panel").querySelector("button");
     const selectedLabel = t("messageQueuePanel.selectedCount", { count: 1 });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "row from chat A" }), pressed: false })); });
     expect(selectedRows()).toHaveLength(1);
     expect(panelHeader()).toHaveTextContent(selectedLabel);
 
@@ -175,7 +175,7 @@ describe("after-turn composer submissions", () => {
     await act(async () => { mounted.rerender(view()); });
     await act(async () => { publish("chat-a", queueA); });
     expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("row from chat B");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "row from chat B" }), pressed: false })); });
     expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("row from chat B");
     expect(selectedRows()).toHaveLength(0);
     expect(panelHeader()).not.toHaveTextContent(selectedLabel);
@@ -224,8 +224,8 @@ describe("after-turn composer submissions", () => {
     });
 
     await act(async () => { render(<BusyComposer command={command} subscribe={subscribe} onWarning={vi.fn()} />); });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })); });
-    expect(screen.getByRole("button", { name: t("messageQueuePanel.deselectAriaLabel") })).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: false })); });
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: true })).toBeTruthy();
     await act(async () => {
       expect(queue.tryClaim(claim => queue.handOff(claim.requestId, "handoff"), { turnId: "turn" })).toBe(true);
       publish();
@@ -237,7 +237,7 @@ describe("after-turn composer submissions", () => {
     const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
     fireEvent.keyDown(textarea, { key: "Enter", ...primary });
     expect(command.mock.calls.some(([input]) => input.kind === "interrupt" && input.ids.includes(id))).toBe(false);
-    expect(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: false })).toBeTruthy();
     await act(async () => release.resolve());
   });
 

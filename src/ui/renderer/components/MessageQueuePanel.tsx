@@ -1,95 +1,93 @@
-/** Use info foreground tokens; accent is a surface tint and is unreadable as text or a border on light themes. */
-import { chatSurface } from "./chat-surface.js";
-import { useSyncExternalStore, useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { ChevronDown, ChevronRight, MessageSquarePlus, ArrowUp, ArrowDown, Check, X, Pencil, Pause, Play } from "lucide-react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, MessageSquarePlus, Pause, Pencil, Play, X } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
+import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
-import { isQueueItemPending, type MessageQueueView, type MessageQueueItem } from "../state/message-queue-store.js";
+import { Kbd } from "../../../components/ui/kbd.js";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { errorMessage } from "../../../shared/error-message.js";
-import { useShortcutHint } from "../hooks/use-shortcuts.js";
+import { matchesShortcut, useShortcutHint } from "../hooks/use-shortcuts.js";
+import { isQueueItemPending, type MessageQueueView, type MessageQueueItem } from "../state/message-queue-store.js";
+import { chatSurface } from "./chat-surface.js";
+
+const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus";
+const ROW_ACTION = `inline-flex h-5 items-center justify-center rounded text-foreground hover:bg-muted disabled:opacity-40 ${FOCUS_RING}`;
 
 interface MessageQueuePanelProps {
   store: MessageQueueView;
-
   onSendNow: (item: MessageQueueItem) => void;
-  onSendNowShortcut?: (event: KeyboardEvent) => boolean;
+  onQueueShortcut?: (event: globalThis.KeyboardEvent) => boolean;
   onResume?: () => void;
   paused?: boolean;
-  /** The turn is parked on an approval. Rows drain at the next tool boundary, and a parked turn reaches none until the
-   * approval is answered — so the strip says that instead of promising the next break-point. */
+  running?: boolean;
   heldByApproval: boolean;
 }
 
-export function MessageQueuePanel({ store, onSendNow, onSendNowShortcut, heldByApproval, onResume, paused }: MessageQueuePanelProps) {
-  const { t } = useTranslation();
-  const sendNowHint = useShortcutHint("composer.sendNow") ?? "";
-  const items = useSyncExternalStore<readonly MessageQueueItem[]>(
-    store.subscribe,
-    () => store.getItems(),
-    () => store.getItems(),
-  );
+function displayOrder(items: readonly MessageQueueItem[]): readonly MessageQueueItem[] {
+  return [
+    ...items.filter(item => !isQueueItemPending(item)),
+    ...items.filter(item => isQueueItemPending(item) && item.mode === "steer"),
+    ...items.filter(item => isQueueItemPending(item) && item.mode !== "steer"),
+  ];
+}
 
+export function MessageQueuePanel({ store, onSendNow, onQueueShortcut, heldByApproval, onResume, paused, running }: MessageQueuePanelProps) {
+  const { t } = useTranslation();
+  const headerId = useId();
+  const sendNowHint = useShortcutHint("composer.sendNow");
+  const clearHint = useShortcutHint("composer.stop");
+  const moveUpHint = useShortcutHint("queue.moveUp");
+  const moveDownHint = useShortcutHint("queue.moveDown");
+  const items = useSyncExternalStore(store.subscribe, store.getItems, store.getItems);
   const [expanded, setExpanded] = useState(true);
   const [announcement, setAnnouncement] = useState("");
-  const rowRefs = useRef<(HTMLLIElement | null)[]>([]);
-
-  const selectedCount = useMemo(
-    () => items.reduce((n, it) => (it.selected && isQueueItemPending(it) ? n + 1 : n), 0),
-    [items],
-  );
-
-  const announcementRegion = <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</span>;
+  const [focusedId, setFocusedId] = useState<string>();
+  const rowRefs = useRef(new Map<string, HTMLLIElement>());
+  const ordered = displayOrder(items);
+  const editable = ordered.filter(isQueueItemPending);
+  const activeId = editable.find(item => item.id === focusedId)?.id ?? editable[0]?.id;
+  const selectedCount = editable.filter(item => item.selected).length;
+  const steerCount = items.filter(item => item.mode === "steer").length;
+  const rowRefused = editable.some(item => item.paused);
   const announceStale = () => setAnnouncement(t("messageQueuePanel.staleRow"));
-  const rowRefused = items.some((item) => item.paused && isQueueItemPending(item));
-
-  const focusRow = (index: number) => {
-    if (items.length === 0) return;
-    const next = (index + items.length) % items.length;
-    rowRefs.current[next]?.focus();
-  };
 
   const queuePanel = items.length > 0 ? (
     <div
-      className={`${chatSurface()} mb-2 min-w-0 text-micro text-input-bar-foreground`}
+      className={`@container ${chatSurface()} mb-2 min-w-0 text-micro text-input-bar-foreground`}
       data-testid="message-queue-panel"
-      onKeyDownCapture={(event) => {
-        if (onSendNowShortcut?.(event.nativeEvent)) event.stopPropagation();
+      onKeyDownCapture={event => {
+        if (event.key === "Escape" && isTextEditingTarget(event.target)) return;
+        if (onQueueShortcut?.(event.nativeEvent)) event.stopPropagation();
       }}
     >
       <button
         type="button"
-        onClick={() => setExpanded((e) => !e)}
-        className="flex w-full min-w-0 items-center gap-2 rounded-t-[inherit] px-3 py-2 text-left text-micro transition-colors duration-(--motion-fast) ease-enter hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+        onClick={() => setExpanded(value => !value)}
+        className={`flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-t-[inherit] px-3 py-2 text-left text-micro hover:bg-muted ${FOCUS_RING}`}
         aria-expanded={expanded}
       >
         {expanded ? (
-          <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+          <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
         ) : (
-          <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+          <ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
         )}
-        <MessageSquarePlus className="h-3 w-3 shrink-0 text-info" />
-        <span className="font-medium">{t("messageQueuePanel.panelTitle")}</span>
-        <Badge variant="outline" className="px-1 py-0 text-tiny font-semibold text-info">
-          {items.length}
-        </Badge>
+        <MessageSquarePlus className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span id={headerId} className="font-medium">{t("messageQueuePanel.panelTitle")}</span>
+        <Badge variant="outline" className="border-ui-line px-1 py-0 text-tiny">{items.length}</Badge>
         {selectedCount > 0 && (
-          <span className="min-w-0 truncate text-muted-foreground">
-            · <span className="font-medium text-foreground">{t("messageQueuePanel.selectedCount", { count: selectedCount })}</span>
-            <span className="ml-1 text-tiny">{t("messageQueuePanel.cmdEnterHint", { shortcut: sendNowHint })}</span>
+          <span className="flex flex-wrap items-center gap-1 break-keep text-foreground">
+            · {t("messageQueuePanel.selectedCount", { count: selectedCount })}
+            {sendNowHint && <><Kbd>{sendNowHint}</Kbd> {t("messageQueuePanel.selectionSendNow")}</>}
+            {clearHint && <><Kbd>{clearHint}</Kbd> {t("messageQueuePanel.selectionClear")}</>}
           </span>
         )}
         {heldByApproval ? (
-          <span
-            className="ml-2 min-w-0 truncate font-medium text-signal"
-            data-testid="message-queue-held-by-approval"
-            data-signal="approval"
-          >
+          <span className="ml-2 min-w-0 truncate font-medium text-signal" data-testid="message-queue-held-by-approval" data-signal="approval">
             · {t("messageQueuePanel.heldByApprovalHint")}
           </span>
         ) : !expanded ? (
-          <span className="ml-2 min-w-0 truncate text-muted-foreground">
-            · {t("messageQueuePanel.collapsedSummary", { steer: items.filter(item => item.mode === "steer").length, after: items.filter(item => item.mode !== "steer").length })}
+          <span className="text-muted-foreground">
+            · {t("messageQueuePanel.collapsedSummary", { steer: steerCount, after: items.length - steerCount })}
           </span>
         ) : null}
       </button>
@@ -97,213 +95,212 @@ export function MessageQueuePanel({ store, onSendNow, onSendNowShortcut, heldByA
       {(paused || rowRefused) && (
         <div
           role="status"
-          className="mx-2 mb-2 flex min-w-0 items-center gap-2 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-2 py-1"
+          className="mx-2 mb-2 flex min-w-0 items-center gap-2 rounded border border-warning bg-warning/(--opacity-subtle) px-2 py-1"
           data-testid={paused ? "message-queue-paused-notice" : "message-queue-row-refusal-notice"}
         >
-          <Pause className="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
-          <span className="min-w-0 flex-1 text-micro text-foreground">
+          <Pause className="size-3 shrink-0 text-warning" aria-hidden="true" />
+          <span className="min-w-0 flex-1 break-keep text-foreground">
             {t(paused ? "messageQueuePanel.pausedNotice" : "messageQueuePanel.rowRefusalNotice")}
           </span>
-          {onResume && <button
-            type="button"
-            onClick={onResume}
-            disabled={heldByApproval}
-            aria-label={t("messageQueuePanel.resumeAriaLabel")}
-            data-testid="message-queue-resume"
-            className="inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border bg-background px-1.5 text-tiny font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
-          >
-            <Play className="h-3 w-3" aria-hidden="true" />
-            {t("messageQueuePanel.resume")}
-          </button>}
+          {onResume && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              onClick={onResume}
+              disabled={heldByApproval}
+              aria-label={t("messageQueuePanel.resumeAriaLabel")}
+              data-testid="message-queue-resume"
+            >
+              <Play className="size-3" aria-hidden="true" />
+              {t("messageQueuePanel.resume")}
+            </Button>
+          )}
         </div>
       )}
       {expanded && (
-        <ul
-          className="flex max-h-[35vh] flex-col gap-0.5 overflow-y-auto px-2 pb-2"
-          data-testid="message-queue-list"
-        >
-          {items.map((item, index) => (
-            <MessageQueueRow
-              key={item.id}
-              item={item}
-              rowRef={(node) => { rowRefs.current[index] = node; }}
-              onToggle={() => store.toggleSelect(item.id)}
-              onSendNow={() => onSendNow(item)}
-              sendNowDisabled={heldByApproval}
-              onRemove={() => { setAnnouncement(""); store.remove(item.id, announceStale); }}
-              onEdit={(next) => { setAnnouncement(""); store.update(item.id, next, announceStale); }}
-              onMoveFocus={(delta) => focusRow(index + delta)}
-              position={index + 1}
-              count={items.length}
-              moveUpEnabled={index > 0 && isQueueItemPending(items[index - 1])}
-              moveDownEnabled={index < items.length - 1 && isQueueItemPending(items[index + 1])}
-              onMove={(direction) => {
-                const row = rowRefs.current[index];
-                const announce = (reordered: readonly MessageQueueItem[]) => {
-                  const position = reordered.findIndex(candidate => candidate.id === item.id) + 1;
-                  if (position === index + 1 || position === 0) return;
-                  row?.focus();
-                  setAnnouncement(t("messageQueuePanel.movedAnnouncement", {
-                    text: item.text, position, count: reordered.length,
-                  }));
-                };
-                void store.move(item.id, direction).then(announce);
-              }}
-            />
-          ))}
-        </ul>
+        <TooltipProvider>
+          <ul
+            role="list"
+            aria-labelledby={headerId}
+            className="grid max-h-[35vh] grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] gap-x-2 gap-y-0.5 overflow-y-auto px-2 pb-2"
+            data-testid="message-queue-list"
+          >
+            {ordered.map((item, index) => {
+              const editableIndex = editable.indexOf(item);
+              const sameMode = (other: MessageQueueItem | undefined) => other
+                && (other.mode === "steer") === (item.mode === "steer");
+              return (
+                <MessageQueueRow
+                  key={item.id}
+                  item={item}
+                  rowRef={node => { if (node) rowRefs.current.set(item.id, node); else rowRefs.current.delete(item.id); }}
+                  active={activeId === item.id}
+                  onFocus={() => setFocusedId(item.id)}
+                  onToggle={() => store.toggleSelect(item.id)}
+                  onSendNow={() => onSendNow(item)}
+                  sendNowDisabled={heldByApproval}
+                  running={running}
+                  onRemove={() => { setAnnouncement(""); store.remove(item.id, announceStale); }}
+                  onEdit={next => { setAnnouncement(""); store.update(item.id, next, announceStale); }}
+                  onMoveFocus={delta => {
+                    const next = editable[(editableIndex + delta + editable.length) % editable.length];
+                    if (next) rowRefs.current.get(next.id)?.focus();
+                  }}
+                  onFocusRow={() => rowRefs.current.get(item.id)?.focus()}
+                  position={index + 1}
+                  count={ordered.length}
+                  moveUpEnabled={editableIndex > 0 && Boolean(sameMode(editable[editableIndex - 1]))}
+                  moveDownEnabled={editableIndex >= 0 && Boolean(sameMode(editable[editableIndex + 1]))}
+                  moveUpHint={moveUpHint}
+                  moveDownHint={moveDownHint}
+                  onMove={direction => {
+                    void store.move(item.id, direction).then(reordered => {
+                      const position = displayOrder(reordered).findIndex(candidate => candidate.id === item.id) + 1;
+                      if (position === index + 1 || position === 0) return;
+                      const row = rowRefs.current.get(item.id);
+                      if (row?.contains(document.activeElement) || document.activeElement === document.body) row?.focus();
+                      setAnnouncement(t("messageQueuePanel.movedAnnouncement", { text: item.text, position, count: reordered.length }));
+                    });
+                  }}
+                />
+              );
+            })}
+          </ul>
+        </TooltipProvider>
       )}
     </div>
   ) : null;
-  return <>{queuePanel}{announcementRegion}</>;
+  return <>{queuePanel}<span role="status" aria-atomic="true" className="sr-only">{announcement}</span></>;
 }
 
 interface MessageQueueRowProps {
   item: MessageQueueItem;
   rowRef: (node: HTMLLIElement | null) => void;
+  active: boolean;
+  onFocus: () => void;
   onToggle: () => void;
   onSendNow: () => void;
-  /** A turn-parking approval is pending: delivery waits for its decision. */
   sendNowDisabled: boolean;
+  running?: boolean;
   onRemove: () => void;
-
   onEdit: (newText: string) => void;
   onMoveFocus: (delta: 1 | -1) => void;
+  onFocusRow: () => void;
   position: number;
   count: number;
   moveUpEnabled: boolean;
   moveDownEnabled: boolean;
+  moveUpHint: string | null;
+  moveDownHint: string | null;
   onMove: (direction: -1 | 1) => void;
 }
 
 function isTextEditingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+  return target instanceof HTMLElement && (target.isContentEditable
+    || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement);
 }
 
 function MessageQueueRow({
-  item,
-  rowRef,
-  onToggle,
-  onSendNow,
-  sendNowDisabled,
-  onRemove,
-  onEdit,
-  onMoveFocus,
-  position,
-  count,
-  moveUpEnabled,
-  moveDownEnabled,
-  onMove,
+  item, rowRef, active, onFocus, onToggle, onSendNow, sendNowDisabled, running, onRemove, onEdit, onMoveFocus, onFocusRow,
+  position, count, moveUpEnabled, moveDownEnabled, moveUpHint, moveDownHint, onMove,
 }: MessageQueueRowProps) {
   const { t } = useTranslation();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(item.text);
+  const [draft, setDraft] = useState<string>();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  // Accepted by the engine, not yet delivered. The row is no longer the
-  // user's to change — editing or re-injecting it would diverge from what the
-  // engine already holds — but it stays visible so the message is never
-  // missing from both the queue and the transcript at once.
-  const handedOff = item.handedOffAs !== undefined;
-  const handoffInProgress = item.handoffReservationId !== undefined;
+  const sending = item.handoffReservationId !== undefined;
+  const delivering = item.handedOffAs !== undefined;
   const locked = !isQueueItemPending(item);
   const selected = !locked && item.selected;
+  const editing = !locked && draft !== undefined;
+  const modeKey = item.mode === "steer" ? "messageQueuePanel.modeSteer" : "messageQueuePanel.modeQueue";
+  const deliveryTitle = sending ? t("messageQueuePanel.handoffInProgressTitle")
+    : delivering ? t("messageQueuePanel.handedOffTitle") : t("messageQueuePanel.pausedTitle");
+  const sendNowLabel = t(running ? "messageQueuePanel.sendNowRunningAriaLabel" : "messageQueuePanel.sendNowAriaLabel", { text: item.text });
 
-  useEffect(() => {
-    if (locked) setEditing(false);
-  }, [locked]);
+  useEffect(() => { if (locked) setDraft(undefined); }, [locked]);
 
-  const enterEdit = useCallback(() => {
+  const enterEdit = () => {
     setDraft(item.text);
-    setEditing(true);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [item.text]);
+  };
 
-  const commit = useCallback(() => {
+  const closeEdit = () => {
+    setDraft(undefined);
+    requestAnimationFrame(onFocusRow);
+  };
+
+  const commit = (restoreFocus: boolean) => {
+    if (draft === undefined) return;
+    setDraft(undefined);
+    if (restoreFocus) requestAnimationFrame(onFocusRow);
     const next = draft.trim();
-    if (next.length === 0) {
-      setEditing(false);
-      onRemove();
-      return;
-    }
-    if (next === item.text) {
-      setEditing(false);
-      return;
-    }
-    try {
-      onEdit(next);
-      setEditing(false);
-    } catch (err) {
-      console.warn("[message-queue] edit rejected:", errorMessage(err));
-    }
-  }, [draft, item.text, onEdit, onRemove]);
+    if (!next) onRemove();
+    else if (next !== item.text) onEdit(next);
+  };
 
-  const cancel = useCallback(() => {
-    setDraft(item.text);
-    setEditing(false);
-  }, [item.text]);
+  const handleKeyDown = (event: KeyboardEvent<HTMLLIElement>) => {
+    if (locked || editing || isTextEditingTarget(event.target)) return;
+    const rowFocused = event.target === event.currentTarget;
+    const moveUp = matchesShortcut("queue.moveUp", event);
+    if (rowFocused && (moveUp || matchesShortcut("queue.moveDown", event))) {
+      event.preventDefault();
+      if (moveUp ? moveUpEnabled : moveDownEnabled) onMove(moveUp ? -1 : 1);
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      onMoveFocus(event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      const actions = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+      const index = actions.findIndex(button => button === event.target);
+      const next = event.key === "ArrowRight" ? actions[index + 1] : actions[index - 1];
+      if (next) next.focus();
+      else if (!rowFocused && event.key === "ArrowLeft") onFocusRow();
+    } else if (rowFocused && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      onToggle();
+    } else if (rowFocused && (event.key === "Delete" || event.key === "Backspace")) {
+      event.preventDefault();
+      onRemove();
+    } else if (rowFocused && event.key === "F2") {
+      event.preventDefault();
+      enterEdit();
+    }
+  };
 
   return (
     <li
       ref={rowRef}
-      className={
-        "flex items-center gap-2 rounded border px-2 py-1 transition-colors focus:outline-none focus:ring-1 focus:ring-info/(--opacity-strong) motion-reduce:transition-none " +
-        (selected
-          ? "border-info/(--opacity-medium) bg-info/(--opacity-subtle)"
-          : "border-transparent hover:border-info/(--opacity-muted) hover:bg-info/(--opacity-subtle)")
-      }
+      className={`group col-span-5 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle)" : locked ? "" : "hover:bg-muted"}`}
       data-testid="message-queue-row"
       data-selected={selected ? "true" : "false"}
-      aria-busy={handoffInProgress || undefined}
+      role="listitem"
+      aria-label={item.text}
+      aria-busy={sending || undefined}
       aria-disabled={locked || undefined}
-      tabIndex={editing ? -1 : 0}
-      aria-selected={locked ? undefined : selected}
+      tabIndex={locked ? undefined : active && !editing ? 0 : -1}
       aria-posinset={position}
       aria-setsize={count}
-      aria-keyshortcuts={locked ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
-      onKeyDown={(e) => {
-        if (editing) return;
-        if (isTextEditingTarget(e.target)) return;
-        if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.target === e.currentTarget
-          && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-          e.preventDefault();
-          if (!locked && (e.key === "ArrowDown" ? moveDownEnabled : moveUpEnabled)) {
-            onMove(e.key === "ArrowDown" ? 1 : -1);
-          }
-          return;
-        }
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          onMoveFocus(1);
-        } else if (e.key === "ArrowUp") {
-          e.preventDefault();
-          onMoveFocus(-1);
-        } else if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget
-          && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-          e.preventDefault();
-          if (!locked) onToggle();
-        } else if ((e.key === "Delete" || e.key === "Backspace") && e.target === e.currentTarget) {
-          e.preventDefault();
-          if (!locked) onRemove();
-        }
-      }}
+      aria-keyshortcuts={locked ? undefined : "Alt+ArrowUp Alt+ArrowDown F2"}
+      onFocus={locked ? undefined : onFocus}
+      onKeyDown={handleKeyDown}
     >
       {locked ? (
         <span aria-hidden="true" className="size-3.5 shrink-0" />
       ) : (
         <button
           type="button"
+          tabIndex={-1}
           onClick={onToggle}
           disabled={editing}
-          className={
-            "flex size-3.5 shrink-0 items-center justify-center rounded border transition-colors motion-reduce:transition-none " +
-            (selected ? "border-info bg-info text-info-foreground" : "border-ui-line hover:border-info")
-          }
-          aria-label={selected ? t("messageQueuePanel.deselectAriaLabel") : t("messageQueuePanel.selectAriaLabel")}
+          className={`flex size-3.5 shrink-0 items-center justify-center rounded border ${FOCUS_RING} ${selected ? "border-info bg-info text-info-foreground" : "border-ui-line hover:border-info"}`}
+          aria-label={t("messageQueuePanel.selectAriaLabel", { text: item.text })}
           aria-pressed={selected}
         >
-          {selected ? <Check className="h-3 w-3" strokeWidth={3} /> : null}
+          {selected && <Check className="size-3" strokeWidth={3} aria-hidden="true" />}
         </button>
       )}
       {editing ? (
@@ -311,142 +308,131 @@ function MessageQueueRow({
           ref={inputRef}
           type="text"
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              commit();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              cancel();
+          onChange={event => setDraft(event.target.value)}
+          onBlur={() => commit(false)}
+          onKeyDown={event => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit(true);
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              closeEdit();
             }
           }}
           data-testid="message-queue-row-edit"
-          className="h-auto w-auto min-w-0 flex-1 rounded px-1.5 py-0.5 text-micro text-foreground"
+          className={`col-span-4 h-auto w-auto min-w-0 rounded px-1.5 py-0.5 text-micro text-foreground ${FOCUS_RING}`}
           maxLength={8000}
-          aria-label={t("messageQueuePanel.editInputAriaLabel")}
+          aria-label={t("messageQueuePanel.editInputAriaLabel", { text: item.text })}
         />
       ) : (
-        <span
-          className={
-            "min-w-0 flex-1 truncate text-micro " +
-            (locked ? "text-muted-foreground" : "cursor-text text-foreground")
-          }
-          onDoubleClick={locked ? undefined : enterEdit}
-          title={handoffInProgress
-            ? t("messageQueuePanel.handoffInProgressTitle") : handedOff
-            ? t("messageQueuePanel.handedOffTitle")
-            : t("messageQueuePanel.doubleClickToEditTitle")}
-          data-testid="message-queue-row-text"
-        >
-          {item.text}
-        </span>
-      )}
-      {!editing && handoffInProgress && (
-        <span
-          className="shrink-0 rounded border border-info/(--opacity-medium) bg-info/(--opacity-subtle) px-1.5 py-0.5 text-tiny font-medium text-foreground"
-          title={t("messageQueuePanel.handoffInProgressTitle")}
-          data-testid="message-queue-row-handoff-in-progress"
-        >
-          {t("messageQueuePanel.handoffInProgressBadge")}
-        </span>
-      )}
-      {!editing && handedOff && (
-        <span
-          className="shrink-0 rounded border border-info/(--opacity-medium) bg-info/(--opacity-subtle) px-1.5 py-0.5 text-tiny font-medium text-foreground"
-          title={t("messageQueuePanel.handedOffTitle")}
-          data-testid="message-queue-row-handed-off"
-        >
-          {t("messageQueuePanel.handedOffBadge")}
-        </span>
-      )}
-      {!editing && item.mode && (
-        <span
-          className={
-            "shrink-0 rounded border px-1.5 py-0.5 text-tiny font-medium " +
-            (item.mode === "steer" ? "border-info/(--opacity-medium) text-foreground" : "border-border text-muted-foreground")
-          }
-          title={t(item.mode === "steer" ? "messageQueuePanel.modeSteerTitle" : "messageQueuePanel.modeQueueTitle")}
-          data-testid="message-queue-row-mode"
-          data-mode={item.mode}
-        >
-          {t(item.mode === "steer" ? "messageQueuePanel.modeSteer" : "messageQueuePanel.modeQueue")}
-        </span>
-      )}
-      {!editing && !locked && item.paused && (
-        <span
-          className="shrink-0 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-1.5 py-0.5 text-tiny font-medium text-foreground"
-          title={t("messageQueuePanel.pausedTitle")}
-          data-testid="message-queue-row-paused"
-        >
-          {t("messageQueuePanel.paused")}
-        </span>
-      )}
-      {!editing && !locked && (
-        /* One action cluster, uniform 20px hit targets and a single gap so the
-           actions read as a row.
-           "즉시" keeps its label — it is the only destructive-adjacent action
-           whose meaning an icon alone does not carry. */
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => onMove(-1)}
-            disabled={!moveUpEnabled}
-            className="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground disabled:opacity-40 motion-reduce:transition-none"
-            aria-label={t("messageQueuePanel.moveUp")}
-            title={t("messageQueuePanel.moveUp")}
-            data-testid="message-queue-row-move-up"
+        <>
+          <span
+            className={`min-w-0 truncate ${locked ? "text-muted-foreground" : "cursor-text text-foreground"}`}
+            onDoubleClick={locked ? undefined : enterEdit}
+            title={locked ? deliveryTitle : t("messageQueuePanel.doubleClickToEditTitle")}
+            data-testid="message-queue-row-text"
           >
-            <ArrowUp className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onMove(1)}
-            disabled={!moveDownEnabled}
-            className="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground disabled:opacity-40 motion-reduce:transition-none"
-            aria-label={t("messageQueuePanel.moveDown")}
-            title={t("messageQueuePanel.moveDown")}
-            data-testid="message-queue-row-move-down"
-          >
-            <ArrowDown className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={enterEdit}
-            className="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground motion-reduce:transition-none"
-            aria-label={t("messageQueuePanel.editButtonAriaLabel")}
-            title={t("messageQueuePanel.editButtonTitle")}
-            data-testid="message-queue-row-edit-button"
-          >
-            <Pencil className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={onSendNow}
-            disabled={sendNowDisabled}
-            /** `text-info` at 10px only reaches 4.1:1 on the panel — under AA. The label rests in the readable foreground and the
-             * panel's hue carries the hover/focus state instead, where it is decoration rather than the thing you have to read. */
-            className="inline-flex h-5 items-center gap-0.5 rounded border border-transparent px-1.5 text-tiny font-medium text-foreground transition-colors hover:border-info/(--opacity-medium) hover:bg-info/(--opacity-subtle) hover:text-info motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50"
-            aria-label={t("messageQueuePanel.sendNowAriaLabel")}
-            title={t("messageQueuePanel.sendNowTitle")}
-            data-testid="message-queue-row-send-now-button"
-          >
-            <ArrowUp className="h-3 w-3" />
-            {t("messageQueuePanel.sendNowLabel")}
-          </button>
-          <button
-            type="button"
-            onClick={onRemove}
-            className="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-muted-foreground transition-colors hover:border-destructive/(--opacity-medium) hover:bg-destructive/(--opacity-subtle) hover:text-destructive motion-reduce:transition-none"
-            aria-label={t("messageQueuePanel.removeAriaLabel")}
-            title={t("messageQueuePanel.removeTitle")}
-            data-testid="message-queue-row-remove-button"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
+            {item.text}
+          </span>
+          {(locked || item.paused) && (
+            <Badge
+              variant={locked ? "info" : "warning"}
+              className="col-start-3 justify-self-end px-1.5 py-0 text-tiny"
+              title={deliveryTitle}
+              data-testid={sending ? "message-queue-row-handoff-in-progress" : delivering ? "message-queue-row-handed-off" : "message-queue-row-paused"}
+            >
+              {t(sending ? "messageQueuePanel.handoffInProgressBadge" : delivering ? "messageQueuePanel.handedOffBadge" : "messageQueuePanel.paused")}
+            </Badge>
+          )}
+          {item.mode && (
+            <Badge
+              variant="outline"
+              className="col-start-4 justify-self-end border-muted-foreground px-1.5 py-0 text-tiny"
+              title={t(item.mode === "steer" ? "messageQueuePanel.modeSteerTitle" : "messageQueuePanel.modeQueueTitle")}
+              data-testid="message-queue-row-mode"
+              data-mode={item.mode}
+            >
+              {t(modeKey)}
+            </Badge>
+          )}
+          {!locked && (
+            <div className="col-start-5 flex items-center justify-end gap-0.5">
+              <div className="hidden items-center gap-0.5 group-hover:flex group-focus-within:flex @min-[360px]:flex">
+                <QueueMoveButton direction={-1} text={item.text} hint={moveUpHint} disabled={!moveUpEnabled} onMove={onMove} />
+                <QueueMoveButton direction={1} text={item.text} hint={moveDownHint} disabled={!moveDownEnabled} onMove={onMove} />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={enterEdit}
+                  className={`${ROW_ACTION} w-5`}
+                  aria-label={t("messageQueuePanel.editButtonAriaLabel", { text: item.text })}
+                  title={t("messageQueuePanel.editButtonTitle")}
+                  data-testid="message-queue-row-edit-button"
+                >
+                  <Pencil className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={onSendNow}
+                disabled={sendNowDisabled}
+                className={`${ROW_ACTION} gap-0.5 px-1.5 text-tiny font-medium whitespace-nowrap`}
+                aria-label={sendNowLabel}
+                title={sendNowLabel}
+                data-testid="message-queue-row-send-now-button"
+              >
+                <ArrowUp className="size-3" aria-hidden="true" />
+                {t("messageQueuePanel.sendNowLabel")}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={onRemove}
+                className={`${ROW_ACTION} w-5`}
+                aria-label={t("messageQueuePanel.removeAriaLabel", { text: item.text })}
+                title={t("messageQueuePanel.removeTitle")}
+                data-testid="message-queue-row-remove-button"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </>
       )}
     </li>
+  );
+}
+
+function QueueMoveButton({ direction, text, hint, disabled, onMove }: {
+  direction: -1 | 1;
+  text: string;
+  hint: string | null;
+  disabled: boolean;
+  onMove: (direction: -1 | 1) => void;
+}) {
+  const { t } = useTranslation();
+  const up = direction === -1;
+  const Icon = up ? ChevronUp : ChevronDown;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() => onMove(direction)}
+          disabled={disabled}
+          className={`${ROW_ACTION} w-5`}
+          aria-label={t(up ? "messageQueuePanel.moveUpAriaLabel" : "messageQueuePanel.moveDownAriaLabel", { text })}
+          data-testid={up ? "message-queue-row-move-up" : "message-queue-row-move-down"}
+        >
+          <Icon className="size-3" aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="flex items-center gap-1">
+        {t(up ? "messageQueuePanel.moveUp" : "messageQueuePanel.moveDown")}
+        {hint && <Kbd>{hint}</Kbd>}
+      </TooltipContent>
+    </Tooltip>
   );
 }

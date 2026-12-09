@@ -7,7 +7,7 @@ import { ConversationInputQueue, type ConversationInputClaim } from "../../../..
 import type { MessageQueueItem, MessageQueueView } from "../../state/message-queue-store.js";
 import { setLocale } from "../../../../i18n/runtime.js";
 
-function renderQueuePanel(hold = false, texts = ["first queued message", "second queued message"]) {
+function renderQueuePanel(hold = false, texts = ["first queued message", "second queued message"], running = false) {
   const queue = new ConversationInputQueue();
   for (const text of texts) queue.add(text, "steer");
   const listeners = new Set<() => void>();
@@ -37,7 +37,7 @@ function renderQueuePanel(hold = false, texts = ["first queued message", "second
     return claim;
   };
   const onSendNow = vi.fn();
-  render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={hold} />);
+  render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={hold} running={running} />);
   return { store, onSendNow, reserve, queue, update };
 }
 
@@ -64,6 +64,23 @@ describe("MessageQueuePanel keyboard navigation", () => {
 
     fireEvent.keyDown(rows[1], { key: "ArrowUp" });
     expect(document.activeElement).toBe(rows[0]);
+  });
+
+  it("names the list and controls, and keeps a single row in the tab order", () => {
+    renderQueuePanel(false, ["first queued message", "second queued message"], true);
+    const list = screen.getByRole("list", { name: "대기열" });
+    const first = within(list).getByRole("listitem", { name: "first queued message" });
+    const second = within(list).getByRole("listitem", { name: "second queued message" });
+    expect(first).toHaveAttribute("tabindex", "0");
+    expect(second).toHaveAttribute("tabindex", "-1");
+    expect(within(first).getByRole("button", { name: "선택: first queued message", pressed: false })).toHaveAttribute("tabindex", "-1");
+    expect(within(first).getByRole("button", { name: "지금 보내기 (진행 중인 응답 중지): first queued message" })).toHaveAttribute("tabindex", "-1");
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(second).toHaveAttribute("tabindex", "0");
+    expect(first).toHaveAttribute("tabindex", "-1");
+    fireEvent.keyDown(second, { key: "ArrowRight" });
+    expect(within(second).getByRole("button", { name: "선택: second queued message" })).toHaveFocus();
   });
 
   it("toggles the focused queue row with Space", async () => {
@@ -130,7 +147,7 @@ describe("MessageQueuePanel colour contract", () => {
   it("uses the control outline token on an empty enabled selector", () => {
     renderQueuePanel(false, ["queued message"]);
     expect(screen.getByTestId("message-queue-panel")).toHaveClass("bg-input-bar");
-    const selector = screen.getByRole("button", { name: "선택", pressed: false });
+    const selector = screen.getByRole("button", { name: "선택: queued message", pressed: false });
     expect(selector).toBeEnabled();
     expect(selector).toHaveClass("border-ui-line");
   });
@@ -211,7 +228,7 @@ describe("MessageQueuePanel guide reservation", () => {
     const { store, reserve, queue, update } = renderQueuePanel();
     const [lockedRow, pendingRow] = screen.getAllByRole("listitem");
     const firstId = store.getItems()[0].id;
-    fireEvent.click(within(lockedRow).getByRole("button", { name: "선택" }));
+    fireEvent.click(within(lockedRow).getByRole("button", { name: "선택: first queued message" }));
     let reservation!: ConversationInputClaim;
     act(() => { reservation = reserve(new Set([firstId])); });
     expect(lockedRow).toHaveAttribute("aria-disabled", "true");
@@ -220,12 +237,13 @@ describe("MessageQueuePanel guide reservation", () => {
     expect(within(lockedRow).queryByRole("button")).toBeNull();
     expect(lockedRow.firstElementChild).toHaveAttribute("aria-hidden", "true");
     expect(lockedRow.firstElementChild).toHaveClass("size-3.5", "shrink-0");
-    expect(within(pendingRow).getByRole("button", { name: "선택" })).toBeEnabled();
+    expect(within(pendingRow).getByRole("button", { name: "선택: second queued message" })).toBeEnabled();
     act(() => update(() => queue.handOff(reservation.requestId, reservation.requestId)));
     expect(lockedRow).toHaveAttribute("aria-disabled", "true");
     expect(within(lockedRow).queryByRole("button")).toBeNull();
+    expect(lockedRow).not.toHaveAttribute("tabindex");
     lockedRow.focus();
-    expect(lockedRow).toHaveFocus();
+    expect(lockedRow).not.toHaveFocus();
     fireEvent.keyDown(lockedRow, { key: "Enter" });
     fireEvent.keyDown(lockedRow, { key: " " });
     expect(store.getItems().find(row => row.id === firstId)?.selected).toBe(false);
@@ -250,9 +268,9 @@ describe("MessageQueuePanel row modes and pause", () => {
     };
     const onSendNow = vi.fn();
     const panel = render(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={false} />);
-    fireEvent.click(screen.getByRole("button", { name: action === "edit" ? "수정" : "제거" }));
+    fireEvent.click(screen.getByRole("button", { name: action === "edit" ? "수정: original" : "제거: original" }));
     if (action === "edit") {
-      const input = screen.getByRole("textbox", { name: "큐 항목 텍스트 수정" });
+      const input = screen.getByRole("textbox", { name: "대기열 메시지 수정: original" });
       fireEvent.change(input, { target: { value: "changed" } });
       fireEvent.keyDown(input, { key: "Enter" });
     }
@@ -300,25 +318,25 @@ describe("MessageQueuePanel row modes and pause", () => {
   it("labels each row with the mode it will be delivered in", () => {
     renderModes();
     const modes = screen.getAllByTestId("message-queue-row-mode");
-    expect(modes.map(mode => [mode.getAttribute("data-mode"), mode.textContent])).toEqual([["steer", "바로 반영"], ["queue", "끝난 뒤"]]);
-    expect(modes[0]).toHaveAttribute("title", "진행 중인 응답의 다음 안전한 지점에 전달됩니다.");
+    expect(modes.map(mode => [mode.getAttribute("data-mode"), mode.textContent])).toEqual([["steer", "반영"], ["queue", "끝난 뒤"]]);
+    expect(modes[0]).toHaveAttribute("title", "진행 중인 응답에 반영됩니다.");
     expect(screen.queryByTestId("message-queue-paused-notice")).toBeNull();
   });
 
   it("edits, removes and sends a row now from its own actions", () => {
     const { queue, onSendNow } = renderModes();
     const [first] = screen.getAllByTestId("message-queue-row");
-    fireEvent.click(within(first).getByRole("button", { name: "수정" }));
-    const input = screen.getByRole("textbox", { name: "큐 항목 텍스트 수정" });
+    fireEvent.click(within(first).getByRole("button", { name: "수정: steer this turn" }));
+    const input = screen.getByRole("textbox", { name: "대기열 메시지 수정: steer this turn" });
     fireEvent.change(input, { target: { value: "steer differently" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(queue.snapshot().rows[0]?.text).toBe("steer differently");
 
     const second = screen.getAllByTestId("message-queue-row")[1];
-    fireEvent.click(within(second).getByRole("button", { name: "지금 보내기: 현재 응답을 멈추고 이 메시지를 보냅니다" }));
+    fireEvent.click(within(second).getByRole("button", { name: "지금 보내기: send after the turn" }));
     expect(onSendNow).toHaveBeenCalledWith(expect.objectContaining({ text: "send after the turn", mode: "queue" }));
 
-    fireEvent.click(within(second).getByRole("button", { name: "제거" }));
+    fireEvent.click(within(second).getByRole("button", { name: "제거: send after the turn" }));
     expect(queue.snapshot().rows.map(row => row.text)).toEqual(["steer differently"]);
   });
 
@@ -335,8 +353,8 @@ describe("MessageQueuePanel row modes and pause", () => {
   });
 
   it.each([
-    ["en", "Automatic sending is paused because the last response was stopped or failed. “Now” still sends one message. “Resume” restarts automatic sending."],
-    ["ko", "마지막 응답이 중단되었거나 실패해 자동 전송을 일시 중지했습니다. ‘즉시’를 누르면 해당 메시지 한 건을 보냅니다. ‘계속 보내기’를 누르면 자동 전송을 다시 시작합니다."],
+    ["en", "Queue paused. Resume automatic sending or choose Send now for a message."],
+    ["ko", "대기열이 일시 중지됐습니다. 계속 보내거나 메시지에서 지금 보내기를 선택하세요."],
   ])("explains automatic and manual sending in %s while paused", (locale, notice) => {
     setLocale(locale);
     const { onSendNow } = renderModes({ paused: true });

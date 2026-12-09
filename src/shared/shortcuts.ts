@@ -491,6 +491,7 @@ export const SHORTCUTS = [
   { id: "composer.backgroundCommand", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.backgroundCommand", defaults: both("Control+B") },
   { id: "composer.guide", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.guide", layeredOn: "app.commandPalette", readOnly: { reasonKey: "shortcutsTab.readOnly.layeredPalette" } },
   { id: "composer.send", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.send", defaults: both("Enter"), readOnly: TYPING },
+  { id: "composer.sendOtherMode", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.sendOtherMode", defaults: both("Alt+Enter"), readOnly: TYPING },
   { id: "composer.newline", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.newline", defaults: both("Shift+Enter"), readOnly: TYPING },
   { id: "composer.stop", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.stop", defaults: both("Esc"), readOnly: TYPING },
   { id: "composer.plainPaste", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.plainPaste", defaults: both("CommandOrControl+Shift+V"), readOnly: { reasonKey: "shortcutsTab.readOnly.plainPaste" } },

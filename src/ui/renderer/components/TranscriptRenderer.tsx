@@ -405,7 +405,7 @@ export function TranscriptRenderer({
               {deliveryKey || origin ? (
                 <div
                   data-testid={deliveryKey ? "user-message-delivery-badge" : "user-message-origin-badge"}
-                  className="mb-1 inline-flex items-center rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro text-message-user-muted"
+                  className="mb-1 inline-flex items-center rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro text-message-user-foreground"
                 >
                   {deliveryKey ? t(deliveryKey) : trustOriginLabel(origin)}
                 </div>

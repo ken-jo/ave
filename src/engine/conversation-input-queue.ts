@@ -89,8 +89,13 @@ export class ConversationInputQueue {
   move(id: string, direction: -1 | 1): void {
     this.prune();
     const index = this.rows.findIndex(row => row.id === id);
-    const target = index + direction;
-    if (index < 0 || !this.rows[target] || !this.isEditable(this.rows[index]) || !this.isEditable(this.rows[target])) return;
+    if (index < 0 || !this.isEditable(this.rows[index])) return;
+    const mode = this.rows[index].mode;
+    let target = index + direction;
+    while (this.rows[target] && (!this.isEditable(this.rows[target]) || this.rows[target].mode !== mode)) {
+      target += direction;
+    }
+    if (!this.rows[target]) return;
     const rows = [...this.rows];
     [rows[index], rows[target]] = [rows[target], rows[index]];
     this.rows = rows;

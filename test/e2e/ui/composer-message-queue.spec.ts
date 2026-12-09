@@ -119,23 +119,24 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
     store.add("second queued");
     store.add("third queued");
   });
-  const rows = mainWindow.locator(MAIN + '[data-testid="message-queue-row"]');
+  const queue = mainWindow.locator(MAIN + '[data-testid="message-queue-panel"]').getByRole('list', { name: t('messageQueuePanel.panelTitle') });
+  const rows = queue.getByRole('listitem');
   const texts = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');
   await expect(texts).toHaveText(["first queued", "second queued", "third queued"]);
-  await rows.first().getByRole('button', { name: t('messageQueuePanel.moveDown'), exact: true }).click();
+  await rows.first().getByRole('button', { name: t('messageQueuePanel.moveDownAriaLabel', { text: 'first queued' }), exact: true }).click();
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
   await expect(rows.nth(1)).toBeFocused();
   await expect(rows.nth(1)).toHaveAttribute('aria-posinset', '2');
   await rows.nth(1).press('Alt+ArrowDown');
   await expect(texts).toHaveText(["second queued", "third queued", "first queued"]);
   await expect(rows.nth(2)).toBeFocused();
-  await expect(rows.nth(2).getByRole('button', { name: t('messageQueuePanel.moveDown'), exact: true })).toBeDisabled();
+  await expect(rows.nth(2).getByRole('button', { name: t('messageQueuePanel.moveDownAriaLabel', { text: 'first queued' }), exact: true })).toBeDisabled();
   await rows.nth(2).press('Alt+ArrowUp');
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
 });
 
 const QUEUE_CASES = {
-  queue: 'queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "↪ 큐에서" hint 로 표시',
+  queue: 'queue sends after the response and labels the delivered message',
   steer: "busy Enter steers verbatim and renders the reply in the running turn",
   rapidQueue: "two consecutive Alt+Enter submissions queue separate drafts",
 };
@@ -256,9 +257,9 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
     // The transcript can commit a steer before the queue receives its delivery acknowledgement.
     const transcript = mainWindow.getByTestId("chat-main-column").getByTestId("chat-transcript-log");
     await expect(transcript.getByText("Initial response completed.", { exact: true })).toBeVisible();
-    const queueLabel = transcript.getByText(t("chatView.queueInjectLabel"), { exact: true });
-    if (mode === "queue") await expect(queueLabel).toBeVisible();
-    else await expect(queueLabel).toHaveCount(0);
+    const label = mode === "queue" ? "chatView.sentAfterResponse" : "chatView.steered";
+    await expect(transcript.getByTestId("user-message-delivery-badge")).toHaveText(t(label));
+    await expect(transcript.getByText("queue-auto", { exact: true })).toHaveCount(0);
     await expect(transcript.getByText(queuedText, { exact: true })).toBeVisible();
     await expect(transcript.getByText("Queued response delivered.", { exact: true })).toBeVisible();
     await expect(mainWindow.locator(MAIN + '[data-testid="message-queue-panel"]')).toHaveCount(0);

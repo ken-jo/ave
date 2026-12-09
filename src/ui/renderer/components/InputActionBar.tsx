@@ -225,7 +225,7 @@ export function TurnControlButton({
   const showStop = isBusy && !hasDraft;
   const stopLabel = t("bottomActionRow.cancelButton");
   const sendLabel = isBusy && busyEnterMode
-    ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria", { shortcut: "Enter" })
+    ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerActionAria" : "composerBusyEnter.queueActionAria")
     : t("bottomActionRow.sendButton");
   return (
     <>
@@ -1066,9 +1066,10 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
         <div className="px-1 pb-1.5 text-caption font-medium text-muted-foreground">{label}</div>
         <div className="flex flex-col gap-0.5">
           <ShortcutRow id="composer.send" label={t("bottomActionRow.shortcutSend")} />
+          <ShortcutRow id="composer.sendOtherMode" label={t("bottomActionRow.shortcutOtherMode")} />
           <ShortcutRow id="composer.newline" label={t("bottomActionRow.shortcutNewline")} />
-          <ShortcutRow id="composer.sendNow" label={t("bottomActionRow.shortcutImmediate")} />
-          <ShortcutRow id="composer.stop" label={t("bottomActionRow.shortcutCancel")} />
+          <ShortcutRow id="composer.sendNow" label={t("bottomActionRow.shortcutSendNow")} />
+          <ShortcutRow id="composer.stop" label={t("bottomActionRow.shortcutStop")} />
           <ShortcutRow id="app.commandPalette" label={t("bottomActionRow.shortcutPalette")} />
           {children}
         </div>

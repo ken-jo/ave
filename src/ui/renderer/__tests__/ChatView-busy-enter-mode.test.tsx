@@ -168,7 +168,7 @@ describe("main chat busy Enter mode", () => {
 
     app.type("steer it");
     const other = byTestId<HTMLButtonElement>(app.container, "composer-busy-enter-other");
-    expect(other.getAttribute("aria-label")).toBe("진행 중인 응답에 지금 반영 (Alt+Enter)");
+    expect(other.getAttribute("aria-label")).toBe("지금 반영");
     await act(async () => { fireEvent.click(other); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "steer", text: "steer it" }));
   });
