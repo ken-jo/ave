@@ -31,7 +31,8 @@
 import { closeSync, constants, fstatSync, readSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, sep, resolve as pathResolve, relative as pathRelative, posix } from "node:path";
-import { sameFileIdentity } from "../lib/file-identity.js";
+import { isDeepStrictEqual } from "node:util";
+import { fileIdentityKey, sameFileIdentity } from "../lib/file-identity.js";
 import { globMatch } from "../lib/glob-matcher.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
@@ -40,7 +41,7 @@ import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { compileSensitivePathGlob } from "./sensitive-path-glob.js";
 import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
-  admitLocalPath, admitLocalRoute, admitRouteAncestor, decisionMemo, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
+  admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
   type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLocalityDecision,
 } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
@@ -483,8 +484,22 @@ function isOpaqueNativePath(path: string): boolean {
 
 /** Resolve a policy operand while retaining the stored spelling needed for content inspection. */
 export function resolvePathForPolicy(rawPath: string, spend?: () => void, facts?: PathResolutionFacts): string {
+  try { return resolvePolicyPath(rawPath, spend, facts); }
+  catch (error) {
+    rethrowLocalityFailure(error);
+    if (!isIncompletePolicyLookup(error)) throw error;
+    return reachedSpelling(error, pathResolve(localDriveAlias(rawPath) ?? rawPath));
+  }
+}
+
+function resolvePolicyPath(rawPath: string, spend?: () => void, facts?: PathResolutionFacts): string {
   if (isOpaqueNativePath(rawPath)) return rawPath;
   return withLocalityDecision(() => resolveLocalPathForPolicy(localDriveAlias(rawPath) ?? rawPath, spend, facts));
+}
+
+function isIncompletePolicyLookup(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENETWORKSHAREPATH" &&
+    "incomplete" in error && error.incomplete === true;
 }
 
 /** The spelling a path reaches at a link to a network or device target, which nothing past the link has opened. */
@@ -499,6 +514,7 @@ function resolveLocalPathForPolicy(rawPath: string, spend?: () => void, facts?: 
   try { route = admitLocalRoute(canonical, { maxSymlinkHops: MAX_WALK_UP, facts }); }
   catch (error) {
     rethrowLocalityFailure(error);
+    if (isIncompletePolicyLookup(error)) throw error;
     // Matching stays lexical for opaque network identities, as for direct operands: a link to one is judged by the spelling
     // it reaches, never the local spelling before it. Physical shell resolution separately propagates the error.
     return reachedSpelling(error, canonical);
@@ -526,6 +542,7 @@ function resolveLocalPathForPolicy(rawPath: string, spend?: () => void, facts?: 
         break;
       } catch (error) {
         rethrowLocalityFailure(error);
+        if (isIncompletePolicyLookup(error)) throw error;
         // keep walking
       }
     }
@@ -834,19 +851,20 @@ export function getConfiguredSessionReadRoot(): string | undefined {
 }
 
 function resolveSessionReadRoot(configured: string): string | undefined {
-  return withLocalityDecision(() => {
-    const home = canonicalizePathForMatch(configured);
-    const lexicalRoot = foldCanonicalPathSeparators(sessionStorePath(home));
-    const canonicalRoot = canonicalizePathForMatch(lexicalRoot);
-    // A relocated application root is valid. A sessions-directory link must not turn that single namespace into a grant for some other host directory.
-    if (caseFoldForMatch(canonicalRoot) !== caseFoldForMatch(lexicalRoot)) return undefined;
-    // The native filesystem policy interprets these as patterns, not literals.
-    if (/[\0\r\n*?\[\]]/.test(canonicalRoot)) return undefined;
-    // A configured application root inside a credential store cannot turn that store into an allowed native read subtree.
-    if (policyMatchPaths(caseFoldForMatch(canonicalRoot)).some((candidate) =>
-      SENSITIVE_PATH_PATTERNS.some((pattern) => !READ_ONLY_NAMESPACE_PATTERNS.has(pattern) && globMatch(candidate, pattern)))) return undefined;
-    return canonicalRoot;
-  });
+  return withLocalityDecision(() => sessionReadRootAt(canonicalizePathForMatch(configured), canonicalizePathForMatch));
+}
+
+function sessionReadRootAt(home: string, canonicalize: (path: string) => string): string | undefined {
+  const lexicalRoot = foldCanonicalPathSeparators(sessionStorePath(home));
+  const canonicalRoot = canonicalize(lexicalRoot);
+  // A relocated application root is valid. A sessions-directory link must not turn that single namespace into a grant for some other host directory.
+  if (caseFoldForMatch(canonicalRoot) !== caseFoldForMatch(lexicalRoot)) return undefined;
+  // The native filesystem policy interprets these as patterns, not literals.
+  if (/[\0\r\n*?\[\]]/.test(canonicalRoot)) return undefined;
+  // A configured application root inside a credential store cannot turn that store into an allowed native read subtree.
+  if (policyMatchPaths(caseFoldForMatch(canonicalRoot)).some((candidate) =>
+    SENSITIVE_PATH_PATTERNS.some((pattern) => !READ_ONLY_NAMESPACE_PATTERNS.has(pattern) && globMatch(candidate, pattern)))) return undefined;
+  return canonicalRoot;
 }
 
 // Membership only: callers must still apply every other sensitive-path rule.
@@ -1285,6 +1303,80 @@ export function createSensitivePathMatcher(effect: PathEffect = "write", spend?:
   return createPathSensitivityMatcher(effect, spend, canonicalize, false, "agent", undefined, 0, undefined, options);
 }
 
+type ApplicationPath = { entry: SensitiveEntry; base: string };
+type MatcherRoots = { session: string | undefined; keys: readonly string[] };
+
+function applicationPaths(home: string, entries: readonly SensitiveEntry[], canonicalize: (path: string) => string): ApplicationPath[] {
+  return entries.filter(entry => entry.anchor === "ave-home").map(entry => ({
+    entry, base: caseFoldForMatch(canonicalize(pathResolve(home, ...entry.segments))),
+  }));
+}
+
+function readSensitivityEvidence() {
+  const targets: { native: string; identity: string | undefined }[] = [];
+  const canonicalize = (path: string): string => {
+    const native = resolvePolicyPath(path);
+    let identity: string | undefined;
+    if (!isOpaqueNativePath(native)) {
+      try { identity = fileIdentityKey(localFs.statBigint(admitLocalRoute(native).verdict)); }
+      catch (error) {
+        rethrowLocalityFailure(error);
+        if (isIncompletePolicyLookup(error)) throw error;
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ENETWORKSHAREPATH") throw error;
+      }
+    }
+    targets.push({ native, identity });
+    return foldCanonicalPathSeparators(native);
+  };
+  const configuredHome = aveHome();
+  const home = canonicalize(configuredHome);
+  const session = sessionReadRootAt(home, canonicalize);
+  const configuredKey = process.env.AVE_SECRET_KEY_FILE;
+  const keys = getRuntimeSensitiveKeyPaths().map(path => caseFoldForMatch(foldCanonicalPathSeparators(path)));
+  const application = applicationPaths(home, SENSITIVE_PATH_ENTRIES, canonicalize);
+  return { roots: { session, keys }, application, fingerprint: { configuredHome, configuredKey, session, keys, targets } };
+}
+
+export class SensitiveReadEvidenceChangedError extends Error {
+  constructor() { super("Sensitive path evidence changed during the scan"); }
+}
+
+export class SensitiveReadEvidenceProbeError extends Error {
+  constructor(readonly phase: "first-pass" | "recheck", cause: unknown, readonly drive: string | undefined) {
+    super("Sensitive path evidence failed", { cause });
+    this.errorClass = cause instanceof Error ? cause.constructor.name : typeof cause;
+  }
+
+  readonly errorClass: string;
+}
+
+/** Judge a synchronous batch with one matcher and discard its result if the evidence changed. */
+export function filterSensitiveReadPaths(root: string, paths: readonly string[], _beforeRecheckForTest?: () => void): string[] {
+  if (paths.length === 0) return [];
+  let decision = openLocalityDecision();
+  let phase: SensitiveReadEvidenceProbeError["phase"] = "first-pass";
+  try {
+    const scanned = withLocalityDecision(() => {
+      const evidence = readSensitivityEvidence();
+      const match = createPathSensitivityMatcher("read", undefined, canonicalizePathForMatch, false, "agent", undefined, 0, undefined, {}, evidence);
+      return { sensitive: paths.filter(path => match(join(root, path)) !== null), fingerprint: evidence.fingerprint, recheckDrives: captureDriveLocality() };
+    }, decision);
+    decision = openLocalityDecision();
+    phase = "recheck";
+    _beforeRecheckForTest?.();
+    const unchanged = withLocalityDecision(() => {
+      const drivesUnchanged = scanned.recheckDrives();
+      const { fingerprint } = readSensitivityEvidence();
+      return drivesUnchanged && isDeepStrictEqual(scanned.fingerprint, fingerprint);
+    }, decision);
+    if (unchanged) return scanned.sensitive;
+  } catch (error) {
+    throw new SensitiveReadEvidenceProbeError(phase, error, failedLocalityDrive(decision));
+  }
+  throw new SensitiveReadEvidenceChangedError();
+}
+
 function createPathSensitivityMatcher(
   effect: PathEffect,
   spend: (() => void) | undefined,
@@ -1297,6 +1389,7 @@ function createPathSensitivityMatcher(
   // A verified evidence target binds content lookup while the lexical name still contributes its own patterns.
   nativeInspectionPath?: string,
   options: SensitivePathMatcherOptions = {},
+  readEvidence?: { roots: MatcherRoots; application: ApplicationPath[] },
 ): (absPath: string) => string | null {
   const nameOnly = options.inspectKeyMaterial === false || options.includeKeyMaterial === false;
   const matchingCanonicalize = nameOnly ? foldCanonicalPathSeparators : canonicalize;
@@ -1358,14 +1451,11 @@ function createPathSensitivityMatcher(
     const result = !inspectable || evidence === "key" || (audience === "agent" && evidence === "unknown");
     return result;
   };
-  type ApplicationPath = { entry: SensitiveEntry; base: string };
   interface ApplicationNode { children: Map<string, ApplicationNode>; directories: ApplicationPath[] }
   const buildApplicationIndex = () => {
     const root: ApplicationNode = { children: new Map(), directories: [] };
-    const home = matchingCanonicalize(aveHome());
-    const paths = (admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES).filter((entry) => entry.anchor === "ave-home").map((entry) => ({
-      entry, base: caseFoldForMatch(matchingCanonicalize(pathResolve(home, ...entry.segments))),
-    }));
+    const paths = readEvidence?.application ?? applicationPaths(matchingCanonicalize(aveHome()),
+      admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES, matchingCanonicalize);
     const exact = new Map<string, ApplicationPath[]>();
     const rotations = new Map<string, ApplicationPath[]>();
     for (const path of paths) {
@@ -1394,7 +1484,7 @@ function createPathSensitivityMatcher(
     return { root, exact, rotations, parents: new Map<string, ApplicationPath[]>() };
   };
   interface MatcherDecision {
-    roots?: { session: string | undefined; keys: readonly string[] };
+    roots?: MatcherRoots;
     application?: ReturnType<typeof buildApplicationIndex>;
     boundEvidence?: "none" | "key" | "unknown";
   }
@@ -1490,7 +1580,7 @@ function createPathSensitivityMatcher(
     const memo = matcherMemo<MatcherDecision>(memoOwner);
     let state = memo.get("matcher");
     if (state === undefined) {
-      state = {};
+      state = { roots: readEvidence?.roots };
       memo.set("matcher", state);
     }
     const named = withoutStreamSuffixes(localDriveAlias(absPath) ?? absPath);

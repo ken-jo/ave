@@ -1,23 +1,204 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
-vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+vi.mock("node:fs", async original => {
+  const fs = (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDriveFs(await original());
+  const isFixtureDrive = (path: unknown) => driveSimulation.enabled && typeof path === "string" && /^M:[\\/]/iu.test(path);
+  const realpathSync = Object.assign(((...args: Parameters<typeof fs.realpathSync>) => fs.realpathSync(...args)) as typeof fs.realpathSync, {
+    native: ((native: typeof fs.realpathSync.native) => (path: Parameters<typeof native>[0], options?: Parameters<typeof native>[1]) => {
+      if (!isFixtureDrive(path)) return native(path, options);
+      if (String(path).length === 3) return path;
+      throw Object.assign(new Error("Missing fixture drive entry"), { code: "ENOENT" });
+    })(fs.realpathSync.native) as typeof fs.realpathSync.native,
+  });
+  const lstatSync = ((...args: Parameters<typeof fs.lstatSync>) => {
+    if (!isFixtureDrive(args[0])) return fs.lstatSync(...args);
+    if (/^M:\\commands$/iu.test(String(args[0]))) driveSimulation.readCommands?.();
+    return undefined;
+  }) as typeof fs.lstatSync;
+  const statSync = ((...args: Parameters<typeof fs.statSync>) => {
+    if (!isFixtureDrive(args[0])) return fs.statSync(...args);
+    throw Object.assign(new Error("Missing fixture drive entry"), { code: "ENOENT" });
+  }) as typeof fs.statSync;
+  return { ...fs, realpathSync, lstatSync, statSync };
+});
+vi.mock("node:path", async original => {
+  const path = (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDrivePath(await original());
+  return { ...path, get sep() { return driveSimulation.enabled ? "\\" : path.sep; } };
+});
+vi.mock("../../shared/windows-drive-locality.js", async original => {
+  const locality = await original<typeof import("../../shared/windows-drive-locality.js")>();
+  return { ...locality, queryDriveIdentity: (drive: string) =>
+    driveSimulation.enabled && drive === "M:" ? locality.queryDriveIdentity(drive) : { local: true } };
+});
 import { vi } from "vitest";
 
 import "../../__tests__/support/trusted-powershell.js";
 // Credential-store paths match case-insensitively even when scanned on a POSIX host; both host and sandbox projections must deny them.
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { SENSITIVE_PATH_ENTRIES, isSensitivePath } from "../sensitive-paths.js";
+import { SENSITIVE_PATH_ENTRIES, isSensitivePath, SensitiveReadEvidenceChangedError, SensitiveReadEvidenceProbeError } from "../sensitive-paths.js";
 import { getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
 import { inspectPowerShellCommand, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
-import { configureHostResources } from "../../main/host-resources.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
+import { gitFixture, stageRoot } from "../../work-board/workflow/__tests__/stage-git-fixture.js";
+import { writeUnder } from "../../work-board/workflow/__tests__/stage-fixtures.js";
+import * as worktreeSeal from "../../work-board/workflow/worktree-seal.js";
+import { sensitiveStagePaths } from "../../work-board/workflow/worktree-seal.js";
 
 // The Windows Ave home read boundary pins its entries through the native helper.
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 
 const PROFILE = "C:/Users/owner";
+const driveSimulation = vi.hoisted(() => ({ enabled: false, readCommands: undefined as (() => void) | undefined }));
+
+it.each(["first-pass", "recheck"] as const)("refuses a seal on an incomplete Windows anchor lookup starting at %s", async phase => {
+  const fx = gitFixture();
+  const platform = process.platform;
+  const scan = sensitiveStagePaths;
+  const failure = Object.assign(new Error("Cannot read protected anchor"), { code: "EACCES" });
+  const observed = vi.fn();
+  let lookups = 0;
+  try {
+    const handle = fx.start();
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    const root = await stageRoot(handle, "s1");
+    const head = fx.userGit(root, "rev-parse", "HEAD");
+    const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const before = readFileSync(index);
+    writeUnder(root, "output.txt", "ordinary output");
+    vi.spyOn(worktreeSeal, "sensitiveStagePaths").mockImplementation((_root, paths) => {
+      const home = process.env.AVE_HOME;
+      try {
+        driveSimulation.enabled = true;
+        setProcessPlatform("win32");
+        process.env.AVE_HOME = "M:\\";
+        setWindowsDriveQueryForTest(() => String.raw`\Device\HarddiskVolume1`);
+        let fail = phase === "first-pass";
+        driveSimulation.readCommands = () => {
+          lookups += 1;
+          if (fail) throw failure;
+        };
+        return scan("M:\\stage", paths, () => { fail = true; });
+      } catch (error) {
+        observed(error);
+        throw error;
+      } finally {
+        if (home === undefined) delete process.env.AVE_HOME;
+        else process.env.AVE_HOME = home;
+        setWindowsDriveQueryForTest();
+        setProcessPlatform(platform);
+        driveSimulation.readCommands = undefined;
+        driveSimulation.enabled = false;
+      }
+    });
+    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+    expect(observed).toHaveBeenCalledExactlyOnceWith(expect.any(SensitiveReadEvidenceProbeError));
+    expect(observed.mock.calls[0]?.[0]).toMatchObject({ phase, cause: { code: "ENETWORKSHAREPATH", incomplete: true, cause: failure } });
+    expect(lookups).toBeGreaterThan(phase === "first-pass" ? 0 : 1);
+    expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(index)).toEqual(before);
+  } finally {
+    vi.restoreAllMocks();
+    await fx.done();
+  }
+});
+
+it("rechecks Windows sensitivity roots for each staged-name scan", () => {
+  const platform = process.platform;
+  try {
+    setProcessPlatform("win32");
+    const root = resolve(PROFILE, "stage");
+    const names = ["output.txt", "appdata/roaming/microsoft/credentials/entry", "secrets/entry.txt", ".env.example"];
+    const legacy = () => names.filter(path => isSensitivePath(join(root, path), "read") !== null);
+    vi.stubEnv("AVE_HOME", root);
+    expect(sensitiveStagePaths(root, names)).toEqual(legacy());
+    expect(legacy()).toEqual([names[1], names[2]]);
+
+    vi.stubEnv("AVE_HOME", resolve(PROFILE, "relocated"));
+    expect(sensitiveStagePaths(root, names)).toEqual(legacy());
+    expect(legacy()).toEqual([names[1]]);
+
+    vi.stubEnv("AVE_SECRET_KEY_FILE", "relative-key");
+    expect(legacy).toThrow("AVE_SECRET_KEY_FILE must be an absolute file path");
+    expect(() => sensitiveStagePaths(root, names)).toThrow(expect.objectContaining({
+      phase: "first-pass",
+      cause: expect.objectContaining({ message: "AVE_SECRET_KEY_FILE must be an absolute file path" }),
+    }));
+  } finally {
+    setProcessPlatform(platform);
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(["mapped", "unavailable", "initially unavailable"] as const)("refuses a seal when a candidate drive is %s during its scan", async change => {
+  const fx = gitFixture();
+  const platform = process.platform;
+  const scan = sensitiveStagePaths;
+  let queries = 0;
+  const probeFailure = new Error("Drive classifier stopped answering");
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const handle = fx.start();
+    expect(await handle.provider.open(handle.run, fx.repo)).toMatchObject({ ok: true });
+    const root = await stageRoot(handle, "s1");
+    const head = fx.userGit(root, "rev-parse", "HEAD");
+    writeUnder(root, "private.pem", "fixture input");
+    writeUnder(root, "output.txt", "ordinary output");
+    const observed = vi.fn();
+    vi.spyOn(worktreeSeal, "sensitiveStagePaths").mockImplementation((_root, paths) => {
+      try {
+        driveSimulation.enabled = true;
+        setProcessPlatform("win32");
+        if (platform !== "win32") vi.stubEnv("AVE_HOME", "C:\\fixture-profile");
+        setWindowsDriveQueryForTest(() => {
+          queries += 1;
+          if (change === "initially unavailable") throw probeFailure;
+          if (queries === 1) return String.raw`\Device\HarddiskVolume1`;
+          if (change === "unavailable") throw probeFailure;
+          return String.raw`\Device\Mup\fixture-server\fixture-share`;
+        });
+        try { return scan("M:\\stage", paths); }
+        catch (error) {
+          observed(error, warned.mock.calls.length);
+          throw error;
+        }
+      } finally {
+        setWindowsDriveQueryForTest();
+        vi.unstubAllEnvs();
+        setProcessPlatform(platform);
+        driveSimulation.enabled = false;
+      }
+    });
+    expect(await handle.provider.seal(handle.run, "s1")).toEqual({ ok: false, code: "workspace-unavailable" });
+    expect(queries).toBe(change === "initially unavailable" ? 1 : 2);
+    if (change !== "mapped") {
+      expect(observed).toHaveBeenCalledWith(expect.any(SensitiveReadEvidenceProbeError), 0);
+      expect(observed.mock.calls[0]?.[0]).toMatchObject({
+        cause: probeFailure,
+        phase: change === "initially unavailable" ? "first-pass" : "recheck",
+        errorClass: "Error",
+        drive: "M:",
+      });
+      expect(warned).toHaveBeenCalledExactlyOnceWith(
+        "[sensitive-paths] Sensitive path evidence failed",
+        { errorClass: "Error", drive: "M:" },
+      );
+      expect(warned.mock.calls.flat()).not.toContain(probeFailure.message);
+    } else {
+      expect(observed).toHaveBeenCalledWith(expect.any(SensitiveReadEvidenceChangedError), 0);
+      expect(warned).toHaveBeenCalledExactlyOnceWith("[sensitive-paths] Sensitive path evidence changed during the scan");
+    }
+    expect(fx.userGit(root, "rev-parse", "HEAD")).toBe(head);
+  } finally {
+    vi.restoreAllMocks();
+    await fx.done();
+  }
+});
 
 const WINDOWS_SECRETS: string[] = [
   `${PROFILE}/AppData/Roaming/Microsoft/Credentials/DFBE70A7E5CC19A398EBF1B96859CE5D`,

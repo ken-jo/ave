@@ -720,6 +720,7 @@ describe("the must-run set", () => {
     "src/work-board/workflow/__tests__/stage-workspace-ignored.test.ts": "runs ls-files and ls-tree on the temporary repository and its stage worktree",
     "src/work-board/workflow/__tests__/stage-workspaces-git.test.ts": "runs ls-files on the temporary repository it creates",
     "src/work-board/workflow/__tests__/stage-workspace-checkout.test.ts": "matches ls-tree argv inside a fake Git runner over temporary repositories",
+    "src/work-board/workflow/__tests__/stage-workspace-seal.windows.test.ts": "runs ls-files on the stage worktree of its temporary repository",
     "src/work-board/workflow/__tests__/stage-workspaces-ownership.test.ts": "asserts the ls-tree verb a fake Git runner received, never runs it",
   };
 

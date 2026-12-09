@@ -1,5 +1,6 @@
 import { accessSync, type BigIntStats, constants, type Dir, existsSync, lstatSync, opendirSync, openSync, readdirSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
 import { resolve, sep, win32 } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { type DriveIdentity, queryDriveIdentity } from "./windows-drive-locality.js";
 import { classifyWindowsSpelling, normalizeWindowsPathSpelling, windowsVolumeRoot } from "./windows-path-spelling.js";
 
@@ -65,6 +66,12 @@ export type LocalityDecision = object;
 
 export function openLocalityDecision(resourcePath?: string): LocalityDecision {
   return new Decision(false, resourcePath);
+}
+
+/** The drive whose failed probe poisoned this decision, for diagnostics only. */
+export function failedLocalityDrive(decision: LocalityDecision): string | undefined {
+  if (!(decision instanceof Decision)) throw new TypeError("Unknown locality decision");
+  return decision.failure?.drive;
 }
 
 /**
@@ -224,6 +231,19 @@ function driveIdentity(drive: string, decision: Decision): DriveIdentity {
     decision.drives.set(drive, identity);
   }
   return identity;
+}
+
+/** Capture every drive used by the scan, including drives first reached through a link or a candidate path. */
+export function captureDriveLocality(): () => boolean {
+  const scanned = currentDecision();
+  const snapshot = [...scanned.drives];
+  return () => {
+    const fresh = currentDecision();
+    if (fresh === scanned || fresh.detached) throw new Error("Drive locality recheck requires a fresh decision");
+    // Observe every drive even after a mismatch, so query failures still propagate.
+    const observed = snapshot.map(([drive]) => driveIdentity(drive, fresh));
+    return snapshot.every(([, identity], index) => isDeepStrictEqual(identity, observed[index]));
+  };
 }
 
 /**

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { type BigIntStats, chmodSync, closeSync, constants, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { replaceStagedFile } from "../../lib/atomic-file.js";
+import { replaceStagedFile, syncDirectorySync, syncExistingFileSync } from "../../lib/atomic-file.js";
 
 /**
  * Every host change under a run folder goes through here. A folder is held by its device and file id, made one component at a time, and
@@ -190,7 +190,10 @@ export interface OwnedDir {
   /** A new regular file. With `replace`, a file or link of that name is unlinked first: the name, never what it points at. */
   createFile(name: string, options?: { replace?: boolean }): { fd: number; id: NodeId };
   /** Written beside the name and renamed over it, so a link planted at either name is replaced, not written through. */
-  writeFileAtomic(name: string, data: string): void;
+  writeFileAtomic(name: string, data: string, options?: { durable: boolean }): void;
+  /** Flush an owned file and its directory entry. */
+  syncFile(name: string, expectedId?: NodeId): void;
+  syncDirectory(): void;
   /** Publish an owned staging file by identity without writing through an existing destination. */
   replaceFileFrom(name: string, staged: OwnedDir, stagedName: string, id: NodeId, canReplace?: () => void): void;
   /** A regular file with one name, verified by identity; undefined when nothing is there. */
@@ -371,10 +374,29 @@ class Dir implements OwnedDir {
     }
   }
 
-  writeFileAtomic(name: string, data: string): void {
+  writeFileAtomic(name: string, data: string, options?: { durable: boolean }): void {
     const { fd, id } = this.createFile(`${name}.tmp`, { replace: true });
-    try { writeFileSync(fd, data); } finally { closeSync(fd); }
+    try {
+      writeFileSync(fd, data);
+      if (options?.durable) fsyncSync(fd);
+    } finally { closeSync(fd); }
     this.replaceFileFrom(name, this, `${name}.tmp`, id);
+    if (options?.durable) this.syncDirectory();
+  }
+
+  syncDirectory(): void {
+    this.check();
+    syncDirectorySync(this.path);
+    this.check();
+  }
+
+  syncFile(name: string, expectedId?: NodeId): void {
+    const id = this.entryId(name, "single-link-file");
+    if (id === undefined || (expectedId !== undefined && id !== expectedId)) {
+      throw new OwnedFsError("changed", "the file changed before it was synced");
+    }
+    syncExistingFileSync(join(this.path, entryName(name)));
+    if (this.entryId(name, "single-link-file") !== id) throw new OwnedFsError("changed", "the file changed while it was synced");
   }
 
   replaceFileFrom(name: string, staged: OwnedDir, stagedName: string, id: NodeId, canReplace?: () => void): void {
