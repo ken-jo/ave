@@ -2,7 +2,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 // Shared chat handlers remain transport-independent; wrappers own sender and gesture validation.
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
-import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, ChatSendPayload, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
   isChatSendInputOrigin,
   isChatSendRequestId,
@@ -430,7 +430,7 @@ export interface ChatSendContext {
   onTurnSettled: (listener: () => void) => () => void;
   /** Host-owned remote-controller authority; external payloads cannot supply it. */
   remoteControllerAuthority?: RemoteControllerAuthority;
-  queueAdmission?: { canEnter(): boolean; enter(): void };
+  queueAdmission?: { delivery: QueueDelivery; canEnter(): boolean; enter(): void };
   /** Host-owned cancellation from admission and, when present, the public-turn owner. */
   abortSignal?: AbortSignal;
 }
@@ -521,7 +521,7 @@ export async function handleChatSend(
           completion.sink(event);
         } : completion.sink,
         {
-          ...(ctx.queueAdmission ? { hostSubmitted: true as const } : {}),
+          ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
           attachments: sanitized.attachments,
           inputOrigin,
           // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a

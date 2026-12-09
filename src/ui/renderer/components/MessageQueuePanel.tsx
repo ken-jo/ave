@@ -89,7 +89,7 @@ export function MessageQueuePanel({ store, onSendNow, onSendNowShortcut, heldByA
           </span>
         ) : !expanded ? (
           <span className="ml-2 min-w-0 truncate text-muted-foreground">
-            · {t("messageQueuePanel.collapsedHint")}
+            · {t("messageQueuePanel.collapsedSummary", { steer: items.filter(item => item.mode === "steer").length, after: items.filter(item => item.mode !== "steer").length })}
           </span>
         ) : null}
       </button>

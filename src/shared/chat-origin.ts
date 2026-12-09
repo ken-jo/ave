@@ -1,5 +1,8 @@
 import { isStagedSendOrigin } from "./staged-origins.js";
 
+/** Owner-only transcript metadata for host-submitted queue turns. */
+export type QueueDelivery = "queue" | "interrupt";
+
 export type ChatInputOrigin =
   | "user-keyboard"
   | "plugin-emitted"

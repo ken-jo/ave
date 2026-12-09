@@ -13,7 +13,7 @@ import {
   normalizeSubscriptionUsageTelemetry,
   type SubscriptionUsageTelemetry,
 } from "../shared/subscription-runtime.js";
-import { isExternalSurfaceInputOrigin } from "../shared/chat-origin.js";
+import { isExternalSurfaceInputOrigin, type QueueDelivery } from "../shared/chat-origin.js";
 import { stagedEnvelopeCard, stagedOriginForInput } from "../shared/staged-origins.js";
 import { t } from "../i18n/index.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
@@ -31,6 +31,7 @@ export type ChatStreamEvent = {
   sessionId?: string;
   sendRequestId?: string;
   hostSubmitted?: true;
+  queueDelivery?: QueueDelivery;
   text?: string;
   origin?: string;
   /** Bind durable history ids so row actions do not depend on mutable transcript positions. */
@@ -280,6 +281,7 @@ export type ChatEntry =
       summary: string;
       toolCallCount: number;
       importedAt: string;
+      queueDelivery?: QueueDelivery;
     }
   // Persist aggregate footers so turn totals survive reload.
   | {
@@ -400,8 +402,9 @@ export function appendUserEntry(
 /** Append external inputs and reconcile local optimistic echoes in arrival order, binding the host's durable row id. */
 export function applyUserMessageFrame(
   entries: ChatEntry[],
-  frame: { text?: string; origin?: string; messageId?: string; hostSubmitted?: boolean },
+  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery">,
 ): ChatEntry[] {
+  const delivery = frame.queueDelivery ?? (frame.origin === "queue-auto" ? "queue" : undefined);
   // A staged turn (plugin trigger, MCP App message, MCP or plugin prompt) has no optimistic echo. The host announces it once,
   // only when it accepted the send, so its provenance card appears here and never for a refused send; a reload rebuilds the
   // same card from the same row.
@@ -410,7 +413,9 @@ export function applyUserMessageFrame(
     const card = stagedEnvelopeCard(typeof frame.text === "string" ? frame.text : "");
     if (!card || card.kind !== staged || replaysTrailingCard(entries, card.prompt)) return entries;
     return appendImportedTriggerEntry(entries, { sessionId: crypto.randomUUID(), source: card.source, prompt: card.prompt,
-      summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString() });
+      summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString(),
+      ...(delivery ? { queueDelivery: delivery } : {}),
+    });
   }
   // Host-submitted turns have no local echo; text origin alone cannot identify who initiated a turn.
   if (frame.hostSubmitted === true || isExternalSurfaceInputOrigin(frame.origin)) {
@@ -422,7 +427,7 @@ export function applyUserMessageFrame(
         kind: "user",
         text,
         origin: frame.origin,
-        ...(frame.origin === "queue-auto" ? { injectHint: "queue" as const } : {}),
+        ...(delivery ? { injectHint: delivery } : {}),
         createdAt: Date.now(),
         ...(frame.messageId !== undefined ? { messageId: frame.messageId } : {}),
       },
@@ -455,6 +460,7 @@ export function appendImportedTriggerEntry(
     summary: string;
     toolCallCount: number;
     importedAt: string;
+    queueDelivery?: QueueDelivery;
   },
 ): ChatEntry[] {
   const exists = entries.some(

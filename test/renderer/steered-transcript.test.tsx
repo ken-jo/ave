@@ -493,7 +493,10 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
             next({
               kind: "user.message",
               origin: scenario.hostSuccessor === "interrupt" ? "user-keyboard" : "queue-auto",
-              ownerDetail: { text: NEXT_PROMPT, messageId: "next-user", hostSubmitted: true },
+              ownerDetail: {
+                text: NEXT_PROMPT, messageId: "next-user", hostSubmitted: true,
+                queueDelivery: scenario.hostSuccessor === "interrupt" ? "interrupt" : "queue",
+              },
             });
             next({ kind: "assistant.text.delta", text: "Successor" });
             settleSuccessor = () => {
@@ -570,6 +573,12 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         .toMatchObject({ streaming: false, interrupted: true });
     }
     if (path === TerminalPath.Superseded) expect(rendered.getAllByText("Successor text")).toHaveLength(3);
+    if (scenario.hostSuccessor) {
+      const label = t(scenario.hostSuccessor === "interrupt" ? "chatView.sentNow" : "chatView.sentAfterResponse");
+      expect(rendered.getAllByText(label)).toHaveLength(3);
+      expect(rendered.queryByText("queue-auto")).toBeNull();
+      expect(rendered.queryByTestId("user-message-origin-badge")).toBeNull();
+    }
     if (isMain && scenario.guide && scenario.second !== "answer" && path !== TerminalPath.Superseded) {
       expect(rendered.queryAllByTitle(t("turnActionBar.retryButton"))).toHaveLength(0);
     }
@@ -592,6 +601,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         }
       };
       assertOrder();
+      expect(rendered.getAllByText(t("chatView.steered"))).toHaveLength(scenario.toolFirst ? 6 : 3);
       expect([...indexTurnSummaries(entries).keys()]).toEqual([entries.findLastIndex(row => row.kind === "user")]);
       const history: GenericMessage[] = [{ role: "user", content: "Start" }];
       if (scenario.toolFirst) {

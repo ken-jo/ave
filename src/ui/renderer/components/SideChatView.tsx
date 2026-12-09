@@ -691,7 +691,6 @@ function SideChatSession({
             placeholder={computeComposerPlaceholder({
               hasApiKey,
               streaming: composerStreaming,
-              busyEnterMode,
               subscriptionUnavailable: runtimeUnavailable,
               subscriptionPending: runtimePending,
             })}

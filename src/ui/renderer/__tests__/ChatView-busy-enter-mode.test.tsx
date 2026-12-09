@@ -104,17 +104,17 @@ describe("main chat busy Enter mode", () => {
   it("steers on Enter by default and offers sending after the turn", async () => {
     const app = await renderBusyChat();
     expect(app.row.getAttribute("data-busy-enter-mode")).toBe("steer");
-    expect(app.row.textContent).toContain("Enter: 진행 중인 응답에 바로 반영");
-    expect(app.textarea.getAttribute("placeholder")).toBe("Enter: 응답에 바로 반영 · Alt+Enter: 끝난 뒤 보내기 · Ctrl+Enter: 중단하고 보내기");
+    expect(app.row.textContent).toContain("진행 중인 응답에 반영");
+    expect(app.textarea.getAttribute("placeholder")).toBe("메시지 작성");
 
     const other = byTestId<HTMLButtonElement>(app.container, "composer-busy-enter-other");
-    expect(other.getAttribute("aria-label")).toBe("응답이 끝난 뒤 보내기 (Alt+Enter)");
+    expect(other.getAttribute("aria-label")).toBe("끝난 뒤 보내기");
     expect(other.getAttribute("aria-keyshortcuts")).toBe("Alt+Enter");
     expect(other.disabled).toBe(true);
 
     app.type("nudge");
     const send = byTestId<HTMLButtonElement>(app.container, "composer-send-button");
-    expect(send.getAttribute("aria-label")).toBe("진행 중인 응답에 지금 반영 (Enter)");
+    expect(send.getAttribute("aria-label")).toBe("지금 반영");
     await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "steer", text: "nudge" }));
 
@@ -161,7 +161,7 @@ describe("main chat busy Enter mode", () => {
   it("queues on Enter when the setting says so and offers steering instead", async () => {
     const app = await renderBusyChat("queue");
     expect(app.row.getAttribute("data-busy-enter-mode")).toBe("queue");
-    expect(app.row.textContent).toContain("Enter: 응답이 끝난 뒤 보내기");
+    expect(app.row.textContent).toContain("응답이 끝난 뒤 보냄");
     app.type("queued");
     await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "queue", text: "queued" }));

@@ -931,7 +931,7 @@ describe("TranscriptRenderer — sub-agent report box", () => {
     );
 
     expect(getByTestId("subagent-report-bubble")).toBeTruthy();
-    // chatView.queueInjectTitle — the generic chip must not appear for a child report.
+    // The delivery chip must not appear for a child report.
     expect(queryByTitle("메시지 큐에서 자동 인입")).toBeNull();
     expect(getByTestId("subagent-report-label").textContent).toContain("서브에이전트 보고");
   });

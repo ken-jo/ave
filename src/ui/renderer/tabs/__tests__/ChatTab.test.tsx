@@ -77,10 +77,10 @@ describe("ChatTab busy Enter mode", () => {
   it("defaults to steering and names the opposite shortcut", () => {
     renderChatTab();
     expect(screen.getByRole("radiogroup", { name: "응답 중 Enter 동작" })).toBeTruthy();
-    expect(screen.getByRole("radio", { name: "진행 중인 응답에 바로 반영" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "진행 중인 응답에 반영" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("radio", { name: "응답이 끝난 뒤 보내기" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getByTestId("busy-enter-mode-hint").textContent).toContain("다음 안전한 지점");
-    expect(screen.getByTestId("busy-enter-other-hint").textContent).toBe("다른 동작은 Alt+Enter 또는 보내기 버튼 옆 버튼으로 바로 쓸 수 있습니다.");
+    expect(screen.getByTestId("busy-enter-other-hint").textContent).toBe("다른 방식으로 보내기 (Alt+Enter)");
   });
 
   it("saves the after-turn choice immediately", () => {

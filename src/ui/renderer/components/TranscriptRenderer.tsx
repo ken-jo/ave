@@ -372,6 +372,10 @@ export function TranscriptRenderer({
           !viewMode && (!!setEditingEntryIdx || !!onFork || !!onReturnHere);
         // The send time is persisted on the message, so it is shown as recorded or not at all — a card with no recorded time must
         // not invent one.
+        const deliveryKey = entry.steering ? "chatView.steered"
+          : entry.injectHint === "interrupt" ? "chatView.sentNow"
+          : entry.injectHint === "queue" || entry.origin === "queue-auto" ? "chatView.sentAfterResponse" : undefined;
+        const origin = !entry.origin?.startsWith("queue-") ? entry.origin : undefined;
         const sentAtLabel = formatHhMm(entry.createdAt);
         rendered.push(
           <div
@@ -398,22 +402,12 @@ export function TranscriptRenderer({
               className={`min-w-0 overflow-hidden rounded-lg bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-(--depth-plane) ${ringCls}`}
             >
               {/* Sender is implicit. Metadata stays above the selectable body. */}
-              {entry.origin ? (
+              {deliveryKey || origin ? (
                 <div
-                  data-testid="user-message-origin-badge"
-                  className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted"
-                  title={trustOriginLabel(entry.origin)}
+                  data-testid={deliveryKey ? "user-message-delivery-badge" : "user-message-origin-badge"}
+                  className="mb-1 inline-flex items-center rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro text-message-user-muted"
                 >
-                  {trustOriginLabel(entry.origin)}
-                </div>
-              ) : null}
-              {entry.injectHint === "queue" ? (
-                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted" title={t("chatView.queueInjectTitle")}>
-                  {t("chatView.queueInjectLabel")}
-                </div>
-              ) : entry.injectHint === "interrupt" ? (
-                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted" title={t("chatView.interruptTitle")}>
-                  {t("chatView.interruptLabel")}
+                  {deliveryKey ? t(deliveryKey) : trustOriginLabel(origin)}
                 </div>
               ) : null}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
@@ -975,6 +969,7 @@ export function SummaryToast({ summary }: { summary: string }) {
 type ImportedTriggerEntry = Extract<ChatEntry, { kind: "imported_trigger" }>;
 
 function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
+  const { t } = useTranslation();
   // Read staged provenance from the actual prompt envelope through the origin table so display agrees with engine
   // classification.
   const envelopeSource = parseStagedEnvelope(entry.prompt)?.source;
@@ -986,6 +981,11 @@ function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
         <span className="shrink-0">●</span>
         <span className="min-w-0 break-words [overflow-wrap:anywhere]">{envelopeSource ?? entry.summary.slice(0, 60)}</span>
       </div>
+      {entry.queueDelivery && (
+        <span data-testid="user-message-delivery-badge" className="text-muted-foreground">
+          {t(entry.queueDelivery === "interrupt" ? "chatView.sentNow" : "chatView.sentAfterResponse")}
+        </span>
+      )}
       {entry.summary && (
         <div className="mt-1 text-muted-foreground prose prose-sm ave-prose max-w-none break-words [overflow-wrap:anywhere]">
           <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>

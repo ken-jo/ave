@@ -5,7 +5,7 @@ import type {
 } from "../../engine/conversation-platform-protocol.js";
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import type { ChatInputOrigin, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
@@ -110,6 +110,7 @@ export async function runStreamedTurn(
     resumesInterruptedTurn?: true;
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
     hostSubmitted?: true;
+    queueDelivery?: QueueDelivery;
     abortSignal?: AbortSignal;
     maxRounds?: number;
   },
@@ -145,6 +146,7 @@ export async function runStreamedTurn(
       text: options.displayText ?? input,
       messageId: userMessageId,
       ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
+      ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
     },
   });
   const result = await conversationLoop.runTurn(

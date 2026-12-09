@@ -51,6 +51,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
         ...((options.sendRequestId ?? event.ownerDetail.sendRequestId) !== undefined
           ? { sendRequestId: options.sendRequestId ?? event.ownerDetail.sendRequestId } : {}),
+        ...(event.ownerDetail.queueDelivery ? { queueDelivery: event.ownerDetail.queueDelivery } : {}),
         ...(event.ownerDetail.hostSubmitted
           ? { hostSubmitted: event.ownerDetail.hostSubmitted }
           : {}),

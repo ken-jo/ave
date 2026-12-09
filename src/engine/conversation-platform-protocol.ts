@@ -9,7 +9,7 @@ import {
   type RiskLevel,
   type PermissionReviewStatus,
 } from "../shared/permission-review-status.js";
-import type { ChatInputOrigin } from "../shared/chat-origin.js";
+import type { ChatInputOrigin, QueueDelivery } from "../shared/chat-origin.js";
 import type { ToolCallMeta } from "../tools/executor-contract.js";
 import type { ToolCategory, ToolSource } from "../tools/types.js";
 import type { FallbackStatus } from "./llm/vercel/fallback-chain.js";
@@ -102,6 +102,7 @@ export type PlatformConversationEvent =
       readonly sendRequestId?: string;
       // Host-started turns need rendering everywhere; text origin does not identify who submitted them.
       readonly hostSubmitted?: true;
+      readonly queueDelivery?: QueueDelivery;
     };
   }
   | { readonly kind: "assistant.reasoning.delta"; readonly ownerDetail: { readonly text: string } }

@@ -26,7 +26,7 @@ import {
 } from "../handlers/chat-stream.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
-import { isChatSendRequestId, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
+import { isChatSendRequestId, mintUserKeyboardIntent, type QueueDelivery, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
 import { sanitizeOutgoingInput, sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
@@ -359,7 +359,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   const sendSideTurn = async (
     senderWindow: MainWindow,
     payload: unknown,
-    queueAdmission?: { canEnter(): boolean; enter(): void },
+    queueAdmission?: { delivery: QueueDelivery; canEnter(): boolean; enter(): void },
   ) => {
     const sender = senderWindow.webContents;
     const p = (payload ?? {}) as { input?: unknown; attachments?: unknown; originSessionId?: unknown; sendRequestId?: unknown; surface?: unknown; sessionId?: unknown; inputOrigin?: unknown; userActivation?: unknown };
@@ -475,7 +475,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
           completion.sink(event);
         } : completion.sink,
         {
-          ...(queueAdmission ? { hostSubmitted: true as const } : {}),
+          ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
           inputOrigin,
           ...(userKeyboardIntent ? { userKeyboardIntent } : {}),
           ...(sanitized.attachments && sanitized.attachments.length > 0

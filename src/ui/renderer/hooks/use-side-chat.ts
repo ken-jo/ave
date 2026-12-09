@@ -399,9 +399,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         && isNewerChatStream(event, maxStreamIdRef.current)) {
         resetStreamState();
         activeSendRequestIdRef.current = event.sendRequestId;
+        const delivery = event.queueDelivery ?? (event.origin === "queue-auto" ? "queue" : undefined);
         const entry: ChatEntry = {
           kind: "user", text: event.text ?? "", createdAt: Date.now(),
-          ...(event.origin === "queue-auto" ? { injectHint: "queue" } : {}),
+          ...(delivery ? { injectHint: delivery } : {}),
         };
         activeUserEntryRef.current = entry;
         setEntries(previous => [...previous, entry]);

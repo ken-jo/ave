@@ -5,6 +5,7 @@ import { parseFileMentionReferences } from "../../shared/file-mention-reference.
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { onSubscriptionRuntimeStatusChanged } from "../../main/subscription-runtime-service.js";
+import type { QueueDelivery } from "../../shared/chat-origin.js";
 import type { IpcDeps } from "../types.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../../engine/conversation-input-queue.js";
 import { ConversationInputCommandSchema, type ConversationInputState } from "../../shared/conversation-input-command.js";
@@ -65,7 +66,7 @@ interface ConversationInputOwner {
   isReady(): boolean;
   isBusy(): boolean;
   isTurnRunning(): boolean;
-  send(claim: ConversationInputClaim, admission: { canEnter(): boolean; enter(): void }, finish: (result: unknown) => void, keyboard: boolean): boolean;
+  send(claim: ConversationInputClaim, admission: { delivery: QueueDelivery; canEnter(): boolean; enter(): void }, finish: (result: unknown) => void, keyboard: boolean): boolean;
   stop?(): void;
   steer?(queue: ConversationInputQueue): void;
   publish(state: ConversationInputState): void;
@@ -175,6 +176,7 @@ export class ConversationInputBinding {
       const intent = this.intent;
       const claimNext = (selected?: typeof intent) => queue.tryClaim(claim => {
         const result = this.owner.send(claim, {
+          delivery: selected ? "interrupt" : "queue",
           canEnter: () => this.canDispatch(queue),
           enter: () => {
             if (!queue.admit(claim.requestId)) return;
