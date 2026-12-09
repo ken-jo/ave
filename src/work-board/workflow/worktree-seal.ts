@@ -20,7 +20,7 @@ const SEAL_PREFIX = "ave-seal-";
 const LOCK_MARKER = "index-lock.json";
 const PUBLICATION_INTENT = "publication-intent";
 const PREVIOUS_INDEX = "previous-index";
-const SEAL_IDENTITY = /^[a-f0-9]{64}$/u;
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const log = createLogger("worktree-seal");
 
 interface IndexIdentity {
@@ -35,6 +35,7 @@ interface PublicationIntent {
   attempt: number;
   expectedSeal: string;
   before: IndexIdentity | null;
+  beforeDigest?: string;
   published: IndexIdentity;
   backup: IndexIdentity | null;
 }
@@ -69,8 +70,11 @@ function isIndexIdentity(value: unknown): value is IndexIdentity {
 
 function isPublicationIntent(value: unknown, publication: StageIndexPublication): value is PublicationIntent {
   return isRecord(value) && value.runId === publication.runId && value.stageId === publication.stageId &&
-    value.attempt === publication.attempt && typeof value.expectedSeal === "string" && SEAL_IDENTITY.test(value.expectedSeal) &&
+    value.attempt === publication.attempt && typeof value.expectedSeal === "string" && SHA256_HEX.test(value.expectedSeal) &&
     isIndexIdentity(value.published) &&
+    // Earlier intents can still resolve through the published identity and seal record.
+    (value.beforeDigest === undefined || (value.before === null ? value.beforeDigest === "absent" :
+      typeof value.beforeDigest === "string" && SHA256_HEX.test(value.beforeDigest))) &&
     (value.before === null ? value.backup === null :
       isIndexIdentity(value.before) && isIndexIdentity(value.backup) && value.before.size === value.backup.size);
 }
@@ -133,13 +137,28 @@ function restorePublishedIndex(admin: OwnedDir, scratch: OwnedDir, intent: Publi
 
 function resolvePublication(admin: OwnedDir, scratch: OwnedDir, intent: PublicationIntent, publication: StageIndexPublication): void {
   const receipt = readLockReceipt(scratch);
-  const verifyPublished = () => {
-    if (receipt === undefined || admin.entryId("index.lock") !== receipt.id ||
-        !sameIndex(intent.published, indexMetadata(admin))) throw new Error("The published stage index or its lock changed");
+  const verifyLock = () => {
+    if (receipt === undefined || admin.entryId("index.lock") !== receipt.id) throw new Error("The stage index lock changed");
   };
-  verifyPublished();
+  const verifyPublished = () => {
+    verifyLock();
+    if (!sameIndex(intent.published, indexMetadata(admin))) throw new Error("The published stage index changed");
+  };
+  verifyLock();
   if (!sameIndex(intent.backup ?? undefined, indexMetadata(scratch, PREVIOUS_INDEX))) {
     throw new Error("The previous stage index changed");
+  }
+  const live = indexMetadata(admin);
+  if (!sameIndex(intent.published, live)) {
+    // The original can survive publication or be restored at a different inode.
+    const digest = live === undefined ? "absent" : admin.hashFile("index")?.sha256;
+    if (intent.beforeDigest === undefined || digest !== intent.beforeDigest ||
+        publication.readSeal() !== null) throw new Error("The live stage index does not match the publication intent");
+    if (live === undefined) admin.syncDirectory();
+    else admin.syncFile("index", live.id);
+    verifyLock();
+    if (!sameIndex(live, indexMetadata(admin))) throw new Error("The original stage index changed during recovery");
+    return;
   }
   const record = publication.readSeal();
   if (record === null) restorePublishedIndex(admin, scratch, intent, verifyPublished);
@@ -328,7 +347,10 @@ export async function withPrivateStageIndex<Staged, Result>(
       const backup = indexMetadata(scratch, PREVIOUS_INDEX);
       if (backup?.id !== backupId) throw new Error("The previous stage index changed while copying it");
       const { runId, stageId, attempt } = publication;
-      const intent: PublicationIntent = { runId, stageId, attempt, expectedSeal, before: before ?? null, published, backup: backup ?? null };
+      const intent: PublicationIntent = {
+        runId, stageId, attempt, expectedSeal, before: before ?? null, beforeDigest: initialHash ?? "absent",
+        published, backup: backup ?? null,
+      };
       scratch.writeFileAtomic(PUBLICATION_INTENT, JSON.stringify(intent), { durable: true });
       admin.syncDirectory();
       preserveScratch = true;
