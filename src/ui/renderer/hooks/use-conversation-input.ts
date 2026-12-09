@@ -78,11 +78,11 @@ export function useConversationInput({
 }: ConversationInputParams) {
   const { t } = useTranslation();
   const [snapshot, setState] = useState<ConversationInputState>();
-  const [notice, setNotice] = useState<string>();
   const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
   const stateRef = useRef<ConversationInputState>(undefined);
   const attachmentRef = useRef<{ sessionId: string }>(null);
   const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
+  const [notice, setNotice] = useState<string | { draft: typeof draftRef.current }>();
   const previousDraft = draftRef.current;
   if (previousDraft.currentSessionId !== currentSessionId || previousDraft.draftIdentity !== draftIdentity
     || previousDraft.appSource !== appSource || previousDraft.attachments !== attachments || previousDraft.question !== question) {
@@ -217,7 +217,7 @@ export function useConversationInput({
     if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
     const text = augmentFileReferenceMarkers(draft.question, draft.attachments);
     if (text.length > CONVERSATION_INPUT_MAX_CHARS) {
-      setNotice(queueRefusalMessage("too-long"));
+      setNotice({ draft });
       return;
     }
     if (queueIsFull()) {
@@ -302,7 +302,7 @@ export function useConversationInput({
       return;
     }
     if (text && text.length > CONVERSATION_INPUT_MAX_CHARS) {
-      setNotice(queueRefusalMessage("too-long"));
+      setNotice({ draft });
       return;
     }
     if (text && queueIsFull()) {
@@ -354,7 +354,7 @@ export function useConversationInput({
         if (submittedDrafts.current.has(draft)) return;
         const input = augmentFileReferenceMarkers(draft.question.trim(), draft.attachments);
         if (input.length > CONVERSATION_INPUT_MAX_CHARS) {
-          setNotice(queueRefusalMessage("too-long"));
+          setNotice({ draft });
           return;
         }
         submittedDrafts.current.add(draft);
@@ -365,7 +365,10 @@ export function useConversationInput({
             if (result.ok) clearSubmittedDraft(draft);
             else {
               submittedDrafts.current.delete(draft);
-              if (attachmentRef.current === attachment) setNotice(queueRefusalMessage(result.error, "steer"));
+              if (attachmentRef.current !== attachment) return;
+              if (result.error === "too-long") {
+                if (draftRef.current === draft) setNotice({ draft });
+              } else setNotice(queueRefusalMessage(result.error, "steer"));
             }
           }, () => {
             submittedDrafts.current.delete(draft);
@@ -382,7 +385,9 @@ export function useConversationInput({
     hasQueueSelection: rows.some(row => row.selected),
     streaming,
     held,
-    notice,
+    notice: typeof notice === "object"
+      ? (notice.draft === draftRef.current ? queueRefusalMessage("too-long") : undefined)
+      : notice,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,

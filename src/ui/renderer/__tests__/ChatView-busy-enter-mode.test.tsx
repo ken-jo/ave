@@ -15,6 +15,7 @@ import { NO_SHORTCUT_OVERRIDES, resolveShortcut } from "../../../shared/shortcut
 import { rendererShortcutPlatform } from "../hooks/use-shortcuts.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
+import { CONVERSATION_INPUT_MAX_CHARS } from "../../../shared/conversation-input-limits.js";
 
 function byTestId<T extends HTMLElement>(root: ParentNode, id: string): T {
   const element = root.querySelector<T>(`[data-testid="${id}"]`);
@@ -304,6 +305,39 @@ describe("main chat busy Enter mode", () => {
     expect(app.api.chatSend).toHaveBeenCalledOnce();
   });
 
+  it("shows only the paused notice after shortening an oversized main draft and pressing Stop", async () => {
+    const app = await renderApp({ hasApiKey: true, currentSession: "oversized-draft-session" });
+    const main = byTestId(app.container, "chat-main-column");
+    const textarea = byTestId<HTMLTextAreaElement>(main, TEST_IDS.composerTextarea);
+    const type = (value: string) => fireEvent.change(textarea, { target: { value } });
+    const sendAfter = () => fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+    type("send after the turn");
+    await act(async () => { sendAfter(); });
+    const snapshot = await app.api.chatQueueInput({ kind: "snapshot" });
+    if (!snapshot.ok) throw new Error("Expected queue snapshot");
+    const listener = app.api.onChatQueueUpdated.mock.lastCall?.[0];
+    if (!listener) throw new Error("Expected queue listener");
+    const chatAbort = vi.fn(async () => {
+      listener({ ...snapshot, running: false, revision: snapshot.revision + 1, snapshot: { ...snapshot.snapshot, paused: true } });
+      return { ok: true };
+    });
+    Object.assign(app.api, { chatAbort });
+
+    const longDraft = "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1);
+    type(longDraft);
+    sendAfter();
+    expect(byTestId(main, "message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    type(longDraft.slice(1));
+    const noticeAfterTrim = within(main).queryByTestId("message-queue-notice");
+
+    await act(async () => { fireEvent.click(byTestId(main, "composer-cancel-button")); });
+    expect(chatAbort).toHaveBeenCalledOnce();
+    const notice = byTestId(main, "message-queue-notice");
+    expect(notice.textContent).toBe(t("messageQueuePanel.pausedNotice") + t("messageQueuePanel.resume"));
+    expect(noticeAfterTrim).toBeNull();
+  });
+
 });
 
 
@@ -390,6 +424,11 @@ describe("busy Enter setting across chat surfaces", () => {
     expect(view.textContent).toContain(t("formatIpcError.queueBlocked"));
     expect(byTestId(app.container, "chat-main-column").textContent).not.toContain(t("formatIpcError.queueBlocked"));
     expect(view.querySelectorAll('[data-testid="message-queue-row-mode"]')).toHaveLength(3);
+    type("x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1));
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(byTestId(view, "message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    type("");
+    const noticeAfterClear = within(view).queryByTestId("message-queue-notice");
     await act(async () => { fireEvent.click(byTestId(view, "composer-cancel-button")); });
     expect(side.abort).toHaveBeenCalledWith(request);
 
@@ -404,6 +443,8 @@ describe("busy Enter setting across chat surfaces", () => {
     expect(queueInput.mock.calls).toHaveLength(commandCount);
     expect(side.send).toHaveBeenCalledOnce();
     expect(byTestId(view, "message-queue-paused-notice")).toBeTruthy();
+    expect(byTestId(view, "message-queue-notice").textContent).toBe(t("messageQueuePanel.pausedNotice") + t("messageQueuePanel.resume"));
+    expect(noticeAfterClear).toBeNull();
     await act(async () => { fireEvent.click(byTestId(view, "message-queue-resume")); });
     expect(queueInput.mock.lastCall?.[0]).toMatchObject({ kind: "resume", generation: queue.generation });
   });
