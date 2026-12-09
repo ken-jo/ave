@@ -700,9 +700,9 @@ describe("markTurnAssistantInterrupted — the turn the abort cut short", () => 
     { kind: "assistant", text, streaming: false },
   ];
 
-  it("marks the last assistant entry whether or not it is still streaming", () => {
-    const out = markTurnAssistantInterrupted(answered("done"));
-    expect(out[1]).toMatchObject({ interrupted: true, streaming: false });
+  it("leaves a settled assistant entry alone", () => {
+    const entries = answered("done");
+    expect(markTurnAssistantInterrupted(entries)).toBe(entries);
   });
 
   it("stops at the current turn's start — a previous answer is never marked", () => {
@@ -726,7 +726,7 @@ describe("markTurnAssistantInterrupted — the turn the abort cut short", () => 
   });
 
   it("is a no-op on an already marked entry, and clear restores the unmarked shape", () => {
-    const marked = markTurnAssistantInterrupted(answered("done"));
+    const marked = markTurnAssistantInterrupted(upsertStreamingAssistant([{ kind: "user", text: "q" }], "partial"));
     expect(markTurnAssistantInterrupted(marked)).toBe(marked);
     const cleared = clearTurnAssistantInterrupted(marked);
     expect(cleared[1]).not.toHaveProperty("interrupted");

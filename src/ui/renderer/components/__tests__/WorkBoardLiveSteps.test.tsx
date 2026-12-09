@@ -252,6 +252,24 @@ describe("Work Board — live step panel", () => {
     expect(within(panel).getByTestId("live-step-summary").textContent).toContain(t("workBoard.liveSummarySteers", { count: 1 }));
   });
 
+  it.each([
+    ["step-limit", "응답 단계 한도"],
+    ["joined-limit", "합산 글자 수 한도"],
+    ["turn-ended", "응답 종료"],
+  ] as const)("shows the localized %s notice on a dropped steer", async (reason, label) => {
+    const { emit } = await mountBoard();
+    await emit({ itemId: 4, phase: "executing", runSessionId: CHILD });
+    const panel = await openSteps();
+    const input = within(panel).getByTestId("live-step-steer-input");
+    fireEvent.change(input, { target: { value: "also cover the refresh path" } });
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+
+    await emit({ itemId: 4, phase: "executing", steer: { messageId: "m-1", status: "dropped", reason } });
+    const bubble = within(panel).getByTestId("live-step-steer");
+    expect(bubble).toHaveAttribute("data-status", "dropped");
+    expect(within(bubble).getByText(`전달되지 않음 · ${label}`)).toBeVisible();
+  });
+
   it("keeps a refused steer's text and offers to add it to the task description", async () => {
     const { emit, steer, update } = await mountBoard();
     steer.mockResolvedValueOnce({ ok: false, reason: "recipient-unavailable" });

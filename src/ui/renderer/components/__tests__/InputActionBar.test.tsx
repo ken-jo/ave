@@ -317,20 +317,23 @@ describe("InputActionBar (unified bar)", () => {
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  it("typing during a run flips the stop button back to send", () => {
+  it("offers both Send and Stop when the running composer has a draft", () => {
     const onCancel = vi.fn();
     const onSend = vi.fn();
-    const { getByTestId, queryByTestId } = renderBar({
+    const { getByTestId } = renderBar({
       isBusy: true,
       hasDraft: true,
       isSendDisabled: false,
       onCancel,
       onSend,
     });
-    expect(queryByTestId("composer-cancel-button")).toBeNull();
+    const stop = getByTestId("composer-cancel-button");
     fireEvent.click(getByTestId("composer-send-button"));
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
+    fireEvent.click(stop);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledTimes(1);
   });
 
   it("the turn control carries no text label — icon plus accessible name only", () => {

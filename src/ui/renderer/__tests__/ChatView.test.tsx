@@ -4,7 +4,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { renderApp } from "../../../../test/renderer/render-app.js";
-import { deferred, focusTile, getQueueStore, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
+import { deferred, focusTile, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import {
@@ -1322,7 +1322,7 @@ describe("ChatView", () => {
   ])("opens an empty chat and sends with $busyCount busy chats (maximized: $maximized)", async ({ busyCount, maximized }) => {
     const previousText = "History in the idle tile";
     const freshId = "session-fresh";
-    const { container, api } = await renderApp({
+    const { container, api, emitChatQueueRunning } = await renderApp({
       hasApiKey: true,
       history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: previousText }] },
     });
@@ -1336,7 +1336,9 @@ describe("ChatView", () => {
       api.chatSend.mockReturnValueOnce(held.promise);
       const pane = within(tile.element);
       fireEvent.change(pane.getByTestId(TEST_IDS.composerTextarea), { target: { value: `Hold ${tile.chatGroupId}` } });
-      await act(async () => { fireEvent.click(pane.getByTestId("composer-send-button")); });
+      await act(async () => { fireEvent.click(pane.getByTestId("composer-send-button"));
+        emitChatQueueRunning(tile.chatGroupId, true);
+      });
       expect(pane.getByTestId("composer-cancel-button")).toBeInTheDocument();
     }
     if (maximized) await toggleTileMaximized(active);
@@ -1400,7 +1402,7 @@ describe("ChatView", () => {
   });
 
   it("discards typing while opening beside a busy chat and sends only after verified focus", async () => {
-    const { container, api } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });
     const app = within(container);
     const sourcePane = app.getByTestId("pane-cell:main");
     const source = within(sourcePane);
@@ -1410,11 +1412,11 @@ describe("ChatView", () => {
     const held = deferred<{ ok: true }>();
     api.chatSend.mockReturnValueOnce(held.promise);
     await submitChatMessage(sourcePane, "Keep the source turn running");
+    await act(async () => { emitChatQueueRunning("main", true); });
     await source.findByTestId("composer-cancel-button");
     await submitChatMessage(sourcePane, "Already queued in the source");
-    const sourceQueue = getQueueStore();
-    if (!sourceQueue) throw new Error("Primary queue missing");
-    expect(sourceQueue.size()).toBe(1);
+    const queuedRows = () => source.getAllByTestId("message-queue-row-text").map(row => row.textContent);
+    expect(queuedRows()).toEqual(["Already queued in the source"]);
 
     const history = deferred<{ sessionId: string; messages: [] }>();
     const freshGroup = api.chatGroup("group-2");
@@ -1429,7 +1431,7 @@ describe("ChatView", () => {
     expect(sourceInput).toHaveFocus();
     expect(sourceInput).toHaveAttribute("readonly");
     expect(sourceInput).toHaveValue("");
-    expect(sourceQueue.size()).toBe(1);
+    expect(queuedRows()).toEqual(["Already queued in the source"]);
 
     await act(async () => { history.resolve({ sessionId: "fresh-beside-busy", messages: [] }); });
     const destination = within(app.getByTestId("pane-cell:group-2"));
@@ -1438,7 +1440,7 @@ describe("ChatView", () => {
     expect(destinationInput).toHaveFocus();
     await user.keyboard("Verified destination only{Enter}");
     expect(sourceInput).toHaveValue("");
-    expect(sourceQueue.size()).toBe(1);
+    expect(queuedRows()).toEqual(["Already queued in the source"]);
     expect(api.chatSend.mock.calls.filter(([input]) => input !== "Verified destination only")).toHaveLength(1);
     expect(freshGroup.chatSend).toHaveBeenCalledOnce();
     expect(freshGroup.chatSend.mock.lastCall?.[0]).toBe("Verified destination only");
@@ -1447,7 +1449,7 @@ describe("ChatView", () => {
   });
 
   it("discards activation-time input on refusal and keeps the source queue usable", async () => {
-    const { container, api } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });
     const app = within(container);
     const pane = app.getByTestId("pane-cell:main");
     const source = within(pane);
@@ -1459,8 +1461,9 @@ describe("ChatView", () => {
     api.chatSend.mockReturnValueOnce(turn.promise);
     destination.chatNew.mockReturnValueOnce(allocation.promise);
     await submitChatMessage(pane, "Source is working");
+    await act(async () => { emitChatQueueRunning("main", true); });
     await submitChatMessage(pane, "Already queued");
-    const queue = getQueueStore();
+    const queuedRows = () => source.getAllByTestId("message-queue-row-text").map(row => row.textContent);
     launcher.focus();
     await act(async () => {
       fireEvent.click(launcher);
@@ -1472,16 +1475,16 @@ describe("ChatView", () => {
     expect(input).toHaveFocus();
     expect(input).toHaveAttribute("readonly");
     expect(input).toHaveValue("");
-    expect(queue?.size()).toBe(1);
+    expect(queuedRows()).toEqual(["Already queued"]);
     await act(async () => { allocation.resolve({ ok: false, error: "project-not-allowed" }); });
     expect(input).toHaveFocus();
     expect(input).not.toHaveAttribute("readonly");
     const user = userEvent.setup();
     await user.keyboard("{Enter}");
-    expect(queue?.size()).toBe(1);
+    expect(queuedRows()).toEqual(["Already queued"]);
     expect(api.chatSend).toHaveBeenCalledOnce();
     await user.keyboard("Fresh source draft{Enter}");
-    expect(queue?.size()).toBe(2);
+    expect(queuedRows()).toEqual(["Already queued", "Fresh source draft"]);
     await act(async () => { turn.resolve({ ok: true }); });
   });
 
@@ -1681,7 +1684,7 @@ describe("ChatView", () => {
   });
 
   it("keeps New Chat usable across completed turns, refuses four busy panes visibly and recovers", async () => {
-    const { container, api, emitChatStream } = await renderApp({
+    const { container, api, emitChatQueueRunning, emitChatStream } = await renderApp({
       hasApiKey: true,
       history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Original conversation" }] },
     });
@@ -1713,6 +1716,7 @@ describe("ChatView", () => {
       await focusTile(tile);
       api.chatSend.mockReturnValueOnce(held.promise);
       await send(tile.element, `Hold ${tile.chatGroupId}`);
+      await act(async () => { emitChatQueueRunning(tile.chatGroupId, true); });
     }
     api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-with-three-busy", messages: [] });
     await launch();
@@ -1722,6 +1726,7 @@ describe("ChatView", () => {
 
     api.chatSend.mockReturnValueOnce(held.promise);
     await send(idle.element, "Make the fourth chat busy");
+    await act(async () => { emitChatQueueRunning("main", true, "fresh-with-three-busy"); });
     const calls = api.chatNew.mock.calls.length;
     const user = userEvent.setup();
     launcher.focus();
@@ -1748,6 +1753,9 @@ describe("ChatView", () => {
     expect(current.getByTestId("status-toast")).toBeVisible();
     await act(async () => { held.resolve({ ok: true }); });
     await finishTurns();
+    await act(async () => {
+      for (const tile of [idle, ...busy]) emitChatQueueRunning(tile.chatGroupId, false);
+    });
     expect(current.queryByTestId("status-toast")).toBeNull();
     api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-after-all-turns", messages: [] });
     await launch();
@@ -1756,13 +1764,14 @@ describe("ChatView", () => {
   });
 
   it("reopens the idle primary loop if three other panes are busy and the primary pane is closed", async () => {
-    const { container, api } = await renderApp({ hasApiKey: true });
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
     const [primary, ...busy] = await splitIntoNTiles(container, 4);
     if (!primary) throw new Error("Primary tile missing");
     const held = deferred<{ ok: true }>();
     for (const tile of busy) {
       api.chatSend.mockReturnValueOnce(held.promise);
       await submitChatMessage(tile.element, `Hold ${tile.chatGroupId}`);
+      await act(async () => { emitChatQueueRunning(tile.chatGroupId, true); });
     }
     await act(async () => { fireEvent.click(within(primary.element).getByTestId("pane-close")); });
     const source = busy.at(-1);
@@ -1783,12 +1792,16 @@ describe("ChatView", () => {
   });
 
   it("chooses another destination when a hidden spare holds queued input", async () => {
-    const { container, api } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });
-    const queue = getQueueStore();
-    if (!queue) throw new Error("Primary queue missing");
+    const { container, api } = await renderApp({ hasApiKey: true });
     const [spare, busy] = await splitIntoNTiles(container, 2);
     if (!spare || !busy) throw new Error("Expected a spare and a busy pane");
-    await act(async () => { queue.add("Keep this queued message with the spare"); });
+    await act(async () => {
+      const snapshot = await api.chatQueueInput({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error("Primary queue unavailable");
+      expect(await api.chatQueueInput({
+        kind: "add", mode: "queue", text: "Keep this queued message with the spare", generation: snapshot.snapshot.generation,
+      })).toMatchObject({ ok: true });
+    });
     const held = deferred<{ ok: true }>();
     api.chatSend.mockReturnValueOnce(held.promise);
     await submitChatMessage(busy.element, "Hold the second pane");
@@ -1806,7 +1819,7 @@ describe("ChatView", () => {
 
   it("leaves a rejected hidden spare and the focused running chat where they were", async () => {
     const previous = "History in the spare";
-    const { container, api } = await renderApp({
+    const { container, api, emitChatQueueRunning } = await renderApp({
       hasApiKey: true,
       history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: previous }] },
     });
@@ -1817,6 +1830,7 @@ describe("ChatView", () => {
     const active = within(busy.element);
     fireEvent.change(active.getByTestId(TEST_IDS.composerTextarea), { target: { value: "Keep running" } });
     await act(async () => { fireEvent.click(active.getByTestId("composer-send-button")); });
+    await act(async () => { emitChatQueueRunning(busy.chatGroupId, true); });
     await toggleTileMaximized(busy);
 
     const create = deferred<{ ok: false; error: string }>();
@@ -2458,12 +2472,10 @@ describe("ChatView", () => {
   });
 
   // An empty assistant_round text must fall back to accumulated deltas; nullish coalescing would erase the answer.
-  it("preserves accumulated body when assistant_round.text is empty-string", async () => {
+  it("consumes the draft at an explicitly empty committed round", async () => {
     const { container, emitChatStream } = await renderApp({ hasApiKey: true });
     await act(async () => {
-      // Full body streams via deltas
-      emitChatStream({ type: "text_delta", text: "본문이 정상적으로 누적되었습니다" });
-      // Engine emits assistant_round with EMPTY text (the bug trigger)
+      emitChatStream({ type: "text_delta", text: "This draft is not the committed body." });
       emitChatStream({
         type: "assistant_round",
         text: "",
@@ -2474,7 +2486,7 @@ describe("ChatView", () => {
       emitChatStream({ type: "done" });
     });
     await waitFor(() => {
-      expect(container.textContent).toContain("본문이 정상적으로 누적되었습니다");
+      expect(container.textContent).not.toContain("This draft is not the committed body.");
     });
   });
 

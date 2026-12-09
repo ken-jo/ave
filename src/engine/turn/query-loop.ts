@@ -148,6 +148,7 @@ export async function queryLoop(
     text: string;
     toolCalls: TurnToolCall[];
     allToolCallsRefused?: true;
+    guidanceStepLimitReached?: true;
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
     inputRequired?: TurnInputRequired;
@@ -269,6 +270,7 @@ export async function queryLoop(
         text: string;
         toolCalls: TurnToolCall[];
         allToolCallsRefused?: true;
+        guidanceStepLimitReached?: true;
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
         inputRequired?: TurnInputRequired;
@@ -450,6 +452,7 @@ export async function queryLoop(
         text: string;
         source?: GuidanceInjectionSource;
         historyMessage: ReturnType<typeof self.history.append>;
+        steering?: true;
       }>;
       round: number;
     };
@@ -470,14 +473,10 @@ export async function queryLoop(
       self.guidanceQueue = [...delivery.entries, ...self.guidanceQueue];
     };
 
-    const commitPendingGuidance = async (): Promise<void> => {
+    const publishCommittedGuidance = () => {
       const delivery = pendingGuidanceDelivery;
       if (!delivery) return;
       pendingGuidanceDelivery = null;
-      await Promise.allSettled(
-        delivery.entries.map((entry) =>
-          Promise.resolve().then(() => entry.onInjected?.())),
-      );
       // A committed delivery without its appended row violates the injection invariant.
       if (delivery.rows.length === 0) {
         throw new Error("[guidance] committed a guidance batch that never reached history");
@@ -486,7 +485,9 @@ export async function queryLoop(
         try {
           callbacks?.onGuidanceInjected?.(row.text, {
             messageId: row.historyMessage.meta.messageId,
+            roundBoundary: true,
             ...(row.source ? { source: row.source } : {}),
+            ...(row.steering ? { steering: true as const } : {}),
           });
         } catch {
           // Renderer notification failure must not invalidate a committed round.
@@ -496,6 +497,7 @@ export async function queryLoop(
         round: delivery.round,
         len: delivery.joined.length,
       });
+      return delivery.entries;
     };
     const assembleProviderMessages = (
       prepare?: (history: GenericMessage[]) => GenericMessage[],
@@ -593,10 +595,7 @@ export async function queryLoop(
         if (previousProvenance.stagedOrigin !== stagedOrigin || previousProvenance.toolTrustOrigin !== toolTrustOrigin || previousProvenance.activeApprovalReasonPrefix !== activeApprovalReasonPrefix) refreshExtensionPolicy();
 
         if (dropped.length > 0) {
-          await Promise.allSettled(
-            dropped.map((entry) =>
-              Promise.resolve().then(() => entry.onDropped?.("joined-limit"))),
-          );
+          await self.reportGuidanceDrops(dropped, "joined-limit", callbacks);
         }
         const delivery: PendingGuidanceDelivery = {
           entries: kept,
@@ -637,7 +636,8 @@ export async function queryLoop(
         const groups: typeof kept[] = [];
         for (const entry of kept) {
           const previous = groups.at(-1);
-          if (previous && previous[0]?.source?.kind === entry.source?.kind) previous.push(entry);
+          if (previous && !entry.steering && !previous[0]?.steering
+            && previous[0]?.source?.kind === entry.source?.kind) previous.push(entry);
           else groups.push([entry]);
         }
         for (const group of groups) {
@@ -645,17 +645,21 @@ export async function queryLoop(
           const promptText = groups.length === 1 ? joined : group.map((entry) => entry.text).join("\n\n");
           const displayText = groups.length === 1 && group.every((entry) => entry.displayText === undefined)
             ? joined : group.map((entry) => entry.displayText ?? entry.text).join("\n\n");
+          const first = group[0];
+          const steeringText = first?.steering && parseStagedEnvelope(first.text) === null ? first.text : undefined;
           const historyMessage = self.history.append({
             role: "user",
-            content: source ? promptText : t("be_conversationLoop.guidanceInjectionHeader", { joined: promptText }),
+            content: steeringText ?? (source ? promptText : t("be_conversationLoop.guidanceInjectionHeader", { joined: promptText })),
             // Mixed child/user batches must not become parent-authored evidence.
             meta: {
               hostInjectionId: randomUUID(),
               displayText,
+              ...(steeringText === undefined ? {} : { steering: true as const }),
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
-          delivery.rows.push({ text: displayText, ...(source ? { source } : {}), historyMessage });
+          delivery.rows.push({ text: displayText, ...(source ? { source } : {}),
+            ...(steeringText === undefined ? {} : { steering: true as const }), historyMessage });
         }
       }
 
@@ -1231,23 +1235,33 @@ export async function queryLoop(
       if (thoughtContent.length > 0) {
         self.tracer.step("REASONING_ACCUMULATE", { round: roundIndex, thoughtLen: thoughtContent.length });
       }
-      callbacks?.onAssistantRound?.({
-        roundIndex,
-        text: mergedText,
-        thought: mergedThought,
-        stopReason,
-        // Reannounce the row ID so multi-round cards name the row containing their displayed answer.
-        messageId: committedAssistantRow.meta.messageId,
-        // Live telemetry retains the full intended fan-out even though stored calls are capped.
-        hasToolCalls: pendingToolCalls.length > 0,
-      });
-      self.tracer.step("ROUND_COMMIT", {
-        round: roundIndex,
-        stopReason,
-        textLen: mergedText.length,
-        toolCallCount: pendingToolCalls.length,
-      });
-      await commitPendingGuidance();
+      const continuesForGuidance = (pendingToolCalls.length === 0 || stopReason === "end_turn")
+        && self.guidanceQueue.length > 0 && assistantRoundsRun + 1 < effectiveMaxRounds;
+      const deliveredGuidance = publishCommittedGuidance();
+      try {
+        callbacks?.onAssistantRound?.({
+          ...(continuesForGuidance ? { continuesForGuidance: true as const } : {}),
+          roundIndex,
+          text: mergedText,
+          thought: mergedThought,
+          stopReason,
+          // Reannounce the row ID so multi-round cards name the row containing their displayed answer.
+          messageId: committedAssistantRow.meta.messageId,
+          // Live telemetry retains the full intended fan-out even though stored calls are capped.
+          hasToolCalls: pendingToolCalls.length > 0,
+        });
+        self.tracer.step("ROUND_COMMIT", {
+          round: roundIndex,
+          stopReason,
+          textLen: mergedText.length,
+          toolCallCount: pendingToolCalls.length,
+        });
+      } finally {
+        // The history already owns the steer. A failed completion notification must still acknowledge it.
+        if (deliveredGuidance) {
+          await Promise.allSettled(deliveredGuidance.map(entry => Promise.resolve().then(() => entry.onInjected?.())));
+        }
+      }
       roundIndex += 1;
       // Both tool-call and terminal assistant commits count against the round budget.
       assistantRoundsRun += 1;
@@ -1255,7 +1269,7 @@ export async function queryLoop(
       attemptedToolCalls += pendingToolCalls.length;
       if (pendingToolCalls.length === 0 || stopReason === "end_turn") {
         // Queued guidance takes effect before ending the turn; the cap still reports undelivered entries.
-        if (self.guidanceQueue.length > 0 && assistantRoundsRun < effectiveMaxRounds) {
+        if (continuesForGuidance) {
           self.tracer.step("GUIDANCE_INJECTED", {
             round: roundIndex,
             note: "extending turn — guide queued at end-turn boundary",
@@ -1330,6 +1344,7 @@ export async function queryLoop(
         }
         return withServingIdentity({
           text: mergedText, toolCalls: allToolCalls, usage: turnUsage, stopReason,
+          ...(assistantRoundsRun >= effectiveMaxRounds && { guidanceStepLimitReached: true as const }),
           ...(stopReason === "end_turn" && attemptedToolCalls > 0 && refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
         });
       }

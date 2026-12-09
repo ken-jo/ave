@@ -18,6 +18,8 @@ export interface StatusBarProps {
   persistent: PersistentItem[];
   /** The single toast currently at the front of the queue (or null). */
   visibleToast: ToastItem | null;
+  /** Reserve space for the toast while the composer has a draft recovery action. */
+  toastInFlow?: boolean;
   /** Number of toasts queued behind the visible one. */
   pendingCount?: number;
   /** Click handler invoked when a toast that has `notification` metadata is clicked. The handler receives the full ToastItem
@@ -156,7 +158,7 @@ export function StatusBar(props: StatusBarProps) {
       ) : null}
       {visibleToast !== null && (hasContent || leaving) ? (
         <div
-          className={`pointer-events-none absolute inset-x-0 bottom-full z-30 mb-2 flex items-start justify-end ${leaving ? "ave-anim-notice-out" : "ave-anim-notice-in"}`}
+          className={`pointer-events-none mb-2 flex min-w-0 items-start justify-end ${props.toastInFlow ? "ml-auto" : "absolute inset-x-0 bottom-full z-30"} ${leaving ? "ave-anim-notice-out" : "ave-anim-notice-in"}`}
           data-testid="status-bar-presence"
           data-leaving={leaving ? "true" : undefined}
           onAnimationEnd={onAnimationEnd}

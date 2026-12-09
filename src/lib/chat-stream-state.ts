@@ -13,9 +13,10 @@ import {
   normalizeSubscriptionUsageTelemetry,
   type SubscriptionUsageTelemetry,
 } from "../shared/subscription-runtime.js";
-import { isExternalSurfaceInputOrigin } from "../shared/chat-origin.js";
+import { isExternalSurfaceInputOrigin, type GuidanceDropReason, type QueueDelivery } from "../shared/chat-origin.js";
 import { stagedEnvelopeCard, stagedOriginForInput } from "../shared/staged-origins.js";
 import { t } from "../i18n/index.js";
+import { guidanceDropNotice } from "../i18n/guidance-drop-notice.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import { parseResolvedModelPricing, type ModelUsageSegment } from "../shared/model-pricing.js";
 
@@ -30,6 +31,9 @@ export type ChatStreamEvent = {
   streamId?: number;
   sessionId?: string;
   sendRequestId?: string;
+  hostSubmitted?: true;
+  queueDelivery?: QueueDelivery;
+  guidanceDropReason?: GuidanceDropReason;
   text?: string;
   origin?: string;
   /** Bind durable history ids so row actions do not depend on mutable transcript positions. */
@@ -43,6 +47,7 @@ export type ChatStreamEvent = {
   cancelled?: boolean;
   /** A project removal revokes the queued work as well as the current reply. */
   projectWorkRevoked?: true;
+  interrupted?: true;
   input?: Record<string, unknown>;
   groupId?: string;
   toolUseId?: string;
@@ -59,6 +64,9 @@ export type ChatStreamEvent = {
   stopReason?: "end_turn" | "tool_use" | "max_tokens";
   endedByEndTurn?: true;
   hasToolCalls?: boolean;
+  continuesForGuidance?: true;
+  steering?: true;
+  roundBoundary?: true;
   removedMessages?: number;
   freedTokens?: number;
   /** Use actual post-compact tokens when present, otherwise subtract freed tokens from the last estimate. */
@@ -177,6 +185,7 @@ export type ChatEntry =
       /** External-origin badges are live display state; message bodies still persist normally. */
       origin?: string;
       injectHint?: "queue" | "interrupt" | "sub-agent";
+      steering?: true;
       subAgentTitle?: string;
       createdAt?: number;
       /** Use durable row ids for rewind, edit, and fork; compaction invalidates positions. Only non-history entries lack ids. */
@@ -274,6 +283,7 @@ export type ChatEntry =
       summary: string;
       toolCallCount: number;
       importedAt: string;
+      queueDelivery?: QueueDelivery;
     }
   // Persist aggregate footers so turn totals survive reload.
   | {
@@ -332,17 +342,15 @@ function replaysTrailingCard(entries: readonly ChatEntry[], prompt: string): boo
   return false;
 }
 
-/** Stop at a turn boundary before touching older answers; injected guidance belongs to this turn only while the preceding answer is streaming. */
+/** Only the current draft can be interrupted. */
 function currentTurnAssistantIdx(entries: readonly ChatEntry[]): number {
-  let crossedInjectedLine = false;
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry?.kind === "assistant") {
-      return crossedInjectedLine && !entry.streaming ? -1 : i;
+      return entry.streaming ? i : -1;
     }
     if (isTurnStartEntry(entry)) {
       if (entry?.kind === "user" && entry.injectHint) {
-        crossedInjectedLine = true;
         continue;
       }
       return -1;
@@ -396,8 +404,9 @@ export function appendUserEntry(
 /** Append external inputs and reconcile local optimistic echoes in arrival order, binding the host's durable row id. */
 export function applyUserMessageFrame(
   entries: ChatEntry[],
-  frame: { text?: string; origin?: string; messageId?: string; hostSubmitted?: boolean },
+  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery">,
 ): ChatEntry[] {
+  const delivery = frame.queueDelivery ?? (frame.origin === "queue-auto" ? "queue" : undefined);
   // A staged turn (plugin trigger, MCP App message, MCP or plugin prompt) has no optimistic echo. The host announces it once,
   // only when it accepted the send, so its provenance card appears here and never for a refused send; a reload rebuilds the
   // same card from the same row.
@@ -406,7 +415,9 @@ export function applyUserMessageFrame(
     const card = stagedEnvelopeCard(typeof frame.text === "string" ? frame.text : "");
     if (!card || card.kind !== staged || replaysTrailingCard(entries, card.prompt)) return entries;
     return appendImportedTriggerEntry(entries, { sessionId: crypto.randomUUID(), source: card.source, prompt: card.prompt,
-      summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString() });
+      summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString(),
+      ...(delivery ? { queueDelivery: delivery } : {}),
+    });
   }
   // Host-submitted turns have no local echo; text origin alone cannot identify who initiated a turn.
   if (frame.hostSubmitted === true || isExternalSurfaceInputOrigin(frame.origin)) {
@@ -418,6 +429,7 @@ export function applyUserMessageFrame(
         kind: "user",
         text,
         origin: frame.origin,
+        ...(delivery ? { injectHint: delivery } : {}),
         createdAt: Date.now(),
         ...(frame.messageId !== undefined ? { messageId: frame.messageId } : {}),
       },
@@ -450,6 +462,7 @@ export function appendImportedTriggerEntry(
     summary: string;
     toolCallCount: number;
     importedAt: string;
+    queueDelivery?: QueueDelivery;
   },
 ): ChatEntry[] {
   const exists = entries.some(
@@ -616,7 +629,7 @@ export function finalizeStreamingAssistant(
     createdAt?: number;
     /** Preserve host system-notice markers on both live and replay paths for error styling. */
     systemNotice?: "context-error" | "stream-error";
-    /** Restore persisted interruption markers on replay and never clear them on re-finalization. */
+    /** A committed round clears an optimistic interruption marker. */
     interrupted?: boolean;
     interruptedBy?: "host-exit";
     /** Only replay marks restored entries so live and historical system notices remain distinguishable. */
@@ -627,7 +640,7 @@ export function finalizeStreamingAssistant(
   const assistantIdx = streamingEntryIdx(next, "assistant");
 
   if (assistantIdx >= 0) {
-    const assistant = { ...(next[assistantIdx] as AssistantEntry) };
+    const { interrupted, ...assistant } = next[assistantIdx] as AssistantEntry;
     const text = opts?.overrideText !== undefined ? opts.overrideText : assistant.text || fallbackText;
     if (!text) {
       // Keep empty assistant rows with same-turn tool or checkpoint siblings; splice only orphans without crossing turn boundaries.
@@ -658,7 +671,7 @@ export function finalizeStreamingAssistant(
         : assistant.systemNotice !== undefined
           ? { systemNotice: assistant.systemNotice }
           : {}),
-      ...(opts?.interrupted === true || assistant.interrupted === true
+      ...((opts?.interrupted ?? interrupted) === true
         ? { interrupted: true }
         : {}),
       ...(opts?.interruptedBy ?? assistant.interruptedBy
@@ -1137,6 +1150,8 @@ export function parseTurnSummaryEvent(ev: ChatStreamEvent): Pick<
 }
 
 const TRANSCRIPT_FRAME_TYPES: ReadonlySet<ChatStreamEvent["type"]> = new Set<ChatStreamEvent["type"]>([
+  "guidance_injected",
+  "guidance_dropped",
   "permission_review",
   "tool_start",
   "tool_output",
@@ -1149,9 +1164,60 @@ export function isTranscriptFrame(ev: ChatStreamEvent): boolean {
   return TRANSCRIPT_FRAME_TYPES.has(ev.type);
 }
 
+export function isNewerChatStream(event: ChatStreamEvent, lastStreamId: number): boolean {
+  return typeof event.streamId === "number" && event.streamId > lastStreamId;
+}
+
+/** Record identities before scheduling renderer updates, including rounds that produce no visible row. */
+export class TranscriptBoundaries {
+  private streamId: number | undefined;
+  private applied = new Set<string>();
+
+  accept(event: ChatStreamEvent): boolean {
+    const identity = event.type === "assistant_round"
+      ? (event.messageId ?? event.roundIndex)
+      : event.type === "guidance_injected" && event.roundBoundary ? event.messageId : undefined;
+    if (identity === undefined) return true;
+    if (event.streamId !== this.streamId) {
+      this.streamId = event.streamId;
+      this.applied.clear();
+    }
+    const key = `${event.type}:${identity}`;
+    if (this.applied.has(key)) return false;
+    this.applied.add(key);
+    return true;
+  }
+
+  clear(): void {
+    this.applied.clear();
+  }
+}
+
 /** Ignore invalid or unowned frames; text and closing branches retain hook-local state. */
 export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent): ChatEntry[] {
   switch (ev.type) {
+    case "guidance_dropped": {
+      if (!ev.text) return entries;
+      return [...entries, { kind: "system", text: guidanceDropNotice(ev.guidanceDropReason, ev.text) }];
+    }
+    case "guidance_injected": {
+      if (typeof ev.text !== "string" || ev.text.length === 0) return entries;
+      const report = ev.subAgentReport;
+      const row: UserEntry = {
+        kind: "user",
+        text: ev.text,
+        createdAt: Date.now(),
+        ...(typeof ev.messageId === "string" ? { messageId: ev.messageId } : {}),
+        ...(report ? { injectHint: "sub-agent", ...(report.title !== undefined ? { subAgentTitle: report.title } : {}) }
+          : ev.steering ? { steering: true } : { injectHint: "queue" }),
+      };
+      if (!ev.roundBoundary) return [...entries, row];
+      const segmentStart = findLastIdx(entries, isTurnStartEntry);
+      const firstDraft = entries.findIndex((entry, index) => index > segmentStart
+        && (entry.kind === "assistant" || entry.kind === "reasoning") && entry.streaming);
+      if (firstDraft < 0) return [...entries, row];
+      return [...entries.slice(0, firstDraft), row, ...entries.slice(firstDraft)];
+    }
     case "permission_review": {
       if (!ev.reviewStatus || !ev.name || !ev.groupId || ev.toolUseId === undefined) return entries;
       const { reviewStatus, name, toolCategory, source, groupId, toolUseId, displayOrder = 0, verdictLevel, reason, approvalPurpose } = ev;

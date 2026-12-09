@@ -215,6 +215,8 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ...Object.values(CHANNELS.pluginStudio).map((channel): readonly [string, string, unknown[]] => ["plugin-studio", channel, []]),
   // Side chat runs arbitrary tools on a second loop.
   ["sidechat", CHANNELS.sidechat.send, [{ input: "x" }]],
+  ["sidechat", CHANNELS.sidechat.queueInput, [{ kind: "snapshot" }]],
+  ["chat", CHANNELS.chat.queueInput, [{ kind: "snapshot" }, "main"]],
   ["sidechat", CHANNELS.sidechat.listShellTasks, ["11111111-1111-4111-8111-111111111111"]],
   ["sidechat", CHANNELS.sidechat.controlShellTask, ["11111111-1111-4111-8111-111111111111", "background"]],
   ["sidechat", CHANNELS.sidechat.getSubAgentTranscript, [{ originSessionId: "test-session", childSessionId: "child-session" }]],

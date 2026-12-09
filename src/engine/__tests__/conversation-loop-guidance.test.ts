@@ -4,6 +4,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ConversationInputBinding, createConversationInputSteerer } from "../../ipc/handlers/conversation-input.js";
+import { createConversationActivityCoordinator } from "../conversation-activity-coordinator.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { GenericMessage, LLMProvider, StreamEvent } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -93,6 +95,116 @@ class DeferredGate<T> {
 }
 
 describe("ConversationLoop guidance queue + boundary inject", () => {
+  it.each(["queue", "steer"] as const)("delivers busy %s input at its selected boundary", async mode => {
+    const provider = new FakeProvider([
+      ...endTurnScript("Initial response completed."),
+      ...endTurnScript("Follow-up delivered."),
+    ]);
+    const loop = makeLoop(provider);
+    const rounds = vi.fn();
+    const injected = vi.fn();
+    const text = "끝나면 요약";
+    let active: ReturnType<ConversationLoop["runTurn"]> | null = null;
+    let followUp: Promise<unknown> | undefined;
+    const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      getSessionId: () => loop.getSessionId(),
+      isBusy: () => active !== null,
+      isTurnRunning: () => active !== null,
+      isCurrent: () => true,
+      isHeld: () => false,
+      isReady: () => true,
+      publish: () => {},
+      steer: createConversationInputSteerer(loop, () => active, input => input, () => binding.reconcile()),
+      send: (claim, admission) => {
+        expect(admission.canEnter()).toBe(true);
+        admission.enter();
+        active = followUp = loop.runTurn(claim.rows[0].text, {}, undefined, { inputOrigin: "queue-auto" });
+        return true;
+      },
+    });
+    provider.beforeNextTurn = () => {
+      expect(binding.command({ kind: "add", mode, text, generation: binding.current().generation }, false).ok).toBe(true);
+      expect(provider.requests).toHaveLength(1);
+    };
+    active = loop.runTurn("Start the first response", { onAssistantRound: rounds, onGuidanceInjected: injected }, undefined, userKeyboardTurn());
+    const result = await active;
+    active = null;
+    binding.observeOutcome(result);
+    binding.reconcile();
+    await followUp;
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests[1]?.findLast(row => row.role === "user")?.content).toBe(text);
+    expect(binding.current().snapshot().rows).toEqual([]);
+    if (mode === "steer") {
+      expect(result.text).toBe("Follow-up delivered.");
+      expect(rounds.mock.calls[0]?.[0]).toMatchObject({ stopReason: "end_turn", continuesForGuidance: true });
+      expect(injected).toHaveBeenCalledWith(text, expect.objectContaining({ steering: true }));
+    } else {
+      expect(result.text).toBe("Initial response completed.");
+      expect(injected).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["single", "mixed"])("reports only the expired steer from a %s handoff when the turn ends", async batch => {
+    const provider = new FakeProvider(endTurnScript("Initial response completed."));
+    const loop = makeLoop(provider);
+    const activity = createConversationActivityCoordinator();
+    const send = vi.fn(() => false);
+    const dropped = vi.fn();
+    const expiredText = "Include the earlier example";
+    const liveText = "Keep the answer short";
+    let held = batch === "mixed";
+    const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      getSessionId: () => loop.getSessionId(),
+      isBusy: activity.isBusy,
+      isTurnRunning: () => activity.activeTurn() !== null,
+      isCurrent: () => true,
+      isHeld: () => held,
+      isReady: () => true,
+      publish: () => {},
+      steer: createConversationInputSteerer(loop, activity.activeTurn, input => input, () => binding.reconcile()),
+      send,
+    });
+    binding.observe(activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));
+    const queue = binding.current();
+    const add = (text: string) => binding.command({ kind: "add", mode: "steer", text, generation: queue.generation }, false);
+    const now = vi.spyOn(Date, "now");
+    try {
+      const result = await activity.trackTurn(() => loop.runTurn("Start", {
+        onAssistantRound: () => {
+          // This round has already decided to end. The steer reaches turn cleanup unapplied.
+          const createdAt = Date.now();
+          now.mockReturnValue(createdAt);
+          expect(add(expiredText).ok).toBe(true);
+          if (batch === "mixed") {
+            now.mockReturnValue(createdAt + 10);
+            expect(add(liveText).ok).toBe(true);
+            held = false;
+            binding.reconcile();
+          }
+          const [expiring, live] = queue.snapshot().rows;
+          expect(expiring.delivery.state).toBe("handed-off");
+          if (batch === "mixed") {
+            expect(live.delivery).toEqual(expiring.delivery);
+            held = true;
+          }
+          now.mockReturnValue(expiring.expiresAt + 1);
+        },
+        onGuidanceDropped: dropped,
+      }, undefined, userKeyboardTurn()));
+      expect(result.stopReason).toBe("end_turn");
+      expect(send).not.toHaveBeenCalled();
+      expect(provider.requests).toHaveLength(1);
+      expect(dropped).toHaveBeenCalledExactlyOnceWith(expiredText, "turn-ended");
+      expect(queue.snapshot().rows).toEqual(batch === "single" ? [] : [
+        expect.objectContaining({ text: liveText, delivery: { state: "pending" } }),
+      ]);
+    } finally {
+      now.mockRestore();
+      binding.retire();
+    }
+  });
+
   it.each([false, true])("keeps host reports out of user steering with concurrent user input: %s", async (mixed) => {
     const provider = new FakeProvider([
       [{ type: "tool_call", id: "t1", name: "noop_tool", input: {} },
@@ -110,10 +222,10 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     };
     await loop.runTurn("Inspect both sites", { onGuidanceInjected: injected }, undefined, userKeyboardTurn());
     expect(injected).toHaveBeenCalledWith(report, {
-      messageId: expect.any(String), source: { kind: "sub-agent" },
+      messageId: expect.any(String), source: { kind: "sub-agent" }, roundBoundary: true,
     });
     expect(injected).toHaveBeenCalledTimes(mixed ? 2 : 1);
-    if (mixed) expect(injected).toHaveBeenCalledWith("Use a short summary", { messageId: expect.any(String) });
+    if (mixed) expect(injected).toHaveBeenCalledWith("Use a short summary", { messageId: expect.any(String), roundBoundary: true });
     const rows = provider.requests[1] ?? [];
     const reportRow = rows.find((row) => row.meta?.subAgentReport);
     expect(reportRow).toMatchObject({ role: "user", content: wrapChildReportForParentJudgment(report),
@@ -189,7 +301,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     ).toBe(true);
   });
 
-  it("acknowledges an injection after the round that took it reported its assistant text", async () => {
+  it.each([false, true])("acknowledges committed guidance after the consuming round callback (throw: %s)", async throws => {
     // The work board reads the delivered steer's turn from the rounds reported so far; it relies on this order.
     const provider = new FakeProvider([
       [
@@ -204,16 +316,37 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     ]);
     const loop = makeLoop(provider);
     const order: string[] = [];
+    const reportedIds: string[] = [];
     const turnPromise = loop.runTurn(
       "work",
-      { onAssistantRound: (round) => order.push(`round:${round.text}`) },
+      {
+        onAssistantRound: ({ text, messageId, roundIndex }) => {
+          order.push(`round:${text}`);
+          reportedIds.push(messageId);
+          if (throws && roundIndex === 1) throw new Error("Completion notification failed");
+        },
+        onGuidanceInjected: (text, row) => {
+          expect(row.roundBoundary).toBe(true);
+          order.push(text);
+          reportedIds.push(row.messageId);
+        },
+      },
       undefined,
       { ...userKeyboardTurn() },
     );
     await Promise.resolve();
-    loop.queueGuidanceWithDisposition("steer", { onInjected: () => { order.push("injected"); } });
-    await turnPromise;
-    expect(order).toEqual(["round:round one", "round:round two took it", "injected"]);
+    loop.queueGuidanceWithDisposition("first steer", { steering: true, onInjected: () => { order.push("first acknowledged"); } });
+    loop.queueGuidanceWithDisposition("second steer", { steering: true, onInjected: () => { order.push("second acknowledged"); } });
+    if (throws) await expect(turnPromise).rejects.toThrow("Completion notification failed");
+    else await turnPromise;
+    expect(order).toEqual(["round:round one", "first steer", "second steer", "round:round two took it", "first acknowledged", "second acknowledged"]);
+    const history = loop.getHistory().getMessages().slice(-5);
+    expect(history.map(row => row.role)).toEqual(["assistant", "tool_result", "user", "user", "assistant"]);
+    expect(history.filter(row => row.meta?.steering).map(row => row.content)).toEqual(["first steer", "second steer"]);
+    expect(history.filter(row => row.role !== "tool_result").map(row => [row.content, row.meta?.messageId])).toEqual([
+      ["round one", reportedIds[0]], ["first steer", reportedIds[1]],
+      ["second steer", reportedIds[2]], ["round two took it", reportedIds[3]],
+    ]);
   });
 
   it("marks the injected row as host-minted, whoever the batch came from", async () => {
@@ -470,13 +603,13 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     const provider = new FakeProvider(endTurnScript("응답"));
     const loop = makeLoop(provider);
     const injected: string[] = [];
-    const dropped: string[] = [];
+    const dropped = vi.fn();
     const dispositions: string[] = [];
     const turnPromise = loop.runTurn(
       "q",
       {
         onGuidanceInjected: (t) => injected.push(t),
-        onGuidanceDropped: (t) => dropped.push(t),
+        onGuidanceDropped: dropped,
       },
       undefined,
       { ...userKeyboardTurn(), maxRounds: 1 },
@@ -489,8 +622,8 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     await turnPromise;
 
     expect(injected).toEqual([]);
-    expect(dropped).toEqual(["late"]);
-    expect(dispositions).toEqual(["dropped:turn-ended"]);
+    expect(dropped).toHaveBeenCalledExactlyOnceWith("late", "step-limit");
+    expect(dispositions).toEqual(["dropped:step-limit"]);
   });
 
   it("`hasActiveTurn()` reflects in-flight runTurn for IPC gate", async () => {
@@ -540,7 +673,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(disposition).toHaveBeenCalledTimes(1);
     expect(disposition).toHaveBeenCalledWith("turn-ended");
     expect(rendererDropped).toHaveBeenCalledTimes(1);
-    expect(rendererDropped).toHaveBeenCalledWith("A-only guidance");
+    expect(rendererDropped).toHaveBeenCalledWith("A-only guidance", "turn-ended");
     expect(loop.guidanceQueue).toEqual([]);
     expect(loop.turnAdditionalDirectories).toEqual([]);
     expect(loop.hasActiveTurn()).toBe(false);
@@ -767,7 +900,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     // Live injection bubbles must identify the same row as a reloaded transcript.
     expect(rendererInjected).toHaveBeenCalledWith(
       "durable child result",
-      { messageId: expect.any(String) },
+      { messageId: expect.any(String), roundBoundary: true },
     );
     expect(
       getHistory(loop).filter(

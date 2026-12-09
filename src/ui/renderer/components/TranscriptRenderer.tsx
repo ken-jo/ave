@@ -196,7 +196,7 @@ export function TranscriptRenderer({
   const handleBranchFrom = actions?.handleBranchFrom;
 
   const rendered = useMemo(() => {
-  // Show TurnActionBar only after the whole turn completes; intermediate work collapses together after the final answer.
+  // Committed answers can be copied while the host continues working.
   const activeEntries = entries;
 
   // A permission review belongs to one tool call, so it renders ON that tool's
@@ -219,6 +219,10 @@ export function TranscriptRenderer({
 
   const { lastTurnStartIdx, entryClassMap, finalTurnStartMap, entryTurnStartMap } =
     classifyTurnEntries(activeEntries, streaming);
+  const lastAssistantIdx = activeEntries.findLastIndex(entry => entry.kind === "assistant");
+  const hasSteering = activeEntries.some(entry => entry.kind === "user" && entry.steering);
+  const latestPrompt = activeEntries[lastTurnStartIdx];
+  const latestPromptIsSteering = latestPrompt?.kind === "user" && latestPrompt.steering === true;
 
   // One backward pass instead of a scan from the top per work group: this memo re-runs on every streamed token, and a
   // per-group `findIndex` made a long session quadratic in its length on each token.
@@ -368,6 +372,10 @@ export function TranscriptRenderer({
           !viewMode && (!!setEditingEntryIdx || !!onFork || !!onReturnHere);
         // The send time is persisted on the message, so it is shown as recorded or not at all — a card with no recorded time must
         // not invent one.
+        const deliveryKey = entry.steering ? "chatView.steered"
+          : entry.injectHint === "interrupt" ? "chatView.sentNow"
+          : entry.injectHint === "queue" || entry.origin === "queue-auto" ? "chatView.sentAfterResponse" : undefined;
+        const origin = !entry.origin?.startsWith("queue-") ? entry.origin : undefined;
         const sentAtLabel = formatHhMm(entry.createdAt);
         rendered.push(
           <div
@@ -394,22 +402,12 @@ export function TranscriptRenderer({
               className={`min-w-0 overflow-hidden rounded-lg bg-message-user px-3.5 py-2.5 text-body-sm text-message-user-foreground shadow-(--depth-plane) ${ringCls}`}
             >
               {/* Sender is implicit. Metadata stays above the selectable body. */}
-              {entry.origin ? (
+              {deliveryKey || origin ? (
                 <div
-                  data-testid="user-message-origin-badge"
-                  className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted"
-                  title={trustOriginLabel(entry.origin)}
+                  data-testid={deliveryKey ? "user-message-delivery-badge" : "user-message-origin-badge"}
+                  className="mb-1 inline-flex items-center rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro text-message-user-foreground"
                 >
-                  {trustOriginLabel(entry.origin)}
-                </div>
-              ) : null}
-              {entry.injectHint === "queue" ? (
-                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted" title={t("chatView.queueInjectTitle")}>
-                  {t("chatView.queueInjectLabel")}
-                </div>
-              ) : entry.injectHint === "interrupt" ? (
-                <div className="mb-1 inline-flex items-center gap-1 rounded bg-message-user-muted/(--opacity-subtle) px-1.5 py-0.5 text-micro tracking-(--type-tracking-wide) text-message-user-muted" title={t("chatView.interruptTitle")}>
-                  {t("chatView.interruptLabel")}
+                  {deliveryKey ? t(deliveryKey) : trustOriginLabel(origin)}
                 </div>
               ) : null}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
@@ -796,14 +794,14 @@ export function TranscriptRenderer({
       const summary = summaryByTurnStart?.get(turnStartIdx);
       const summaryVendor = summary?.vendorProvider;
       const hasSubscriptionUsage = (summary?.subscriptionUsage?.length ?? 0) > 0;
-      // Mutating actions are gated on BOTH (a) not being in a read-only
-      // view-mode slice AND (b) the callback being present. Main passes all
-      // callbacks + a nullable viewMode → identical to pre-extraction;
-      // read-only sources omit the callbacks → no actions rendered.
+      // Retry replays the latest segment from the host. A historical answer cannot target its own prompt.
+      const canMutate = !viewMode && !(streaming && turnStartIdx === lastTurnStartIdx);
+      const canRetry = !streaming && (!hasSteering || (i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
+        && !(latestPromptIsSteering && entry.interrupted) && !entry.terminalError && !entry.systemNotice && !!entry.text.trim()));
       const barActions =
-        !viewMode && (onRetryEffort || onFork || onToggleStar)
+        canMutate
           ? {
-              ...(onRetryEffort ? { onRetry: () => void onRetryEffort() } : {}),
+              ...(onRetryEffort && canRetry ? { onRetry: () => void onRetryEffort() } : {}),
               ...(onFork ? { onFork: () => void onFork(idx) } : {}),
               ...(onToggleStar ? { onToggleStar: () => void onToggleStar(idx) } : {}),
             }
@@ -825,7 +823,7 @@ export function TranscriptRenderer({
             isStarred={!!isEntryStarred(idx)}
             copyText={detectFromStream(entry.text || "").cleanedText || undefined}
             actions={barActions}
-            onFeedback={!viewMode && onFeedback ? (rating, reason) => void onFeedback(idx, rating, reason) : undefined}
+            onFeedback={canMutate && onFeedback ? (rating, reason) => void onFeedback(idx, rating, reason) : undefined}
           />
         </div>
       );
@@ -971,6 +969,7 @@ export function SummaryToast({ summary }: { summary: string }) {
 type ImportedTriggerEntry = Extract<ChatEntry, { kind: "imported_trigger" }>;
 
 function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
+  const { t } = useTranslation();
   // Read staged provenance from the actual prompt envelope through the origin table so display agrees with engine
   // classification.
   const envelopeSource = parseStagedEnvelope(entry.prompt)?.source;
@@ -982,6 +981,11 @@ function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
         <span className="shrink-0">●</span>
         <span className="min-w-0 break-words [overflow-wrap:anywhere]">{envelopeSource ?? entry.summary.slice(0, 60)}</span>
       </div>
+      {entry.queueDelivery && (
+        <span data-testid="user-message-delivery-badge" className="text-muted-foreground">
+          {t(entry.queueDelivery === "interrupt" ? "chatView.sentNow" : "chatView.sentAfterResponse")}
+        </span>
+      )}
       {entry.summary && (
         <div className="mt-1 text-muted-foreground prose prose-sm ave-prose max-w-none break-words [overflow-wrap:anywhere]">
           <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>

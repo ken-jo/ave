@@ -1,3 +1,4 @@
+import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
@@ -87,14 +88,16 @@ import type {
 } from "./turn/types.js";
 export type { TurnCallbacks, TurnResult, ConversationLoopDeps, RunTurnOptions } from "./turn/types.js";
 
-export type GuidanceDropReason = "joined-limit" | "turn-ended";
+export type { GuidanceDropReason } from "../shared/chat-origin.js";
+
+type GuidanceDropDisposition = "restored" | { readonly displayText: string | undefined };
 
 export interface GuidanceQueueEntry {
   text: string;
   /** Called only after the guidance was appended to the receiver's history. */
   onInjected?: () => void | Promise<void>;
-  /** Called when a queued item cannot reach a round boundary. */
-  onDropped?: (reason: GuidanceDropReason) => void | Promise<void>;
+  /** Acknowledge a full restore or supply the display text for the unrestored part of a batch. */
+  onDropped?: (reason: GuidanceDropReason) => void | GuidanceDropDisposition | Promise<void>;
   /** DLP-masked sender provenance applied to receiver ApprovalGate reasons after injection. */
   approvalReasonPrefix?: string;
   /** Host-owned hop context for a message-triggered receiver turn. */
@@ -102,6 +105,7 @@ export interface GuidanceQueueEntry {
   // Host-owned display provenance is independent of permission provenance and report titles.
   source?: import("./turn/types.js").GuidanceInjectionSource;
   displayText?: string;
+  steering?: true;
   /** Set only by queueUserGuidance (the renderer's guide path). Absent means another principal: a plugin, an app, an agent or a child. */
   principal?: "user-keyboard";
 }
@@ -113,7 +117,7 @@ export interface SessionTransitionLease {
 }
 type GuidanceDisposition = Pick<
   GuidanceQueueEntry,
-  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "source" | "displayText"
+  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "source" | "displayText" | "steering"
 >;
 
 function providerBuildErrorKind(error: unknown): string {
@@ -147,6 +151,8 @@ export class ConversationLoop {
   #providerGeneration = 0;
   // Null once the latest build settled or an assignment superseded it.
   #providerReady: Promise<void> | null = null;
+  private readonly providerReadinessListeners = new Set<() => void>();
+  private readonly turnActivationListeners = new Set<() => void>();
   // The latest failed build's error kind (name and code only; a message may carry credential detail).
   #providerBuildError: string | null = null;
   get provider(): LLMProvider | null { return this.#provider; }
@@ -335,12 +341,29 @@ export class ConversationLoop {
 
     const dropped = this.guidanceQueue;
     this.guidanceQueue = [];
-    const droppedJoined = dropped.map((entry) => entry.text).join("\n\n");
-    await Promise.allSettled(
+    await this.reportGuidanceDrops(dropped, reason, callbacks);
+  }
+
+  async reportGuidanceDrops(
+    dropped: readonly GuidanceQueueEntry[],
+    reason: GuidanceDropReason,
+    callbacks?: Pick<TurnCallbacks, "onGuidanceDropped">,
+  ): Promise<void> {
+    const dispositions = await Promise.allSettled(
       dropped.map((entry) => Promise.resolve().then(() => entry.onDropped?.(reason))),
     );
+    const text = dropped.flatMap((entry, index) => {
+      const disposition = dispositions[index];
+      const outcome = disposition?.status === "fulfilled" ? disposition.value : undefined;
+      if (outcome === "restored") return [];
+      if (outcome && typeof outcome === "object" && "displayText" in outcome) {
+        return outcome.displayText ? [outcome.displayText] : [];
+      }
+      return [entry.displayText ?? entry.text];
+    }).join("\n\n");
+    if (!text) return;
     try {
-      callbacks?.onGuidanceDropped?.(droppedJoined);
+      callbacks?.onGuidanceDropped?.(text, reason);
     } catch {
       // Renderer notification failure must never mask the turn's real result.
     }
@@ -383,10 +406,36 @@ export class ConversationLoop {
       }
       throw error;
     }).finally(() => {
-      if (generation === this.#providerGeneration) this.#providerReady = null;
+      if (generation === this.#providerGeneration) {
+        this.#providerReady = null;
+        this.notifyProviderReadiness();
+      }
     });
     this.#providerReady = ready.catch(() => undefined);
+    this.notifyProviderReadiness();
     return ready;
+  }
+
+  onTurnActivated(listener: () => void): () => void {
+    this.turnActivationListeners.add(listener);
+    return () => { this.turnActivationListeners.delete(listener); };
+  }
+
+  notifyTurnActivated(): void {
+    for (const listener of [...this.turnActivationListeners]) {
+      try { listener(); } catch { /* Turn activation is independent of queue observers. */ }
+    }
+  }
+
+  onProviderReadinessChanged(listener: () => void): () => void {
+    this.providerReadinessListeners.add(listener);
+    return () => { this.providerReadinessListeners.delete(listener); };
+  }
+
+  private notifyProviderReadiness(): void {
+    for (const listener of [...this.providerReadinessListeners]) {
+      try { listener(); } catch { /* Provider state is independent of queue observers. */ }
+    }
   }
 
   /** True while a provider build is in flight; callers skip the await otherwise so turn timing stays synchronous. */

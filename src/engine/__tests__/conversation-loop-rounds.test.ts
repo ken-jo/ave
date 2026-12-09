@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
+import type { PlatformConversationEvent } from "../conversation-platform-protocol.js";
 import { configureHostResources } from "../../main/host-resources.js";
 
 import { ConversationLoop } from "../conversation-loop.js";
@@ -1228,8 +1230,9 @@ describe("ConversationLoop queryLoop", () => {
 
   // Supported runtimes continue length-truncated answers with a wire-only assistant prefill.
 
-  it("continues a max_tokens round and returns the stitched assistant text (openai-compatible)", async () => {
-    const prefill = "<ave-schedule-result>copied</ave-schedule-result> Part one ";
+  it("continues a length-limited round with one suggestion filter across provider requests", async () => {
+    const text = "<ave-schedule-result>copied</ave-schedule-result> Part one and part two.";
+    const prefill = `${text}<sugges`;
     const toolRegistry = new ToolRegistry();
     const provider = new RecordingPromptProvider([
       [
@@ -1237,7 +1240,7 @@ describe("ConversationLoop queryLoop", () => {
         { type: "message_complete", stopReason: "max_tokens" },
       ],
       [
-        { type: "text_delta", text: "and part two." },
+        { type: "text_delta", text: "ted_replies>Show another example</suggested_replies>" },
         { type: "message_complete", stopReason: "end_turn" },
       ],
     ]);
@@ -1257,22 +1260,22 @@ describe("ConversationLoop queryLoop", () => {
     }));
     (loop as { provider: LLMProvider | null }).provider = provider;
 
-    const result = await loop.runTurn(
-      "write a long answer",
-      undefined,
-      undefined,
-      { ...userKeyboardTurn() },
-    );
+    const events: PlatformConversationEvent[] = [];
+    const result = await runStreamedTurn(loop, "write a long answer", event => { events.push(event); }, userKeyboardTurn());
+
+    expect(events.filter(event => event.kind === "assistant.text.delta").map(event => event.text).join("")).toBe(text);
+    expect(events.filter(event => event.kind === "assistant.round.completed").map(event => event.round.text)).toEqual([text]);
+    expect(events.filter(event => event.kind === "suggestions.updated")).toEqual([{ kind: "suggestions.updated", reply: "Show another example" }]);
 
     expect(result.stopReason).toBe("end_turn");
-    expect(result.text).toBe(`${prefill}and part two.`);
+    expect(result.text).toBe(text);
     const assistants = loop
       .getHistory()
       .getMessages()
       .filter((m) => m.role === "assistant");
     expect(assistants).toHaveLength(1);
     expect((assistants[0] as { content: string }).content).toBe(
-      `${prefill}and part two.`,
+      text,
     );
     expect(provider.messages.map((messages) => messages.flatMap(({ meta }) =>
       meta?.scheduleRunId === undefined ? [] : [meta.scheduleRunId]))).toEqual([[], ["schedule-result"]]);

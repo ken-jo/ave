@@ -1,7 +1,6 @@
 import { createElement, type ReactElement } from "react";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
-import type { MessageQueueStore } from "../../src/ui/renderer/state/message-queue-store.js";
 import { SETTINGS_TABS } from "../../src/shared/settings-tabs.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, type MockAveApi } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
@@ -10,6 +9,22 @@ import { ApprovalSurfaceClaims, ApprovalSurfaceProvider, type ApprovalSurfaceCon
 import { expect, vi } from "vitest";
 export { relativeLuminance } from "../contrast-helpers.js";
 export { deferred } from "../../src/__tests__/support/deferred.js";
+
+/** Exercise the composer's clipboard save and reclaim paths with a synthetic image. */
+export function pasteComposerImage(textarea: HTMLTextAreaElement) {
+  const path = "/tmp/composer-clipboard.png";
+  const file = new File(["image"], "clipboard.png", { type: "image/png" });
+  const release = vi.fn(async () => ({ ok: true }));
+  const saveClipboardImage = vi.fn(async () => ({
+    ok: true, path, mimeType: file.type, width: 1, height: 1, bytes: file.size, dataUrl: "data:image/png;base64,aW1hZ2U=",
+  }));
+  Object.assign(window.ave, { attach: { ...window.ave.attach, release, saveClipboardImage } });
+  fireEvent.paste(textarea, { clipboardData: {
+    files: [file],
+    items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+  } });
+  return { path, release };
+}
 
 // Supply empty approval context when rendering dock-owning bodies outside the app.
 /** Window notices are visible only after opening the bell; return the matching row for its actions. */
@@ -190,17 +205,6 @@ export async function focusTile(tile: RenderedTile): Promise<void> {
   await act(async () => {
     fireEvent.mouseDown(frame);
   });
-}
-
-// Enable development and E2E flags to expose the live message queue store.
-export function getQueueStore(): MessageQueueStore | undefined {
-  return (window as unknown as { __ave_message_queue_store__?: MessageQueueStore })
-    .__ave_message_queue_store__;
-}
-
-export function clearQueueStoreHandle(): void {
-  delete (window as unknown as { __ave_message_queue_store__?: unknown })
-    .__ave_message_queue_store__;
 }
 
 // Address settings tabs by stable ids and scope away from unrelated tablists.

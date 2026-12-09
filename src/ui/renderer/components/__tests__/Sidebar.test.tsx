@@ -2374,6 +2374,31 @@ describe("Sidebar — every conversation family", () => {
   });
 });
 
+it("shows the owning conversation's queue count and names its paused state", async () => {
+  const live = new Map([["queued", { count: 2, paused: false }]]);
+  const { getByTestId, queryByTestId, rerenderSidebar, restore } = renderSidebar({
+    sessions: [
+      sessionRow({ id: "queued", title: "Queued", modifiedAt: new Date().toISOString() }),
+      sessionRow({ id: "empty", title: "Empty", modifiedAt: new Date().toISOString() }),
+    ],
+    queueCounts: live,
+  });
+  try {
+    const badge = await waitFor(() => getByTestId("sidebar-queue-count-queued"));
+    expect(badge).toHaveTextContent("2");
+    expect(badge).toHaveAttribute("aria-label", "대기 중인 메시지 2개");
+    expect(badge).not.toHaveClass("border-warning");
+    expect(queryByTestId("sidebar-queue-count-empty")).toBeNull();
+    rerenderSidebar({ queueCounts: new Map([["queued", { count: 2, paused: true }]]) });
+    expect(badge).toHaveClass("border-warning");
+    expect(badge).toHaveAttribute("aria-label", "대기열 일시 중지, 메시지 2개");
+    rerenderSidebar({ queueCounts: new Map() });
+    expect(queryByTestId("sidebar-queue-count-queued")).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
 describe("Sidebar — the dedicated Suggestions conversation", () => {
   it("names its row from the catalog, ignoring a stored title, and counts the suggestions waiting there", async () => {
     const { getByTestId, queryByTestId, restore } = renderSidebar({

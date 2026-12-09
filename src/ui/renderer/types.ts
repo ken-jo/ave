@@ -522,6 +522,8 @@ export type AvePreloadApi = {
    * object to AveApi keep compiling — production preload always defines it.
    */
   sideChat?: {
+    onQueueUpdated: (handler: (state: import("../../shared/conversation-input-command.js").ConversationInputState) => void) => () => void;
+    queueInput: (command: import("../../shared/conversation-input-command.js").ConversationInputCommand, sessionId: string, intent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<import("../../shared/conversation-input-command.js").ConversationInputReply>;
     listShellTasks: (expectedSessionId: string, outputFor?: string) => Promise<ShellTask[]>;
     controlShellTask: (expectedSessionId: string, action: ShellTaskAction, shellId?: string) => Promise<ShellTaskActionResult>;
     send: (
@@ -627,6 +629,8 @@ export type AvePreloadApi = {
   ) => Promise<unknown>;
   /** `userIntent` is the composer gesture's one-shot keyboard intent; without a valid one main queues the text as another principal's. */
   chatGuide: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot, appSource?: string) => Promise<unknown>;
+  onChatQueueUpdated: (handler: (state: import("../../shared/conversation-input-command.js").ConversationInputState) => void) => () => void;
+  chatQueueInput: (command: import("../../shared/conversation-input-command.js").ConversationInputCommand, intent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<import("../../shared/conversation-input-command.js").ConversationInputReply>;
   chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<
     { ok: true } | { ok: false; error: string }
   >;

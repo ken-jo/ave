@@ -18,6 +18,7 @@ import { SessionGoalStore } from "../../../main/session-goal-store.js";
 import type { SessionGoal } from "../../../shared/session-goal.js";
 import { approvalSurfaceRegistry } from "../../../permissions/approval-surface-registry.js";
 import { installNativeChatWindow, nativeChatFrameEvent } from "../../../__tests__/support/native-chat-window.js";
+import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
 const KEYBOARD_GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
@@ -825,6 +826,27 @@ describe("ave:chat:* with chat groups", () => {
     await invoke(CHANNELS.chat.groupRelease, "group-5");
     for (const handler of events["did-navigate"] ?? []) handler();
     await expect(invoke(CHANNELS.chat.new, undefined, "group-2")).resolves.toEqual({ ok: true });
+  });
+
+  it.each([MAIN_CHAT_GROUP_ID, "group-2"])("retires the %s queue when the renderer document is replaced", async (id) => {
+    const { window, events } = fakeRenderer();
+    const { invoke, main, groups } = await registerWithGroups(window);
+    await invoke(CHANNELS.chat.getHistory, id);
+    const loop = id === MAIN_CHAT_GROUP_ID ? main : groups.get(id);
+    if (!loop) throw new Error("Missing queue owner");
+    vi.spyOn(loop, "hasActiveTurn").mockReturnValue(true);
+    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    const original = snapshot();
+    if (!original.ok) throw new Error("Missing queue snapshot");
+    const add = { kind: "add", mode: "queue", generation: original.snapshot.generation, text: "Held by the old document" };
+    expect(invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({
+      ok: true, snapshot: { rows: [{ text: add.text }] },
+    });
+
+    events["did-navigate"]?.[0]?.();
+    await invoke(CHANNELS.chat.getHistory, id);
+    expect(snapshot()).toMatchObject({ ok: true, snapshot: { rows: [] } });
+    expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
   });
 
   it("seals a closing tile until Stop releases admission and runs one cleanup", async () => {

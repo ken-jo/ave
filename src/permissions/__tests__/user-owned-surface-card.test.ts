@@ -44,6 +44,7 @@ describe("authenticated user-owned surface choices", () => {
       expect(f.card).toMatchObject({ userOwnedSurface: surface, requireExplicit: true, exactRecordAllowed: false, persistentAllowAllowed: false, allowedChoices: ["allow-once", "deny-once"] });
       expect(f.card?.shellRule).toBeUndefined();
       expect(f.observer).not.toHaveBeenCalled();
+      expect(f.gate.hasConversationInputHold(f.contents as never, id => id === "conversation")).toBe(true);
       f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: choice, rememberPattern: "injected remembered grant" }), f.contents as never);
       const decision = await f.pending;
       expect(decision.rememberPattern).toBeUndefined();

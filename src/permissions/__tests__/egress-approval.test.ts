@@ -75,6 +75,7 @@ describe("egress-host approval requests", () => {
       permissionContext: { remoteControllerAuthority: authority },
     }));
     const card = await cardSent(wc);
+    expect(gate.hasConversationInputHold(wc as never, id => id === "session-1")).toBe(true);
     expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining({
       remoteControllerOrigin: "tailnet-controller", remoteControllerAuthority: authority,
     }));

@@ -68,6 +68,8 @@ export type SerializedHistoryMessage = {
   interruptedBy?: "host-exit";
   /** The host's row that resumes an interrupted turn; not the user's own words. */
   resumesInterruptedTurn?: true;
+  /** User guidance delivered within an existing host turn. */
+  steering?: true;
 };
 
 export function serializeHistoryMessage(
@@ -103,6 +105,7 @@ export function serializeHistoryMessage(
     ...(meta?.subAgentReport !== undefined ? { subAgentReport: meta.subAgentReport } : {}),
     ...(systemNotice !== undefined ? { systemNotice } : {}),
     ...(meta?.interrupted === true ? { interrupted: true } : {}),
+    ...(meta?.steering === true ? { steering: true as const } : {}),
     ...(meta?.resumesInterruptedTurn === true ? { resumesInterruptedTurn: true as const } : {}),
     ...(meta?.interrupted === true && meta.interruptedBy === "host-exit"
       ? { interruptedBy: "host-exit" as const }

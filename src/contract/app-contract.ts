@@ -89,6 +89,8 @@ export const CHANNELS = {
     send: "ave:chat:send",
     sendRoutineRequest: "ave:chat:send-routine-request",
     guide: "ave:chat:guide",
+    queueInput: "ave:chat:queue-input",
+    queueUpdated: "ave:chat:queue-updated",
     abort: "ave:chat:abort",
     // Host-renderer-only lifecycle controls, scoped to the preload-bound conversation.
     listShellTasks: "ave:chat:list-shell-tasks",
@@ -851,6 +853,8 @@ export const CHANNELS = {
   // main path is never asked which session a frame belongs to).
   sidechat: {
     send: "ave:sidechat:send", // invoke renderer→main → TurnResult | { ok:false }
+    queueInput: "ave:sidechat:queue-input",
+    queueUpdated: "ave:sidechat:queue-updated",
     new: "ave:sidechat:new", // invoke → { ok, sessionId }
     load: "ave:sidechat:load", // invoke (sessionId) → { ok, messages }
     abort: "ave:sidechat:abort", // invoke { sendRequestId } → { ok }

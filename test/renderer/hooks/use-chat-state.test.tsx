@@ -451,6 +451,7 @@ describe("useChatState", () => {
     const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
 
     act(() => {
+      emitChatStream({ type: "user_message", streamId: 1 });
       emitChatStream({
         type: "guidance_injected",
         text: "더 짧게",
@@ -1185,13 +1186,14 @@ describe("useChatState — a turn interrupted by the next send", () => {
     expect(result.current.entries).toHaveLength(4);
   });
 
-  it("marks the current turn's answer even after its done frame — the Stop button resolves after the stream closed", () => {
+  it("leaves a completed answer alone when an interrupt is requested", () => {
     const { result, dispatch } = mount();
     act(() => result.current.appendUserEntry("first"));
     dispatch({ type: "text_delta", streamId: 1, text: "done answer" });
-    dispatch({ type: "done", streamId: 1 });
+    dispatch({ type: "assistant_round", streamId: 1, text: "done answer", stopReason: "end_turn" });
     act(() => result.current.markLastAssistantInterrupted());
-    expect(result.current.entries[1]).toMatchObject({ text: "done answer", interrupted: true, streaming: false });
+    expect(result.current.entries[1]).toMatchObject({ text: "done answer", phase: "final", streaming: false });
+    expect(result.current.entries[1]).not.toHaveProperty("interrupted");
   });
 
   it("leaves the previous turn's answer alone when the current turn has produced none yet", () => {
@@ -1310,7 +1312,7 @@ describe("useChatState — a turn interrupted by the next send", () => {
     expect(result.current.entries[3]).toMatchObject({ text: "fresh answer", streaming: true });
   });
 
-  it("forgets the retired stream on a new chat, so the id can be reused", () => {
+  it("retains stream ownership when a new chat replaces the transcript", () => {
     const { result, dispatch } = mount();
     act(() => result.current.appendUserEntry("first"));
     dispatch({ type: "text_delta", streamId: 1, text: "partial" });
@@ -1319,8 +1321,9 @@ describe("useChatState — a turn interrupted by the next send", () => {
     dispatch({ type: "done", streamId: 2 });
     act(() => result.current.clearForNewChat());
     act(() => result.current.appendUserEntry("again"));
-    dispatch({ type: "text_delta", streamId: 1, text: "reused id" });
+    dispatch({ type: "text_delta", streamId: 1, text: "retired stream" });
+    dispatch({ type: "text_delta", streamId: 3, text: "fresh stream" });
     expect(result.current.entries.map((e) => e.kind)).toEqual(["user", "assistant"]);
-    expect(result.current.entries[1]).toMatchObject({ text: "reused id", streaming: true });
+    expect(result.current.entries[1]).toMatchObject({ text: "fresh stream", streaming: true });
   });
 });

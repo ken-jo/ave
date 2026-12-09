@@ -77,11 +77,13 @@ const tileChildId = `sub-tile-${sessionUuid("transcript-tile-child")}`;
 
 function parentLoop(initialSessionId: string) {
   let sessionId = initialSessionId;
+  let sessionEpoch = 0;
   let transitioning = false;
   const messages: GenericMessage[] = [];
   const history = { length: 0, getMessages: () => messages };
   return {
     getSessionId: () => sessionId,
+    getSessionEpoch: () => sessionEpoch,
     getSessionKind: () => "main" as const,
     getHistory: () => history,
     isSessionTransitioning: () => transitioning,
@@ -91,9 +93,13 @@ function parentLoop(initialSessionId: string) {
     abortCurrentTurn: vi.fn(),
     loadSession: vi.fn(async (nextSessionId: string) => {
       sessionId = nextSessionId;
+      sessionEpoch += 1;
       return true;
     }),
-    newConversation: vi.fn(async () => { sessionId = replacementSessionId; }),
+    newConversation: vi.fn(async () => {
+      sessionId = replacementSessionId;
+      sessionEpoch += 1;
+    }),
     runSessionTransition: async <T,>(_reason: string, operation: (lease: object) => Promise<T>): Promise<T> => {
       transitioning = true;
       try {

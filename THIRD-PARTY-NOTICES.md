@@ -135,6 +135,10 @@ SOFTWARE.
   - `src/ui/renderer/components/terminal-resize-debouncer.ts`
     (`TerminalResizeDebouncer`, from
     `src/vs/workbench/contrib/terminal/browser/terminalResizeDebouncer.ts`)
+  - Conversation input queue in `src/engine/conversation-input-queue.ts`,
+    adapted from revision `23b94fbe23629aac2378d692c7e7d6f698ac19fb`:
+    - `src/vs/platform/agentHost/node/chatContributions/queueDrain/queueDrainContribution.ts`
+    - `src/vs/platform/agentHost/common/state/protocol/channels-chat/reducer.ts`
   - Worktree seeding in `src/work-board/workflow/worktree-seed.ts` and
     `src/work-board/workflow/owned-fs.ts`, adapted from revision
     `0b25cc730fb3ae93e9a3d113634217fe28e4bafd`:
@@ -416,6 +420,7 @@ License texts and the native API header notices embedded by the FFI and terminal
   - `src/ui/renderer/settings-text-match.ts`
   - `src/ui/renderer/settings-modified.ts`
   - `src/work-board/workflow/stage-prompt.ts` (Git LFS pointer instruction)
+  - `src/engine/conversation-input-queue.ts` (selection and admission by ID)
 
 ```text
 MIT License

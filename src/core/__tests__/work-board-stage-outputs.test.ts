@@ -331,7 +331,7 @@ function outputPhoneController(): TailnetControllerAuthority {
 it.each(["desktop", "phone"] as const)("lets the %s win a shared output card once across paired pages", winningSurface => withOutputExecutor({
   args: plainArgs,
 }, async fixture => {
-  const { gate, handler, permissionEvents } = fixture;
+  const { gate, handler, permissionEvents, surface } = fixture;
   const releaseIdentity = deferred<boolean>();
   const phone = outputPhonePage("first-page", { isCurrent: () => true, refreshCurrent: () => releaseIdentity.promise });
   const other = outputPhonePage("second-page");
@@ -339,6 +339,8 @@ it.each(["desktop", "phone"] as const)("lets the %s win a shared output card onc
   gate.listRequestedOutputCards(other);
   const exactArgs = { ...plainArgs, body: `<img src="external">\n${"내용".repeat(500)}` };
   const { card, decision } = await openOutputGate(fixture, 1, [], exactArgs);
+  expect(card.sessionId).toBeDefined();
+  expect(gate.hasConversationInputHold(surface, id => id === card.sessionId)).toBe(true);
   const [first] = gate.listRequestedOutputCards(phone);
   const [second] = gate.listRequestedOutputCards(other);
   if (!first || !second || !("handle" in first) || !("handle" in second)) throw new Error("Both paired pages must receive the request");

@@ -1,4 +1,3 @@
-import { MessageQueueStore } from "../state/message-queue-store.js";
 import type { LiveChatHistory } from "../../../shared/chat-history-types.js";
 import type { ChatMessageRevealRequest } from "../hooks/use-chat-scroll.js";
 import type { SideChatOpenRequest } from "./SideChatView.js";
@@ -6,7 +5,7 @@ import type { RewindMode } from "../../../shared/code-rewind.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { isComposerDraftEmpty, offerComposerText as offerComposerTextTo, parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
+import { isComposerDraftEmpty, parkComposerDraft, offerComposerText as offerComposerTextTo } from "../state/composer-draft-store.js";
 import type { ResolvedOutputTokenLimit, RouteInputModalities } from "../../../shared/context-budget.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
 import { GalleryVerticalEnd, PanelRightClose, PanelRightOpen } from "lucide-react";
@@ -43,7 +42,7 @@ import { useCostEstimate } from "../hooks/use-cost-estimate.js";
 import { useCurrentSession } from "../hooks/use-sessions.js";
 import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { isSecondaryMainWindow } from "../utils/main-window-role.js";
-import { useComposerDraft } from "../hooks/use-composer-draft.js";
+import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
 import { formatAppMessageEnvelope } from "../../../shared/mcp-app-message-source.js";
 import { useSendMessage, type HandleAskRefFn } from "../hooks/use-send-message.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
@@ -58,7 +57,6 @@ import { HEADER_BUTTON_CLASS } from "./PaneFrame.js";
 import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
 import { AgentPluginPromptArgsDialog } from "../dialogs/AgentPluginPromptArgsDialog.js";
 import { formatAgentPluginTemplatePrompt, type AgentPluginTemplatePrompt } from "../../../shared/agent-plugin-prompt.js";
-import type { Attachment } from "../types/attachments.js";
 import type { AveApi } from "../types.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
@@ -69,11 +67,6 @@ import type { MemoryFixTarget } from "./MemoryFixCard.js";
 import { ScheduleChatChip } from "./schedule/ScheduleChatChip.js";
 import { getAccessibilitySignalEngine, TurnSignalTracker } from "../accessibility-signal-engine.js";
 import { notifyWorkspaceFilesChanged, notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
-
-/** A new chat's opening text, followed by any unsent text that came along with it, so neither is lost. */
-function withOpeningText(opening: string, carried: string): string {
-  return `${opening}${carried}`;
-}
 
 /**
  * Everything a tile needs that is NOT its own conversation.
@@ -129,6 +122,7 @@ export interface ChatGroupEnvironment {
   enableThinkingChat: boolean;
   toggleThinking: ChatContextValue["toggleThinking"];
   processingDisplayLevel: ProcessingDisplayLevel;
+  busyEnterMode?: "steer" | "queue";
 
   // the window's conversation list and stars
   refreshSessions: () => void | Promise<void>;
@@ -370,7 +364,7 @@ export function ChatGroupSession({
 
   const {
     entries, streaming, isStreaming, isCompacting, compactTriggerSource, isRecoveryExhausted,
-    beginStreamingRequest, finishStreamingRequest, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
+    beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
     editingEntryIdx, setEditingEntryIdx, editBusy,
     handleEditSave, handleRetryEffort, handleContinueFromLastUser,
     resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
@@ -388,17 +382,8 @@ export function ChatGroupSession({
     onToastDismiss: (toast: { id: string }) => removeTileNotice(toast.id),
   }), [tileNoticePersistent, tileNoticeVisible, tileNoticePending, removeTileNotice]);
 
-  const { draft: composerDraft, draftRef: composerDraftRef, setDraft: setComposerDraft, setQuestion, stageAppMessage, acceptPendingAppDraft, dismissPendingAppDraft } = useComposerDraft();
-  const question = composerDraft.text;
   const chatEndRef = useRef<HTMLDivElement>(null);
-  const [queueStore] = useState(() => new MessageQueueStore());
-  const [attachments, updateAttachments] = useState<Attachment[]>([]);
-  const attachmentsRef = useRef(attachments);
-  const setAttachments = useCallback<React.Dispatch<React.SetStateAction<Attachment[]>>>((update) => {
-    const next = typeof update === "function" ? update(attachmentsRef.current) : update;
-    attachmentsRef.current = next;
-    updateAttachments(next);
-  }, []);
+  const queueSizeReader = useRef<(() => number) | null>(null);
   const pendingAttachments = useRef(0);
   const attachmentNCounter = useRef(0);
 
@@ -443,94 +428,34 @@ export function ChatGroupSession({
     currentSessionIdRef.current = currentSessionId;
   }, [currentSessionId]);
 
-  // A composer draft belongs to the conversation it was typed into. Switching this tile to another session has to drop it,
-  // or the next session opens holding attachments the user staged for a different one.
-  const attachmentSessionScopeRef = useRef<{ initialized: boolean; sessionId?: string }>({
-    initialized: false,
-    sessionId: undefined,
-  });
-
-  useEffect(() => {
-    const scope = attachmentSessionScopeRef.current;
-    if (!scope.initialized) {
-      scope.initialized = true;
-      scope.sessionId = currentSessionId;
-      return;
-    }
-    if (scope.sessionId === currentSessionId) return;
-    scope.sessionId = currentSessionId;
-    setAttachments([]);
-  }, [currentSessionId, setAttachments]);
-
-  // The typed text follows the same rule, but is not thrown away: it is parked
-  // under the conversation it was written for and handed back when that
-  // conversation returns to a tile (this one or another). Layout timing so the
-  // previous conversation's text never paints over the next one.
-  const questionRef = useRef(question);
-  questionRef.current = question;
-  const draftSessionIdRef = useRef<string | null>(null);
-  // Set by a new chat started from a conversation with no entries (the composer's project selector does this): that
-  // conversation is being replaced, not left, so its text belongs to the one that replaces it.
-  const draftCarryFromRef = useRef<string | null>(null);
-  // Text a new chat opens with (startNewChat's `opening.draft`), waiting for the tile to switch to that conversation.
-  const newChatDraftRef = useRef<{ sessionId: string; text: string; appSource?: string } | null>(null);
+  const initialOpening = useRef(createdChat?.opening);
+  const opening = initialOpening.current;
+  const initialDraftOpening = opening && !("insertion" in opening)
+    ? { sessionId: currentSessionId, text: opening.draft, appSource: opening.appSource }
+    : undefined;
+  const {
+    draft: composerDraft, draftRef: composerDraftRef, setDraft: setComposerDraft, setQuestion,
+    stageAppMessage, acceptPendingAppDraft, dismissPendingAppDraft,
+    attachments, attachmentsRef, setAttachments, draftCarryFromRef, newChatDraftRef,
+  } = useSessionComposerDraft(currentSessionId, undefined, initialDraftOpening);
+  const question = composerDraft.text;
   // The memory a "Ave 에게 고치기" chat was opened for, shown above that conversation's composer until it is sent.
   const [memoryFix, setMemoryFix] = useState<{ sessionId: string; memory: MemoryFixTarget } | null>(null);
-  const initialOpening = useRef(createdChat?.opening);
   useLayoutEffect(() => {
-    const restoreDraft = () => {
-      const draft = takeComposerDraft(currentSessionId);
-      setComposerDraft(draft);
-    };
-    const previous = draftSessionIdRef.current;
-    if (previous === currentSessionId) return;
-    draftSessionIdRef.current = currentSessionId;
-    const carry = previous !== null && previous === draftCarryFromRef.current;
-    draftCarryFromRef.current = null;
     const firstOpening = initialOpening.current;
     initialOpening.current = undefined;
     if (firstOpening && "insertion" in firstOpening) {
       setNewChatInsertion({ sessionId: currentSessionId, insertion: firstOpening.insertion });
-    } else if (firstOpening) {
-      newChatDraftRef.current = { sessionId: currentSessionId, text: firstOpening.draft, appSource: firstOpening.appSource };
-      if (firstOpening.fixMemory) setMemoryFix({ sessionId: currentSessionId, memory: firstOpening.fixMemory });
+    } else if (firstOpening?.fixMemory) {
+      setMemoryFix({ sessionId: currentSessionId, memory: firstOpening.fixMemory });
     }
-    const opening = newChatDraftRef.current;
-    if (opening && opening.sessionId === currentSessionId) {
-      newChatDraftRef.current = null;
-      if (previous && !carry) {
-        parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
-        setComposerDraft({ text: "" });
-      }
-      if (opening.appSource) {
-        stageAppMessage(opening.text, opening.appSource);
-        return;
-      }
-      if (previous && !carry) {
-        setQuestion(opening.text);
-      } else {
-        // Text typed into the conversation being replaced arrives with it, as on the ordinary path, after the opening text.
-        setQuestion(withOpeningText(opening.text, questionRef.current));
-      }
-      return;
-    }
-    // No conversation yet (mount, or the tile's session still resolving), or
-    // an empty one being replaced: whatever was typed belongs to the
-    // conversation that is arriving, so it stays, and a parked draft only
-    // fills an empty composer (otherwise it stays parked).
-    if (!previous || carry) {
-      if (isComposerDraftEmpty(composerDraftRef.current)) restoreDraft();
-      return;
-    }
-    parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
-    restoreDraft();
   }, [currentSessionId]);
   const composerRef = useRef<ComposerHandle | null>(null);
   const resetInputRef = useRef<"sealed" | "draft" | null>(null);
   const stagedAppDraftRef = useRef<{ text: string; source?: string } | null>(null);
+  const isDepartureLocked = useCallback(() => isNewChatDepartureLocked?.(chatGroupId) === true, [chatGroupId, isNewChatDepartureLocked]);
   const isInputLocked = useCallback(() => resetInputRef.current === "sealed"
-    || (resetInputRef.current !== "draft" && isNewChatDepartureLocked?.(chatGroupId) === true),
-  [chatGroupId, isNewChatDepartureLocked]);
+    || (resetInputRef.current !== "draft" && isDepartureLocked()), [isDepartureLocked]);
   const isSubmitLocked = useCallback(() => isInputLocked() || isSessionChangePending(), [isInputLocked, isSessionChangePending]);
   const mountedRef = useRef(false);
   useLayoutEffect(() => {
@@ -558,11 +483,6 @@ export function ChatGroupSession({
     if (textarea.ownerDocument.activeElement === textarea) newChatFocus.onFocused();
     else newChatFocus.onUnavailable();
   }, [currentSessionId, focused, hidden, newChatFocus, sessionChangePending]);
-  useEffect(() => () => {
-    const sessionId = draftSessionIdRef.current;
-    if (sessionId !== null) parkComposerDraft(sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
-    draftSessionIdRef.current = null;
-  }, []);
 
   const composeOutgoing = useCallback(
     (raw: string) => composeOutgoingUtil({ raw, activePreset: env.activePreset, attachments }),
@@ -613,6 +533,10 @@ export function ChatGroupSession({
     turnSignalTracker.clearUserStop();
     unmarkLastAssistantInterrupted();
   }, [turnSignalTracker, unmarkLastAssistantInterrupted]);
+  const handleQueueInterrupt = useCallback((state: "requested" | "refused") => {
+    if (state === "requested") markInterruptedBySend();
+    else unmarkInterruptedBySend();
+  }, [markInterruptedBySend, unmarkInterruptedBySend]);
   const canSend = useCallback(
     () => Boolean(currentSessionId) && !isInputLocked() && currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
     [currentSessionId, isSessionChangePending, isInputLocked],
@@ -620,7 +544,7 @@ export function ChatGroupSession({
   const { handleAsk: sendMessage } = useSendMessage({
     api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey: env.checkApiKey, composeOutgoing,
     appendUserEntry, dropUserEntry, resetStreamAccumulators,
-    beginStreamingRequest, finishStreamingRequest,
+    beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership,
     markLastAssistantInterrupted: markInterruptedBySend, unmarkLastAssistantInterrupted: unmarkInterruptedBySend,
     appendSystemEntry, setErrorWithThought, handleCompactCommand, sessionLoad, applyLoadedSession,
     refreshSessions: env.refreshSessions, attachments, setAttachments,
@@ -744,16 +668,15 @@ export function ChatGroupSession({
 
   const handleAbort = useCallback(async () => {
     turnSignalTracker.noteUserStop();
-    // chatAbort resolves only after the turn settles as interrupted, so the badge lands exactly when the stream stops — the
-    // initiator marks it, not a "[중단됨]" literal pushed through the delta stream by the engine.
+    // The owned completion frame marks the interrupted draft.
     try {
-      await api.chatAbort();
+      const result = await api.chatAbort();
+      if (!result.ok) turnSignalTracker.clearUserStop();
     } catch {
       // The abort never reached the turn, so it is still running and its end is the agent's again.
       turnSignalTracker.clearUserStop();
     }
-    markLastAssistantInterrupted();
-  }, [api, markLastAssistantInterrupted, turnSignalTracker]);
+  }, [api, turnSignalTracker]);
 
   const handleGuide = useCallback(async (
     text: string,
@@ -809,8 +732,8 @@ export function ChatGroupSession({
   }, [sessionChangePending]);
   const hasActiveComposition = useCallback(() => composerRef.current?.isComposing?.() ?? false, []);
   const hasUnsentInput = useCallback(() => pendingAttachments.current > 0 || attachmentsRef.current.length > 0
-    || queueStore.size() > 0 || hasActiveComposition() || !isComposerDraftEmpty(composerDraftRef.current),
-  [composerDraftRef, hasActiveComposition, queueStore]);
+    || (queueSizeReader.current?.() ?? 0) > 0 || hasActiveComposition() || !isComposerDraftEmpty(composerDraftRef.current),
+  [attachmentsRef, composerDraftRef, hasActiveComposition]);
   const startNewChat = useCallback(
     async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, options?: NewChatOptions) => {
       if (newChatPendingRef.current || isStreaming() || (!options?.repair
@@ -937,7 +860,7 @@ export function ChatGroupSession({
       }
     },
     [api, isStreaming, entries.length, composerDraftRef, isSessionChangePending, runSessionChange, invalidateSession, reconcileHeldSession, getAppliedSessionId, getSessionReadToken,
-      applyLoadedSession, clearForNewChat, env, reportChatNewRefused, hasUnsentInput, setQuestion, stageAppMessage],
+      applyLoadedSession, clearForNewChat, env, reportChatNewRefused, hasUnsentInput, setQuestion, stageAppMessage, draftCarryFromRef, newChatDraftRef],
   );
 
   const handleAttachmentWarning = useCallback((message: string) => {
@@ -1239,6 +1162,9 @@ export function ChatGroupSession({
   );
 
   const dismissMemoryFix = useCallback(() => setMemoryFix(null), []);
+  const restoreAppDraft = useCallback((text: string, appSource: string) => {
+    setComposerDraft(current => current.text ? current : { ...current, text, appSource });
+  }, [setComposerDraft]);
   const chatContextValue = useMemo<ChatContextValue>(() => ({
     entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
@@ -1266,6 +1192,7 @@ export function ChatGroupSession({
     attachments, setAttachments, attachmentNCounter,
     enableThinkingChat: env.enableThinkingChat,
     processingDisplayLevel: env.processingDisplayLevel,
+    busyEnterMode: env.busyEnterMode,
     reasoningAvailable: env.chatReasoningAvailable,
     toggleThinking: env.toggleThinking, costEstimate, costBadgeClass,
     activeVendor: env.apiUsageProjectionAvailable ? env.llmVendor : undefined,
@@ -1286,16 +1213,18 @@ export function ChatGroupSession({
         onOpenRoutine={env.onOpenRoutine}
         sessionChangePending={sessionChangePending || newChatDeparturePending}
         departurePending={newChatDeparturePending}
+        isDepartureLocked={isDepartureLocked}
         isInputLocked={isInputLocked}
         isSubmitLocked={isSubmitLocked}
         acceptsPendingDraft={acceptsPendingDraft}
-        queueStore={queueStore}
+        queueSizeReader={queueSizeReader}
         newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) } : undefined)}
         composerRef={composerRef}
         trackStaging={trackStaging}
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}
         onMessageRevealHandled={onMessageRevealHandled}
+        restoreAppDraft={restoreAppDraft}
         onAsk={(q, intent, opts) => {
           // The fix card has done its job once the request is sent; keeping it would refocus the composer on every return.
           if (memoryFix?.sessionId === currentSessionId) setMemoryFix(null);
@@ -1306,15 +1235,12 @@ export function ChatGroupSession({
               ...opts,
               onRefused: () => {
                 opts?.onRefused?.();
-                if (opts?.queueDelivery === undefined && opts?.inputOrigin !== "queue-auto") {
-                  setComposerDraft((current) => current.text ? current : { ...current, text: q, appSource });
-                }
+                restoreAppDraft(q, appSource);
               },
             });
           }
           return handleAsk(q, "default", intent, opts);
         }}
-        /** opts 의 inputOrigin / injectHint 가 그대로 handleAsk 4번째 인자로 전달 — queue-auto inject path 활성. */
         onRunMcpPrompt={handleRunMcpPrompt}
         onRunPluginPrompt={handleRunPluginPrompt}
         onEditSave={handleEditSave}
@@ -1325,8 +1251,8 @@ export function ChatGroupSession({
         onContinueFromLastUser={handleContinueFromLastUser}
         isEntryStarred={isEntryStarred}
         onAbort={handleAbort}
+        onQueueInterrupt={handleQueueInterrupt}
         onGuide={handleGuide}
-        onGuideError={(msg) => appendSystemEntry(t("app.guideErrorMessage", { msg }))}
         onFeedback={handleFeedback}
         subAgentSpawns={subAgentSpawns}
         loadedSkills={loadedSkills}
@@ -1335,7 +1261,7 @@ export function ChatGroupSession({
         onResolveAskQuestion={dismissAskQuestion}
         approvalSentenceInterceptSubmit={env.approvalSentenceInterceptSubmit}
         pendingApprovals={pendingApprovals}
-        queueHeld={ownedApprovals.length > 0}
+        busyEnterMode={env.busyEnterMode}
         sideChatPendingAnswer={sideChatPendingAnswer}
         sideChatWorking={sideChat?.streaming ?? false}
         plugins={env.plugins}

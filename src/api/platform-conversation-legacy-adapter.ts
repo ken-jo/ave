@@ -51,6 +51,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
         ...((options.sendRequestId ?? event.ownerDetail.sendRequestId) !== undefined
           ? { sendRequestId: options.sendRequestId ?? event.ownerDetail.sendRequestId } : {}),
+        ...(event.ownerDetail.queueDelivery ? { queueDelivery: event.ownerDetail.queueDelivery } : {}),
         ...(event.ownerDetail.hostSubmitted
           ? { hostSubmitted: event.ownerDetail.hostSubmitted }
           : {}),
@@ -71,6 +72,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         thought: event.round.ownerDetail.thought,
         stopReason: event.round.stopReason,
         hasToolCalls: event.round.hasToolCalls,
+        ...(event.round.continuesForGuidance ? { continuesForGuidance: true as const } : {}),
       }));
     case "tool.started":
       return streamFrame(streamChannel, withStreamId({
@@ -152,11 +154,13 @@ function projectPlatformConversationEventToLegacyChatFrame(
       return streamFrame(streamChannel, withStreamId({
         type: "guidance_injected",
         text: event.text,
+        ...(event.steering ? { steering: true as const } : {}),
         messageId: event.ownerDetail.messageId,
+        ...(event.ownerDetail.roundBoundary ? { roundBoundary: true as const } : {}),
         ...(event.subAgentReport ? { subAgentReport: event.subAgentReport } : {}),
       }));
     case "guidance.dropped":
-      return streamFrame(streamChannel, withStreamId({ type: "guidance_dropped", text: event.text }));
+      return streamFrame(streamChannel, withStreamId({ type: "guidance_dropped", text: event.text, guidanceDropReason: event.reason }));
     case "loop.decision":
       // Conversation frames omit loop decisions; decision consumers read platform events directly.
       return undefined;
@@ -165,6 +169,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
     case "turn.completed":
       return streamFrame(streamChannel, withStreamId({
         type: "done",
+        ...(event.interrupted ? { interrupted: true as const } : {}),
         ...(event.projectWorkRevoked ? { projectWorkRevoked: true } : {}),
         ...(event.route === "command" ? { route: "command" } : {}),
       }));

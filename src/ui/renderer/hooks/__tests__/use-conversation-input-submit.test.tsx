@@ -1,0 +1,372 @@
+import "../../../../../test/renderer/setup.js";
+import { useRef, useState } from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../../../__tests__/support/deferred.js";
+import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
+import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
+import { t } from "../../../../i18n/runtime.js";
+import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../../../shared/conversation-input-command.js";
+import { BusyEnterModeRow } from "../../components/BusyEnterModeRow.js";
+import { Composer, type ComposerHandle } from "../../components/Composer.js";
+import { MessageQueuePanel } from "../../components/MessageQueuePanel.js";
+import type { Attachment } from "../../types/attachments.js";
+import { __resetShortcutsForTest, rendererShortcutPlatform, setShortcutSettings } from "../use-shortcuts.js";
+import { useConversationInput } from "../use-conversation-input.js";
+import { useComposerDraft } from "../use-composer-draft.js";
+import { discardDeletedSessionDrafts } from "../../state/refused-conversation-drafts.js";
+
+type QueueCommand = (command: ConversationInputCommand) => Promise<ConversationInputReply>;
+
+function BusyComposer({ command, subscribe, sessionId = "session", initialAppSource }: {
+  command: QueueCommand;
+  subscribe?: (listener: (state: ConversationInputState) => void) => () => void;
+  sessionId?: string;
+  initialAppSource?: string;
+}) {
+  const composerRef = useRef<ComposerHandle>(null);
+  const { draft, setDraft, setQuestion } = useComposerDraft();
+  const question = draft.text;
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const restoreAppDraft = (text: string, appSource: string) => setDraft({ text, appSource });
+  const input = useConversationInput({
+    command, subscribe, composerRef, currentSessionId: sessionId, question, attachments,
+    appSource: draft.appSource, draftIdentity: draft, restoreAppDraft,
+    setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(),
+  });
+  return (
+    <>
+      <MessageQueuePanel
+        store={input.store} onSendNow={input.sendNow} onQueueShortcut={input.handleQueueShortcut}
+        heldByApproval={input.held} notice={input.notice}
+        refusedDrafts={input.refusedDrafts} canRestoreDraft={input.canRestoreDraft} onRestoreDraft={input.restoreRefusedDraft}
+      />
+      {initialAppSource && <button type="button" onClick={() => restoreAppDraft("app draft", initialAppSource)}>Stage app draft</button>}
+      <BusyEnterModeRow mode="steer" onSendOtherMode={input.sendOtherMode} disabled={!question.trim()} />
+      <Composer
+        ref={composerRef}
+        text={question}
+        attachments={attachments}
+        onTextChange={setQuestion}
+        onAttachmentsChange={setAttachments}
+        allocateN={() => 1}
+        saveClipboardImage={async () => ({ ok: false })}
+        onSend={input.handleComposerSend}
+        onSendOtherMode={input.sendOtherMode}
+      />
+    </>
+  );
+}
+
+async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCommand, { kind: "add" }>) => Promise<ConversationInputReply | undefined>,
+  { queue = new ConversationInputQueue(), initialAppSource }: { queue?: ConversationInputQueue; initialAppSource?: string } = {}) {
+  let revision = 0;
+  const command = vi.fn<QueueCommand>(async input => {
+    if (input.kind === "add") {
+      const refusal = await beforeAdd(input);
+      if (refusal) return refusal;
+      queue.add(input.text, input.mode);
+      revision++;
+    }
+    return { ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision };
+  });
+  const view = (sessionId: string) => <BusyComposer key={sessionId} sessionId={sessionId} command={command} initialAppSource={initialAppSource} />;
+  const mounted = render(view("session"));
+  await act(async () => {});
+  const field = () => screen.getByRole<HTMLTextAreaElement>("textbox");
+  const type = (text: string) => fireEvent.input(field(), { target: { value: field().value + text } });
+  const sendAfter = () => fireEvent.keyDown(field(), { key: "Enter", altKey: true });
+  const rows = () => screen.queryAllByTestId("message-queue-row-text").map(row => row.textContent);
+  const switchSession = (sessionId: string) => act(async () => { mounted.rerender(view(sessionId)); });
+  return { textarea: field(), field, type, sendAfter, rows, command, switchSession };
+}
+
+describe("after-turn composer submissions", () => {
+  afterEach(__resetShortcutsForTest);
+
+  it.each(["default", "remapped"])("sends selected rows and the current draft from a focused unselected row with the %s shortcut", async (binding) => {
+    if (binding === "remapped") {
+      setShortcutSettings({ ...NO_SHORTCUT_OVERRIDES, bindings: { "composer.sendNow": "Ctrl+Shift+F9" } });
+    }
+    const queue = new ConversationInputQueue();
+    const selected = queue.add("selected", "queue");
+    if (!selected) throw new Error("Missing selected row");
+    queue.select(selected, true);
+    queue.add("focused", "queue");
+    const composer = await renderBusyComposer(async () => undefined, { queue });
+    composer.type("current draft");
+    const [, row] = screen.getAllByTestId("message-queue-row");
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    composer.command.mockClear();
+
+    fireEvent.keyDown(row, { key: "Enter", altKey: true });
+    expect(composer.command).not.toHaveBeenCalled();
+
+    const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+    const shortcut = binding === "default" ? { key: "Enter", ...primary } : { key: "F9", ctrlKey: true, shiftKey: true };
+    await act(async () => { fireEvent.keyDown(row, shortcut); });
+    expect(composer.command).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "interrupt", ids: [selected], draft: { text: "current draft" },
+    }), expect.anything());
+  });
+
+  it("keeps both Alt+Enter submissions in the composer across the first queue row mount", async () => {
+    const composer = await renderBusyComposer(async () => undefined);
+    composer.textarea.focus();
+    composer.type("first queued draft");
+    await act(async () => { composer.sendAfter(); });
+    expect(composer.rows()).toEqual(["first queued draft"]);
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+    const target = document.activeElement;
+    expect(target).toBe(composer.textarea);
+    if (!target) throw new Error("No focused composer");
+    composer.type("second queued draft");
+    await act(async () => {
+      fireEvent.keyDown(target, { key: "Enter", altKey: true });
+    });
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+    expect(composer.rows()).toEqual(["first queued draft", "second queued draft"]);
+    expect(document.activeElement).toBe(composer.textarea);
+  });
+
+  it("ignores another chat's selected rows and clears selection when the owning row drains", async () => {
+    const queueA = new ConversationInputQueue();
+    const queueB = new ConversationInputQueue();
+    const idA = queueA.add("row from chat A", "queue");
+    if (!idA) throw new Error("Missing row in chat A");
+    queueB.add("row from chat B", "queue");
+    let sessionId = "chat-a";
+    let revision = 0;
+    const state = (id: string, queue: ConversationInputQueue) => ({
+      sessionId: id, snapshot: queue.snapshot(), held: false, running: true, revision: ++revision,
+    });
+    const listeners = new Set<(state: ConversationInputState) => void>();
+    const subscribe = (listener: (state: ConversationInputState) => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    const publish = (id: string, queue: ConversationInputQueue) => {
+      const next = state(id, queue);
+      for (const listener of listeners) listener(next);
+    };
+    const command = vi.fn<QueueCommand>(async input => {
+      if (input.kind === "select") {
+        if (sessionId === "chat-b") return { ok: true, ...state("chat-a", queueA) };
+        queueA.select(input.id, input.selected);
+      }
+      return { ok: true, ...state(sessionId, sessionId === "chat-a" ? queueA : queueB) };
+    });
+    const view = () => <BusyComposer sessionId={sessionId} command={command} subscribe={subscribe} />;
+    const mounted = render(view());
+    await act(async () => {});
+    const selectedRows = () => screen.queryAllByTestId("message-queue-row").filter(row => row.dataset.selected === "true");
+    const panelHeader = () => screen.getByTestId("message-queue-panel").querySelector("button");
+    const selectedLabel = t("messageQueuePanel.selectedCount", { count: 1 });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "row from chat A" }), pressed: false })); });
+    expect(selectedRows()).toHaveLength(1);
+    expect(panelHeader()).toHaveTextContent(selectedLabel);
+
+    sessionId = "chat-b";
+    await act(async () => { mounted.rerender(view()); });
+    await act(async () => { publish("chat-a", queueA); });
+    expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("row from chat B");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "row from chat B" }), pressed: false })); });
+    expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("row from chat B");
+    expect(selectedRows()).toHaveLength(0);
+    expect(panelHeader()).not.toHaveTextContent(selectedLabel);
+    const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", ...primary });
+    expect(command.mock.calls.some(([input]) => input.kind === "interrupt")).toBe(false);
+
+    sessionId = "chat-a";
+    await act(async () => { mounted.rerender(view()); });
+    expect(selectedRows()).toHaveLength(1);
+    await act(async () => {
+      expect(queueA.tryClaim(claim => queueA.admit(claim.requestId))).toBe(true);
+      queueA.add("next row from chat A", "queue");
+      publish("chat-a", queueA);
+    });
+    expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("next row from chat A");
+    expect(selectedRows()).toHaveLength(0);
+    expect(panelHeader()).not.toHaveTextContent(selectedLabel);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", ...primary });
+    expect(command.mock.calls.some(([input]) => input.kind === "interrupt")).toBe(false);
+  });
+
+  it("clears selection when a row leaves the pending queue and returns after an unconsumed handoff", async () => {
+    const queue = new ConversationInputQueue();
+    const id = queue.add("selected steer", "steer");
+    if (!id) throw new Error("Missing queued steer");
+    const release = deferred<void>();
+    const listeners = new Set<(state: ConversationInputState) => void>();
+    let revision = 0;
+    const state = () => ({ sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision });
+    const publish = () => {
+      revision++;
+      for (const listener of listeners) listener(state());
+    };
+    const subscribe = (listener: (state: ConversationInputState) => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    const command = vi.fn<QueueCommand>(async input => {
+      if (input.kind === "select") {
+        queue.select(input.id, input.selected);
+        publish();
+      }
+      if (input.kind === "interrupt") await release.promise;
+      return { ok: true, ...state() };
+    });
+
+    await act(async () => { render(<BusyComposer command={command} subscribe={subscribe} />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: false })); });
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: true })).toBeTruthy();
+    await act(async () => {
+      expect(queue.tryClaim(claim => queue.handOff(claim.requestId, "handoff"), { turnId: "turn" })).toBe(true);
+      publish();
+      queue.settleHandoff("turn", "handoff", false);
+      publish();
+    });
+
+    const textarea = screen.getByRole("textbox");
+    const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.keyDown(textarea, { key: "Enter", ...primary });
+    expect(command.mock.calls.some(([input]) => input.kind === "interrupt" && input.ids.includes(id))).toBe(false);
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: false })).toBeTruthy();
+    await act(async () => release.resolve());
+  });
+
+
+  it.each(["Alt+Enter", "Send after"] as const)("queues exact drafts when the next submission uses %s before the first reply", async action => {
+    const pending = deferred<undefined>();
+    const composer = await renderBusyComposer(() => pending.promise);
+
+    composer.type("first queued draft");
+    composer.sendAfter();
+    composer.type("second queued draft");
+    if (action === "Alt+Enter") composer.sendAfter();
+    else fireEvent.click(screen.getByTestId("composer-busy-enter-other"));
+    await act(async () => { pending.resolve(undefined); });
+
+    expect(composer.rows()).toEqual(["first queued draft", "second queued draft"]);
+    expect(composer.textarea.value).toBe("");
+  });
+
+  it("queues the next keyboard draft before an intervening render or host reply", async () => {
+    const pending = deferred<undefined>();
+    const composer = await renderBusyComposer(() => pending.promise);
+
+    composer.type("first queued draft");
+    act(() => {
+      composer.sendAfter();
+      composer.type("second queued draft");
+      composer.sendAfter();
+    });
+    await act(async () => { pending.resolve(undefined); });
+
+    expect(composer.rows()).toEqual(["first queued draft", "second queued draft"]);
+    expect(composer.textarea.value).toBe("");
+  });
+
+  it("keeps newly typed text and shows the refusal when a queued draft is rejected", async () => {
+    const refusal = deferred<ConversationInputReply>();
+    const composer = await renderBusyComposer(() => refusal.promise);
+
+    composer.type("refused draft");
+    composer.sendAfter();
+    composer.type("newer draft");
+    await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
+
+    expect(composer.textarea.value).toBe("newer draft");
+    const restore = screen.getByRole<HTMLButtonElement>("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(restore).toBeDisabled();
+    expect(screen.getByText(t("messageQueuePanel.draftRefused", { reason: t("formatIpcError.invalidInput") }))).toBeVisible();
+    expect(composer.rows()).toEqual([]);
+    fireEvent.change(composer.textarea, { target: { value: "" } });
+    fireEvent.click(restore);
+    expect(composer.textarea.value).toBe("refused draft");
+  });
+
+  it("keeps each refusal in its original session after remount and restores its provenance on request", async () => {
+    const first = deferred<ConversationInputReply>();
+    const second = deferred<ConversationInputReply>();
+    const beforeAdd = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const appSource = "app:fixture";
+    const composer = await renderBusyComposer(beforeAdd, { initialAppSource: appSource });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stage app draft" }));
+    composer.sendAfter();
+    composer.type("latest draft");
+    composer.sendAfter();
+    await composer.switchSession("other-session");
+    await act(async () => { second.resolve({ ok: false, error: "invalid-input" }); });
+    await act(async () => { first.resolve({ ok: false, error: "invalid-input" }); });
+    const restoreButtons = () => screen.queryAllByRole("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(restoreButtons()).toHaveLength(0);
+    await composer.switchSession("session");
+    expect(composer.field().value).toBe("");
+    expect(restoreButtons()).toHaveLength(2);
+    fireEvent.click(restoreButtons()[0]);
+    expect(composer.field().value).toBe("app draft");
+    expect(beforeAdd).toHaveBeenCalledTimes(2);
+    await act(async () => { composer.sendAfter(); });
+    expect(beforeAdd).toHaveBeenLastCalledWith(expect.objectContaining({ text: "app draft", appSource }));
+    fireEvent.click(restoreButtons()[0]);
+    expect(composer.field().value).toBe("latest draft");
+  });
+
+  it("refuses locally when the latest host snapshot is full", async () => {
+    const queue = new ConversationInputQueue();
+    for (let index = 0; index < CONVERSATION_INPUT_MAX_ROWS; index++) queue.add(`queued ${index}`, "queue");
+    const composer = await renderBusyComposer(async () => undefined, { queue });
+    composer.type("keep this draft");
+    composer.sendAfter();
+    expect(composer.textarea.value).toBe("keep this draft");
+    expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
+    const count = screen.getByTestId("message-queue-count");
+    expect(count).toHaveTextContent("50/50");
+    expect(count).toHaveClass("border-warning");
+    expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.fullNotice"));
+  });
+
+  it("keeps an oversized draft and its refusal beside the existing Restore action", async () => {
+    const composer = await renderBusyComposer(async () => ({ ok: false, error: "invalid-input" }));
+    composer.type("First draft");
+    await act(async () => { composer.sendAfter(); });
+    const longDraft = "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1);
+    composer.type(longDraft);
+    composer.sendAfter();
+
+    expect(composer.textarea.value).toBe(longDraft);
+    expect(composer.command.mock.calls.filter(([command]) => command.kind === "add")).toHaveLength(1);
+    const notice = screen.getByTestId("message-queue-notice");
+    expect(notice).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(screen.queryByTestId("status-toast")).toBeNull();
+    const restore = within(notice).getByRole("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(restore).toBeDisabled();
+
+    fireEvent.input(composer.field(), { target: { value: "" } });
+    expect(restore).toBeEnabled();
+    fireEvent.click(restore);
+    expect(composer.textarea.value).toBe("First draft");
+  });
+
+  it("does not keep pending or refused drafts after the owning session is deleted", async () => {
+    const pending = deferred<ConversationInputReply>();
+    const beforeAdd = vi.fn().mockResolvedValueOnce({ ok: false, error: "invalid-input" }).mockReturnValueOnce(pending.promise);
+    const composer = await renderBusyComposer(beforeAdd);
+    composer.type("refused before deletion");
+    await act(async () => { composer.sendAfter(); });
+    expect(screen.getByRole("button", { name: t("messageQueuePanel.restoreDraft") })).toBeVisible();
+
+    composer.type("pending at deletion");
+    composer.sendAfter();
+    act(() => discardDeletedSessionDrafts("session"));
+    await act(async () => { pending.resolve({ ok: false, error: "session-changed" }); });
+    expect(screen.queryByRole("button", { name: t("messageQueuePanel.restoreDraft") })).toBeNull();
+  });
+});

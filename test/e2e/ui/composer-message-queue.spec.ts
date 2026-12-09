@@ -5,6 +5,7 @@ import { test, expect, type ElectronFixtures } from './fixtures.js';
 import type { Locator } from "@playwright/test";
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { createServer, type ServerResponse } from 'node:http';
+import type { ChatStreamEvent } from "../../../src/lib/chat-stream-state.js";
 import type { AddressInfo } from 'node:net';
 import { buildLlmSettings, setWindowSize } from './seeded-electron.js';
 import type { AveApi } from "../../../src/ui/renderer/types.js";
@@ -121,22 +122,31 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
     store.add("second queued");
     store.add("third queued");
   });
-  const rows = mainWindow.locator(MAIN + '[data-testid="message-queue-row"]');
+  const queue = mainWindow.locator(MAIN + '[data-testid="message-queue-panel"]').getByRole('list', { name: t('messageQueuePanel.panelTitle') });
+  const rows = queue.getByRole('listitem');
   const texts = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');
   await expect(texts).toHaveText(["first queued", "second queued", "third queued"]);
-  await rows.first().getByRole('button', { name: t('messageQueuePanel.moveDown'), exact: true }).click();
+  await rows.first().focus();
+  await rows.first().getByRole('button', { name: t('messageQueuePanel.moveDownAriaLabel', { text: 'first queued' }), exact: true }).click();
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
   await expect(rows.nth(1)).toBeFocused();
   await expect(rows.nth(1)).toHaveAttribute('aria-posinset', '2');
   await rows.nth(1).press('Alt+ArrowDown');
   await expect(texts).toHaveText(["second queued", "third queued", "first queued"]);
   await expect(rows.nth(2)).toBeFocused();
-  await expect(rows.nth(2).getByRole('button', { name: t('messageQueuePanel.moveDown'), exact: true })).toBeDisabled();
+  await expect(rows.nth(2).getByRole('button', { name: t('messageQueuePanel.moveDownAriaLabel', { text: 'first queued' }), exact: true })).toBeDisabled();
   await rows.nth(2).press('Alt+ArrowUp');
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
 });
 
-test('queue-auto delivers queued input and New Chat opens a fresh session beside a held turn', async ({ app, mainWindow, t }, testInfo) => {
+const QUEUE_CASES = {
+  queue: 'queue sends after the response and labels the delivered message',
+  steer: "busy Enter steers verbatim and renders the reply in the running turn",
+  newChat: 'queue-auto delivers queued input and New Chat opens a fresh session beside a held turn',
+  rapidQueue: "two consecutive Alt+Enter submissions queue separate drafts",
+};
+for (const mode of ["queue", "steer", "rapidQueue", "newChat"] as const) {
+test(QUEUE_CASES[mode], async ({ app, mainWindow, t }, testInfo) => {
   const initialText = "Start the first response";
   const queuedText = "끝나면 요약";
   type ModelRequest = {
@@ -195,7 +205,25 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
     complete(response, lastUserText(body) === queuedText ? "Queued response delivered." : "PONG");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  type ObservedRound = Pick<ChatStreamEvent, "text" | "streamId">;
+  type StreamObserverWindow = Window & {
+    aveApi: { onChatStream(handler: (event: ChatStreamEvent) => void): () => void };
+    queueSteeringRounds?: ObservedRound[];
+    stopObservingQueueSteering?: () => void;
+  };
+  let observedRounds: ObservedRound[] | undefined;
   try {
+    if (mode === "steer") {
+      await mainWindow.evaluate(() => {
+        const observer = window as unknown as StreamObserverWindow;
+        const api = observer.aveApi;
+        const observed: ObservedRound[] = [];
+        observer.queueSteeringRounds = observed;
+        observer.stopObservingQueueSteering = api.onChatStream(event => {
+          if (event.type === "assistant_round") observed.push({ text: event.text, streamId: event.streamId });
+        });
+      });
+    }
     const settings = buildLlmSettings("openai-compatible", "queue-model");
     const llm = settings.llm as { vendors: Record<string, { baseUrl?: string }> };
     llm.vendors["openai-compatible"].baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
@@ -220,26 +248,55 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
     await expect.poll(() => typeof finishInitialTurn).toBe("function");
     await expect(mainWindow.locator(MAIN + '[data-testid="composer-cancel-button"]')).toBeVisible();
     await textarea.fill(queuedText);
-    await textarea.press("Enter");
-    await expect(mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]')).toHaveText(queuedText);
+    await textarea.press(mode === "steer" ? "Enter" : "Alt+Enter");
+    const queueRows = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');
+    if (mode === "rapidQueue") {
+      const secondDraft = "Second after-turn draft";
+      await expect(queueRows).toHaveText([queuedText]);
+      expect(await textarea.evaluate(node => document.activeElement === node)).toBe(true);
+      await mainWindow.keyboard.insertText(secondDraft);
+      await mainWindow.keyboard.press("Alt+Enter");
+      await expect(queueRows).toHaveText([queuedText, secondDraft]);
+      expect(await textarea.evaluate(node => document.activeElement === node)).toBe(true);
+      expect(requests).toHaveLength(1);
+      return;
+    }
+    await expect(queueRows).toHaveText(queuedText);
     // Enqueuing must not send a second provider request before the first turn ends.
     expect(requests.filter((body) => lastUserText(body) === initialText)).toHaveLength(1);
     expect(requests.filter((body) => lastUserText(body) === queuedText)).toHaveLength(0);
     finishInitialTurn!();
 
-    const transcript = mainWindow.getByTestId("chat-main-column");
+    // The transcript can commit a steer before the queue receives its delivery acknowledgement.
+    const transcript = mainWindow.getByTestId("chat-main-column").getByTestId("chat-transcript-log");
     await expect(transcript.getByText("Initial response completed.", { exact: true })).toBeVisible();
-    await expect(transcript.getByText(t("chatView.queueInjectLabel"), { exact: true })).toBeVisible();
+    const label = mode === "steer" ? "chatView.steered" : "chatView.sentAfterResponse";
+    await expect(transcript.getByTestId("user-message-delivery-badge")).toHaveText(t(label));
+    await expect(transcript.getByText("queue-auto", { exact: true })).toHaveCount(0);
     await expect(transcript.getByText(queuedText, { exact: true })).toBeVisible();
     await expect(transcript.getByText("Queued response delivered.", { exact: true })).toBeVisible();
     await expect(mainWindow.locator(MAIN + '[data-testid="message-queue-panel"]')).toHaveCount(0);
     expect(requests.filter((body) => lastUserText(body) === initialText)).toHaveLength(1);
     expect(requests.filter((body) => lastUserText(body) === queuedText)).toHaveLength(1);
+    expect(requests).toHaveLength(2);
+    if (mode === "steer") {
+      const orderedRows = transcript.getByText("Initial response completed.", { exact: true })
+        .or(transcript.getByText(queuedText, { exact: true }))
+        .or(transcript.getByText("Queued response delivered.", { exact: true }));
+      await expect(orderedRows).toHaveText(["Initial response completed.", queuedText, "Queued response delivered."]);
+      const rounds = await mainWindow.evaluate(() => (window as unknown as StreamObserverWindow).queueSteeringRounds ?? []);
+      observedRounds = rounds;
+      expect(rounds.map(round => round.text)).toEqual(["Initial response completed.", "Queued response delivered."]);
+      expect(typeof rounds[0]?.streamId).toBe("number");
+      expect(rounds[1]?.streamId).toBe(rounds[0]?.streamId);
+    }
     await testInfo.attach("queue-delivery", {
-      body: JSON.stringify({ readiness, requests }, null, 2),
+      body: JSON.stringify({ readiness, requests, rounds: observedRounds }, null, 2),
       contentType: "application/json",
     });
     await mainWindow.screenshot({ path: testInfo.outputPath("queue-delivered.png") });
+
+    if (mode !== "newChat") return;
 
     const readHistory = (groupId = "main") => mainWindow.evaluate(async (id) => {
       const { aveApi } = window as unknown as { aveApi: AveApi };
@@ -378,11 +435,19 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       await expect(mainWindow.getByTestId("composer-cancel-button")).toHaveCount(0);
     });
   } finally {
+    if (mode === "steer" && !mainWindow.isClosed()) {
+      observedRounds = await mainWindow.evaluate(() => {
+        const observer = window as unknown as StreamObserverWindow;
+        observer.stopObservingQueueSteering?.();
+        return observer.queueSteeringRounds;
+      }).catch(() => observedRounds);
+    }
     await testInfo.attach("queue-diagnostic", {
-      body: JSON.stringify({ readiness, requests }, null, 2),
+      body: JSON.stringify({ readiness, requests, rounds: observedRounds }, null, 2),
       contentType: "application/json",
     });
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+}

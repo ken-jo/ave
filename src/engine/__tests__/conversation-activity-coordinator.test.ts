@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { ConversationInputBinding } from "../../ipc/handlers/conversation-input.js";
 import { createConversationActivityCoordinator } from "../conversation-activity-coordinator.js";
 
 describe("ConversationActivityCoordinator", () => {
@@ -81,6 +83,41 @@ describe("ConversationActivityCoordinator", () => {
     const coordinator = createConversationActivityCoordinator();
     expect(coordinator.allocateStreamId()).toBe(1);
     expect(coordinator.allocateStreamId()).toBe(2);
+  });
+
+  it("waits for the stopped lease to settle before resuming its steers", async () => {
+    const activity = createConversationActivityCoordinator();
+    const release = deferred<void>();
+    const deliveries: string[] = [];
+    const binding = new ConversationInputBinding(() => 1, {
+      getSessionId: () => "session",
+      isCurrent: () => true, isReady: () => true, isHeld: () => false,
+      isBusy: activity.isBusy, isTurnRunning: () => activity.activeTurn() !== null,
+      publish: () => {},
+      steer: queue => { queue.tryClaim(claim => queue.handOff(claim.requestId, claim.requestId), { turnId: "stopping-turn" }); },
+      send: (claim, admission) => {
+        admission.enter();
+        deliveries.push(...claim.rows.map(row => row.text));
+        return true;
+      },
+    });
+    binding.observe(activity.onTurnOutcome(result => binding.observeOutcome(result)), activity.onAdmissionOpen(binding.reconcile));
+    const running = activity.trackTurn(async () => {
+      await release.promise;
+      return { stopReason: "interrupted" };
+    });
+    const generation = binding.current().generation;
+    binding.command({ kind: "add", generation, mode: "steer", text: "first" }, false);
+    binding.command({ kind: "add", generation, mode: "steer", text: "second" }, false);
+    binding.pauseForStop();
+    activity.abortActiveTurn();
+    binding.command({ kind: "resume", generation }, false);
+    expect(deliveries).toEqual([]);
+    expect(binding.current().snapshot().rows.map(row => row.delivery.state)).toEqual(["handed-off", "pending"]);
+    release.resolve();
+    await running;
+    expect(deliveries).toEqual(["first", "second"]);
+    expect(binding.current().snapshot().rows).toEqual([]);
   });
 });
 

@@ -13,6 +13,7 @@ function renderChatTab(overrides: Partial<Parameters<typeof ChatTab>[0]> = {}) {
   const setSubAgentAutonomousWake = vi.fn();
   const setIdleMemoryConsolidation = vi.fn();
   const setProcessingDisplayLevel = vi.fn();
+  const setBusyEnterMode = vi.fn();
   const onImmediateChange = vi.fn();
   render(
     <ChatTab
@@ -20,6 +21,8 @@ function renderChatTab(overrides: Partial<Parameters<typeof ChatTab>[0]> = {}) {
       setAutoCompact={vi.fn()}
       processingDisplayLevel="full"
       setProcessingDisplayLevel={setProcessingDisplayLevel}
+      busyEnterMode="steer"
+      setBusyEnterMode={setBusyEnterMode}
       streamSmoothing="none"
       setStreamSmoothing={vi.fn()}
       idlePreferenceRefresh
@@ -39,6 +42,7 @@ function renderChatTab(overrides: Partial<Parameters<typeof ChatTab>[0]> = {}) {
     setSubAgentAutonomousWake,
     setIdleMemoryConsolidation,
     setProcessingDisplayLevel,
+    setBusyEnterMode,
     onImmediateChange,
   };
 }
@@ -65,6 +69,37 @@ describe("ChatTab processing detail", () => {
     renderChatTab({ settingsLoaded: false });
     for (const radio of screen.getAllByRole("radio").filter((node) => ["간략히", "중간", "자세히"].includes(node.getAttribute("aria-label") ?? ""))) {
       expect((radio as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+});
+
+describe("ChatTab busy Enter mode", () => {
+  it("defaults to steering and names the opposite shortcut", () => {
+    renderChatTab();
+    expect(screen.getByRole("radiogroup", { name: "응답 중 Enter 동작" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "진행 중인 응답에 반영" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "응답이 끝난 뒤 보내기" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("busy-enter-mode-hint").textContent).toContain("다음 가능한 단계");
+    expect(screen.getByTestId("busy-enter-other-hint").textContent).toBe("다른 방식으로 보내기 Alt+Enter");
+  });
+
+  it("saves the after-turn choice immediately", () => {
+    const { setBusyEnterMode, onImmediateChange } = renderChatTab();
+    fireEvent.click(screen.getByRole("radio", { name: "응답이 끝난 뒤 보내기" }));
+    expect(setBusyEnterMode).toHaveBeenCalledWith("queue");
+    expect(onImmediateChange).toHaveBeenCalledOnce();
+  });
+
+  it("renders the English labels for the selected after-turn mode", () => {
+    const previous = getLocale();
+    setLocale("en");
+    try {
+      renderChatTab({ busyEnterMode: "queue" });
+      expect(screen.getByRole("radiogroup", { name: "Enter while a response is running" })).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "Send after the response ends" }).getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByTestId("busy-enter-mode-hint").textContent).toContain("waits in the queue");
+    } finally {
+      setLocale(previous);
     }
   });
 });

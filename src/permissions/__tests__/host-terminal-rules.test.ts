@@ -151,6 +151,7 @@ describe("host terminal approval card", () => {
     expect(sent).toMatchObject({ requireExplicit: true });
     expect(sent.shellRule).toBeUndefined();
     expect(onPending).not.toHaveBeenCalled();
+    expect(gate.hasConversationInputHold(wc as never, id => id === "pane")).toBe(true);
     // A platform or plugin answer, even correctly signed, is ignored and the card stays pending.
     expect(gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, "platform-bridge")).toBeNull();
     expect(gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never)).toMatchObject({ choice: "allow-once" });

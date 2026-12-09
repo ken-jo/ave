@@ -4,6 +4,7 @@ import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } 
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { conversationDeleteError } from "./utils/conversation-delete-error.js";
+import { discardDeletedSessionDrafts } from "./state/refused-conversation-drafts.js";
 import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
@@ -20,6 +21,7 @@ import { MarketplaceAnnouncementBanner } from "./components/MarketplaceAnnouncem
 import { DeprecatedModelNotice, RetiredProviderNotice } from "./components/RetiredProviderNotice.js";
 import { NoticeLiveRegion, NoticeToast } from "./components/StatusBar.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "./components/FloatingRightLane.js";
+import { QueueCountBadge } from "./components/QueueCountBadge.js";
 import { PendingAnswerDot } from "./components/PendingAnswerDot.js";
 import { DevToolsPanel } from "./components/DevToolsPanel.js";
 import { DevComponentLabels } from "./components/DevComponentLabels.js";
@@ -44,7 +46,7 @@ import { PageShell } from "./components/PageShell.js";
 import type { ConversationRowActions, ProjectRowActions } from "./components/sidebar/ProjectTree.js";
 import { WebSurfaceLayer } from "./components/WebSurfaceLayer.js";
 import { PaneChatNavigationProvider, type PaneChatNavigation } from "./context/PaneChatNavigationContext.js";
-import { prunePaneChats } from "./hooks/use-side-chat.js";
+import { prunePaneChats, releaseRailChat } from "./hooks/use-side-chat.js";
 import { subscribeMainLayoutChange } from "./preview/main-layout-restore.js";
 import { SurfacePane, surfacePaneChatGroup } from "./components/MainSurfacePanels.js";
 import type { SideChatOpenRequest, SideChatRuntime } from "./components/SideChatView.js";
@@ -66,6 +68,7 @@ import { matchesShortcut, useShortcutSettings, useShortcutSettingsSync, withShor
 import { AgentStatusGlyph } from "./components/AgentStatusGlyph.js";
 import { PaneGutter, PANE_HOME, PaneFrame, areaStyle, chatGroupApi, useChatGroups, type PaneSplitAxis } from "./components/PaneFrame.js";
 import type { DropTarget } from "./components/pane-drop.js";
+import { useSidebarQueueCounts } from "./hooks/use-sidebar-queue-counts.js";
 import { useSessionList, useTurnAttention, type SessionSummary } from "./hooks/use-sessions.js";
 import { isInlineViewKey, isInstanceViewKey, parseInlineViewKey, type InlineViewKey, type InstanceViewKey, type PluginViewKey } from "../../shared/view-key.js";
 import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_BAND_LEAD, SHELL_GUTTER, sidebarPushThreshold } from "../../shared/shell-geometry.js";
@@ -367,7 +370,9 @@ export function App() {
 
   // Fire-and-forget: a removed group is no longer addressable by the window.
   const releaseChatGroupLoop = useCallback((chatGroupId: string) => {
-    void chatGroupApi(api, chatGroupId).chatGroupRelease().catch((err: unknown) => {
+    const groupApi = chatGroupApi(api, chatGroupId);
+    releaseRailChat(groupApi);
+    void groupApi.chatGroupRelease().catch((err: unknown) => {
       console.warn("[ave] chat group release failed: %s", errorMessage(err));
     });
   }, [api]);
@@ -967,6 +972,7 @@ export function App() {
   });
   const workingSessions = useMemo(() => new Set([...selectWorkingSessionIds(tileSessions, sessions), ...sessions.filter((row) => row.running).map((row) => row.id)]), [tileSessions, sessions]);
   const laneApprovalHead = pendingAnswers.unattributed[0] ?? null;
+  const queueCounts = useSidebarQueueCounts(api, liveGroupIds);
   const suggestionsPendingCount = useMemo(
     () => overlayQueue.filter((card) => isSuggestionsSession(card.originSessionId)).length,
     [overlayQueue],
@@ -1416,6 +1422,7 @@ export function App() {
     llmRouteModalities,
     enableThinkingChat,
     processingDisplayLevel,
+    busyEnterMode,
     llmReadyWithoutApiKey,
     retiredLlmProvider,
     deprecatedLlmModel,
@@ -2035,6 +2042,7 @@ export function App() {
         if (!result.canceled) statusPushToast({ severity: "error", message: conversationDeleteError(result.error, t) });
         return;
       }
+      discardDeletedSessionDrafts(sessionId);
       if (!result.wasLoaded) return;
       // Restart the deleted conversation’s idle holder under its current project.
       const holder = tileHoldingSession(tileSessions, sessionId);
@@ -2201,6 +2209,7 @@ export function App() {
     rolePresets, activePreset, activePresetId, setActivePresetId,
     enableThinkingChat, toggleThinking,
     processingDisplayLevel,
+    busyEnterMode,
     refreshSessions, sessions, focusChatGroup,
     onReturnToConversation: (chatGroupId) => {
       chatGroups.setPaneContent(chatGroupId, { view: "home" });
@@ -2233,7 +2242,7 @@ export function App() {
     apiUsageProjectionAvailable, activeSubscriptionRuntime,
     effectiveLlmReady, chatReadyWithoutApiKey, activeChatModel, checkApiKey, onOpenSettings, handleOpenMemory, openRoutine, llmOutputTokenLimit,
     rolePresets, activePreset, activePresetId, setActivePresetId,
-    enableThinkingChat, toggleThinking, processingDisplayLevel, refreshSessions, focusChatGroup, sessions, chatGroups.setPaneContent,
+    enableThinkingChat, toggleThinking, processingDisplayLevel, busyEnterMode, refreshSessions, focusChatGroup, sessions, chatGroups.setPaneContent,
     sideChatOpenRequest,
     isSessionStarred, handleToggleSessionStar, starredIsEntry, starredToggle,
     searchOpen, searchQuery, searchCase, searchMatches, searchMatchSet, searchIdx,
@@ -2252,14 +2261,14 @@ export function App() {
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel,
+    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode,
     usageAvailable: apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   }), [
     effectiveLlmReady, settingsLoaded, onOpenSettings, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, apiUsageProjectionAvailable,
+    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   ]);
 
@@ -2813,6 +2822,7 @@ export function App() {
                 pendingAnswerSessionIds={new Set([...pendingAnswers.sessionIds, ...sessions.filter((row) => row.attention).map((row) => row.id)])}
                 openSessionIds={new Set(tileSessions.filter((tile) => !tile.paneHidden).map((tile) => tile.sessionId))}
                 suggestionsPendingCount={suggestionsPendingCount}
+                queueCounts={queueCounts}
                 pluginRequestPending={pendingAnswers.unattributed.length > 0}
                 hasApiKey={effectiveLlmReady}
                 subscriptionUnavailable={subscriptionUnavailableProvider !== undefined}
@@ -3129,7 +3139,12 @@ export function App() {
                                         bodyInset="none"
                                         lane={paneView === "home" ? paneLane(group.id, true) : undefined}
                                         trailing={trailing}
-                                        titleAccessory={titleAccessory}
+                                        titleAccessory={<>
+                                          {titleAccessory}
+                                          {!sessions.some(session => session.id === tileSessionId) && (
+                                            <QueueCountBadge queue={queueCounts.get(tileSessionId)} testId="chat-header-queue-count" />
+                                          )}
+                                        </>}
                                         actions={actions}
                                         {...(chatGroups.canSplit ? {
                                           onSplit: (axis: PaneSplitAxis) => chatGroups.split(group.id, axis),

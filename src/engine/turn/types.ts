@@ -19,7 +19,7 @@ import type { RequestInputProjection } from "../request-input-projection.js";
 import type { CompressionStatus } from "../../shared/compact-status.js";
 import type { FallbackStatus } from "../llm/vercel/fallback-chain.js";
 import type { ToolCallMeta } from "../../tools/executor.js";
-import type { ChatInputOrigin, RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, GuidanceDropReason, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolSource } from "../../tools/types.js";
 import type { SettingsService } from "../../data/settings-store.js";
@@ -59,6 +59,9 @@ interface GuidanceInjectionRow {
   messageId: string;
   // Child-report framing applies only when every entry is child-authored.
   source?: GuidanceInjectionSource;
+  steering?: true;
+  /** This delivery belongs before the open assistant round that consumed it. */
+  roundBoundary?: true;
 }
 
 // Decisions classify loop branches, not individual provider calls.
@@ -106,6 +109,7 @@ export interface TurnCallbacks {
     thought: string;
     stopReason: "end_turn" | "tool_use" | "max_tokens";
     hasToolCalls: boolean;
+    continuesForGuidance?: true;
     messageId: string;
   }) => void;
   onTurnComplete?: (fullText: string) => void;
@@ -150,7 +154,7 @@ export interface TurnCallbacks {
 
   onGuidanceInjected?: (text: string, row: GuidanceInjectionRow) => void;
   // Report undelivered guidance at turn end so users know their adjustment was not applied.
-  onGuidanceDropped?: (text: string) => void;
+  onGuidanceDropped?: (text: string, reason: GuidanceDropReason) => void;
   // Decision observation cannot change behavior; tracing, event projection, and summaries share this signal.
   onDecision?: (event: TurnDecisionEvent) => void;
   // Emit completed-turn aggregate usage and duration once; omit per-tool breakdown when no tools ran.

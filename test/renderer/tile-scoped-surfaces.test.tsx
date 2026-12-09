@@ -736,30 +736,30 @@ describe("a turn parked on an approval, with two tiles", () => {
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {
-    const { container, api, emitApproval } = await renderApp({
-      hasApiKey: true,
-      aveEnv: { isDev: true, isE2E: true },
-    });
+    const { container, api, emitApproval, emitChatQueueHeld, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
     const [primary, second] = await splitIntoTwoTiles(container);
+    if (!primary || !second) throw new Error("Missing split chat tiles");
 
     // Keep a turn pending so subsequent input enters the queue.
     api.chatSend.mockImplementationOnce(() => new Promise(() => {}));
-    await submitChatMessage(second!.element, "첫 질문");
+    await submitChatMessage(second.element, "첫 질문");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
-    await submitChatMessage(second!.element, "이어서 부탁");
+    await act(async () => { emitChatQueueRunning(second.chatGroupId, true); });
+    await submitChatMessage(second.element, "이어서 부탁");
     await waitFor(() =>
-      expect(second!.element.querySelector('[data-testid="message-queue-panel"]')).not.toBeNull(),
+      expect(second.element.querySelector('[data-testid="message-queue-panel"]')).not.toBeNull(),
     );
-    expect(second!.element.querySelector('[data-testid="message-queue-held-by-approval"]')).toBeNull();
+    expect(second.element.querySelector('[data-testid="message-queue-held-by-approval"]')).toBeNull();
 
     await act(async () => {
-      emitApproval(request({ sessionId: `session-${second!.chatGroupId}` }));
+      emitApproval(request({ sessionId: `session-${second.chatGroupId}` }));
+      emitChatQueueHeld(second.chatGroupId, true);
     });
 
     await waitFor(() =>
-      expect(second!.element.querySelector('[data-testid="message-queue-held-by-approval"]')).not.toBeNull(),
+      expect(second.element.querySelector('[data-testid="message-queue-held-by-approval"]')).not.toBeNull(),
     );
-    expect(primary!.element.querySelector('[data-testid="message-queue-panel"]')).toBeNull();
+    expect(primary.element.querySelector('[data-testid="message-queue-panel"]')).toBeNull();
   });
 
   it("names what was blocked in that tile's transcript when the turn ends unanswered, and lets the dead card go", async () => {
@@ -1727,13 +1727,16 @@ describe("opening a conversation while another is mid-turn", () => {
     });
   });
 
-  it("New Chat while a turn runs starts the conversation in its own tile, the busy one kept out of view (#2348)", async () => {
+  it("opens an empty New Chat and sends there while the busy chat keeps its unsent draft", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, releasedGroupIds } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
     api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    const oldComposer = screen.getByTestId<HTMLTextAreaElement>(TEST_IDS.composerTextarea);
+    oldComposer.focus();
+    fireEvent.change(oldComposer, { target: { value: "unsent draft for the old chat" } });
 
     // A busy tile must not disable the window's new-conversation action.
     const newChat = container.querySelector('[data-testid="sidebar-new-chat"]') as HTMLButtonElement;
@@ -1745,6 +1748,16 @@ describe("opening a conversation while another is mid-turn", () => {
     expect(collectTiles(container)).toHaveLength(1);
     expect(mountedTileIds(container)).toContain(MAIN_CHAT_GROUP_ID);
     expect(releasedGroupIds()).toEqual([]);
+    const [adopted] = collectTiles(container);
+    const newComposer = adopted.element.querySelector<HTMLTextAreaElement>(testIdSelector(TEST_IDS.composerTextarea));
+    expect(newComposer).toHaveValue("");
+    expect(oldComposer).toHaveValue("unsent draft for the old chat");
+
+    await submitChatMessage(adopted.element, "message for the new chat");
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(2));
+    expect(api.chatSend.mock.calls[1]?.[0]).toBe("message for the new chat");
+    expect(api.chatSend.mock.calls[1]).toHaveProperty("5.expectedSessionId", `session-${adopted.chatGroupId}`);
+    expect(oldComposer).toHaveValue("unsent draft for the old chat");
 
     await act(async () => {
       pendingSend.resolve({ ok: true });

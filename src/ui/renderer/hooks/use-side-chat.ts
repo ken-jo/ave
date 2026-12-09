@@ -6,6 +6,8 @@ import { t } from "../../../i18n/runtime.js";
 import {
   applyReasoningDelta,
   applyTranscriptFrame,
+  isNewerChatStream,
+  TranscriptBoundaries,
   dropPendingLlmStatusAssistant,
   finalizeStreamingAssistant,
   finalizeStreamingReasoning,
@@ -33,6 +35,8 @@ import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js"
 import { notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
 
 interface SideChatSendOptions {
+  /** Checks that the submitted composer still owns the target after a pending turn settles. */
+  canSend?: () => boolean;
   /** Vision / resource parts composed from the composer's attachments. */
   attachments?: UserContentPart[];
   /** Badge on the user bubble: a drained queue row, or an interrupting send. */
@@ -62,6 +66,7 @@ export interface UseSideChat {
   turnSummaryByTurnStart: Map<number, TurnSummary>;
   isStreaming: boolean;
   sessionId: string | null;
+  draftOwnerToken: symbol;
   getSessionIdentity: () => symbol | undefined;
   beginPaneReset: () => (() => void) | null;
   send: (text: string, opts?: SideChatSendOptions) => Promise<void>;
@@ -83,6 +88,7 @@ export interface UseSideChat {
 }
 
 export interface UseSideChatOptions {
+  retainRail?: boolean;
   onProviderFallback?: (message: string) => void;
   /** Acquires ownership on an accepted send, new or load, including the same session. */
   onSessionBound?: (sessionId: string) => void;
@@ -108,6 +114,7 @@ interface SideChatSnapshot {
   entries: ChatEntry[];
   isStreaming: boolean;
   sessionId: string | null;
+  draftOwnerToken: symbol;
 }
 
 function runtimeRef<T>(current: T): { current: T } {
@@ -119,7 +126,7 @@ function createSideChatRuntime(retained: boolean) {
   const runtime = {
     retained,
     hydrated: false,
-    snapshot: { entries: [], isStreaming: false, sessionId: null } as SideChatSnapshot,
+    snapshot: { entries: [], isStreaming: false, sessionId: null, draftOwnerToken: Symbol() } as SideChatSnapshot,
     listeners: new Set<() => void>(),
     unsubscribe: null as (() => void) | null,
     sessionIdRef: runtimeRef<string | null>(null),
@@ -136,13 +143,14 @@ function createSideChatRuntime(retained: boolean) {
     streamRef: runtimeRef(""),
     thoughtRef: runtimeRef(""),
     finalAssistantRoundClosedRef: runtimeRef(false),
-    terminalStreamClosedRef: runtimeRef(false),
+    terminalStreamClosedRef: runtimeRef<"error" | "done" | null>(null),
+    boundaries: new TranscriptBoundaries(),
     activeStreamIdRef: runtimeRef<number | null>(null),
     activeStreamSessionIdRef: runtimeRef<string | null>(null),
     maxStreamIdRef: runtimeRef<number>(-1),
     isStreamingRef: runtimeRef(false),
   };
-  let sessionIdentity = Symbol();
+  let attachmentOwnerToken = runtime.snapshot.draftOwnerToken;
   let paneResetPending = false;
   const update = (patch: Partial<SideChatSnapshot>) => {
     runtime.snapshot = { ...runtime.snapshot, ...patch };
@@ -158,23 +166,36 @@ function createSideChatRuntime(retained: boolean) {
       update({ entries: typeof next === "function" ? next(runtime.snapshot.entries) : next });
     },
     setIsStreaming: (isStreaming: boolean) => update({ isStreaming }),
-    // A fresh draft has a lifetime even before the host assigns it a session ID.
-    getSessionIdentity: () => paneResetPending ? undefined : sessionIdentity,
+    // First binding keeps the composer owner, including pending attachments.
+    getSessionIdentity: () => paneResetPending ? undefined : attachmentOwnerToken,
     beginPaneReset: () => {
       if (paneResetPending) return null;
-      sessionIdentity = Symbol();
+      attachmentOwnerToken = Symbol();
       paneResetPending = true;
       return () => { paneResetPending = false; };
     },
-    setSessionId: (sessionId: string | null) => {
-      sessionIdentity = Symbol();
-      update({ sessionId });
+    setSessionId: (sessionId: string | null, replaceDraftOwner = true) => {
+      if (replaceDraftOwner) attachmentOwnerToken = Symbol();
+      update(replaceDraftOwner ? { sessionId, draftOwnerToken: attachmentOwnerToken } : { sessionId });
     },
   });
 }
 
 type SideChatRuntime = ReturnType<typeof createSideChatRuntime>;
 const paneChats = new WeakMap<NonNullable<AveApi["sideChat"]>, Map<string, SideChatRuntime>>();
+const railChats = new WeakMap<AveApi, SideChatRuntime>();
+const activeRailChats = new WeakMap<NonNullable<AveApi["sideChat"]>, SideChatRuntime>();
+
+export function releaseRailChat(api: AveApi): void {
+  const rail = railChats.get(api);
+  if (!rail) return;
+  rail.viewMountedRef.current = false;
+  rail.pendingAdmissionRef.current.clear();
+  rail.unsubscribe?.();
+  rail.unsubscribe = null;
+  railChats.delete(api);
+  if (api.sideChat && activeRailChats.get(api.sideChat) === rail) activeRailChats.delete(api.sideChat);
+}
 
 function acquirePaneChat(api: NonNullable<AveApi["sideChat"]>, tabId: string): SideChatRuntime {
   let chats = paneChats.get(api);
@@ -210,11 +231,19 @@ function refusalPaneTabId(failure: SideChatOperationFailure): string | undefined
 }
 
 export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideChat {
+  const sideChat = api.sideChat;
+  const railScope = options?.retainRail && options.paneTabId === undefined && sideChat ? api : undefined;
+  const railApi = railScope?.sideChat;
   const runtime = useMemo(() => {
-    if (api.sideChat && options?.paneTabId !== undefined) return acquirePaneChat(api.sideChat, options.paneTabId);
-    return createSideChatRuntime(false);
-  }, [api.sideChat, options?.paneTabId]);
-  const { entries, isStreaming, sessionId } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
+    if (sideChat && options?.paneTabId !== undefined) return acquirePaneChat(sideChat, options.paneTabId);
+    if (!railScope) return createSideChatRuntime(false);
+    const existing = railChats.get(railScope);
+    if (existing) return existing;
+    const rail = createSideChatRuntime(true);
+    railChats.set(railScope, rail);
+    return rail;
+  }, [sideChat, options?.paneTabId, railScope]);
+  const { entries, isStreaming, sessionId, draftOwnerToken } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
   const { setEntries, setIsStreaming, setSessionId } = runtime;
   const sessionIdRef = runtime.sessionIdRef;
   const viewMountedRef = runtime.viewMountedRef;
@@ -232,19 +261,26 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   const onSessionBoundRef = runtime.onSessionBoundRef;
   useLayoutEffect(() => {
     onSessionBoundRef.current = options?.onSessionBound;
-    if (runtime.retained && sessionIdRef.current !== null) options?.onSessionBound?.(sessionIdRef.current);
+    if (runtime.retained && sessionIdRef.current !== null && (!railApi || activeRailChats.get(railApi) === runtime)) {
+      options?.onSessionBound?.(sessionIdRef.current);
+    }
     return () => {
       if (onSessionBoundRef.current === options?.onSessionBound) onSessionBoundRef.current = undefined;
     };
-  }, [runtime, options?.onSessionBound]);
-  const recordSessionId = useCallback((next: string, acquired = true) => {
-    const changed = sessionIdRef.current !== next;
+  }, [runtime, options?.onSessionBound, railApi, sessionIdRef, onSessionBoundRef]);
+  const recordSessionId = useCallback((next: string, acquired = true, fromSend = false) => {
+    const previous = sessionIdRef.current;
+    const changed = previous !== next;
     if (changed) {
       sessionIdRef.current = next;
-      setSessionId(next);
+      const bindsUnboundComposer = fromSend && previous === null;
+      setSessionId(next, !bindsUnboundComposer);
     }
-    if (changed || acquired) onSessionBoundRef.current?.(next);
-  }, [runtime]);
+    if (changed || acquired) {
+      if (railApi) activeRailChats.set(railApi, runtime);
+      onSessionBoundRef.current?.(next);
+    }
+  }, [runtime, railApi, sessionIdRef, setSessionId, onSessionBoundRef]);
 
   // Stream-accumulator refs — mirror the main hook so `assistant_round` / `done` can finalize the streamed body / thought
   // exactly as the main transcript does.
@@ -293,7 +329,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     resetStreamAccumulators();
     activeStreamIdRef.current = null;
     activeStreamSessionIdRef.current = null;
-    terminalStreamClosedRef.current = false;
+    terminalStreamClosedRef.current = null;
     activeSendRequestIdRef.current = null;
     activeUserEntryRef.current = null;
     boundSendRequestIdRef.current = null;
@@ -360,10 +396,28 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         && typeof event.sessionId === "string" && event.sessionId.trim().length > 0) {
         runtime.pendingAdmissionRef.current.get(event.sendRequestId)?.();
       }
+      if (event.type === "user_message" && event.hostSubmitted === true
+        && viewMountedRef.current && sessionChangeIntentRef.current === null
+        && (!railApi || activeRailChats.get(railApi) === runtime)
+        && event.sessionId && event.sessionId === sessionIdRef.current && event.sendRequestId
+        && isNewerChatStream(event, maxStreamIdRef.current)) {
+        resetStreamState();
+        activeSendRequestIdRef.current = event.sendRequestId;
+        const delivery = event.queueDelivery ?? (event.origin === "queue-auto" ? "queue" : undefined);
+        const entry: ChatEntry = {
+          kind: "user", text: event.text ?? "", createdAt: Date.now(),
+          ...(delivery ? { injectHint: delivery } : {}),
+        };
+        activeUserEntryRef.current = entry;
+        setEntries(previous => [...previous, entry]);
+        setStreaming(true);
+      }
       if (!isCurrentTurnEvent(event)) return;
-      if (terminalStreamClosedRef.current) return;
+      const terminal = terminalStreamClosedRef.current;
+      if (terminal && !(terminal === "error" && event.type === "guidance_dropped")) return;
 
       const ev = event;
+      if (!runtime.boundaries.accept(ev)) return;
       if (ev.type === "user_message") {
         if (isStreamingRef.current
           && activeSendRequestIdRef.current !== null
@@ -378,7 +432,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
             // old session.
             setEntries([activeUserEntryRef.current]);
           }
-          recordSessionId(ev.sessionId, acquired);
+          recordSessionId(ev.sessionId, acquired, true);
         }
         // The shared stream can reach another view whose own send is pending or idle. Only this request binds ownership; the user
         // bubble is local.
@@ -401,17 +455,24 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         const thought = thoughtRef.current;
         setEntries((p) => applyReasoningDelta(p, thought));
       } else if (ev.type === "assistant_round") {
-        const phase = ev.stopReason === "end_turn" && ev.hasToolCalls !== true ? "final" : "work";
+        const endsRound = ev.stopReason === "end_turn" && !ev.hasToolCalls;
         if (finalAssistantRoundClosedRef.current) return;
         const thought = ev.thought ?? thoughtRef.current;
-        const rawText = ev.text || streamRef.current;
+        const rawText = ev.text ?? "";
         const finalText = visibleText(detectFromStream(rawText).cleanedText);
         setEntries((p) => {
           let next = finalizeStreamingReasoning(p, thought);
-          next = finalizeStreamingAssistant(next, finalText, { phase, overrideText: finalText });
+          next = finalizeStreamingAssistant(next, finalText, {
+            phase: finalText && endsRound ? "final" : "work",
+            overrideText: finalText,
+            interrupted: false,
+            ...(ev.messageId !== undefined ? { messageId: ev.messageId } : {}),
+          });
           return next;
         });
-        finalAssistantRoundClosedRef.current = phase === "final";
+        // Reasoning-only rounds can be nudged into another provider request.
+        finalAssistantRoundClosedRef.current = endsRound && !ev.continuesForGuidance
+          && (finalText.length > 0 || thought.trim().length === 0);
         streamRef.current = "";
         thoughtRef.current = "";
       } else if (isTranscriptFrame(ev)) {
@@ -419,33 +480,25 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       } else if (ev.type === "compact_failed") {
         setEntries((p) => [...p, { kind: "system", text: t("useChatState.autoCompactFailed") }]);
       } else if (ev.type === "error") {
-        terminalStreamClosedRef.current = true;
+        terminalStreamClosedRef.current = "error";
         // Read the accumulated thought HERE, not inside the updater: React runs the updater at flush time, by which point the
         // synchronous `resetStreamAccumulators()` below has already emptied the ref.
         const thought = thoughtRef.current;
-        setEntries((p) =>
-          setAssistantError(
-            p,
-            ev.error || t("useChatState.unknownError"),
-            thought,
-            ev.systemNotice,
-          ),
-        );
+        setEntries((p) => setAssistantError(p, ev.error || t("useChatState.unknownError"), thought, ev.systemNotice));
         setStreaming(false);
         resetStreamAccumulators();
       } else if (ev.type === "done") {
-        terminalStreamClosedRef.current = true;
+        terminalStreamClosedRef.current = "done";
         if (!finalAssistantRoundClosedRef.current && (streamRef.current || thoughtRef.current)) {
           const detected = detectFromStream(streamRef.current);
           const finalText = visibleText(detected.cleanedText);
           const thought = thoughtRef.current;
           setEntries((p) => {
-            let next = finalizeStreamingReasoning(p, thought);
-            next = finalizeStreamingAssistant(next, finalText, { overrideText: finalText });
-            return next;
+            const next = finalizeStreamingReasoning(p, thought);
+            return finalizeStreamingAssistant(next, finalText, { overrideText: finalText, interrupted: ev.interrupted });
           });
         } else {
-          setEntries((p) => dropPendingLlmStatusAssistant(p));
+          setEntries(dropPendingLlmStatusAssistant);
         }
         setStreaming(false);
         resetStreamAccumulators();
@@ -477,7 +530,8 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     return () => {
       if (!runtime.retained) runtime.unsubscribe?.();
     };
-  }, [runtime, api, resetStreamAccumulators, isCurrentTurnEvent, recordSessionId, setStreaming, t]);
+  }, [runtime, api, resetStreamState, resetStreamAccumulators, isCurrentTurnEvent, recordSessionId, setStreaming, t,
+    viewMountedRef, sessionChangeIntentRef, sessionIdRef, maxStreamIdRef, activeSendRequestIdRef, activeUserEntryRef, setEntries, railApi]);
 
   const onProviderFallbackRef = useRef(options?.onProviderFallback);
   useLayoutEffect(() => { onProviderFallbackRef.current = options?.onProviderFallback; });
@@ -587,6 +641,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           return;
         }
       }
+      if (opts?.canSend?.() === false) {
+        notifyRefused();
+        return;
+      }
       // What the stream state held before this send re-armed it. A send the
       // host REFUSES creates no turn, so the re-arm has to be undone: whatever
       // turn was streaming is still streaming there, and a guard left re-armed
@@ -655,18 +713,13 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           const refusalMessage = formatIpcError(result.error, undefined);
           const noticePaneTabId = refusalPaneTabId(result);
           const systemNotice = sideChatFailureNotice(result.error);
-          setEntries((p) =>
-            setAssistantError(
-              p,
-              refusalMessage,
-              thought,
-              systemNotice,
-              noticePaneTabId,
-            ),
-          );
-          if (activeStreamIdRef.current !== null) {
+          const ownsStream = activeStreamIdRef.current !== null;
+          setEntries((p) => ownsStream || !streamStateBeforeSend.streaming
+            ? setAssistantError(p, refusalMessage, thought, systemNotice, noticePaneTabId)
+            : [...p.filter(entry => entry !== userEntry), ...setAssistantError([], refusalMessage, "", systemNotice, noticePaneTabId)]);
+          if (ownsStream) {
             notifyAccepted();
-            terminalStreamClosedRef.current = true;
+            terminalStreamClosedRef.current = "error";
             setStreaming(false);
             resetStreamAccumulators();
             return;
@@ -845,6 +898,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,
+    draftOwnerToken,
     getSessionIdentity: runtime.getSessionIdentity,
     beginPaneReset: runtime.beginPaneReset,
     send,
@@ -873,7 +927,7 @@ function judgeStreamFrame(
   if (activeStreamId.current === null) {
     // Between turns: adopt this frame's streamId ONLY if it is newer than any id we have already seen. A lower/equal id is a
     // straggler from a finished turn and is dropped (never adopted as the "new" turn).
-    if (streamId <= maxStreamId.current) return false;
+    if (!isNewerChatStream(event, maxStreamId.current)) return false;
     activeStreamId.current = streamId;
     maxStreamId.current = streamId;
     return true;

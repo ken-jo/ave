@@ -31,6 +31,7 @@ describe("authenticated site choices", () => {
     const f = subject();
     const answer = { requestId: "site", choice: "allow-once" as const, browserSiteChoice: "any-site" as const, nonce: f.card.nonce, hmac: f.card.hmac };
     expect(f.gate.resolve("site", answer, "platform-bridge")).toBeNull();
+    expect(f.gate.hasConversationInputHold(f.contents as never, id => id === "conversation")).toBe(true);
     f.gate.resolveFromDesktopRenderer("site", { ...answer, choice: "deny-once", browserSiteChoice: undefined }, f.contents as never);
     expect((await f.pending).choice).toBe("deny-once");
   });

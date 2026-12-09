@@ -14,9 +14,11 @@ import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from ".
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
+import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
-import { MessageQueueStore, type MessageQueueItem } from "../state/message-queue-store.js";
+import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
+import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
 import type { ApprovalRequest, AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
@@ -49,8 +51,20 @@ export interface ChatComposerDockProps {
   currentSessionId: string;
   workspaceChanges: WorkspaceChanges;
   onRevealChangedFile: (path: string) => void;
-  messageQueueStore: MessageQueueStore;
+  messageQueueStore: MessageQueueView;
+  queueHeld?: boolean;
+  queuePaused?: boolean;
+  queueNotice?: string;
+  refusedDrafts?: readonly RefusedConversationDraft[];
+  canRestoreDraft?: boolean;
+  onRestoreDraft?: (id: number) => void;
+  hasQueueSelection?: boolean;
+  onQueueResume?: () => void;
   onMessageQueueSendNow: (item: MessageQueueItem) => void;
+  onMessageQueueShortcut: (event: KeyboardEvent) => boolean;
+  /** Main chat: what Enter does while a turn runs, and the opposite action (Alt+Enter). */
+  busyEnterMode?: "steer" | "queue";
+  onSendOtherMode?: () => void;
   question: string;
   /** Prompts typed earlier in this session, oldest first (Up-arrow recall). */
   promptHistory?: readonly string[];
@@ -261,7 +275,18 @@ export function ChatComposerDock({
   api,
   currentSessionId,
   messageQueueStore,
+  queueHeld,
+  queuePaused,
+  queueNotice,
+  refusedDrafts,
+  canRestoreDraft,
+  onRestoreDraft,
+  hasQueueSelection,
+  onQueueResume,
   onMessageQueueSendNow,
+  onMessageQueueShortcut,
+  busyEnterMode,
+  onSendOtherMode,
   question,
   promptHistory,
   statusBar,
@@ -331,8 +356,6 @@ export function ChatComposerDock({
   workspaceChanges,
   onRevealChangedFile,
 }: ChatComposerDockProps) {
-  const { t } = useTranslation();
-
   // Keep allocateN stable so mention acceptance and memoized keyboard handlers do not rebuild on every render.
   const allocateN = useCallback(() => ++attachmentNCounter.current, [attachmentNCounter]);
   const {
@@ -393,7 +416,15 @@ export function ChatComposerDock({
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
-          heldByApproval={pendingApprovals.length > 0}
+          onQueueShortcut={onMessageQueueShortcut}
+          heldByApproval={queueHeld || pendingApprovals.length > 0}
+          onResume={onQueueResume}
+          paused={queuePaused}
+          running={streaming}
+          notice={queueNotice}
+          refusedDrafts={refusedDrafts}
+          canRestoreDraft={canRestoreDraft}
+          onRestoreDraft={onRestoreDraft}
           isFocusHeld={isInputLocked}
         />
         {notices}
@@ -402,7 +433,7 @@ export function ChatComposerDock({
       {statusBar ? (
         <div className={`${dockColumnClass} relative px-6`} data-testid="composer-toast-dock">
           <NoticeLiveRegion toast={statusBar.visibleToast} />
-          <StatusBar {...statusBar} />
+          <StatusBar {...statusBar} toastInFlow={Boolean(refusedDrafts?.length)} />
         </div>
       ) : null}
       <div className={`${dockColumnClass} flex flex-col overflow-x-hidden pb-1`}>
@@ -469,6 +500,7 @@ export function ChatComposerDock({
           onDropFiles={onDropFiles}
           imageAttachmentLimits={subscriptionRuntimePolicy?.imageAttachmentLimits}
           onSend={onComposerSend}
+          onSendOtherMode={streaming ? onSendOtherMode : undefined}
           suggestedReplies={suggestedReplies}
           commandActions={commandActions}
           inlinePlugins={plugins}
@@ -492,15 +524,14 @@ export function ChatComposerDock({
             subscriptionPending: runtimePending,
           })}
         />
-        {draftImagesRejectedByModel ? (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mx-4 mt-1 text-micro text-warning"
-            data-testid="composer-vision-unsupported-hint"
-          >
-            {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
-          </div>
+        {draftImagesRejectedByModel && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
+        {streaming && busyEnterMode && onSendOtherMode ? (
+          <BusyEnterModeRow
+            mode={busyEnterMode}
+            onSendOtherMode={onSendOtherMode}
+            hasQueueSelection={hasQueueSelection}
+            disabled={composerSendDisabled || question.trim().length === 0}
+          />
         ) : null}
         <InputActionBar
           statusSlot={
@@ -555,11 +586,9 @@ export function ChatComposerDock({
             composerSendDisabled || (question.trim().length === 0 && attachments.length === 0)
           }
           onSend={onBottomSend}
+          busyEnterMode={onSendOtherMode ? busyEnterMode : undefined}
           isStopDisabled={pendingApprovals.length > 0}
-          onCancel={() => {
-            // ESC handler 와 동일: 큐를 inject + abort (멈춤 X, 입력으로 inject).
-            onCancel();
-          }}
+          onCancel={onCancel}
         />
           </ComposerFrame>
           <ComposerSandboxRow statusRow={inputStatusRow} />
@@ -575,8 +604,19 @@ export function ChatComposerDock({
   );
 }
 
-/** Show credential setup only for resolved false readiness; keyless-ready and pending-probe states must not flash a login
- * prompt. */
+export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mx-4 mt-1 text-micro text-warning"
+      data-testid="composer-vision-unsupported-hint"
+    >
+      {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
+    </div>
+  );
+}
 
 /**
  * The dock strip for a turn parked on an approval. It sits in the tile whose
@@ -611,6 +651,8 @@ interface ComposerApiKeyChipProps {
   subscriptionUnavailableProvider?: string;
 }
 
+/** Show credential setup only for resolved false readiness; keyless-ready and pending-probe states must not flash a login
+ * prompt. */
 export function ComposerApiKeyChip({
   onOpenSettings,
   subscriptionUnavailableProvider,

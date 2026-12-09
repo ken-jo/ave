@@ -16,6 +16,7 @@ import type { ConversationShellRoute, ConversationShellRouteResult, Conversation
 import { consumeUserKeyboardIntent } from "./gesture-intent.js";
 import type { UserKeyboardIntentSnapshot } from "../shared/chat-origin.js";
 import type { SideChatOperationFailure } from "../shared/side-chat-operation.js";
+import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../shared/conversation-input-command.js";
 import { buildBrowserTabsApiSurface } from "./browser-api-surface.js";
 import { buildTerminalApiSurface } from "./terminal-api-surface.js";
 import { buildBrowserWorkspaceApiSurface } from "./browser-workspace-api-surface.js";
@@ -266,6 +267,15 @@ export function buildInternalApiSurface() {
   // A second, independently-streaming chat session. send/new/load/abort are invokes; onStream/onFallback subscribe to the DEDICATED CHANNELS.sidechat.{stream,fallback} events
   // (NOT chat.stream) and return an unsubscribe fn (the onChatStream pattern). All channels are INTERNAL; an external origin can never reach them (fail-closed isPublicChannel).
   sideChat: {
+    queueInput: (command: ConversationInputCommand, sessionId: string, intent?: UserKeyboardIntentSnapshot): Promise<ConversationInputReply> =>
+      command.kind === "interrupt"
+        ? ipcRenderer.invoke(CHANNELS.sidechat.queueInput, command, sessionId, consumeUserKeyboardIntent(intent))
+        : ipcRenderer.invoke(CHANNELS.sidechat.queueInput, command, sessionId),
+    onQueueUpdated: (handler: (state: ConversationInputState) => void) => {
+      const listener = (_event: unknown, state: ConversationInputState) => handler(state);
+      ipcRenderer.on(CHANNELS.sidechat.queueUpdated, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.sidechat.queueUpdated, listener);
+    },
     listShellTasks: async (expectedSessionId: string, outputFor?: string) =>
       ipcRenderer.invoke(CHANNELS.sidechat.listShellTasks, expectedSessionId, outputFor) as Promise<ShellTask[]>,
     controlShellTask: async (expectedSessionId: string, action: ShellTaskAction, shellId?: string) =>

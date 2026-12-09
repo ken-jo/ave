@@ -1,4 +1,5 @@
 import "../../../../test/renderer/setup.js";
+import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
@@ -34,7 +35,10 @@ async function renderBackgroundApp() {
   };
   const startTurn = async () => {
     await send("first");
-    await act(async () => { app.emitChatStream({ type: "text_delta", streamId: 1, text: "partial answer" }); });
+    await act(async () => {
+      app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true);
+      app.emitChatStream({ type: "text_delta", streamId: 1, text: "partial answer" });
+    });
     return waitFor(() => {
       const stop = app.container.querySelector<HTMLButtonElement>('[data-testid="composer-cancel-button"]');
       if (!stop) throw new Error("stop button not rendered");
@@ -63,23 +67,46 @@ describe("ChatGroupSession accessibility signals", () => {
     const chatAbort = vi.fn(async () => ({ ok: true }));
     (app.api as unknown as { chatAbort: typeof chatAbort }).chatAbort = chatAbort;
     const stop = await app.startTurn();
-    await act(async () => { fireEvent.click(stop); });
+    await act(async () => {
+      app.emitChatStream({ type: "assistant_round", streamId: 1, text: "Committed answer", stopReason: "end_turn", continuesForGuidance: true });
+      app.emitChatStream({ type: "guidance_injected", streamId: 1, text: "Steering prompt", steering: true, roundBoundary: true });
+      app.emitChatStream({ type: "text_delta", streamId: 1, text: "Interrupted continuation" });
+      fireEvent.click(stop);
+    });
     expect(chatAbort).toHaveBeenCalledTimes(1);
-    await act(async () => { app.emitChatStream({ type: "done", streamId: 1 }); });
+    await act(async () => { app.emitChatStream({ type: "done", streamId: 1, interrupted: true }); });
+    expect(app.container.textContent).toContain("Committed answer");
+    expect(app.container.querySelectorAll('[data-testid="assistant-interrupted-badge"]')).toHaveLength(1);
     expect(app.play).not.toHaveBeenCalled();
   });
 
   it("stays silent for a turn an interrupting send cut short, then hears the next turn", async () => {
     const app = await renderBackgroundApp();
     await app.startTurn();
+    const snapshot = await app.api.chatQueueInput.mock.results[0]?.value;
+    expect(snapshot).toMatchObject({ ok: true, snapshot: expect.any(Object) });
+    app.api.chatQueueInput.mockResolvedValueOnce(snapshot);
     await app.interrupt("new direction");
-    await waitFor(() => expect(app.api.chatSend).toHaveBeenCalledTimes(2));
+    expect(app.api.chatQueueInput).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "interrupt", draft: { text: "new direction" } }),
+      expect.objectContaining({ inputOrigin: "user-keyboard" }),
+    );
     await act(async () => { app.emitChatStream({ type: "done", streamId: 1 }); });
     expect(app.play).not.toHaveBeenCalled();
     await act(async () => {
+      app.emitChatStream({ type: "user_message", streamId: 2, text: "new direction", origin: "user-keyboard", hostSubmitted: true });
       app.emitChatStream({ type: "text_delta", streamId: 2, text: "new answer" });
       app.emitChatStream({ type: "done", streamId: 2 });
     });
+    expect(app.play.mock.calls).toEqual([["turnFinished"]]);
+  });
+
+  it("still hears a turn whose queue interrupt is refused", async () => {
+    const app = await renderBackgroundApp();
+    await app.startTurn();
+    app.api.chatQueueInput.mockResolvedValueOnce({ ok: false, error: "queue-blocked" });
+    await app.interrupt("unadmitted draft");
+    await act(async () => { app.emitChatStream({ type: "done", streamId: 1 }); });
     expect(app.play.mock.calls).toEqual([["turnFinished"]]);
   });
 
