@@ -2094,6 +2094,7 @@ export const en = {
   "composer.resourceMentionHint": "Enter attaches the resource · Esc closes",
   "composer.resourceMentionTemplateHint": "Enter opens the template form · Esc closes",
   "composer.resourceMentionTemplateBadge": "template",
+  "composer.inputLabel": "Message",
   "composer.resourceLimit": "At most {max} resources per message — send this one, then attach more.",
   "composer.resourceAttachFailed": "That resource could not be attached. The server may have disconnected.",
   "composer.resourceAttachBusy": "Still attaching the previous resource — try again in a moment.",

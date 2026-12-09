@@ -1,3 +1,5 @@
+import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
+import { BrokerOwnedSessionCleanupError } from "../../engine/conversation-loop.js";
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
 import { runRoutinePanelRequest } from "../../shared/routine-panel-request.js";
@@ -683,23 +685,31 @@ export function registerChatHandlers(deps: IpcDeps): void {
   };
 
   interface ChatGroupContext {
-    // Secondary-window groups are renderer-owned; the primary scope retains global ids.
-    owner: WebContents | null;
     rendererGroupId: string;
     loop: ConversationLoop;
     deps: IpcDeps;
     surfaceRuntime: ConversationSurfaceRuntime;
-    releasePublication?: () => void;
+    record?: ChatGroupRecord;
+    sender?: WebContents;
     commandPort: ConversationCommandPort;
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
-    unsubscribeStream: () => void;
   }
-  const groupContexts = new Map<string, ChatGroupContext>();
+  const lifecycle = deps.chatGroupLifecycle;
+  const runtimeOf = (record: ChatGroupRecord) => record.runtime as ChatGroupContext | undefined;
+  const isGroupActive = (group: ChatGroupContext) => !group.record || lifecycle?.isActive(group.record) === true;
+  const logRetirementError = (error: unknown) => log.warn({ err: error }, "chat group retirement failed");
   const isPrimaryGroup = (group: ChatGroupContext): boolean =>
     group.deps.chatGroupId === undefined || group.deps.chatGroupId === MAIN_CHAT_GROUP_ID;
-  const groupHolding = (sessionId: string): ChatGroupContext | undefined =>
-    [...groupContexts.values()].find((group) => group.loop.getSessionId() === sessionId);
+  const chatGroupRuntimes = (records: ChatGroupRecord[] | undefined) =>
+    [mainGroup, ...(records?.flatMap((record) => {
+      const runtime = runtimeOf(record);
+      return runtime ? [runtime] : [];
+    }) ?? [])];
+  const groupHolding = (sessionId: string) => chatGroupRuntimes(lifecycle?.held())
+    .find(({ loop }) => loop.getSessionId() === sessionId || loop.getSessionLoadTarget?.() === sessionId);
+  const activeGroupHolding = (sessionId: string) => chatGroupRuntimes(lifecycle?.active())
+    .find(({ loop }) => loop.getSessionId() === sessionId);
   // Primary frames follow the primary window, never the active window, whose tile ids may collide.
   const groupTargetContents = (owner: WebContents | null): WebContents | undefined => {
     if (owner) return owner.isDestroyed() ? undefined : owner;
@@ -707,15 +717,16 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (primary) return primary.webContents;
     return getMainWindows().length === 0 ? getMainWindow()?.webContents : undefined;
   };
-  const registerGroupApprovalOwner = (group: Pick<ChatGroupContext, "loop" | "owner">): void => {
-    const contents = groupTargetContents(group.owner);
+  const registerGroupApprovalOwner = (group: ChatGroupContext): void => {
+    if (!isGroupActive(group)) return;
+    const contents = groupTargetContents(group.sender ?? null);
     // Only the host's registered app window may own this group's approvals.
     const window = contents && mainWindowForContents(contents);
     updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: window?.webContents ?? null });
   };
   setSessionContentsLookup((sessionId) => {
-    const holder = groupHolding(sessionId);
-    return holder ? groupTargetContents(holder.owner) ?? null : null;
+    const holder = activeGroupHolding(sessionId);
+    return holder ? groupTargetContents(holder.sender ?? null) ?? null : null;
   });
   // A connected schedule's turn, through the host-submitted path goal revival uses. It runs only in a free tile (the main conversation
   // counts, with or without a window; an ask follows the approval gate's usual surface rules); a busy tile is skipped, never queued. The
@@ -725,7 +736,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     // The main conversation is a group too (registered before this waker), so this also finds a windowless main loop.
     const holder = groupHolding(sessionId);
     if (!holder) return { status: "not-open" };
-    if (holder.surfaceRuntime.activity.isBusy() || holder.loop.hasActiveTurn()) return { status: "busy" };
+    if (!isGroupActive(holder) || holder.surfaceRuntime.activity.isBusy() || holder.loop.hasActiveTurn()) return { status: "busy" };
     let needsApproval = false;
     const running = holder.surfaceRuntime.activity.tryTrackTurn(() => {
       const sink = holder.buildSink(holder.turns.allocateStreamId());
@@ -753,28 +764,60 @@ export function registerChatHandlers(deps: IpcDeps): void {
     isSecondaryMainWindowContents(sender) ? sender as WebContents : null;
   const chatGroupContext = (
     rendererGroupId: string,
-    owner: WebContents | null = null,
+    record?: ChatGroupRecord,
+    sender?: WebContents,
   ): ChatGroupContext => {
-    const chatGroupId = scopedGroupKey(owner, rendererGroupId);
-    const cached = groupContexts.get(chatGroupId);
-    if (cached) {
-      // Adopting a cached conversation attaches it to the current host surface,
-      // including a replacement primary window after the original one closes.
-      registerGroupApprovalOwner(cached);
-      return cached;
-    }
-    const isMain = chatGroupId === MAIN_CHAT_GROUP_ID;
-    // Unknown groups fail instead of falling back to another tile's loop.
-    if (!isMain && (!deps.resolveChatGroupLoop || !deps.releaseChatGroupLoop)) {
-      throw new Error("chat-groups-unavailable");
-    }
-    const loop = isMain ? conversationLoop : deps.resolveChatGroupLoop!(chatGroupId);
+    const chatGroupId = record?.label ?? MAIN_CHAT_GROUP_ID;
+    const isMain = record === undefined;
+    const loop = record ? record.loop : conversationLoop;
+    if (!loop) throw new Error("Chat group has no allocated loop");
     const groupDeps: IpcDeps = isMain ? deps : { ...deps, conversationLoop: loop, chatGroupId };
     // Only the primary group receives the runtime shared with external transports.
     const surfaceRuntime = isMain
       ? deps.conversationSurfaceRuntime ?? createConversationSurfaceRuntime()
       : createConversationSurfaceRuntime();
-    surfaceRuntime.activity.bindSessionTransitionGuard(
+    let unbindTransition: (() => void) | undefined;
+    const detach: (() => void)[] = [];
+    let releasePublication: (() => void) | undefined;
+    if (record) {
+      const activity = surfaceRuntime.activity;
+      record.seal = (reason) => {
+        activity.sealForRetirement();
+        for (const dispose of detach.splice(0)) dispose();
+        const cancellation = new Error(reason);
+        activity.abortActiveTurn(cancellation);
+        loop.abortCurrentTurn(cancellation);
+        updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+      };
+      let disposed = false;
+      record.cleanup = async () => {
+        const admission = await waitForAdmission(activity);
+        let transferred: BrokerOwnedSessionCleanupError | undefined;
+        try {
+          await admission.owner?.catch(() => undefined);
+          await waitForLoopTransition(loop);
+          await loop.runSessionTransition("chat-group-release", (lease) => loop.cleanupSession(lease));
+        } catch (error) {
+          if (!(error instanceof BrokerOwnedSessionCleanupError) || error.report.state !== "cleanup-unproven") throw error;
+          transferred = error;
+        } finally {
+          try {
+            if (!disposed) {
+              disposed = true;
+              releasePublication?.();
+              unbindTransition?.();
+            }
+          } finally {
+            admission.release();
+          }
+        }
+        if (transferred) {
+          lifecycle?.finalize(record);
+          throw transferred;
+        }
+      };
+    }
+    unbindTransition = surfaceRuntime.activity.bindSessionTransitionGuard(
       () => loop.isSessionTransitioning?.() ?? false,
       (notify) => loop.onSessionTransitionSettled?.(notify) ?? (() => undefined),
     );
@@ -789,28 +832,26 @@ export function registerChatHandlers(deps: IpcDeps): void {
       const labelled = payload && typeof payload === "object"
         ? { ...(payload as Record<string, unknown>), chatGroupId: rendererGroupId }
         : payload;
-      sendToWebContents(groupTargetContents(owner), channel, labelled, log);
+      if (!record || lifecycle?.isActive(record)) sendToWebContents(groupTargetContents(sender ?? null), channel, labelled, log);
     });
+    detach.push(unsubscribeStream);
     const buildGroupSink = (streamId?: number): ConversationStreamEventSink =>
       createPlatformConversationEventSink(surfaceRuntime.timeline, {
         conversationId: loop.getSessionId(),
         ...(streamId === undefined ? {} : { turnId: createPlatformTurnId(streamId) }),
       });
     const turns = createGroupTurns(loop, surfaceRuntime, buildGroupSink, groupDeps);
+    releasePublication = isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity);
     const context: ChatGroupContext = {
-      owner,
+      record, sender,
       rendererGroupId,
       loop,
       deps: groupDeps,
       surfaceRuntime,
-      releasePublication: isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity),
       commandPort,
       buildSink: buildGroupSink,
       turns,
-      unsubscribeStream,
     };
-    groupContexts.set(chatGroupId, context);
-    registerGroupApprovalOwner(context);
     // Goal revival belongs to the group's held session and starts only after its turn lease releases.
     if (deps.sessionGoalStore) {
       const revival = createSessionGoalRevival({
@@ -818,8 +859,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         currentSessionId: () => loop.getSessionId(),
         // Released groups cannot revive goals for conversations no longer on screen.
         isAttached: () => {
-          if (groupContexts.get(chatGroupId) !== context) return false;
-          return groupTargetContents(owner) !== undefined;
+          return isGroupActive(context) && groupTargetContents(sender ?? null) !== undefined;
         },
         isBusy: () => surfaceRuntime.activity.isBusy(),
         hasActiveTurn: () => loop.hasActiveTurn(),
@@ -836,19 +876,16 @@ export function registerChatHandlers(deps: IpcDeps): void {
           });
         },
       });
-      surfaceRuntime.activity.onIdle(revival.reviveIfDue);
+      detach.push(surfaceRuntime.activity.onIdle(revival.reviveIfDue));
       // Idle goal resume must explicitly start a turn; there is no prior turn to trigger revival.
-      deps.sessionGoalStore.onChange((sessionId) => {
+      detach.push(deps.sessionGoalStore.onChange((sessionId) => {
         if (sessionId === loop.getSessionId()) revival.reviveIfDue();
-      });
+      }));
     }
+    if (record) lifecycle?.activate(record, context);
+    registerGroupApprovalOwner(context);
     return context;
   };
-
-  // Build the primary group before exposing channels so injected runtimes are ready.
-  const mainGroup = chatGroupContext(MAIN_CHAT_GROUP_ID);
-  const conversationSurfaceRuntime = mainGroup.surfaceRuntime;
-  const buildSink = mainGroup.buildSink;
 
   // Require the preload-stamped group id; omission must not address the primary conversation.
   const isNativeGroupFrame = (event: IpcMainInvokeEvent): boolean => {
@@ -857,23 +894,104 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const window = mainWindowForContents(contents);
     return window !== null && !window.isDestroyed() && window.webContents === contents;
   };
-  const closedGroups = new WeakMap<WebContents, Set<string>>();
-  const groupOf = (event: IpcMainInvokeEvent, chatGroupId: unknown, channel: string): ChatGroupContext => {
+  const rendererDocuments = new WeakMap<WebContents, AbortController>();
+  const watchRendererLifetime = (contents: WebContents): AbortSignal => {
+    const known = rendererDocuments.get(contents);
+    if (known) return known.signal;
+    const document = new AbortController();
+    rendererDocuments.set(contents, document);
+    const invalidate = (reason: string) => {
+      const previous = rendererDocuments.get(contents);
+      if (!previous) return;
+      rendererDocuments.set(contents, new AbortController());
+      previous.abort();
+      lifecycle?.invalidate(previous.signal, reason, logRetirementError);
+    };
+    contents.on("did-navigate", () => invalidate("renderer reloaded"));
+    contents.on("did-fail-provisional-load", (_event, errorCode, _description, _url, isMainFrame) => {
+      if (isMainFrame && errorCode !== -3 /* ERR_ABORTED */) invalidate("renderer load failed");
+    });
+    contents.on("render-process-gone", () => invalidate("renderer process gone"));
+    contents.on("destroyed", () => invalidate("window closed"));
+    return document.signal;
+  };
+
+  const captureGroupAddress = (event: IpcMainInvokeEvent, chatGroupId: unknown, channel: string) => {
     if (!validateHostRendererSender(event) || !isNativeGroupFrame(event)) {
       auditUnauthorized(channel);
       throw new Error("unauthorized-frame");
     }
-    if (typeof chatGroupId !== "string" || !chatGroupId.trim()) {
-      throw new Error("chat-group-required");
-    }
+    if (typeof chatGroupId !== "string" || !chatGroupId.trim()) throw new Error("chat-group-required");
     const id = chatGroupId.trim();
-    const owner = ownerOf(event.sender);
-    if (closedGroups.get(event.sender)?.has(id) && !groupContexts.has(scopedGroupKey(owner, id))) {
-      throw new Error("chat-group-closed");
-    }
-    if (owner || id !== MAIN_CHAT_GROUP_ID) watchRendererLifetime(event.sender, owner);
-    return chatGroupContext(id, owner);
+    const sender = event.sender;
+    const frame = event.senderFrame;
+    const owner = ownerOf(sender);
+    const document = watchRendererLifetime(sender);
+    const label = scopedGroupKey(owner, id);
+    const isCurrent = () => !document.aborted && !sender.isDestroyed() && sender.mainFrame === frame;
+    return { id, sender, document, label, isCurrent };
   };
+
+  const resolveGroup = ({ id, sender, document, label, isCurrent }: ReturnType<typeof captureGroupAddress>) => {
+    if (!isCurrent()) throw new ChatGroupAddressError("chat-group-closed");
+    if (label === MAIN_CHAT_GROUP_ID) {
+      registerGroupApprovalOwner(mainGroup);
+      return mainGroup;
+    }
+    if (!lifecycle) throw new Error("chat-groups-unavailable");
+    const existing = lifecycle.lookup(document, id);
+    if (existing) {
+      const context = runtimeOf(existing);
+      if (!lifecycle.isActive(existing) || !context) throw new ChatGroupAddressError("chat-group-closed");
+      registerGroupApprovalOwner(context);
+      return context;
+    }
+    const record = lifecycle.reserve(document, id, label);
+    try {
+      return chatGroupContext(id, record, sender);
+    } catch (error) {
+      void lifecycle.retire(record, "chat group construction failed").catch(logRetirementError);
+      throw error;
+    }
+  };
+
+  const groupOf = (event: IpcMainInvokeEvent, chatGroupId: unknown, channel: string) =>
+    resolveGroup(captureGroupAddress(event, chatGroupId, channel));
+
+  const allocatingGroup = async <T,>(
+    event: IpcMainInvokeEvent, chatGroupId: unknown, channel: string, use: (group: ChatGroupContext, isCurrent: () => boolean) => T,
+  ) => {
+    const address = captureGroupAddress(event, chatGroupId, channel);
+    let group: ChatGroupContext;
+    try {
+      group = resolveGroup(address);
+    } catch (error) {
+      if (!(error instanceof ChatGroupAddressError) || error.code !== "chat-group-limit-reached") throw error;
+      await lifecycle?.reconcileCapacity(address.document);
+      group = resolveGroup(address);
+    }
+    return use(group, () => address.isCurrent() && isGroupActive(group));
+  };
+
+  const waitForAdmission = (activity: ConversationSurfaceRuntime["activity"]) => new Promise<NonNullable<ReturnType<typeof activity.beginRetirementAdmission>>>((resolve) => {
+    const attempt = () => {
+      const lease = activity.beginRetirementAdmission();
+      if (!lease) return;
+      unsubscribe();
+      resolve(lease);
+    };
+    const unsubscribe = activity.onIdle(attempt);
+    attempt();
+  });
+  const waitForLoopTransition = (loop: ConversationLoop) => new Promise<void>((resolve) => {
+    const settled = () => {
+      if (loop.isSessionTransitioning?.()) return;
+      unsubscribe();
+      resolve();
+    };
+    const unsubscribe = loop.onSessionTransitionSettled?.(settled) ?? (() => undefined);
+    settled();
+  });
 
   // Abort and await stopped work; interruption reasons name the host action.
   const quiesce = async (
@@ -893,60 +1011,10 @@ export function registerChatHandlers(deps: IpcDeps): void {
     }
   };
 
-  const retiringGroups = new Map<string, Promise<boolean>>();
-  const cleanupGroup = async (id: string, reason: string): Promise<boolean> => {
-    const context = groupContexts.get(id);
-    if (!context) return false;
-    const admission = context.surfaceRuntime.activity.beginSessionTransitionAdmission();
-    try {
-      await quiesce(context, reason, admission?.owner);
-      if (admission === null) throw new Error("conversation-activity:session-transition-in-progress");
-      await context.loop.runSessionTransition("chat-group-release", (lease) => context.loop.cleanupSession(lease));
-      return true;
-    } finally {
-      context.unsubscribeStream();
-      updateApprovalSurface({ kind: "release", sessionId: context.loop.getSessionId() });
-      groupContexts.delete(id);
-      context.releasePublication?.();
-      deps.releaseChatGroupLoop?.(id);
-      admission?.release();
-    }
-  };
-
-  const releaseGroup = (id: string, reason: string): Promise<boolean> => {
-    const retiring = retiringGroups.get(id);
-    if (retiring) return retiring;
-    const completion = cleanupGroup(id, reason).finally(() => { retiringGroups.delete(id); });
-    retiringGroups.set(id, completion);
-    deps.trackChatGroupRetirement?.(id, completion);
-    return completion;
-  };
-
-  // Document replacement releases non-primary groups before the renderer reuses its tile ids.
-  const watchedRenderers = new WeakSet<object>();
-  const watchRendererLifetime = (contents: WebContents, owner: WebContents | null): void => {
-    if (watchedRenderers.has(contents)) return;
-    watchedRenderers.add(contents);
-    // Release only this renderer's groups; the primary loop remains alive.
-    const releaseAll = (reason: string) => {
-      closedGroups.delete(contents);
-      for (const [id, context] of [...groupContexts.entries()]) {
-        if (id !== MAIN_CHAT_GROUP_ID && context.owner === owner) {
-          void releaseGroup(id, reason).catch((error: unknown) => {
-            log.warn("chat group release failed (%s): %s", id, (error as Error).message);
-          });
-        }
-      }
-    };
-    // Use committed main-frame changes; cancelled, in-page, and subframe navigation retain the owning document.
-    contents.on("did-navigate", () => releaseAll("renderer reload released the tile"));
-    contents.on("did-fail-provisional-load", (_event, errorCode, _description, _url, isMainFrame) => {
-      if (isMainFrame && errorCode !== -3 /* ERR_ABORTED */) releaseAll("renderer load failed; tile released");
-    });
-    contents.on("render-process-gone", () => releaseAll("renderer process gone; tile released"));
-    // Window closure releases its tiles before a later window reuses their ids.
-    contents.on("destroyed", () => releaseAll("window closed; tile released"));
-  };
+  // Build the primary group before exposing channels so injected runtimes are ready.
+  const mainGroup = chatGroupContext(MAIN_CHAT_GROUP_ID);
+  const conversationSurfaceRuntime = mainGroup.surfaceRuntime;
+  const buildSink = mainGroup.buildSink;
 
   // Closing a tile releases its loop and leases to prevent hidden live conversations.
   ipcMain.handle(CHANNELS.chat.groupRelease, async (e, chatGroupId?: unknown) => {
@@ -972,12 +1040,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
         admission.release();
       }
     }
-    // An in-flight effect from a removed tile must not allocate its loop again after cleanup.
-    watchRendererLifetime(e.sender, owner);
-    const closed = closedGroups.get(e.sender) ?? new Set<string>();
-    closed.add(rendererId);
-    closedGroups.set(e.sender, closed);
-    return { ok: true, released: await releaseGroup(id, "tile closed") };
+    const document = watchRendererLifetime(e.sender);
+    if (!lifecycle) throw new Error("chat-groups-unavailable");
+    return { ok: true, released: await lifecycle.release(document, rendererId, id, "tile closed") };
   });
 
   ipcMain.handle(CHANNELS.chat.hasProvider, async (e, chatGroupId?: unknown) => {
@@ -1255,40 +1320,32 @@ export function registerChatHandlers(deps: IpcDeps): void {
       preserveResumeTarget = options.preserveResumeTarget;
     }
     const parsed = resolveChatNewProjectPayload(rawProject, defaultWorkspaceProject().projectRoot);
-    let group: ChatGroupContext;
     try {
-      group = groupOf(e, chatGroupId, CHANNELS.chat.new);
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== "chat-group-limit-reached") throw error;
-      await deps.waitForChatGroupCapacity?.();
-      try {
-        group = groupOf(e, chatGroupId, CHANNELS.chat.new);
-      } catch (retryError) {
-        if (retryError instanceof Error && retryError.message === "chat-group-limit-reached") {
-          return { ok: false as const, error: "chat-group-limit-reached" };
-        }
-        throw retryError;
-      }
-    }
-    const conversationLoop = group.loop;
-    const mutation = group.turns.trackSessionMutation(async () => {
-      const resolved = resolveAuthorizedWorkspaceProject(parsed.projectRoot, parsed.projectName);
-      if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
-      const { project } = resolved;
-      await conversationLoop.newConversation("main", project);
-      registerGroupApprovalOwner(group);
-      // Persist project identity only for explicit selections; default-directory access is not a project label.
-      if (!project.isDefault && (project.projectRoot || project.projectName)) {
-        await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
-          sessionKind: "main",
-          ...(project.projectRoot ? { projectRoot: project.projectRoot } : {}),
-          ...(project.projectName ? { projectName: project.projectName } : {}),
+      return await allocatingGroup(e, chatGroupId, CHANNELS.chat.new, (group) => {
+        const conversationLoop = group.loop;
+        const mutation = group.turns.trackSessionMutation(async () => {
+          const resolved = resolveAuthorizedWorkspaceProject(parsed.projectRoot, parsed.projectName);
+          if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
+          const { project } = resolved;
+          await conversationLoop.newConversation("main", project);
+          registerGroupApprovalOwner(group);
+          // Persist project identity only for explicit selections; default-directory access is not a project label.
+          if (!project.isDefault && (project.projectRoot || project.projectName)) {
+            await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
+              sessionKind: "main",
+              ...(project.projectRoot ? { projectRoot: project.projectRoot } : {}),
+              ...(project.projectName ? { projectName: project.projectName } : {}),
+            });
+          }
+          if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
+          return { ok: true as const };
         });
-      }
-      if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
-      return { ok: true as const };
-    });
-    return mutation ?? { ok: false as const, error: STREAMING_ACTIVE };
+        return mutation ?? { ok: false as const, error: STREAMING_ACTIVE };
+      });
+    } catch (error) {
+      if (error instanceof ChatGroupAddressError) return { ok: false as const, error: error.code };
+      throw error;
+    }
   });
   ipcMain.handle(CHANNELS.chat.sessions, (e, opts?: Partial<Record<keyof SessionListQuery, unknown>>) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessions)) return { current: conversationLoop.getSessionId(), sessions: [] };
@@ -1343,7 +1400,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
       return {
         ok: false, compacted: false, compactedAt: null, removedMessageCount: 0,
         error: SESSION_OPEN_IN_OTHER_GROUP,
-        ...(holder.owner === ownerOf(e.sender) ? { holderChatGroupId: holder.rendererGroupId } : {}),
+        ...(isGroupActive(holder) && groupTargetContents(holder.sender ?? null) === e.sender
+          && (!holder.record || holder.record.document === watchRendererLifetime(e.sender))
+          ? { holderChatGroupId: holder.rendererGroupId } : {}),
       };
     }
     const mutation = group.turns.trackSessionMutation(async () => {
@@ -1364,10 +1423,17 @@ export function registerChatHandlers(deps: IpcDeps): void {
       error: STREAMING_ACTIVE,
     };
   });
-  ipcMain.handle(CHANNELS.chat.getHistory, (e, chatGroupId?: unknown): LiveChatHistoryReply => {
+  ipcMain.handle(CHANNELS.chat.getHistory, async (e, chatGroupId?: unknown): Promise<LiveChatHistoryReply> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.getHistory)) return { ...UNAUTHORIZED_FRAME, ok: false };
     if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.getHistory); return { ...UNAUTHORIZED_FRAME, ok: false }; }
-    return handleChatGetHistory(groupOf(e, chatGroupId, CHANNELS.chat.getHistory).deps);
+    try {
+      const { history, isCurrent } = await allocatingGroup(e, chatGroupId, CHANNELS.chat.getHistory,
+        (group, isCurrent) => ({ history: handleChatGetHistory(group.deps), isCurrent }));
+      return isCurrent() ? history : { ok: false, error: "chat-group-closed" };
+    } catch (error) {
+      if (error instanceof ChatGroupAddressError) return { ok: false, error: error.code };
+      throw error;
+    }
   });
 
   ipcMain.handle(CHANNELS.chat.mainActiveState, (e) => {
@@ -1444,11 +1510,11 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (!turnId) return { ok: false, error: "turn-review-unavailable" };
     const cwd = loop.getSessionExecutionCwd();
     const extraAllowedDirectories = [...loop.getTurnAdditionalDirectories()];
-    const groupKey = scopedGroupKey(group.owner, group.rendererGroupId);
+
     let contextChanged = false;
     const isCurrent = (): boolean => {
       const currentExtraAllowedDirectories = loop.getTurnAdditionalDirectories();
-      return groupContexts.get(groupKey) === group
+      return isGroupActive(group)
         && !group.surfaceRuntime.activity.isBusy()
         && loop.getSessionId() === expectedSessionId
         && loop.getSessionEpoch() === sessionEpoch
@@ -1750,8 +1816,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const holder = metadata ? groupHolding(sessionId) : undefined;
     const projectRoot = metadata?.projectRoot ?? holder?.loop.getSessionProjectRoot();
     const archiveAuthority = projectRoot && !metadata?.archivedAt
-      && (!holder || (!holder.loop.hasActiveTurn() && !holder.surfaceRuntime.activity.isBusy()
-        && groupTargetContents(holder.owner) === e.sender))
+      && (!holder || (isGroupActive(holder) && !holder.loop.hasActiveTurn() && !holder.surfaceRuntime.activity.isBusy()
+        && groupTargetContents(holder.sender ?? null) === e.sender))
       && isAttendedSkillMemoryOwner(e) && securitySettingsGestures.consume(e.sender, {
         channel: CHANNELS.chat.sessionUpdate,
         payload: { sessionId, archived: true },
@@ -2151,8 +2217,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     ) {
       return { ok: false, error: "invalid-args" };
     }
-    const holder = groupHolding(sessionId);
-    const loggedSessionId = holder && isNativeGroupFrame(e) && groupTargetContents(holder.owner) === e.sender
+    const holder = activeGroupHolding(sessionId);
+    const loggedSessionId = holder && isNativeGroupFrame(e) && groupTargetContents(holder.sender ?? null) === e.sender
       ? permissionLogId(holder.loop.getSessionId(), "session")
       : permissionLogId(sessionId);
     logPermissionEvent("chat_feedback", { sessionId: loggedSessionId, messageIndex, rating }, "warn");

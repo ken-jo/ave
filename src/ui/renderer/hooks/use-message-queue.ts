@@ -83,6 +83,7 @@ export interface UseMessageQueueParams {
    * model — see {@link ./use-approval-sentence.js}. Both submit gestures route
    * through it, so ⌘⏎ cannot slip past what Enter honours.
    */
+  isSubmitLocked?: () => boolean;
   interceptSubmit?: (text: string) => boolean;
   /** Pause chat submission while still accepting local composer commands from the interceptor. */
   chatSubmitBlocked?: boolean;
@@ -112,6 +113,7 @@ export function useMessageQueue({
   onAsk,
   guide,
   onAbort,
+  isSubmitLocked,
   interceptSubmit,
   chatSubmitBlocked = false,
   isCurrentTurnEvent,
@@ -199,7 +201,7 @@ export function useMessageQueue({
     composerItemId?: string;
   } = {}) {
     // Every automatic drain (done, guide retry, continuation) waits for the hold; the release effect owes it.
-    if (!intent && chatSubmitBlockedRef.current) {
+    if (!intent && (isSubmitLocked?.() || chatSubmitBlockedRef.current)) {
       heldDrainRef.current = true;
       return;
     }
@@ -270,7 +272,7 @@ export function useMessageQueue({
           lastDeliveryAccepted = true;
           first = false;
           if (queueDeliveryEpochRef.current !== deliveryEpoch) return;
-          if (chatSubmitBlockedRef.current) {
+          if (isSubmitLocked?.() || chatSubmitBlockedRef.current) {
             heldDrainRef.current = true;
             return;
           }
@@ -286,12 +288,12 @@ export function useMessageQueue({
     // Claim only this source group; later groups stay queued until their own send starts.
     if (deferSend) queueMicrotask(() => { void send(); });
     else void send();
-  }, [messageQueueStore, onAsk, startQueueTurn]);
+  }, [isSubmitLocked, messageQueueStore, onAsk, startQueueTurn]);
 
   /** Keep rows until guide acceptance; serialize flushes and stop retrying refusals until turn end, when queued text can
    * drain as a fresh turn. */
   const flushQueueViaGuide = useCallback(function flushQueueViaGuide(itemIds?: ReadonlySet<string>) {
-    if (!guide || queueAutoInflightRef.current || chatSubmitBlockedRef.current) return;
+    if (!guide || queueAutoInflightRef.current || isSubmitLocked?.() || chatSubmitBlockedRef.current) return;
     if (guideFlushInflightRef.current || guideFlushBlockedRef.current) return;
     const batchIds = itemIds ?? new Set(messageQueueStore.getPending().map((item) => item.id));
     const reservation = messageQueueStore.reservePending(batchIds);
@@ -348,7 +350,7 @@ export function useMessageQueue({
         }
       }
     })();
-  }, [messageQueueStore, guide, t, drainPendingQueue]);
+  }, [messageQueueStore, guide, t, drainPendingQueue, isSubmitLocked]);
 
   useEffect(() => {
     const unsub = subscribeStream((ev) => {
@@ -422,17 +424,18 @@ export function useMessageQueue({
   // Do not drain on transient streaming=false; use real brake points or explicit user injection. An empty queue leaves
   // Escape as abort only.
   const flushQueueAsUserMessage = useCallback(() => {
-    if (messageQueueStore.getPending().length === 0) {
+    if (isSubmitLocked?.() || messageQueueStore.getPending().length === 0) {
       void onAbort();
       return;
     }
     if (chatSubmitBlocked) return;
     drainPendingQueue({ deferSend: false, intent: captureComposerKeyboardIntent() });
-  }, [messageQueueStore, onAbort, drainPendingQueue, chatSubmitBlocked]);
+  }, [messageQueueStore, onAbort, drainPendingQueue, chatSubmitBlocked, isSubmitLocked]);
 
   // composer Enter morph — busy = queue.add, idle = onAsk 직행. ⌘⏎ = 즉시 주입 (LLM abort + 큐 selected + 현재 입력).
   const handleComposerSend = useCallback(
     (intent: UserKeyboardIntentSnapshot) => {
+      if (isSubmitLocked?.()) return;
       const text = question;
       if (text.trim().length === 0 && attachments.length === 0) return;
       if (appSource === undefined && interceptSubmit?.(text)) {
@@ -463,11 +466,12 @@ export function useMessageQueue({
     },
     [
       question, appSource, attachments, streaming, messageQueueStore, onAsk,
-      setQuestion, setAttachments, interceptSubmit, chatSubmitBlocked, startQueueTurn,
+      setQuestion, setAttachments, interceptSubmit, chatSubmitBlocked, isSubmitLocked, startQueueTurn,
     ],
   );
 
   const handleImmediateInject = useCallback(() => {
+    if (isSubmitLocked?.()) return;
     const text = question.trim();
     if (appSource === undefined && !messageQueueStore.getPending().some((item) => item.selected && item.appSource !== undefined) && interceptSubmit?.(text)) {
       setQuestion("");
@@ -501,13 +505,14 @@ export function useMessageQueue({
     const itemIds = new Set([...selected.map((item) => item.id), ...(composerItem ? [composerItem.id] : [])]);
     setQuestion("");
     drainPendingQueue({ deferSend: false, itemIds, intent: captureComposerKeyboardIntent(), composerItemId: composerItem?.id });
-  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, drainPendingQueue, startQueueTurn, onAsk, chatSubmitBlocked]);
+  }, [question, appSource, messageQueueStore, setQuestion, interceptSubmit, drainPendingQueue, startQueueTurn, onAsk, chatSubmitBlocked, isSubmitLocked]);
 
   // Queue delivery waits like draft submit while a turn-parking approval is pending.
   const handleMessageQueueSendNow = useCallback((item: MessageQueueItem) => {
+    if (isSubmitLocked?.()) return;
     if (chatSubmitBlocked) return;
     drainPendingQueue({ deferSend: false, itemIds: new Set([item.id]), intent: captureComposerKeyboardIntent() });
-  }, [drainPendingQueue, chatSubmitBlocked]);
+  }, [drainPendingQueue, chatSubmitBlocked, isSubmitLocked]);
 
   // ESC 우선순위
   //   1. 모달 (Radix Dialog [data-state="open"]) → 모달이 가로챔 (defensive)

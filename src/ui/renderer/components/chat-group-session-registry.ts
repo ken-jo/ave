@@ -40,10 +40,14 @@ export type NewChatOpening = {
 };
 
 export interface NewChatOptions {
-  reuse?: boolean;
-  onBusy?: () => Promise<boolean>;
-  onRefused?: (error: string, retry?: () => void) => void;
-  onVerified?: () => void;
+  preserveResumeTarget?: boolean;
+  repair?: boolean;
+  acceptsDraft?: boolean;
+  isCurrent?: () => boolean;
+  onUnavailable?: () => void;
+  onRefused?: (error: string, retry?: () => Promise<boolean>) => void;
+  onBindingRead?: (sessionId: string) => void;
+  onVerified?: (sessionId: string) => void;
 }
 
 export interface ChatGroupSessionHandle {
@@ -121,7 +125,9 @@ export interface ChatGroupSessionHandle {
    * refused `chatNew` (the tile has said why). The tile then still shows
    * what its loop still holds.
    */
-  hasUnsentInput?: (includeDraft: boolean) => boolean;
+  hasUnsentInput?: () => boolean;
+  hasActiveComposition?: () => boolean;
+  composerTextarea?: () => HTMLTextAreaElement | null;
   startNewChat: (
     project?: { projectRoot?: string; projectName?: string },
     opening?: NewChatOpening,
@@ -590,7 +596,9 @@ export class ChatGroupSessionRegistry {
       offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),
       appendSystemEntry: (message: string) => live()?.appendSystemEntry(message),
-      hasUnsentInput: (includeDraft: boolean) => live()?.hasUnsentInput?.(includeDraft) ?? true,
+      hasUnsentInput: () => live()?.hasUnsentInput?.() ?? true,
+      hasActiveComposition: () => live()?.hasActiveComposition?.() ?? false,
+      composerTextarea: () => live()?.composerTextarea?.() ?? null,
       startNewChat: async (...args: Parameters<ChatGroupSessionHandle["startNewChat"]>) =>
         await live()?.startNewChat(...args) ?? false,
     });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../../shared/mcp-resource-bounds.js";
-import { ConversationLoop } from "../../conversation-loop.js";
+import { BrokerOwnedSessionCleanupError, ConversationLoop } from "../../conversation-loop.js";
 import type {
   LLMProvider,
   StreamEvent,
@@ -370,7 +370,9 @@ describe("RequestAnchor and rationale provenance host wiring", () => {
         outcomes: [],
       });
     try {
-      await expect(loop.cleanupSession()).rejects.toThrow("workload-broker:session-cleanup-unproven");
+      const cleanup = loop.cleanupSession();
+      await expect(cleanup).rejects.toBeInstanceOf(BrokerOwnedSessionCleanupError);
+      await expect(cleanup).rejects.toMatchObject({ report: { sessionId, state: "cleanup-unproven" } });
       expect(closeRationaleSession).toHaveBeenCalledWith(sessionId);
     } finally {
       settle.mockRestore();

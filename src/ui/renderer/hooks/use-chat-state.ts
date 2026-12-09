@@ -76,7 +76,13 @@ export function useChatState(
   onProviderFallback: (message: string) => void,
 ) {
   const [entries, setEntries] = useState<ChatEntry[]>([]);
-  const [streaming, setStreaming] = useState(false);
+  const [streaming, updateStreaming] = useState(false);
+  const streamingRef = useRef(false);
+  const isStreaming = useCallback(() => streamingRef.current, []);
+  const setStreaming = useCallback((active: boolean) => {
+    streamingRef.current = active;
+    updateStreaming(active);
+  }, []);
   /** True while a pre-turn auto-compact is running. */
   const [isCompacting, setIsCompacting] = useState(false);
   /** Retain compact triggerSource until notice/done so force-recover overrides can be labeled. */
@@ -549,7 +555,7 @@ export function useChatState(
     }
     setStreaming(true);
     return requestId;
-  }, []);
+  }, [setStreaming]);
 
   const finishStreamingRequest = useCallback((requestId: number) => {
     const match = streamingRequestRef.current === requestId;
@@ -564,7 +570,7 @@ export function useChatState(
     if (match) {
       setStreaming(false);
     }
-  }, []);
+  }, [setStreaming]);
 
   /** Only mark the current tail turn interrupted; the abort initiator supplies the live badge and persisted metadata restores
    * it after reload. */
@@ -843,6 +849,7 @@ export function useChatState(
   return {
     entries,
     streaming,
+    isStreaming,
     setStreaming,
     isCompacting,
     compactTriggerSource,

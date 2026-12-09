@@ -47,7 +47,7 @@ import { useComposerDraft } from "../hooks/use-composer-draft.js";
 import { formatAppMessageEnvelope } from "../../../shared/mcp-app-message-source.js";
 import { useSendMessage, type HandleAskRefFn } from "../hooks/use-send-message.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
-import { useStatusNotices } from "../hooks/use-status-bar.js";
+import { useStatusNotices, type ToastItem } from "../hooks/use-status-bar.js";
 import { DEFAULT_TOAST_TTL_MS } from "../constants.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { buildChatGroupActions } from "./PaneFrame.js";
@@ -193,7 +193,10 @@ export interface ChatGroupSessionProps {
   createdChat?: CreatedChat;
   newChatDeparturePending?: boolean;
   newChatNotice?: React.ComponentProps<typeof ChatView>["newChatNotice"];
-  onNewChatFocused?: () => string;
+  isNewChatDepartureLocked?: (groupId: string) => boolean;
+  newChatFocus?: {
+    sessionId: string; canFocus: () => boolean; onFocused: () => void; onUnavailable: () => void;
+  };
   revealMessage?: ChatMessageRevealRequest | null;
   onMessageRevealHandled?: (nonce: number) => void;
   chatGroupId: string;
@@ -258,7 +261,7 @@ export interface ChatGroupSessionProps {
  */
 export function ChatGroupSession({
   chatGroupId, api: windowApi, registry, env, children, panelOpen, focused, hidden,
-  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, onNewChatFocused, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
+  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
 }: ChatGroupSessionProps) {
   const { t } = useTranslation();
 
@@ -272,10 +275,18 @@ export function ChatGroupSession({
     [freshSource],
   );
   const onProjectError = env.onProjectError;
-  const reportChatNewRefused = useCallback(
-    (error: string) => onProjectError?.("new-chat", error),
-    [onProjectError],
-  );
+  const [bindingNotice, setBindingNotice] = useState<ToastItem | null>(null);
+  const reportChatNewRefused = useCallback((error: string, retry?: () => void) => {
+    if (!retry) {
+      onProjectError?.("new-chat", error);
+      return;
+    }
+    setBindingNotice({
+      id: "chat-binding-refusal", severity: "error", expiresAt: Infinity,
+      message: formatIpcError(error, undefined),
+      action: { label: t("app.newChatRetryVerification"), run: () => { setBindingNotice(null); retry(); } },
+    });
+  }, [onProjectError, t]);
 
   // The tile's conversation, readable by the sub-agent frame filter before useCurrentSession (below) has run this render.
   const currentSessionIdRef = useRef("");
@@ -358,7 +369,7 @@ export function ChatGroupSession({
   }, [upsertTileNotice]);
 
   const {
-    entries, streaming, isCompacting, compactTriggerSource, isRecoveryExhausted,
+    entries, streaming, isStreaming, isCompacting, compactTriggerSource, isRecoveryExhausted,
     beginStreamingRequest, finishStreamingRequest, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
     editingEntryIdx, setEditingEntryIdx, editBusy,
     handleEditSave, handleRetryEffort, handleContinueFromLastUser,
@@ -381,7 +392,13 @@ export function ChatGroupSession({
   const question = composerDraft.text;
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [queueStore] = useState(() => new MessageQueueStore());
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, updateAttachments] = useState<Attachment[]>([]);
+  const attachmentsRef = useRef(attachments);
+  const setAttachments = useCallback<React.Dispatch<React.SetStateAction<Attachment[]>>>((update) => {
+    const next = typeof update === "function" ? update(attachmentsRef.current) : update;
+    attachmentsRef.current = next;
+    updateAttachments(next);
+  }, []);
   const pendingAttachments = useRef(0);
   const attachmentNCounter = useRef(0);
 
@@ -393,7 +410,7 @@ export function ChatGroupSession({
 
   const {
     currentSessionId, currentSessionKind, currentSessionTitle: storedSessionTitle, currentSessionProject,
-    sessionChangePending, isSessionChangePending, invalidateSession, runSessionChange, reconcileHeldSession, getAppliedSessionId,
+    sessionChangePending, isSessionChangePending, invalidateSession, runSessionChange, reconcileHeldSession, getAppliedSessionId, getSessionReadToken,
     handleLoadSession: sessionLoad, handleFork: sessionFork,
   } = useCurrentSession(api, {
     applyInitialSession,
@@ -443,7 +460,7 @@ export function ChatGroupSession({
     if (scope.sessionId === currentSessionId) return;
     scope.sessionId = currentSessionId;
     setAttachments([]);
-  }, [currentSessionId]);
+  }, [currentSessionId, setAttachments]);
 
   // The typed text follows the same rule, but is not thrown away: it is parked
   // under the conversation it was written for and handed back when that
@@ -509,16 +526,38 @@ export function ChatGroupSession({
     restoreDraft();
   }, [currentSessionId]);
   const composerRef = useRef<ComposerHandle | null>(null);
-  // Apply the incoming draft after this session's own draft has been restored.
+  const resetInputRef = useRef<"sealed" | "draft" | null>(null);
+  const stagedAppDraftRef = useRef<{ text: string; source?: string } | null>(null);
+  const isInputLocked = useCallback(() => resetInputRef.current === "sealed"
+    || (resetInputRef.current !== "draft" && isNewChatDepartureLocked?.(chatGroupId) === true),
+  [chatGroupId, isNewChatDepartureLocked]);
+  const isSubmitLocked = useCallback(() => isInputLocked() || isSessionChangePending(), [isInputLocked, isSessionChangePending]);
+  const mountedRef = useRef(false);
   useLayoutEffect(() => {
-    if (!onNewChatFocused || !focused || hidden || sessionChangePending || newChatDeparturePending) return;
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const trackStaging = useCallback(async <T,>(stage: (canCommit: () => boolean) => Promise<T>): Promise<T> => {
+    const sessionId = getAppliedSessionId();
+    ++pendingAttachments.current;
+    try {
+      return await stage(() => mountedRef.current && sessionId === getAppliedSessionId());
+    } finally {
+      --pendingAttachments.current;
+    }
+  }, [getAppliedSessionId]);
+  useLayoutEffect(() => {
+    if (!newChatFocus) return;
     const textarea = composerRef.current?.textarea();
-    if (!textarea || textarea.disabled) return;
+    if (!focused || hidden || sessionChangePending || currentSessionId !== newChatFocus.sessionId
+      || !textarea || textarea.disabled || !newChatFocus.canFocus()) {
+      newChatFocus.onUnavailable();
+      return;
+    }
     textarea.focus({ preventScroll: true });
-    if (textarea.ownerDocument.activeElement !== textarea) return;
-    const draft = onNewChatFocused();
-    if (draft) setQuestion((current) => withOpeningText(current, draft));
-  }, [focused, hidden, newChatDeparturePending, onNewChatFocused, sessionChangePending, setQuestion]);
+    if (textarea.ownerDocument.activeElement === textarea) newChatFocus.onFocused();
+    else newChatFocus.onUnavailable();
+  }, [currentSessionId, focused, hidden, newChatFocus, sessionChangePending]);
   useEffect(() => () => {
     const sessionId = draftSessionIdRef.current;
     if (sessionId !== null) parkComposerDraft(sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
@@ -575,8 +614,8 @@ export function ChatGroupSession({
     unmarkLastAssistantInterrupted();
   }, [turnSignalTracker, unmarkLastAssistantInterrupted]);
   const canSend = useCallback(
-    () => !newChatDeparturePending && currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
-    [currentSessionId, isSessionChangePending, newChatDeparturePending],
+    () => Boolean(currentSessionId) && !isInputLocked() && currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
+    [currentSessionId, isSessionChangePending, isInputLocked],
   );
   const { handleAsk: sendMessage } = useSendMessage({
     api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey: env.checkApiKey, composeOutgoing,
@@ -768,28 +807,44 @@ export function ChatGroupSession({
       setAcceptsPendingDraft(false);
     }
   }, [sessionChangePending]);
-  const hasUnsentInput = useCallback((includeDraft: boolean) => pendingAttachments.current > 0 || attachments.length > 0 || queueStore.size() > 0
-    || (includeDraft && !isComposerDraftEmpty(composerDraftRef.current)), [attachments, queueStore, composerDraftRef]);
+  const hasActiveComposition = useCallback(() => composerRef.current?.isComposing?.() ?? false, []);
+  const hasUnsentInput = useCallback(() => pendingAttachments.current > 0 || attachmentsRef.current.length > 0
+    || queueStore.size() > 0 || hasActiveComposition() || !isComposerDraftEmpty(composerDraftRef.current),
+  [composerDraftRef, hasActiveComposition, queueStore]);
   const startNewChat = useCallback(
     async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, options?: NewChatOptions) => {
-      if (newChatPendingRef.current) return false;
-      if (retryVerificationRef.current && isSessionChangePending()) return retryVerificationRef.current();
-      if (streaming) return options?.onBusy?.() ?? false;
-      if (options?.reuse && hasUnsentInput(true)) {
-        options.onRefused?.("chat-group-limit-reached");
+      if (newChatPendingRef.current || isStreaming() || (!options?.repair
+        && (!getAppliedSessionId() || isSessionChangePending() || hasUnsentInput()))) {
+        options?.onUnavailable?.();
         return false;
       }
+      resetInputRef.current = "sealed";
       newChatPendingRef.current = true;
-      const carryDraft = !isSessionChangePending() && !(opening && "insertion" in opening)
-        && (entries.length === 0 || isComposerDraftEmpty(composerDraftRef.current));
-      setAcceptsPendingDraft(carryDraft);
+      const carryDraft = (options?.acceptsDraft === true
+        || (options?.repair === true && (entries.length === 0 || isComposerDraftEmpty(composerDraftRef.current))))
+        && !(opening && "insertion" in opening);
+      const isCurrent = () => mountedRef.current && (options?.isCurrent?.() ?? true);
+      const settleStagedAppDraft = (previous: string, next?: string) => {
+        const staged = stagedAppDraftRef.current;
+        stagedAppDraftRef.current = null;
+        if (!staged) return;
+        if (next && next !== previous) {
+          parkComposerDraft(previous, staged.text, staged.source);
+        } else if (staged.source) stageAppMessage(staged.text, staged.source);
+        else setQuestion(staged.text);
+      };
       const refused = options?.onRefused ?? reportChatNewRefused;
-      let previous: string;
+      const previous = getAppliedSessionId();
+      let verifiedSession: string | undefined;
+      let failedReadToken: number;
       const verify = () => reconcileHeldSession((loaded) => {
         clearForNewChat();
         if (loaded.length > 0) applyLoadedSession(loaded);
       }, (sessionId) => {
+        verifiedSession = sessionId;
+        options?.onBindingRead?.(sessionId);
         if (carryDraft) draftCarryFromRef.current = previous;
+        if (!isCurrent()) return;
         if (opening && "insertion" in opening) {
           setNewChatInsertion({ sessionId, insertion: opening.insertion });
         } else if (opening) {
@@ -802,68 +857,87 @@ export function ChatGroupSession({
       const finish = (started: boolean) => {
         if (started) {
           retryVerificationRef.current = null;
+          resetInputRef.current = null;
+          settleStagedAppDraft(previous, verifiedSession);
           setAcceptsPendingDraft(false);
-          options?.onVerified?.();
+          if (isCurrent() && verifiedSession) options?.onVerified?.(verifiedSession);
           void env.refreshSessions();
         }
         return started;
       };
       const retryVerification = async () => {
-        if (newChatPendingRef.current || !isSessionChangePending() || retryVerificationRef.current !== retryVerification) return false;
+        if (!isCurrent() || newChatPendingRef.current || !isSessionChangePending()
+          || retryVerificationRef.current !== retryVerification || getSessionReadToken() !== failedReadToken) return false;
         newChatPendingRef.current = true;
         try {
           const verified = await runSessionChange(verifyWithRetry);
-          if (!verified) refused("new-chat-verification-failed", () => { void retryVerification(); });
+          if (!verified) {
+            failedReadToken = getSessionReadToken();
+            refused("new-chat-verification-failed", retryVerification);
+          }
           return finish(verified);
         } finally {
           newChatPendingRef.current = false;
         }
       };
       try {
-        let refusedWhileBusy = false;
         const started = await runSessionChange(async () => {
-          previous = getAppliedSessionId();
+          if (!isCurrent()) return false;
           let created: Awaited<ReturnType<typeof api.chatNew>>;
           try {
-            created = options?.reuse ? await api.chatNew(project, { preserveResumeTarget: true }) : await api.chatNew(project);
+            created = options?.preserveResumeTarget ? await api.chatNew(project, { preserveResumeTarget: true }) : await api.chatNew(project);
           } catch {
             invalidateSession();
-            const restored = await reconcileHeldSession(applyLoadedSession);
+            const restored = await reconcileHeldSession(applyLoadedSession, options?.onBindingRead);
+            settleStagedAppDraft(previous, restored ?? undefined);
             if (restored !== null) {
               refused("session-mismatch");
               return false;
             }
             // A lost reply can leave the destination on its old or its new session.
             const retryBinding = async () => {
-              const verified = await runSessionChange(async () => (await reconcileHeldSession(applyLoadedSession)) !== null);
+              if (!isCurrent() || retryVerificationRef.current !== retryBinding || getSessionReadToken() !== failedReadToken) return false;
+              const verified = await runSessionChange(async () => (await reconcileHeldSession(applyLoadedSession, options?.onBindingRead)) !== null);
               if (verified) retryVerificationRef.current = null;
-              else refused("new-chat-verification-failed", () => { void retryBinding(); });
+              else {
+                failedReadToken = getSessionReadToken();
+                refused("new-chat-verification-failed", retryBinding);
+              }
               return false;
             };
+            failedReadToken = getSessionReadToken();
             retryVerificationRef.current = retryBinding;
-            refused("new-chat-verification-failed", () => { void retryBinding(); });
+            refused("new-chat-verification-failed", retryBinding);
             return false;
           }
           if (!created.ok) {
-            if (created.error === "streaming-active" && options?.onBusy) refusedWhileBusy = true;
+            if (created.error === "streaming-active" && options?.onUnavailable) options.onUnavailable();
             else refused(created.error);
             return false;
           }
           invalidateSession();
+          if (carryDraft && isCurrent()) {
+            resetInputRef.current = "draft";
+            setAcceptsPendingDraft(true);
+          }
           if (await verifyWithRetry()) return true;
+          failedReadToken = getSessionReadToken();
           retryVerificationRef.current = retryVerification;
-          refused("new-chat-verification-failed", () => { void retryVerification(); });
+          refused("new-chat-verification-failed", retryVerification);
           return false;
         });
-        if (refusedWhileBusy && options?.onBusy) return options.onBusy();
         return finish(started);
       } finally {
         newChatPendingRef.current = false;
-        if (!retryVerificationRef.current) setAcceptsPendingDraft(false);
+        resetInputRef.current = retryVerificationRef.current && carryDraft ? "draft" : null;
+        if (!retryVerificationRef.current) {
+          settleStagedAppDraft(previous, verifiedSession);
+          setAcceptsPendingDraft(false);
+        }
       }
     },
-    [api, streaming, entries.length, isSessionChangePending, runSessionChange, invalidateSession, reconcileHeldSession, getAppliedSessionId,
-      applyLoadedSession, clearForNewChat, env, reportChatNewRefused, hasUnsentInput, composerDraftRef],
+    [api, isStreaming, entries.length, composerDraftRef, isSessionChangePending, runSessionChange, invalidateSession, reconcileHeldSession, getAppliedSessionId, getSessionReadToken,
+      applyLoadedSession, clearForNewChat, env, reportChatNewRefused, hasUnsentInput, setQuestion, stageAppMessage],
   );
 
   const handleAttachmentWarning = useCallback((message: string) => {
@@ -1065,11 +1139,12 @@ export function ChatGroupSession({
   // The project home's continue-chat start offers text here; a draft the user left is never replaced (offerComposerText).
   const [composerFocusRequest, setComposerFocusRequest] = useState<object | null>(null);
   const offerComposerText = useCallback((text: string) => {
+    if (isSubmitLocked()) return false;
     const offered = offerComposerTextTo(composerDraftRef.current, text);
     if (offered.filled) setComposerDraft(offered.draft);
     setComposerFocusRequest({});
     return offered.filled;
-  }, [composerDraftRef, setComposerDraft]);
+  }, [composerDraftRef, isSubmitLocked, setComposerDraft]);
 
   useRegisterChatGroupSession(registry, chatGroupId, {
     entries, streaming, hidden, paneHidden,
@@ -1082,12 +1157,18 @@ export function ChatGroupSession({
     currentSessionId,
     currentSessionProject,
     loadSession: async (sessionId: string) => (await handleLoadSessionAndRefresh(sessionId)) !== false,
-    prefillComposer: setQuestion,
+    prefillComposer: (text) => {
+      if (resetInputRef.current) stagedAppDraftRef.current = { text };
+      else setQuestion(text);
+    },
     offerComposerText,
-    stageAppMessage,
+    stageAppMessage: (text, source) => {
+      if (resetInputRef.current) stagedAppDraftRef.current = { text, source };
+      else stageAppMessage(text, source);
+    },
     appendSystemEntry,
     startNewChat,
-    hasUnsentInput,
+    hasUnsentInput, hasActiveComposition, composerTextarea: () => composerRef.current?.textarea() ?? null,
   });
 
   const actions = useMemo(
@@ -1194,7 +1275,7 @@ export function ChatGroupSession({
     question, composerDraft, currentSessionId, hidden, env, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
-    attachments, costEstimate, costBadgeClass,
+    attachments, setAttachments, costEstimate, costBadgeClass,
   ]);
 
   const pendingAppDraft = composerDraft.pendingAppDrafts?.[0];
@@ -1204,11 +1285,14 @@ export function ChatGroupSession({
         api={api}
         onOpenRoutine={env.onOpenRoutine}
         sessionChangePending={sessionChangePending || newChatDeparturePending}
-        acceptsPendingDraft={acceptsPendingDraft && !newChatDeparturePending}
+        departurePending={newChatDeparturePending}
+        isInputLocked={isInputLocked}
+        isSubmitLocked={isSubmitLocked}
+        acceptsPendingDraft={acceptsPendingDraft}
         queueStore={queueStore}
-        newChatNotice={newChatNotice}
+        newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) } : undefined)}
         composerRef={composerRef}
-        pendingAttachments={pendingAttachments}
+        trackStaging={trackStaging}
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}
         onMessageRevealHandled={onMessageRevealHandled}

@@ -16,7 +16,7 @@ export interface RestoredSubAgentRow {
   toolUseId?: string;
 }
 
-/** The active loop's history. A refused sender gets {@link RefusedChatHistory} instead. */
+/** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
 export interface LiveChatHistory {
   sessionId: string;
   sessionTitle?: string;
@@ -31,13 +31,13 @@ export interface LiveChatHistory {
   messages: SerializedHistoryMessage[];
 }
 
-/** The getHistory refusal: the standard unauthorized-frame reply, carrying no history. */
+/** A live history refusal carries only its error code. */
 export interface RefusedChatHistory {
   ok: false;
-  error: "unauthorized-frame";
+  error: "unauthorized-frame" | "chat-group-limit-reached" | "chat-group-closed";
 }
 
-/** What the getHistory channel returns: the live history, or the refusal for a refused sender. */
+/** What the getHistory channel returns: the live history, or the refusal for an unavailable address. */
 export type LiveChatHistoryReply = LiveChatHistory | RefusedChatHistory;
 
 export function isRefusedChatHistory(reply: LiveChatHistoryReply): reply is RefusedChatHistory {

@@ -1,8 +1,9 @@
+import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 /** Wire loop-dependent services late; retain the event-bridge disposer for refresh and shutdown. */
 import { openOAuthLogin, type OpenOAuthLogin } from "../../main/oauth-login.js";
 import { createRoutineEngine } from "../routine.js";
-import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
+import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import {
   createPostTurnHookChain,
   createConversationLoop,
@@ -291,25 +292,8 @@ export async function wireConversation(
   let conversationLoop!: ConversationLoop;
   // Main, group and routine loops share storage, so held-session checks must inspect every other loop. A routine loop holds a chat only
   // while a connected schedule runs in it.
-  const groupLoops = new Map<string, ConversationLoop>();
-  const retiringGroups = new Map<string, Promise<unknown>>();
-  const hasGroupCapacity = () => groupLoops.size + 1 < MAX_CHAT_GROUPS;
-  ctx.waitForChatGroupCapacity = async () => {
-    // A closed tile may still own resources while its turn settles. Recheck when a retiring group releases its loop.
-    while (!hasGroupCapacity() && retiringGroups.size > 0) {
-      await Promise.race(retiringGroups.values());
-    }
-  };
-  ctx.trackChatGroupRetirement = (id, completion) => {
-    const tracked = completion.catch((error: unknown) => {
-      log.warn({ err: error, chatGroupId: id }, "chat group retirement failed");
-    }).finally(() => {
-      if (retiringGroups.get(id) === tracked) retiringGroups.delete(id);
-    });
-    retiringGroups.set(id, tracked);
-  };
   const sessionHeldElsewhereFor = (self: () => ConversationLoop) => {
-    const heldByOtherLoop = sessionHeldByOtherLoop(() => [conversationLoop, ...groupLoops.values(), ...routineEngine.liveLoops()], self);
+    const heldByOtherLoop = sessionHeldByOtherLoop(() => [conversationLoop, ...heldGroupLoops(), ...routineEngine.liveLoops()], self);
     return (sessionId: string, includeSelf?: boolean): boolean =>
       memoryManager.sessions.isSessionDeletionActive(sessionId) || heldByOtherLoop(sessionId, includeSelf);
   };
@@ -396,14 +380,7 @@ export async function wireConversation(
 
   // Each streaming tile needs its own loop; main-chat tiles share the main session store.
   // Only the primary loop drives window-wide idle and memory-capture services.
-  const resolveChatGroupLoop = (chatGroupId: string): ConversationLoop => {
-    if (chatGroupId === MAIN_CHAT_GROUP_ID) return conversationLoop;
-    const existing = groupLoops.get(chatGroupId);
-    if (existing) return existing;
-    // The cap counts the primary loop, which is not in the map.
-    if (!hasGroupCapacity()) {
-      throw new Error("chat-group-limit-reached");
-    }
+  const chatGroupLifecycle = createChatGroupLifecycle(() => {
     let groupLoop!: ConversationLoop;
     // Each group needs its own post-turn chain to attribute persistence to the right session.
     const { postTurnHookChain: groupPostTurnHookChain } = createPostTurnHookChain({
@@ -417,28 +394,17 @@ export async function wireConversation(
       sessionHeldElsewhere: sessionHeldElsewhereFor(() => groupLoop),
       ...rationaleBindingsFor(() => groupLoop),
     });
-    groupLoops.set(chatGroupId, groupLoop);
     return groupLoop;
-  };
-  ctx.resolveChatGroupLoop = resolveChatGroupLoop;
-  ctx.listChatGroupLoops = () => [conversationLoop, ...groupLoops.values()];
-  // Remove closed tile loops; reloads must create fresh loops rather than reuse stale state.
-  ctx.releaseChatGroupLoop = (chatGroupId: string): void => {
-    const loop = groupLoops.get(chatGroupId);
-    if (!loop) return;
-    loop.abortCurrentTurn();
-    updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
-    groupLoops.delete(chatGroupId);
-  };
-
-  // Resolve session ownership across live loops; the primary loop cannot represent every tile.
-  ctx.findLoopBySessionId = (sessionId: string): ConversationLoop | undefined =>
-    [conversationLoop, ...groupLoops.values()]
-      .find((loop) => loop.getSessionId() === sessionId);
-
-  // Chrome actions target an existing tile by id; missing ids have no loop.
-  ctx.findChatGroupLoop = (chatGroupId: string): ConversationLoop | undefined =>
-    chatGroupId === MAIN_CHAT_GROUP_ID ? conversationLoop : groupLoops.get(chatGroupId);
+  });
+  const heldGroupLoops = () => chatGroupLifecycle.held().flatMap(({ loop }) => loop ? [loop] : []);
+  ctx.chatGroupLifecycle = chatGroupLifecycle;
+  ctx.listChatGroupLoops = () => [conversationLoop, ...heldGroupLoops()];
+  ctx.findLoopBySessionId = (sessionId) => conversationLoop.getSessionId() === sessionId
+    ? conversationLoop
+    : chatGroupLifecycle.active().find(({ loop }) => loop?.getSessionId() === sessionId)?.loop;
+  ctx.findChatGroupLoop = (id) => id === MAIN_CHAT_GROUP_ID
+    ? conversationLoop
+    : chatGroupLifecycle.active().find(({ label }) => label === id)?.loop;
 
   lateBinding.conversationLoopRef.fn = conversationLoop;
   lateBinding.llmCallerRef.fn = createCallLlm(conversationLoop);

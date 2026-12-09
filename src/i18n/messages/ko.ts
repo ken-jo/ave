@@ -2096,6 +2096,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "composer.resourceMentionHint": "Enter 로 리소스 첨부 · Esc 로 닫기",
   "composer.resourceMentionTemplateHint": "Enter 로 템플릿 양식 열기 · Esc 로 닫기",
   "composer.resourceMentionTemplateBadge": "템플릿",
+  "composer.inputLabel": "메시지",
   "composer.resourceLimit": "메시지당 리소스는 최대 {max}개입니다 — 이 메시지를 보내고 더 첨부하세요.",
   "composer.resourceAttachFailed": "이 리소스를 첨부할 수 없습니다. 서버 연결이 끊겼을 수 있습니다.",
   "composer.resourceAttachBusy": "이전 리소스를 첨부하는 중입니다 — 잠시 후 다시 시도하세요.",

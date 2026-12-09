@@ -17,7 +17,8 @@ import type { SubscriptionImageAttachmentLimits } from "../../../shared/subscrip
 
 export interface UseAttachmentPickerParams {
   attachmentNCounter: { current: number };
-  pendingAttachments?: RefObject<number>;
+  trackStaging?: TrackAttachmentStaging;
+  isAttachmentLocked?: () => boolean;
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
   composerRef: RefObject<ComposerHandle | null>;
@@ -112,9 +113,13 @@ function readCommittedAttachments(
  * so Composer's marker-sync effect cannot run between them. Both invariants are
  * preserved verbatim here.
  */
+export type TrackAttachmentStaging = <T>(stage: (canCommit: () => boolean) => Promise<T>) => Promise<T>;
+export const stageWithoutSession: TrackAttachmentStaging = (stage) => stage(() => true);
+
 export function useAttachmentPicker({
   attachmentNCounter,
-  pendingAttachments,
+  trackStaging = stageWithoutSession,
+  isAttachmentLocked,
   setAttachments,
   setQuestion,
   onAttachmentUnavailable,
@@ -130,15 +135,6 @@ export function useAttachmentPicker({
   capabilityRef.current.imagesEnabled = imagesEnabled;
   capabilityRef.current.filesEnabled = filesEnabled;
   capabilityRef.current.imageAttachmentLimits = imageAttachmentLimits;
-
-  const trackStaging = useCallback(async <T,>(stage: () => Promise<T>): Promise<T> => {
-    if (pendingAttachments) pendingAttachments.current += 1;
-    try {
-      return await stage();
-    } finally {
-      if (pendingAttachments) pendingAttachments.current -= 1;
-    }
-  }, [pendingAttachments]);
 
   // Native attach uses window.ave, not aveApi; picker and drop share authorization, capability checks, commit-time caps and
   // atomic marker insertion.
@@ -317,11 +313,12 @@ export function useAttachmentPicker({
     reportRejections();
     releaseUnattached(accepted);
     // Return focus to the composer textarea so the user can keep typing immediately after the file dialog closes.
-    composerRef.current?.focus();
+    if (!isAttachmentLocked?.()) composerRef.current?.focus();
     return accepted.length > 0;
-  }, [attachmentNCounter, composerRef, onAttachmentRejected, onAttachmentUnavailable, onImageAttachmentLimitExceeded, setAttachments, setQuestion]);
+  }, [attachmentNCounter, composerRef, onAttachmentRejected, onAttachmentUnavailable, onImageAttachmentLimitExceeded, isAttachmentLocked, setAttachments, setQuestion]);
 
-  const attachImage = useCallback((base64: string, canCommit?: () => boolean) => trackStaging(async () => {
+  const attachImage = useCallback((base64: string, canCommit?: () => boolean) => trackStaging(async (isCurrent) => {
+    if (isAttachmentLocked?.()) return false;
     if (!capabilityRef.current.imagesEnabled) {
       onAttachmentUnavailable?.();
       return false;
@@ -329,16 +326,18 @@ export function useAttachmentPicker({
     const saved = await window.ave.attach.saveClipboardImage(base64);
     if (!saved.ok || !saved.path) return false;
     // A capture that is not attached is released, and so deleted, by commitFiles like any other unattached file.
-    return commitFiles([{ path: saved.path, name: "capture.png", ext: ".png", bytes: saved.bytes ?? 0, isImage: true }], [], canCommit);
-  }), [commitFiles, onAttachmentUnavailable, trackStaging]);
+    return commitFiles([{ path: saved.path, name: "capture.png", ext: ".png", bytes: saved.bytes ?? 0, isImage: true }], [], () => isCurrent() && (canCommit?.() ?? true));
+  }), [commitFiles, isAttachmentLocked, onAttachmentUnavailable, trackStaging]);
 
-  const handleAttach = useCallback(() => trackStaging(async () => {
+  const handleAttach = useCallback(() => trackStaging(async (isCurrent) => {
+    if (isAttachmentLocked?.()) return;
     const result = await window.ave.attach.openFile();
     if (result.canceled) return;
-    await commitFiles(result.files, result.rejected);
-  }), [commitFiles, trackStaging]);
+    await commitFiles(result.files, result.rejected, isCurrent);
+  }), [commitFiles, isAttachmentLocked, trackStaging]);
 
-  const handleDropFiles = useCallback((files: FileList | readonly File[]) => trackStaging(async () => {
+  const handleDropFiles = useCallback((files: FileList | readonly File[]) => trackStaging(async (isCurrent) => {
+    if (isAttachmentLocked?.()) return;
     // An array, never the FileList: the bridge to the preload carries an array of File objects intact, and hands over a
     // FileList as an object with no files in it, which registers nothing.
     const dropped = Array.from(files);
@@ -373,10 +372,11 @@ export function useAttachmentPicker({
     await commitFiles(redeemed.files, [
       ...refusedAtRegister,
       ...withoutPath.map((name) => ({ name, reason: "no-file-path" as const })),
-    ]);
-  }), [commitFiles, composerRef, onAttachmentRejected, trackStaging]);
+    ], isCurrent);
+  }), [commitFiles, composerRef, isAttachmentLocked, onAttachmentRejected, trackStaging]);
 
   const attachPastedText = useCallback((rawText: string): boolean => {
+    if (isAttachmentLocked?.()) return false;
     const { text, clipped } = clipPastedText(rawText);
     // Allocated outside the updater, as handleAttach does: React may run an
     // updater twice (StrictMode), and a counter bumped inside it would skip
@@ -403,7 +403,7 @@ export function useAttachmentPicker({
     composerRef.current?.focus();
     if (clipped) onPastedTextClipped?.({ keptChars: text.length, totalChars: rawText.length });
     return true;
-  }, [attachmentNCounter, composerRef, onPastedTextClipped, setAttachments, setQuestion]);
+  }, [isAttachmentLocked, attachmentNCounter, composerRef, onPastedTextClipped, setAttachments, setQuestion]);
 
   return { handleAttach, handleDropFiles, attachPastedText, attachImage };
 }

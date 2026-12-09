@@ -1,3 +1,4 @@
+import { sendRendererEvent } from "./renderer-events.js";
 // Pin composer and queue structure from docs/blueprints/composer-redesign-message-queue.md.
 // Queue delivery uses a loopback provider so both turns finish without live credentials.
 import { test, expect, type ElectronFixtures } from './fixtures.js';
@@ -240,6 +241,14 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
     });
     await mainWindow.screenshot({ path: testInfo.outputPath("queue-delivered.png") });
 
+    const readHistory = (groupId = "main") => mainWindow.evaluate(async (id) => {
+      const { aveApi } = window as unknown as { aveApi: AveApi };
+      const group = id === "main" ? aveApi : aveApi.chatGroup?.(id);
+      const result = await group?.chatGetHistory?.();
+      if (!result || !("sessionId" in result)) throw new Error("Unable to read the chat group's history");
+      return result;
+    }, groupId);
+
     await test.step("New Chat resets the idle pane and leaves the busy pane running", async () => {
       await setWindowSize(app, 1440, 860, mainWindow);
       const primary = mainWindow.getByTestId("pane-cell:main");
@@ -247,13 +256,6 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       await mainWindow.getByTestId("pane-split-row").click();
       const busy = mainWindow.locator('[data-testid^="pane-cell:"]:not([data-testid="pane-cell:main"])');
       const busyComposer = busy.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
-      const readHistory = (groupId = "main") => mainWindow.evaluate(async (id) => {
-        const { aveApi } = window as unknown as { aveApi: AveApi };
-        const group = id === "main" ? aveApi : aveApi.chatGroup?.(id);
-        const result = await group?.chatGetHistory?.();
-        if (!result || !("sessionId" in result)) throw new Error("Unable to read the chat group's history");
-        return result;
-      }, groupId);
       const busyCellId = await busy.getAttribute("data-testid");
       if (!busyCellId) throw new Error("The busy pane has no group id");
       const busyGroupId = busyCellId.slice("pane-cell:".length);
@@ -268,10 +270,10 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       await busy.getByTestId("pane-maximize").click();
       const freshText = "First request in the fresh conversation";
       await mainWindow.getByTestId("sidebar-new-chat").click();
-      await mainWindow.keyboard.type(freshText, { delay: 0 });
       await expect(primary).toBeVisible();
       const freshComposer = primary.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
       await expect(freshComposer).toBeFocused();
+      await mainWindow.keyboard.type(freshText, { delay: 0 });
       await expect(freshComposer).toHaveValue(freshText);
       await expect(busyComposer).toHaveValue("");
       await expect(busy.getByTestId("message-queue-panel")).toHaveCount(0);
@@ -328,11 +330,45 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       const notice = focused.getByTestId("status-toast");
       await expect(notice).toBeVisible();
       await expect(notice).toContainText(t("app.newChatAllSlotsBusy", { count: 4 }));
+      await expect(notice.getByTestId("status-toast-message")).toHaveCSS("word-break", "keep-all");
       await expect(focused.getByTestId("pane")).toHaveAttribute("data-focused", "true");
       await expect(focused.getByTestId("composer-cancel-button")).toBeVisible();
       await notice.getByTestId("status-toast-dismiss").click();
       await expect(notice).toHaveCount(0);
       await expect(focused.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea))).toBeFocused();
+      await setWindowSize(app, 1284, 824, mainWindow);
+      const focusedId = (await focused.getAttribute("data-testid"))?.slice("pane-cell:".length);
+      if (!focusedId) throw new Error("Missing focused tile");
+      const approvalId = "extension-start-while-all-chats-busy";
+      await sendRendererEvent(app, mainWindow, "ave:approval:request", {
+        id: approvalId,
+        sessionId: (await readHistory(focusedId)).sessionId,
+        category: "tool",
+        kind: "extension-start",
+        toolName: "extension_start",
+        args: {
+          isolation: "none",
+          starts: Array.from({ length: 6 }, (_, index) => ({
+            id: `start-${index}`, label: `Extension start ${index}`, kind: "plugin-child", cause: "no-backend",
+          })),
+        },
+        reason: "Extension start approval",
+        createdAt: Date.now(),
+        requireExplicit: true,
+        allowedChoices: ["allow-once", "deny-once"],
+      });
+      await expect(focused.getByTestId("extension-start-row")).toHaveCount(6);
+      await newChat.click();
+      await expect(notice).toBeVisible();
+      const dismiss = notice.getByTestId("status-toast-dismiss");
+      await mainWindow.screenshot({ path: testInfo.outputPath("refusal-with-extension-approval.png") });
+      await expect.poll(() => dismiss.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return hit !== null && button.contains(hit);
+      })).toBe(true);
+      await dismiss.click();
+      await expect(notice).toHaveCount(0);
       await newChat.click();
       await expect(notice).toBeVisible();
       capacityTurns.get(`${capacityPromptPrefix}1`)?.();

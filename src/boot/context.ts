@@ -1,3 +1,4 @@
+import type { ChatGroupLifecycle } from "./chat-group-lifecycle.js";
 import type { MainWindow } from "../main/main-window-host.js";
 import type { BootHost } from "./host-runtime.js";
 import type { AppServices, PaneChatLoops } from "./types.js";
@@ -190,12 +191,9 @@ export class BootContext {
   declare paneChatLoops: PaneChatLoops;
   /** The side-chat store; the conversation list reads it beside the main one. */
   declare sideChatMemoryManager: MemoryManager;
-  declare resolveChatGroupLoop: (chatGroupId: string) => ConversationLoop;
   declare listChatGroupLoops: () => ConversationLoop[];
-  declare waitForChatGroupCapacity: () => Promise<void>;
-  declare trackChatGroupRetirement: (chatGroupId: string, completion: Promise<unknown>) => void;
-  declare releaseChatGroupLoop: (chatGroupId: string) => void;
   declare findLoopBySessionId: (sessionId: string) => ConversationLoop | undefined;
+  declare chatGroupLifecycle: ChatGroupLifecycle;
   declare findChatGroupLoop: (chatGroupId: string) => ConversationLoop | undefined;
   declare preferenceRefreshService: PreferenceRefreshService;
   declare agentsDocMergeService: AgentsDocMergeService;
@@ -305,12 +303,9 @@ const BOOT_CONTEXT_FIELDS = [
   "sideChatConversationLoop",
   "paneChatLoops",
   "sideChatMemoryManager",
-  "resolveChatGroupLoop",
   "listChatGroupLoops",
-  "releaseChatGroupLoop",
-  "waitForChatGroupCapacity",
-  "trackChatGroupRetirement",
   "findLoopBySessionId",
+  "chatGroupLifecycle",
   "findChatGroupLoop",
   "preferenceRefreshService",
   "agentsDocMergeService",

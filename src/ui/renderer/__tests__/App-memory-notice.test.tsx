@@ -97,8 +97,13 @@ describe("App memory notices and Ave 에게 고치기", () => {
     await waitFor(() => expect(api.onMemorySaveResult).toHaveBeenCalled());
     await waitFor(() => expect(api.chatGetHistory).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
-    // Unsent text in the empty chat that the fix chat replaces must survive.
-    fireEvent.change(document.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "게이트웨이가 10초로 바뀌었어" } });
+    // The existing source draft stays with its own chat.
+    const original = screen.getByTestId("pane-cell:main").querySelector("textarea");
+    if (!original) throw new Error("Missing source composer");
+    fireEvent.change(original, { target: { value: "게이트웨이가 10초로 바뀌었어" } });
+    const destination = api.chatGroup("group-2");
+    destination.chatNew.mockResolvedValue({ ok: true });
+    destination.chatGetHistory.mockResolvedValue({ sessionId: NEXT_SESSION, messages: [] });
 
     emit({
       sessionId: FIRST_SESSION,
@@ -114,13 +119,12 @@ describe("App memory notices and Ave 에게 고치기", () => {
     fireEvent.click(await within(await within(panel).findByRole("tabpanel")).findByRole("button", { name: new RegExp(TITLE) }));
     fireEvent.click(within(panel).getByRole("button", { name: `Ave 에게 기억 고치기: ${TITLE}` }));
 
-    await waitFor(() => expect(api.chatNew).toHaveBeenCalledWith({ projectRoot: DEFAULT_ROOT, projectName: expect.any(String) }));
-    await waitFor(() => {
-      const composer = document.querySelector("textarea") as HTMLTextAreaElement | null;
-      expect(composer?.value).toBe(`기억 "${TITLE}" 를 고쳐 줘: 게이트웨이가 10초로 바뀌었어`);
-    });
-    // The cursor waits in the composer, after the request, for the user to add the correction.
-    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("textarea")));
+    await waitFor(() => expect(destination.chatNew).toHaveBeenCalledWith({ projectRoot: DEFAULT_ROOT, projectName: expect.any(String) }));
+    const fresh = (await screen.findByTestId("pane-cell:group-2")).querySelector("textarea");
+    expect(fresh).toHaveValue(`기억 "${TITLE}" 를 고쳐 줘: `);
+    expect(fresh).toHaveFocus();
+    expect(original).toHaveValue("게이트웨이가 10초로 바뀌었어");
+    expect(api.chatNew).not.toHaveBeenCalled();
     // The card above the composer names the memory being fixed.
     const card = await screen.findByTestId("memory-fix-card");
     expect(card.textContent).toContain("메모리에서 열림 · 고칠 기억");

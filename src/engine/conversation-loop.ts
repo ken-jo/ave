@@ -122,6 +122,12 @@ function providerBuildErrorKind(error: unknown): string {
   return typeof code === "string" ? `${error.name}:${code}` : error.name;
 }
 
+export class BrokerOwnedSessionCleanupError extends Error {
+  constructor(readonly report: NonNullable<Awaited<ReturnType<typeof endShellSession>>>) {
+    super("workload-broker:session-cleanup-unproven");
+  }
+}
+
 export class ConversationLoop {
   private readonly baseDeps: ConversationLoopDeps;
   private readonly turnDeps = new AsyncLocalStorage<ConversationLoopDeps>();
@@ -670,11 +676,9 @@ export class ConversationLoop {
     const cleanup = async (ownedLease: SessionTransitionLease): Promise<void> => {
       this.assertSessionTransitionLease(ownedLease);
       disposeSessionFileReads(ownedLease.sessionId);
+      let report: Awaited<ReturnType<typeof endShellSession>>;
       try {
-        const report = await endShellSession(ownedLease.sessionId);
-        if (report?.state === "cleanup-unproven") {
-          throw new Error("workload-broker:session-cleanup-unproven");
-        }
+        report = await endShellSession(ownedLease.sessionId);
       } finally {
         this.assertSessionTransitionLease(ownedLease);
         this.deps.closeRationaleSession?.(ownedLease.sessionId);
@@ -682,6 +686,7 @@ export class ConversationLoop {
         this.deps.pluginRuntime?.clearSessionActivated?.(ownedLease.sessionId);
         updateApprovalSurface({ kind: "release", sessionId: ownedLease.sessionId });
       }
+      if (report?.state === "cleanup-unproven") throw new BrokerOwnedSessionCleanupError(report);
     };
     if (lease !== undefined) return cleanup(lease);
     return this.runSessionTransition("session-cleanup", cleanup);

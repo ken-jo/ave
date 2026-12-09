@@ -18,6 +18,8 @@ export interface ConversationActivityCoordinator {
    * Transition settlement must notify idle listeners even outside a coordinator lease. */
   bindSessionTransitionGuard(guard: () => boolean, onSettled: (notify: () => void) => () => void): () => void;
   /** Close admission synchronously, capture its owner, then let the caller drain before transition. */
+  sealForRetirement(): void;
+  beginRetirementAdmission(): ConversationActivityTransitionLease | null;
   beginSessionTransitionAdmission(): ConversationActivityTransitionLease | null;
   /** Defer factory work until its exclusive lease is visible to re-entrant callers. */
   trackTurn<T>(factory: (signal: AbortSignal) => Promise<T>): Promise<T>;
@@ -35,6 +37,7 @@ export interface ConversationActivityCoordinator {
 export function createConversationActivityCoordinator(
   busyError = "streaming-active",
 ): ConversationActivityCoordinator {
+  let sealed = false;
   let nextStreamId = 0;
   let activeTurn: Promise<unknown> | null = null;
   let activeTurnController: AbortController | null = null;
@@ -78,7 +81,7 @@ export function createConversationActivityCoordinator(
   };
 
   const tryTrackTurn = <T>(factory: (signal: AbortSignal) => Promise<T>): Promise<T> | null => {
-    if (isBusy()) return null;
+    if (sealed || isBusy()) return null;
     const controller = new AbortController();
     const lease = Promise.resolve().then(() => factory(controller.signal)).finally(() => {
       if (activeTurn === lease) {
@@ -97,13 +100,27 @@ export function createConversationActivityCoordinator(
     tryTrackTurn(factory) ?? Promise.reject(new Error(busyError));
 
   const trackMutation = <T>(factory: () => Promise<T>): Promise<T> | null => {
-    if (isBusy()) return null;
+    if (sealed || isBusy()) return null;
     const lease = Promise.resolve().then(factory).finally(() => {
       if (activeMutation === lease) activeMutation = null;
       notifyIfIdle();
     });
     activeMutation = lease;
     return lease;
+  };
+
+  const beginTransition = (): ConversationActivityTransitionLease | null => {
+    if (activeSessionTransitionAdmission !== null) return null;
+    const token = Object.freeze({});
+    const owner = activeTurn ?? activeMutation;
+    activeSessionTransitionAdmission = token;
+    return Object.freeze({
+      owner,
+      release: () => {
+        if (activeSessionTransitionAdmission === token) activeSessionTransitionAdmission = null;
+        notifyIfIdle();
+      },
+    });
   };
 
   return {
@@ -124,19 +141,9 @@ export function createConversationActivityCoordinator(
         notifyIfIdle();
       };
     },
-    beginSessionTransitionAdmission: () => {
-      if (activeSessionTransitionAdmission !== null) return null;
-      const token = Object.freeze({});
-      const owner = activeTurn ?? activeMutation;
-      activeSessionTransitionAdmission = token;
-      return Object.freeze({
-        owner,
-        release: () => {
-          if (activeSessionTransitionAdmission === token) activeSessionTransitionAdmission = null;
-          notifyIfIdle();
-        },
-      });
-    },
+    sealForRetirement: () => { sealed = true; },
+    beginRetirementAdmission: () => sealed ? beginTransition() : null,
+    beginSessionTransitionAdmission: () => sealed ? null : beginTransition(),
     trackTurn,
     tryTrackTurn,
     trackMutation,

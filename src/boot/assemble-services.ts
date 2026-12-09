@@ -48,12 +48,9 @@ export function assembleAppServices(
     paneChatLoops: ctx.paneChatLoops,
     sideChatMemoryManager: ctx.sideChatMemoryManager,
     // Pass group-loop resolution through to IPC so secondary chat groups can be built.
-    resolveChatGroupLoop: ctx.resolveChatGroupLoop,
     listChatGroupLoops: ctx.listChatGroupLoops,
-    releaseChatGroupLoop: ctx.releaseChatGroupLoop,
-    waitForChatGroupCapacity: ctx.waitForChatGroupCapacity,
-    trackChatGroupRetirement: ctx.trackChatGroupRetirement,
     findLoopBySessionId: ctx.findLoopBySessionId,
+    chatGroupLifecycle: ctx.chatGroupLifecycle,
     findChatGroupLoop: ctx.findChatGroupLoop,
     routineEngine: ctx.routineEngine,
     mcpManager: ctx.mcpManager,

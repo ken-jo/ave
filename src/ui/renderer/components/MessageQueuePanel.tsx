@@ -16,9 +16,10 @@ interface MessageQueuePanelProps {
   /** The turn is parked on an approval. Rows drain at the next tool boundary, and a parked turn reaches none until the
    * approval is answered — so the strip says that instead of promising the next break-point. */
   heldByApproval: boolean;
+  isFocusHeld?: () => boolean;
 }
 
-export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQueuePanelProps) {
+export function MessageQueuePanel({ store, onSendNow, heldByApproval, isFocusHeld }: MessageQueuePanelProps) {
   const { t } = useTranslation();
   const sendNowHint = useShortcutHint("composer.sendNow") ?? "";
   const items = useSyncExternalStore<readonly MessageQueueItem[]>(
@@ -38,9 +39,12 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval }: MessageQ
 
   useEffect(() => {
     if (!expanded || items.length === 0) return;
-    const frame = requestAnimationFrame(() => rowRefs.current[0]?.focus());
+    const previousFocus = document.activeElement;
+    const frame = requestAnimationFrame(() => {
+      if (!isFocusHeld?.() && document.activeElement === previousFocus) rowRefs.current[0]?.focus();
+    });
     return () => cancelAnimationFrame(frame);
-  }, [expanded, items.length]);
+  }, [expanded, isFocusHeld, items.length]);
 
   if (items.length === 0) return null;
 

@@ -63,6 +63,10 @@ export interface ChatComposerDockProps {
   onComposerSend: (intent: UserKeyboardIntentSnapshot) => void;
   sessionChangePending: boolean;
   acceptsPendingDraft?: boolean;
+  departurePending?: boolean;
+  isInputLocked?: () => boolean;
+  isAttachmentLocked?: () => boolean;
+  trackStaging?: import("../hooks/use-attachment-picker.js").TrackAttachmentStaging;
   newChatNotice?: Pick<StatusBarProps, "visibleToast" | "onToastDismiss">;
   composerSubmitBlocked: boolean;
   suggestedReplies: SuggestedRepliesSnapshot;
@@ -269,6 +273,10 @@ export function ChatComposerDock({
   onComposerSend,
   sessionChangePending,
   acceptsPendingDraft,
+  departurePending,
+  isInputLocked,
+  isAttachmentLocked,
+  trackStaging,
   newChatNotice,
   composerSubmitBlocked,
   suggestedReplies,
@@ -359,6 +367,15 @@ export function ChatComposerDock({
     || composerInputDisabled
     || draftHasUnsupportedAttachment;
   return (
+    <>
+      {newChatNotice?.visibleToast ? (
+        <div data-testid="new-chat-notice-dock" className={`${dockColumnClass} relative z-50 px-6`}>
+          <NoticeToast toast={newChatNotice.visibleToast} onDismiss={(toast) => {
+            newChatNotice.onToastDismiss(toast);
+            composerRef.current?.focus();
+          }} wrap />
+        </div>
+      ) : null}
     <div
       className="relative z-30 w-full max-w-full min-w-0 overflow-visible"
       // The composer-dock anchor QuestionOverlay and ApprovalDock look up. The composer has one placement (bottom-docked); the
@@ -377,18 +394,11 @@ export function ChatComposerDock({
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
           heldByApproval={pendingApprovals.length > 0}
+          isFocusHeld={isInputLocked}
         />
         {notices}
         <LatestTurnSummary changes={workspaceChanges} onReveal={onRevealChangedFile} />
       </div>
-      {newChatNotice?.visibleToast ? (
-        <div className={`${dockColumnClass} px-6`}>
-          <NoticeToast toast={newChatNotice.visibleToast} onDismiss={(toast) => {
-            newChatNotice.onToastDismiss(toast);
-            composerRef.current?.focus();
-          }} wrap />
-        </div>
-      ) : null}
       {statusBar ? (
         <div className={`${dockColumnClass} relative px-6`} data-testid="composer-toast-dock">
           <NoticeLiveRegion toast={statusBar.visibleToast} />
@@ -464,7 +474,11 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
-          textareaDisabled={sessionChangePending && !acceptsPendingDraft}
+          textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
+          readOnly={sessionChangePending && !acceptsPendingDraft}
+          isInputLocked={isInputLocked}
+          isAttachmentLocked={isAttachmentLocked}
+          trackStaging={trackStaging}
           sendDisabled={composerSendDisabled}
           onWarning={onComposerWarning}
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}
@@ -557,6 +571,7 @@ export function ChatComposerDock({
         onResolved={onResolveAskQuestion}
       />
     </div>
+    </>
   );
 }
 
