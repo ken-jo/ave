@@ -115,6 +115,7 @@ describe("ShortcutsTab", () => {
     // A fixed row has no record button, and says why.
     expect(screen.queryByTestId("shortcuts:record-edit.copy")).toBeNull();
     expect(screen.getByTestId("shortcuts:reason-edit.copy").textContent).toBe(ko["shortcutsTab.readOnly.edit"]);
+    expect(screen.getByTestId("shortcuts:reason-composer.guide")).toHaveTextContent("대신 진행 중인 응답에 반영합니다");
     expect(screen.getByTestId("shortcuts:reason-system.toggleWindow").textContent).toBe(ko["shortcutsTab.readOnly.global"]);
   });
 

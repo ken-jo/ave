@@ -542,13 +542,13 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     const provider = new FakeProvider(endTurnScript("응답"));
     const loop = makeLoop(provider);
     const injected: string[] = [];
-    const dropped: string[] = [];
+    const dropped = vi.fn();
     const dispositions: string[] = [];
     const turnPromise = loop.runTurn(
       "q",
       {
         onGuidanceInjected: (t) => injected.push(t),
-        onGuidanceDropped: (t) => dropped.push(t),
+        onGuidanceDropped: dropped,
       },
       undefined,
       { ...userKeyboardTurn(), maxRounds: 1 },
@@ -561,8 +561,8 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     await turnPromise;
 
     expect(injected).toEqual([]);
-    expect(dropped).toEqual(["late"]);
-    expect(dispositions).toEqual(["dropped:turn-ended"]);
+    expect(dropped).toHaveBeenCalledExactlyOnceWith("late", "step-limit");
+    expect(dispositions).toEqual(["dropped:step-limit"]);
   });
 
   it("`hasActiveTurn()` reflects in-flight runTurn for IPC gate", async () => {
@@ -612,7 +612,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(disposition).toHaveBeenCalledTimes(1);
     expect(disposition).toHaveBeenCalledWith("turn-ended");
     expect(rendererDropped).toHaveBeenCalledTimes(1);
-    expect(rendererDropped).toHaveBeenCalledWith("A-only guidance");
+    expect(rendererDropped).toHaveBeenCalledWith("A-only guidance", "turn-ended");
     expect(loop.guidanceQueue).toEqual([]);
     expect(loop.turnAdditionalDirectories).toEqual([]);
     expect(loop.hasActiveTurn()).toBe(false);

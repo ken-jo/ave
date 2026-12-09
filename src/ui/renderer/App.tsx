@@ -18,6 +18,7 @@ import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
 import { MarketplaceAnnouncementBanner } from "./components/MarketplaceAnnouncementBanner.js";
 import { DeprecatedModelNotice, RetiredProviderNotice } from "./components/RetiredProviderNotice.js";
 import { NoticeLiveRegion } from "./components/StatusBar.js";
+import { QueueCountBadge } from "./components/QueueCountBadge.js";
 import { PendingAnswerDot } from "./components/PendingAnswerDot.js";
 import { DevToolsPanel } from "./components/DevToolsPanel.js";
 import { DevComponentLabels } from "./components/DevComponentLabels.js";
@@ -2952,7 +2953,12 @@ export function App() {
                                         bodyInset="none"
                                         lane={paneView === "home" ? paneLane(group.id) : undefined}
                                         trailing={trailing}
-                                        titleAccessory={titleAccessory}
+                                        titleAccessory={<>
+                                          {titleAccessory}
+                                          {!sessions.some(session => session.id === tileSessionId) && (
+                                            <QueueCountBadge queue={queueCounts.get(tileSessionId)} testId="chat-header-queue-count" />
+                                          )}
+                                        </>}
                                         actions={actions}
                                         {...(chatGroups.canSplit ? {
                                           onSplit: (axis: PaneSplitAxis) => chatGroups.split(group.id, axis),

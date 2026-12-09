@@ -322,7 +322,9 @@ function SteerBubble({ steer }: { steer: RunSteer }) {
   const status = steer.status === "delivered"
     ? t("workBoard.liveSteerDelivered", { turn: steer.turn ?? 0 })
     : steer.status === "dropped"
-    ? steer.reason === "joined-limit" ? t("workBoard.liveSteerDroppedJoinedLimit") : t("workBoard.liveSteerDroppedTurnEnded")
+    ? steer.reason === "joined-limit" ? t("workBoard.liveSteerDroppedJoinedLimit")
+      : steer.reason === "step-limit" ? t("workBoard.liveSteerDroppedStepLimit")
+        : t("workBoard.liveSteerDroppedTurnEnded")
     : t("workBoard.liveSteerSent");
   return (
     // The user's own words to the run: the user bubble's plate (docs/DESIGN.md, Depth rule 8), not a foreground frame.

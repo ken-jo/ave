@@ -1,3 +1,4 @@
+import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
@@ -87,14 +88,14 @@ import type {
 } from "./turn/types.js";
 export type { TurnCallbacks, TurnResult, ConversationLoopDeps, RunTurnOptions } from "./turn/types.js";
 
-export type GuidanceDropReason = "joined-limit" | "turn-ended";
+export type { GuidanceDropReason } from "../shared/chat-origin.js";
 
 export interface GuidanceQueueEntry {
   text: string;
   /** Called only after the guidance was appended to the receiver's history. */
   onInjected?: () => void | Promise<void>;
-  /** Called when a queued item cannot reach a round boundary. */
-  onDropped?: (reason: GuidanceDropReason) => void | Promise<void>;
+  /** Return "restored" when the owning queue takes the item back. */
+  onDropped?: (reason: GuidanceDropReason) => void | "restored" | Promise<void>;
   /** DLP-masked sender provenance applied to receiver ApprovalGate reasons after injection. */
   approvalReasonPrefix?: string;
   /** Host-owned hop context for a message-triggered receiver turn. */
@@ -332,12 +333,24 @@ export class ConversationLoop {
 
     const dropped = this.guidanceQueue;
     this.guidanceQueue = [];
-    const droppedJoined = dropped.map((entry) => entry.text).join("\n\n");
-    await Promise.allSettled(
+    await this.reportGuidanceDrops(dropped, reason, callbacks);
+  }
+
+  async reportGuidanceDrops(
+    dropped: readonly GuidanceQueueEntry[],
+    reason: GuidanceDropReason,
+    callbacks?: Pick<TurnCallbacks, "onGuidanceDropped">,
+  ): Promise<void> {
+    const dispositions = await Promise.allSettled(
       dropped.map((entry) => Promise.resolve().then(() => entry.onDropped?.(reason))),
     );
+    const text = dropped.filter((_entry, index) => {
+      const disposition = dispositions[index];
+      return disposition?.status !== "fulfilled" || disposition.value !== "restored";
+    }).map((entry) => entry.displayText ?? entry.text).join("\n\n");
+    if (!text) return;
     try {
-      callbacks?.onGuidanceDropped?.(droppedJoined);
+      callbacks?.onGuidanceDropped?.(text, reason);
     } catch {
       // Renderer notification failure must never mask the turn's real result.
     }

@@ -189,17 +189,18 @@ export class ConversationInputQueue {
     this.finishClaim(requestId, { state: "pending", steerRefusal: reason });
   }
 
-  settleHandoff(turnId: string, handoffId: string, consumed: boolean): void {
+  settleHandoff(turnId: string, handoffId: string, consumed: boolean): boolean {
     const rows = this.rows.filter(({ delivery }) => delivery.state === "handed-off"
       && delivery.turnId === turnId && delivery.handoffId === handoffId);
+    if (rows.length === 0) return false;
     if (consumed) {
       this.consume(rows);
-      return;
+      return true;
     }
-    if (rows.length === 0) return;
     this.lastRefusedSteeringTurn = turnId;
     const ids = new Set(rows.map(row => row.id));
     this.rows = this.rows.map(row => ids.has(row.id) ? { ...row, delivery: PENDING } : row);
+    return true;
   }
 
   restoreUndeliveredHandoffs(): void {

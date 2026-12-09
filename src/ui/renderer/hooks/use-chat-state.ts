@@ -96,7 +96,9 @@ export function useChatState(
   const supersededStreamIdRef = useRef<number | null>(null);
   // Stream IDs climb across transcript replacements. A closed stream can only send late tool results for its old cards.
   const retiredStreamIdRef = useRef<number | null>(null);
+  const failedStreamIdRef = useRef<number | null>(null);
   const releaseActiveStream = useCallback(() => {
+    failedStreamIdRef.current = null;
     if (activeStreamIdRef.current !== null) {
       retiredStreamIdRef.current = Math.max(
         retiredStreamIdRef.current ?? activeStreamIdRef.current,
@@ -148,18 +150,14 @@ export function useChatState(
         });
       }
       const streamId = typeof ev.streamId === "number" ? ev.streamId : null;
-      if ((ev.type === "guidance_injected" || ev.type === "guidance_dropped")
-        && streamId !== null && streamId !== activeStreamIdRef.current) return;
       if (ev.type === "guidance_dropped") {
-        // Surface guidance that could not fit before the round cap; it must be distinguishable from successfully applied guidance.
-        const text = typeof ev.text === "string" ? ev.text : "";
-        if (text.length === 0) return;
-        setEntries((p) => [
-          ...p,
-          { kind: "system", text: t("useChatState.guidanceDroppedText", { text }) },
-        ]);
+        // Engine cleanup can settle guidance after the stream reported an error.
+        if (streamId === null || streamId === (activeStreamIdRef.current ?? failedStreamIdRef.current)) {
+          setEntries((p) => applyTranscriptFrame(p, ev));
+        }
         return;
       }
+      if (ev.type === "guidance_injected" && streamId !== null && streamId !== activeStreamIdRef.current) return;
       if (ev.type === "permission_mode_changed" && ev.mode) {
         window.dispatchEvent(new CustomEvent(PERMISSIONS.modeChanged, { detail: { mode: ev.mode } }));
         return;
@@ -173,6 +171,7 @@ export function useChatState(
           if (retiredStreamIdRef.current !== null && streamId <= retiredStreamIdRef.current) {
             if (!retiredToolEnd) return;
           } else {
+            failedStreamIdRef.current = null;
             activeStreamIdRef.current = streamId;
             if (debugStreamEnabled) debugLog("stream", "activeStreamId:adopt", { streamId });
           }
@@ -348,6 +347,7 @@ export function useChatState(
         thoughtRef.current = "";
         if (streamId === hostSubmittedStreamIdRef.current) setStreaming(false);
         releaseActiveStream();
+        failedStreamIdRef.current = streamId;
         finalAssistantRoundClosedRef.current = false;
       } else if (ev.type === "redact_notice") {
         // 발신 turn 콘텐츠(초안 + 텍스트 첨부)의 PII 리댁션을 알리는 시스템 배지.

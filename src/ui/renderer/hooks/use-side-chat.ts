@@ -143,7 +143,7 @@ function createSideChatRuntime(retained: boolean) {
     streamRef: runtimeRef(""),
     thoughtRef: runtimeRef(""),
     finalAssistantRoundClosedRef: runtimeRef(false),
-    terminalStreamClosedRef: runtimeRef(false),
+    terminalStreamClosedRef: runtimeRef<"error" | "done" | null>(null),
     boundaries: new TranscriptBoundaries(),
     activeStreamIdRef: runtimeRef<number | null>(null),
     activeStreamSessionIdRef: runtimeRef<string | null>(null),
@@ -329,7 +329,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     resetStreamAccumulators();
     activeStreamIdRef.current = null;
     activeStreamSessionIdRef.current = null;
-    terminalStreamClosedRef.current = false;
+    terminalStreamClosedRef.current = null;
     activeSendRequestIdRef.current = null;
     activeUserEntryRef.current = null;
     boundSendRequestIdRef.current = null;
@@ -413,7 +413,8 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         setStreaming(true);
       }
       if (!isCurrentTurnEvent(event)) return;
-      if (terminalStreamClosedRef.current) return;
+      const terminal = terminalStreamClosedRef.current;
+      if (terminal && !(terminal === "error" && event.type === "guidance_dropped")) return;
 
       const ev = event;
       if (!runtime.boundaries.accept(ev)) return;
@@ -479,7 +480,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       } else if (ev.type === "compact_failed") {
         setEntries((p) => [...p, { kind: "system", text: t("useChatState.autoCompactFailed") }]);
       } else if (ev.type === "error") {
-        terminalStreamClosedRef.current = true;
+        terminalStreamClosedRef.current = "error";
         // Read the accumulated thought HERE, not inside the updater: React runs the updater at flush time, by which point the
         // synchronous `resetStreamAccumulators()` below has already emptied the ref.
         const thought = thoughtRef.current;
@@ -487,7 +488,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         setStreaming(false);
         resetStreamAccumulators();
       } else if (ev.type === "done") {
-        terminalStreamClosedRef.current = true;
+        terminalStreamClosedRef.current = "done";
         if (!finalAssistantRoundClosedRef.current && (streamRef.current || thoughtRef.current)) {
           const detected = detectFromStream(streamRef.current);
           const finalText = visibleText(detected.cleanedText);
@@ -718,7 +719,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
             : [...p.filter(entry => entry !== userEntry), ...setAssistantError([], refusalMessage, "", systemNotice, noticePaneTabId)]);
           if (ownsStream) {
             notifyAccepted();
-            terminalStreamClosedRef.current = true;
+            terminalStreamClosedRef.current = "error";
             setStreaming(false);
             resetStreamAccumulators();
             return;

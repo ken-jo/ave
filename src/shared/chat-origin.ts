@@ -1,6 +1,8 @@
 import { isStagedSendOrigin } from "./staged-origins.js";
 
 /** Owner-only transcript metadata for host-submitted queue turns. */
+export type GuidanceDropReason = "joined-limit" | "step-limit" | "turn-ended";
+
 export type QueueDelivery = "queue" | "interrupt";
 
 export type ChatInputOrigin =

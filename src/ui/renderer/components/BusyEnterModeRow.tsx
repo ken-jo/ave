@@ -2,7 +2,8 @@ import { Button } from "../../../components/ui/button.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { BusyEnterMode } from "../hooks/use-settings-orchestration.js";
-import { useShortcutHint } from "../hooks/use-shortcuts.js";
+import { resolveShortcut } from "../../../shared/shortcuts.js";
+import { rendererShortcutPlatform, useShortcutHint, useShortcutSettings } from "../hooks/use-shortcuts.js";
 
 interface BusyEnterModeRowProps {
   mode: BusyEnterMode;
@@ -15,6 +16,7 @@ export function BusyEnterModeRow({ mode, onSendOtherMode, disabled, hasQueueSele
   const { t } = useTranslation();
   const enterHint = useShortcutHint("composer.send");
   const otherHint = useShortcutHint("composer.sendOtherMode");
+  const otherBinding = resolveShortcut("composer.sendOtherMode", useShortcutSettings(), rendererShortcutPlatform());
   const sendNowHint = useShortcutHint("composer.sendNow");
   const otherLabel = t(mode === "steer" ? "composerBusyEnter.queueAction" : "composerBusyEnter.steerAction");
   return (
@@ -40,7 +42,7 @@ export function BusyEnterModeRow({ mode, onSendOtherMode, disabled, hasQueueSele
         onClick={onSendOtherMode}
         disabled={disabled}
         aria-label={otherLabel}
-        aria-keyshortcuts="Alt+Enter"
+        aria-keyshortcuts={otherBinding ?? undefined}
         data-testid="composer-busy-enter-other"
       >
         {otherLabel}

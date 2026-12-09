@@ -125,7 +125,7 @@ export function MessageQueuePanel({
         <TooltipProvider>
           <ul
             aria-labelledby={headerId}
-            className="grid max-h-[35vh] grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] gap-x-2 gap-y-0.5 overflow-y-auto px-2 pb-2"
+            className="grid max-h-[35vh] grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-2 gap-y-0.5 overflow-y-auto px-2 pb-2"
             data-testid="message-queue-list"
           >
             {ordered.map((item, index) => {
@@ -143,6 +143,7 @@ export function MessageQueuePanel({
                   onSendNow={() => onSendNow(item)}
                   sendNowDisabled={heldByApproval}
                   running={running}
+                  showPaused={item.paused === true && !paused}
                   onRemove={() => { setRowNotice(undefined); store.remove(item.id, announceStale); }}
                   onEdit={next => { setRowNotice(undefined); store.update(item.id, next, announceStale); }}
                   onMoveFocus={delta => {
@@ -184,6 +185,7 @@ interface MessageQueueRowProps {
   onToggle: () => void;
   onSendNow: () => void;
   sendNowDisabled: boolean;
+  showPaused: boolean;
   running?: boolean;
   onRemove: () => void;
   onEdit: (newText: string) => void;
@@ -204,7 +206,7 @@ function isTextEditingTarget(target: EventTarget | null): boolean {
 }
 
 function MessageQueueRow({
-  item, rowRef, active, onFocus, onToggle, onSendNow, sendNowDisabled, running, onRemove, onEdit, onMoveFocus, onFocusRow,
+  item, rowRef, active, onFocus, onToggle, onSendNow, sendNowDisabled, showPaused, running, onRemove, onEdit, onMoveFocus, onFocusRow,
   position, count, moveUpEnabled, moveDownEnabled, moveUpHint, moveDownHint, onMove,
 }: MessageQueueRowProps) {
   const { t } = useTranslation();
@@ -276,7 +278,7 @@ function MessageQueueRow({
   return (
     <li
       ref={rowRef}
-      className={`group col-span-5 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle)" : locked ? "" : "hover:bg-muted"}`}
+      className={`group col-span-4 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle)" : locked ? "" : "hover:bg-muted"}`}
       data-testid="message-queue-row"
       data-selected={selected ? "true" : "false"}
       aria-label={item.text}
@@ -321,7 +323,7 @@ function MessageQueueRow({
             }
           }}
           data-testid="message-queue-row-edit"
-          className={`col-span-4 h-auto w-auto min-w-0 rounded px-1.5 py-0.5 text-micro text-foreground ${FOCUS_RING}`}
+          className={`col-span-3 h-auto w-auto min-w-0 rounded px-1.5 py-0.5 text-micro text-foreground ${FOCUS_RING}`}
           maxLength={CONVERSATION_INPUT_MAX_CHARS}
           aria-label={t("messageQueuePanel.editInputAriaLabel", { text: item.text })}
         />
@@ -335,20 +337,10 @@ function MessageQueueRow({
           >
             {item.text}
           </span>
-          {(locked || item.paused) && (
-            <Badge
-              variant={locked ? "info" : "warning"}
-              className="col-start-3 justify-self-end px-1.5 py-0 text-tiny"
-              title={deliveryTitle}
-              data-testid={sending ? "message-queue-row-handoff-in-progress" : delivering ? "message-queue-row-handed-off" : "message-queue-row-paused"}
-            >
-              {t(sending ? "messageQueuePanel.handoffInProgressBadge" : delivering ? "messageQueuePanel.handedOffBadge" : "messageQueuePanel.paused")}
-            </Badge>
-          )}
           {item.mode && (
             <Badge
               variant="outline"
-              className={`col-start-4 justify-self-end px-1.5 py-0 text-tiny ${selected ? "border-info" : "border-ui-line"}`}
+              className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny ${selected ? "border-info" : "border-ui-line"}`}
               title={t(item.mode === "steer" ? "messageQueuePanel.modeSteerTitle" : "messageQueuePanel.modeQueueTitle")}
               data-testid="message-queue-row-mode"
               data-mode={item.mode}
@@ -356,49 +348,61 @@ function MessageQueueRow({
               {t(modeKey)}
             </Badge>
           )}
-          {!locked && (
-            <div className="col-start-5 flex items-center justify-end gap-0.5">
-              <div className="hidden items-center gap-0.5 group-hover:flex group-focus-within:flex @min-[360px]:flex">
-                <QueueMoveButton direction={-1} text={item.text} hint={moveUpHint} disabled={!moveUpEnabled} onMove={onMove} />
-                <QueueMoveButton direction={1} text={item.text} hint={moveDownHint} disabled={!moveDownEnabled} onMove={onMove} />
+          <div className="col-start-4 flex flex-col items-end">
+            {(locked || showPaused) && (
+              <Badge
+                variant={locked ? "info" : "warning"}
+                className="px-1.5 py-0 text-tiny"
+                title={deliveryTitle}
+                data-testid={sending ? "message-queue-row-handoff-in-progress" : delivering ? "message-queue-row-handed-off" : "message-queue-row-paused"}
+              >
+                {t(sending ? "messageQueuePanel.handoffInProgressBadge" : delivering ? "messageQueuePanel.handedOffBadge" : "messageQueuePanel.paused")}
+              </Badge>
+            )}
+            {!locked && (
+              <div className="flex items-center justify-end gap-0.5">
+                <div className="hidden items-center gap-0.5 group-hover:flex group-focus-within:flex @min-[560px]:flex">
+                  <QueueMoveButton direction={-1} text={item.text} hint={moveUpHint} disabled={!moveUpEnabled} onMove={onMove} />
+                  <QueueMoveButton direction={1} text={item.text} hint={moveDownHint} disabled={!moveDownEnabled} onMove={onMove} />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={enterEdit}
+                    className={`${ROW_ACTION} w-5`}
+                    aria-label={t("messageQueuePanel.editButtonAriaLabel", { text: item.text })}
+                    title={t("messageQueuePanel.editButtonTitle")}
+                    data-testid="message-queue-row-edit-button"
+                  >
+                    <Pencil className="size-3" aria-hidden="true" />
+                  </button>
+                </div>
                 <button
                   type="button"
                   tabIndex={-1}
-                  onClick={enterEdit}
-                  className={`${ROW_ACTION} w-5`}
-                  aria-label={t("messageQueuePanel.editButtonAriaLabel", { text: item.text })}
-                  title={t("messageQueuePanel.editButtonTitle")}
-                  data-testid="message-queue-row-edit-button"
+                  onClick={onSendNow}
+                  disabled={sendNowDisabled}
+                  className={`${ROW_ACTION} gap-0.5 px-1.5 text-tiny font-medium whitespace-nowrap @max-[560px]:w-5 @max-[560px]:px-0`}
+                  aria-label={sendNowLabel}
+                  title={sendNowLabel}
+                  data-testid="message-queue-row-send-now-button"
                 >
-                  <Pencil className="size-3" aria-hidden="true" />
+                  <ArrowUp className="size-3" aria-hidden="true" />
+                  <span className="@max-[560px]:hidden">{t("messageQueuePanel.sendNowLabel")}</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={onRemove}
+                  className={`${ROW_ACTION} w-5`}
+                  aria-label={t("messageQueuePanel.removeAriaLabel", { text: item.text })}
+                  title={t("messageQueuePanel.removeTitle")}
+                  data-testid="message-queue-row-remove-button"
+                >
+                  <X className="size-3" aria-hidden="true" />
                 </button>
               </div>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={onSendNow}
-                disabled={sendNowDisabled}
-                className={`${ROW_ACTION} gap-0.5 px-1.5 text-tiny font-medium whitespace-nowrap`}
-                aria-label={sendNowLabel}
-                title={sendNowLabel}
-                data-testid="message-queue-row-send-now-button"
-              >
-                <ArrowUp className="size-3" aria-hidden="true" />
-                {t("messageQueuePanel.sendNowLabel")}
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={onRemove}
-                className={`${ROW_ACTION} w-5`}
-                aria-label={t("messageQueuePanel.removeAriaLabel", { text: item.text })}
-                title={t("messageQueuePanel.removeTitle")}
-                data-testid="message-queue-row-remove-button"
-              >
-                <X className="size-3" aria-hidden="true" />
-              </button>
-            </div>
-          )}
+            )}
+          </div>
         </>
       )}
     </li>

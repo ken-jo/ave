@@ -5769,7 +5769,7 @@ export const en = {
   "shortcutsTab.readOnly.typing": "A typing key in the message box; it stays fixed so typing always works.",
   "shortcutsTab.readOnly.list": "Keyboard navigation for this list; it stays fixed so the list is always usable from the keyboard.",
   "shortcutsTab.readOnly.approval": "Approval keys stay fixed so a remapped key can never make an approval decision.",
-  "shortcutsTab.readOnly.layeredPalette": "Shares the command palette key: with text in the message box, it sends guidance instead.",
+  "shortcutsTab.readOnly.layeredPalette": "Shares the command palette key: with text in the message box, it steers the running response instead.",
   "shortcutsTab.readOnly.copyKey": "Shares the Copy key: it stops a running answer only when nothing is selected.",
   "shortcutsTab.readOnly.plainPaste": "Works together with the system Paste command, so it keeps the Paste key.",
   "shortcutsTab.readOnly.devOnly": "Available in developer builds only.",
@@ -7093,7 +7093,9 @@ export const en = {
 
   // useChatState
   "useChatState.autoCompactFailed": "Automatic compaction failed. The conversation will continue with its current history.",
-  "useChatState.guidanceDroppedText": "⚠️ Direction instruction not applied (response limit reached): {text}",
+  "useChatState.steerDroppedStepLimit": "Steer not applied (response step limit): {text}",
+  "useChatState.steerDroppedLengthLimit": "Steer not applied (combined text limit): {text}",
+  "useChatState.steerDroppedResponseEnded": "Steer not applied (response ended): {text}",
   "useChatState.errorPrefix": "Error: {error}",
   "useChatState.unknownError": "Unknown error",
   "useChatState.piiRedactedText": "🔒 {count} PII item(s) redacted before sending{kindSuffix}",
@@ -7681,6 +7683,7 @@ export const en = {
   "workBoard.liveSteerSent": "Sent · delivered when the next turn starts.",
   "workBoard.liveSteerDelivered": "Delivered · taken in turn {turn}",
   "workBoard.liveSteerDroppedTurnEnded": "Not delivered · the run finished its turn first.",
+  "workBoard.liveSteerDroppedStepLimit": "Steer not applied (response step limit).",
   "workBoard.liveSteerDroppedJoinedLimit": "Not delivered · the run had already taken as many instructions as it can at once.",
   "workBoard.liveTurnLabel": "Turn {turn}",
   "workBoard.liveTurnNow": "now",

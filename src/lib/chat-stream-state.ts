@@ -13,7 +13,7 @@ import {
   normalizeSubscriptionUsageTelemetry,
   type SubscriptionUsageTelemetry,
 } from "../shared/subscription-runtime.js";
-import { isExternalSurfaceInputOrigin, type QueueDelivery } from "../shared/chat-origin.js";
+import { isExternalSurfaceInputOrigin, type GuidanceDropReason, type QueueDelivery } from "../shared/chat-origin.js";
 import { stagedEnvelopeCard, stagedOriginForInput } from "../shared/staged-origins.js";
 import { t } from "../i18n/index.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
@@ -32,6 +32,7 @@ export type ChatStreamEvent = {
   sendRequestId?: string;
   hostSubmitted?: true;
   queueDelivery?: QueueDelivery;
+  guidanceDropReason?: GuidanceDropReason;
   text?: string;
   origin?: string;
   /** Bind durable history ids so row actions do not depend on mutable transcript positions. */
@@ -1149,6 +1150,7 @@ export function parseTurnSummaryEvent(ev: ChatStreamEvent): Pick<
 
 const TRANSCRIPT_FRAME_TYPES: ReadonlySet<ChatStreamEvent["type"]> = new Set<ChatStreamEvent["type"]>([
   "guidance_injected",
+  "guidance_dropped",
   "permission_review",
   "tool_start",
   "tool_output",
@@ -1193,6 +1195,14 @@ export class TranscriptBoundaries {
 /** Ignore invalid or unowned frames; text and closing branches retain hook-local state. */
 export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent): ChatEntry[] {
   switch (ev.type) {
+    case "guidance_dropped": {
+      if (!ev.text) return entries;
+      const reason = ev.guidanceDropReason;
+      const key = reason === "step-limit" ? "useChatState.steerDroppedStepLimit"
+        : reason === "joined-limit" ? "useChatState.steerDroppedLengthLimit"
+          : "useChatState.steerDroppedResponseEnded";
+      return [...entries, { kind: "system", text: t(key, { text: ev.text }) }];
+    }
     case "guidance_injected": {
       if (typeof ev.text !== "string" || ev.text.length === 0) return entries;
       const report = ev.subAgentReport;

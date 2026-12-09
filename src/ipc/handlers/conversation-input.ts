@@ -1,5 +1,5 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
+import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
@@ -13,7 +13,7 @@ import { ConversationInputCommandSchema, type ConversationInputState } from "../
 export function createConversationInputSteerer(
   loop: ConversationLoop,
   activeTurn: () => Promise<unknown> | null,
-  sanitize: (input: string) => string | undefined,
+  sanitize: (input: string, target: "model" | "display") => string | undefined,
   reconcile: () => void,
 ): (queue: ConversationInputQueue) => void {
   const turnIds = new WeakMap<Promise<unknown>, string>();
@@ -34,18 +34,22 @@ export function createConversationInputSteerer(
         queue.refuse(claim.requestId, "file-reference-invalid");
         return true;
       }
-      const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source));
+      const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source), "model");
       if (text === undefined) return false;
+      const display = formatQueueDisplay(claim.rows);
+      const displayText = display === undefined ? undefined : sanitize(display, "display");
       const handoffId = claim.requestId;
       const result = loop.queueGuidanceWithDisposition(text, {
         ...(source === undefined ? { steering: true as const } : {}),
+        ...(displayText === undefined ? {} : { displayText }),
         onInjected: () => {
           queue.settleHandoff(turnId, handoffId, true);
           reconcile();
         },
         onDropped: () => {
-          queue.settleHandoff(turnId, handoffId, false);
+          const restored = queue.settleHandoff(turnId, handoffId, false);
           reconcile();
+          if (restored) return "restored" as const;
         },
       });
       if (result === "queued") {
@@ -59,6 +63,13 @@ export function createConversationInputSteerer(
   };
 }
 
+export interface ConversationInputAdmission {
+  readonly delivery: QueueDelivery;
+  readonly displayText?: string;
+  canEnter(): boolean;
+  enter(): void;
+}
+
 interface ConversationInputOwner {
   getSessionId(): string;
   isCurrent(): boolean;
@@ -66,7 +77,7 @@ interface ConversationInputOwner {
   isReady(): boolean;
   isBusy(): boolean;
   isTurnRunning(): boolean;
-  send(claim: ConversationInputClaim, admission: { delivery: QueueDelivery; canEnter(): boolean; enter(): void }, finish: (result: unknown) => void, keyboard: boolean): boolean;
+  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboard: boolean): boolean;
   stop?(): void;
   steer?(queue: ConversationInputQueue): void;
   publish(state: ConversationInputState): void;
@@ -208,8 +219,10 @@ export class ConversationInputBinding {
     } else {
       const intent = this.intent;
       const claimNext = (selected?: typeof intent) => queue.tryClaim(claim => {
+        const displayText = formatQueueDisplay(claim.rows);
         const result = this.owner.send(claim, {
           delivery: selected ? "interrupt" : "queue",
+          ...(displayText === undefined ? {} : { displayText }),
           canEnter: () => this.canDispatch(queue),
           enter: () => {
             if (!queue.admit(claim.requestId)) return;

@@ -11,6 +11,8 @@ import { deferred } from "../../../__tests__/support/deferred.js";
 import { discardDeletedSessionDrafts } from "../state/refused-conversation-drafts.js";
 import type { AveApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
+import { NO_SHORTCUT_OVERRIDES, resolveShortcut } from "../../../shared/shortcuts.js";
+import { rendererShortcutPlatform } from "../hooks/use-shortcuts.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
 
@@ -110,7 +112,7 @@ describe("main chat busy Enter mode", () => {
 
     const other = byTestId<HTMLButtonElement>(app.container, "composer-busy-enter-other");
     expect(other.getAttribute("aria-label")).toBe("끝난 뒤 보내기");
-    expect(other.getAttribute("aria-keyshortcuts")).toBe("Alt+Enter");
+    expect(other.getAttribute("aria-keyshortcuts")).toBe(resolveShortcut("composer.sendOtherMode", NO_SHORTCUT_OVERRIDES, rendererShortcutPlatform()));
     expect(other.disabled).toBe(true);
 
     app.type("nudge");
@@ -175,11 +177,28 @@ describe("main chat busy Enter mode", () => {
     await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: true }); });
     const badgeId = `sidebar-queue-count-${MOCK_DEFAULT_SESSION_ID}`;
     expect(await waitFor(() => byTestId(app.container, badgeId))).toHaveTextContent("1");
+    expect(within(app.container).queryByTestId("chat-header-queue-count")).toBeNull();
 
     const snapshot = await app.api.chatQueueInput({ kind: "snapshot" });
     if (!snapshot.ok) throw new Error("Expected queue snapshot");
     await act(async () => { await app.api.chatQueueInput({ kind: "clear", generation: snapshot.snapshot.generation }); });
     expect(within(app.container).queryByTestId(badgeId)).toBeNull();
+  });
+
+  it("shows the first queue count in the chat header before a sidebar row exists", async () => {
+    const app = await renderBusyChat("queue");
+    app.type("A queued draft");
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
+    const headerCount = await waitFor(() => byTestId(app.container, "chat-header-queue-count"));
+    expect(headerCount).toBeVisible();
+    expect(headerCount).toHaveTextContent("1");
+    expect(headerCount).toHaveAccessibleName("대기 중인 메시지 1개");
+    expect(within(app.container).queryByTestId(`sidebar-queue-count-${MOCK_DEFAULT_SESSION_ID}`)).toBeNull();
+
+    const snapshot = await app.api.chatQueueInput({ kind: "snapshot" });
+    if (!snapshot.ok) throw new Error("Expected queue snapshot");
+    await act(async () => { await app.api.chatQueueInput({ kind: "clear", generation: snapshot.snapshot.generation }); });
+    expect(within(app.container).queryByTestId("chat-header-queue-count")).toBeNull();
   });
 
   it("holds a pasted image through a delayed queue refusal and manual restore", async () => {

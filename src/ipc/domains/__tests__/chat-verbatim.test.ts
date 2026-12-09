@@ -3021,6 +3021,10 @@ describe("host input queue through the main chat adapter", () => {
     const inputs = f.loop.runTurn.mock.calls.map(([text]) => text);
     expect(inputs).toHaveLength(2);
     expect(inputs[1]?.match(/(?:first|second) steer/g)).toEqual(expected);
+    if (expected.length > 1) {
+      expect(f.loop.runTurn.mock.calls[1]?.[3]).toMatchObject({ displayText: expected.join("\n\n") });
+      expect(inputs[1]).toContain("- first steer\n- second steer");
+    }
     expect(f.readQueue().snapshot.rows).toEqual([]);
   });
 

@@ -1,3 +1,4 @@
+import type { GuidanceDropReason } from "../../shared/chat-origin.js";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import {
@@ -874,7 +875,7 @@ describe("A2ASubAgentMessageBus security boundary", () => {
   it("acknowledges a running-parent message only after round-boundary injection", async () => {
     let dispositionCallbacks: {
       onInjected?: () => void;
-      onDropped?: (reason: "joined-limit" | "turn-ended") => void;
+      onDropped?: (reason: GuidanceDropReason) => void;
       approvalReasonPrefix?: string;
       source?: { kind: "sub-agent"; title?: string };
       displayText?: string;
@@ -955,7 +956,7 @@ describe("A2ASubAgentMessageBus security boundary", () => {
   it("keeps a running-parent message durable when the turn ends before injection", async () => {
     let dispositionCallbacks: {
       onInjected?: () => void;
-      onDropped?: (reason: "joined-limit" | "turn-ended") => void;
+      onDropped?: (reason: GuidanceDropReason) => void;
       approvalReasonPrefix?: string;
     } | undefined;
     const acknowledge = vi.fn(async () => 0);
@@ -1084,7 +1085,7 @@ describe("A2ASubAgentMessageBus security boundary", () => {
     let activeTurn = true;
     let dispositionCallbacks: {
       onInjected?: () => void;
-      onDropped?: (reason: "joined-limit" | "turn-ended") => void;
+      onDropped?: (reason: GuidanceDropReason) => void;
       approvalReasonPrefix?: string;
     } | undefined;
     let releaseTurn!: () => void;
@@ -1143,7 +1144,7 @@ describe("A2ASubAgentMessageBus security boundary", () => {
   it("keeps joined-limit delivery manual when autonomous wake is disabled", async () => {
     let dispositionCallbacks: {
       onInjected?: () => void;
-      onDropped?: (reason: "joined-limit" | "turn-ended") => void;
+      onDropped?: (reason: GuidanceDropReason) => void;
       approvalReasonPrefix?: string;
     } | undefined;
     const wake = vi.fn(async () => undefined);
@@ -1229,7 +1230,7 @@ describe("A2ASubAgentMessageBus security boundary", () => {
     let activeTurn = true;
     let dispositionCallbacks: {
       onInjected?: () => void;
-      onDropped?: (reason: "joined-limit" | "turn-ended") => void;
+      onDropped?: (reason: GuidanceDropReason) => void;
       approvalReasonPrefix?: string;
     } | undefined;
     const wake = vi.fn(async () => undefined);

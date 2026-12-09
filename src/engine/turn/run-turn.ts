@@ -273,7 +273,7 @@ async function runTurnInSpan(
     const runningTurn = registerRunningTurn((reason) => ac.abort(reason));
 
     // Cover every path after exposing the controller; detach guidance before callbacks for idempotent cleanup.
-    const finalizeTurnState = async () => {
+    const finalizeTurnState = async (stepLimitReached = false) => {
       if (turnStateFinalized) return;
       turnStateFinalized = true;
       abortSignal?.removeEventListener("abort", onParentAbort);
@@ -283,7 +283,7 @@ async function runTurnInSpan(
       }
       self.currentAbortController = null;
       self.turnAdditionalDirectories = [];
-      await self.dropPendingGuidance("turn-ended", callbacks);
+      await self.dropPendingGuidance(stepLimitReached && !turnSignal.aborted ? "step-limit" : "turn-ended", callbacks);
     };
 
     try {
@@ -432,12 +432,12 @@ async function runTurnInSpan(
             });
             callbacks.onGuidanceInjected?.(text, row);
           },
-          onGuidanceDropped: (text) => {
+          onGuidanceDropped: (text, reason) => {
             turnTrace?.span.addEvent("ave.guidance.staged", {
               "ave.guidance.disposition": "dropped",
               "ave.guidance.chars": text.length,
             });
-            callbacks.onGuidanceDropped?.(text);
+            callbacks.onGuidanceDropped?.(text, reason);
           },
           onFallback: (from, to) => {
             turnTrace?.span.addEvent("ave.provider.fallback", {
@@ -716,10 +716,11 @@ async function runTurnInSpan(
     ))));
     if (self.sessionKind === "subagent") await markCodeCheckpointUnavailable();
     const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
-    result = self.deps.disableSessionPersistence || self.sessionKind === "subagent"
+    const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || self.sessionKind === "subagent"
       ? await runQuery()
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);
-    await finalizeTurnState();
+    result = queryResult;
+    await finalizeTurnState(guidanceStepLimitReached || result.stopReason === "round-cap");
     if (!commitsHostInjectedMessages(result.stopReason) && initialGuidanceId) {
       self.history.removeByHostInjectionId(initialGuidanceId);
       initialGuidanceId = null;

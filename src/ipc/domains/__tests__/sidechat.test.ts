@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent } from "electron";
+import type { ChatStreamEvent } from "../../../lib/chat-stream-state.js";
 import {
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
   MCP_RESOURCE_FENCE_OPEN,
@@ -1572,6 +1573,11 @@ describe("host input queue through the side-chat adapter", () => {
         const inputs = loop.runTurn.mock.calls.map(([text]) => text);
         expect(inputs[1]?.match(/adjust the answer for|second steer/g)).toEqual(["adjust the answer for", "second steer"]);
         expect(inputs[2]).toBe("after the turn");
+        const displayFrames = sent.filter(frame => frame.channel === CHANNELS.sidechat.stream)
+          .map(frame => frame.payload as ChatStreamEvent)
+          .filter(frame => frame.type === "user_message" && frame.hostSubmitted);
+        expect(displayFrames[0]?.text).toMatch(/^adjust the answer for [^\n]+\n\nsecond steer$/);
+        expect(displayFrames[0]?.text).not.toContain("alice@example.com");
         await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: false, rows: [] } }));
         return;
       }

@@ -5,6 +5,10 @@ export function formatQueueInject(items: readonly { readonly text: string }[]): 
   return t("be_conversationInput.queueInjectHeader") + items.map(item => `- ${item.text}`).join("\n");
 }
 
+export function formatQueueDisplay(items: readonly { readonly text: string }[]): string | undefined {
+  return items.length > 1 ? items.map(item => item.text).join("\n\n") : undefined;
+}
+
 interface QueueInputSource {
   readonly appSource?: string;
 }

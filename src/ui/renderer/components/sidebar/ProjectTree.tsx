@@ -19,7 +19,7 @@ import {
   type NativeMenuRow,
 } from "../../hooks/use-native-context-menu.js";
 import { conversationDeleteError } from "../../utils/conversation-delete-error.js";
-import { Badge } from "../../../../components/ui/badge.js";
+import { QueueCountBadge } from "../QueueCountBadge.js";
 import type { SidebarQueueCount } from "../../hooks/use-sidebar-queue-counts.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
@@ -373,17 +373,7 @@ function SessionRow({
             {session.title}
           </span>
           {spokenSlot.length > 0 ? <span className="sr-only">{spokenSlot.join(", ")}</span> : null}
-          {queueCount && queueCount.count > 0 && (
-            <Badge
-              variant={queueCount.paused ? "warning" : "outline"}
-              className={`shrink-0 px-1.5 py-0 text-tiny leading-4 tabular-nums ${queueCount.paused ? "" : "border-ui-line"}`}
-              role="img"
-              aria-label={t(queueCount.paused ? "sidebar.pausedQueueCount" : "sidebar.queueCount", { count: queueCount.count })}
-              data-testid={`sidebar-queue-count-${session.id}`}
-            >
-              {queueCount.count}
-            </Badge>
-          )}
+          <QueueCountBadge queue={queueCount} testId={`sidebar-queue-count-${session.id}`} />
           {pendingCount > 0 ? (
             <span
               // Suggestions waiting on the user stand where the waiting dot would: the filled signal badge, named in words.

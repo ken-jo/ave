@@ -85,6 +85,7 @@ import {
   personaPromptIdFromUserMessage,
   resolvePersonaRolePrompt,
   sanitizeOutgoingTurnContent,
+  redactOutgoingDisplayText,
   sanitizeOutgoingInput,
   markMainActiveAfterTurn,
   prepareParentMailboxTurn,
@@ -914,7 +915,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
           }),
           allocateStreamId: activity.allocateStreamId,
           onTurnSettled: activity.onTurnSettled,
-          queueAdmission: admission,
+          queueAdmission: source === undefined || admission.displayText === undefined ? admission : {
+            ...admission, displayText: formatAppMessageEnvelope(admission.displayText, source),
+          },
           trackStreamTurn: factory => activity.trackTurn(async signal => {
             try {
               const receipt = await factory(signal);
@@ -932,7 +935,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
       },
       stop: () => { void interruptActiveTurn(group); },
       steer: createConversationInputSteerer(loop, activity.activeTurn,
-        input => sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
+        (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
+          : sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
       publish: state => sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log),
     });
     binding.observe(

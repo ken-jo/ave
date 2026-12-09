@@ -1,8 +1,9 @@
+import type { ConversationInputAdmission } from "./conversation-input.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Shared chat handlers remain transport-independent; wrappers own sender and gesture validation.
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
-import type { ChatInputOrigin, ChatSendPayload, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
   isChatSendInputOrigin,
   isChatSendRequestId,
@@ -387,6 +388,11 @@ export function sanitizeOutgoingInput(
   return sanitizeOutgoingTurnContent(settingsService, sink, input, undefined).input;
 }
 
+/** Display text is a second projection of input already checked and reported at the send boundary. */
+export function redactOutgoingDisplayText(settingsService: IpcDeps["settingsService"], text: string): string {
+  return settingsService.get("privacy")?.piiRedactEnabled ? redactForLLM(text).redacted : text;
+}
+
 export async function markMainActiveAfterTurn(
   deps: IpcDeps,
   input: string,
@@ -430,7 +436,7 @@ export interface ChatSendContext {
   onTurnSettled: (listener: () => void) => () => void;
   /** Host-owned remote-controller authority; external payloads cannot supply it. */
   remoteControllerAuthority?: RemoteControllerAuthority;
-  queueAdmission?: { delivery: QueueDelivery; canEnter(): boolean; enter(): void };
+  queueAdmission?: ConversationInputAdmission;
   /** Host-owned cancellation from admission and, when present, the public-turn owner. */
   abortSignal?: AbortSignal;
 }
@@ -505,8 +511,11 @@ export async function handleChatSend(
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
       const sanitized = sanitizeOutgoingTurnContent(settingsService, sink, expanded.input, validated);
-      const displayText = expanded.displayText === undefined ? undefined
-        : sanitizeOutgoingInput(settingsService, sink, expanded.displayText);
+      const queueDisplayText = ctx.queueAdmission?.displayText;
+      const displayText = queueDisplayText !== undefined
+        ? redactOutgoingDisplayText(settingsService, queueDisplayText)
+        : expanded.displayText === undefined ? undefined
+          : sanitizeOutgoingInput(settingsService, sink, expanded.displayText);
       // No await may separate the last authority check from the model effect.
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
         return { ok: false, error: "remote-controller-revoked" };

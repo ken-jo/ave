@@ -5771,7 +5771,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shortcutsTab.readOnly.typing": "메시지 입력란의 입력 키입니다. 입력이 항상 동작하도록 고정되어 있습니다.",
   "shortcutsTab.readOnly.list": "이 목록의 키보드 탐색 키입니다. 키보드로 항상 쓸 수 있도록 고정되어 있습니다.",
   "shortcutsTab.readOnly.approval": "바뀐 키로 승인이 결정되지 않도록 승인 키는 고정되어 있습니다.",
-  "shortcutsTab.readOnly.layeredPalette": "명령 팔레트 키를 함께 씁니다. 메시지 입력란에 글이 있으면 대신 가이드를 보냅니다.",
+  "shortcutsTab.readOnly.layeredPalette": "명령 팔레트 키를 함께 씁니다. 메시지 입력란에 글이 있으면 대신 진행 중인 응답에 반영합니다.",
   "shortcutsTab.readOnly.copyKey": "복사 키를 함께 씁니다. 선택한 내용이 없을 때만 진행 중인 답변을 멈춥니다.",
   "shortcutsTab.readOnly.plainPaste": "시스템 붙여넣기 명령과 함께 동작하므로 붙여넣기 키를 그대로 씁니다.",
   "shortcutsTab.readOnly.devOnly": "개발자 빌드에서만 쓸 수 있습니다.",
@@ -7095,7 +7095,9 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // useChatState
   "useChatState.autoCompactFailed": "자동 압축에 실패했습니다. 현재 대화 기록을 유지한 채 계속 진행합니다.",
-  "useChatState.guidanceDroppedText": "⚠️ 방향 지시 미적용 (응답 한도 도달): {text}",
+  "useChatState.steerDroppedStepLimit": "반영하지 못함 (응답 단계 한도): {text}",
+  "useChatState.steerDroppedLengthLimit": "반영하지 못함 (합산 글자 수 한도): {text}",
+  "useChatState.steerDroppedResponseEnded": "반영하지 못함 (응답 종료): {text}",
   "useChatState.errorPrefix": "오류: {error}",
   "useChatState.unknownError": "알 수 없는 오류",
   "useChatState.piiRedactedText": "🔒 전송 전 PII {count}건 리댁트됨{kindSuffix}",
@@ -7683,6 +7685,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workBoard.liveSteerSent": "보냄 · 다음 턴이 시작될 때 전달됩니다.",
   "workBoard.liveSteerDelivered": "전달됨 · {turn}턴에서 받음",
   "workBoard.liveSteerDroppedTurnEnded": "전달되지 않음 · 실행이 그 전에 턴을 마쳤습니다.",
+  "workBoard.liveSteerDroppedStepLimit": "반영하지 못함 (응답 단계 한도).",
   "workBoard.liveSteerDroppedJoinedLimit": "전달되지 않음 · 한 번에 받을 수 있는 지시 수를 넘었습니다.",
   "workBoard.liveTurnLabel": "{turn}턴",
   "workBoard.liveTurnNow": "지금",

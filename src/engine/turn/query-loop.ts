@@ -148,6 +148,7 @@ export async function queryLoop(
     text: string;
     toolCalls: TurnToolCall[];
     allToolCallsRefused?: true;
+    guidanceStepLimitReached?: true;
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
     inputRequired?: TurnInputRequired;
@@ -269,6 +270,7 @@ export async function queryLoop(
         text: string;
         toolCalls: TurnToolCall[];
         allToolCallsRefused?: true;
+        guidanceStepLimitReached?: true;
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
         inputRequired?: TurnInputRequired;
@@ -593,10 +595,7 @@ export async function queryLoop(
         if (previousProvenance.stagedOrigin !== stagedOrigin || previousProvenance.toolTrustOrigin !== toolTrustOrigin || previousProvenance.activeApprovalReasonPrefix !== activeApprovalReasonPrefix) refreshExtensionPolicy();
 
         if (dropped.length > 0) {
-          await Promise.allSettled(
-            dropped.map((entry) =>
-              Promise.resolve().then(() => entry.onDropped?.("joined-limit"))),
-          );
+          await self.reportGuidanceDrops(dropped, "joined-limit", callbacks);
         }
         const delivery: PendingGuidanceDelivery = {
           entries: kept,
@@ -659,7 +658,7 @@ export async function queryLoop(
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
-          delivery.rows.push({ text: steeringText ?? displayText, ...(source ? { source } : {}),
+          delivery.rows.push({ text: displayText, ...(source ? { source } : {}),
             ...(steeringText === undefined ? {} : { steering: true as const }), historyMessage });
         }
       }
@@ -1345,6 +1344,7 @@ export async function queryLoop(
         }
         return withServingIdentity({
           text: mergedText, toolCalls: allToolCalls, usage: turnUsage, stopReason,
+          ...(assistantRoundsRun >= effectiveMaxRounds && { guidanceStepLimitReached: true as const }),
           ...(stopReason === "end_turn" && attemptedToolCalls > 0 && refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
         });
       }

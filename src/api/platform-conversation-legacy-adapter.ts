@@ -160,7 +160,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         ...(event.subAgentReport ? { subAgentReport: event.subAgentReport } : {}),
       }));
     case "guidance.dropped":
-      return streamFrame(streamChannel, withStreamId({ type: "guidance_dropped", text: event.text }));
+      return streamFrame(streamChannel, withStreamId({ type: "guidance_dropped", text: event.text, guidanceDropReason: event.reason }));
     case "loop.decision":
       // Conversation frames omit loop decisions; decision consumers read platform events directly.
       return undefined;

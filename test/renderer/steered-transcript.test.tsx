@@ -1,5 +1,5 @@
 import "./setup.js";
-import { act, fireEvent, render, renderHook } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, within } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
@@ -7,7 +7,7 @@ import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { createConversationActivityCoordinator } from "../../src/engine/conversation-activity-coordinator.js";
 import type { PlatformConversationEvent } from "../../src/engine/conversation-platform-protocol.js";
 import type { GenericMessage } from "../../src/engine/llm/types.js";
-import type { ConversationLoop, TurnCallbacks, TurnResult } from "../../src/engine/conversation-loop.js";
+import { ConversationLoop, type GuidanceQueueEntry, type TurnCallbacks, type TurnResult } from "../../src/engine/conversation-loop.js";
 import { t } from "../../src/i18n/runtime.js";
 import { handleChatSend } from "../../src/ipc/handlers/chat.js";
 import type { IpcDeps } from "../../src/ipc/types.js";
@@ -248,17 +248,22 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
     round(callbacks, NEXT, "resumed-row");
     return { text: input, toolCalls: [], route: "chat", stopReason: "end_turn" };
   });
-  const initialLoop = {
+  const initialLoop = Object.assign(Object.create(ConversationLoop.prototype) as ConversationLoop, {
+    guidanceQueue: [] as GuidanceQueueEntry[],
     getSessionId: () => SESSION_ID,
     hasActiveTurn: () => activity.activeTurn() !== null,
-    queueGuidanceWithDisposition: vi.fn(() => "queued"),
+    queueGuidanceWithDisposition(text: string, disposition: Omit<GuidanceQueueEntry, "text">) {
+      initialLoop.guidanceQueue.push({ text, ...disposition });
+      return "queued" as const;
+    },
     async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
       round(callbacks, FIRST, "first-row", { continuesForGuidance: true });
       entered.resolve();
       await heldTurn.promise;
+      await initialLoop.dropPendingGuidance("turn-ended", callbacks);
       return { text: FIRST, toolCalls: [], route: "chat", stopReason: "interrupted" };
     },
-  } as unknown as ConversationLoop;
+  });
   const listeners = new Set<(state: ConversationInputState) => void>();
   const binding = new ConversationInputBinding(() => 1, {
     getSessionId: () => SESSION_ID,
@@ -273,7 +278,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
         return runStreamedTurn({ runTurn: resumed } as unknown as ConversationLoop, formatQueueInject(claim.rows), event => {
           if (event.kind === "turn.started") admission.enter();
           completion.sink(event);
-        }, { inputOrigin: "queue-auto", queueDelivery: admission.delivery, hostSubmitted: true });
+        }, { inputOrigin: "queue-auto", queueDelivery: admission.delivery, displayText: admission.displayText, hostSubmitted: true });
       });
       return true;
     },
@@ -307,7 +312,10 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
   await act(async () => { await view.stop(); await pending; });
   expect(view.abort).toHaveBeenCalledOnce();
   expect(panel.getAllByTestId("message-queue-row-text").map(row => row.textContent)).toEqual(steers);
-  expect(panel.getAllByTestId("message-queue-row-paused")).toHaveLength(2);
+  expect(panel.queryByTestId("message-queue-row-paused")).toBeNull();
+  expect(panel.getByTestId("message-queue-paused-notice")).toBeVisible();
+  expect(view.wire.some(frame => frame.type === "guidance_dropped")).toBe(false);
+  expect(view.entries().some(entry => entry.kind === "system" && entry.text.includes(STEER))).toBe(false);
   expect(view.entries()).toContainEqual(expect.objectContaining({ messageId: "first-row", text: FIRST }));
   expect(resumed).not.toHaveBeenCalled();
   await act(async () => {
@@ -315,15 +323,45 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
     await activity.activeTurn();
   });
   expect(resumed).toHaveBeenCalledOnce();
-  expect(resumed.mock.calls[0]?.[0].match(/Use a shorter format|Include examples/g)).toEqual(steers);
+  expect(resumed.mock.calls[0]?.[0]).toBe(t("be_conversationInput.queueInjectHeader") + steers.map(text => `- ${text}`).join("\n"));
+  const delivered = view.entries().filter(entry => entry.kind === "user" && entry.injectHint === "queue");
+  expect(delivered).toEqual([expect.objectContaining({ text: steers.join("\n\n") })]);
   expect(view.entries()).toContainEqual(expect.objectContaining({ messageId: "resumed-row", text: NEXT }));
   expect(panel.queryByTestId("message-queue-panel")).toBeNull();
+  const rendered = render(transcript(view.entries(), false, false));
+  const batches = rendered.getAllByTestId("user-message-bubble").filter(bubble => bubble.textContent?.includes(steers[0]));
+  expect(batches).toHaveLength(LEVELS.length);
+  for (const bubble of batches) {
+    expect(within(bubble).getAllByTestId("user-message-delivery-badge")).toHaveLength(1);
+    expect(within(bubble).getByTestId("user-message-delivery-badge")).toHaveTextContent(t("chatView.sentAfterResponse"));
+    expect(bubble.textContent).toContain(steers.join("\n\n"));
+    expect(bubble.textContent).not.toContain(t("be_conversationInput.queueInjectHeader").trim());
+  }
 }
 
 const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
+  it("shows the localized response step limit for an unapplied steer", async () => {
+    const view = mountSurface(surface);
+    await act(async () => {
+      await view.send("Start", async () => {
+        const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+          callbacks.onError?.("Response step limit reached");
+          callbacks.onGuidanceDropped?.(STEER, "step-limit");
+          return { text: "", toolCalls: [], route: "chat", stopReason: "round-cap" };
+        } } as unknown as ConversationLoop;
+        const result = await runStreamedTurn(loop, "Start", view.sink(10), { inputOrigin: "user-keyboard" });
+        return { ok: true, result };
+      });
+    });
+    expect(view.entries()).toContainEqual({
+      kind: "system",
+      text: `반영하지 못함 (응답 단계 한도): ${STEER}`,
+    });
+  });
+
   it.each(["guidance_injected", "assistant_round"] as const)("ignores replayed %s during a newer draft on the same stream", async type => {
     const view = mountSurface(surface);
     const finish = deferred<{ ok: true; result: unknown }>();
@@ -635,7 +673,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       }
     }
     await act(async () => {
-      if (dropped) callbacks.onGuidanceDropped?.(STEER);
+      if (dropped) callbacks.onGuidanceDropped?.(STEER, "turn-ended");
       finish.resolve();
       await pending;
       await earlyRun;

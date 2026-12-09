@@ -42,6 +42,27 @@ function renderQueuePanel(hold = false, texts = ["first queued message", "second
 }
 
 describe("MessageQueuePanel keyboard navigation", () => {
+  it("shares the action track with delivery status and compacts Send now in narrow rails", () => {
+    const { queue, reserve, update } = renderQueuePanel();
+    const claim = reserve(new Set(queue.snapshot().rows.slice(0, 1).map(row => row.id)));
+    act(() => update(() => queue.handOff(claim.requestId, "delivering")));
+    const panel = screen.getByTestId("message-queue-panel");
+    const [locked, pending] = within(panel).getAllByTestId("message-queue-row");
+    expect(panel).toHaveClass("@container");
+    expect(within(panel).getByTestId("message-queue-list")).toHaveClass("grid-cols-[auto_minmax(0,1fr)_auto_auto]");
+    expect(locked).toHaveClass("col-span-4", "grid-cols-subgrid");
+    expect(within(locked).getByTestId("message-queue-row-text")).toHaveClass("min-w-0");
+    expect(within(locked).getByTestId("message-queue-row-mode")).toHaveClass("col-start-3");
+    expect(within(locked).getByTestId("message-queue-row-handed-off").parentElement).toHaveClass("col-start-4");
+    expect(within(locked).queryByRole("button")).toBeNull();
+    const send = within(pending).getByTestId("message-queue-row-send-now-button");
+    expect(send.closest(".col-start-4")).toBeTruthy();
+    expect(send).toHaveClass("@max-[560px]:w-5");
+    expect(send).toHaveAccessibleName("지금 보내기: second queued message");
+    expect(send).toHaveAttribute("title", "지금 보내기: second queued message");
+    expect(send.querySelector("span")).toHaveClass("@max-[560px]:hidden");
+  });
+
   it("keeps focus on the disclosure when expanding the queue", async () => {
     renderQueuePanel();
     const disclosure = within(screen.getByTestId("message-queue-panel")).getByRole("button", { expanded: true });
@@ -343,7 +364,7 @@ describe("MessageQueuePanel row modes and pause", () => {
   it("shows a paused queue with a resume action that clears the pause", () => {
     const { queue, onResume } = renderModes({ paused: true });
     expect(within(screen.getByTestId("message-queue-notice")).getByRole("status")).toContainElement(screen.getByTestId("message-queue-paused-notice"));
-    expect(screen.getAllByTestId("message-queue-row-paused")).toHaveLength(2);
+    expect(screen.queryByTestId("message-queue-row-paused")).toBeNull();
     const resume = screen.getByRole("button", { name: "대기 중인 메시지 계속 보내기" });
     fireEvent.click(resume);
     expect(onResume).toHaveBeenCalledOnce();

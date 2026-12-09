@@ -340,7 +340,7 @@ export async function runStreamedTurn(
           },
         });
       },
-      onGuidanceDropped: (text) => send({ kind: "guidance.dropped", text }),
+      onGuidanceDropped: (text, reason) => send({ kind: "guidance.dropped", text, reason }),
       onDecision: (decision) => send({ kind: "loop.decision", decision }),
     },
     options.abortSignal,

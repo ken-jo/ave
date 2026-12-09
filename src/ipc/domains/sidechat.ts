@@ -26,14 +26,14 @@ import {
 } from "../handlers/chat-stream.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
-import { isChatSendRequestId, mintUserKeyboardIntent, type QueueDelivery, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
+import { isChatSendRequestId, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
-import { sanitizeOutgoingInput, sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
+import { redactOutgoingDisplayText, sanitizeOutgoingInput, sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
 import type { SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
 import type { PaneChatSurface } from "../../shared/browser-surface.js";
 import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
-import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
+import { type ConversationInputAdmission, ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 
 const MAX_PANE_TAB_ID_LENGTH = 256;
 const log = createLogger("sidechat");
@@ -282,7 +282,8 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       },
       steer: createConversationInputSteerer(loop,
         () => !turns.reserved && turns.endAfterTurn === null ? turns.active?.promise ?? null : null,
-        input => turns.active ? sanitizeOutgoingInput(settingsService, turns.active.sink, input) : undefined,
+        (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
+          : turns.active ? sanitizeOutgoingInput(settingsService, turns.active.sink, input) : undefined,
         () => binding.reconcile()),
       publish: state => sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, state, log),
     });
@@ -363,7 +364,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   const sendSideTurn = async (
     senderWindow: MainWindow,
     payload: unknown,
-    queueAdmission?: { delivery: QueueDelivery; canEnter(): boolean; enter(): void },
+    queueAdmission?: ConversationInputAdmission,
   ) => {
     const sender = senderWindow.webContents;
     const p = (payload ?? {}) as { input?: unknown; attachments?: unknown; originSessionId?: unknown; sendRequestId?: unknown; surface?: unknown; sessionId?: unknown; inputOrigin?: unknown; userActivation?: unknown };
@@ -469,6 +470,8 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       p.input as string,
       attachments,
     );
+    const displayText = queueAdmission?.displayText === undefined ? undefined
+      : redactOutgoingDisplayText(settingsService, queueAdmission.displayText);
     const completion = deferTurnCompletion(sink);
     const turnPromise = (async () => {
       try {
@@ -482,6 +485,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         {
           ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
           inputOrigin,
+          ...(displayText === undefined ? {} : { displayText }),
           ...(userKeyboardIntent ? { userKeyboardIntent } : {}),
           ...(sanitized.attachments && sanitized.attachments.length > 0
             ? { attachments: sanitized.attachments }
