@@ -1422,9 +1422,9 @@
 /* ── Window glass (macOS, Windows 11 22H2+) ─────────────────────────────────
  * `html[data-glass]` is set by preload when main created the window with the
  * system material behind it (`window-chrome.ts`: macOS vibrancy or Windows
- * Mica, reduce-transparency off). The window ground — body, the main column, the title band — goes
- * clear so the material shows; the sidebar rail and list paint the surface
- * colour over it at `--glass-tint-alpha`; the chat tiles stay opaque (their
+ * Mica, reduce-transparency off). The body and main column stay clear. The
+ * sidebar rail and list share the scheme tint with the Windows title band.
+ * The chat tiles stay opaque (their
  * own `bg-card`), as do headers, the terminal and every popover.
  *
  * Alpha never goes on `--background` / `--card` themselves: the contrast
@@ -1448,6 +1448,13 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
+/* Keep the wash below the scheme tint. The root must stay clear over live native pages. */
+@media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not([data-ave-native-branch]) {
+    --glass-wash-ink: 0 0% 0%;
+    background-color: hsl(var(--glass-wash-ink) / var(--glass-tint-alpha));
+  }
+}
 html[data-glass] .ave-glass-tint {
   --muted-foreground: var(--foreground);
   --destructive: var(--glass-destructive);
@@ -1468,6 +1475,9 @@ html[data-glass] .ave-glass-tint {
   --signal-halo-gap: 0 0 var(--shell-card-half-gap) 0 hsl(var(--signal-fill) / 0.5);
   --signal-dot-ring: 0 0 0 3px hsl(var(--signal-fill) / 0.16);
   color: hsl(var(--foreground));
+}
+html[data-glass] .ave-glass-titlebar,
+html[data-glass] .ave-glass-tint {
   background-color: hsl(var(--surface) / var(--glass-tint-alpha));
 }
 /* Explicit alpha and archived/disabled content opacity must not weaken a glass label.
@@ -1499,6 +1509,7 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   html[data-glass] .ave-glass-clear {
     background-color: hsl(var(--canvas));
   }
+  html[data-glass] .ave-glass-titlebar,
   html[data-glass] .ave-glass-tint {
     background-color: hsl(var(--surface));
   }

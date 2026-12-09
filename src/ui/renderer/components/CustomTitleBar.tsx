@@ -164,7 +164,6 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
   // There is no spacer before it: `children` (MainToolbar) is `flex-1` with its OWN inner spacer right-aligning its trailing
   // cluster; a second flex-1 spacer here would split the free space 50/50 and strand the toggle mid-band. The inset drag
   // rectangle covers empty toolbar space while controls explicitly exclude their own boxes.
-  // `ave-glass-clear` lets Windows Mica show through the band as macOS vibrancy does; it is inert without `data-glass`.
   const leading = platformBridge.windowControls === "leading";
   const controls = (
     <div
@@ -182,7 +181,7 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
     <div
       data-testid="custom-titlebar"
       data-window-controls={leading ? "leading" : "trailing"}
-      className="ave-glass-clear relative flex h-(--chrome-band-height) min-w-0 shrink-0 items-center gap-(--chrome-gap) bg-canvas text-foreground select-none"
+      className="ave-glass-titlebar relative flex h-(--chrome-band-height) min-w-0 shrink-0 items-center gap-(--chrome-gap) bg-canvas text-foreground select-none"
       data-press-ground="canvas"
       style={{
         paddingLeft: `${Math.max(leading ? BAND_LEAD_PAD_LINUX : BAND_EDGE_PAD, leadClearance)}px`,
