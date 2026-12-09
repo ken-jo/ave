@@ -343,14 +343,17 @@ const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
-  it("shows the localized response step limit for an unapplied steer", async () => {
+  it.each([
+    ["step-limit", "응답 단계 한도", "round-cap"],
+    ["turn-ended", "응답 종료", "end_turn"],
+  ] as const)("shows the localized %s notice for an unapplied steer", async (reason, label, stopReason) => {
     const view = mountSurface(surface);
     await act(async () => {
       await view.send("Start", async () => {
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
-          callbacks.onError?.("Response step limit reached");
-          callbacks.onGuidanceDropped?.(STEER, "step-limit");
-          return { text: "", toolCalls: [], route: "chat", stopReason: "round-cap" };
+          if (reason === "step-limit") callbacks.onError?.("Response step limit reached");
+          callbacks.onGuidanceDropped?.(STEER, reason);
+          return { text: "", toolCalls: [], route: "chat", stopReason };
         } } as unknown as ConversationLoop;
         const result = await runStreamedTurn(loop, "Start", view.sink(10), { inputOrigin: "user-keyboard" });
         return { ok: true, result };
@@ -358,7 +361,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     });
     expect(view.entries()).toContainEqual({
       kind: "system",
-      text: `반영하지 못함 (응답 단계 한도): ${STEER}`,
+      text: `반영하지 못함 (${label}): ${STEER}`,
     });
   });
 

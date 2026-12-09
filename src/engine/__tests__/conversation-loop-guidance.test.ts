@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ConversationInputBinding, createConversationInputSteerer } from "../../ipc/handlers/conversation-input.js";
+import { createConversationActivityCoordinator } from "../conversation-activity-coordinator.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { GenericMessage, LLMProvider, StreamEvent } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -141,6 +142,66 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     } else {
       expect(result.text).toBe("Initial response completed.");
       expect(injected).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["single", "mixed"])("reports only the expired steer from a %s handoff when the turn ends", async batch => {
+    const provider = new FakeProvider(endTurnScript("Initial response completed."));
+    const loop = makeLoop(provider);
+    const activity = createConversationActivityCoordinator();
+    const send = vi.fn(() => false);
+    const dropped = vi.fn();
+    const expiredText = "Include the earlier example";
+    const liveText = "Keep the answer short";
+    let held = batch === "mixed";
+    const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      getSessionId: () => loop.getSessionId(),
+      isBusy: activity.isBusy,
+      isTurnRunning: () => activity.activeTurn() !== null,
+      isCurrent: () => true,
+      isHeld: () => held,
+      isReady: () => true,
+      publish: () => {},
+      steer: createConversationInputSteerer(loop, activity.activeTurn, input => input, () => binding.reconcile()),
+      send,
+    });
+    binding.observe(activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));
+    const queue = binding.current();
+    const add = (text: string) => binding.command({ kind: "add", mode: "steer", text, generation: queue.generation }, false);
+    const now = vi.spyOn(Date, "now");
+    try {
+      const result = await activity.trackTurn(() => loop.runTurn("Start", {
+        onAssistantRound: () => {
+          // This round has already decided to end. The steer reaches turn cleanup unapplied.
+          const createdAt = Date.now();
+          now.mockReturnValue(createdAt);
+          expect(add(expiredText).ok).toBe(true);
+          if (batch === "mixed") {
+            now.mockReturnValue(createdAt + 10);
+            expect(add(liveText).ok).toBe(true);
+            held = false;
+            binding.reconcile();
+          }
+          const [expiring, live] = queue.snapshot().rows;
+          expect(expiring.delivery.state).toBe("handed-off");
+          if (batch === "mixed") {
+            expect(live.delivery).toEqual(expiring.delivery);
+            held = true;
+          }
+          now.mockReturnValue(expiring.expiresAt + 1);
+        },
+        onGuidanceDropped: dropped,
+      }, undefined, userKeyboardTurn()));
+      expect(result.stopReason).toBe("end_turn");
+      expect(send).not.toHaveBeenCalled();
+      expect(provider.requests).toHaveLength(1);
+      expect(dropped).toHaveBeenCalledExactlyOnceWith(expiredText, "turn-ended");
+      expect(queue.snapshot().rows).toEqual(batch === "single" ? [] : [
+        expect.objectContaining({ text: liveText, delivery: { state: "pending" } }),
+      ]);
+    } finally {
+      now.mockRestore();
+      binding.retire();
     }
   });
 

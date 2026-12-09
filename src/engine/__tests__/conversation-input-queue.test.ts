@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type ConversationInputClaim, ConversationInputQueue } from "../conversation-input-queue.js";
 
 describe("conversation input queue claims", () => {
@@ -48,6 +48,23 @@ describe("conversation input queue claims", () => {
     expect(queue.snapshot().rows.map(row => row.id)).toEqual([fifo, steering]);
     queue.settleHandoff("next", "second", true);
     expect(queue.snapshot().rows.map(row => row.id)).toEqual([fifo]);
+  });
+
+  it("removes an expired handoff at settlement and preserves the live row from the same claim", () => {
+    const queue = new ConversationInputQueue();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      queue.add("expired", "steer");
+      now.mockReturnValue(2_000);
+      const live = queue.add("live", "steer");
+      const [expiring] = queue.snapshot().rows;
+      expect(queue.tryClaim(claim => queue.handOff(claim.requestId, "handoff"), { turnId: "turn" })).toBe(true);
+      now.mockReturnValue(expiring.expiresAt);
+      queue.settleHandoff("turn", "handoff", false);
+      expect(queue.snapshot().rows).toEqual([expect.objectContaining({ id: live, delivery: { state: "pending" } })]);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("keeps rows through refused acquisition and retires a replaced generation", () => {

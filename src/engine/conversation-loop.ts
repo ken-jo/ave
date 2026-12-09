@@ -90,12 +90,14 @@ export type { TurnCallbacks, TurnResult, ConversationLoopDeps, RunTurnOptions } 
 
 export type { GuidanceDropReason } from "../shared/chat-origin.js";
 
+type GuidanceDropDisposition = "restored" | { readonly displayText: string | undefined };
+
 export interface GuidanceQueueEntry {
   text: string;
   /** Called only after the guidance was appended to the receiver's history. */
   onInjected?: () => void | Promise<void>;
-  /** Return "restored" when the owning queue takes the item back. */
-  onDropped?: (reason: GuidanceDropReason) => void | "restored" | Promise<void>;
+  /** Acknowledge a full restore or supply the display text for the unrestored part of a batch. */
+  onDropped?: (reason: GuidanceDropReason) => void | GuidanceDropDisposition | Promise<void>;
   /** DLP-masked sender provenance applied to receiver ApprovalGate reasons after injection. */
   approvalReasonPrefix?: string;
   /** Host-owned hop context for a message-triggered receiver turn. */
@@ -344,10 +346,15 @@ export class ConversationLoop {
     const dispositions = await Promise.allSettled(
       dropped.map((entry) => Promise.resolve().then(() => entry.onDropped?.(reason))),
     );
-    const text = dropped.filter((_entry, index) => {
+    const text = dropped.flatMap((entry, index) => {
       const disposition = dispositions[index];
-      return disposition?.status !== "fulfilled" || disposition.value !== "restored";
-    }).map((entry) => entry.displayText ?? entry.text).join("\n\n");
+      const outcome = disposition?.status === "fulfilled" ? disposition.value : undefined;
+      if (outcome === "restored") return [];
+      if (outcome && typeof outcome === "object" && "displayText" in outcome) {
+        return outcome.displayText ? [outcome.displayText] : [];
+      }
+      return [entry.displayText ?? entry.text];
+    }).join("\n\n");
     if (!text) return;
     try {
       callbacks?.onGuidanceDropped?.(text, reason);

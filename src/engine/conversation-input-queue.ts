@@ -189,18 +189,25 @@ export class ConversationInputQueue {
     this.finishClaim(requestId, { state: "pending", steerRefusal: reason });
   }
 
-  settleHandoff(turnId: string, handoffId: string, consumed: boolean): boolean {
+  settleHandoff(turnId: string, handoffId: string, consumed: boolean): ReadonlySet<string> {
+    const restored = new Set<string>();
     const rows = this.rows.filter(({ delivery }) => delivery.state === "handed-off"
       && delivery.turnId === turnId && delivery.handoffId === handoffId);
-    if (rows.length === 0) return false;
+    if (rows.length === 0) return restored;
     if (consumed) {
       this.consume(rows);
-      return true;
+      return restored;
     }
     this.lastRefusedSteeringTurn = turnId;
-    const ids = new Set(rows.map(row => row.id));
-    this.rows = this.rows.map(row => ids.has(row.id) ? { ...row, delivery: PENDING } : row);
-    return true;
+    const now = Date.now();
+    const handedOff = new Set(rows);
+    this.rows = this.rows.flatMap(row => {
+      if (!handedOff.has(row)) return [row];
+      if (row.expiresAt <= now) return [];
+      restored.add(row.id);
+      return [{ ...row, delivery: PENDING }];
+    });
+    return restored;
   }
 
   restoreUndeliveredHandoffs(): void {

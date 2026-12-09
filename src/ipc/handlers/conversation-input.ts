@@ -49,7 +49,10 @@ export function createConversationInputSteerer(
         onDropped: () => {
           const restored = queue.settleHandoff(turnId, handoffId, false);
           reconcile();
-          if (restored) return "restored" as const;
+          if (restored.size === claim.rows.length) return "restored";
+          if (restored.size === 0) return;
+          const dropped = claim.rows.filter(row => !restored.has(row.id));
+          return { displayText: sanitize(formatQueueDisplay(dropped) ?? dropped[0].text, "display") };
         },
       });
       if (result === "queued") {
