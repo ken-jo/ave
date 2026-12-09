@@ -428,6 +428,30 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(onOpenSettings).toHaveBeenCalledWith("llm");
   });
 
+  it("explains why a text-only model blocks Send until the image is removed", async () => {
+    const { api } = makeApi();
+    const llmModel = "text-model";
+    renderView(api, {
+      hasApiKey: true,
+      llmVendor: "openai",
+      llmModel,
+      llmRouteModalities: { inputModalities: { input: ["text"], source: "provider-reported" } },
+    });
+    const { textarea, sendButton, view } = sideComposer();
+    const hint = "composer-vision-unsupported-hint";
+    fireEvent.change(textarea, { target: { value: "keep this draft" } });
+    expect(sendButton()).toBeEnabled();
+    expect(view.queryByTestId(hint)).toBeNull();
+
+    pasteComposerImage(textarea);
+    expect(await view.findByTestId(hint)).toHaveTextContent(t("app.visionNotSupported", { llmModel }));
+    expect(sendButton()).toBeDisabled();
+
+    fireEvent.click(view.getByTestId("attachment-chip-remove"));
+    expect(view.queryByTestId(hint)).toBeNull();
+    expect(sendButton()).toBeEnabled();
+  });
+
   it("does not render token or cost estimates for a subscription side-chat runtime", async () => {
     const { api, emit, acceptTurn } = makeApi();
     renderView(api, { hasApiKey: true, usageAvailable: false });

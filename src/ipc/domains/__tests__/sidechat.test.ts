@@ -56,8 +56,10 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPaneHostTerminalLoop } from "../../../engine/__tests__/support/pane-host-terminal-loop.js";
-import { ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../../../engine/llm/types.js";
+import { userContentText } from "../../../engine/llm/types.js";
 import { runWithToolExecutionCwd } from "../../../tools/execution-context.js";
 import { __resetTerminalBlocksForTest } from "../../../main/terminal/terminal-blocks.js";
 import { USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
@@ -1361,6 +1363,58 @@ describe("pane chat send origin through the real loop to the host terminal", () 
 });
 
 describe("host input queue through the side-chat adapter", () => {
+  it.each(["rail", "pane"] as const)("drains three after-response rows in separate FIFO %s model requests", async kind => {
+    const owner = rendererContents();
+    const event = ev("file:///index.html", 1, owner);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps());
+    const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:queue-fifo" } : undefined;
+    const prompts = ["Start", "A", "B", "C"];
+    const responses = prompts.map(() => deferred<void>());
+    const requests: string[][] = [];
+    loop.provider = {
+      vendor: "openai",
+      async *streamTurn({ messages }) {
+        const response = responses[requests.length];
+        const lastAnswer = messages.findLastIndex(message => message.role === "assistant");
+        requests.push(messages.slice(lastAnswer + 1).flatMap(message =>
+          message.role === "user" && message.meta?.requestOnly !== true ? [userContentText(message.content)] : []));
+        await response?.promise;
+        yield { type: "text_delta", text: "Answer" };
+        yield { type: "message_complete", stopReason: "end_turn" };
+      },
+    };
+    register(kind === "rail" ? loop : makeSideLoop(), makeMainLoop(), false,
+      makeSideChatStore(), makePanePool(() => loop as never));
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const queue = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !queue) throw new Error("Missing side chat handlers");
+    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as ConversationInputReply;
+    const first = send(event, { input: prompts[0], surface });
+    try {
+      await vi.waitFor(() => expect(requests).toEqual([["Start"]]));
+      const snapshot = command({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      for (const text of prompts.slice(1)) {
+        expect(command({ kind: "add", generation: snapshot.snapshot.generation, mode: "queue", text }))
+          .toMatchObject({ ok: true, running: true });
+      }
+      expect(requests).toEqual([["Start"]]);
+      for (const [index, response] of responses.entries()) {
+        await vi.waitFor(() => expect(requests).toEqual(prompts.slice(0, index + 1).map(prompt => [prompt])));
+        response.resolve();
+      }
+      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({
+        running: false, snapshot: { paused: false, rows: [] },
+      }));
+      expect(requests.slice(1)).toEqual([["A"], ["B"], ["C"]]);
+    } finally {
+      for (const response of responses) response.resolve();
+      await first;
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+    }
+  });
+
   it.each(["rail", "pane"] as const)("publishes an owned failure for a thrown queued %s turn before going idle", async kind => {
     const owner = Object.assign(rendererContents(), { send: vi.fn() });
     const event = ev("file:///index.html", 1, owner);

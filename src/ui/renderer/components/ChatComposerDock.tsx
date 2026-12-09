@@ -344,8 +344,6 @@ export function ChatComposerDock({
   workspaceChanges,
   onRevealChangedFile,
 }: ChatComposerDockProps) {
-  const { t } = useTranslation();
-
   // Keep allocateN stable so mention acceptance and memoized keyboard handlers do not rebuild on every render.
   const allocateN = useCallback(() => ++attachmentNCounter.current, [attachmentNCounter]);
   const {
@@ -500,16 +498,7 @@ export function ChatComposerDock({
             subscriptionPending: runtimePending,
           })}
         />
-        {draftImagesRejectedByModel ? (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mx-4 mt-1 text-micro text-warning"
-            data-testid="composer-vision-unsupported-hint"
-          >
-            {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
-          </div>
-        ) : null}
+        {draftImagesRejectedByModel && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
         {streaming && busyEnterMode && onSendOtherMode ? (
           <BusyEnterModeRow
             mode={busyEnterMode}
@@ -588,8 +577,19 @@ export function ChatComposerDock({
   );
 }
 
-/** Show credential setup only for resolved false readiness; keyless-ready and pending-probe states must not flash a login
- * prompt. */
+export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mx-4 mt-1 text-micro text-warning"
+      data-testid="composer-vision-unsupported-hint"
+    >
+      {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
+    </div>
+  );
+}
 
 /**
  * The dock strip for a turn parked on an approval. It sits in the tile whose
@@ -624,6 +624,8 @@ interface ComposerApiKeyChipProps {
   subscriptionUnavailableProvider?: string;
 }
 
+/** Show credential setup only for resolved false readiness; keyless-ready and pending-probe states must not flash a login
+ * prompt. */
 export function ComposerApiKeyChip({
   onOpenSettings,
   subscriptionUnavailableProvider,

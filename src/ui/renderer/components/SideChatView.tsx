@@ -9,7 +9,7 @@ import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./Composer.js";
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
-import { ComposerApiKeyChip, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
+import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
 import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
 import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
@@ -348,6 +348,7 @@ function SideChatSession({
   // cannot bypass a selected subscription login that is still checking, signed out, or unsupported.
   const hasApiKey = runtime?.hasApiKey ?? null;
   const subscriptionRuntimePolicy = runtime?.subscriptionRuntimePolicy;
+  const llmModel = runtime?.llmModel;
   const {
     runtimeImageAttachmentProvider,
     runtimeFileAttachmentProvider,
@@ -357,6 +358,7 @@ function SideChatSession({
     imagesEnabled,
     filesEnabled,
     draftHasUnsupportedAttachment,
+    draftImagesRejectedByModel,
   } = resolveComposerRuntimeGates({
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider: runtime?.subscriptionImageAttachmentProvider,
@@ -366,7 +368,7 @@ function SideChatSession({
     subscriptionPendingProvider: runtime?.subscriptionPendingProvider,
     attachments,
     llmVendor: runtime?.llmVendor,
-    llmModel: runtime?.llmModel,
+    llmModel,
     llmRouteModalities: runtime?.llmRouteModalities,
   });
   // The side loop runs no local slash commands, so a missing credential blocks the field outright — there is no keyless "/"
@@ -700,6 +702,7 @@ function SideChatSession({
               subscriptionPending: runtimePending,
             })}
           />
+          {draftImagesRejectedByModel && llmModel !== undefined && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
           {composerStreaming ? (
             <BusyEnterModeRow
               mode={busyEnterMode}

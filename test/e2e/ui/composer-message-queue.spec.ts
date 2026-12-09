@@ -123,6 +123,7 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
   const rows = queue.getByRole('listitem');
   const texts = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');
   await expect(texts).toHaveText(["first queued", "second queued", "third queued"]);
+  await rows.first().focus();
   await rows.first().getByRole('button', { name: t('messageQueuePanel.moveDownAriaLabel', { text: 'first queued' }), exact: true }).click();
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
   await expect(rows.nth(1)).toBeFocused();

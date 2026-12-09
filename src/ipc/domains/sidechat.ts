@@ -473,6 +473,8 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     const displayText = queueAdmission?.displayText === undefined ? undefined
       : redactOutgoingDisplayText(settingsService, queueAdmission.displayText);
     const completion = deferTurnCompletion(sink);
+    // Turn activation can synchronously reconcile the queue before runStreamedTurn returns.
+    turns.reserved = true;
     const turnPromise = (async () => {
       try {
         const result = await runStreamedTurn(
@@ -542,6 +544,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       sink,
     };
     turns.active = turnOwner;
+    turns.reserved = false;
     inputQueueByLoop.get(loop)?.reconcile();
     // Cancel on owning-document replacement or death; a reloaded view loses the request id needed to abort.
     const owner = sender;
