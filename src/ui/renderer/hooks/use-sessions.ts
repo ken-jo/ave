@@ -145,6 +145,8 @@ export interface CurrentSessionDeps {
    * two loops flushing their own history to one file, last turn wins.
    */
   resumeWindowActiveSession?: boolean;
+  /** Empty live history already verified before mounting a newly created tile. */
+  initialHistory?: LiveChatHistory;
   /**
    * The project a non-primary tile's fresh conversation is created under —
    * the window's active one. The sidebar files a conversation by its
@@ -171,15 +173,16 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   freshProjectRef.current = deps.freshProject;
   const onChatNewRefusedRef = useRef(deps.onChatNewRefused);
   onChatNewRefusedRef.current = deps.onChatNewRefused;
-  const [currentSessionId, setCurrentSessionId] = useState("");
-  const appliedSessionIdRef = useRef("");
+  const [currentSessionId, setCurrentSessionId] = useState(deps.initialHistory?.sessionId ?? "");
+  const appliedSessionIdRef = useRef(currentSessionId);
+  const getAppliedSessionId = useCallback(() => appliedSessionIdRef.current, []);
   const applySessionId = useCallback((sessionId: string) => {
     appliedSessionIdRef.current = sessionId;
     setCurrentSessionId(sessionId);
   }, []);
   const [currentSessionKind, setCurrentSessionKind] = useState<SessionKind>("main");
   const [currentSessionTitle, setCurrentSessionTitle] = useState<string | undefined>(undefined);
-  const [currentSessionProject, setCurrentSessionProject] = useState<SessionProjectSummary>({});
+  const [currentSessionProject, setCurrentSessionProject] = useState<SessionProjectSummary>(() => deps.initialHistory ? sessionProjectFromHistory(deps.initialHistory) : {});
   const sessionReadTokenRef = useRef(0);
   const sessionChangeRef = useRef<Promise<boolean> | null>(null);
   const sessionVerifiedRef = useRef(true);
@@ -209,7 +212,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   }, []);
 
   /** Resolves to the session id it applied, or null when it applied none. */
-  const refreshSessionId = useCallback(async (applyHistory?: (history: LiveChatHistory) => void): Promise<string | null> => {
+  const refreshSessionId = useCallback(async (applyHistory?: (history: LiveChatHistory) => void, excludedSessionId?: string): Promise<string | null> => {
     const token = ++sessionReadTokenRef.current;
     let h: LiveChatHistoryReply;
     try {
@@ -218,7 +221,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       return null;
     }
     // A refused read is not a history: apply nothing.
-    if (token !== sessionReadTokenRef.current || !h || isRefusedChatHistory(h) || !h.sessionId || !Array.isArray(h.messages)) return null;
+    if (token !== sessionReadTokenRef.current || !h || isRefusedChatHistory(h) || !h.sessionId || h.sessionId === excludedSessionId || !Array.isArray(h.messages)) return null;
     applyHistory?.(h);
     applySessionId(h.sessionId);
     setCurrentSessionKind(h.sessionKind ?? "main");
@@ -230,15 +233,18 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   const reconcileHeldSession = useCallback((
     applyLoadedSession: (entries: ChatEntry[]) => void,
     beforeApply?: (sessionId: string) => void,
+    excludedSessionId?: string,
   ) => refreshSessionId((history) => {
     beforeApply?.(history.sessionId);
     onLoadedSession?.();
     restoreSubAgents?.(history.restoredSubAgents ?? []);
     applyLoadedSession(historyToEntries(history.messages));
     sessionVerifiedRef.current = true;
-  }), [refreshSessionId, onLoadedSession, restoreSubAgents]);
+  }, excludedSessionId), [refreshSessionId, onLoadedSession, restoreSubAgents]);
 
+  const hasInitialHistory = useRef(deps.initialHistory !== undefined);
   const hydrateInitialSession = useCallback(async () => {
+    if (hasInitialHistory.current) return;
     const token = ++sessionReadTokenRef.current;
     const applyFreshMain = async (
       current: LiveChatHistory,
@@ -390,6 +396,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
 
   return {
     currentSessionId,
+    getAppliedSessionId,
     currentSessionKind,
     currentSessionTitle,
     currentSessionProject,

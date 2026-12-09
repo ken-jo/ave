@@ -902,6 +902,8 @@ describe("bootstrap() integration lock", () => {
         "tailnetWorkDecisions",
         "telemetry",
         "toolRegistry",
+        "trackChatGroupRetirement",
+        "waitForChatGroupCapacity",
         "workBoardEngine",
         "workBoardReport",
         "workBoardStore",
@@ -1125,6 +1127,31 @@ describe("bootstrap() headless launch opens no discretionary service connection"
       unknown
     >[];
     expect(conversationDepsCalls.at(-1)?.["approvalSurface"]).toBe("unavailable");
+  });
+
+  it("rechecks allocation when a closed tile releases the last available slot", async () => {
+    const { resolveChatGroupLoop, trackChatGroupRetirement, releaseChatGroupLoop, waitForChatGroupCapacity } = headlessServices;
+    if (!resolveChatGroupLoop || !trackChatGroupRetirement || !releaseChatGroupLoop || !waitForChatGroupCapacity) {
+      throw new Error("Chat group services are unavailable");
+    }
+    const retiringId = "retiring-group";
+    const ids = [retiringId, "open-group", "working-group"];
+    try {
+      for (const id of ids) resolveChatGroupLoop(id);
+      expect(() => resolveChatGroupLoop("new-group")).toThrow("chat-group-limit-reached");
+      const cleanup = deferred<void>();
+      trackChatGroupRetirement(retiringId, cleanup.promise.then(() => releaseChatGroupLoop(retiringId)));
+
+      const ready = vi.fn();
+      const admission = waitForChatGroupCapacity().then(ready);
+      await Promise.resolve();
+      expect(ready).not.toHaveBeenCalled();
+      cleanup.resolve();
+      await admission;
+      expect(resolveChatGroupLoop("new-group")).toBeDefined();
+    } finally {
+      for (const id of [...ids, "new-group"]) releaseChatGroupLoop(id);
+    }
   });
 
   it("adds no `before-quit` listener of its own, and Node never reports a leak", () => {

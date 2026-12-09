@@ -747,6 +747,8 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     });
   }, []);
 
+  const reserveGroupId = useCallback(() => `group-${nextGroupIndex.current++}`, []);
+
   /**
    * Drop a new conversation on `targetGroupId`'s `edge`.
    *
@@ -762,8 +764,7 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     // stops being an assumption the code relies on.
     if (conversationIds.size >= MAX_CHAT_GROUPS) return null;
     if (countLeaves(tree) >= MAX_PANES) return null;
-    const id = `group-${nextGroupIndex.current}`;
-    nextGroupIndex.current += 1;
+    const id = reserveGroupId();
     setTree((current) => splitLeaf(current, targetGroupId, edge, id));
     setContentById((current) => ({ ...current, [id]: PANE_HOME }));
     setConversationIds((current) => new Set(current).add(id));
@@ -771,7 +772,7 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     // A tile added behind a maximized one would be a tile nobody can see.
     setMaximizedId(null);
     return id;
-  }, [tree, conversationIds, isSingleTile]);
+  }, [tree, conversationIds, isSingleTile, reserveGroupId]);
 
   /** The header's split: halve `groupId` on `axis`, the new tile trailing — beside it for `row`, under it for `column`. The
    * direction is the user's; the control offers only the ones {@link splitFits} allows. */
@@ -797,6 +798,25 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     return extent / 2 - PANE_CELL_INSET >= floor;
   }, [tree]);
 
+  /** Add a group whose conversation the host has already created. */
+  const revealNewChatGroup = useCallback((
+    id: string,
+    besideGroupId: string,
+    canvasSize: { width: number; height: number } | undefined,
+  ): boolean => {
+    if (conversationIds.size >= MAX_CHAT_GROUPS || countLeaves(tree) >= MAX_PANES) return false;
+    if (!leafIds(tree).includes(besideGroupId)) return false;
+    setTree((current) => splitLeaf(current, besideGroupId, "right", id));
+    setContentById((current) => ({ ...current, [id]: PANE_HOME }));
+    setConversationIds((current) => new Set(current).add(id));
+    setFocusedId(id);
+    if (!isSingleTile) {
+      const fits = splitFits(besideGroupId, "row", canvasSize);
+      setMaximizedId(maximizedId !== null || !fits ? id : null);
+    }
+    return true;
+  }, [conversationIds, tree, isSingleTile, maximizedId, splitFits]);
+
   /** Adoption respects the loop ceiling; at capacity release only an idle, non-focused group and disclose lost
    * draft/scroll state. `alone` is for a gesture that never asked for a split (picking a conversation in the sidebar): on a
    * canvas showing one tile, the new tile is maximized so the busy one keeps running out of view instead of opening a split. */
@@ -805,7 +825,6 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     isIdle: (chatGroupId: string) => boolean,
     canvasSize: { width: number; height: number } | undefined,
     reveal: "beside" | "alone" = "beside",
-    reuseIdleAtCapacity = false,
   ): { chatGroupId: string; released: string | null } | null => {
     // An "alone" pick on a canvas showing one maximized tile reuses an idle tile already out of view instead of adding
     // another: otherwise each pick beside a busy tile leaves one more invisible tile, until a split the user asks for has
@@ -824,14 +843,6 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     // Either ceiling forces the swap — the newcomer needs both a loop and a tile, so whichever is full is the one that has to
     // give something back.
     if (conversationIds.size >= MAX_CHAT_GROUPS || countLeaves(tree) >= MAX_PANES) {
-      // New Chat can reset an idle loop in place, including the primary, without releasing a loop first.
-      if (reuseIdleAtCapacity) {
-        const idle = leafIds(tree).find((id) => id !== besideGroupId && isIdle(id));
-        if (idle === undefined) return null;
-        setFocusedId(idle);
-        if (!isSingleTile) setMaximizedId(idle);
-        return { chatGroupId: idle, released: null };
-      }
       // The primary is never the spare. Releasing it does more than drop a
       // loop: main points that loop at a fresh conversation and clears the
       // persisted window-active session, so the next launch would open blank
@@ -843,8 +854,7 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
       ) ?? null;
       if (released === null) return null;
     }
-    const id = `group-${nextGroupIndex.current}`;
-    nextGroupIndex.current += 1;
+    const id = reserveGroupId();
     const spare = released;
     setTree((current) => splitLeaf(
       spare === null ? current : closeLeaf(current, spare),
@@ -872,7 +882,7 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
       setMaximizedId(reveal === "alone" && showsOneTile ? id : splitFits(besideGroupId, "row", canvasSize) ? null : id);
     }
     return { chatGroupId: id, released };
-  }, [tree, focusedId, splitFits, isSingleTile, maximizedId, conversationIds]);
+  }, [tree, focusedId, splitFits, isSingleTile, maximizedId, conversationIds, reserveGroupId]);
 
   // Any tile but the last can go, the primary included: once split, the
   // primary is one tile among the others to the user, and a close that works
@@ -1133,6 +1143,8 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     openPane,
     dropOnEdge,
     adopt,
+    reserveGroupId,
+    revealNewChatGroup,
     resize,
     previewResize,
     close,

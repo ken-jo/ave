@@ -60,3 +60,8 @@ export interface SavedChatHistory {
   /** Chars in the rolling summary preamble applied to this session. 0 = no preamble. */
   preambleChars?: number;
 }
+
+/** Keep the primary window resume target when New Chat automatically selects its tile. */
+export interface ChatNewOptions {
+  preserveResumeTarget: boolean;
+}

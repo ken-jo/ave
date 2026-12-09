@@ -3,7 +3,7 @@ import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { renderApp } from "../../../../test/renderer/render-app.js";
-import { deferred, focusTile, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
+import { deferred, focusTile, getQueueStore, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import {
@@ -319,7 +319,7 @@ describe("ChatView", () => {
   });
 
   it("restores the empty-conversation affordances when a new chat follows a turn that suggested replies", async () => {
-    const { container, emitChatStream } = await renderApp({ hasApiKey: true });
+    const { container, api, emitChatStream } = await renderApp({ hasApiKey: true });
     const dock = () => container.querySelector("[data-composer-placement]");
 
     await waitFor(() => {
@@ -345,6 +345,7 @@ describe("ChatView", () => {
     // and the project selector and suggested tasks never come back.
     const newChat = container.querySelector('[data-testid="sidebar-new-chat"]') as HTMLElement | null;
     expect(newChat).not.toBeNull();
+    api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-after-suggested-replies", messages: [] });
     await act(async () => {
       fireEvent.click(newChat!);
     });
@@ -1347,7 +1348,9 @@ describe("ChatView", () => {
     expect(api.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: freshId });
     expect(api.chatGroupRelease).not.toHaveBeenCalled();
     for (const tile of busy) {
-      expect(within(tile.element).getByTestId("composer-cancel-button")).toBeInTheDocument();
+      const stop = within(tile.element).getByTestId("composer-cancel-button");
+      if (maximized) expect(stop).toBeInTheDocument();
+      else expect(stop).toBeVisible();
       expect(api.chatGroup(tile.chatGroupId).chatGroupRelease).not.toHaveBeenCalled();
     }
     await act(async () => { held.resolve({ ok: true }); });
@@ -1359,18 +1362,204 @@ describe("ChatView", () => {
     await waitFor(() => expect(launcher).toBeEnabled());
     const freshGroup = api.chatGroup("group-2");
     freshGroup.chatGetHistory.mockResolvedValue({ sessionId: "session-group-2", messages: [] });
+    freshGroup.chatNew.mockResolvedValue({ ok: true });
     api.chatNew.mockResolvedValueOnce({ ok: false, error: "streaming-active" });
 
     await act(async () => { fireEvent.click(launcher); });
 
     expect(api.chatNew).toHaveBeenCalledOnce();
+    expect(freshGroup.chatNew).toHaveBeenCalledOnce();
     const fresh = within(within(container).getByTestId("pane-cell:group-2"));
     fireEvent.change(fresh.getByTestId(TEST_IDS.composerTextarea), { target: { value: "New session question" } });
     await act(async () => { fireEvent.click(fresh.getByTestId("composer-send-button")); });
     expect(freshGroup.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "session-group-2" });
   });
 
-  it("waits for the new conversation before accepting a composer draft", async () => {
+  it("keeps draft text typed during verification and sends it only to the new session", async () => {
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Original chat" }] },
+    });
+    const chat = within(container);
+    await chat.findByText("Original chat");
+    const history = deferred<{ sessionId: string; messages: [] }>();
+    api.chatGetHistory.mockReturnValueOnce(history.promise);
+    await act(async () => { fireEvent.click(chat.getByTestId("sidebar-new-chat")); });
+
+    const textarea = chat.getByTestId(TEST_IDS.composerTextarea);
+    const draft = "This belongs to the next chat";
+    expect(textarea).toBeEnabled();
+    fireEvent.change(textarea, { target: { value: draft } });
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" }); });
+    expect(chat.getByTestId("composer-send-button")).toBeDisabled();
+    expect(api.chatSend).not.toHaveBeenCalled();
+
+    await act(async () => { history.resolve({ sessionId: "fresh-draft-session", messages: [] }); });
+    expect(textarea).toHaveValue(draft);
+    await act(async () => { fireEvent.click(chat.getByTestId("composer-send-button")); });
+    expect(api.chatSend).toHaveBeenCalledOnce();
+    expect(api.chatSend.mock.lastCall?.[0]).toBe(draft);
+    expect(api.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "fresh-draft-session" });
+  });
+
+  it("retries confirmation without creating another chat when live history remains stale", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true });
+    const chat = within(container);
+    const launcher = chat.getByTestId("sidebar-new-chat");
+    await waitFor(() => expect(launcher).toBeEnabled());
+    await act(async () => { fireEvent.click(launcher); });
+    expect(chat.getByTestId("status-toast-message")).toHaveTextContent(t("app.newChatVerificationFailed"));
+    const textarea = chat.getByTestId(TEST_IDS.composerTextarea);
+    fireEvent.change(textarea, { target: { value: "Keep this draft through retry" } });
+    expect(chat.getByTestId("composer-send-button")).toBeDisabled();
+
+    api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-after-retry", messages: [] });
+    await act(async () => { fireEvent.click(chat.getByTestId("status-toast-action")); });
+    expect(api.chatNew).toHaveBeenCalledOnce();
+    expect(chat.queryByTestId("status-toast")).toBeNull();
+    expect(textarea).toHaveValue("Keep this draft through retry");
+    expect(chat.getByTestId("composer-send-button")).toBeEnabled();
+    expect(api.chatSend).not.toHaveBeenCalled();
+  });
+
+  it("keeps New Chat usable across completed turns, refuses four busy panes visibly and recovers", async () => {
+    const { container, api, emitChatStream } = await renderApp({ hasApiKey: true });
+    const launcher = within(container).getByTestId("sidebar-new-chat");
+    await waitFor(() => expect(launcher).toBeEnabled());
+    const launch = async () => { await act(async () => { fireEvent.click(launcher); }); };
+    const send = async (pane: HTMLElement, input: string) => {
+      const composer = within(pane);
+      fireEvent.change(composer.getByTestId(TEST_IDS.composerTextarea), { target: { value: input } });
+      await act(async () => { fireEvent.click(composer.getByTestId("composer-send-button")); });
+    };
+    const finishTurns = async () => { await act(async () => { emitChatStream({ type: "done" }); }); };
+    const primary = within(container).getByTestId("pane-cell:main");
+    for (let version = 1; version <= 10; version += 1) {
+      const id = `sequential-${version}`;
+      api.chatGetHistory.mockResolvedValue({ sessionId: id, messages: [] });
+      await launch();
+      await send(primary, `Message ${version}`);
+      expect(api.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: id });
+      await finishTurns();
+    }
+    expect(api.chatGroup).not.toHaveBeenCalled();
+
+    const [idle, ...busy] = await splitIntoNTiles(container, 4);
+    if (!idle) throw new Error("Primary pane missing");
+    const held = deferred<{ ok: true }>();
+    for (const tile of busy) {
+      await focusTile(tile);
+      api.chatSend.mockReturnValueOnce(held.promise);
+      await send(tile.element, `Hold ${tile.chatGroupId}`);
+    }
+    api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-with-three-busy", messages: [] });
+    await launch();
+    expect(within(idle.element).getByTestId("pane")).toHaveAttribute("data-focused", "true");
+    expect(api.chatNew.mock.lastCall?.[1]).toEqual({ preserveResumeTarget: true });
+    for (const tile of busy) expect(within(tile.element).getByTestId("composer-cancel-button")).toBeVisible();
+
+    api.chatSend.mockReturnValueOnce(held.promise);
+    await send(idle.element, "Make the fourth chat busy");
+    const calls = api.chatNew.mock.calls.length;
+    await launch();
+    const current = within(idle.element);
+    expect(current.getByTestId("status-toast")).toBeVisible();
+    expect(current.getByTestId("status-toast-message")).toHaveTextContent(t("app.newChatAllSlotsBusy", { count: 4 }));
+    expect(current.getByTestId("pane")).toHaveAttribute("data-focused", "true");
+    expect(current.getByTestId("composer-cancel-button")).toBeVisible();
+    expect(api.chatNew).toHaveBeenCalledTimes(calls);
+    await act(async () => { fireEvent.click(current.getByTestId("status-toast-dismiss")); });
+    expect(current.queryByTestId("status-toast")).toBeNull();
+
+    await act(async () => { held.resolve({ ok: true }); });
+    await finishTurns();
+    api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-after-all-turns", messages: [] });
+    await launch();
+    await send(idle.element, "Send after capacity recovers");
+    expect(api.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "fresh-after-all-turns" });
+  });
+
+  it("reopens the idle primary loop if three other panes are busy and the primary pane is closed", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true });
+    const [primary, ...busy] = await splitIntoNTiles(container, 4);
+    if (!primary) throw new Error("Primary tile missing");
+    const held = deferred<{ ok: true }>();
+    for (const tile of busy) {
+      api.chatSend.mockReturnValueOnce(held.promise);
+      await submitChatMessage(tile.element, `Hold ${tile.chatGroupId}`);
+    }
+    await act(async () => { fireEvent.click(within(primary.element).getByTestId("pane-close")); });
+    const source = busy.at(-1);
+    if (!source) throw new Error("Busy tile missing");
+    await focusTile(source);
+
+    api.chatGroup("group-5").chatNew.mockResolvedValue({ ok: false, error: "chat-group-limit-reached" });
+    api.chatGetHistory.mockResolvedValue({ sessionId: "reopened-primary", messages: [] });
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+
+    const reopened = within(container).getByTestId("pane-cell:main");
+    expect(within(reopened).getByTestId("pane")).toHaveAttribute("data-focused", "true");
+    for (const tile of busy) expect(within(tile.element).getByTestId("composer-cancel-button")).toBeVisible();
+    await submitChatMessage(reopened, "Send to the reopened slot");
+    expect(api.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "reopened-primary" });
+    await act(async () => { held.resolve({ ok: true }); });
+  });
+
+  it("chooses another destination when a hidden spare holds queued input", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });
+    const queue = getQueueStore();
+    if (!queue) throw new Error("Primary queue missing");
+    const [spare, busy] = await splitIntoNTiles(container, 2);
+    if (!spare || !busy) throw new Error("Expected a spare and a busy pane");
+    await act(async () => { queue.add("Keep this queued message with the spare"); });
+    const held = deferred<{ ok: true }>();
+    api.chatSend.mockReturnValueOnce(held.promise);
+    await submitChatMessage(busy.element, "Hold the second pane");
+    await toggleTileMaximized(busy);
+    const next = api.chatGroup("group-3");
+    next.chatNew.mockResolvedValue({ ok: true });
+
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+    expect(api.chatNew).not.toHaveBeenCalled();
+    expect(next.chatNew).toHaveBeenCalledOnce();
+    expect(within(container).getByTestId("pane-cell:group-3")).toBeVisible();
+    expect(within(spare.element).getByTestId("message-queue-row-text")).toHaveTextContent("Keep this queued message with the spare");
+    await act(async () => { held.resolve({ ok: true }); });
+  });
+
+  it("leaves a rejected hidden spare and the focused running chat where they were", async () => {
+    const previous = "History in the spare";
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: previous }] },
+    });
+    const [spare, busy] = await splitIntoNTiles(container, 2);
+    if (!spare || !busy) throw new Error("Expected both panes");
+    const held = deferred<{ ok: true }>();
+    api.chatSend.mockReturnValueOnce(held.promise);
+    const active = within(busy.element);
+    fireEvent.change(active.getByTestId(TEST_IDS.composerTextarea), { target: { value: "Keep running" } });
+    await act(async () => { fireEvent.click(active.getByTestId("composer-send-button")); });
+    await toggleTileMaximized(busy);
+
+    const create = deferred<{ ok: false; error: string }>();
+    api.chatNew.mockReturnValueOnce(create.promise);
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+    expect(active.getByTestId("pane")).toHaveAttribute("data-focused", "true");
+    expect(spare.element).not.toBeVisible();
+    expect(active.getByTestId(TEST_IDS.composerTextarea)).toBeDisabled();
+
+    await act(async () => { create.resolve({ ok: false, error: "project-not-allowed" }); });
+    expect(active.getByTestId("status-toast")).toBeVisible();
+    expect(active.getByTestId(TEST_IDS.composerTextarea)).toBeEnabled();
+    expect(active.getByTestId("pane")).toHaveAttribute("data-focused", "true");
+    expect(active.getByTestId("composer-cancel-button")).toBeVisible();
+    expect(within(spare.element).getByText(previous)).toBeInTheDocument();
+    expect(spare.element).not.toBeVisible();
+    await act(async () => { held.resolve({ ok: true }); });
+  });
+
+  it("waits for the new conversation before replacing a draft from the previous chat", async () => {
     const { container, api } = await renderApp({
       hasApiKey: true,
       history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Previous conversation" }] },

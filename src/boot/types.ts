@@ -108,6 +108,8 @@ export interface AppServices {
   /** Every live main-chat tile, including the primary loop, without creating missing tiles. */
   listChatGroupLoops?: () => ConversationLoop[];
   /** Forgets a group's loop once its tile is gone, so the ceiling counts live tiles only. */
+  waitForChatGroupCapacity?: () => Promise<void>;
+  trackChatGroupRetirement?: (chatGroupId: string, completion: Promise<unknown>) => void;
   releaseChatGroupLoop?: (chatGroupId: string) => void;
   /** Look up the loop already holding a session; undefined is a mismatch and must never fall back to the primary loop. */
   findLoopBySessionId: (sessionId: string) => ConversationLoop | undefined;

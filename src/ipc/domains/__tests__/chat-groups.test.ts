@@ -757,6 +757,22 @@ describe("ave:chat:* with chat groups", () => {
     expect(memoryManager.sessions.markMainActiveResume).toHaveBeenCalledWith(sessionUuid("session-older"));
   });
 
+  it("reports the host tile limit as a New Chat refusal", async () => {
+    const { invoke, resolveChatGroupLoop } = await registerWithGroups();
+    resolveChatGroupLoop.mockImplementationOnce(() => { throw new Error("chat-group-limit-reached"); });
+    resolveChatGroupLoop.mockImplementationOnce(() => { throw new Error("chat-group-limit-reached"); });
+    await expect(invoke(CHANNELS.chat.new, undefined, "group-2"))
+      .resolves.toEqual({ ok: false, error: "chat-group-limit-reached" });
+  });
+
+  it("preserves the saved primary resume target during automatic reuse", async () => {
+    const { invoke, main, memoryManager } = await registerWithGroups();
+    await expect(invoke(CHANNELS.chat.new, undefined, MAIN_CHAT_GROUP_ID, { preserveResumeTarget: true }))
+      .resolves.toEqual({ ok: true });
+    expect(main.newConversation).toHaveBeenCalledOnce();
+    expect(memoryManager.sessions.markMainActiveFresh).not.toHaveBeenCalled();
+  });
+
   it("releasing the primary keeps its loop and hands it a blank conversation", async () => {
     const { invoke, main, releaseChatGroupLoop, memoryManager } = await registerWithGroups();
     expect(await invoke(CHANNELS.chat.groupRelease, MAIN_CHAT_GROUP_ID)).toEqual({ ok: true, released: true });
@@ -766,7 +782,7 @@ describe("ave:chat:* with chat groups", () => {
     expect(releaseChatGroupLoop).not.toHaveBeenCalledWith(MAIN_CHAT_GROUP_ID);
   });
 
-  it("releases a closed tile's group: turn stopped, loop forgotten, a later use builds afresh", async () => {
+  it("releases a closed tile and refuses late requests that would recreate its loop", async () => {
     const { invoke, groups, resolveChatGroupLoop, releaseChatGroupLoop } = await registerWithGroups();
     invoke(CHANNELS.chat.hasProvider, "group-2");
     const first = groups.get("group-2")!;
@@ -774,9 +790,9 @@ describe("ave:chat:* with chat groups", () => {
     expect(first.abortCurrentTurn).toHaveBeenCalledTimes(1);
     expect(releaseChatGroupLoop).toHaveBeenCalledWith("group-2");
     expect(await invoke(CHANNELS.chat.groupRelease, "group-2")).toEqual({ ok: true, released: false });
-    invoke(CHANNELS.chat.hasProvider, "group-2");
-    expect(resolveChatGroupLoop).toHaveBeenCalledTimes(2);
-    expect(groups.get("group-2")).not.toBe(first);
+    await expect(Promise.resolve().then(() => invoke(CHANNELS.chat.hasProvider, "group-2"))).rejects.toThrow("chat-group-closed");
+    expect(resolveChatGroupLoop).toHaveBeenCalledOnce();
+    expect(groups.has("group-2")).toBe(false);
   });
 
   it("waits for both secondary tile coordinators at the publication boundary", async () => {
@@ -846,9 +862,7 @@ describe("ave:chat:* with chat groups", () => {
       inputOrigin: "user-keyboard",
       userActivation: true,
     }, "group-2")).toEqual({ error: "streaming-active" });
-    await expect(invoke(CHANNELS.chat.groupRelease, "group-2")).rejects.toThrow(
-      "conversation-activity:session-transition-in-progress",
-    );
+    const repeatedRelease = invoke(CHANNELS.chat.groupRelease, "group-2");
     await sessionGoalStore.set(sessionUuid("session-of-group-2"), "finish safely");
     await Promise.resolve();
     expect(sessionGoalStore.get(sessionUuid("session-of-group-2"))?.round).toBe(0);
@@ -856,6 +870,7 @@ describe("ave:chat:* with chat groups", () => {
 
     finishCleanup();
     expect(await release).toEqual({ ok: true, released: true });
+    await expect(repeatedRelease).resolves.toEqual({ ok: true, released: true });
     expect(unsubscribes[1]).toHaveBeenCalledTimes(1);
     expect(unsubscribes[0]).not.toHaveBeenCalled(); // the primary keeps its frames
   });

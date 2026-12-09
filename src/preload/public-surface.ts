@@ -78,7 +78,9 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     inputOrigin: "user-keyboard",
     userActivation: consumeUserKeyboardIntent(userIntent),
   }),
-  chatNew: async (opts?: { projectRoot?: string; projectName?: string }) => ipcRenderer.invoke(CHANNELS.chat.new, opts, chatGroupId),
+  chatNew: async (project?: { projectRoot?: string; projectName?: string }, options?: import("../shared/chat-history-types.js").ChatNewOptions) =>
+    options === undefined ? ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId)
+      : ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId, options),
   chatSessions: async (opts?: SessionListQuery) =>
     ipcRenderer.invoke(CHANNELS.chat.sessions, opts) as Promise<SessionListResult>,
   chatGetHistory: async () =>

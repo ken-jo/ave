@@ -192,6 +192,8 @@ export class BootContext {
   declare sideChatMemoryManager: MemoryManager;
   declare resolveChatGroupLoop: (chatGroupId: string) => ConversationLoop;
   declare listChatGroupLoops: () => ConversationLoop[];
+  declare waitForChatGroupCapacity: () => Promise<void>;
+  declare trackChatGroupRetirement: (chatGroupId: string, completion: Promise<unknown>) => void;
   declare releaseChatGroupLoop: (chatGroupId: string) => void;
   declare findLoopBySessionId: (sessionId: string) => ConversationLoop | undefined;
   declare findChatGroupLoop: (chatGroupId: string) => ConversationLoop | undefined;
@@ -306,6 +308,8 @@ const BOOT_CONTEXT_FIELDS = [
   "resolveChatGroupLoop",
   "listChatGroupLoops",
   "releaseChatGroupLoop",
+  "waitForChatGroupCapacity",
+  "trackChatGroupRetirement",
   "findLoopBySessionId",
   "findChatGroupLoop",
   "preferenceRefreshService",

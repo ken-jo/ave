@@ -660,19 +660,22 @@ conversation and clears the persisted window-active session, so the next launch
 would open blank instead of where the user left off. A group whose tile has not
 published counts as busy — an unanswerable question is not an idle one.
 
-New Chat — the rail button, a folder row, the folder menu's "new chat" — takes
-the same ladder. An idle focused group starts the conversation in place; a
-mid-turn one gets a fresh group, drawn beside it on a wide canvas or focused
-alone on a narrow canvas, and the requested project is handed
-to that group (in the same commit that mounts its tile), which hydrates its
-empty conversation under it. The window's own project is not set on the way:
-it follows the focused tile's project, and only once that tile holds a
-conversation. A tile that has not published or hydrated has no project to
-report — reading its silence as "the default project" would reset the window —
-and a refused adoption or a `chatNew` main refuses therefore leaves the window
-on the project it was on. At the ceiling with nothing idle to set aside, the
-refusal is the same toast the sidebar rows give. None of these controls is
-disabled while a turn runs: the turn belongs to one tile, never to the window.
+New Chat starts in the focused idle group when it can preserve its input.
+Beside a running group, it reuses a hidden idle group first, then tries to
+allocate a group. At capacity it can reset an idle visible group in place,
+keeping the other panes visible on a wide canvas. A spare with a draft,
+attachments, or queued messages stays with its conversation. Automatically
+resetting the primary preserves the saved resume target until its next send.
+
+The destination's conversation is created and verified before it is focused or
+the window follows its project. During verification, the composer cannot send.
+Text accepted by the composer during this time belongs to the new session.
+A refusal keeps focus on the current conversation and appears in its composer
+dock. A failed verification of a reset can be retried without another reset.
+
+Closing a tile prevents late requests from recreating its loop. At capacity,
+the host waits for any retiring group to finish cleanup before it checks for
+an available slot again.
 
 Deleting a conversation a tile holds resets THAT tile to a fresh conversation
 under the project it was in — not the focused tile, which may show another

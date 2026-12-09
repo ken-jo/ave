@@ -292,6 +292,20 @@ export async function wireConversation(
   // Main, group and routine loops share storage, so held-session checks must inspect every other loop. A routine loop holds a chat only
   // while a connected schedule runs in it.
   const groupLoops = new Map<string, ConversationLoop>();
+  const retiringGroups = new Map<string, Promise<unknown>>();
+  const hasGroupCapacity = () => groupLoops.size + 1 < MAX_CHAT_GROUPS;
+  ctx.waitForChatGroupCapacity = async () => {
+    // A closed tile may still own resources while its turn settles. Recheck when a retiring group releases its loop.
+    while (!hasGroupCapacity() && retiringGroups.size > 0) {
+      await Promise.race(retiringGroups.values());
+    }
+  };
+  ctx.trackChatGroupRetirement = (id, completion) => {
+    const tracked = completion.catch(() => undefined).finally(() => {
+      if (retiringGroups.get(id) === tracked) retiringGroups.delete(id);
+    });
+    retiringGroups.set(id, tracked);
+  };
   const sessionHeldElsewhereFor = (self: () => ConversationLoop) => {
     const heldByOtherLoop = sessionHeldByOtherLoop(() => [conversationLoop, ...groupLoops.values(), ...routineEngine.liveLoops()], self);
     return (sessionId: string, includeSelf?: boolean): boolean =>
@@ -385,7 +399,7 @@ export async function wireConversation(
     const existing = groupLoops.get(chatGroupId);
     if (existing) return existing;
     // The cap counts the primary loop, which is not in the map.
-    if (groupLoops.size + 1 >= MAX_CHAT_GROUPS) {
+    if (!hasGroupCapacity()) {
       throw new Error("chat-group-limit-reached");
     }
     let groupLoop!: ConversationLoop;

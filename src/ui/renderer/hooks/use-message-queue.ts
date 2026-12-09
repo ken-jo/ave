@@ -41,6 +41,7 @@ const DEV_STORE_KEY: Record<ComposerSurface, "__ave_message_queue_store__" | "__
 export interface UseMessageQueueParams {
   /** Which composer this queue belongs to — selects the dev/e2e store seam. */
   surface: ComposerSurface;
+  store?: MessageQueueStore;
   /**
    * The stream this queue drains against: the group's `onChatStream` for a
    * main tile, `sideChat.onStream` for the side chat. The two are isolated by
@@ -97,6 +98,7 @@ export interface UseMessageQueueResult {
 /** Share queue behavior across composer surfaces; only stream ownership and guide-channel availability differ. */
 export function useMessageQueue({
   surface,
+  store,
   subscribeStream,
   composerRef,
   currentSessionId,
@@ -116,7 +118,7 @@ export function useMessageQueue({
 }: UseMessageQueueParams): UseMessageQueueResult {
   const { t } = useTranslation();
 
-  const messageQueueStore = useMemo(() => new MessageQueueStore(), []);
+  const messageQueueStore = useMemo(() => store ?? new MessageQueueStore(), [store]);
   const appSourceRef = useRef(appSource);
   appSourceRef.current = appSource;
   const draftIdentityRef = useRef(draftIdentity);

@@ -627,7 +627,7 @@ export type AvePreloadApi = {
   ) => Promise<unknown>;
   /** `userIntent` is the composer gesture's one-shot keyboard intent; without a valid one main queues the text as another principal's. */
   chatGuide: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot, appSource?: string) => Promise<unknown>;
-  chatNew: (opts?: { projectRoot?: string; projectName?: string }) => Promise<
+  chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<
     { ok: true } | { ok: false; error: string }
   >;
   chatSessions: (opts?: SessionListQuery) => Promise<SessionListResult>;

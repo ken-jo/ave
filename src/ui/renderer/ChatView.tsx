@@ -89,6 +89,9 @@ export interface ChatViewProps {
   api: AveApi;
   onOpenRoutine?: (routineId: string) => void;
   sessionChangePending: boolean;
+  acceptsPendingDraft?: boolean;
+  queueStore?: import("./state/message-queue-store.js").MessageQueueStore;
+  newChatNotice?: React.ComponentProps<typeof ChatComposerDock>["newChatNotice"];
   appDraftSuggestion?: AppDraftBannerProps;
   onAsk: (
     q: string,
@@ -174,7 +177,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, queueHeld, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, queueStore, newChatNotice, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, queueHeld, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -651,6 +654,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     flushQueueAsUserMessage,
   } = useMessageQueue({
     surface: "main",
+    store: queueStore,
     subscribeStream: api.onChatStream,
     composerRef,
     currentSessionId,
@@ -961,6 +965,8 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         attachmentNCounter={attachmentNCounter}
         onComposerSend={handleComposerSend}
         sessionChangePending={sessionChangePending}
+        acceptsPendingDraft={acceptsPendingDraft}
+        newChatNotice={newChatNotice}
         composerSubmitBlocked={chatSubmitBlocked && !canSubmitApprovalSentence}
         suggestedReplies={suggestedReplies}
         commandActions={commandActions}

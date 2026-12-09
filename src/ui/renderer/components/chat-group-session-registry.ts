@@ -39,6 +39,13 @@ export type NewChatOpening = {
   };
 };
 
+export interface NewChatOptions {
+  reuse?: boolean;
+  onBusy?: () => Promise<boolean>;
+  onRefused?: (error: string, retry?: () => void) => void;
+  onVerified?: () => void;
+}
+
 export interface ChatGroupSessionHandle {
   /** The transcript. Its IDENTITY is the store's change signal, so it must be held as state and replaced only when the
    * transcript changes — a fresh array per render would republish forever. */
@@ -114,10 +121,11 @@ export interface ChatGroupSessionHandle {
    * refused `chatNew` (the tile has said why). The tile then still shows
    * what its loop still holds.
    */
+  hasUnsentInput?: (includeDraft: boolean) => boolean;
   startNewChat: (
     project?: { projectRoot?: string; projectName?: string },
     opening?: NewChatOpening,
-    onBusy?: () => Promise<boolean>,
+    options?: NewChatOptions,
   ) => Promise<boolean>;
 }
 
@@ -582,6 +590,7 @@ export class ChatGroupSessionRegistry {
       offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),
       appendSystemEntry: (message: string) => live()?.appendSystemEntry(message),
+      hasUnsentInput: (includeDraft: boolean) => live()?.hasUnsentInput?.(includeDraft) ?? true,
       startNewChat: async (...args: Parameters<ChatGroupSessionHandle["startNewChat"]>) =>
         await live()?.startNewChat(...args) ?? false,
     });

@@ -150,6 +150,8 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       : content;
   };
   let finishInitialTurn: (() => void) | undefined;
+  const capacityTurns = new Map<string, () => void>();
+  const capacityPromptPrefix = "Hold chat slot ";
   let readiness: { before: unknown; after: unknown } | undefined;
   const complete = (response: ServerResponse, text: string) => {
     const chunk = (delta: Record<string, string>, finishReason: string | null) =>
@@ -177,7 +179,13 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
     requests.push(body);
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     // Hold the real first turn until the second keyboard submission is visibly queued.
-    if (lastUserText(body) === initialText) {
+    const prompt = lastUserText(body);
+    if (prompt?.startsWith(capacityPromptPrefix)) {
+      capacityTurns.set(prompt, () => complete(response, "Slot response completed."));
+      response.flushHeaders();
+      return;
+    }
+    if (prompt === initialText) {
       finishInitialTurn = () => complete(response, "Initial response completed.");
       response.flushHeaders();
       return;
@@ -257,7 +265,6 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       await expect.poll(() => requests.filter((body) => lastUserText(body) === initialText).length).toBe(heldRequestCount + 1);
       await expect(busy.getByTestId("composer-cancel-button")).toBeVisible();
       await busy.getByTestId("pane-maximize").click();
-
       await mainWindow.getByTestId("sidebar-new-chat").click();
       await expect(primary).toBeVisible();
       await expect(primary.getByText("Initial response completed.", { exact: true })).toHaveCount(0);
@@ -276,8 +283,38 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       const freshRequest = requests.find((body) => lastUserText(body) === freshText);
       expect(freshRequest?.messages.filter(({ role }) => role === "user")).toHaveLength(1);
       expect(await readHistory(busyGroupId)).toMatchObject({ sessionId: held.sessionId });
-      await expect(busy.getByTestId("composer-cancel-button")).toBeAttached();
+      await primary.getByTestId("pane-maximize").click();
+      await expect(busy.getByTestId("composer-cancel-button")).toBeVisible();
       finishInitialTurn?.();
+      await expect(busy.getByTestId("composer-cancel-button")).toHaveCount(0);
+    });
+
+    await test.step("New Chat shows the limit in the focused composer while all slots are busy", async () => {
+      const tiles = mainWindow.locator('[data-testid^="pane-cell:"]');
+      for (const row of [1, 0]) {
+        await tiles.nth(row).getByTestId("pane-split").click();
+        await mainWindow.getByTestId("pane-split-column").click();
+      }
+      await expect(tiles).toHaveCount(4);
+      for (let slot = 0; slot < 4; slot += 1) {
+        const pane = tiles.nth(slot);
+        const input = pane.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+        await input.fill(`${capacityPromptPrefix}${slot + 1}`);
+        await input.press("Enter");
+        await expect(pane.getByTestId("composer-cancel-button")).toBeVisible();
+      }
+      await expect.poll(() => capacityTurns.size).toBe(4);
+      const focused = tiles.nth(3);
+      await mainWindow.getByTestId("sidebar-new-chat").click();
+      const notice = focused.getByTestId("status-toast");
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText(t("app.newChatAllSlotsBusy", { count: 4 }));
+      await expect(focused.getByTestId("pane")).toHaveAttribute("data-focused", "true");
+      await expect(focused.getByTestId("composer-cancel-button")).toBeVisible();
+      await notice.getByTestId("status-toast-dismiss").click();
+      await expect(notice).toHaveCount(0);
+      for (const completeTurn of capacityTurns.values()) completeTurn();
+      await expect(mainWindow.getByTestId("composer-cancel-button")).toHaveCount(0);
     });
   } finally {
     await testInfo.attach("queue-diagnostic", {

@@ -368,6 +368,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   };
   const chatGroupApis = new Map<string, {
     chatGetHistory: ReturnType<typeof vi.fn>;
+    chatNew: ReturnType<typeof vi.fn>;
     chatGroupRelease: ReturnType<typeof vi.fn>;
     onChatFallback: ReturnType<typeof vi.fn>;
   }>();
@@ -564,6 +565,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       if (existing) return existing;
       const made = {
         chatGetHistory: vi.fn(async () => ({ ...(await history), sessionId: `session-${chatGroupId}` })),
+        chatNew: vi.fn((...args: Parameters<AveApi["chatNew"]>) => api.chatNew(...args)),
         chatGroupRelease: vi.fn(async () => ({ ok: true, released: true })),
         onChatFallback: subscribeChatFallback(chatGroupId),
         onChatStream: vi.fn((h: (ev: ChatStreamEvent) => void) => {

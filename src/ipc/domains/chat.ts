@@ -858,6 +858,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const window = mainWindowForContents(contents);
     return window !== null && !window.isDestroyed() && window.webContents === contents;
   };
+  const closedGroups = new WeakMap<WebContents, Set<string>>();
   const groupOf = (event: IpcMainInvokeEvent, chatGroupId: unknown, channel: string): ChatGroupContext => {
     if (!validateHostRendererSender(event) || !isNativeGroupFrame(event)) {
       auditUnauthorized(channel);
@@ -866,7 +867,12 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (typeof chatGroupId !== "string" || !chatGroupId.trim()) {
       throw new Error("chat-group-required");
     }
-    return chatGroupContext(chatGroupId.trim(), ownerOf(event.sender));
+    const id = chatGroupId.trim();
+    const owner = ownerOf(event.sender);
+    if (closedGroups.get(event.sender)?.has(id) && !groupContexts.has(scopedGroupKey(owner, id))) {
+      throw new Error("chat-group-closed");
+    }
+    return chatGroupContext(id, owner);
   };
 
   // Abort and await stopped work; interruption reasons name the host action.
@@ -887,7 +893,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     }
   };
 
-  const releaseGroup = async (id: string, reason: string): Promise<boolean> => {
+  const retiringGroups = new Map<string, Promise<boolean>>();
+  const cleanupGroup = async (id: string, reason: string): Promise<boolean> => {
     const context = groupContexts.get(id);
     if (!context) return false;
     const admission = context.surfaceRuntime.activity.beginSessionTransitionAdmission();
@@ -908,6 +915,15 @@ export function registerChatHandlers(deps: IpcDeps): void {
     }
   };
 
+  const releaseGroup = (id: string, reason: string): Promise<boolean> => {
+    const retiring = retiringGroups.get(id);
+    if (retiring) return retiring;
+    const completion = cleanupGroup(id, reason).finally(() => { retiringGroups.delete(id); });
+    retiringGroups.set(id, completion);
+    deps.trackChatGroupRetirement?.(id, completion);
+    return completion;
+  };
+
   // Document replacement releases non-primary groups before the renderer reuses its tile ids.
   const watchedRenderers = new WeakSet<object>();
   const watchRendererLifetime = (owner: WebContents | null): void => {
@@ -916,6 +932,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     watchedRenderers.add(contents);
     // Release only this renderer's groups; the primary loop remains alive.
     const releaseAll = (reason: string) => {
+      closedGroups.delete(contents);
       for (const [id, context] of [...groupContexts.entries()]) {
         if (id !== MAIN_CHAT_GROUP_ID && context.owner === owner) {
           void releaseGroup(id, reason).catch((error: unknown) => {
@@ -956,6 +973,10 @@ export function registerChatHandlers(deps: IpcDeps): void {
         admission.release();
       }
     }
+    // An in-flight effect from a removed tile must not allocate its loop again after cleanup.
+    const closed = closedGroups.get(e.sender) ?? new Set<string>();
+    closed.add(chatGroupId.trim());
+    closedGroups.set(e.sender, closed);
     return { ok: true, released: await releaseGroup(id, "tile closed") };
   });
 
@@ -1219,12 +1240,38 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.chat.new, async (e, rawProject?: unknown, chatGroupId?: unknown) => {
+  ipcMain.handle(CHANNELS.chat.new, async (e, rawProject?: unknown, chatGroupId?: unknown, options?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.new)) return UNAUTHORIZED_FRAME;
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.new);
+    if (!isNativeGroupFrame(e)) {
+      auditUnauthorized(CHANNELS.chat.new);
+      throw new Error("unauthorized-frame");
+    }
+    let preserveResumeTarget = false;
+    if (options !== undefined) {
+      if (!options || typeof options !== "object" || !("preserveResumeTarget" in options)
+        || typeof options.preserveResumeTarget !== "boolean") {
+        return { ok: false as const, error: "invalid-chat-new-options" };
+      }
+      preserveResumeTarget = options.preserveResumeTarget;
+    }
+    const parsed = resolveChatNewProjectPayload(rawProject, defaultWorkspaceProject().projectRoot);
+    let group: ChatGroupContext;
+    try {
+      group = groupOf(e, chatGroupId, CHANNELS.chat.new);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "chat-group-limit-reached") throw error;
+      await deps.waitForChatGroupCapacity?.();
+      try {
+        group = groupOf(e, chatGroupId, CHANNELS.chat.new);
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message === "chat-group-limit-reached") {
+          return { ok: false as const, error: "chat-group-limit-reached" };
+        }
+        throw retryError;
+      }
+    }
     const conversationLoop = group.loop;
     const mutation = group.turns.trackSessionMutation(async () => {
-      const parsed = resolveChatNewProjectPayload(rawProject, defaultWorkspaceProject().projectRoot);
       const resolved = resolveAuthorizedWorkspaceProject(parsed.projectRoot, parsed.projectName);
       if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
       const { project } = resolved;
@@ -1238,7 +1285,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
           ...(project.projectName ? { projectName: project.projectName } : {}),
         });
       }
-      if (isPrimaryGroup(group)) await memoryManager.sessions.markMainActiveFresh();
+      if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
       return { ok: true as const };
     });
     return mutation ?? { ok: false as const, error: STREAMING_ACTIVE };

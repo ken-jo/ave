@@ -10,7 +10,7 @@ import { SessionGoalPanel } from "./SessionGoalPanel.js";
 import { LatestTurnSummary } from "./LatestTurnSummary.js";
 import type { WorkspaceChanges } from "../preview/workspace-changes.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
-import { NoticeLiveRegion, StatusBar, type StatusBarProps } from "./StatusBar.js";
+import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from "./StatusBar.js";
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
@@ -62,6 +62,8 @@ export interface ChatComposerDockProps {
   attachmentNCounter: { current: number };
   onComposerSend: (intent: UserKeyboardIntentSnapshot) => void;
   sessionChangePending: boolean;
+  acceptsPendingDraft?: boolean;
+  newChatNotice?: Pick<StatusBarProps, "visibleToast" | "onToastDismiss">;
   composerSubmitBlocked: boolean;
   suggestedReplies: SuggestedRepliesSnapshot;
   commandActions: QuickAction[];
@@ -266,6 +268,8 @@ export function ChatComposerDock({
   attachmentNCounter,
   onComposerSend,
   sessionChangePending,
+  acceptsPendingDraft,
+  newChatNotice,
   composerSubmitBlocked,
   suggestedReplies,
   commandActions,
@@ -377,6 +381,11 @@ export function ChatComposerDock({
         {notices}
         <LatestTurnSummary changes={workspaceChanges} onReveal={onRevealChangedFile} />
       </div>
+      {newChatNotice?.visibleToast ? (
+        <div className={`${dockColumnClass} px-6`}>
+          <NoticeToast toast={newChatNotice.visibleToast} onDismiss={newChatNotice.onToastDismiss} wrap />
+        </div>
+      ) : null}
       {statusBar ? (
         <div className={`${dockColumnClass} relative px-6`} data-testid="composer-toast-dock">
           <NoticeLiveRegion toast={statusBar.visibleToast} />
@@ -452,7 +461,7 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
-          textareaDisabled={sessionChangePending}
+          textareaDisabled={sessionChangePending && !acceptsPendingDraft}
           sendDisabled={composerSendDisabled}
           onWarning={onComposerWarning}
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}

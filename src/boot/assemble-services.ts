@@ -51,6 +51,8 @@ export function assembleAppServices(
     resolveChatGroupLoop: ctx.resolveChatGroupLoop,
     listChatGroupLoops: ctx.listChatGroupLoops,
     releaseChatGroupLoop: ctx.releaseChatGroupLoop,
+    waitForChatGroupCapacity: ctx.waitForChatGroupCapacity,
+    trackChatGroupRetirement: ctx.trackChatGroupRetirement,
     findLoopBySessionId: ctx.findLoopBySessionId,
     findChatGroupLoop: ctx.findChatGroupLoop,
     routineEngine: ctx.routineEngine,
