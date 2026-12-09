@@ -66,6 +66,7 @@ export interface UseSideChat {
   turnSummaryByTurnStart: Map<number, TurnSummary>;
   isStreaming: boolean;
   sessionId: string | null;
+  draftOwnerToken: symbol;
   getSessionIdentity: () => symbol | undefined;
   beginPaneReset: () => (() => void) | null;
   send: (text: string, opts?: SideChatSendOptions) => Promise<void>;
@@ -113,6 +114,7 @@ interface SideChatSnapshot {
   entries: ChatEntry[];
   isStreaming: boolean;
   sessionId: string | null;
+  draftOwnerToken: symbol;
 }
 
 function runtimeRef<T>(current: T): { current: T } {
@@ -124,7 +126,7 @@ function createSideChatRuntime(retained: boolean) {
   const runtime = {
     retained,
     hydrated: false,
-    snapshot: { entries: [], isStreaming: false, sessionId: null } as SideChatSnapshot,
+    snapshot: { entries: [], isStreaming: false, sessionId: null, draftOwnerToken: Symbol() } as SideChatSnapshot,
     listeners: new Set<() => void>(),
     unsubscribe: null as (() => void) | null,
     sessionIdRef: runtimeRef<string | null>(null),
@@ -172,9 +174,9 @@ function createSideChatRuntime(retained: boolean) {
       paneResetPending = true;
       return () => { paneResetPending = false; };
     },
-    setSessionId: (sessionId: string | null) => {
+    setSessionId: (sessionId: string | null, replaceDraftOwner = true) => {
       sessionIdentity = Symbol();
-      update({ sessionId });
+      update(replaceDraftOwner ? { sessionId, draftOwnerToken: sessionIdentity } : { sessionId });
     },
   });
 }
@@ -241,7 +243,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     railChats.set(railScope, rail);
     return rail;
   }, [sideChat, options?.paneTabId, railScope]);
-  const { entries, isStreaming, sessionId } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
+  const { entries, isStreaming, sessionId, draftOwnerToken } = useSyncExternalStore(runtime.subscribe, runtime.read, runtime.read);
   const { setEntries, setIsStreaming, setSessionId } = runtime;
   const sessionIdRef = runtime.sessionIdRef;
   const viewMountedRef = runtime.viewMountedRef;
@@ -266,11 +268,13 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       if (onSessionBoundRef.current === options?.onSessionBound) onSessionBoundRef.current = undefined;
     };
   }, [runtime, options?.onSessionBound, railApi, sessionIdRef, onSessionBoundRef]);
-  const recordSessionId = useCallback((next: string, acquired = true) => {
-    const changed = sessionIdRef.current !== next;
+  const recordSessionId = useCallback((next: string, acquired = true, fromSend = false) => {
+    const previous = sessionIdRef.current;
+    const changed = previous !== next;
     if (changed) {
       sessionIdRef.current = next;
-      setSessionId(next);
+      const bindsUnboundComposer = fromSend && previous === null;
+      setSessionId(next, !bindsUnboundComposer);
     }
     if (changed || acquired) {
       if (railApi) activeRailChats.set(railApi, runtime);
@@ -427,7 +431,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
             // old session.
             setEntries([activeUserEntryRef.current]);
           }
-          recordSessionId(ev.sessionId, acquired);
+          recordSessionId(ev.sessionId, acquired, true);
         }
         // The shared stream can reach another view whose own send is pending or idle. Only this request binds ownership; the user
         // bubble is local.
@@ -893,6 +897,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,
+    draftOwnerToken,
     getSessionIdentity: runtime.getSessionIdentity,
     beginPaneReset: runtime.beginPaneReset,
     send,

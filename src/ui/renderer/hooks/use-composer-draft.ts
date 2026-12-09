@@ -45,11 +45,11 @@ function withOpeningText(opening: string, carried: string): string {
 }
 
 /** Keep text with its session and reclaim attachments when the active composer leaves it. */
-export function useSessionComposerDraft(sessionId: string) {
+export function useSessionComposerDraft(sessionId: string, ownerToken?: symbol) {
   const composer = useComposerDraft();
   const { draftRef: composerDraftRef, setDraft: setComposerDraft, setQuestion, stageAppMessage } = composer;
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const draftSessionIdRef = useRef<string | null>(null);
+  const draftOwnerRef = useRef<{ sessionId: string; token?: symbol } | null>(null);
   // Set by a new chat started from a conversation with no entries (the composer's project selector does this): that
   // conversation is being replaced, not left, so its text belongs to the one that replaces it.
   const draftCarryFromRef = useRef<string | null>(null);
@@ -60,9 +60,13 @@ export function useSessionComposerDraft(sessionId: string) {
       const draft = takeComposerDraft(sessionId);
       setComposerDraft(draft);
     };
-    const previous = draftSessionIdRef.current;
-    if (previous === sessionId) return;
-    draftSessionIdRef.current = sessionId;
+    const previousOwner = draftOwnerRef.current;
+    const previous = previousOwner?.sessionId ?? null;
+    const replaced = previousOwner !== null && previousOwner.token !== ownerToken;
+    if (previous === sessionId && !replaced) return;
+    draftOwnerRef.current = { sessionId, token: ownerToken };
+    // A side chat's own send binds its existing composer without replacing it.
+    if (previous === "" && ownerToken !== undefined && !replaced) return;
     if (previous !== null) setAttachments(current => current.length ? [] : current);
     const carry = previous !== null && previous === draftCarryFromRef.current;
     draftCarryFromRef.current = null;
@@ -89,17 +93,17 @@ export function useSessionComposerDraft(sessionId: string) {
     // an empty one being replaced: whatever was typed belongs to the
     // conversation that is arriving, so it stays, and a parked draft only
     // fills an empty composer (otherwise it stays parked).
-    if (!previous || carry) {
+    if ((!previous && !replaced) || carry) {
       if (isComposerDraftEmpty(composerDraftRef.current)) restoreDraft();
       return;
     }
-    parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
+    if (previous) parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
     restoreDraft();
-  }, [sessionId, composerDraftRef, setComposerDraft, setQuestion, stageAppMessage]);
+  }, [sessionId, ownerToken, composerDraftRef, setComposerDraft, setQuestion, stageAppMessage]);
   useEffect(() => () => {
-    const sessionId = draftSessionIdRef.current;
-    if (sessionId !== null) parkComposerDraft(sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
-    draftSessionIdRef.current = null;
+    const owner = draftOwnerRef.current;
+    if (owner) parkComposerDraft(owner.sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
+    draftOwnerRef.current = null;
   }, [composerDraftRef]);
 
   return { ...composer, attachments, setAttachments, draftCarryFromRef, newChatDraftRef };

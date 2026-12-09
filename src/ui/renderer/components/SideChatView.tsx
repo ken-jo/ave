@@ -229,6 +229,7 @@ function SideChatSession({
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,
+    draftOwnerToken,
     getSessionIdentity,
     beginPaneReset,
     send,
@@ -324,7 +325,7 @@ function SideChatSession({
   }, [publishSideChatSurface, sessionId, askQuestions, shown, sessionOwned, isStreaming]);
   // Withdrawn on unmount only: a tile whose side chat is gone must not keep reporting a session that nothing draws any more.
   useEffect(() => () => publishSideChatSurface?.(null), [publishSideChatSurface]);
-  const { draft: composerDraft, setQuestion: setDraft, attachments, setAttachments } = useSessionComposerDraft(sessionId ?? "");
+  const { draft: composerDraft, setQuestion: setDraft, attachments, setAttachments } = useSessionComposerDraft(sessionId ?? "", draftOwnerToken);
   const draft = composerDraft.text;
   const composerSessionIdentity = getSessionIdentity();
   const isComposerSessionCurrent = useCallback(

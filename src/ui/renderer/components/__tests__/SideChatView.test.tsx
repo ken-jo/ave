@@ -476,6 +476,78 @@ describe("SideChatView — processing detail parity", () => {
 });
 
 describe("SideChatView — the main composer's input system", () => {
+  it("does not move an unbound rail draft into the saved chat selected from the sidebar", async () => {
+    const { api, spies } = makeApi();
+    const side = api.sideChat;
+    if (!side) throw new Error("Expected the side chat API");
+    vi.mocked(side.load).mockResolvedValueOnce({ ok: true, sessionId: "existing-side", messages: [] });
+    const onSessionIdChange = vi.fn();
+    const mounted = renderView(api, { hasApiKey: true }, { onSessionIdChange });
+    const { textarea, view } = sideComposer();
+    const { path, release } = pasteComposerImage(textarea);
+    await view.findByTestId("attachment-chip");
+    fireEvent.change(textarea, { target: { value: `${textarea.value}draft from the blank rail` } });
+    await act(async () => {
+      mounted.rerender(
+        <TooltipProvider>
+          <ApprovalSurfaceProvider value={approvalSurfaceStub()}>
+            <ChatContextProvider value={{ hasApiKey: true } as ChatContextValue}>
+              <SideChatView api={api} onSessionIdChange={onSessionIdChange}
+                openRequest={{ chatGroupId: "main", sessionId: "existing-side", nonce: 1001 }} />
+            </ChatContextProvider>
+          </ApprovalSurfaceProvider>
+        </TooltipProvider>,
+      );
+    });
+    expect(onSessionIdChange).toHaveBeenLastCalledWith("existing-side");
+    expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+    const afterLoad = textarea.value;
+    const hasChip = view.queryByTestId("attachment-chip") !== null;
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await act(async () => {});
+    expect({ afterLoad, hasChip, sent: spies.send.mock.calls.map(call => [call[0], call[5]]) }).toEqual({
+      afterLoad: "", hasChip: false, sent: [],
+    });
+  });
+
+  it("discards the pane composer when New replaces a chat with no assigned session ID", async () => {
+    const { api, spies } = makeApi();
+    const side = api.sideChat;
+    if (!side) throw new Error("Expected the side chat API");
+    side.paneHistory = vi.fn<SideChatApi["paneHistory"]>(async () => ({ ok: true, sessionId: null, messages: [] }));
+    side.endPaneChat = vi.fn<SideChatApi["endPaneChat"]>(async () => ({ ok: true, sessionId: null }));
+    const boundSurface = { kind: "terminal" as const, tabId: "unbound-pane", name: "Terminal", detail: null, detailTitle: null };
+    renderView(api, { hasApiKey: true }, { boundSurface });
+    const { textarea, view } = sideComposer();
+    const { path, release } = pasteComposerImage(textarea);
+    await view.findByTestId("attachment-chip");
+    fireEvent.change(textarea, { target: { value: `${textarea.value}old pane draft` } });
+    await act(async () => { fireEvent.click(view.getByTestId("side-chat-new")); });
+    expect(side.endPaneChat).toHaveBeenCalledWith(boundSurface.tabId, "new");
+    const state = { text: textarea.value, chip: !!view.queryByTestId("attachment-chip"), releases: release.mock.calls.length };
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await act(async () => {});
+    expect({ ...state, outgoing: spies.send.mock.calls.map(call => [call[0], call[1]?.length]) }).toEqual({
+      text: "", chip: false, releases: 1, outgoing: [],
+    });
+    expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it("sends an unbound composer's first message once when it acquires a session", async () => {
+    const { api, spies, acceptTurn } = makeApi();
+    const onSessionIdChange = vi.fn();
+    renderView(api, { hasApiKey: true }, { onSessionIdChange });
+    const { textarea } = sideComposer();
+    fireEvent.change(textarea, { target: { value: "first side message" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(textarea.value).toBe("");
+    fireEvent.change(textarea, { target: { value: "next unsent draft" } });
+    await acceptTurn(1);
+    expect(onSessionIdChange).toHaveBeenLastCalledWith("side-1");
+    expect(spies.send.mock.calls.map(([text]) => text)).toEqual(["first side message"]);
+    expect(textarea.value).toBe("next unsent draft");
+  });
+
   it("holds a pasted image when a delayed after-turn enqueue is refused", async () => {
     const { api, acceptTurn } = makeApi();
     const side = api.sideChat;

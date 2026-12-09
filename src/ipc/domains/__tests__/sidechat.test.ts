@@ -1412,6 +1412,83 @@ describe("host input queue through the side-chat adapter", () => {
   });
 
   it.each([
+    ["rail", false], ["pane", false], ["rail", true],
+  ] as const)("pauses the %s queue when Stop arrives while side metadata settles (overlap: %s)", async (kind, overlap) => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const rail = makeSideLoop();
+    const pane = makeSideLoop();
+    pane.getSessionId.mockReturnValue("8980a589-6913-4fa4-b0b4-c909ada6504d");
+    const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:0c3589aa-02" } : undefined;
+    const running = deferred<{ route: string; stopReason: string }>();
+    const concurrent = deferred<{ route: string; stopReason: string }>();
+    const loop = kind === "rail" ? rail : pane;
+    Object.assign(loop, { hasActiveTurn: vi.fn(() => false) });
+    loop.runTurn.mockReturnValueOnce(running.promise);
+    const metadata = deferred<void>();
+    const store = makeSideChatStore();
+    store.sessions.saveSessionMetadata.mockReturnValueOnce(metadata.promise);
+    register(rail, makeMainLoop(), true, store, makePanePool(() => pane));
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const abort = handlers.get(CHANNELS.sidechat.abort);
+    const queue = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !abort || !queue) throw new Error("Missing side chat handlers");
+    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as ConversationInputReply;
+    const requestId = "c6053b0b-36df-4912-adf4-d042cbb601e3";
+
+    try {
+      const first = send(event, { input: "original", sendRequestId: requestId, surface, originSessionId: "11111111-2222-3333-4444-555555555555" });
+      await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
+      const snapshot = command({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      expect(snapshot.running).toBe(true);
+      const { generation } = snapshot.snapshot;
+      expect(command({ kind: "add", generation, mode: "queue", text: "after the turn" })).toMatchObject({ ok: true });
+      expect(command({ kind: "add", generation, mode: "steer", text: "second steer" })).toMatchObject({ ok: true });
+      running.resolve({ route: "chat", stopReason: "end_turn" });
+      await vi.waitFor(() => expect(store.sessions.saveSessionMetadata).toHaveBeenCalledOnce());
+      expect(command({ kind: "snapshot" })).toMatchObject({ running: true });
+      let next: unknown;
+      if (overlap) {
+        loop.runTurn.mockReturnValueOnce(concurrent.promise);
+        next = send(event, { input: "concurrent", sendRequestId: "concurrent-request", surface });
+        await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledTimes(2));
+      }
+      await expect(abort(event, { sendRequestId: requestId })).resolves.toEqual({ ok: true });
+      expect(command({ kind: "snapshot" })).toMatchObject({ running: true, snapshot: { paused: true } });
+      expect(loop.abortCurrentTurn).not.toHaveBeenCalled();
+      if (overlap) {
+        // Resume remains deferred, and the newer turn's interruption still pauses the queue.
+        expect(command({ kind: "resume", generation })).toMatchObject({ ok: true, snapshot: { paused: false } });
+        concurrent.resolve({ route: "chat", stopReason: "interrupted" });
+        await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ snapshot: { paused: true } }));
+      }
+      metadata.resolve();
+      await Promise.all([first, next]);
+      const directInputs = overlap ? ["original", "concurrent"] : ["original"];
+      expect({ calls: loop.runTurn.mock.calls.map(call => call[0]), queue: command({ kind: "snapshot" }) }).toMatchObject({
+        calls: directInputs,
+        queue: { running: false, snapshot: { paused: true, rows: [
+          { text: "after the turn", delivery: { state: "pending" } },
+          { text: "second steer", delivery: { state: "pending" } },
+        ] } },
+      });
+
+      expect(command({ kind: "resume", generation })).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({
+        running: false, snapshot: { paused: false, rows: [] },
+      }));
+      expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual([...directInputs, "second steer", "after the turn"]);
+    } finally {
+      metadata.resolve();
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+      concurrent.resolve({ route: "chat", stopReason: "interrupted" });
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+    }
+  });
+
+  it.each([
     ["rail", "end_turn"], ["pane", "end_turn"], ["rail", "interrupted"], ["pane", "interrupted"],
     ["rail", "unacknowledged"], ["pane", "unacknowledged"],
   ] as const)("steers a live %s turn and settles its after-turn row on %s", async (kind, outcome) => {

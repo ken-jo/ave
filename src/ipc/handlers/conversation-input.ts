@@ -115,6 +115,7 @@ export class ConversationInputBinding {
   private epoch: number;
   private intent: { ids: ReadonlySet<string>; keyboard: boolean; interrupting: boolean } | undefined;
   private stopRequested = false;
+  private settlementStopRequested = false;
   private cleanup: (() => void)[] = [];
   private revision = 0;
   private lastState: ConversationInputState | undefined;
@@ -131,6 +132,7 @@ export class ConversationInputBinding {
       this.queue = new ConversationInputQueue();
       this.intent = undefined;
       this.stopRequested = false;
+      this.settlementStopRequested = false;
       this.epoch = epoch;
     }
     return this.queue;
@@ -158,6 +160,7 @@ export class ConversationInputBinding {
     if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
       queue.retire();
       this.intent = undefined;
+      this.settlementStopRequested = false;
       return;
     }
     const stopReason = result && typeof result === "object" && "stopReason" in result ? result.stopReason : undefined;
@@ -170,17 +173,25 @@ export class ConversationInputBinding {
     }
   }
 
-  pauseForStop(): void {
+  settleDeferredStop(): void {
+    const queue = this.current();
+    if (!this.settlementStopRequested) return;
+    this.settlementStopRequested = false;
+    queue.restoreUndeliveredHandoffs();
+  }
+
+  pauseForStop(phase: "active" | "settling" = "active"): void {
     if (this.disposed || !this.owner.isTurnRunning()) return;
     const queue = this.current();
-    this.stopRequested = true;
+    if (phase === "active") this.stopRequested = true;
+    else this.settlementStopRequested = true;
     this.intent = undefined;
     queue.pause();
     this.publish();
   }
 
   private canDispatch(queue: ConversationInputQueue): boolean {
-    return !this.disposed && this.current() === queue && !this.stopRequested && this.owner.isCurrent()
+    return !this.disposed && this.current() === queue && !this.stopRequested && !this.settlementStopRequested && this.owner.isCurrent()
       && !this.owner.isHeld() && this.owner.isReady();
   }
 
