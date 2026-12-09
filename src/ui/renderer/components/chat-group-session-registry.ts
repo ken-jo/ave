@@ -114,7 +114,11 @@ export interface ChatGroupSessionHandle {
    * refused `chatNew` (the tile has said why). The tile then still shows
    * what its loop still holds.
    */
-  startNewChat: (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => Promise<boolean>;
+  startNewChat: (
+    project?: { projectRoot?: string; projectName?: string },
+    opening?: NewChatOpening,
+    onBusy?: () => Promise<boolean>,
+  ) => Promise<boolean>;
 }
 
 type Listener = () => void;
@@ -578,8 +582,8 @@ export class ChatGroupSessionRegistry {
       offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),
       appendSystemEntry: (message: string) => live()?.appendSystemEntry(message),
-      startNewChat: async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) =>
-        await live()?.startNewChat(project, opening) ?? false,
+      startNewChat: async (...args: Parameters<ChatGroupSessionHandle["startNewChat"]>) =>
+        await live()?.startNewChat(...args) ?? false,
     });
   }
 

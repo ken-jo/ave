@@ -3,7 +3,7 @@ import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { renderApp } from "../../../../test/renderer/render-app.js";
-import { deferred, submitChatMessage } from "../../../../test/renderer/helpers.js";
+import { deferred, focusTile, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import {
@@ -1303,6 +1303,71 @@ describe("ChatView", () => {
     });
     await waitFor(() => expect(api.chatNew).toHaveBeenCalled());
     await waitFor(() => expect(textarea().value).toBe(""));
+  });
+
+  it.each([
+    { busyCount: 1, maximized: true },
+    { busyCount: 3, maximized: true },
+    { busyCount: 3, maximized: false },
+  ])("opens an empty chat and sends with $busyCount busy chats (maximized: $maximized)", async ({ busyCount, maximized }) => {
+    const previousText = "History in the idle tile";
+    const freshId = "session-fresh";
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: previousText }] },
+    });
+    const tiles = await splitIntoNTiles(container, busyCount + 1);
+    const [idle, ...busy] = tiles;
+    const active = busy.at(-1);
+    if (!idle || !active) throw new Error("Expected an idle tile and a focused busy tile");
+    const held = deferred<{ ok: true }>();
+    for (const tile of busy) {
+      await focusTile(tile);
+      api.chatSend.mockReturnValueOnce(held.promise);
+      const pane = within(tile.element);
+      fireEvent.change(pane.getByTestId(TEST_IDS.composerTextarea), { target: { value: `Hold ${tile.chatGroupId}` } });
+      await act(async () => { fireEvent.click(pane.getByTestId("composer-send-button")); });
+      expect(pane.getByTestId("composer-cancel-button")).toBeInTheDocument();
+    }
+    if (maximized) await toggleTileMaximized(active);
+    api.chatNew.mockImplementationOnce(async () => {
+      api.chatGetHistory.mockResolvedValue({ sessionId: freshId, messages: [] });
+      return { ok: true };
+    });
+
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+
+    expect(idle.element).toBeVisible();
+    const fresh = within(idle.element);
+    expect(fresh.getByTestId("pane")).toHaveAttribute("data-focused", "true");
+    expect(fresh.queryByText(previousText)).toBeNull();
+    fireEvent.change(fresh.getByTestId(TEST_IDS.composerTextarea), { target: { value: "First message for the fresh chat" } });
+    await act(async () => { fireEvent.click(fresh.getByTestId("composer-send-button")); });
+    expect(api.chatSend.mock.lastCall?.[0]).toBe("First message for the fresh chat");
+    expect(api.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: freshId });
+    expect(api.chatGroupRelease).not.toHaveBeenCalled();
+    for (const tile of busy) {
+      expect(within(tile.element).getByTestId("composer-cancel-button")).toBeInTheDocument();
+      expect(api.chatGroup(tile.chatGroupId).chatGroupRelease).not.toHaveBeenCalled();
+    }
+    await act(async () => { held.resolve({ ok: true }); });
+  });
+
+  it("uses a fresh group when main reports a turn the focused tile has yet to see", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true });
+    const launcher = within(container).getByTestId("sidebar-new-chat");
+    await waitFor(() => expect(launcher).toBeEnabled());
+    const freshGroup = api.chatGroup("group-2");
+    freshGroup.chatGetHistory.mockResolvedValue({ sessionId: "session-group-2", messages: [] });
+    api.chatNew.mockResolvedValueOnce({ ok: false, error: "streaming-active" });
+
+    await act(async () => { fireEvent.click(launcher); });
+
+    expect(api.chatNew).toHaveBeenCalledOnce();
+    const fresh = within(within(container).getByTestId("pane-cell:group-2"));
+    fireEvent.change(fresh.getByTestId(TEST_IDS.composerTextarea), { target: { value: "New session question" } });
+    await act(async () => { fireEvent.click(fresh.getByTestId("composer-send-button")); });
+    expect(freshGroup.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "session-group-2" });
   });
 
   it("waits for the new conversation before accepting a composer draft", async () => {

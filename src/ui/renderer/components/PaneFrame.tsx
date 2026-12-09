@@ -805,6 +805,7 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     isIdle: (chatGroupId: string) => boolean,
     canvasSize: { width: number; height: number } | undefined,
     reveal: "beside" | "alone" = "beside",
+    reuseIdleAtCapacity = false,
   ): { chatGroupId: string; released: string | null } | null => {
     // An "alone" pick on a canvas showing one maximized tile reuses an idle tile already out of view instead of adding
     // another: otherwise each pick beside a busy tile leaves one more invisible tile, until a split the user asks for has
@@ -823,6 +824,14 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
     // Either ceiling forces the swap — the newcomer needs both a loop and a tile, so whichever is full is the one that has to
     // give something back.
     if (conversationIds.size >= MAX_CHAT_GROUPS || countLeaves(tree) >= MAX_PANES) {
+      // New Chat can reset an idle loop in place, including the primary, without releasing a loop first.
+      if (reuseIdleAtCapacity) {
+        const idle = leafIds(tree).find((id) => id !== besideGroupId && isIdle(id));
+        if (idle === undefined) return null;
+        setFocusedId(idle);
+        if (!isSingleTile) setMaximizedId(idle);
+        return { chatGroupId: idle, released: null };
+      }
       // The primary is never the spare. Releasing it does more than drop a
       // loop: main points that loop at a fresh conversation and clears the
       // persisted window-active session, so the next launch would open blank

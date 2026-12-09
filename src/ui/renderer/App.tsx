@@ -410,13 +410,17 @@ export function App() {
 
   /** Adopt beside a busy group, or return null at the busy-group ceiling. Deliver the session after the new tile publishes
    * its handle. */
-  const adoptGroupBeside = useCallback((targetGroupId: string, reveal: "beside" | "alone" = "beside"): string | null => {
+  const adoptGroupBeside = useCallback((
+    targetGroupId: string,
+    reveal: "beside" | "alone" = "beside",
+    reuseIdleAtCapacity = false,
+  ): string | null => {
     const adopted = chatGroupsRef.current.adopt(targetGroupId, (chatGroupId) => {
-      const each = tileSessions.find((candidate) => candidate.chatGroupId === chatGroupId);
-      // Treat a group with no published tile as busy; releasing it could abort an unseen turn.
-      if (each === undefined) return false;
-      return !each.streaming;
-    }, measuredCanvasSize(chatGroupCanvasRef.current), reveal);
+      const each = chatGroupSessions.read(chatGroupId);
+      // Until a tile holds a verified session, it cannot safely be set aside.
+      if (!each?.currentSessionId) return false;
+      return !each.streaming && !sessions.some((row) => row.id === each.currentSessionId && row.running);
+    }, measuredCanvasSize(chatGroupCanvasRef.current), reveal, reuseIdleAtCapacity);
     if (!adopted) {
       statusPushToast({
         severity: "warning",
@@ -433,7 +437,7 @@ export function App() {
       });
     }
     return adopted.chatGroupId;
-  }, [releaseChatGroupLoop, statusPushToast, t, tileSessions]);
+  }, [chatGroupSessions, releaseChatGroupLoop, sessions, statusPushToast, t]);
 
   /** Never swap sessions on a running loop: saveSession would write one conversation into the other session file. */
   const reachSession = useCallback(async (
@@ -1806,10 +1810,25 @@ export function App() {
   /** Resolves whether the new chat opened: false when it was refused (at the pane ceiling, or the tile could not start one). */
   const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
     const nextProject = resolveKnownProject(projectIdentityFromPayload(project)) ?? activeProject ?? defaultWorkspaceProject;
-    if (streaming) {
-      // New Chat beside a busy tile adopts another group; at the ceiling it refuses without changing the current conversation.
-      const adopted = adoptGroupBeside(chatGroupsRef.current.focusedId, "alone");
+    const projectPayload = nextProject
+      ? { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName }
+      : undefined;
+    const targetGroupId = chatGroupsRef.current.focusedId;
+    let adoptedGroupId: string | null = null;
+    const openBeside = async () => {
+      if (chatGroupsRef.current.focusedId !== targetGroupId) return false;
+      const adopted = adoptGroupBeside(targetGroupId, "alone", true);
       if (adopted === null) return false;
+      adoptedGroupId = adopted;
+      const reusedTile = chatGroupSessions.read(adopted);
+      newPaneTargetRef.current = adopted;
+      try {
+        setActiveView("home");
+      } finally {
+        newPaneTargetRef.current = null;
+      }
+      // Adoption can reveal an existing idle loop. Reset its conversation through the guarded session switch.
+      if (reusedTile) return reusedTile.startNewChat(projectPayload, opening);
       // Hydrate the tile under its requested project; update the window project only after chatNew succeeds.
       if (nextProject) {
         setFreshProjectByGroup((current) => new Map(current).set(adopted, nextProject));
@@ -1817,24 +1836,24 @@ export function App() {
       if (opening) {
         setPendingNewChatOpening({
           chatGroupId: adopted,
-          ...(nextProject ? { project: { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName } } : {}),
+          project: projectPayload,
           opening,
         });
       }
-      setActiveView("home");
       return true;
-    }
+    };
+    if (streaming || workingSessions.has(currentSessionId)) return openBeside();
     // Start chatNew on the focused tile's loop and reset that tile's transcript.
-    const started = await focusedSession.startNewChat(nextProject
-      ? { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName }
-      : undefined, opening);
+    const started = await focusedSession.startNewChat(projectPayload, opening, openBeside);
     if (!started) return false;
-    followProject(nextProject?.projectRoot);
-    setActiveView("home");
+    if (adoptedGroupId === null && chatGroupsRef.current.focusedId === targetGroupId) {
+      followProject(nextProject?.projectRoot);
+      setActiveView("home");
+    }
     return true;
   }, [
-    activeProject, adoptGroupBeside, defaultWorkspaceProject, focusedSession, followProject,
-    resolveKnownProject, setActiveView, streaming,
+    activeProject, adoptGroupBeside, chatGroupSessions, currentSessionId, defaultWorkspaceProject, focusedSession, followProject,
+    resolveKnownProject, setActiveView, streaming, workingSessions,
   ]);
   handleNewChatRef.current = handleNewChat;
 

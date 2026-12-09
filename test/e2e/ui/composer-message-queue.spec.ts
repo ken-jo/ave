@@ -1,10 +1,11 @@
 // Pin composer and queue structure from docs/blueprints/composer-redesign-message-queue.md.
 // Queue delivery uses a loopback provider so both turns finish without live credentials.
-import { test, expect } from './fixtures';
+import { test, expect, type ElectronFixtures } from './fixtures.js';
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { buildLlmSettings } from './seeded-electron.js';
+import { buildLlmSettings, setWindowSize } from './seeded-electron.js';
+import type { AveApi } from "../../../src/ui/renderer/types.js";
 
 // Scope locators to the main dock because the side chat renders the same controls and test ids.
 const MAIN = '[data-composer-surface="main"] ';
@@ -133,7 +134,7 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
 });
 
-test('queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "↪ 큐에서" hint 로 표시', async ({ mainWindow, t }, testInfo) => {
+test('queue-auto delivers queued input and New Chat opens a fresh session beside a held turn', async ({ app, mainWindow, t }, testInfo) => {
   const initialText = "Start the first response";
   const queuedText = "끝나면 요약";
   type ModelRequest = {
@@ -229,6 +230,55 @@ test('queue-auto 자동 인입 — done event 시 큐 항목이 user bubble + "�
       contentType: "application/json",
     });
     await mainWindow.screenshot({ path: testInfo.outputPath("queue-delivered.png") });
+
+    await test.step("New Chat resets the idle pane and leaves the busy pane running", async () => {
+      await setWindowSize(app, 1440, 860, mainWindow);
+      const primary = mainWindow.getByTestId("pane-cell:main");
+      await primary.getByTestId("pane-split").click();
+      await mainWindow.getByTestId("pane-split-row").click();
+      const busy = mainWindow.locator('[data-testid^="pane-cell:"]:not([data-testid="pane-cell:main"])');
+      const busyComposer = busy.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+      const readHistory = (groupId = "main") => mainWindow.evaluate(async (id) => {
+        const { aveApi } = window as unknown as { aveApi: AveApi };
+        const group = id === "main" ? aveApi : aveApi.chatGroup?.(id);
+        const result = await group?.chatGetHistory?.();
+        if (!result || !("sessionId" in result)) throw new Error("Unable to read the chat group's history");
+        return result;
+      }, groupId);
+      const busyCellId = await busy.getAttribute("data-testid");
+      if (!busyCellId) throw new Error("The busy pane has no group id");
+      const busyGroupId = busyCellId.slice("pane-cell:".length);
+      const previous = await readHistory();
+      const held = await readHistory(busyGroupId);
+      expect(previous.messages.length).toBeGreaterThan(0);
+      const heldRequestCount = requests.filter((body) => lastUserText(body) === initialText).length;
+      await busyComposer.fill(initialText);
+      await busyComposer.press("Enter");
+      await expect.poll(() => requests.filter((body) => lastUserText(body) === initialText).length).toBe(heldRequestCount + 1);
+      await expect(busy.getByTestId("composer-cancel-button")).toBeVisible();
+      await busy.getByTestId("pane-maximize").click();
+
+      await mainWindow.getByTestId("sidebar-new-chat").click();
+      await expect(primary).toBeVisible();
+      await expect(primary.getByText("Initial response completed.", { exact: true })).toHaveCount(0);
+      await expect.poll(async () => (await readHistory()).messages).toEqual([]);
+      const fresh = await readHistory();
+      expect(fresh.sessionId).not.toBe(previous.sessionId);
+      expect(fresh.sessionId).not.toBe(held.sessionId);
+
+      const freshText = "First request in the fresh conversation";
+      const freshComposer = primary.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+      await freshComposer.fill(freshText);
+      await freshComposer.press("Enter");
+      await expect(primary.getByText("PONG", { exact: true })).toBeVisible();
+      expect(await readHistory()).toMatchObject({ sessionId: fresh.sessionId });
+      expect((await readHistory()).messages.filter(({ role }) => role === "user")).toMatchObject([{ content: freshText }]);
+      const freshRequest = requests.find((body) => lastUserText(body) === freshText);
+      expect(freshRequest?.messages.filter(({ role }) => role === "user")).toHaveLength(1);
+      expect(await readHistory(busyGroupId)).toMatchObject({ sessionId: held.sessionId });
+      await expect(busy.getByTestId("composer-cancel-button")).toBeAttached();
+      finishInitialTurn?.();
+    });
   } finally {
     await testInfo.attach("queue-diagnostic", {
       body: JSON.stringify({ readiness, requests }, null, 2),

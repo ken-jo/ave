@@ -729,12 +729,17 @@ export function ChatGroupSession({
 
   const newChatPendingRef = useRef(false);
   const startNewChat = useCallback(
-    async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => {
-      if (streaming) { console.warn("new chat blocked during streaming"); return false; }
+    async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, onBusy?: () => Promise<boolean>) => {
+      if (streaming) {
+        if (onBusy) return onBusy();
+        console.warn("new chat blocked during streaming");
+        return false;
+      }
       if (newChatPendingRef.current) return false;
       newChatPendingRef.current = true;
       const carryDraft = entries.length === 0 && !isSessionChangePending() && !(opening && "insertion" in opening);
       try {
+        let refusedWhileBusy = false;
         const started = await runSessionChange(async (isLatest) => {
           const previous = currentSessionIdRef.current;
           let created: Awaited<ReturnType<typeof api.chatNew>>;
@@ -747,6 +752,10 @@ export function ChatGroupSession({
             return false;
           }
           if (!created.ok) {
+            if (created.error === "streaming-active" && onBusy) {
+              refusedWhileBusy = true;
+              return false;
+            }
             reportChatNewRefused(created.error);
             return false;
           }
@@ -769,6 +778,7 @@ export function ChatGroupSession({
           reportChatNewRefused("session-mismatch");
           return false;
         });
+        if (refusedWhileBusy && onBusy) return onBusy();
         if (started) await env.refreshSessions();
         return started;
       } finally {
