@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -29,7 +29,6 @@ it.each([
   writeUnder(root, "a.txt", "original staged blob");
   fx.userGit(root, "add", "--", "a.txt");
   const original = readFileSync(index);
-  const originalInode = statSync(index, { bigint: true }).ino;
   const replacement = join(fx.base, "replacement-index");
   copyFileSync(index, replacement);
   writeUnder(root, "a.txt", "unpublished output");
@@ -44,6 +43,8 @@ it.each([
     import { withPrivateStageIndex } from "./src/work-board/workflow/worktree-seal.ts";
     const [admin, objects, replacement, runId, stop] = process.argv.slice(1);
     const directory = holdDir(admin);
+    const replacementBytes = readFileSync(replacement);
+    let publishedIndexWasLive = false;
     const replaceFileFrom = directory.replaceFileFrom.bind(directory);
     directory.replaceFileFrom = (...args) => {
       if (stop === "before-rename") process.exit(42);
@@ -52,15 +53,19 @@ it.each([
     await withPrivateStageIndex(directory, holdDir(objects), async () => {
       throw new Error("Unexpected Git call");
     }, async (_git, scratch) => {
-      writeFileSync(join(scratch.path, "index"), readFileSync(replacement));
+      writeFileSync(join(scratch.path, "index"), replacementBytes);
       const remove = scratch.remove.bind(scratch);
       scratch.remove = (name, id) => {
-        if (stop === "after-restore" && name === "publication-intent") process.exit(42);
+        if (stop === "after-restore" && name === "publication-intent") {
+          if (!publishedIndexWasLive) throw new Error("The replacement index was never live");
+          process.exit(42);
+        }
         return remove(name, id);
       };
     }, async (_git, _staged, publishIndex) => {
       publishIndex(() => {
         if (stop === "before-record") process.exit(42);
+        publishedIndexWasLive = readFileSync(join(admin, "index")).equals(replacementBytes);
         throw new Error("The seal record could not be written");
       }, "a".repeat(64));
     }, { runId, stageId: "s1", attempt: 1, readSeal: () => null });
@@ -82,7 +87,6 @@ it.each([
     expect(existsSync(index)).toBe(false);
   } else {
     expect(readFileSync(index)).toEqual(original);
-    if (stop === "after-restore") expect(statSync(index, { bigint: true }).ino).not.toBe(originalInode);
   }
 
   const restarted = createStageWorkspaceProvider({ git: fx.git });
