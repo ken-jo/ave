@@ -3,7 +3,6 @@ import type {
   PlatformConversationEvent,
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
-import { t } from "../../i18n/runtime.js";
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
 import type { ChatInputOrigin, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
@@ -59,7 +58,7 @@ export function deferTurnCompletion(sink: ConversationStreamEventSink): {
       terminal = reportedError ? undefined : {
         kind: "turn.error",
         failure: deriveTurnFailureSummary({}),
-        ownerDetail: { message: t("useChatState.unknownError") },
+        ownerDetail: { message: "" }, // The owning renderer supplies its localized fallback.
       };
     },
     publish,
