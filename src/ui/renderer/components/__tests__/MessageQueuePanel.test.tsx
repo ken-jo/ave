@@ -60,6 +60,7 @@ describe("MessageQueuePanel keyboard navigation", () => {
     expect(send).toHaveClass("@max-[560px]:w-5");
     expect(send).toHaveAccessibleName("지금 보내기: second queued message");
     expect(send).toHaveAttribute("title", "지금 보내기: second queued message");
+    expect(send.querySelector("svg.lucide-send")).toHaveAttribute("aria-hidden", "true");
     expect(send.querySelector("span")).toHaveClass("@max-[560px]:hidden");
   });
 

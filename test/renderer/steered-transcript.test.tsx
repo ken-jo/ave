@@ -345,6 +345,7 @@ const cases = Object.values(TerminalPath).flatMap(path =>
 describe.each(SURFACES)("committed answers on %s in all processing displays", (surface) => {
   it.each([
     ["step-limit", "응답 단계 한도", "round-cap"],
+    ["joined-limit", "합산 글자 수 한도", "end_turn"],
     ["turn-ended", "응답 종료", "end_turn"],
   ] as const)("shows the localized %s notice for an unapplied steer", async (reason, label, stopReason) => {
     const view = mountSurface(surface);
@@ -361,7 +362,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     });
     expect(view.entries()).toContainEqual({
       kind: "system",
-      text: `반영하지 못함 (${label}): ${STEER}`,
+      text: `전달되지 않음 · ${label}: ${STEER}`,
     });
   });
 

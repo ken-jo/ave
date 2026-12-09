@@ -7091,11 +7091,14 @@ export const en = {
   "usageDashboard.exporting": "Exporting...",
   "usageDashboard.exportCsv": "Export CSV",
 
+  // Guidance drop notices
+  "guidanceDrop.stepLimit": "Not delivered · response step limit",
+  "guidanceDrop.joinedLimit": "Not delivered · combined text limit",
+  "guidanceDrop.turnEnded": "Not delivered · response ended",
+  "guidanceDrop.transcript": "{notice}: {text}",
+
   // useChatState
   "useChatState.autoCompactFailed": "Automatic compaction failed. The conversation will continue with its current history.",
-  "useChatState.steerDroppedStepLimit": "Steer not applied (response step limit): {text}",
-  "useChatState.steerDroppedLengthLimit": "Steer not applied (combined text limit): {text}",
-  "useChatState.steerDroppedResponseEnded": "Steer not applied (response ended): {text}",
   "useChatState.errorPrefix": "Error: {error}",
   "useChatState.unknownError": "Unknown error",
   "useChatState.piiRedactedText": "🔒 {count} PII item(s) redacted before sending{kindSuffix}",
@@ -7682,9 +7685,6 @@ export const en = {
   "workBoard.liveSteerYou": "Your instruction",
   "workBoard.liveSteerSent": "Sent · delivered when the next turn starts.",
   "workBoard.liveSteerDelivered": "Delivered · taken in turn {turn}",
-  "workBoard.liveSteerDroppedTurnEnded": "Not delivered · the run finished its turn first.",
-  "workBoard.liveSteerDroppedStepLimit": "Steer not applied (response step limit).",
-  "workBoard.liveSteerDroppedJoinedLimit": "Not delivered · the run had already taken as many instructions as it can at once.",
   "workBoard.liveTurnLabel": "Turn {turn}",
   "workBoard.liveTurnNow": "now",
   "workBoard.liveTurnExpand": "Show all",

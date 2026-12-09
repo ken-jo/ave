@@ -16,6 +16,7 @@ import {
 import { isExternalSurfaceInputOrigin, type GuidanceDropReason, type QueueDelivery } from "../shared/chat-origin.js";
 import { stagedEnvelopeCard, stagedOriginForInput } from "../shared/staged-origins.js";
 import { t } from "../i18n/index.js";
+import { guidanceDropNotice } from "../i18n/guidance-drop-notice.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import { parseResolvedModelPricing, type ModelUsageSegment } from "../shared/model-pricing.js";
 
@@ -1197,11 +1198,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
   switch (ev.type) {
     case "guidance_dropped": {
       if (!ev.text) return entries;
-      const reason = ev.guidanceDropReason;
-      const key = reason === "step-limit" ? "useChatState.steerDroppedStepLimit"
-        : reason === "joined-limit" ? "useChatState.steerDroppedLengthLimit"
-          : "useChatState.steerDroppedResponseEnded";
-      return [...entries, { kind: "system", text: t(key, { text: ev.text }) }];
+      return [...entries, { kind: "system", text: guidanceDropNotice(ev.guidanceDropReason, ev.text) }];
     }
     case "guidance_injected": {
       if (typeof ev.text !== "string" || ev.text.length === 0) return entries;

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, MessageSquarePlus, Pencil, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, MessageSquarePlus, Pencil, Send, X } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Input } from "../../../components/ui/input.js";
 import { Kbd } from "../../../components/ui/kbd.js";
@@ -386,7 +386,7 @@ function MessageQueueRow({
                   title={sendNowLabel}
                   data-testid="message-queue-row-send-now-button"
                 >
-                  <ArrowUp className="size-3" aria-hidden="true" />
+                  <Send className="size-3" aria-hidden="true" />
                   <span className="@max-[560px]:hidden">{t("messageQueuePanel.sendNowLabel")}</span>
                 </button>
                 <button

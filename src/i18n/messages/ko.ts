@@ -7093,11 +7093,14 @@ export const ko: Record<MessageCatalogKey, string> = {
   "usageDashboard.exporting": "내보내는 중...",
   "usageDashboard.exportCsv": "CSV 내보내기",
 
+  // Guidance drop notices
+  "guidanceDrop.stepLimit": "전달되지 않음 · 응답 단계 한도",
+  "guidanceDrop.joinedLimit": "전달되지 않음 · 합산 글자 수 한도",
+  "guidanceDrop.turnEnded": "전달되지 않음 · 응답 종료",
+  "guidanceDrop.transcript": "{notice}: {text}",
+
   // useChatState
   "useChatState.autoCompactFailed": "자동 압축에 실패했습니다. 현재 대화 기록을 유지한 채 계속 진행합니다.",
-  "useChatState.steerDroppedStepLimit": "반영하지 못함 (응답 단계 한도): {text}",
-  "useChatState.steerDroppedLengthLimit": "반영하지 못함 (합산 글자 수 한도): {text}",
-  "useChatState.steerDroppedResponseEnded": "반영하지 못함 (응답 종료): {text}",
   "useChatState.errorPrefix": "오류: {error}",
   "useChatState.unknownError": "알 수 없는 오류",
   "useChatState.piiRedactedText": "🔒 전송 전 PII {count}건 리댁트됨{kindSuffix}",
@@ -7684,9 +7687,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workBoard.liveSteerYou": "내 지시",
   "workBoard.liveSteerSent": "보냄 · 다음 턴이 시작될 때 전달됩니다.",
   "workBoard.liveSteerDelivered": "전달됨 · {turn}턴에서 받음",
-  "workBoard.liveSteerDroppedTurnEnded": "전달되지 않음 · 실행이 그 전에 턴을 마쳤습니다.",
-  "workBoard.liveSteerDroppedStepLimit": "반영하지 못함 (응답 단계 한도).",
-  "workBoard.liveSteerDroppedJoinedLimit": "전달되지 않음 · 한 번에 받을 수 있는 지시 수를 넘었습니다.",
   "workBoard.liveTurnLabel": "{turn}턴",
   "workBoard.liveTurnNow": "지금",
   "workBoard.liveTurnExpand": "전체 보기",
