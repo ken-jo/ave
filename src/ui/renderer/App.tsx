@@ -417,6 +417,7 @@ export function App() {
   type NewChatRequest = {
     sourceId: string;
     ownsPane: () => boolean;
+    allowLauncherFocus: () => void;
     cancel: () => void;
   };
   const newChatRequestRef = useRef<NewChatRequest | null>(null);
@@ -1813,7 +1814,11 @@ export function App() {
   }, [chatGroups.groups, dismissNewChatNotice, isNewChatGroupBusy, newChatNotice]);
 
   const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
-    if (newChatRequestRef.current) return false;
+    const pending = newChatRequestRef.current;
+    if (pending) {
+      pending.allowLauncherFocus();
+      return false;
+    }
     const groups = chatGroupsRef.current;
     const sourceId = groups.focusedId;
     const sourceContent = groups.contentById[sourceId];
@@ -1825,12 +1830,18 @@ export function App() {
       : undefined;
     let request: NewChatRequest;
     let focusOwner: Element | null;
+    let launcherFocus: Element | null;
     let destination: string | undefined;
     let reservation: string | undefined;
     const ownsOrigin = () => chatGroupsRef.current.focusedId === sourceId
       && chatGroupsRef.current.contentById[sourceId] === sourceContent
       && leafIds(chatGroupsRef.current.tree).includes(sourceId);
-    const ownsFocus = () => document.activeElement === focusOwner || document.activeElement === document.body;
+    const ownsFocus = () => {
+      const active = document.activeElement;
+      return active === focusOwner || active === document.body || active === launcherFocus
+        // Pointer focus can reach a launcher before its click dispatches.
+        || active?.hasAttribute("data-new-chat-launcher") === true;
+    };
     const isCurrent = () => newChatRequestRef.current === request && request.ownsPane();
     const settle = (restoreFocus = false) => {
       if (newChatRequestRef.current !== request) return;
@@ -1847,12 +1858,14 @@ export function App() {
       }
     };
     const claim = () => {
+      launcherFocus = null;
       request = {
         sourceId,
         ownsPane: () => destination === undefined ? ownsOrigin() : (
           chatGroupsRef.current.focusedId === destination
           && (chatGroupsRef.current.contentById[destination]?.view ?? "home") === "home"
         ),
+        allowLauncherFocus: () => { launcherFocus = document.activeElement; },
         cancel: () => settle(),
       };
       newChatRequestRef.current = request;

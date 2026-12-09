@@ -2111,6 +2111,7 @@ export const en = {
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "Please set up your API key first...",
   "composerPlaceholder.responding": "Write a message",
+  "composerPlaceholder.openingConversation": "Opening a new conversation…",
   "composerBusyEnter.enterSteers": "Steers the running response",
   "composerBusyEnter.enterQueues": "Sends after the response",
   "composerBusyEnter.sendNow": "Sends now",

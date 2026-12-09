@@ -356,6 +356,7 @@ export function ChatComposerDock({
   workspaceChanges,
   onRevealChangedFile,
 }: ChatComposerDockProps) {
+  const { t } = useTranslation();
   // Keep allocateN stable so mention acceptance and memoized keyboard handlers do not rebuild on every render.
   const allocateN = useCallback(() => ++attachmentNCounter.current, [attachmentNCounter]);
   const {
@@ -389,6 +390,7 @@ export function ChatComposerDock({
     || !attachmentInputsReady
     || composerInputDisabled
     || draftHasUnsupportedAttachment;
+  const composerReadOnly = sessionChangePending && !acceptsPendingDraft;
   return (
     <>
       {newChatNotice?.visibleToast ? (
@@ -507,7 +509,7 @@ export function ChatComposerDock({
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
           textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
-          readOnly={sessionChangePending && !acceptsPendingDraft}
+          readOnly={composerReadOnly}
           isInputLocked={isInputLocked}
           isAttachmentLocked={isAttachmentLocked}
           trackStaging={trackStaging}
@@ -515,7 +517,7 @@ export function ChatComposerDock({
           onWarning={onComposerWarning}
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}
           onImageAttachmentLimitExceeded={onImageAttachmentLimitExceeded}
-          placeholder={computeComposerPlaceholder({
+          placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : computeComposerPlaceholder({
             hasApiKey,
             streaming,
             awaitingApproval: pendingApprovals.length > 0,

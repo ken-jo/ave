@@ -1430,6 +1430,7 @@ describe("ChatView", () => {
     expect(app.queryByTestId("pane-cell:group-2")).toBeNull();
     expect(sourceInput).toHaveFocus();
     expect(sourceInput).toHaveAttribute("readonly");
+    expect(sourceInput).toHaveAttribute("placeholder", "새 대화를 여는 중…");
     expect(sourceInput).toHaveValue("");
     expect(queuedRows()).toEqual(["Already queued in the source"]);
 
@@ -1445,6 +1446,37 @@ describe("ChatView", () => {
     expect(freshGroup.chatSend).toHaveBeenCalledOnce();
     expect(freshGroup.chatSend.mock.lastCall?.[0]).toBe("Verified destination only");
     expect(freshGroup.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "fresh-beside-busy" });
+    await act(async () => { held.resolve({ ok: true }); });
+  });
+
+  it("opens and focuses one fresh tile after a double-click with three busy chats", async () => {
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
+    const app = within(container);
+    const tiles = await splitIntoNTiles(container, 3);
+    const held = deferred<{ ok: true }>();
+    for (const tile of tiles) {
+      await focusTile(tile);
+      api.chatSend.mockReturnValueOnce(held.promise);
+      await submitChatMessage(tile.element, `Hold ${tile.chatGroupId}`);
+      await act(async () => { emitChatQueueRunning(tile.chatGroupId, true); });
+      expect(within(tile.element).getByTestId("composer-cancel-button")).toBeVisible();
+    }
+    const history = deferred<{ sessionId: string; messages: [] }>();
+    const destination = api.chatGroup("group-4");
+    destination.chatNew.mockResolvedValue({ ok: true });
+    destination.chatGetHistory.mockReturnValueOnce(history.promise);
+    api.chatGroup.mockClear();
+
+    await userEvent.setup().dblClick(app.getByTestId("sidebar-new-chat"));
+    expect(app.getAllByTestId(/^pane-cell:/)).toHaveLength(3);
+    expect(destination.chatNew).toHaveBeenCalledOnce();
+    expect(destination.chatGetHistory).toHaveBeenCalledOnce();
+    expect(api.chatGroup.mock.calls).toEqual([["group-4"]]);
+
+    await act(async () => { history.resolve({ sessionId: "verified-after-double-click", messages: [] }); });
+    const fresh = within(app.getByTestId("pane-cell:group-4")).getByTestId(TEST_IDS.composerTextarea);
+    expect(fresh).toHaveFocus();
+    expect(destination.chatGroupRelease).not.toHaveBeenCalled();
     await act(async () => { held.resolve({ ok: true }); });
   });
 
@@ -1553,17 +1585,19 @@ describe("ChatView", () => {
     fireEvent.compositionEnd(input, { data: "완료" });
   });
 
-  it("keeps a pending clipboard image on its original idle session", async () => {
+  it.each(["", "Keep my source draft"])("keeps a pending clipboard image on its original session with draft %j", async (draft) => {
     const { container, api } = await renderApp({ hasApiKey: true });
     const app = within(container);
     const source = within(app.getByTestId("pane-cell:main"));
-    const input = source.getByTestId(TEST_IDS.composerTextarea);
+    const input = source.getByTestId<HTMLTextAreaElement>(TEST_IDS.composerTextarea);
     await waitFor(() => expect(input).toBeEnabled());
     const saved = deferred<typeof savedClipboardImage>();
     const save = vi.fn(() => saved.promise);
     Object.assign(window.ave, { attach: { ...window.ave.attach, release: vi.fn(async () => ({ ok: true })), saveClipboardImage: save } });
     fireEvent.paste(input, { clipboardData: imageClipboard() });
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    fireEvent.change(input, { target: { value: draft } });
+    input.setSelectionRange(draft.length, draft.length);
     const verification = deferred<{ sessionId: string; messages: [] }>();
     const destination = api.chatGroup("group-2");
     destination.chatNew.mockResolvedValue({ ok: true });
@@ -1572,13 +1606,13 @@ describe("ChatView", () => {
     expect(api.chatNew).not.toHaveBeenCalled();
     expect(destination.chatNew).toHaveBeenCalledOnce();
     await act(async () => { saved.resolve(savedClipboardImage); });
-    expect(input).toHaveValue("[Image #1] ");
+    expect(input).toHaveValue(`${draft}[Image #1] `);
     expect(input).toHaveAttribute("readonly");
     await act(async () => { verification.resolve({ sessionId: "fresh-after-image", messages: [] }); });
     const fresh = within(app.getByTestId("pane-cell:group-2")).getByTestId(TEST_IDS.composerTextarea);
     expect(fresh).toHaveFocus();
     expect(fresh).toHaveValue("");
-    expect(input).toHaveValue("[Image #1] ");
+    expect(input).toHaveValue(`${draft}[Image #1] `);
   });
 
   it("keeps draft text typed during verification and sends it only to the new session", async () => {

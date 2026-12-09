@@ -266,8 +266,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   imagesEnabledRef.current = imagesEnabled;
   const imageAttachmentLimitsRef = useRef(imageAttachmentLimits);
   imageAttachmentLimitsRef.current = imageAttachmentLimits;
-  // Mirror of the controlled value for callbacks that outlive the render they were created in — the asynchronous resource
-  // attach is the one that needs it.
+  // Mirror the controlled value for callbacks that outlive their render.
   const textRef = useRef(text);
   textRef.current = text;
   const promptHistoryCursorRef = useRef<PromptHistoryCursor>(IDLE_PROMPT_HISTORY);
@@ -421,13 +420,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const insertAtCursor = useCallback(
     (insertion: string) => {
       const ta = taRef.current;
+      const current = ta?.value ?? textRef.current;
       if (!ta) {
-        onTextChange(text + insertion);
+        onTextChange(current + insertion);
         return;
       }
-      const start = ta.selectionStart ?? text.length;
-      const end = ta.selectionEnd ?? text.length;
-      const next = text.slice(0, start) + insertion + text.slice(end);
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const next = current.slice(0, start) + insertion + current.slice(end);
       onTextChange(next);
       const previousFocus = ta.ownerDocument.activeElement;
       requestAnimationFrame(() => {
@@ -438,7 +438,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         }
       });
     },
-    [text, onTextChange, isInputLocked],
+    [onTextChange, isInputLocked],
   );
 
   const insertFileMentionAttachment = useCallback((path: string, location?: FileAttachment["location"]): { inserted: boolean } => {
@@ -539,9 +539,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   }, []);
 
   // Expose imperative API to parents (focus + caret-aware insertion).
-  // Deps include `insertAtCursor` (which itself depends on `text` /
-  // `onTextChange`), so the handle is recreated whenever the closure's
-  // values change — callers via the ref always see the fresh function.
   useImperativeHandle(
     ref,
     () => ({

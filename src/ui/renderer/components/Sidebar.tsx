@@ -939,6 +939,7 @@ export function Sidebar({
           // Until the selection has loaded there is no project to open in, and nothing opens without one. A failed list keeps
           // the button live as its retry.
           disabled={!selectedProject && !allProjects && !listUnavailable}
+          data-new-chat-launcher={kind === "chat" ? "" : undefined}
           data-testid={testId}
         />
       </ProjectPicker>

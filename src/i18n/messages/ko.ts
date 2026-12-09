@@ -2113,6 +2113,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "API 키를 먼저 설정해 주세요...",
   "composerPlaceholder.responding": "메시지 작성",
+  "composerPlaceholder.openingConversation": "새 대화를 여는 중…",
   "composerBusyEnter.enterSteers": "진행 중인 응답에 반영",
   "composerBusyEnter.enterQueues": "응답이 끝난 뒤 보냄",
   "composerBusyEnter.sendNow": "지금 보내기",
