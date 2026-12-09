@@ -25,7 +25,9 @@ describe("queue Send Now with composer attachments", () => {
       const id = queue.add("selected row", "queue");
       if (!id) throw new Error("Missing selected row");
       queue.select(id, true);
-      const command = vi.fn(async (_input: ConversationInputCommand) => ({ ok: true as const, snapshot: queue.snapshot(), held: false, running: true, revision: 1 }));
+      const command = vi.fn(async (_input: ConversationInputCommand) => ({
+        ok: true as const, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: 1,
+      }));
       const onComposerWarning = vi.fn();
       const onAsk = vi.fn();
       const setQuestion = vi.fn();
@@ -56,7 +58,7 @@ describe("conversation input draft claims", () => {
     document.body.append(textarea);
     try {
       const queue = new ConversationInputQueue();
-      const snapshot = { ok: true as const, snapshot: queue.snapshot(), held: false, running: true, revision: 1 };
+      const snapshot = { ok: true as const, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: 1 };
       const delayed = deferred<typeof snapshot>();
       const command = vi.fn(async (input: ConversationInputCommand) => input.kind === "add" ? delayed.promise : snapshot);
       const guide = action === "Guide" ? { inject: vi.fn(async () => ({ ok: true })), onError: vi.fn() } : undefined;

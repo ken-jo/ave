@@ -2758,7 +2758,9 @@ describe("host input queue through the main chat adapter", () => {
     await entered.promise;
     try {
       expect(f.loop.runTurn).not.toHaveBeenCalled();
-      expect(publish).toHaveBeenCalledWith(CHANNELS.chat.queueUpdated, expect.objectContaining({ running: true }));
+      const sessionId = f.loop.getSessionId();
+      expect(f.readQueue()).toMatchObject({ sessionId, running: true });
+      expect(publish).toHaveBeenCalledWith(CHANNELS.chat.queueUpdated, expect.objectContaining({ sessionId, running: true }));
     } finally {
       const stopping = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
       persona.resolve({ id: "reviewer", name: "Reviewer", systemPromptAdd: "Review." });

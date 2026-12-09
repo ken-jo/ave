@@ -252,6 +252,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     const turns = turnsOf(loop);
     const readiness = observeQueueReadiness(loop, deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      getSessionId: () => loop.getSessionId(),
       isCurrent: () => !window.isDestroyed() && !contents.isDestroyed() && mainWindowForContents(contents)?.id === window.id
         && turns.queueTarget === target && (!target.surface || panes.get(window.id, target.surface.tabId) === loop),
       isHeld: () => deps.approvalGate?.hasConversationInputHold(contents, sessionId => sessionId === loop.getSessionId()) ?? false,
@@ -279,7 +280,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         () => !turns.reserved && turns.endAfterTurn === null ? turns.active : null,
         input => turns.activeSink && sanitizeOutgoingInput(settingsService, turns.activeSink, input),
         () => binding.reconcile()),
-      publish: state => sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, { ...state, sessionId: loop.getSessionId() }, log),
+      publish: state => sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, state, log),
     });
     binding.observe(readiness.dispose, watchQueueTarget(loop, target));
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);

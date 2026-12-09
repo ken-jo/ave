@@ -522,7 +522,7 @@ export type AvePreloadApi = {
    * object to AveApi keep compiling — production preload always defines it.
    */
   sideChat?: {
-    onQueueUpdated: (handler: (state: import("../../shared/conversation-input-command.js").ConversationInputState & { sessionId: string }) => void) => () => void;
+    onQueueUpdated: (handler: (state: import("../../shared/conversation-input-command.js").ConversationInputState) => void) => () => void;
     queueInput: (command: import("../../shared/conversation-input-command.js").ConversationInputCommand, sessionId: string, intent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<import("../../shared/conversation-input-command.js").ConversationInputReply>;
     listShellTasks: (expectedSessionId: string, outputFor?: string) => Promise<ShellTask[]>;
     controlShellTask: (expectedSessionId: string, action: ShellTaskAction, shellId?: string) => Promise<ShellTaskActionResult>;

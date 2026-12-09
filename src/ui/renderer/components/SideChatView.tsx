@@ -16,7 +16,7 @@ import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
 import { useConversationInput } from "../hooks/use-conversation-input.js";
-import type { ConversationInputCommand, ConversationInputState } from "../../../shared/conversation-input-command.js";
+import type { ConversationInputCommand } from "../../../shared/conversation-input-command.js";
 import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
@@ -444,10 +444,6 @@ function SideChatSession({
     return (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot) =>
       sideChat.queueInput(command, sessionId, intent);
   }, [sideChat, sessionId]);
-  const subscribeQueue = useCallback((handler: (state: ConversationInputState) => void) =>
-    sideChat.onQueueUpdated?.(state => {
-      if (state.sessionId === sessionId) handler(state);
-    }) ?? (() => undefined), [sideChat, sessionId]);
   const {
     store: messageQueueStore,
     handleComposerSend,
@@ -462,7 +458,7 @@ function SideChatSession({
     resume: resumeQueue,
   } = useConversationInput({
     command: queueCommand,
-    subscribe: subscribeQueue,
+    subscribe: sideChat.onQueueUpdated,
     busyEnterMode,
     composerRef,
     currentSessionId: sessionId ?? "",

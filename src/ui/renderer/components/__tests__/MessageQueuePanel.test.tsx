@@ -42,13 +42,16 @@ function renderQueuePanel(hold = false, texts = ["first queued message", "second
 }
 
 describe("MessageQueuePanel keyboard navigation", () => {
-  it("focuses the first queue row when the expanded panel appears", async () => {
+  it("keeps focus on the disclosure when expanding the queue", async () => {
     renderQueuePanel();
-    const rows = screen.getAllByTestId("message-queue-row");
+    const disclosure = within(screen.getByTestId("message-queue-panel")).getByRole("button", { expanded: true });
+    disclosure.focus();
+    fireEvent.click(disclosure);
+    fireEvent.click(disclosure);
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 
-    await waitFor(() => {
-      expect(document.activeElement).toBe(rows[0]);
-    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(document.activeElement).toBe(disclosure);
   });
 
   it("moves focus between queue rows with ArrowUp and ArrowDown", () => {
@@ -77,7 +80,6 @@ describe("MessageQueuePanel keyboard navigation", () => {
 
   it("reorders with labelled buttons and keeps focus on the moved row", async () => {
     const { store } = renderQueuePanel();
-    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByTestId("message-queue-row")[0]));
     const firstRow = screen.getAllByTestId("message-queue-row")[0];
     const up = screen.getAllByTestId("message-queue-row-move-up");
     const down = screen.getAllByTestId("message-queue-row-move-down");
@@ -85,7 +87,8 @@ describe("MessageQueuePanel keyboard navigation", () => {
     expect(down[1]).toBeDisabled();
     expect(down[0].getAttribute("aria-label")).toBeTruthy();
 
-    fireEvent.click(down[0]);
+    down[0].focus();
+    await act(async () => { fireEvent.click(down[0]); });
 
     expect(store.getItems().map((item) => item.text)).toEqual(["second queued message", "first queued message"]);
     expect(document.activeElement).toBe(firstRow);
@@ -96,13 +99,13 @@ describe("MessageQueuePanel keyboard navigation", () => {
   it("reorders with Alt and arrow keys while ordinary arrows only navigate", async () => {
     const { store } = renderQueuePanel();
     const rows = screen.getAllByTestId("message-queue-row");
-    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
+    rows[0].focus();
 
-    fireEvent.keyDown(rows[0], { key: "ArrowDown", altKey: true });
+    await act(async () => { fireEvent.keyDown(rows[0], { key: "ArrowDown", altKey: true }); });
 
     expect(store.getItems().map((item) => item.text)).toEqual(["second queued message", "first queued message"]);
     expect(document.activeElement).toBe(rows[0]);
-    fireEvent.keyDown(rows[0], { key: "ArrowUp", altKey: true });
+    await act(async () => { fireEvent.keyDown(rows[0], { key: "ArrowUp", altKey: true }); });
     expect(store.getItems().map((item) => item.text)).toEqual(["first queued message", "second queued message"]);
   });
 

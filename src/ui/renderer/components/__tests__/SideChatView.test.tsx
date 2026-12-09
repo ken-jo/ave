@@ -31,12 +31,12 @@ function makeApi() {
   const queueListeners = new Set<Parameters<SideChatApi["onQueueUpdated"]>[0]>();
   let running = false;
   let revision = 0;
-  const queueState = () => ({ snapshot: queue.snapshot(), held: false, running, revision });
+  const queueState = () => ({ sessionId: "side-1", snapshot: queue.snapshot(), held: false, running, revision });
   const publishRunning = (value: boolean) => {
     if (running === value) return;
     running = value;
     revision++;
-    for (const listener of queueListeners) listener({ ...queueState(), sessionId: "side-1" });
+    for (const listener of queueListeners) listener(queueState());
   };
   // Two subscribers share the side stream — the transcript reducer and the message queue's drain — so the seam fans every
   // frame out to all of them, in subscription order, exactly as the preload channel does.
@@ -55,12 +55,12 @@ function makeApi() {
   const api = {
     sideChat: {
       ...spies,
-      queueInput: (async command => {
+      queueInput: (async (command, sessionId) => {
         if (command.kind === "interrupt" && command.draft) {
           await spies.abort();
           await spies.send(command.draft.text);
         }
-        return { ok: true, ...queueState() };
+        return { ok: true, ...queueState(), sessionId };
       }) satisfies SideChatApi["queueInput"],
       onQueueUpdated: (listener: Parameters<SideChatApi["onQueueUpdated"]>[0]) => {
         queueListeners.add(listener);

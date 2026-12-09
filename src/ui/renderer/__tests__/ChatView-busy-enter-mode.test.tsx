@@ -255,7 +255,7 @@ describe("busy Enter setting across chat surfaces", () => {
     const queue = new ConversationInputQueue();
     let revision = 0;
     let running = false;
-    const state = () => ({ snapshot: queue.snapshot(), held: false, running, revision });
+    const state = () => ({ sessionId: MOCK_SIDE_CHAT_SESSION_ID, snapshot: queue.snapshot(), held: false, running, revision });
     const listeners = new Set<Parameters<typeof side.onQueueUpdated>[0]>();
     const queueInput = vi.fn<NonNullable<AveApi["sideChat"]>["queueInput"]>(async command => {
       if (command.kind === "add") {
@@ -287,7 +287,7 @@ describe("busy Enter setting across chat surfaces", () => {
     await act(async () => {
       running = true;
       revision++;
-      for (const listener of listeners) listener({ ...state(), sessionId: MOCK_SIDE_CHAT_SESSION_ID });
+      for (const listener of listeners) listener(state());
       for (const stream of streams) stream({ type: "user_message", sessionId: MOCK_SIDE_CHAT_SESSION_ID, streamId: 1, sendRequestId: request });
     });
 
@@ -329,7 +329,7 @@ describe("busy Enter setting across chat surfaces", () => {
     revision++;
     const commandCount = queueInput.mock.calls.length;
     await act(async () => {
-      for (const listener of listeners) listener({ ...state(), sessionId: MOCK_SIDE_CHAT_SESSION_ID });
+      for (const listener of listeners) listener(state());
       for (const stream of streams) stream({ type: "done", streamId: 1 });
     });
     expect(queueInput.mock.calls).toHaveLength(commandCount);

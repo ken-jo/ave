@@ -38,12 +38,6 @@ export function MessageQueuePanel({ store, onSendNow, heldByApproval, onResume, 
     [items],
   );
 
-  useEffect(() => {
-    if (!expanded || items.length === 0) return;
-    const frame = requestAnimationFrame(() => rowRefs.current[0]?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [expanded, items.length]);
-
   const announcementRegion = <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</span>;
   const announceStale = () => setAnnouncement(t("messageQueuePanel.staleRow"));
   const rowRefused = items.some((item) => item.paused && isQueueItemPending(item));

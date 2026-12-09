@@ -22,6 +22,7 @@ export type ConversationInputMutation = ConversationInputCommand extends infer C
   ? Command extends { generation: string } ? Omit<Command, "generation"> : never
   : never;
 export interface ConversationInputState {
+  readonly sessionId: string;
   readonly snapshot: ReturnType<ConversationInputQueue["snapshot"]>;
   readonly held: boolean;
   readonly running: boolean;

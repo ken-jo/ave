@@ -886,6 +886,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const { loop, surfaceRuntime: { activity, timeline } } = group;
     const readiness = observeQueueReadiness(loop, group.deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      getSessionId: () => loop.getSessionId(),
       isCurrent: () => !contents.isDestroyed() && groupTargetContents(group.owner) === contents,
       isHeld: () => {
         const sessionId = loop.getSessionId();

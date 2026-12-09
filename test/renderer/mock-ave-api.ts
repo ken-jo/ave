@@ -344,14 +344,20 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   const paneChats = new Map<string, { sessionId: string; messages: Array<{ index: number; role: "user"; content: string }> }>();
   let mintedPaneChats = 0;
   let paneChatStreams = 1000;
+  const currentSession = overrides.currentSession ?? MOCK_DEFAULT_SESSION_ID;
+  const history = overrides.history ?? { sessionId: currentSession, messages: [] };
+  let mainQueueSessionId = "sessionId" in history ? history.sessionId : currentSession;
   const conversationInputs = new Map<string, ReturnType<typeof createInputFixture>>();
-  function createInputFixture() {
+  function createInputFixture(groupId: string) {
     const queue = new ConversationInputQueue();
     const listeners = new Set<(state: ConversationInputState) => void>();
     let held = false;
     let running = false;
     let revision = 0;
-    const state = () => ({ snapshot: queue.snapshot(), held, running, revision });
+    const state = () => ({
+      sessionId: groupId === MAIN_CHAT_GROUP_ID ? mainQueueSessionId : `session-${groupId}`,
+      snapshot: queue.snapshot(), held, running, revision,
+    });
     const publish = () => {
       revision++;
       const next = state();
@@ -385,7 +391,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   const inputFixture = (groupId: string) => {
     let fixture = conversationInputs.get(groupId);
     if (!fixture) {
-      fixture = createInputFixture();
+      fixture = createInputFixture(groupId);
       conversationInputs.set(groupId, fixture);
     }
     return fixture;
@@ -395,10 +401,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   let settings = seedSettings(overrides.settings);
   let personaPrompts = overrides.personaPrompts ?? [];
   const sessions = (overrides.sessions ?? []).map(sessionRow);
-  const currentSession = overrides.currentSession ?? MOCK_DEFAULT_SESSION_ID;
   let sentTurnCount = 0;
   const starred = overrides.starred ?? [];
-  const history = overrides.history ?? { sessionId: currentSession, messages: [] };
   const historyBySession = overrides.historyBySession ?? {};
   const hasApiKey = overrides.hasApiKey ?? true;
   // Main derives `activeChatModel` onto every snapshot it sends
@@ -699,6 +703,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     chatMainActiveState: vi.fn(async () => mainActiveState),
     chatGetHistory: vi.fn(async () => {
       const resolved = await history;
+      mainQueueSessionId = resolved.sessionId;
       return { ...resolved, messages: withSeededMessageIds(resolved.messages) };
     }),
     chatSessionHistory: vi.fn(async (sessionId: string) => {

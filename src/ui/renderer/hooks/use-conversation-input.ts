@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import type React from "react";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
@@ -75,9 +75,10 @@ export function useConversationInput({
   setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onComposerWarning, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t } = useTranslation();
-  const [state, setState] = useState<ConversationInputState>();
+  const [snapshot, setState] = useState<ConversationInputState>();
+  const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
   const stateRef = useRef<ConversationInputState>(undefined);
-  const attachmentRef = useRef<object>(null);
+  const attachmentRef = useRef<{ sessionId: string }>(null);
   const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
   const previousDraft = draftRef.current;
   if (previousDraft.currentSessionId !== currentSessionId || previousDraft.draftIdentity !== draftIdentity
@@ -108,13 +109,15 @@ export function useConversationInput({
     composerRef.current?.focus();
   }, [attachmentNCounter, composerRef, restoreAppDraft, setAttachments, setQuestion]);
 
-  useEffect(() => {
+  // Reset the shortcut's target before input can reach the newly committed composer.
+  useLayoutEffect(() => {
     const attachment = { sessionId: currentSessionId };
     attachmentRef.current = attachment;
     stateRef.current = undefined;
     setState(undefined);
     const apply = (next: ConversationInputState) => {
-      if (attachmentRef.current !== attachment || (stateRef.current && next.revision <= stateRef.current.revision)) return;
+      if (attachmentRef.current !== attachment || next.sessionId !== attachment.sessionId
+        || (stateRef.current && next.revision <= stateRef.current.revision)) return;
       stateRef.current = next;
       setState(next);
     };
@@ -139,7 +142,7 @@ export function useConversationInput({
         onRefusal?.(reply.error);
         return false;
       }
-      if (!sameAttachment) return true;
+      if (!sameAttachment || reply.sessionId !== attachment?.sessionId) return true;
       if (reply.revision > (stateRef.current?.revision ?? 0)) {
         stateRef.current = reply;
         setState(reply);

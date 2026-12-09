@@ -271,8 +271,8 @@ export function buildInternalApiSurface() {
       command.kind === "interrupt"
         ? ipcRenderer.invoke(CHANNELS.sidechat.queueInput, command, sessionId, consumeUserKeyboardIntent(intent))
         : ipcRenderer.invoke(CHANNELS.sidechat.queueInput, command, sessionId),
-    onQueueUpdated: (handler: (state: ConversationInputState & { sessionId: string }) => void) => {
-      const listener = (_event: unknown, state: ConversationInputState & { sessionId: string }) => handler(state);
+    onQueueUpdated: (handler: (state: ConversationInputState) => void) => {
+      const listener = (_event: unknown, state: ConversationInputState) => handler(state);
       ipcRenderer.on(CHANNELS.sidechat.queueUpdated, listener);
       return () => ipcRenderer.removeListener(CHANNELS.sidechat.queueUpdated, listener);
     },

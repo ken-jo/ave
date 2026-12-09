@@ -285,6 +285,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         settingsService: { get: () => ({ piiRedactEnabled: false }) },
       } as unknown as IpcDeps;
       const queue = new ConversationInputBinding(() => 1, {
+        getSessionId: () => SESSION_ID,
         isCurrent: () => true, isReady: () => true, isHeld: () => false,
         isBusy: activity.isBusy, isTurnRunning: () => activity.activeTurn() !== null, publish: () => {},
         send: (claim, queueAdmission, finish) => {
@@ -341,6 +342,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     const finish = deferred<void>();
     const abortController = new AbortController();
     const queue = new ConversationInputBinding(() => 1, {
+      getSessionId: () => SESSION_ID,
       isCurrent: () => true, isReady: () => true, isHeld: () => false, isBusy: () => true,
       isTurnRunning: () => true,
       send: () => false, publish: () => {}, stop: () => abortController.abort(),

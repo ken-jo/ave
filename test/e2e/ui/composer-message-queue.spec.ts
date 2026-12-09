@@ -238,10 +238,12 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
     const queueRows = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');
     if (mode === "rapidQueue") {
       const secondDraft = "Second after-turn draft";
-      await textarea.focus();
+      await expect(queueRows).toHaveText([queuedText]);
+      expect(await textarea.evaluate(node => document.activeElement === node)).toBe(true);
       await mainWindow.keyboard.insertText(secondDraft);
       await mainWindow.keyboard.press("Alt+Enter");
       await expect(queueRows).toHaveText([queuedText, secondDraft]);
+      expect(await textarea.evaluate(node => document.activeElement === node)).toBe(true);
       expect(requests).toHaveLength(1);
       return;
     }

@@ -67,7 +67,7 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
       queue.add(input.text, input.mode);
       revision++;
     }
-    return { ok: true, snapshot: queue.snapshot(), held: false, running: true, revision };
+    return { ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision };
   });
   const warning = vi.fn();
   const view = (sessionId: string) => <BusyComposer key={sessionId} sessionId={sessionId} command={command} onWarning={warning} initialAppSource={initialAppSource} />;
@@ -82,6 +82,92 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
 }
 
 describe("after-turn composer submissions", () => {
+  it("keeps both Alt+Enter submissions in the composer across the first queue row mount", async () => {
+    const composer = await renderBusyComposer(async () => undefined);
+    composer.textarea.focus();
+    composer.type("first queued draft");
+    await act(async () => { composer.sendAfter(); });
+    expect(composer.rows()).toEqual(["first queued draft"]);
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+    const target = document.activeElement;
+    expect(target).toBe(composer.textarea);
+    if (!target) throw new Error("No focused composer");
+    composer.type("second queued draft");
+    await act(async () => {
+      fireEvent.keyDown(target, { key: "Enter", altKey: true });
+    });
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+    expect(composer.rows()).toEqual(["first queued draft", "second queued draft"]);
+    expect(document.activeElement).toBe(composer.textarea);
+  });
+
+  it("ignores another chat's selected rows and clears selection when the owning row drains", async () => {
+    const queueA = new ConversationInputQueue();
+    const queueB = new ConversationInputQueue();
+    const idA = queueA.add("row from chat A", "queue");
+    if (!idA) throw new Error("Missing row in chat A");
+    queueB.add("row from chat B", "queue");
+    let sessionId = "chat-a";
+    let revision = 0;
+    const state = (id: string, queue: ConversationInputQueue) => ({
+      sessionId: id, snapshot: queue.snapshot(), held: false, running: true, revision: ++revision,
+    });
+    const listeners = new Set<(state: ConversationInputState) => void>();
+    const subscribe = (listener: (state: ConversationInputState) => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    const publish = (id: string, queue: ConversationInputQueue) => {
+      const next = state(id, queue);
+      for (const listener of listeners) listener(next);
+    };
+    const command = vi.fn<QueueCommand>(async input => {
+      if (input.kind === "select") {
+        if (sessionId === "chat-b") return { ok: true, ...state("chat-a", queueA) };
+        queueA.select(input.id, input.selected);
+      }
+      return { ok: true, ...state(sessionId, sessionId === "chat-a" ? queueA : queueB) };
+    });
+    const warning = vi.fn();
+    const view = () => <BusyComposer sessionId={sessionId} command={command} subscribe={subscribe} onWarning={warning} />;
+    const mounted = render(view());
+    await act(async () => {});
+    const selectedRows = () => screen.queryAllByTestId("message-queue-row").filter(row => row.dataset.selected === "true");
+    const panelHeader = () => screen.getByTestId("message-queue-panel").querySelector("button");
+    const selectedLabel = t("messageQueuePanel.selectedCount", { count: 1 });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })); });
+    expect(selectedRows()).toHaveLength(1);
+    expect(panelHeader()).toHaveTextContent(selectedLabel);
+
+    sessionId = "chat-b";
+    await act(async () => { mounted.rerender(view()); });
+    await act(async () => { publish("chat-a", queueA); });
+    expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("row from chat B");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel") })); });
+    expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("row from chat B");
+    expect(selectedRows()).toHaveLength(0);
+    expect(panelHeader()).not.toHaveTextContent(selectedLabel);
+    const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", ...primary });
+    expect(command.mock.calls.some(([input]) => input.kind === "interrupt")).toBe(false);
+
+    sessionId = "chat-a";
+    await act(async () => { mounted.rerender(view()); });
+    expect(selectedRows()).toHaveLength(1);
+    await act(async () => {
+      expect(queueA.tryClaim(claim => queueA.admit(claim.requestId))).toBe(true);
+      queueA.add("next row from chat A", "queue");
+      publish("chat-a", queueA);
+    });
+    expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("next row from chat A");
+    expect(selectedRows()).toHaveLength(0);
+    expect(panelHeader()).not.toHaveTextContent(selectedLabel);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", ...primary });
+    expect(command.mock.calls.some(([input]) => input.kind === "interrupt")).toBe(false);
+  });
+
   it("clears selection when a row leaves the pending queue and returns after an unconsumed handoff", async () => {
     const queue = new ConversationInputQueue();
     const id = queue.add("selected steer", "steer");
@@ -89,7 +175,7 @@ describe("after-turn composer submissions", () => {
     const release = deferred<void>();
     const listeners = new Set<(state: ConversationInputState) => void>();
     let revision = 0;
-    const state = () => ({ snapshot: queue.snapshot(), held: false, running: true, revision });
+    const state = () => ({ sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision });
     const publish = () => {
       revision++;
       for (const listener of listeners) listener(state());
