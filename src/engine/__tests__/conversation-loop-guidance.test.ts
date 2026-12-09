@@ -240,7 +240,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     ).toBe(true);
   });
 
-  it("publishes guidance before the consuming round and acknowledges it after the answer", async () => {
+  it.each([false, true])("acknowledges committed guidance after the consuming round callback (throw: %s)", async throws => {
     // The work board reads the delivered steer's turn from the rounds reported so far; it relies on this order.
     const provider = new FakeProvider([
       [
@@ -259,9 +259,10 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     const turnPromise = loop.runTurn(
       "work",
       {
-        onAssistantRound: ({ text, messageId }) => {
+        onAssistantRound: ({ text, messageId, roundIndex }) => {
           order.push(`round:${text}`);
           reportedIds.push(messageId);
+          if (throws && roundIndex === 1) throw new Error("Completion notification failed");
         },
         onGuidanceInjected: (text, row) => {
           expect(row.roundBoundary).toBe(true);
@@ -275,7 +276,8 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     await Promise.resolve();
     loop.queueGuidanceWithDisposition("first steer", { steering: true, onInjected: () => { order.push("first acknowledged"); } });
     loop.queueGuidanceWithDisposition("second steer", { steering: true, onInjected: () => { order.push("second acknowledged"); } });
-    await turnPromise;
+    if (throws) await expect(turnPromise).rejects.toThrow("Completion notification failed");
+    else await turnPromise;
     expect(order).toEqual(["round:round one", "first steer", "second steer", "round:round two took it", "first acknowledged", "second acknowledged"]);
     const history = loop.getHistory().getMessages().slice(-5);
     expect(history.map(row => row.role)).toEqual(["assistant", "tool_result", "user", "user", "assistant"]);

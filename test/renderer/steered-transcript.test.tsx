@@ -1,5 +1,5 @@
 import "./setup.js";
-import { act, render, renderHook } from "@testing-library/react";
+import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
@@ -11,12 +11,17 @@ import type { ConversationLoop, TurnCallbacks, TurnResult } from "../../src/engi
 import { t } from "../../src/i18n/runtime.js";
 import { handleChatSend } from "../../src/ipc/handlers/chat.js";
 import type { IpcDeps } from "../../src/ipc/types.js";
-import { ConversationInputBinding } from "../../src/ipc/handlers/conversation-input.js";
+import { ConversationInputBinding, createConversationInputSteerer } from "../../src/ipc/handlers/conversation-input.js";
 import { deferTurnCompletion, runStreamedTurn } from "../../src/ipc/handlers/chat-stream.js";
 import type { ChatEntry, ChatStreamEvent } from "../../src/lib/chat-stream-state.js";
 import { serializeHistoryMessage } from "../../src/shared/chat-history.js";
+import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../src/shared/conversation-input-command.js";
+import { formatQueueInject } from "../../src/shared/conversation-input-grouping.js";
+import type { ComposerHandle } from "../../src/ui/renderer/components/Composer.js";
+import { MessageQueuePanel } from "../../src/ui/renderer/components/MessageQueuePanel.js";
 import { TranscriptRenderer } from "../../src/ui/renderer/components/TranscriptRenderer.js";
 import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
+import { useConversationInput } from "../../src/ui/renderer/hooks/use-conversation-input.js";
 import { useSendMessage, type HandleAskRefFn } from "../../src/ui/renderer/hooks/use-send-message.js";
 import { useSideChat } from "../../src/ui/renderer/hooks/use-side-chat.js";
 import type { AveApi } from "../../src/ui/renderer/types.js";
@@ -56,6 +61,7 @@ interface Scenario {
   afterRun?: true;
   refuse?: true;
   queuedThrow?: true;
+  queuedSteers?: true;
   hostSuccessor?: "interrupt" | "drain";
 }
 
@@ -94,6 +100,7 @@ const SCENARIOS = {
     { name: "ordinary partial Stop retains Retry", control: true, partial: true },
     { name: "abort invoke refusal", refuse: true },
     { name: "abort invoke rejection", reject: true },
+    { name: "two steers remain visible and resume after a stopped handoff", queuedSteers: true },
   ],
   [TerminalPath.PreAdmissionRefusal]: [
     { name: "interrupt refused before entry", refuse: true, partial: true },
@@ -218,6 +225,101 @@ function transcript(entries: ChatEntry[], streaming: boolean, isMain: boolean) {
   />)}</TooltipProvider>;
 }
 
+function QueueSurface({ command, subscribe }: {
+  command: (value: ConversationInputCommand) => Promise<ConversationInputReply>;
+  subscribe: (listener: (state: ConversationInputState) => void) => () => void;
+}) {
+  const composerRef = useRef<ComposerHandle>(null);
+  const { store, paused, resume } = useConversationInput({
+    command, subscribe, composerRef, currentSessionId: SESSION_ID, question: "", attachments: [],
+    onAsk: () => {}, onAbort: () => {}, setQuestion: () => {}, setAttachments: () => {},
+  });
+  return <TooltipProvider><MessageQueuePanel store={store} paused={paused} onResume={resume}
+    onSendNow={() => {}} heldByApproval={false} /></TooltipProvider>;
+}
+
+async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>) {
+  const activity = createConversationActivityCoordinator();
+  const heldTurn = deferred<void>();
+  const entered = deferred<void>();
+  const secondSteer = "Include examples";
+  const steers = [STEER, secondSteer];
+  const resumed = vi.fn(async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
+    round(callbacks, NEXT, "resumed-row");
+    return { text: input, toolCalls: [], route: "chat", stopReason: "end_turn" };
+  });
+  const initialLoop = {
+    getSessionId: () => SESSION_ID,
+    hasActiveTurn: () => activity.activeTurn() !== null,
+    queueGuidanceWithDisposition: vi.fn(() => "queued"),
+    async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+      round(callbacks, FIRST, "first-row", { continuesForGuidance: true });
+      entered.resolve();
+      await heldTurn.promise;
+      return { text: FIRST, toolCalls: [], route: "chat", stopReason: "interrupted" };
+    },
+  } as unknown as ConversationLoop;
+  const listeners = new Set<(state: ConversationInputState) => void>();
+  const binding = new ConversationInputBinding(() => 1, {
+    getSessionId: () => SESSION_ID,
+    isCurrent: () => true, isReady: () => true, isHeld: () => false,
+    isBusy: activity.isBusy, isTurnRunning: () => activity.activeTurn() !== null,
+    steer: createConversationInputSteerer(initialLoop, activity.activeTurn, input => input, () => binding.reconcile()),
+    publish: state => { for (const listener of listeners) listener(state); },
+    send: (claim, admission) => {
+      void activity.trackTurn(() => {
+        const completion = deferTurnCompletion(view.sink(11, claim.requestId));
+        completion.publishAfterTurnSettles(activity.onTurnSettled);
+        return runStreamedTurn({ runTurn: resumed } as unknown as ConversationLoop, formatQueueInject(claim.rows), event => {
+          if (event.kind === "turn.started") admission.enter();
+          completion.sink(event);
+        }, { inputOrigin: "queue-auto", queueDelivery: admission.delivery, hostSubmitted: true });
+      });
+      return true;
+    },
+  });
+  binding.observe(activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));
+  const command = async (value: ConversationInputCommand) => binding.command(value, false);
+  const subscribe = (listener: (state: ConversationInputState) => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const panel = render(<QueueSurface command={command} subscribe={subscribe} />);
+  let pending!: Promise<void>;
+  view.abort.mockImplementation(async () => {
+    heldTurn.resolve();
+    await activity.activeTurn();
+    return { ok: true };
+  });
+  await act(async () => {
+    pending = view.send("Start", async () => {
+      const completion = deferTurnCompletion(view.sink(10));
+      const result = await activity.trackTurn((abortSignal) => {
+        completion.publishAfterTurnSettles(activity.onTurnSettled);
+        return runStreamedTurn(initialLoop, "Start", completion.sink, { inputOrigin: "user-keyboard", abortSignal });
+      });
+      return { ok: true, result };
+    });
+    await entered.promise;
+    for (const text of steers) binding.command({ kind: "add", mode: "steer", generation: binding.current().generation, text }, false);
+  });
+  expect(panel.getAllByTestId("message-queue-row-handed-off")).toHaveLength(1);
+  await act(async () => { await view.stop(); await pending; });
+  expect(view.abort).toHaveBeenCalledOnce();
+  expect(panel.getAllByTestId("message-queue-row-text").map(row => row.textContent)).toEqual(steers);
+  expect(panel.getAllByTestId("message-queue-row-paused")).toHaveLength(2);
+  expect(view.entries()).toContainEqual(expect.objectContaining({ messageId: "first-row", text: FIRST }));
+  expect(resumed).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(panel.getByTestId("message-queue-resume"));
+    await activity.activeTurn();
+  });
+  expect(resumed).toHaveBeenCalledOnce();
+  expect(resumed.mock.calls[0]?.[0].match(/Use a shorter format|Include examples/g)).toEqual(steers);
+  expect(view.entries()).toContainEqual(expect.objectContaining({ messageId: "resumed-row", text: NEXT }));
+  expect(panel.queryByTestId("message-queue-panel")).toBeNull();
+}
+
 const cases = Object.values(TerminalPath).flatMap(path =>
   (SCENARIOS[path] as readonly Scenario[]).map(scenario => ({ path, scenario, name: scenario.name })));
 
@@ -264,6 +366,10 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     || (path !== TerminalPath.PreEntryCancel && !(path === TerminalPath.PlainStop && scenario.control))))("$path: $name", async ({ path, scenario }) => {
     const view = mountSurface(surface);
     const isMain = surface === "main";
+    if (scenario.queuedSteers) {
+      await expectStoppedSteersToResume(view);
+      return;
+    }
     if (scenario.queuedThrow) {
       const activity = createConversationActivityCoordinator();
       const previous = deferred<void>();

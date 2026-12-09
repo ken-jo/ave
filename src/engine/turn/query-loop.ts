@@ -1239,26 +1239,29 @@ export async function queryLoop(
       const continuesForGuidance = (pendingToolCalls.length === 0 || stopReason === "end_turn")
         && self.guidanceQueue.length > 0 && assistantRoundsRun + 1 < effectiveMaxRounds;
       const deliveredGuidance = publishCommittedGuidance();
-      callbacks?.onAssistantRound?.({
-        ...(continuesForGuidance ? { continuesForGuidance: true as const } : {}),
-        roundIndex,
-        text: mergedText,
-        thought: mergedThought,
-        stopReason,
-        // Reannounce the row ID so multi-round cards name the row containing their displayed answer.
-        messageId: committedAssistantRow.meta.messageId,
-        // Live telemetry retains the full intended fan-out even though stored calls are capped.
-        hasToolCalls: pendingToolCalls.length > 0,
-      });
-      self.tracer.step("ROUND_COMMIT", {
-        round: roundIndex,
-        stopReason,
-        textLen: mergedText.length,
-        toolCallCount: pendingToolCalls.length,
-      });
-      // Disposition listeners may read the consuming answer after its completion callback.
-      if (deliveredGuidance) {
-        await Promise.allSettled(deliveredGuidance.map(entry => Promise.resolve().then(() => entry.onInjected?.())));
+      try {
+        callbacks?.onAssistantRound?.({
+          ...(continuesForGuidance ? { continuesForGuidance: true as const } : {}),
+          roundIndex,
+          text: mergedText,
+          thought: mergedThought,
+          stopReason,
+          // Reannounce the row ID so multi-round cards name the row containing their displayed answer.
+          messageId: committedAssistantRow.meta.messageId,
+          // Live telemetry retains the full intended fan-out even though stored calls are capped.
+          hasToolCalls: pendingToolCalls.length > 0,
+        });
+        self.tracer.step("ROUND_COMMIT", {
+          round: roundIndex,
+          stopReason,
+          textLen: mergedText.length,
+          toolCallCount: pendingToolCalls.length,
+        });
+      } finally {
+        // The history already owns the steer. A failed completion notification must still acknowledge it.
+        if (deliveredGuidance) {
+          await Promise.allSettled(deliveredGuidance.map(entry => Promise.resolve().then(() => entry.onInjected?.())));
+        }
       }
       roundIndex += 1;
       // Both tool-call and terminal assistant commits count against the round budget.

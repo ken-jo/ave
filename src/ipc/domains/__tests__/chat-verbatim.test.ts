@@ -2952,6 +2952,39 @@ describe("host input queue through the main chat adapter", () => {
     }
   });
 
+  it.each(["pending", "handed-off", "dropped", "committed"] as const)("keeps main steering recoverable on Stop when %s", async state => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    f.setTurnActivated(state !== "pending");
+    const turn = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("first steer", "steer");
+    f.add("second steer", "steer");
+    const receipt = f.guide.mock.calls[0]?.[1];
+    expect(f.guide).toHaveBeenCalledTimes(state === "pending" ? 0 : 1);
+    if (state === "committed") void running.promise.then(() => receipt?.onInjected());
+    if (state === "dropped") void running.promise.then(() => receipt?.onDropped());
+
+    const stopping = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+    // Stop can arrive after the last provider completion, before the turn lease settles.
+    running.resolve(clean);
+    await stopping;
+    await turn;
+    const expected = state === "committed" ? ["second steer"] : ["first steer", "second steer"];
+    expect(f.readQueue()).toMatchObject({ running: false, snapshot: { paused: true,
+      rows: expected.map(text => ({ text, delivery: { state: "pending" } })),
+    } });
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    receipt?.onDropped();
+    f.invoke({ kind: "resume", generation: f.generation });
+    await f.activity.activeTurn();
+    const inputs = f.loop.runTurn.mock.calls.map(([text]) => text);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]?.match(/(?:first|second) steer/g)).toEqual(expected);
+    expect(f.readQueue().snapshot.rows).toEqual([]);
+  });
+
   it.each(["edit", "remove"] as const)("reports stale-row for a late %s after admission", async kind => {
     const f = await fixture();
     const running = deferred<typeof clean>();

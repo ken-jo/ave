@@ -1413,6 +1413,7 @@ describe("host input queue through the side-chat adapter", () => {
 
   it.each([
     ["rail", "end_turn"], ["pane", "end_turn"], ["rail", "interrupted"], ["pane", "interrupted"],
+    ["rail", "unacknowledged"], ["pane", "unacknowledged"],
   ] as const)("steers a live %s turn and settles its after-turn row on %s", async (kind, outcome) => {
     const owner = Object.assign(rendererContents(), { send: vi.fn() });
     const event = ev("file:///index.html", 1, owner);
@@ -1434,7 +1435,7 @@ describe("host input queue through the side-chat adapter", () => {
     loop.runTurn.mockReturnValueOnce(running.promise);
     loop.abortCurrentTurn.mockImplementation(() => {
       loop.hasActiveTurn.mockReturnValue(false);
-      running.resolve({ route: "chat", stopReason: "interrupted" });
+      running.resolve({ route: "chat", stopReason: outcome === "unacknowledged" ? "end_turn" : "interrupted" });
     });
     register(rail, makeMainLoop(), true, makeSideChatStore(), makePanePool(() => pane));
     const send = handlers.get(CHANNELS.sidechat.send);
@@ -1475,6 +1476,28 @@ describe("host input queue through the side-chat adapter", () => {
       });
       const receipt = loop.queueGuidanceWithDisposition.mock.calls[0]?.[1];
       if (!receipt) throw new Error("Missing steering receipt");
+      if (outcome === "unacknowledged") {
+        expect(command({ kind: "add", generation, mode: "steer", text: "second steer" })).toMatchObject({ ok: true });
+        await abort(event, { sendRequestId: requestId });
+        await first;
+        expect(command({ kind: "snapshot" })).toMatchObject({
+          running: false, snapshot: { paused: true, rows: [
+            { text: "after the turn" },
+            { text: "adjust the answer for alice@example.com", delivery: { state: "pending" } },
+            { text: "second steer", delivery: { state: "pending" } },
+          ] },
+        });
+        expect(loop.runTurn).toHaveBeenCalledOnce();
+        // The receipt owns only its original handoff, even if delivered late.
+        receipt.onInjected();
+        command({ kind: "resume", generation });
+        await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledTimes(3));
+        const inputs = loop.runTurn.mock.calls.map(([text]) => text);
+        expect(inputs[1]?.match(/adjust the answer for|second steer/g)).toEqual(["adjust the answer for", "second steer"]);
+        expect(inputs[2]).toBe("after the turn");
+        await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: false, rows: [] } }));
+        return;
+      }
       receipt.onInjected();
       if (outcome === "interrupted") {
         await abort(event, { sendRequestId: requestId });

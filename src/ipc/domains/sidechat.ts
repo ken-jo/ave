@@ -696,6 +696,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       || (paneOfLoop !== undefined && browserTabRegistry.isClosedByAgent(paneOfLoop.windowId, paneOfLoop.tabId))) {
       return { ok: true as const };
     }
+    inputQueueByLoop.get(loop)?.pauseForStop();
     await abortTurnOf(loop);
     return { ok: true as const };
   });

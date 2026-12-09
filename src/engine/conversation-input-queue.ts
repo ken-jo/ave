@@ -202,6 +202,11 @@ export class ConversationInputQueue {
     this.rows = this.rows.map(row => ids.has(row.id) ? { ...row, delivery: PENDING } : row);
   }
 
+  restoreUndeliveredHandoffs(): void {
+    if (!this.rows.some(row => row.delivery.state === "handed-off")) return;
+    this.rows = this.rows.map(row => row.delivery.state === "handed-off" ? { ...row, delivery: PENDING } : row);
+  }
+
   private consume(rows: readonly ConversationInputRow[]): void {
     const ids = new Set(rows.map(row => row.id));
     this.rows = this.rows.filter(row => !ids.has(row.id));

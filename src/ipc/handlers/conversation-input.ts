@@ -114,6 +114,7 @@ export class ConversationInputBinding {
   private queue = new ConversationInputQueue();
   private epoch: number;
   private intent: { ids: ReadonlySet<string>; keyboard: boolean; interrupting: boolean } | undefined;
+  private stopRequested = false;
   private cleanup: (() => void)[] = [];
   private revision = 0;
   private lastState: ConversationInputState | undefined;
@@ -129,6 +130,7 @@ export class ConversationInputBinding {
       this.queue.retire();
       this.queue = new ConversationInputQueue();
       this.intent = undefined;
+      this.stopRequested = false;
       this.epoch = epoch;
     }
     return this.queue;
@@ -151,18 +153,34 @@ export class ConversationInputBinding {
 
   observeOutcome(result: unknown): void {
     const queue = this.current();
+    const stopped = this.stopRequested;
+    this.stopRequested = false;
     if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
       queue.retire();
       this.intent = undefined;
-    } else if (!this.intent?.interrupting && (result instanceof Error || (result && typeof result === "object"
-      && "stopReason" in result && result.stopReason !== undefined && result.stopReason !== "end_turn"))) {
+      return;
+    }
+    const stopReason = result && typeof result === "object" && "stopReason" in result ? result.stopReason : undefined;
+    // The turn has finished issuing dispositions. Any remaining handoff has no committed delivery.
+    if (stopped || stopReason === "interrupted") queue.restoreUndeliveredHandoffs();
+    if (!stopped && !this.intent?.interrupting
+      && (result instanceof Error || (stopReason !== undefined && stopReason !== "end_turn"))) {
       this.intent = undefined;
       queue.pause();
     }
   }
 
+  pauseForStop(): void {
+    if (this.disposed || !this.owner.isTurnRunning()) return;
+    const queue = this.current();
+    this.stopRequested = true;
+    this.intent = undefined;
+    queue.pause();
+    this.publish();
+  }
+
   private canDispatch(queue: ConversationInputQueue): boolean {
-    return !this.disposed && this.current() === queue && this.owner.isCurrent()
+    return !this.disposed && this.current() === queue && !this.stopRequested && this.owner.isCurrent()
       && !this.owner.isHeld() && this.owner.isReady();
   }
 
