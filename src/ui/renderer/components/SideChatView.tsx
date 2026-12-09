@@ -20,11 +20,12 @@ import type { ConversationInputCommand } from "../../../shared/conversation-inpu
 import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
+import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
 import { RefusedConversationDrafts } from "./RefusedConversationDrafts.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
 import { collectPromptHistory } from "../utils/prompt-history.js";
-import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
+import { attachmentSlotsFull } from "../types/attachments.js";
 import type { AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import { useOptionalChatContext, type ChatContextValue } from "../context/ChatContext.js";
@@ -324,8 +325,13 @@ function SideChatSession({
   }, [publishSideChatSurface, sessionId, askQuestions, shown, sessionOwned, isStreaming]);
   // Withdrawn on unmount only: a tile whose side chat is gone must not keep reporting a session that nothing draws any more.
   useEffect(() => () => publishSideChatSurface?.(null), [publishSideChatSurface]);
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const { draft: composerDraft, setQuestion: setDraft, attachments, setAttachments } = useSessionComposerDraft(sessionId ?? "");
+  const draft = composerDraft.text;
+  const composerSessionIdentity = getSessionIdentity();
+  const isComposerSessionCurrent = useCallback(
+    () => bindingActiveRef.current && composerSessionIdentity !== undefined && getSessionIdentity() === composerSessionIdentity,
+    [getSessionIdentity, composerSessionIdentity],
+  );
   useAttachmentReclaim(attachments);
   const attachmentNCounter = useRef(0);
   const composerRef = useRef<ComposerHandle | null>(null);
@@ -411,6 +417,10 @@ function SideChatSession({
       intent?: UserKeyboardIntentSnapshot,
       opts?: ComposerSendOptions,
     ) => {
+      if (!isComposerSessionCurrent()) {
+        opts?.onRefused?.();
+        return Promise.resolve();
+      }
       const origin = {
         ...(originSessionId ? { originSessionId } : {}),
         ...(boundKind !== undefined && boundTabId !== undefined ? { surface: {
@@ -425,6 +435,7 @@ function SideChatSession({
       setAttachments([]);
       return settle(send(composed.text, {
         attachments: composed.attachments,
+        canSend: isComposerSessionCurrent,
         ...(opts?.injectHint ? { injectHint: opts.injectHint } : {}),
         ...(intent ? { userIntent: intent } : {}),
         ...(opts?.onAccepted ? { onAccepted: opts.onAccepted } : {}),
@@ -432,7 +443,7 @@ function SideChatSession({
         ...origin,
       }));
     },
-    [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged],
+    [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged, setDraft, setAttachments, isComposerSessionCurrent],
   );
 
   // Composer refusals are about this side chat, so they are drawn in its own status row, as the main chat draws its own.
@@ -464,6 +475,7 @@ function SideChatSession({
     composerRef,
     currentSessionId: sessionId ?? "",
     question: draft,
+    draftIdentity: composerDraft,
     attachments,
     attachmentNCounter,
     setQuestion: setDraft,
@@ -501,6 +513,7 @@ function SideChatSession({
     setAttachments,
     setQuestion: setDraft,
     composerRef,
+    canCommitAttachment: isComposerSessionCurrent,
     onAttachmentRejected: emitAttachmentRejected,
     imagesEnabled,
     filesEnabled,
@@ -658,6 +671,7 @@ function SideChatSession({
             onAttachmentsChange={setAttachments}
             allocateN={allocateN}
             saveClipboardImage={(b64) => window.ave.attach.saveClipboardImage(b64)}
+            canCommitAttachment={isComposerSessionCurrent}
             discardClipboardImage={(filePath) => window.ave.attach.release([filePath])}
             openExternal={(p) => window.ave.attach.openExternal(p)}
             imagesEnabled={imagesEnabled}

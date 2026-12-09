@@ -20,6 +20,8 @@ export interface UseAttachmentPickerParams {
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
   composerRef: RefObject<ComposerHandle | null>;
+  /** Checks that the composer still owns an attachment that began asynchronously. */
+  canCommitAttachment?: () => boolean;
   /** Native image input is allowed only after the selected runtime verifies it. */
   imagesEnabled?: boolean;
   /** File-marker attachment flow is allowed only after the selected runtime verifies it. */
@@ -91,7 +93,7 @@ function unaccountedNames(all: readonly string[], accounted: readonly string[]):
 
 /** Read committed attachments in a separate synchronous flush before deciding the cap; React may defer updater execution
  * until after the callback returns. */
-function readCommittedAttachments(
+export function readCommittedAttachments(
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>,
 ): Attachment[] {
   let committed: Attachment[] = [];
@@ -120,6 +122,7 @@ export function useAttachmentPicker({
   onAttachmentRejected,
   onPastedTextClipped,
   composerRef,
+  canCommitAttachment,
   imagesEnabled = true,
   filesEnabled = true,
   imageAttachmentLimits,
@@ -318,14 +321,15 @@ export function useAttachmentPicker({
     const saved = await window.ave.attach.saveClipboardImage(base64);
     if (!saved.ok || !saved.path) return false;
     // A capture that is not attached is released, and so deleted, by commitFiles like any other unattached file.
-    return commitFiles([{ path: saved.path, name: "capture.png", ext: ".png", bytes: saved.bytes ?? 0, isImage: true }], [], canCommit);
-  }, [commitFiles, onAttachmentUnavailable]);
+    return commitFiles([{ path: saved.path, name: "capture.png", ext: ".png", bytes: saved.bytes ?? 0, isImage: true }], [],
+      () => canCommitAttachment?.() !== false && canCommit?.() !== false);
+  }, [commitFiles, onAttachmentUnavailable, canCommitAttachment]);
 
   const handleAttach = useCallback(async () => {
     const result = await window.ave.attach.openFile();
     if (result.canceled) return;
-    await commitFiles(result.files, result.rejected);
-  }, [commitFiles]);
+    await commitFiles(result.files, result.rejected, canCommitAttachment);
+  }, [commitFiles, canCommitAttachment]);
 
   const handleDropFiles = useCallback(async (files: FileList | readonly File[]) => {
     // An array, never the FileList: the bridge to the preload carries an array of File objects intact, and hands over a
@@ -362,8 +366,8 @@ export function useAttachmentPicker({
     await commitFiles(redeemed.files, [
       ...refusedAtRegister,
       ...withoutPath.map((name) => ({ name, reason: "no-file-path" as const })),
-    ]);
-  }, [commitFiles, composerRef, onAttachmentRejected]);
+    ], canCommitAttachment);
+  }, [commitFiles, composerRef, onAttachmentRejected, canCommitAttachment]);
 
   const attachPastedText = useCallback((rawText: string): boolean => {
     const { text, clipped } = clipPastedText(rawText);

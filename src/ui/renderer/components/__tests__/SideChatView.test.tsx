@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
+import { ConversationInputCommandSchema } from "../../../../shared/conversation-input-command.js";
 import { cleanup, fireEvent, render, screen, act, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,18 +21,20 @@ import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { getUsableContext } from "../../../../shared/context-budget.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
+import { clearComposerDrafts } from "../../state/composer-draft-store.js";
 
 beforeEach(() => { vi.stubGlobal("ave", makeMockAveNamespace().ns); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); clearComposerDrafts(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 type SideChatApi = NonNullable<AveApi["sideChat"]>;
 
 function makeApi() {
   const queue = new ConversationInputQueue();
   const queueListeners = new Set<Parameters<SideChatApi["onQueueUpdated"]>[0]>();
+  let queueSessionId = "side-1";
   let running = false;
   let revision = 0;
-  const queueState = () => ({ sessionId: "side-1", snapshot: queue.snapshot(), held: false, running, revision });
+  const queueState = () => ({ sessionId: queueSessionId, snapshot: queue.snapshot(), held: false, running, revision });
   const publishRunning = (value: boolean) => {
     if (running === value) return;
     running = value;
@@ -43,7 +46,7 @@ function makeApi() {
   const handlers = new Set<(e: ChatStreamEvent) => void>();
   const fallbackHandlers = new Set<(event: { from: string; to: string; streamId?: number }) => void>();
   const spies = {
-    send: vi.fn(async (_input: string, _attachments?: unknown[], _originSessionId?: string, _sendRequestId?: string) => ({ ok: true as const, result: {} })),
+    send: vi.fn<SideChatApi["send"]>(async () => ({ ok: true, result: {} })),
     new: vi.fn(async () => ({ ok: true as const, sessionId: "side-2" })),
     abort: vi.fn(async () => {
       publishRunning(false);
@@ -88,10 +91,11 @@ function makeApi() {
       if (e.type === "done" || e.type === "error") publishRunning(false);
       for (const h of handlers) h(e);
     }),
-    acceptTurn: (streamId: number) => act(async () => {
+    acceptTurn: (streamId: number, sessionId = "side-1") => act(async () => {
+      queueSessionId = sessionId;
       publishRunning(true);
       for (const h of handlers) h({
-        type: "user_message", sessionId: "side-1", streamId, sendRequestId: spies.send.mock.calls.at(-1)![3],
+        type: "user_message", sessionId, streamId, sendRequestId: spies.send.mock.calls.at(-1)![3],
       });
     }),
     spies,
@@ -502,6 +506,122 @@ describe("SideChatView — the main composer's input system", () => {
     expect(release).not.toHaveBeenCalled();
 
     await act(async () => { fireEvent.change(textarea, { target: { value: "" } }); });
+    expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it.each(["rail", "pane"] as const)("isolates a recovered draft when New replaces the %s chat", async (surface) => {
+    const { api, acceptTurn, emit, spies } = makeApi();
+    const side = api.sideChat;
+    const enqueue = side?.queueInput;
+    if (!side || !enqueue) throw new Error("Expected the side queue API");
+    side.queueInput = vi.fn<typeof enqueue>(async (command, sessionId, intent) =>
+      ConversationInputCommandSchema.safeParse(command).success
+        ? enqueue(command, sessionId, intent)
+        : { ok: false, error: "invalid-input" });
+    const boundSurface = surface === "pane"
+      ? { kind: "terminal" as const, tabId: "draft-pane", name: "Terminal", detail: null, detailTitle: null }
+      : undefined;
+    if (boundSurface) {
+      side.paneHistory = vi.fn<SideChatApi["paneHistory"]>(async () => ({ ok: true, sessionId: null, messages: [] }));
+      side.endPaneChat = vi.fn<SideChatApi["endPaneChat"]>(async () => ({ ok: true, sessionId: null }));
+    }
+    const onSessionIdChange = vi.fn();
+    const props = { boundSurface, onSessionIdChange };
+    const mounted = renderView(api, { hasApiKey: true }, props);
+    await startTurn("turn in A");
+    await acceptTurn(1);
+    const { textarea, view } = sideComposer();
+    const { release, path } = pasteComposerImage(textarea);
+    await view.findByTestId("attachment-chip");
+    const text = "Draft for A ".repeat(700).trim();
+    const restoredText = textarea.value + text;
+    fireEvent.change(textarea, { target: { value: restoredText } });
+    fireEvent.click(view.getByTestId("composer-busy-enter-other"));
+    const restore = await view.findByRole("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(side.queueInput).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "add", mode: "queue", text: restoredText }), "side-1", undefined,
+    );
+    expect(textarea.value).toBe("");
+    expect(release).not.toHaveBeenCalled();
+    fireEvent.click(restore);
+    expect(textarea.value).toBe(restoredText);
+    expect(view.getByTestId("attachment-chip")).toBeVisible();
+    expect(release).not.toHaveBeenCalled();
+    emit({ type: "done", streamId: 1 });
+
+    await act(async () => { fireEvent.click(view.getByTestId("side-chat-new")); });
+    if (boundSurface) expect(side.endPaneChat).toHaveBeenCalledWith(boundSurface.tabId, "new");
+    else expect(onSessionIdChange).toHaveBeenLastCalledWith("side-2");
+    const previousText = textarea.value;
+    const previousChip = view.queryByTestId("attachment-chip") !== null;
+    const releasesAtSwitch = release.mock.calls.length;
+    await startTurn(`${previousText}New draft`);
+    const outgoing = spies.send.mock.calls.at(-1);
+    expect({
+      previousText,
+      previousChip,
+      releasesAtSwitch,
+      outgoing: outgoing?.slice(0, 2),
+      target: outgoing?.[5],
+    }).toEqual({
+      previousText: "",
+      previousChip: false,
+      releasesAtSwitch: 1,
+      outgoing: ["New draft", []],
+      target: boundSurface ? undefined : "side-2",
+    });
+
+    if (boundSurface) {
+      await acceptTurn(2, "side-2");
+      emit({ type: "done", streamId: 2 });
+      await startTurn("Follow-up in B");
+      expect(spies.send.mock.calls.at(-1)).toEqual([
+        "Follow-up in B", [], undefined, expect.any(String),
+        { kind: boundSurface.kind, tabId: boundSurface.tabId }, "side-2", expect.anything(),
+      ]);
+    } else {
+      fireEvent.change(textarea, { target: { value: "Unsent draft in B" } });
+      vi.mocked(side.load).mockResolvedValueOnce({ ok: true, sessionId: "side-1", messages: [] });
+      await act(async () => {
+        mounted.rerender(
+          <TooltipProvider>
+            <ApprovalSurfaceProvider value={approvalSurfaceStub()}>
+              <ChatContextProvider value={{ hasApiKey: true } as ChatContextValue}>
+                <SideChatView api={api} {...props} openRequest={{ chatGroupId: "main", sessionId: "side-1", nonce: 1 }} />
+              </ChatContextProvider>
+            </ApprovalSurfaceProvider>
+          </TooltipProvider>,
+        );
+      });
+      expect(onSessionIdChange).toHaveBeenLastCalledWith("side-1");
+      expect(textarea.value.trim()).toBe(text);
+      expect(view.queryByTestId("attachment-chip")).toBeNull();
+    }
+    mounted.unmount();
+    expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it("releases a clipboard image whose save completes after the rail changes session", async () => {
+    const { api, acceptTurn, emit } = makeApi();
+    renderView(api, { hasApiKey: true });
+    await startTurn("turn in A");
+    await acceptTurn(1);
+    emit({ type: "done", streamId: 1 });
+    const { textarea, view } = sideComposer();
+    const { path, release } = pasteComposerImage(textarea);
+    const save = vi.mocked(window.ave.attach.saveClipboardImage);
+    const saved = deferred<Awaited<ReturnType<typeof save>>>();
+    save.mockReturnValueOnce(saved.promise);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+
+    await act(async () => { fireEvent.click(view.getByTestId("side-chat-new")); });
+    await act(async () => {
+      saved.resolve({
+        ok: true, path, mimeType: "image/png", width: 1, height: 1, bytes: 5, dataUrl: "data:image/png;base64,aW1hZ2U=",
+      });
+    });
+    expect(textarea.value).toBe("");
+    expect(view.queryByTestId("attachment-chip")).toBeNull();
     expect(release).toHaveBeenCalledExactlyOnceWith([path]);
   });
 

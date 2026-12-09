@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { isComposerDraftEmpty, type ComposerDraft } from "../state/composer-draft-store.js";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { isComposerDraftEmpty, parkComposerDraft, takeComposerDraft, type ComposerDraft } from "../state/composer-draft-store.js";
+import type { Attachment } from "../types/attachments.js";
 import { isAppMessageOrigin } from "../../../shared/mcp-app-message-source.js";
 
 /** Text and provenance share one lifetime, including edits, clears and draft restoration. */
@@ -36,4 +37,70 @@ export function useComposerDraft() {
     });
   }, [setDraft]);
   return { draft, draftRef, setDraft, setQuestion, stageAppMessage, acceptPendingAppDraft, dismissPendingAppDraft };
+}
+
+/** A new chat's opening text, followed by any unsent text that came along with it, so neither is lost. */
+function withOpeningText(opening: string, carried: string): string {
+  return carried.trim() ? `${opening}${carried}` : opening;
+}
+
+/** Keep text with its session and reclaim attachments when the active composer leaves it. */
+export function useSessionComposerDraft(sessionId: string) {
+  const composer = useComposerDraft();
+  const { draftRef: composerDraftRef, setDraft: setComposerDraft, setQuestion, stageAppMessage } = composer;
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const draftSessionIdRef = useRef<string | null>(null);
+  // Set by a new chat started from a conversation with no entries (the composer's project selector does this): that
+  // conversation is being replaced, not left, so its text belongs to the one that replaces it.
+  const draftCarryFromRef = useRef<string | null>(null);
+  // Text a new chat opens with (startNewChat's `opening.draft`), waiting for the tile to switch to that conversation.
+  const newChatDraftRef = useRef<{ sessionId: string; text: string; appSource?: string } | null>(null);
+  useLayoutEffect(() => {
+    const restoreDraft = () => {
+      const draft = takeComposerDraft(sessionId);
+      setComposerDraft(draft);
+    };
+    const previous = draftSessionIdRef.current;
+    if (previous === sessionId) return;
+    draftSessionIdRef.current = sessionId;
+    if (previous !== null) setAttachments(current => current.length ? [] : current);
+    const carry = previous !== null && previous === draftCarryFromRef.current;
+    draftCarryFromRef.current = null;
+    const opening = newChatDraftRef.current;
+    if (opening && opening.sessionId === sessionId) {
+      newChatDraftRef.current = null;
+      if (previous && !carry) {
+        parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
+        setComposerDraft({ text: "" });
+      }
+      if (opening.appSource) {
+        stageAppMessage(opening.text, opening.appSource);
+        return;
+      }
+      if (previous && !carry) {
+        setQuestion(opening.text);
+      } else {
+        // Text typed into the conversation being replaced arrives with it, as on the ordinary path, after the opening text.
+        setQuestion(withOpeningText(opening.text, composerDraftRef.current.text));
+      }
+      return;
+    }
+    // No conversation yet (mount, or the tile's session still resolving), or
+    // an empty one being replaced: whatever was typed belongs to the
+    // conversation that is arriving, so it stays, and a parked draft only
+    // fills an empty composer (otherwise it stays parked).
+    if (!previous || carry) {
+      if (isComposerDraftEmpty(composerDraftRef.current)) restoreDraft();
+      return;
+    }
+    parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
+    restoreDraft();
+  }, [sessionId, composerDraftRef, setComposerDraft, setQuestion, stageAppMessage]);
+  useEffect(() => () => {
+    const sessionId = draftSessionIdRef.current;
+    if (sessionId !== null) parkComposerDraft(sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
+    draftSessionIdRef.current = null;
+  }, [composerDraftRef]);
+
+  return { ...composer, attachments, setAttachments, draftCarryFromRef, newChatDraftRef };
 }

@@ -4,7 +4,7 @@ import type { RewindMode } from "../../../shared/code-rewind.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { isComposerDraftEmpty, offerComposerText as offerComposerTextTo, parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
+import { offerComposerText as offerComposerTextTo } from "../state/composer-draft-store.js";
 import type { ResolvedOutputTokenLimit, RouteInputModalities } from "../../../shared/context-budget.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
 import { GalleryVerticalEnd, PanelRightClose, PanelRightOpen } from "lucide-react";
@@ -39,7 +39,7 @@ import { useCostEstimate } from "../hooks/use-cost-estimate.js";
 import { useCurrentSession } from "../hooks/use-sessions.js";
 import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { isSecondaryMainWindow } from "../utils/main-window-role.js";
-import { useComposerDraft } from "../hooks/use-composer-draft.js";
+import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
 import { formatAppMessageEnvelope } from "../../../shared/mcp-app-message-source.js";
 import { useSendMessage, type HandleAskRefFn } from "../hooks/use-send-message.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
@@ -54,7 +54,6 @@ import { HEADER_BUTTON_CLASS } from "./PaneFrame.js";
 import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
 import { AgentPluginPromptArgsDialog } from "../dialogs/AgentPluginPromptArgsDialog.js";
 import { formatAgentPluginTemplatePrompt, type AgentPluginTemplatePrompt } from "../../../shared/agent-plugin-prompt.js";
-import type { Attachment } from "../types/attachments.js";
 import type { AveApi } from "../types.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
@@ -65,11 +64,6 @@ import type { MemoryFixTarget } from "./MemoryFixCard.js";
 import { ScheduleChatChip } from "./schedule/ScheduleChatChip.js";
 import { getAccessibilitySignalEngine, TurnSignalTracker } from "../accessibility-signal-engine.js";
 import { notifyWorkspaceFilesChanged, notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
-
-/** A new chat's opening text, followed by any unsent text that came along with it, so neither is lost. */
-function withOpeningText(opening: string, carried: string): string {
-  return carried.trim() ? `${opening}${carried}` : opening;
-}
 
 /**
  * Everything a tile needs that is NOT its own conversation.
@@ -369,10 +363,7 @@ export function ChatGroupSession({
     onToastDismiss: (toast: { id: string }) => removeTileNotice(toast.id),
   }), [tileNoticePersistent, tileNoticeVisible, tileNoticePending, removeTileNotice]);
 
-  const { draft: composerDraft, draftRef: composerDraftRef, setDraft: setComposerDraft, setQuestion, stageAppMessage, acceptPendingAppDraft, dismissPendingAppDraft } = useComposerDraft();
-  const question = composerDraft.text;
   const chatEndRef = useRef<HTMLDivElement>(null);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const attachmentNCounter = useRef(0);
 
   // Forward-ref cycle bridge — the TILE owns this ref: use-send-message writes
@@ -415,84 +406,14 @@ export function ChatGroupSession({
     currentSessionIdRef.current = currentSessionId;
   }, [currentSessionId]);
 
-  // A composer draft belongs to the conversation it was typed into. Switching this tile to another session has to drop it,
-  // or the next session opens holding attachments the user staged for a different one.
-  const attachmentSessionScopeRef = useRef<{ initialized: boolean; sessionId?: string }>({
-    initialized: false,
-    sessionId: undefined,
-  });
-
-  useEffect(() => {
-    const scope = attachmentSessionScopeRef.current;
-    if (!scope.initialized) {
-      scope.initialized = true;
-      scope.sessionId = currentSessionId;
-      return;
-    }
-    if (scope.sessionId === currentSessionId) return;
-    scope.sessionId = currentSessionId;
-    setAttachments([]);
-  }, [currentSessionId]);
-
-  // The typed text follows the same rule, but is not thrown away: it is parked
-  // under the conversation it was written for and handed back when that
-  // conversation returns to a tile (this one or another). Layout timing so the
-  // previous conversation's text never paints over the next one.
-  const questionRef = useRef(question);
-  questionRef.current = question;
-  const draftSessionIdRef = useRef<string | null>(null);
-  // Set by a new chat started from a conversation with no entries (the composer's project selector does this): that
-  // conversation is being replaced, not left, so its text belongs to the one that replaces it.
-  const draftCarryFromRef = useRef<string | null>(null);
-  // Text a new chat opens with (startNewChat's `opening.draft`), waiting for the tile to switch to that conversation.
-  const newChatDraftRef = useRef<{ sessionId: string; text: string; appSource?: string } | null>(null);
+  const {
+    draft: composerDraft, draftRef: composerDraftRef, setDraft: setComposerDraft, setQuestion,
+    stageAppMessage, acceptPendingAppDraft, dismissPendingAppDraft,
+    attachments, setAttachments, draftCarryFromRef, newChatDraftRef,
+  } = useSessionComposerDraft(currentSessionId);
+  const question = composerDraft.text;
   // The memory a "Ave 에게 고치기" chat was opened for, shown above that conversation's composer until it is sent.
   const [memoryFix, setMemoryFix] = useState<{ sessionId: string; memory: MemoryFixTarget } | null>(null);
-  useLayoutEffect(() => {
-    const restoreDraft = () => {
-      const draft = takeComposerDraft(currentSessionId);
-      setComposerDraft(draft);
-    };
-    const previous = draftSessionIdRef.current;
-    if (previous === currentSessionId) return;
-    draftSessionIdRef.current = currentSessionId;
-    const carry = previous !== null && previous === draftCarryFromRef.current;
-    draftCarryFromRef.current = null;
-    const opening = newChatDraftRef.current;
-    if (opening && opening.sessionId === currentSessionId) {
-      newChatDraftRef.current = null;
-      if (previous && !carry) {
-        parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
-        setComposerDraft({ text: "" });
-      }
-      if (opening.appSource) {
-        stageAppMessage(opening.text, opening.appSource);
-        return;
-      }
-      if (previous && !carry) {
-        setQuestion(opening.text);
-      } else {
-        // Text typed into the conversation being replaced arrives with it, as on the ordinary path, after the opening text.
-        setQuestion(withOpeningText(opening.text, questionRef.current));
-      }
-      return;
-    }
-    // No conversation yet (mount, or the tile's session still resolving), or
-    // an empty one being replaced: whatever was typed belongs to the
-    // conversation that is arriving, so it stays, and a parked draft only
-    // fills an empty composer (otherwise it stays parked).
-    if (!previous || carry) {
-      if (isComposerDraftEmpty(composerDraftRef.current)) restoreDraft();
-      return;
-    }
-    parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
-    restoreDraft();
-  }, [currentSessionId]);
-  useEffect(() => () => {
-    const sessionId = draftSessionIdRef.current;
-    if (sessionId !== null) parkComposerDraft(sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
-    draftSessionIdRef.current = null;
-  }, []);
 
   const composeOutgoing = useCallback(
     (raw: string) => composeOutgoingUtil({ raw, activePreset: env.activePreset, attachments }),
@@ -780,7 +701,7 @@ export function ChatGroupSession({
       }
     },
     [api, streaming, entries.length, isSessionChangePending, runSessionChange, invalidateSession, reconcileHeldSession,
-      applyLoadedSession, clearForNewChat, env, reportChatNewRefused],
+      applyLoadedSession, clearForNewChat, env, reportChatNewRefused, draftCarryFromRef, newChatDraftRef],
   );
 
   const handleAttachmentWarning = useCallback((message: string) => {

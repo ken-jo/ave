@@ -35,6 +35,8 @@ import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js"
 import { notifyWorkspaceFilesChangedByStream } from "../utils/workspace-files-signal.js";
 
 interface SideChatSendOptions {
+  /** Checks that the submitted composer still owns the target after a pending turn settles. */
+  canSend?: () => boolean;
   /** Vision / resource parts composed from the composer's attachments. */
   attachments?: UserContentPart[];
   /** Badge on the user bubble: a drained queue row, or an interrupting send. */
@@ -632,6 +634,10 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
           notifyRefused();
           return;
         }
+      }
+      if (opts?.canSend?.() === false) {
+        notifyRefused();
+        return;
       }
       // What the stream state held before this send re-armed it. A send the
       // host REFUSES creates no turn, so the re-arm has to be undone: whatever
