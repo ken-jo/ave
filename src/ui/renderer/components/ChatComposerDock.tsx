@@ -383,7 +383,10 @@ export function ChatComposerDock({
       </div>
       {newChatNotice?.visibleToast ? (
         <div className={`${dockColumnClass} px-6`}>
-          <NoticeToast toast={newChatNotice.visibleToast} onDismiss={newChatNotice.onToastDismiss} wrap />
+          <NoticeToast toast={newChatNotice.visibleToast} onDismiss={(toast) => {
+            newChatNotice.onToastDismiss(toast);
+            composerRef.current?.focus();
+          }} wrap />
         </div>
       ) : null}
       {statusBar ? (

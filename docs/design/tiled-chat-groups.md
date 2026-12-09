@@ -661,11 +661,13 @@ would open blank instead of where the user left off. A group whose tile has not
 published counts as busy — an unanswerable question is not an idle one.
 
 New Chat starts in the focused idle group when it can preserve its input.
-Beside a running group, it reuses a hidden idle group first, then tries to
-allocate a group. At capacity it can reset an idle visible group in place,
-keeping the other panes visible on a wide canvas. A spare with a draft,
-attachments, or queued messages stays with its conversation. Automatically
-resetting the primary preserves the saved resume target until its next send.
+When it needs another group, it reuses a hidden idle group first, then an
+eligible visible group. A spare with a draft, committed or staging attachments,
+or queued messages stays with its conversation. For a new group on a split
+canvas, New Chat tries a row split, a column split, then the largest tile that
+can split. It maximizes when no split fits and refuses when no destination is
+available. Automatically resetting the primary preserves the saved resume
+target until its next send.
 
 The destination's conversation is created and verified before it is focused or
 the window follows its project. During verification, the composer cannot send.
@@ -673,9 +675,10 @@ Text accepted by the composer during this time belongs to the new session.
 A refusal keeps focus on the current conversation and appears in its composer
 dock. A failed verification of a reset can be retried without another reset.
 
-Closing a tile prevents late requests from recreating its loop. At capacity,
-the host waits for any retiring group to finish cleanup before it checks for
-an available slot again.
+Closing a tile prevents requests from the same renderer document from
+recreating its loop. At capacity, the host waits for a retiring group to
+settle before checking for an available slot again. The host releases the
+closed loop's slot even if cleanup fails and reports the error.
 
 Deleting a conversation a tile holds resets THAT tile to a fresh conversation
 under the project it was in — not the focused tile, which may show another

@@ -795,6 +795,35 @@ describe("ave:chat:* with chat groups", () => {
     expect(groups.has("group-2")).toBe(false);
   });
 
+  it("recovers a closed tile slot after transient shell cleanup failure", async () => {
+    const { invoke, groups, resolveChatGroupLoop, releaseChatGroupLoop } = await registerWithGroups();
+    const allocate = resolveChatGroupLoop.getMockImplementation();
+    if (!allocate) throw new Error("The test group allocator is missing");
+    resolveChatGroupLoop.mockImplementation((id: string) => {
+      if (!groups.has(id) && groups.size + 1 >= 4) throw new Error("chat-group-limit-reached");
+      return allocate(id);
+    });
+    for (const id of ["group-2", "group-3", "group-4"]) invoke(CHANNELS.chat.hasProvider, id);
+    const closed = groups.get("group-2");
+    if (!closed) throw new Error("The closing group is missing");
+    closed.cleanupSession.mockRejectedValueOnce(new Error("workload-broker:session-cleanup-unproven"));
+    await expect(invoke(CHANNELS.chat.groupRelease, "group-2")).rejects.toThrow("session-cleanup-unproven");
+    expect(closed.hasActiveTurn()).toBe(false);
+    await expect(invoke(CHANNELS.chat.new, undefined, "group-5")).resolves.toEqual({ ok: true });
+    expect(releaseChatGroupLoop).toHaveBeenCalledWith("group-2");
+  });
+
+  it("clears refused group reservations when a primary renderer without allocated tiles reloads", async () => {
+    const { window, events } = fakeRenderer();
+    const { invoke, resolveChatGroupLoop } = await registerWithGroups(window);
+    resolveChatGroupLoop.mockImplementationOnce(() => { throw new Error("chat-group-limit-reached"); });
+    resolveChatGroupLoop.mockImplementationOnce(() => { throw new Error("chat-group-limit-reached"); });
+    await expect(invoke(CHANNELS.chat.new, undefined, "group-2")).resolves.toEqual({ ok: false, error: "chat-group-limit-reached" });
+    await expect(invoke(CHANNELS.chat.groupRelease, "group-2")).resolves.toEqual({ ok: true, released: false });
+    for (const handler of events["did-navigate"] ?? []) handler();
+    await expect(invoke(CHANNELS.chat.new, undefined, "group-2")).resolves.toEqual({ ok: true });
+  });
+
   it("waits for both secondary tile coordinators at the publication boundary", async () => {
     const { window } = fakeRenderer();
     const { invoke } = await registerWithGroups(window);

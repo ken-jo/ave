@@ -392,7 +392,12 @@ export function App() {
   useEffect(() => {
     setCreatedChats((current) => pruneGroupRequests(current, liveGroupIds, tileSessions));
   }, [liveGroupIds, tileSessions]);
-  const [newChatNotice, setNewChatNotice] = useState<{ groupId: string; toast: ToastItem } | null>(null);
+  const [newChatNotice, setNewChatNotice] = useState<{
+    groupId: string;
+    toast: ToastItem;
+    capacity?: { groupCount: number; busyGroupIds: readonly string[] };
+  } | null>(null);
+  const [newChatFocus, setNewChatFocus] = useState<{ groupId: string } | null>(null);
   const dismissNewChatNotice = useCallback((toast: ToastItem) => {
     setNewChatNotice((current) => current?.toast === toast ? null : current);
   }, []);
@@ -1791,6 +1796,18 @@ export function App() {
     return true;
   }, [streaming, resolveKnownProject, activeProject, defaultWorkspaceProject, focusedSession, followProject, setActiveView, t]);
 
+  const isNewChatGroupBusy = useCallback((id: string) => {
+    const tile = chatGroupSessions.read(id);
+    return !tile?.currentSessionId || tile.streaming || workingSessions.has(tile.currentSessionId);
+  }, [chatGroupSessions, workingSessions]);
+  useEffect(() => {
+    const capacity = newChatNotice?.capacity;
+    if (!capacity) return;
+    if (chatGroups.groups.length < capacity.groupCount || capacity.busyGroupIds.some((id) => !isNewChatGroupBusy(id))) {
+      dismissNewChatNotice(newChatNotice.toast);
+    }
+  }, [chatGroups.groups, dismissNewChatNotice, isNewChatGroupBusy, newChatNotice]);
+
   const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
     if (newChatRequestRef.current) return false;
     newChatRequestRef.current = true;
@@ -1800,12 +1817,11 @@ export function App() {
       ? { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName }
       : undefined;
     const sourceId = chatGroupsRef.current.focusedId;
-    const isBusy = (tile: ReturnType<typeof chatGroupSessions.read>) =>
-      !tile?.currentSessionId || tile.streaming || workingSessions.has(tile.currentSessionId);
     const showRefusal = (error: string, retry?: () => void) => {
       const capacity = error === "chat-group-limit-reached";
-      const allBusy = chatGroupsRef.current.groups.length === MAX_CHAT_GROUPS
-        && chatGroupsRef.current.groups.every(({ id }) => isBusy(chatGroupSessions.read(id)));
+      const groups = chatGroupsRef.current.groups;
+      const busyGroupIds = groups.map(({ id }) => id).filter(isNewChatGroupBusy);
+      const allBusy = groups.length === MAX_CHAT_GROUPS && busyGroupIds.length === MAX_CHAT_GROUPS;
       const message = capacity
         ? t(allBusy ? "app.newChatAllSlotsBusy" : "app.newChatSlotsUnavailable", { count: MAX_CHAT_GROUPS })
         : retry
@@ -1815,7 +1831,10 @@ export function App() {
         id: "new-chat-refusal", message, severity: capacity ? "warning" : "error", expiresAt: Infinity,
         ...(retry ? { action: { label: t("app.newChatRetryVerification"), run: retry } } : {}),
       };
-      setNewChatNotice({ groupId: sourceId, toast });
+      setNewChatNotice({
+        groupId: sourceId, toast,
+        ...(capacity ? { capacity: { groupCount: groups.length, busyGroupIds } } : {}),
+      });
       statusPushToast({ severity: toast.severity, message });
     };
     const reveal = (id: string) => {
@@ -1825,20 +1844,19 @@ export function App() {
       groups.focus(id);
       followProject(nextProject?.projectRoot);
       setNewChatNotice(null);
+      setNewChatFocus({ groupId: id });
     };
     const openBeside = async () => {
       const groups = chatGroupsRef.current;
       if (groups.focusedId !== sourceId) return false;
       setNewChatDeparture(sourceId);
-      const reusable = groups.groups.filter(({ id }) => {
-        const tile = chatGroupSessions.read(id);
-        return id !== sourceId && !isBusy(tile) && tile?.hasUnsentInput?.(true) === false;
-      });
-      const tryReuse = (id: string) => chatGroupSessions.read(id)?.startNewChat(projectPayload, opening, {
-        reuse: true, onRefused: showRefusal, onVerified: () => reveal(id),
+      const reusable = groups.groups.filter(({ id }) =>
+        id !== sourceId && !isNewChatGroupBusy(id) && chatGroupSessions.read(id)?.hasUnsentInput?.(true) === false,
+      );
+      const spare = reusable.find((group) => group.hidden) ?? reusable[0];
+      if (spare) return chatGroupSessions.read(spare.id)?.startNewChat(projectPayload, opening, {
+        reuse: true, onRefused: showRefusal, onVerified: () => reveal(spare.id),
       }) ?? false;
-      const hiddenSpare = reusable.find((group) => group.hidden);
-      if (hiddenSpare) return tryReuse(hiddenSpare.id);
       const createGroup = async (id: string): Promise<boolean | "capacity"> => {
         const groupApi = chatGroupApi(api, id);
         const isPrimary = id === MAIN_CHAT_GROUP_ID;
@@ -1861,6 +1879,7 @@ export function App() {
             if (!revealed) return "capacity";
             setCreatedChats((existing) => new Map(existing).set(id, { history, opening }));
             followProject(nextProject?.projectRoot);
+            setNewChatFocus({ groupId: id });
             void refreshSessions();
             return true;
           }
@@ -1882,15 +1901,13 @@ export function App() {
           if (restored !== "capacity") return restored;
         }
       }
-      const spare = reusable[0];
-      if (spare) return tryReuse(spare.id);
       showRefusal("chat-group-limit-reached");
       return false;
     };
 
     try {
       const focused = chatGroupSessions.read(sourceId);
-      if (!focused || isBusy(focused) || focused.hasUnsentInput?.(false)) return await openBeside();
+      if (!focused || isNewChatGroupBusy(sourceId) || focused.hasUnsentInput?.(false)) return await openBeside();
       return await focused.startNewChat(projectPayload, opening, {
         onBusy: openBeside, onRefused: showRefusal, onVerified: () => reveal(sourceId),
       });
@@ -1899,8 +1916,8 @@ export function App() {
       setNewChatDeparture(null);
     }
   }, [
-    activeProject, api, chatGroupSessions, defaultWorkspaceProject, followProject, refreshSessions,
-    releaseChatGroupLoop, resolveKnownProject, statusPushToast, t, workingSessions,
+    activeProject, api, chatGroupSessions, defaultWorkspaceProject, followProject, isNewChatGroupBusy, refreshSessions,
+    releaseChatGroupLoop, resolveKnownProject, statusPushToast, t,
   ]);
   handleNewChatRef.current = handleNewChat;
 
@@ -2971,6 +2988,7 @@ export function App() {
                                     paneHidden={group.hidden}
                                     createdChat={createdChats.get(group.id)}
                                     newChatDeparturePending={newChatDeparture === group.id}
+                                    newChatFocusRequest={newChatFocus?.groupId === group.id && chatGroups.focusedId === group.id ? newChatFocus : undefined}
                                     newChatNotice={newChatNotice?.groupId === group.id ? {
                                       visibleToast: newChatNotice.toast, onToastDismiss: dismissNewChatNotice,
                                     } : undefined}

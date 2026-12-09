@@ -219,7 +219,7 @@ export function NoticeToast({
     >
       <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${SEVERITY_DOT[toast.severity]}`} aria-hidden="true" />
       {wrap ? (
-        <span className="min-w-0 flex-1 break-words text-left [overflow-wrap:anywhere]" data-testid="status-toast-message">{toast.message}</span>
+        <span className="min-w-0 flex-1 break-keep text-left [overflow-wrap:anywhere]" data-testid="status-toast-message">{toast.message}</span>
       ) : (
         <TruncatedText text={toast.message} className={`flex-1 text-left`} data-testid="status-toast-message" />
       )}

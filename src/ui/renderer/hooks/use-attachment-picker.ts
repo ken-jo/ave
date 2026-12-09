@@ -17,6 +17,7 @@ import type { SubscriptionImageAttachmentLimits } from "../../../shared/subscrip
 
 export interface UseAttachmentPickerParams {
   attachmentNCounter: { current: number };
+  pendingAttachments?: RefObject<number>;
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
   composerRef: RefObject<ComposerHandle | null>;
@@ -113,6 +114,7 @@ function readCommittedAttachments(
  */
 export function useAttachmentPicker({
   attachmentNCounter,
+  pendingAttachments,
   setAttachments,
   setQuestion,
   onAttachmentUnavailable,
@@ -128,6 +130,15 @@ export function useAttachmentPicker({
   capabilityRef.current.imagesEnabled = imagesEnabled;
   capabilityRef.current.filesEnabled = filesEnabled;
   capabilityRef.current.imageAttachmentLimits = imageAttachmentLimits;
+
+  const trackStaging = useCallback(async <T,>(stage: () => Promise<T>): Promise<T> => {
+    if (pendingAttachments) pendingAttachments.current += 1;
+    try {
+      return await stage();
+    } finally {
+      if (pendingAttachments) pendingAttachments.current -= 1;
+    }
+  }, [pendingAttachments]);
 
   // Native attach uses window.ave, not aveApi; picker and drop share authorization, capability checks, commit-time caps and
   // atomic marker insertion.
@@ -310,7 +321,7 @@ export function useAttachmentPicker({
     return accepted.length > 0;
   }, [attachmentNCounter, composerRef, onAttachmentRejected, onAttachmentUnavailable, onImageAttachmentLimitExceeded, setAttachments, setQuestion]);
 
-  const attachImage = useCallback(async (base64: string, canCommit?: () => boolean): Promise<boolean> => {
+  const attachImage = useCallback((base64: string, canCommit?: () => boolean) => trackStaging(async () => {
     if (!capabilityRef.current.imagesEnabled) {
       onAttachmentUnavailable?.();
       return false;
@@ -319,15 +330,15 @@ export function useAttachmentPicker({
     if (!saved.ok || !saved.path) return false;
     // A capture that is not attached is released, and so deleted, by commitFiles like any other unattached file.
     return commitFiles([{ path: saved.path, name: "capture.png", ext: ".png", bytes: saved.bytes ?? 0, isImage: true }], [], canCommit);
-  }, [commitFiles, onAttachmentUnavailable]);
+  }), [commitFiles, onAttachmentUnavailable, trackStaging]);
 
-  const handleAttach = useCallback(async () => {
+  const handleAttach = useCallback(() => trackStaging(async () => {
     const result = await window.ave.attach.openFile();
     if (result.canceled) return;
     await commitFiles(result.files, result.rejected);
-  }, [commitFiles]);
+  }), [commitFiles, trackStaging]);
 
-  const handleDropFiles = useCallback(async (files: FileList | readonly File[]) => {
+  const handleDropFiles = useCallback((files: FileList | readonly File[]) => trackStaging(async () => {
     // An array, never the FileList: the bridge to the preload carries an array of File objects intact, and hands over a
     // FileList as an object with no files in it, which registers nothing.
     const dropped = Array.from(files);
@@ -363,7 +374,7 @@ export function useAttachmentPicker({
       ...refusedAtRegister,
       ...withoutPath.map((name) => ({ name, reason: "no-file-path" as const })),
     ]);
-  }, [commitFiles, composerRef, onAttachmentRejected]);
+  }), [commitFiles, composerRef, onAttachmentRejected, trackStaging]);
 
   const attachPastedText = useCallback((rawText: string): boolean => {
     const { text, clipped } = clipPastedText(rawText);

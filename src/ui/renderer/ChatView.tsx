@@ -92,6 +92,8 @@ export interface ChatViewProps {
   acceptsPendingDraft?: boolean;
   queueStore?: import("./state/message-queue-store.js").MessageQueueStore;
   newChatNotice?: React.ComponentProps<typeof ChatComposerDock>["newChatNotice"];
+  newChatFocusRequest?: object;
+  pendingAttachments?: React.RefObject<number>;
   appDraftSuggestion?: AppDraftBannerProps;
   onAsk: (
     q: string,
@@ -177,7 +179,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, queueStore, newChatNotice, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, queueHeld, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, queueStore, newChatNotice, newChatFocusRequest, pendingAttachments, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, queueHeld, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -480,6 +482,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   // Text offered from outside the composer (the project home's continue-chat start) puts the caret here, whether it landed or
   // the user's own draft was kept; once, as above.
   useFocusOnce(composerFocusRequest, () => composerRef.current?.focus());
+  useFocusOnce(hidden || sessionChangePending ? null : newChatFocusRequest ?? null, () => composerRef.current?.focus());
 
   // Single-click reuses an ephemeral preview; double-click pins a durable tab.
   const routeActivity = useCallback((target: string, web: boolean, mode: "ephemeral" | "pinned") => {
@@ -736,6 +739,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   }, [onAttachmentWarning]);
   const { handleAttach, handleDropFiles, attachPastedText, attachImage } = useAttachmentPicker({
     attachmentNCounter,
+    pendingAttachments,
     setAttachments,
     setQuestion,
     composerRef,

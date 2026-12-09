@@ -355,6 +355,28 @@ describe("RequestAnchor and rationale provenance host wiring", () => {
     settle.mockRestore();
   });
 
+  it("clears rationale state when discarding a loop whose shell cleanup is unproven", async () => {
+    const closeRationaleSession = vi.fn();
+    const { loop } = makeHarness([], false, closeRationaleSession);
+    const sessionId = loop.getSessionId();
+    const settle = vi.spyOn(backgroundShellManager, "settleSessionCleanup")
+      .mockResolvedValueOnce({
+        sessionId,
+        state: "cleanup-unproven",
+        requested: 1,
+        settled: 1,
+        pending: 0,
+        cleanupUnproven: 1,
+        outcomes: [],
+      });
+    try {
+      await expect(loop.cleanupSession()).rejects.toThrow("workload-broker:session-cleanup-unproven");
+      expect(closeRationaleSession).toHaveBeenCalledWith(sessionId);
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
   // Replay folds resource parts into text; derive taint from that material so retries retain file-content trust.
   it("keeps file-content taint when a resource fence arrives folded into the turn text", async () => {
     const folded = [

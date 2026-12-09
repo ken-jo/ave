@@ -670,15 +670,18 @@ export class ConversationLoop {
     const cleanup = async (ownedLease: SessionTransitionLease): Promise<void> => {
       this.assertSessionTransitionLease(ownedLease);
       disposeSessionFileReads(ownedLease.sessionId);
-      const report = await endShellSession(ownedLease.sessionId);
-      this.assertSessionTransitionLease(ownedLease);
-      if (report?.state === "cleanup-unproven") {
-        throw new Error("workload-broker:session-cleanup-unproven");
+      try {
+        const report = await endShellSession(ownedLease.sessionId);
+        if (report?.state === "cleanup-unproven") {
+          throw new Error("workload-broker:session-cleanup-unproven");
+        }
+      } finally {
+        this.assertSessionTransitionLease(ownedLease);
+        this.deps.closeRationaleSession?.(ownedLease.sessionId);
+        this.deps.permissionManager?.clearUserOwnedSurfaceChoices?.(ownedLease.sessionId);
+        this.deps.pluginRuntime?.clearSessionActivated?.(ownedLease.sessionId);
+        updateApprovalSurface({ kind: "release", sessionId: ownedLease.sessionId });
       }
-      this.deps.closeRationaleSession?.(ownedLease.sessionId);
-      this.deps.permissionManager?.clearUserOwnedSurfaceChoices?.(ownedLease.sessionId);
-      this.deps.pluginRuntime?.clearSessionActivated?.(ownedLease.sessionId);
-      updateApprovalSurface({ kind: "release", sessionId: ownedLease.sessionId });
     };
     if (lease !== undefined) return cleanup(lease);
     return this.runSessionTransition("session-cleanup", cleanup);

@@ -1,6 +1,7 @@
 // Pin composer and queue structure from docs/blueprints/composer-redesign-message-queue.md.
 // Queue delivery uses a loopback provider so both turns finish without live credentials.
 import { test, expect, type ElectronFixtures } from './fixtures.js';
+import type { Locator } from "@playwright/test";
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -289,23 +290,37 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       await expect(busy.getByTestId("composer-cancel-button")).toHaveCount(0);
     });
 
-    await test.step("New Chat shows the limit in the focused composer while all slots are busy", async () => {
+    await test.step("New Chat keeps running conversations visible before reaching the limit", async () => {
       const tiles = mainWindow.locator('[data-testid^="pane-cell:"]');
-      for (const row of [1, 0]) {
-        await tiles.nth(row).getByTestId("pane-split").click();
-        await mainWindow.getByTestId("pane-split-column").click();
-      }
-      await expect(tiles).toHaveCount(4);
+      const newChat = mainWindow.getByTestId("sidebar-new-chat");
+      const runningTiles: Locator[] = [];
+      let pane = tiles.first();
       for (let slot = 0; slot < 4; slot += 1) {
-        const pane = tiles.nth(slot);
+        if (slot === 1) pane = tiles.nth(1);
+        if (slot >= 2) {
+          await newChat.click();
+          await expect(tiles).toHaveCount(slot + 1);
+          for (const runningTile of runningTiles) {
+            await expect(runningTile.getByTestId("composer-cancel-button")).toBeVisible();
+            await expect.poll(async () => {
+              const rect = await runningTile.boundingBox();
+              return (rect?.width ?? 0) > 0 && (rect?.height ?? 0) > 0;
+            }).toBe(true);
+          }
+          pane = tiles.filter({ has: mainWindow.locator('[data-testid="pane"][data-focused="true"]') });
+          await expect(pane.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea))).toBeFocused();
+        }
         const input = pane.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
         await input.fill(`${capacityPromptPrefix}${slot + 1}`);
         await input.press("Enter");
         await expect(pane.getByTestId("composer-cancel-button")).toBeVisible();
+        const cellId = await pane.getAttribute("data-testid");
+        if (!cellId) throw new Error("The running pane has no group id");
+        runningTiles.push(mainWindow.getByTestId(cellId));
       }
       await expect.poll(() => capacityTurns.size).toBe(4);
-      const focused = tiles.nth(3);
-      await mainWindow.getByTestId("sidebar-new-chat").click();
+      const focused = pane;
+      await newChat.click();
       const notice = focused.getByTestId("status-toast");
       await expect(notice).toBeVisible();
       await expect(notice).toContainText(t("app.newChatAllSlotsBusy", { count: 4 }));
@@ -313,6 +328,12 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       await expect(focused.getByTestId("composer-cancel-button")).toBeVisible();
       await notice.getByTestId("status-toast-dismiss").click();
       await expect(notice).toHaveCount(0);
+      await expect(focused.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea))).toBeFocused();
+      await newChat.click();
+      await expect(notice).toBeVisible();
+      capacityTurns.get(`${capacityPromptPrefix}1`)?.();
+      await expect(notice).toHaveCount(0);
+      capacityTurns.delete(`${capacityPromptPrefix}1`);
       for (const completeTurn of capacityTurns.values()) completeTurn();
       await expect(mainWindow.getByTestId("composer-cancel-button")).toHaveCount(0);
     });

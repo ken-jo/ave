@@ -301,7 +301,9 @@ export async function wireConversation(
     }
   };
   ctx.trackChatGroupRetirement = (id, completion) => {
-    const tracked = completion.catch(() => undefined).finally(() => {
+    const tracked = completion.catch((error: unknown) => {
+      log.warn({ err: error, chatGroupId: id }, "chat group retirement failed");
+    }).finally(() => {
       if (retiringGroups.get(id) === tracked) retiringGroups.delete(id);
     });
     retiringGroups.set(id, tracked);

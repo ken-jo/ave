@@ -1308,6 +1308,7 @@ describe("ChatView", () => {
 
   it.each([
     { busyCount: 1, maximized: true },
+    { busyCount: 1, maximized: false },
     { busyCount: 3, maximized: true },
     { busyCount: 3, maximized: false },
   ])("opens an empty chat and sends with $busyCount busy chats (maximized: $maximized)", async ({ busyCount, maximized }) => {
@@ -1338,6 +1339,7 @@ describe("ChatView", () => {
 
     await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
 
+    expect(within(container).getAllByTestId(/^pane-cell:/)).toHaveLength(busyCount + 1);
     expect(idle.element).toBeVisible();
     const fresh = within(idle.element);
     expect(fresh.getByTestId("pane")).toHaveAttribute("data-focused", "true");
@@ -1370,6 +1372,7 @@ describe("ChatView", () => {
     expect(api.chatNew).toHaveBeenCalledOnce();
     expect(freshGroup.chatNew).toHaveBeenCalledOnce();
     const fresh = within(within(container).getByTestId("pane-cell:group-2"));
+    await waitFor(() => expect(fresh.getByTestId(TEST_IDS.composerTextarea)).toHaveFocus());
     fireEvent.change(fresh.getByTestId(TEST_IDS.composerTextarea), { target: { value: "New session question" } });
     await act(async () => { fireEvent.click(fresh.getByTestId("composer-send-button")); });
     expect(freshGroup.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "session-group-2" });
@@ -1396,17 +1399,50 @@ describe("ChatView", () => {
 
     await act(async () => { history.resolve({ sessionId: "fresh-draft-session", messages: [] }); });
     expect(textarea).toHaveValue(draft);
+    await waitFor(() => expect(textarea).toHaveFocus());
     await act(async () => { fireEvent.click(chat.getByTestId("composer-send-button")); });
     expect(api.chatSend).toHaveBeenCalledOnce();
     expect(api.chatSend.mock.lastCall?.[0]).toBe(draft);
     expect(api.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "fresh-draft-session" });
   });
 
-  it("retries confirmation without creating another chat when live history remains stale", async () => {
+  it("keeps a file dropped before New Chat while the drop settles during verification", async () => {
     const { container, api } = await renderApp({ hasApiKey: true });
     const chat = within(container);
+    const file = { path: "/tmp/review-notes.txt", name: "review-notes.txt", ext: ".txt", bytes: 8, isImage: false };
+    const redemption = deferred<{ ok: true; files: typeof file[] }>();
+    const attach = {
+      redeemDrop: vi.fn(() => redemption.promise),
+      release: vi.fn(async () => ({ ok: true })),
+    };
+    Object.assign(window.ave, { attach });
+    vi.stubGlobal("aveDrop", { prepareFileDrop: vi.fn(async () => ({ ok: true, token: "review-token", rejected: [] })) });
+    await waitFor(() => expect(chat.getByTestId("iab-attach-button")).toBeEnabled());
+    const primary = within(chat.getByTestId("pane-cell:main"));
+    const textarea = primary.getByTestId(TEST_IDS.composerTextarea);
+    await act(async () => { fireEvent.paste(textarea, { clipboardData: { files: [new File(["notes"], file.name)], items: [], getData: () => "" } }); });
+    expect(attach.redeemDrop).toHaveBeenCalledOnce();
+    const history = deferred<{ sessionId: string; messages: [] }>();
+    api.chatGetHistory.mockReturnValueOnce(history.promise);
+    const freshGroup = api.chatGroup("group-2");
+    freshGroup.chatGetHistory.mockReturnValueOnce(history.promise);
+    await act(async () => { fireEvent.click(chat.getByTestId("sidebar-new-chat")); });
+    await act(async () => { redemption.resolve({ ok: true, files: [file] }); });
+    expect(primary.getByTestId("attachment-chip")).toBeVisible();
+    await act(async () => { history.resolve({ sessionId: "fresh-after-pending-file", messages: [] }); });
+    expect(primary.getByTestId("attachment-chip")).toBeVisible();
+    expect(attach.release).not.toHaveBeenCalledWith([file.path]);
+    expect(chat.getByTestId("pane-cell:group-2")).toBeVisible();
+  });
+
+  it("retries confirmation without creating another chat when live history remains stale", async () => {
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Original conversation" }] },
+    });
+    const chat = within(container);
+    await chat.findByText("Original conversation");
     const launcher = chat.getByTestId("sidebar-new-chat");
-    await waitFor(() => expect(launcher).toBeEnabled());
     await act(async () => { fireEvent.click(launcher); });
     expect(chat.getByTestId("status-toast-message")).toHaveTextContent(t("app.newChatVerificationFailed"));
     const textarea = chat.getByTestId(TEST_IDS.composerTextarea);
@@ -1423,9 +1459,13 @@ describe("ChatView", () => {
   });
 
   it("keeps New Chat usable across completed turns, refuses four busy panes visibly and recovers", async () => {
-    const { container, api, emitChatStream } = await renderApp({ hasApiKey: true });
-    const launcher = within(container).getByTestId("sidebar-new-chat");
-    await waitFor(() => expect(launcher).toBeEnabled());
+    const { container, api, emitChatStream } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Original conversation" }] },
+    });
+    const app = within(container);
+    await app.findByText("Original conversation");
+    const launcher = app.getByTestId("sidebar-new-chat");
     const launch = async () => { await act(async () => { fireEvent.click(launcher); }); };
     const send = async (pane: HTMLElement, input: string) => {
       const composer = within(pane);
@@ -1470,9 +1510,13 @@ describe("ChatView", () => {
     expect(api.chatNew).toHaveBeenCalledTimes(calls);
     await act(async () => { fireEvent.click(current.getByTestId("status-toast-dismiss")); });
     expect(current.queryByTestId("status-toast")).toBeNull();
+    expect(current.getByTestId(TEST_IDS.composerTextarea)).toHaveFocus();
 
+    await launch();
+    expect(current.getByTestId("status-toast")).toBeVisible();
     await act(async () => { held.resolve({ ok: true }); });
     await finishTurns();
+    expect(current.queryByTestId("status-toast")).toBeNull();
     api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-after-all-turns", messages: [] });
     await launch();
     await send(idle.element, "Send after capacity recovers");

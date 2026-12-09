@@ -806,14 +806,26 @@ export function useChatGroups(canvasElement: HTMLElement | null) {
   ): boolean => {
     if (conversationIds.size >= MAX_CHAT_GROUPS || countLeaves(tree) >= MAX_PANES) return false;
     if (!leafIds(tree).includes(besideGroupId)) return false;
-    setTree((current) => splitLeaf(current, besideGroupId, "right", id));
+    let target: { groupId: string; axis: PaneSplitAxis } | undefined;
+    if (!isSingleTile && maximizedId === null) {
+      const otherTiles = layoutBoxes(tree)
+        .filter((box) => box.chatGroupId !== besideGroupId)
+        .sort((a, b) => b.width * b.height - a.width * a.height);
+      for (const groupId of [besideGroupId, ...otherTiles.map((box) => box.chatGroupId)]) {
+        const axis = (["row", "column"] as const).find((axis) => splitFits(groupId, axis, canvasSize));
+        if (axis) {
+          target = { groupId, axis };
+          break;
+        }
+      }
+    }
+    const splitGroupId = target?.groupId ?? besideGroupId;
+    const edge = SPLIT_EDGE[target?.axis ?? "row"];
+    setTree((current) => splitLeaf(current, splitGroupId, edge, id));
     setContentById((current) => ({ ...current, [id]: PANE_HOME }));
     setConversationIds((current) => new Set(current).add(id));
     setFocusedId(id);
-    if (!isSingleTile) {
-      const fits = splitFits(besideGroupId, "row", canvasSize);
-      setMaximizedId(maximizedId !== null || !fits ? id : null);
-    }
+    if (!isSingleTile) setMaximizedId(target ? null : id);
     return true;
   }, [conversationIds, tree, isSingleTile, maximizedId, splitFits]);
 

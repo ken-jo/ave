@@ -770,7 +770,6 @@ export function registerChatHandlers(deps: IpcDeps): void {
     }
     const loop = isMain ? conversationLoop : deps.resolveChatGroupLoop!(chatGroupId);
     const groupDeps: IpcDeps = isMain ? deps : { ...deps, conversationLoop: loop, chatGroupId };
-    if (!isMain) watchRendererLifetime(owner);
     // Only the primary group receives the runtime shared with external transports.
     const surfaceRuntime = isMain
       ? deps.conversationSurfaceRuntime ?? createConversationSurfaceRuntime()
@@ -872,6 +871,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (closedGroups.get(event.sender)?.has(id) && !groupContexts.has(scopedGroupKey(owner, id))) {
       throw new Error("chat-group-closed");
     }
+    if (owner || id !== MAIN_CHAT_GROUP_ID) watchRendererLifetime(event.sender, owner);
     return chatGroupContext(id, owner);
   };
 
@@ -898,20 +898,18 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const context = groupContexts.get(id);
     if (!context) return false;
     const admission = context.surfaceRuntime.activity.beginSessionTransitionAdmission();
-    if (admission === null) throw new Error("conversation-activity:session-transition-in-progress");
     try {
-      await quiesce(context, reason, admission.owner);
-      return await context.loop.runSessionTransition("chat-group-release", async (lease) => {
-        await context.loop.cleanupSession(lease);
-        context.unsubscribeStream();
-        updateApprovalSurface({ kind: "release", sessionId: context.loop.getSessionId() });
-        groupContexts.delete(id);
-        context.releasePublication?.();
-        deps.releaseChatGroupLoop?.(id);
-        return true;
-      });
+      await quiesce(context, reason, admission?.owner);
+      if (admission === null) throw new Error("conversation-activity:session-transition-in-progress");
+      await context.loop.runSessionTransition("chat-group-release", (lease) => context.loop.cleanupSession(lease));
+      return true;
     } finally {
-      admission.release();
+      context.unsubscribeStream();
+      updateApprovalSurface({ kind: "release", sessionId: context.loop.getSessionId() });
+      groupContexts.delete(id);
+      context.releasePublication?.();
+      deps.releaseChatGroupLoop?.(id);
+      admission?.release();
     }
   };
 
@@ -926,9 +924,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
 
   // Document replacement releases non-primary groups before the renderer reuses its tile ids.
   const watchedRenderers = new WeakSet<object>();
-  const watchRendererLifetime = (owner: WebContents | null): void => {
-    const contents = owner ?? groupTargetContents(null);
-    if (!contents || watchedRenderers.has(contents)) return;
+  const watchRendererLifetime = (contents: WebContents, owner: WebContents | null): void => {
+    if (watchedRenderers.has(contents)) return;
     watchedRenderers.add(contents);
     // Release only this renderer's groups; the primary loop remains alive.
     const releaseAll = (reason: string) => {
@@ -956,7 +953,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (!admitHostRendererSender(e, CHANNELS.chat.groupRelease)) return UNAUTHORIZED_FRAME;
     if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.groupRelease); return UNAUTHORIZED_FRAME; }
     if (typeof chatGroupId !== "string" || !chatGroupId.trim()) return { ok: false, error: "chat-group-required" };
-    const id = scopedGroupKey(ownerOf(e.sender), chatGroupId.trim());
+    const owner = ownerOf(e.sender);
+    const rendererId = chatGroupId.trim();
+    const id = scopedGroupKey(owner, rendererId);
     if (id === MAIN_CHAT_GROUP_ID) {
       // Keep the primary loop and stream subscription for resume, restore, and session-list consumers.
       const admission = mainGroup.surfaceRuntime.activity.beginSessionTransitionAdmission();
@@ -974,8 +973,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
       }
     }
     // An in-flight effect from a removed tile must not allocate its loop again after cleanup.
+    watchRendererLifetime(e.sender, owner);
     const closed = closedGroups.get(e.sender) ?? new Set<string>();
-    closed.add(chatGroupId.trim());
+    closed.add(rendererId);
     closedGroups.set(e.sender, closed);
     return { ok: true, released: await releaseGroup(id, "tile closed") };
   });

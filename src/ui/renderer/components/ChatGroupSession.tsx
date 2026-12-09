@@ -192,6 +192,7 @@ export interface ChatGroupSessionProps {
   createdChat?: CreatedChat;
   newChatDeparturePending?: boolean;
   newChatNotice?: React.ComponentProps<typeof ChatView>["newChatNotice"];
+  newChatFocusRequest?: object;
   revealMessage?: ChatMessageRevealRequest | null;
   onMessageRevealHandled?: (nonce: number) => void;
   chatGroupId: string;
@@ -256,7 +257,7 @@ export interface ChatGroupSessionProps {
  */
 export function ChatGroupSession({
   chatGroupId, api: windowApi, registry, env, children, panelOpen, focused, hidden,
-  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
+  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, newChatFocusRequest, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
 }: ChatGroupSessionProps) {
   const { t } = useTranslation();
 
@@ -380,6 +381,7 @@ export function ChatGroupSession({
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [queueStore] = useState(() => new MessageQueueStore());
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const pendingAttachments = useRef(0);
   const attachmentNCounter = useRef(0);
 
   // Forward-ref cycle bridge — the TILE owns this ref: use-send-message writes
@@ -754,7 +756,7 @@ export function ChatGroupSession({
       setAcceptsPendingDraft(false);
     }
   }, [sessionChangePending]);
-  const hasUnsentInput = useCallback((includeDraft: boolean) => attachments.length > 0 || queueStore.size() > 0
+  const hasUnsentInput = useCallback((includeDraft: boolean) => pendingAttachments.current > 0 || attachments.length > 0 || queueStore.size() > 0
     || (includeDraft && !isComposerDraftEmpty(composerDraftRef.current)), [attachments, queueStore, composerDraftRef]);
   const startNewChat = useCallback(
     async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, options?: NewChatOptions) => {
@@ -1193,6 +1195,8 @@ export function ChatGroupSession({
         acceptsPendingDraft={acceptsPendingDraft && !newChatDeparturePending}
         queueStore={queueStore}
         newChatNotice={newChatNotice}
+        newChatFocusRequest={newChatFocusRequest}
+        pendingAttachments={pendingAttachments}
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}
         onMessageRevealHandled={onMessageRevealHandled}
