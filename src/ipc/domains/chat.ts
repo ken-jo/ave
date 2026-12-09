@@ -1160,22 +1160,26 @@ export function registerChatHandlers(deps: IpcDeps): void {
   ipcMain.handle(CHANNELS.chat.send, async (e, payload: unknown, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.send)) return UNAUTHORIZED_FRAME;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.send);
+    const { activity } = group.surfaceRuntime;
     // Abort inside the interrupt send so a separate round-trip cannot expire keyboard activation.
+    let admission: ReturnType<typeof activity.beginTurnHandoff> = null;
     let interrupted = false;
-    if (isInterruptSend(payload)) {
-      // Validate keyboard authority and payload before interrupting the running turn.
-      const admitted = parseChatSendPayload(payload);
-      if (admitted.ok && admitted.payload.expectedSessionId !== undefined
-        && admitted.payload.expectedSessionId !== group.loop.getSessionId()) {
-        return { ok: false, error: "session-mismatch" };
-      }
-      if (admitted.ok && admitted.payload.userActivation === true
-        && (admitted.payload.inputOrigin === "user-keyboard" || admitted.payload.inputOrigin === "app-emitted")) {
-        await interruptActiveTurn(group);
-        interrupted = true;
-      }
-    }
     try {
+      if (isInterruptSend(payload)) {
+        // Validate keyboard authority and payload before interrupting the running turn.
+        const admitted = parseChatSendPayload(payload);
+        if (admitted.ok && admitted.payload.expectedSessionId !== undefined
+          && admitted.payload.expectedSessionId !== group.loop.getSessionId()) {
+          return { ok: false, error: "session-mismatch" };
+        }
+        if (admitted.ok && admitted.payload.userActivation === true
+          && (admitted.payload.inputOrigin === "user-keyboard" || admitted.payload.inputOrigin === "app-emitted")) {
+          admission = activity.beginTurnHandoff();
+          if (!admission) return { error: STREAMING_ACTIVE };
+          await interruptActiveTurn(group);
+          interrupted = true;
+        }
+      }
       const send = () => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload });
       const claimed = (payload as { skillMemoryOwnerInput?: unknown } | null)?.skillMemoryOwnerInput === true;
       const admitted = claimed ? parseChatSendPayload(payload) : undefined;
@@ -1183,13 +1187,16 @@ export function registerChatHandlers(deps: IpcDeps): void {
         && isAttendedSkillMemoryOwner(e) && securitySettingsGestures.consume(e.sender, {
           channel: CHANNELS.chat.send, payload: admitted.payload.input,
         }) !== null;
-      const result = await (verifiedInput ? runWithSkillMemoryOwnerInput(admitted.payload.input, send) : send());
+      const start = () => verifiedInput ? runWithSkillMemoryOwnerInput(admitted.payload.input, send) : send();
+      const result = await (admission ? admission.handoff(start) : start());
       return interrupted ? flagInterruptedRefusal(result) : result;
     } catch (error) {
       if (error instanceof Error && error.message === STREAMING_ACTIVE) {
         return { error: STREAMING_ACTIVE, ...(interrupted ? { interrupted: true } : {}) };
       }
       throw error;
+    } finally {
+      admission?.release();
     }
   });
 

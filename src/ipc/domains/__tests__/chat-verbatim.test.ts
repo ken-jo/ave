@@ -2847,6 +2847,45 @@ describe("host input queue through the main chat adapter", () => {
     off();
   });
 
+  it("gives a manual attachment interrupt priority over automatic queue drain during settlement", async () => {
+    const ack = deferred<number>();
+    const interrupt = deferred<typeof clean>();
+    const acknowledgeParentMailbox = vi.fn(async () => 0).mockReturnValueOnce(ack.promise);
+    const childReport = { id: "child-report", formattedText: "finished", approvalLabel: "Child" };
+    const runner = {
+      peekParentMailbox: vi.fn<() => Promise<(typeof childReport)[]>>()
+        .mockResolvedValue([]).mockResolvedValueOnce([childReport]),
+      acknowledgeParentMailbox,
+    };
+    const f = await fixture({ getSubAgentRunner: () => runner });
+    f.loop.runTurn.mockImplementation(async (input: string) =>
+      input === "urgent image" ? interrupt.promise : clean);
+    const first = f.send("first");
+    try {
+      await vi.waitFor(() => expect(acknowledgeParentMailbox).toHaveBeenCalledOnce());
+      expect(f.add("queued earlier")).toMatchObject({ ok: true });
+      const urgent = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.send, {
+        input: "urgent image", interrupt: true, inputOrigin: "user-keyboard", userActivation: true,
+        expectedSessionId: f.loop.getSessionId(),
+        attachments: [{ type: "image", image: "data:image/png;base64,aW1hZ2U=", mimeType: "image/png" }],
+      }, "main");
+      await vi.waitFor(() => expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce());
+      ack.resolve(1);
+      await first;
+      await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["first", "urgent image"]));
+      expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "queued earlier", delivery: { state: "pending" } }]);
+      interrupt.resolve(clean);
+      await expect(urgent).resolves.toMatchObject({ text: "answer" });
+      await vi.waitFor(() => expect(f.readQueue()).toMatchObject({ running: false, snapshot: { rows: [] } }));
+      expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["first", "urgent image", "queued earlier"]);
+    } finally {
+      ack.resolve(1);
+      interrupt.resolve(clean);
+      await first;
+      await f.activity.activeTurn();
+    }
+  });
+
   it("waits through hydration and releases only after the last real blocker", async () => {
     const f = await fixture();
     f.ready(false);

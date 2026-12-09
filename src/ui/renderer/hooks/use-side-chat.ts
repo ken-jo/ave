@@ -150,7 +150,7 @@ function createSideChatRuntime(retained: boolean) {
     maxStreamIdRef: runtimeRef<number>(-1),
     isStreamingRef: runtimeRef(false),
   };
-  let sessionIdentity = Symbol();
+  let attachmentOwnerToken = runtime.snapshot.draftOwnerToken;
   let paneResetPending = false;
   const update = (patch: Partial<SideChatSnapshot>) => {
     runtime.snapshot = { ...runtime.snapshot, ...patch };
@@ -166,17 +166,17 @@ function createSideChatRuntime(retained: boolean) {
       update({ entries: typeof next === "function" ? next(runtime.snapshot.entries) : next });
     },
     setIsStreaming: (isStreaming: boolean) => update({ isStreaming }),
-    // A fresh draft has a lifetime even before the host assigns it a session ID.
-    getSessionIdentity: () => paneResetPending ? undefined : sessionIdentity,
+    // First binding keeps the composer owner, including pending attachments.
+    getSessionIdentity: () => paneResetPending ? undefined : attachmentOwnerToken,
     beginPaneReset: () => {
       if (paneResetPending) return null;
-      sessionIdentity = Symbol();
+      attachmentOwnerToken = Symbol();
       paneResetPending = true;
       return () => { paneResetPending = false; };
     },
     setSessionId: (sessionId: string | null, replaceDraftOwner = true) => {
-      sessionIdentity = Symbol();
-      update(replaceDraftOwner ? { sessionId, draftOwnerToken: sessionIdentity } : { sessionId });
+      if (replaceDraftOwner) attachmentOwnerToken = Symbol();
+      update(replaceDraftOwner ? { sessionId, draftOwnerToken: attachmentOwnerToken } : { sessionId });
     },
   });
 }

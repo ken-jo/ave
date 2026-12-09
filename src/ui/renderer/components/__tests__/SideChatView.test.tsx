@@ -533,6 +533,37 @@ describe("SideChatView — the main composer's input system", () => {
     expect(release).toHaveBeenCalledExactlyOnceWith([path]);
   });
 
+  it.each(["rail", "pane"] as const)("keeps a clipboard image in flight when the first send binds the same composer (%s)", async surface => {
+    const { api, spies, acceptTurn } = makeApi();
+    const side = api.sideChat;
+    if (!side) throw new Error("Expected the side chat API");
+    side.paneHistory = vi.fn<SideChatApi["paneHistory"]>(async () => ({ ok: true, sessionId: null, messages: [] }));
+    const boundSurface = surface === "pane" ? { kind: "terminal" as const, tabId: "first-bind", name: "Terminal", detail: null, detailTitle: null } : undefined;
+    renderView(api, { hasApiKey: true }, { boundSurface });
+    await startTurn("first side message");
+    const { textarea, view } = sideComposer();
+    fireEvent.change(textarea, { target: { value: "next draft" } });
+    const file = new File(["image"], "clipboard.png", { type: "image/png" });
+    const savedImage = { ok: true, path: "/tmp/next-draft-clipboard.png", mimeType: file.type,
+      width: 1, height: 1, bytes: file.size, dataUrl: "data:image/png;base64,aW1hZ2U=" };
+    const pending = deferred<typeof savedImage>();
+    const release = vi.fn(async () => ({ ok: true }));
+    const saveClipboardImage = vi.fn(() => pending.promise);
+    Object.assign(window.ave, { attach: { ...window.ave.attach, release, saveClipboardImage } });
+    fireEvent.paste(textarea, { clipboardData: {
+      files: [file],
+      items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+    } });
+    await waitFor(() => expect(saveClipboardImage).toHaveBeenCalledOnce());
+    await acceptTurn(1);
+    await act(async () => { pending.resolve(savedImage); });
+    expect(spies.send.mock.calls.map(([text]) => text)).toEqual(["first side message"]);
+    expect(textarea.value).toContain("next draft");
+    expect(textarea.value).toContain("[Image #1]");
+    expect(view.getByTestId("attachment-chip")).toBeVisible();
+    expect(release).not.toHaveBeenCalled();
+  });
+
   it("sends an unbound composer's first message once when it acquires a session", async () => {
     const { api, spies, acceptTurn } = makeApi();
     const onSessionIdChange = vi.fn();

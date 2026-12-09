@@ -1,9 +1,10 @@
 /** All surfaces share one mutable main loop and must acquire its process-wide lease. */
 
-interface ConversationActivityTransitionLease {
+interface ConversationActivityAdmission {
   readonly owner: Promise<unknown> | null;
-  // Reopen admission only after cleanup and session commit finish.
   release(): void;
+  /** Give the caller the first opportunity to acquire the next turn. */
+  handoff<T>(start: () => T): T;
 }
 
 export interface ConversationActivityCoordinator {
@@ -18,7 +19,9 @@ export interface ConversationActivityCoordinator {
    * Transition settlement must notify idle listeners even outside a coordinator lease. */
   bindSessionTransitionGuard(guard: () => boolean, onSettled: (notify: () => void) => () => void): () => void;
   /** Close admission synchronously, capture its owner, then let the caller drain before transition. */
-  beginSessionTransitionAdmission(): ConversationActivityTransitionLease | null;
+  beginSessionTransitionAdmission(): ConversationActivityAdmission | null;
+  /** Reserve admission while the interrupted turn finishes settling. */
+  beginTurnHandoff(): ConversationActivityAdmission | null;
   /** Defer factory work until its exclusive lease is visible to re-entrant callers. */
   trackTurn<T>(factory: (signal: AbortSignal) => Promise<T>): Promise<T>;
   /** Fail admission before a command mutates state, without constructing a rejected promise. */
@@ -44,7 +47,7 @@ export function createConversationActivityCoordinator(
   let activeTurn: Promise<unknown> | null = null;
   let activeTurnController: AbortController | null = null;
   let activeMutation: Promise<unknown> | null = null;
-  let activeSessionTransitionAdmission: object | null = null;
+  let activeAdmission: object | null = null;
   let sessionTransitionGuard: (() => boolean) | null = null;
   const turnAcquiredListeners = new Set<() => void>();
   const turnSettledListeners = new Set<() => void>();
@@ -60,25 +63,53 @@ export function createConversationActivityCoordinator(
 
   const isSessionTransitioning = (): boolean => sessionTransitionGuard?.() ?? false;
 
-  const isBusy = () => activeSessionTransitionAdmission !== null
+  const isBusy = () => activeAdmission !== null
     || isSessionTransitioning()
     || activeTurn !== null
     || activeMutation !== null;
 
-  const notifyIfIdle = (): void => {
-    if (isBusy()) return;
-    if (turnSettlementPending) {
+  const publishTurnSettlement = (): void => {
+    if (!isBusy() && turnSettlementPending) {
       turnSettlementPending = false;
       // Turn completion may synchronously admit user work; background idle listeners must observe that new lease.
       notifyTurnSettled();
-      // A turn-settled listener may synchronously acquire the next turn.
-      if (isBusy()) return;
     }
+  };
+
+  const notifyIfIdle = (): void => {
+    publishTurnSettlement();
+    // A turn-settled listener may synchronously acquire the next turn.
+    if (isBusy()) return;
     for (const listener of [...admissionListeners]) {
       try { listener(); } catch { /* Admission observers cannot prevent idle notification. */ }
       if (isBusy()) return;
     }
     for (const listener of [...idleListeners]) listener();
+  };
+
+  const beginAdmission = (): ConversationActivityAdmission | null => {
+    if (activeAdmission !== null) return null;
+    const token = Object.freeze({});
+    const owner = activeTurn ?? activeMutation;
+    activeAdmission = token;
+    return Object.freeze({
+      owner,
+      release: () => {
+        if (activeAdmission !== token) return;
+        activeAdmission = null;
+        notifyIfIdle();
+      },
+      handoff: <T>(start: () => T): T => {
+        if (activeAdmission !== token) throw new Error(busyError);
+        activeAdmission = null;
+        try {
+          publishTurnSettlement();
+          return start();
+        } finally {
+          notifyIfIdle();
+        }
+      },
+    });
   };
 
   const allocateStreamId = () => {
@@ -150,19 +181,8 @@ export function createConversationActivityCoordinator(
         notifyIfIdle();
       };
     },
-    beginSessionTransitionAdmission: () => {
-      if (activeSessionTransitionAdmission !== null) return null;
-      const token = Object.freeze({});
-      const owner = activeTurn ?? activeMutation;
-      activeSessionTransitionAdmission = token;
-      return Object.freeze({
-        owner,
-        release: () => {
-          if (activeSessionTransitionAdmission === token) activeSessionTransitionAdmission = null;
-          notifyIfIdle();
-        },
-      });
-    },
+    beginSessionTransitionAdmission: beginAdmission,
+    beginTurnHandoff: () => activeMutation !== null || isSessionTransitioning() ? null : beginAdmission(),
     trackTurn,
     tryTrackTurn,
     trackMutation,
