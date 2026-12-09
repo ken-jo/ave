@@ -92,7 +92,7 @@ export interface ChatViewProps {
   acceptsPendingDraft?: boolean;
   queueStore?: import("./state/message-queue-store.js").MessageQueueStore;
   newChatNotice?: React.ComponentProps<typeof ChatComposerDock>["newChatNotice"];
-  newChatFocusRequest?: object;
+  composerRef: React.RefObject<ComposerHandle | null>;
   pendingAttachments?: React.RefObject<number>;
   appDraftSuggestion?: AppDraftBannerProps;
   onAsk: (
@@ -179,15 +179,14 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, queueStore, newChatNotice, newChatFocusRequest, pendingAttachments, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, queueHeld, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, queueStore, newChatNotice, composerRef, pendingAttachments, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, queueHeld, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
   const workflowApi = getApi();
   const debugStreamEnabled = isDebugStreamEnabled();
-  const composerRef = useRef<ComposerHandle | null>(null);
   // The conversation column is the drop target, not only the input: a file let go over the transcript is attached too.
-  const composerDropZone = useMemo(() => composerDropZoneProps(composerRef), []);
+  const composerDropZone = useMemo(() => composerDropZoneProps(composerRef), [composerRef]);
   const suggestedReplies = useSuggestedReplies();
   const suggestedRepliesActive = hasActiveSuggestedReplies(suggestedReplies);
   const readingColumnClass = "chat-reading-column mx-auto w-full max-w-(--reading-column-max)";
@@ -456,7 +455,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
         {...(retry ? { retry } : {})}
       />
     );
-  }, [userTextByMessageId, composerTextFlag, setQuestion, memoryNoticeController, onOpenMemory]);
+  }, [userTextByMessageId, composerTextFlag, setQuestion, memoryNoticeController, onOpenMemory, composerRef]);
   const renderAfterUserMessage = useCallback((messageId: string) => {
     const anchored = memoryNoticeList.filter((notice) => notice.anchorMessageId === messageId);
     return anchored.length > 0 ? renderMemoryNotices(anchored, messageId) : null;
@@ -475,14 +474,13 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const handleChooseSuggestedTask = useCallback((task: SuggestedTask) => {
     setQuestion(task.prompt);
     requestAnimationFrame(() => composerRef.current?.focus());
-  }, [setQuestion]);
+  }, [setQuestion, composerRef]);
   // A fix chat opens with its request already in the composer, so the cursor goes there for the user to add the correction, once:
   // a remount (split, maximise) does not take the caret back.
   useFocusOnce(memoryFix, () => composerRef.current?.focus());
   // Text offered from outside the composer (the project home's continue-chat start) puts the caret here, whether it landed or
   // the user's own draft was kept; once, as above.
   useFocusOnce(composerFocusRequest, () => composerRef.current?.focus());
-  useFocusOnce(hidden || sessionChangePending ? null : newChatFocusRequest ?? null, () => composerRef.current?.focus());
 
   // Single-click reuses an ephemeral preview; double-click pins a durable tab.
   const routeActivity = useCallback((target: string, web: boolean, mode: "ephemeral" | "pinned") => {

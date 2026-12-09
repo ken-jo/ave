@@ -672,6 +672,9 @@ target until its next send.
 The destination's conversation is created and verified before it is focused or
 the window follows its project. During verification, the composer cannot send.
 Text accepted by the composer during this time belongs to the new session.
+When New Chat opens beside the current conversation, a temporary text field
+holds keystrokes until the verified composer takes focus. The source composer
+stays locked through that handoff.
 A refusal keeps focus on the current conversation and appears in its composer
 dock. A failed verification of a reset can be retried without another reset.
 

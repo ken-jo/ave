@@ -2,6 +2,7 @@
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 import { deferred, focusTile, getQueueStore, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
@@ -1376,6 +1377,51 @@ describe("ChatView", () => {
     fireEvent.change(fresh.getByTestId(TEST_IDS.composerTextarea), { target: { value: "New session question" } });
     await act(async () => { fireEvent.click(fresh.getByTestId("composer-send-button")); });
     expect(freshGroup.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "session-group-2" });
+  });
+
+  it("routes typing immediately after New Chat to a new pane beside a busy conversation", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });
+    const app = within(container);
+    const sourcePane = app.getByTestId("pane-cell:main");
+    const source = within(sourcePane);
+    const sourceInput = source.getByTestId(TEST_IDS.composerTextarea);
+    const launcher = app.getByTestId("sidebar-new-chat");
+    const user = userEvent.setup();
+    const held = deferred<{ ok: true }>();
+    api.chatSend.mockReturnValueOnce(held.promise);
+    await submitChatMessage(sourcePane, "Keep the source turn running");
+    await source.findByTestId("composer-cancel-button");
+    await submitChatMessage(sourcePane, "Already queued in the source");
+    const sourceQueue = getQueueStore();
+    if (!sourceQueue) throw new Error("Primary queue missing");
+    expect(sourceQueue.size()).toBe(1);
+
+    const history = deferred<{ sessionId: string; messages: [] }>();
+    const freshGroup = api.chatGroup("group-2");
+    freshGroup.chatNew.mockResolvedValue({ ok: true });
+    freshGroup.chatGetHistory.mockReturnValueOnce(history.promise);
+
+    const draft = "Only for the new chat";
+    launcher.focus();
+    fireEvent.click(launcher);
+    await user.keyboard(`${draft}{Enter}`);
+    expect(app.queryByTestId("pane-cell:group-2")).toBeNull();
+    expect(sourceInput).toBeDisabled();
+    expect(sourceInput).toHaveValue("");
+    expect(sourceQueue.size()).toBe(1);
+
+    await act(async () => { history.resolve({ sessionId: "fresh-beside-busy", messages: [] }); });
+    const destination = within(app.getByTestId("pane-cell:group-2"));
+    const destinationInput = destination.getByTestId(TEST_IDS.composerTextarea);
+    expect(destinationInput).toHaveValue(draft);
+    expect(destinationInput).toHaveFocus();
+    await user.keyboard("!");
+    expect(destinationInput).toHaveValue(`${draft}!`);
+    expect(sourceInput).toHaveValue("");
+    expect(sourceQueue.size()).toBe(1);
+    expect(api.chatSend).toHaveBeenCalledOnce();
+    expect(freshGroup.chatSend).not.toHaveBeenCalled();
+    await act(async () => { held.resolve({ ok: true }); });
   });
 
   it("keeps draft text typed during verification and sends it only to the new session", async () => {

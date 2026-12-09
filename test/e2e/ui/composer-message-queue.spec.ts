@@ -266,17 +266,21 @@ test('queue-auto delivers queued input and New Chat opens a fresh session beside
       await expect.poll(() => requests.filter((body) => lastUserText(body) === initialText).length).toBe(heldRequestCount + 1);
       await expect(busy.getByTestId("composer-cancel-button")).toBeVisible();
       await busy.getByTestId("pane-maximize").click();
+      const freshText = "First request in the fresh conversation";
       await mainWindow.getByTestId("sidebar-new-chat").click();
+      await mainWindow.keyboard.type(freshText, { delay: 0 });
       await expect(primary).toBeVisible();
+      const freshComposer = primary.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+      await expect(freshComposer).toBeFocused();
+      await expect(freshComposer).toHaveValue(freshText);
+      await expect(busyComposer).toHaveValue("");
+      await expect(busy.getByTestId("message-queue-panel")).toHaveCount(0);
       await expect(primary.getByText("Initial response completed.", { exact: true })).toHaveCount(0);
       await expect.poll(async () => (await readHistory()).messages).toEqual([]);
       const fresh = await readHistory();
       expect(fresh.sessionId).not.toBe(previous.sessionId);
       expect(fresh.sessionId).not.toBe(held.sessionId);
 
-      const freshText = "First request in the fresh conversation";
-      const freshComposer = primary.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
-      await freshComposer.fill(freshText);
       await freshComposer.press("Enter");
       await expect(primary.getByText("PONG", { exact: true })).toBeVisible();
       expect(await readHistory()).toMatchObject({ sessionId: fresh.sessionId });

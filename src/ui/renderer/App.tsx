@@ -397,12 +397,20 @@ export function App() {
     toast: ToastItem;
     capacity?: { groupCount: number; busyGroupIds: readonly string[] };
   } | null>(null);
-  const [newChatFocus, setNewChatFocus] = useState<{ groupId: string } | null>(null);
+  const [newChatFocus, setNewChatFocus] = useState<{ groupId: string; onFocused: () => string } | null>(null);
   const dismissNewChatNotice = useCallback((toast: ToastItem) => {
     setNewChatNotice((current) => current?.toast === toast ? null : current);
   }, []);
   const newChatRequestRef = useRef(false);
-  const [newChatDeparture, setNewChatDeparture] = useState<string | null>(null);
+  const [newChatDeparture, setNewChatDeparture] = useState<{
+    groupId: string;
+    input: { current: HTMLTextAreaElement | null };
+  } | null>(null);
+  const attachNewChatInput = useCallback((input: HTMLTextAreaElement | null) => {
+    if (!newChatDeparture) return;
+    newChatDeparture.input.current = input;
+    input?.focus({ preventScroll: true });
+  }, [newChatDeparture]);
 
   const focusTileHolding = useCallback((sessionId: string): boolean => {
     const holder = tileHoldingSession(tileSessions, sessionId);
@@ -1817,7 +1825,13 @@ export function App() {
       ? { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName }
       : undefined;
     const sourceId = chatGroupsRef.current.focusedId;
+    const departure = { groupId: sourceId, input: { current: null as HTMLTextAreaElement | null } };
+    let departureStarted = false;
+    let heldDraft = "";
+    let destinationRevealed = false;
+    let canRetry = false;
     const showRefusal = (error: string, retry?: () => void) => {
+      canRetry = !!retry;
       const capacity = error === "chat-group-limit-reached";
       const groups = chatGroupsRef.current.groups;
       const busyGroupIds = groups.map(({ id }) => id).filter(isNewChatGroupBusy);
@@ -1837,6 +1851,26 @@ export function App() {
       });
       statusPushToast({ severity: toast.severity, message });
     };
+    const focusComposer = (groupId: string, takeDraft: () => string) => {
+      const request = {
+        groupId,
+        onFocused: () => {
+          const draft = takeDraft();
+          setNewChatFocus((current) => current === request ? null : current);
+          return draft;
+        },
+      };
+      setNewChatFocus(request);
+    };
+    const focusDestination = (id: string) => {
+      destinationRevealed = true;
+      focusComposer(id, () => {
+        const draft = departure.input.current?.value ?? heldDraft;
+        setNewChatDeparture((current) => current === departure ? null : current);
+        heldDraft = "";
+        return draft;
+      });
+    };
     const reveal = (id: string) => {
       const groups = chatGroupsRef.current;
       if (groups.focusedId !== sourceId || !leafIds(groups.tree).includes(id)) return;
@@ -1844,16 +1878,22 @@ export function App() {
       groups.focus(id);
       followProject(nextProject?.projectRoot);
       setNewChatNotice(null);
-      setNewChatFocus({ groupId: id });
+      focusDestination(id);
     };
     const openBeside = async () => {
       const groups = chatGroupsRef.current;
       if (groups.focusedId !== sourceId) return false;
-      setNewChatDeparture(sourceId);
       const reusable = groups.groups.filter(({ id }) =>
         id !== sourceId && !isNewChatGroupBusy(id) && chatGroupSessions.read(id)?.hasUnsentInput?.(true) === false,
       );
       const spare = reusable.find((group) => group.hidden) ?? reusable[0];
+      if (!spare && groups.groups.length >= MAX_CHAT_GROUPS) {
+        showRefusal("chat-group-limit-reached");
+        return false;
+      }
+      // The source stays locked until the verified destination acknowledges focus.
+      departureStarted = true;
+      setNewChatDeparture(departure);
       if (spare) return chatGroupSessions.read(spare.id)?.startNewChat(projectPayload, opening, {
         reuse: true, onRefused: showRefusal, onVerified: () => reveal(spare.id),
       }) ?? false;
@@ -1879,7 +1919,7 @@ export function App() {
             if (!revealed) return "capacity";
             setCreatedChats((existing) => new Map(existing).set(id, { history, opening }));
             followProject(nextProject?.projectRoot);
-            setNewChatFocus({ groupId: id });
+            focusDestination(id);
             void refreshSessions();
             return true;
           }
@@ -1892,14 +1932,12 @@ export function App() {
           if (!revealed && !isPrimary) releaseChatGroupLoop(id);
         }
       };
-      if (groups.groups.length < MAX_CHAT_GROUPS) {
-        const created = await createGroup(groups.reserveGroupId());
-        if (created !== "capacity") return created;
-        // The host retains the primary loop after its pane closes. Reuse that reserved slot if it is available.
-        if (!isSecondaryMainWindow() && !chatGroupsRef.current.conversationIds.has(MAIN_CHAT_GROUP_ID)) {
-          const restored = await createGroup(MAIN_CHAT_GROUP_ID);
-          if (restored !== "capacity") return restored;
-        }
+      const created = await createGroup(groups.reserveGroupId());
+      if (created !== "capacity") return created;
+      // The host retains the primary loop after its pane closes. Reuse that reserved slot if it is available.
+      if (!isSecondaryMainWindow() && !chatGroupsRef.current.conversationIds.has(MAIN_CHAT_GROUP_ID)) {
+        const restored = await createGroup(MAIN_CHAT_GROUP_ID);
+        if (restored !== "capacity") return restored;
       }
       showRefusal("chat-group-limit-reached");
       return false;
@@ -1913,7 +1951,19 @@ export function App() {
       });
     } finally {
       newChatRequestRef.current = false;
-      setNewChatDeparture(null);
+      if (departureStarted && !destinationRevealed) {
+        const input = departure.input.current;
+        heldDraft = input?.value ?? "";
+        setNewChatDeparture((current) => current === departure ? null : current);
+        if (input && document.activeElement === input && chatGroupsRef.current.focusedId === sourceId) {
+          focusComposer(sourceId, () => {
+            if (canRetry) return "";
+            const draft = heldDraft;
+            heldDraft = "";
+            return draft;
+          });
+        }
+      }
     }
   }, [
     activeProject, api, chatGroupSessions, defaultWorkspaceProject, followProject, isNewChatGroupBusy, refreshSessions,
@@ -2602,6 +2652,17 @@ export function App() {
                 context for the floating-card Sidebar, which starts one band down
                 (`--shell-card-top`) on the tiles' top line. */}
             <div ref={setShellElement} data-testid="app-shell" data-sidebar-state={sidebarState} className="relative grid h-screen min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-canvas-top)_minmax(0,1fr)] overflow-hidden">
+              {newChatDeparture ? (
+                <textarea
+                  ref={attachNewChatInput}
+                  className="sr-only"
+                  aria-label={t("mainToolbar.newChat")}
+                  tabIndex={-1}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) event.preventDefault();
+                  }}
+                />
+              ) : null}
               {/* Single top band — window controls + the app toolbar cluster live
                   together here. The toolbar content is passed as children so it
                   renders IN the band (no separate toolbar row below it). */}
@@ -2952,6 +3013,9 @@ export function App() {
                                   className="absolute flex p-(--shell-card-half-gap)"
                                   /** Keep hidden tiles mounted to preserve running turns, stream subscriptions and stop controls. */
                                   style={{ ...areaStyle(group.box), ...(group.hidden ? { display: "none" } : {}) }}
+                                  onFocusCapture={newChatDeparture?.groupId === group.id
+                                    ? () => newChatDeparture.input.current?.focus({ preventScroll: true })
+                                    : undefined}
                                   data-testid={`pane-cell:${group.id}`}
                                   data-hidden={group.hidden ? "true" : undefined}
                                 >
@@ -2987,8 +3051,8 @@ export function App() {
                                     hidden={group.hidden || paneView !== "home"}
                                     paneHidden={group.hidden}
                                     createdChat={createdChats.get(group.id)}
-                                    newChatDeparturePending={newChatDeparture === group.id}
-                                    newChatFocusRequest={newChatFocus?.groupId === group.id && chatGroups.focusedId === group.id ? newChatFocus : undefined}
+                                    newChatDeparturePending={newChatDeparture?.groupId === group.id}
+                                    onNewChatFocused={newChatFocus?.groupId === group.id ? newChatFocus.onFocused : undefined}
                                     newChatNotice={newChatNotice?.groupId === group.id ? {
                                       visibleToast: newChatNotice.toast, onToastDismiss: dismissNewChatNotice,
                                     } : undefined}

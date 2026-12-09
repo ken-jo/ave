@@ -18,6 +18,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { sessionDisplayTitle } from "../../../shared/suggestions-session.js";
 import { ChatContextProvider, type ChatContextValue } from "../context/ChatContext.js";
 import { ChatView } from "../ChatView.js";
+import type { ComposerHandle } from "./Composer.js";
 import { defaultProjectFromProjects, findWorkspaceProject, projectIdentityFromPayload } from "../../../shared/project-identity.js";
 import { chatGroupApi } from "./PaneFrame.js";
 import {
@@ -192,7 +193,7 @@ export interface ChatGroupSessionProps {
   createdChat?: CreatedChat;
   newChatDeparturePending?: boolean;
   newChatNotice?: React.ComponentProps<typeof ChatView>["newChatNotice"];
-  newChatFocusRequest?: object;
+  onNewChatFocused?: () => string;
   revealMessage?: ChatMessageRevealRequest | null;
   onMessageRevealHandled?: (nonce: number) => void;
   chatGroupId: string;
@@ -257,7 +258,7 @@ export interface ChatGroupSessionProps {
  */
 export function ChatGroupSession({
   chatGroupId, api: windowApi, registry, env, children, panelOpen, focused, hidden,
-  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, newChatFocusRequest, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
+  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, onNewChatFocused, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
 }: ChatGroupSessionProps) {
   const { t } = useTranslation();
 
@@ -507,6 +508,17 @@ export function ChatGroupSession({
     parkComposerDraft(previous, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
     restoreDraft();
   }, [currentSessionId]);
+  const composerRef = useRef<ComposerHandle | null>(null);
+  // Apply the incoming draft after this session's own draft has been restored.
+  useLayoutEffect(() => {
+    if (!onNewChatFocused || !focused || hidden || sessionChangePending || newChatDeparturePending) return;
+    const textarea = composerRef.current?.textarea();
+    if (!textarea || textarea.disabled) return;
+    textarea.focus({ preventScroll: true });
+    if (textarea.ownerDocument.activeElement !== textarea) return;
+    const draft = onNewChatFocused();
+    if (draft) setQuestion((current) => withOpeningText(current, draft));
+  }, [focused, hidden, newChatDeparturePending, onNewChatFocused, sessionChangePending, setQuestion]);
   useEffect(() => () => {
     const sessionId = draftSessionIdRef.current;
     if (sessionId !== null) parkComposerDraft(sessionId, composerDraftRef.current.text, composerDraftRef.current.appSource, composerDraftRef.current.pendingAppDrafts);
@@ -1195,7 +1207,7 @@ export function ChatGroupSession({
         acceptsPendingDraft={acceptsPendingDraft && !newChatDeparturePending}
         queueStore={queueStore}
         newChatNotice={newChatNotice}
-        newChatFocusRequest={newChatFocusRequest}
+        composerRef={composerRef}
         pendingAttachments={pendingAttachments}
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}
