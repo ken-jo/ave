@@ -367,9 +367,15 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     return {
       chatQueueInput: vi.fn(async (command: ConversationInputCommand) => {
         if (command.kind === "snapshot") return { ok: true, ...state() };
-        if (command.kind === "add" && command.generation === queue.generation) {
-          queue.add(command.text, command.mode, command.appSource);
-          return { ok: true, ...publish() };
+        if (command.generation === queue.generation) {
+          if (command.kind === "add") {
+            queue.add(command.text, command.mode, command.appSource);
+            return { ok: true, ...publish() };
+          }
+          if (command.kind === "clear") {
+            queue.clear();
+            return { ok: true, ...publish() };
+          }
         }
         return { ok: false, error: "invalid-input" };
       }),

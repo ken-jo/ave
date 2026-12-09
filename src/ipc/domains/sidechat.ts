@@ -621,6 +621,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       try {
         await abortTurnOf(loop);
         await loop.runSessionTransition("sidechat-pane-new", (lease) => loop.newConversation("main", undefined, lease));
+        retireInput(loop);
         registerApprovalOwner(loop, senderWindow.webContents);
       } finally {
         turns.reserved = false;
@@ -640,6 +641,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     return railLoop.runSessionTransition("sidechat-new", async (lease) => {
       await abortTurnOf(railLoop);
       await railLoop.newConversation("main", undefined, lease);
+      retireInput(railLoop);
       registerApprovalOwner(railLoop, senderWindow.webContents);
       rememberQueueTarget(railLoop, senderWindow);
       return { ok: true as const, sessionId: railLoop.getSessionId() };
@@ -658,10 +660,12 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     if (refusal) return { ...refusal, messages: [] };
     return railLoop.runSessionTransition("sidechat-load", async (lease) => {
       await abortTurnOf(railLoop);
+      const previous = railLoop.getSessionId();
       const loaded = await railLoop.loadSession(sessionId, lease);
       if (!loaded) {
         return { ok: false as const, error: "session-not-found", messages: [] };
       }
+      if (previous !== railLoop.getSessionId()) retireInput(railLoop);
       registerApprovalOwner(railLoop, senderWindow.webContents);
       rememberQueueTarget(railLoop, senderWindow);
       const messages = railLoop.getHistory().getMessages() as GenericMessage[];

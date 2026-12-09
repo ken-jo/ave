@@ -8,9 +8,9 @@ import type {
   ConversationInputReply,
   ConversationInputState,
 } from "../../../shared/conversation-input-command.js";
-import { CONVERSATION_INPUT_MAX_ROWS } from "../../../shared/conversation-input-limits.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../shared/conversation-input-limits.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { formatIpcError } from "../format-ipc-error.js";
+import { queueRefusalMessage } from "../utils/queue-refusal-message.js";
 import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
 import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
 import type { Attachment } from "../types/attachments.js";
@@ -28,7 +28,9 @@ const subscribeToSnapshot = () => () => undefined;
 
 function handleStaleRow(onStale: (() => void) | undefined) {
   return (error: string) => {
-    if (error === "stale-row") onStale?.();
+    if (error !== "stale-row" || !onStale) return false;
+    onStale();
+    return true;
   };
 }
 
@@ -37,6 +39,8 @@ function displayRows(state: ConversationInputState | undefined): readonly Messag
     ...row,
     selected: row.selected && (row.delivery.state === "pending" || row.delivery.state === "paused"),
     paused: state.snapshot.paused || row.delivery.state === "paused",
+    refusalReason: row.delivery.state === "paused" ? row.delivery.reason
+      : row.delivery.state === "pending" ? row.delivery.steerRefusal : undefined,
     ...(row.delivery.state === "reserved" ? { handoffReservationId: row.delivery.requestId } : {}),
     ...(row.delivery.state === "handed-off" ? { handedOffAs: row.delivery.handoffId } : {}),
   })) ?? EMPTY_ROWS;
@@ -60,10 +64,8 @@ interface ConversationInputParams {
   onAsk: (text: string, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => void | Promise<void>;
   guide?: {
     inject(text: string, intent?: UserKeyboardIntentSnapshot, appSource?: string): Promise<{ ok: boolean; error?: string }>;
-    onError(message: string): void;
   };
   onAbort: () => void | Promise<void>;
-  onComposerWarning?: (message: string) => void;
   onQueueInterrupt?: (state: "requested" | "refused") => void;
   interceptSubmit?: (text: string) => boolean;
   chatSubmitBlocked?: boolean;
@@ -72,10 +74,11 @@ interface ConversationInputParams {
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
-  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onComposerWarning, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
+  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t } = useTranslation();
   const [snapshot, setState] = useState<ConversationInputState>();
+  const [notice, setNotice] = useState<string>();
   const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
   const stateRef = useRef<ConversationInputState>(undefined);
   const attachmentRef = useRef<{ sessionId: string }>(null);
@@ -115,6 +118,7 @@ export function useConversationInput({
     attachmentRef.current = attachment;
     stateRef.current = undefined;
     setState(undefined);
+    setNotice(undefined);
     const apply = (next: ConversationInputState) => {
       if (attachmentRef.current !== attachment || next.sessionId !== attachment.sessionId
         || (stateRef.current && next.revision <= stateRef.current.revision)) return;
@@ -129,19 +133,21 @@ export function useConversationInput({
     };
   }, [currentSessionId, command, subscribe]);
 
-  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onRefusal?: (error: string) => void) => {
+  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onRefusal?: (error: string) => boolean) => {
     const generation = stateRef.current?.snapshot.generation;
     const attachment = attachmentRef.current;
-    if (!generation || !command) return false;
+    const refuse = (error: string) => {
+      if (!onRefusal?.(error) && attachmentRef.current === attachment) setNotice(queueRefusalMessage(error));
+      return false;
+    };
+    if (!generation || !command) return refuse("session-changed");
+    setNotice(undefined);
     try {
       const reply = await command({ ...mutation, generation }, intent);
       const sameAttachment = attachmentRef.current === attachment;
       // After-turn admission belongs to the submitted draft even if its composer has moved on.
       if (!sameAttachment && !(mutation.kind === "add" && mutation.mode === "queue")) return false;
-      if (!reply.ok) {
-        onRefusal?.(reply.error);
-        return false;
-      }
+      if (!reply.ok) return refuse(reply.error);
       if (!sameAttachment || reply.sessionId !== attachment?.sessionId) return true;
       if (reply.revision > (stateRef.current?.revision ?? 0)) {
         stateRef.current = reply;
@@ -149,7 +155,7 @@ export function useConversationInput({
       }
       return true;
     } catch {
-      return false;
+      return refuse("send-failed");
     }
   }, [command]);
 
@@ -179,6 +185,12 @@ export function useConversationInput({
     },
     toggleSelect: id => { void mutate({ kind: "select", id, selected: !rows.find(row => row.id === id)?.selected }); },
   }), [mutate, rows]);
+  const queueIsFull = useCallback(() => {
+    const now = Date.now();
+    return (stateRef.current?.snapshot.rows.filter(row =>
+      row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off"
+    ).length ?? 0) >= CONVERSATION_INPUT_MAX_ROWS;
+  }, []);
   const streaming = state?.running === true;
   const held = state?.held === true;
   const isSubmitBlocked = useCallback(() => chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked]);
@@ -202,18 +214,25 @@ export function useConversationInput({
 
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
-    if (isSubmitBlocked() || !command || !stateRef.current || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
-    const now = Date.now();
-    if (mode === "queue" && stateRef.current.snapshot.rows.filter(row =>
-      row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off").length >= CONVERSATION_INPUT_MAX_ROWS) {
-      onComposerWarning?.(t("messageQueuePanel.fullNotice"));
+    if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    const text = augmentFileReferenceMarkers(draft.question, draft.attachments);
+    if (text.length > CONVERSATION_INPUT_MAX_CHARS) {
+      setNotice(queueRefusalMessage("too-long"));
+      return;
+    }
+    if (queueIsFull()) {
+      setNotice(queueRefusalMessage("queue-full"));
+      return;
+    }
+    if (!command || !stateRef.current) {
+      setNotice(queueRefusalMessage("session-changed"));
       return;
     }
     submittedDrafts.current.add(draft);
     const mutation = {
       kind: "add",
       mode,
-      text: augmentFileReferenceMarkers(draft.question, draft.attachments),
+      text,
       ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
     } satisfies ConversationInputMutation;
     if (mode === "queue") {
@@ -222,7 +241,7 @@ export function useConversationInput({
         releaseAttachments: retainDraftAttachments(draft.attachments),
       });
       let refusal: string | undefined;
-      const admission = mutate(mutation, undefined, error => { refusal = error; });
+      const admission = mutate(mutation, undefined, error => { refusal = error; return true; });
       // Commit the clear before the next native input can read the old textarea value or draft identity.
       flushSync(() => clearSubmittedDraft(draft, true));
       void admission.then(accepted => settle(accepted, refusal));
@@ -232,7 +251,7 @@ export function useConversationInput({
       if (accepted) clearSubmittedDraft(draft, true);
       else submittedDrafts.current.delete(draft);
     });
-  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, onComposerWarning, t]);
+  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull]);
 
   const submitOtherMode = useCallback(() => {
     const draft = draftRef.current;
@@ -273,7 +292,7 @@ export function useConversationInput({
     }
     if (isSubmitBlocked()) return;
     if (includeDraft && ids.length > 0 && draft.attachments.length > 0) {
-      onComposerWarning?.(t("messageQueuePanel.sendAttachmentSeparately"));
+      setNotice(t("messageQueuePanel.sendAttachmentSeparately"));
       return;
     }
     const text = includeDraft ? draft.question.trim() : "";
@@ -282,20 +301,26 @@ export function useConversationInput({
         captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });
       return;
     }
+    if (text && text.length > CONVERSATION_INPUT_MAX_CHARS) {
+      setNotice(queueRefusalMessage("too-long"));
+      return;
+    }
+    if (text && queueIsFull()) {
+      setNotice(queueRefusalMessage("queue-full"));
+      return;
+    }
     if (text) submittedDrafts.current.add(draft);
     if (running) onQueueInterrupt?.("requested");
     void mutate({
       kind: "interrupt",
       ids,
       ...(text ? { draft: { text, ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) } } : {}),
-    }, captureComposerKeyboardIntent(), error => {
-      if (error === "queue-blocked") onComposerWarning?.(formatIpcError(error, undefined));
-    }).then(accepted => {
+    }, captureComposerKeyboardIntent()).then(accepted => {
       if (!accepted && running) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
       if (!accepted && text) submittedDrafts.current.delete(draft);
     });
-  }, [interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onComposerWarning, onQueueInterrupt, t]);
+  }, [interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onQueueInterrupt, queueIsFull, t]);
 
   const selectedRowIds = useCallback(() => stateRef.current?.snapshot.rows.filter(row => row.selected
     && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [], []);
@@ -327,30 +352,37 @@ export function useConversationInput({
         if (!draft.question.trim() || isSubmitBlocked()) return;
         event.preventDefault();
         if (submittedDrafts.current.has(draft)) return;
-        submittedDrafts.current.add(draft);
         const input = augmentFileReferenceMarkers(draft.question.trim(), draft.attachments);
+        if (input.length > CONVERSATION_INPUT_MAX_CHARS) {
+          setNotice(queueRefusalMessage("too-long"));
+          return;
+        }
+        submittedDrafts.current.add(draft);
+        setNotice(undefined);
+        const attachment = attachmentRef.current;
         void guide.inject(input, draft.appSource === undefined ? captureComposerKeyboardIntent() : undefined, draft.appSource)
           .then(result => {
             if (result.ok) clearSubmittedDraft(draft);
             else {
               submittedDrafts.current.delete(draft);
-              guide.onError(t("chatView.guideErrorFailed", { error: result.error ?? "" }));
+              if (attachmentRef.current === attachment) setNotice(queueRefusalMessage(result.error, "steer"));
             }
           }, () => {
             submittedDrafts.current.delete(draft);
-            guide.onError(t("chatView.guideErrorFailed", { error: "" }));
+            if (attachmentRef.current === attachment) setNotice(queueRefusalMessage(undefined, "steer"));
           });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composerRef, guide, isSubmitBlocked, handleQueueShortcut, clearSubmittedDraft, t, onAbort]);
+  }, [composerRef, guide, isSubmitBlocked, handleQueueShortcut, clearSubmittedDraft, onAbort]);
 
   return {
     store,
     hasQueueSelection: rows.some(row => row.selected),
     streaming,
     held,
+    notice,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,

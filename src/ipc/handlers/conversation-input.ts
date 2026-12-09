@@ -27,7 +27,7 @@ export function createConversationInputSteerer(
       const input = formatQueueInject(claim.rows);
       try {
         if (parseFileMentionReferences(input).length > 0) {
-          queue.refuse(claim.requestId);
+          queue.refuseSteering(claim.requestId, "file-reference-unsupported");
           return true;
         }
       } catch {
@@ -52,7 +52,7 @@ export function createConversationInputSteerer(
         queue.handOff(claim.requestId, handoffId);
         logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
       } else {
-        queue.refuse(claim.requestId);
+        queue.refuseSteering(claim.requestId, result);
       }
       return true;
     }, { turnId });
@@ -139,9 +139,13 @@ export class ConversationInputBinding {
   }
 
   retire(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.queue.retire();
     this.intent = undefined;
+    if (this.lastState && this.owner.isCurrent()) {
+      this.owner.publish({ ...this.lastState, snapshot: this.queue.snapshot(), running: false, held: false, revision: ++this.revision });
+    }
     for (const unsubscribe of this.cleanup.splice(0)) unsubscribe();
   }
 
@@ -238,6 +242,7 @@ export class ConversationInputBinding {
     switch (command.kind) {
       case "snapshot": return { ok: true as const, ...this.publish() };
       case "add": {
+        if (queue.isFull()) return { ok: false as const, error: "queue-full" };
         if ((!allowAppSource && command.appSource !== undefined)
           || queue.add(command.text, command.mode, command.appSource) === undefined) {
           return { ok: false as const, error: "invalid-input" };
@@ -261,6 +266,7 @@ export class ConversationInputBinding {
         if (this.intent || !this.canDispatch(queue)) return { ok: false as const, error: "queue-blocked" };
         const ids = new Set(command.ids);
         if (command.draft !== undefined) {
+          if (queue.isFull()) return { ok: false as const, error: "queue-full" };
           if (!allowAppSource && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
           const id = queue.add(command.draft.text, "queue", command.draft.appSource);
           if (!id) return { ok: false as const, error: "invalid-input" };

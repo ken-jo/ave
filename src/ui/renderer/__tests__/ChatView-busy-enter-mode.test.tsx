@@ -4,10 +4,11 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 import { pasteComposerImage } from "../../../../test/renderer/helpers.js";
-import { MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
+import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
 import { chatSidePanelLauncherTestId, TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 
 import { deferred } from "../../../__tests__/support/deferred.js";
+import { discardDeletedSessionDrafts } from "../state/refused-conversation-drafts.js";
 import type { AveApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
@@ -130,6 +131,55 @@ describe("main chat busy Enter mode", () => {
     app.type("after this");
     await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter", altKey: true }); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "queue", text: "after this" }));
+  });
+
+  it("keeps Restore draft in flow even when an unrelated composer toast is visible", async () => {
+    const app = await renderBusyChat();
+    const main = within(byTestId(app.container, "chat-main-column"));
+    app.api.chatQueueInput.mockResolvedValueOnce({ ok: false, error: "invalid-input" });
+    app.type("Recoverable draft");
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter", altKey: true }); });
+    const notice = main.getByTestId("message-queue-notice");
+    const restore = within(notice).getByRole("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(restore).toBeEnabled();
+    expect(main.queryByTestId("status-toast")).toBeNull();
+
+    try {
+      const image = new File(["image"], "clipboard.png", { type: "image/png" });
+      Object.assign(window.ave, { attach: {
+        ...window.ave.attach,
+        saveClipboardImage: vi.fn(async () => ({ ok: false, error: "clipboard-save-failed" })),
+      } });
+      fireEvent.paste(app.textarea, {
+        clipboardData: { files: [image], items: [{ kind: "file", type: image.type, getAsFile: () => image }] },
+      });
+      const toast = await main.findByTestId("status-bar-presence");
+      expect(toast).not.toHaveClass("absolute");
+      expect(notice).not.toContainElement(toast);
+      expect(restore).toBeEnabled();
+      fireEvent.click(restore);
+      expect(app.textarea.value).toBe("Recoverable draft");
+    } finally {
+      act(() => discardDeletedSessionDrafts(MOCK_DEFAULT_SESSION_ID));
+    }
+  });
+
+  it("projects the active conversation's host queue into the sidebar", async () => {
+    const app = await renderApp({
+      hasApiKey: true,
+      sessions: [{ id: MOCK_DEFAULT_SESSION_ID, title: "Queue badge chat", modifiedAt: new Date().toISOString() }],
+    });
+    const textarea = await waitFor(() => byTestId<HTMLTextAreaElement>(app.container, TEST_IDS.composerTextarea));
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+    fireEvent.change(textarea, { target: { value: "A queued draft" } });
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: true }); });
+    const badgeId = `sidebar-queue-count-${MOCK_DEFAULT_SESSION_ID}`;
+    expect(await waitFor(() => byTestId(app.container, badgeId))).toHaveTextContent("1");
+
+    const snapshot = await app.api.chatQueueInput({ kind: "snapshot" });
+    if (!snapshot.ok) throw new Error("Expected queue snapshot");
+    await act(async () => { await app.api.chatQueueInput({ kind: "clear", generation: snapshot.snapshot.generation }); });
+    expect(within(app.container).queryByTestId(badgeId)).toBeNull();
   });
 
   it("holds a pasted image through a delayed queue refusal and manual restore", async () => {

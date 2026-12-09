@@ -1077,7 +1077,6 @@ export function ChatGroupSession({
         onAbort={handleAbort}
         onQueueInterrupt={handleQueueInterrupt}
         onGuide={handleGuide}
-        onGuideError={(msg) => appendSystemEntry(t("app.guideErrorMessage", { msg }))}
         onFeedback={handleFeedback}
         subAgentSpawns={subAgentSpawns}
         loadedSkills={loadedSkills}

@@ -52,6 +52,7 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
 } from "../../../shared/side-panel.js";
+import type { SidebarQueueCount } from "../hooks/use-sidebar-queue-counts.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
 
 // A nav row draws the same glyph the pane header draws for the view it opens — one map, so a row and the header it
@@ -228,6 +229,7 @@ export interface SidebarProps {
   /** Cards waiting in the dedicated Suggestions conversation — the count its row carries. Derived from the window's card
    * queue. */
   suggestionsPendingCount?: number;
+  queueCounts?: ReadonlyMap<string, SidebarQueueCount>;
 }
 
 /**
@@ -774,6 +776,7 @@ export function Sidebar({
   openSessionIds,
   pluginRequestPending = false,
   suggestionsPendingCount = 0,
+  queueCounts,
 }: SidebarProps) {
   const { t } = useTranslation();
   const searchHint = useShortcutHint("app.search") ?? "";
@@ -1346,6 +1349,7 @@ export function Sidebar({
                   pendingAnswerSessionIds={pendingAnswerSessionIds}
                   openSessionIds={openSessionIds}
                   suggestionsPendingCount={suggestionsPendingCount}
+                  queueCounts={queueCounts}
                 />
               </ErrorBoundary>
             ) : null}

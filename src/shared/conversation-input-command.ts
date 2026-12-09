@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { ConversationInputQueue } from "../engine/conversation-input-queue.js";
-import { CONVERSATION_INPUT_MAX_ROWS } from "./conversation-input-limits.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "./conversation-input-limits.js";
 
 const InputId = z.string().uuid();
-const InputText = z.string().max(8000);
+const InputText = z.string().max(CONVERSATION_INPUT_MAX_CHARS);
 
 export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("snapshot") }),

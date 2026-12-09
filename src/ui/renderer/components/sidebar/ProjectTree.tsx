@@ -19,6 +19,8 @@ import {
   type NativeMenuRow,
 } from "../../hooks/use-native-context-menu.js";
 import { conversationDeleteError } from "../../utils/conversation-delete-error.js";
+import { Badge } from "../../../../components/ui/badge.js";
+import type { SidebarQueueCount } from "../../hooks/use-sidebar-queue-counts.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 import { useActiveSurface, surfaceUsedAt } from "../../preview/active-surface.js";
@@ -158,6 +160,7 @@ function SessionRow({
   backgroundRunning,
   pendingAnswer = false,
   pendingCount = 0,
+  queueCount,
   responding,
   archived,
   renaming,
@@ -197,6 +200,7 @@ function SessionRow({
   pendingAnswer?: boolean;
   /** Suggestions waiting in this conversation — drawn as a count. Only the dedicated Suggestions conversation has any. */
   pendingCount?: number;
+  queueCount?: SidebarQueueCount;
   /** A turn is running here, in this conversation or one of its chats — the kind glyph gives way to the loader. */
   responding?: boolean;
   /** Archived — kept legible but visibly set aside. */
@@ -369,6 +373,17 @@ function SessionRow({
             {session.title}
           </span>
           {spokenSlot.length > 0 ? <span className="sr-only">{spokenSlot.join(", ")}</span> : null}
+          {queueCount && queueCount.count > 0 && (
+            <Badge
+              variant={queueCount.paused ? "warning" : "outline"}
+              className={`shrink-0 px-1.5 py-0 text-tiny leading-4 tabular-nums ${queueCount.paused ? "" : "border-ui-line"}`}
+              role="img"
+              aria-label={t(queueCount.paused ? "sidebar.pausedQueueCount" : "sidebar.queueCount", { count: queueCount.count })}
+              data-testid={`sidebar-queue-count-${session.id}`}
+            >
+              {queueCount.count}
+            </Badge>
+          )}
           {pendingCount > 0 ? (
             <span
               // Suggestions waiting on the user stand where the waiting dot would: the filled signal badge, named in words.
@@ -523,6 +538,7 @@ export interface ProjectTreeProps {
   openSessionIds?: ReadonlySet<string>;
   /** Suggestions waiting in the dedicated Suggestions conversation. */
   suggestionsPendingCount: number;
+  queueCounts?: ReadonlyMap<string, SidebarQueueCount>;
 }
 
 /**
@@ -577,6 +593,7 @@ export function ProjectTree({
   pendingAnswerSessionIds,
   openSessionIds,
   suggestionsPendingCount,
+  queueCounts,
 }: ProjectTreeProps) {
   const { t } = useTranslation();
   const openNativeContextMenu = useNativeContextMenu();
@@ -879,6 +896,7 @@ export function ProjectTree({
           family={session.family}
           pendingAnswer={pendingAnswerSessionIds?.has(session.id) ?? false}
           responding={conversationActions?.isResponding(session.id)}
+          queueCount={queueCounts?.get(session.id)}
           archived={isSessionArchived(session)}
           {...(open ? { onOpenFamilyRow: open } : {})}
           onOpenMenu={(event) => openNativeContextMenu(event, "conversation", familyMenu)}
@@ -930,6 +948,7 @@ export function ProjectTree({
             : [...(current ?? []), session.id]),
         }}
         pendingCount={suggestions ? suggestionsPendingCount : 0}
+        queueCount={queueCounts?.get(session.id)}
         active={conversationSurfaceVisible && session.id === currentSessionId}
         onLoadSession={onLoadSession}
         isPinned={isSessionPinned(session.id)}

@@ -9,12 +9,12 @@
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { isAppMessageOrigin } from "../shared/mcp-app-message-source.js";
 import { groupQueueItems } from "../shared/conversation-input-grouping.js";
-import { CONVERSATION_INPUT_MAX_ROWS } from "../shared/conversation-input-limits.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../shared/conversation-input-limits.js";
 
 export type ConversationInputMode = "steer" | "queue";
 
 type Delivery =
-  | { readonly state: "pending" }
+  | { readonly state: "pending"; readonly steerRefusal?: string }
   | { readonly state: "reserved"; readonly requestId: string }
   | { readonly state: "handed-off"; readonly turnId: string; readonly handoffId: string }
   | { readonly state: "paused"; readonly reason: string };
@@ -36,7 +36,6 @@ export interface ConversationInputClaim {
   readonly turnId?: string;
 }
 
-const MAX_ITEM_CHARS = 8000;
 const TTL_MS = 30 * 60 * 1000;
 const PENDING = { state: "pending" } as const;
 
@@ -53,11 +52,15 @@ export class ConversationInputQueue {
     return { generation: this.generation, retired: this.retired, paused: this.paused, rows: this.rows };
   }
 
+  isFull(): boolean {
+    this.prune();
+    return this.rows.length >= CONVERSATION_INPUT_MAX_ROWS;
+  }
+
   add(text: string, mode: ConversationInputMode, appSource?: string): string | undefined {
     if (this.retired) return;
-    this.prune();
     const value = text.trim();
-    if (!value || value.length > MAX_ITEM_CHARS || this.rows.length >= CONVERSATION_INPUT_MAX_ROWS) return;
+    if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS || this.isFull()) return;
     if (appSource !== undefined && !isAppMessageOrigin(appSource)) return;
     const now = Date.now();
     const id = createDlpSafeUuid();
@@ -70,7 +73,7 @@ export class ConversationInputQueue {
 
   edit(id: string, text: string): "invalid-input" | "stale-row" | undefined {
     const value = text.trim();
-    if (!value || value.length > MAX_ITEM_CHARS) return "invalid-input";
+    if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS) return "invalid-input";
     if (!this.update(id, row => ({ ...row, text: value, delivery: PENDING }))) return "stale-row";
   }
 
@@ -177,6 +180,13 @@ export class ConversationInputQueue {
     if (!claim || claim.requestId !== requestId) return false;
     if (claim.turnId !== undefined) this.lastRefusedSteeringTurn = claim.turnId;
     return this.finishClaim(requestId, reason === undefined ? PENDING : { state: "paused", reason });
+  }
+
+  refuseSteering(requestId: string, reason: string): void {
+    const turnId = this.claim?.requestId === requestId ? this.claim.turnId : undefined;
+    if (turnId === undefined) return;
+    this.lastRefusedSteeringTurn = turnId;
+    this.finishClaim(requestId, { state: "pending", steerRefusal: reason });
   }
 
   settleHandoff(turnId: string, handoffId: string, consumed: boolean): void {

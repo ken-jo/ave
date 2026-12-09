@@ -82,7 +82,6 @@ import { formatTokensExact } from "../../lib/cost-format.js";
 import { MemorySaveNoticeRows, useComposerTextFlag, useMemorySaveNotices, type MemoryNotice } from "./components/MemorySaveNotices.js";
 import { MemoryFixCard } from "./components/MemoryFixCard.js";
 import { AppDraftBanner, type AppDraftBannerProps } from "./components/AppDraftBanner.js";
-import { RefusedConversationDrafts } from "./components/RefusedConversationDrafts.js";
 import { matchesShortcut } from "./hooks/use-shortcuts.js";
 
 /** Chat state comes from context; user-action callbacks remain explicit props. */
@@ -112,8 +111,6 @@ export interface ChatViewProps {
   onQueueInterrupt?: (state: "requested" | "refused") => void;
   /** Mid-stream "guide" utterance — non-interrupting direction adjustment. Returns IPC result so caller can preserve typed text on rejection. */
   onGuide: (text: string, intent?: UserKeyboardIntentSnapshot, appSource?: string) => Promise<{ ok: true } | { ok: false; error: string }>;
-  /** Surface visible error in chat transcript when guide is rejected (queue-full / too-long / no-active-turn). */
-  onGuideError: (message: string) => void;
   restoreAppDraft: (text: string, appSource: string) => void;
   onFeedback?: (messageIdx: number, rating: "up" | "down", reason?: string) => void | Promise<void>;
   /** Workflow state stays at App level to survive view navigation. */
@@ -177,7 +174,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, onGuideError, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -640,8 +637,8 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
 
   // Memoize the guide-channel object because the queue hook registers shortcuts against its identity.
   const messageQueueGuide = useMemo(
-    () => ({ inject: onGuide, onError: onGuideError }),
-    [onGuide, onGuideError],
+    () => ({ inject: onGuide }),
+    [onGuide],
   );
   // /allow proposes a choice to the app-owned approval dock instead of sending to the model.
   const chatSubmitBlocked = pendingApprovals.length > 0;
@@ -657,6 +654,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
+    notice: queueNotice,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,
@@ -679,7 +677,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     restoreAppDraft,
     onAsk,
     guide: messageQueueGuide,
-    onComposerWarning: onAttachmentWarning,
     onAbort,
     onQueueInterrupt,
     interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
@@ -935,7 +932,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
       <ChatComposerDock
         dockColumnClass={dockColumnClass}
         notices={<>
-          <RefusedConversationDrafts drafts={refusedDrafts} canRestore={canRestoreDraft && !sessionChangePending} onRestore={restoreRefusedDraft} />
           <InterruptedTurnBanner
             offer={interruptedOffer}
             onContinue={() => {
@@ -971,6 +967,10 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         messageQueueStore={messageQueueStore}
         queueHeld={queueHeld}
         queuePaused={queuePaused}
+        queueNotice={queueNotice}
+        refusedDrafts={refusedDrafts}
+        canRestoreDraft={canRestoreDraft && !sessionChangePending}
+        onRestoreDraft={restoreRefusedDraft}
         onQueueResume={resumeQueue}
         onMessageQueueSendNow={handleMessageQueueSendNow}
         onMessageQueueShortcut={handleQueueShortcut}

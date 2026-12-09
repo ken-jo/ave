@@ -64,6 +64,7 @@ import { matchesShortcut, useShortcutSettings, useShortcutSettingsSync, withShor
 import { AgentStatusGlyph } from "./components/AgentStatusGlyph.js";
 import { PaneGutter, PANE_HOME, PaneFrame, areaStyle, chatGroupApi, useChatGroups, type PaneSplitAxis } from "./components/PaneFrame.js";
 import type { DropTarget } from "./components/pane-drop.js";
+import { useSidebarQueueCounts } from "./hooks/use-sidebar-queue-counts.js";
 import { useSessionList, useTurnAttention, type SessionSummary } from "./hooks/use-sessions.js";
 import { isInlineViewKey, isInstanceViewKey, parseInlineViewKey, type InlineViewKey, type InstanceViewKey, type PluginViewKey } from "../../shared/view-key.js";
 import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_BAND_LEAD, SHELL_GUTTER, sidebarPushThreshold } from "../../shared/shell-geometry.js";
@@ -958,6 +959,7 @@ export function App() {
   });
   const workingSessions = useMemo(() => new Set([...selectWorkingSessionIds(tileSessions, sessions), ...sessions.filter((row) => row.running).map((row) => row.id)]), [tileSessions, sessions]);
   const laneApprovalHead = pendingAnswers.unattributed[0] ?? null;
+  const queueCounts = useSidebarQueueCounts(api, liveGroupIds);
   const suggestionsPendingCount = useMemo(
     () => overlayQueue.filter((card) => isSuggestionsSession(card.originSessionId)).length,
     [overlayQueue],
@@ -2640,6 +2642,7 @@ export function App() {
                 pendingAnswerSessionIds={new Set([...pendingAnswers.sessionIds, ...sessions.filter((row) => row.attention).map((row) => row.id)])}
                 openSessionIds={new Set(tileSessions.filter((tile) => !tile.paneHidden).map((tile) => tile.sessionId))}
                 suggestionsPendingCount={suggestionsPendingCount}
+                queueCounts={queueCounts}
                 pluginRequestPending={pendingAnswers.unattributed.length > 0}
                 hasApiKey={effectiveLlmReady}
                 subscriptionUnavailable={subscriptionUnavailableProvider !== undefined}

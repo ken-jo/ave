@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
-import { ConversationInputCommandSchema } from "../../../../shared/conversation-input-command.js";
 import { cleanup, fireEvent, render, screen, act, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -515,9 +514,9 @@ describe("SideChatView — the main composer's input system", () => {
     const enqueue = side?.queueInput;
     if (!side || !enqueue) throw new Error("Expected the side queue API");
     side.queueInput = vi.fn<typeof enqueue>(async (command, sessionId, intent) =>
-      ConversationInputCommandSchema.safeParse(command).success
-        ? enqueue(command, sessionId, intent)
-        : { ok: false, error: "invalid-input" });
+      command.kind === "add"
+        ? { ok: false, error: "invalid-input" }
+        : enqueue(command, sessionId, intent));
     const boundSurface = surface === "pane"
       ? { kind: "terminal" as const, tabId: "draft-pane", name: "Terminal", detail: null, detailTitle: null }
       : undefined;
@@ -533,7 +532,7 @@ describe("SideChatView — the main composer's input system", () => {
     const { textarea, view } = sideComposer();
     const { release, path } = pasteComposerImage(textarea);
     await view.findByTestId("attachment-chip");
-    const text = "Draft for A ".repeat(700).trim();
+    const text = "Draft for A";
     const restoredText = textarea.value + text;
     fireEvent.change(textarea, { target: { value: restoredText } });
     fireEvent.click(view.getByTestId("composer-busy-enter-other"));

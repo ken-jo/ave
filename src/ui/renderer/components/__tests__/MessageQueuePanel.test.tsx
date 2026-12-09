@@ -342,7 +342,7 @@ describe("MessageQueuePanel row modes and pause", () => {
 
   it("shows a paused queue with a resume action that clears the pause", () => {
     const { queue, onResume } = renderModes({ paused: true });
-    expect(screen.getByTestId("message-queue-paused-notice")).toHaveAttribute("role", "status");
+    expect(within(screen.getByTestId("message-queue-notice")).getByRole("status")).toContainElement(screen.getByTestId("message-queue-paused-notice"));
     expect(screen.getAllByTestId("message-queue-row-paused")).toHaveLength(2);
     const resume = screen.getByRole("button", { name: "대기 중인 메시지 계속 보내기" });
     fireEvent.click(resume);

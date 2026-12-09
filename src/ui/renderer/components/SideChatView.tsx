@@ -21,7 +21,6 @@ import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
 import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
-import { RefusedConversationDrafts } from "./RefusedConversationDrafts.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
 import { collectPromptHistory } from "../utils/prompt-history.js";
@@ -465,6 +464,7 @@ function SideChatSession({
     streaming: composerStreaming,
     held: queueHeld,
     paused: queuePaused,
+    notice: queueNotice,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,
@@ -482,7 +482,6 @@ function SideChatSession({
     setQuestion: setDraft,
     setAttachments,
     onAsk: handleAsk,
-    onComposerWarning: showComposerWarning,
     onAbort: abort,
     chatSubmitBlocked: approvalHead !== null,
 
@@ -635,7 +634,7 @@ function SideChatSession({
         data-composer-surface="side"
       >
         <NoticeLiveRegion toast={visibleToast} />
-        <StatusBar persistent={persistent} visibleToast={visibleToast} pendingCount={pendingCount} onToastDismiss={handleToastDismiss} />
+        <StatusBar persistent={persistent} visibleToast={visibleToast} pendingCount={pendingCount} onToastDismiss={handleToastDismiss} toastInFlow={refusedDrafts.length > 0} />
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={handleMessageQueueSendNow}
@@ -644,8 +643,11 @@ function SideChatSession({
           onResume={resumeQueue}
           paused={queuePaused}
           running={composerStreaming}
+          notice={queueNotice}
+          refusedDrafts={refusedDrafts}
+          canRestoreDraft={canRestoreDraft}
+          onRestoreDraft={restoreRefusedDraft}
         />
-        <RefusedConversationDrafts drafts={refusedDrafts} canRestore={canRestoreDraft} onRestore={restoreRefusedDraft} />
         {/* The same no-credential affordance the main dock shows, in the strip
             above the input box. `hasApiKey` is the app's readiness verdict, so a
             keyless-ready session never shows it and `null` (probe unresolved)

@@ -17,6 +17,7 @@ import { QuestionOverlay } from "./QuestionOverlay.js";
 import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
+import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
 import type { ApprovalRequest, AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
@@ -53,6 +54,10 @@ export interface ChatComposerDockProps {
   messageQueueStore: MessageQueueView;
   queueHeld?: boolean;
   queuePaused?: boolean;
+  queueNotice?: string;
+  refusedDrafts?: readonly RefusedConversationDraft[];
+  canRestoreDraft?: boolean;
+  onRestoreDraft?: (id: number) => void;
   hasQueueSelection?: boolean;
   onQueueResume?: () => void;
   onMessageQueueSendNow: (item: MessageQueueItem) => void;
@@ -266,6 +271,10 @@ export function ChatComposerDock({
   messageQueueStore,
   queueHeld,
   queuePaused,
+  queueNotice,
+  refusedDrafts,
+  canRestoreDraft,
+  onRestoreDraft,
   hasQueueSelection,
   onQueueResume,
   onMessageQueueSendNow,
@@ -393,6 +402,10 @@ export function ChatComposerDock({
           onResume={onQueueResume}
           paused={queuePaused}
           running={streaming}
+          notice={queueNotice}
+          refusedDrafts={refusedDrafts}
+          canRestoreDraft={canRestoreDraft}
+          onRestoreDraft={onRestoreDraft}
         />
         {notices}
         <LatestTurnSummary changes={workspaceChanges} onReveal={onRevealChangedFile} />
@@ -400,7 +413,7 @@ export function ChatComposerDock({
       {statusBar ? (
         <div className={`${dockColumnClass} relative px-6`} data-testid="composer-toast-dock">
           <NoticeLiveRegion toast={statusBar.visibleToast} />
-          <StatusBar {...statusBar} />
+          <StatusBar {...statusBar} toastInFlow={Boolean(refusedDrafts?.length)} />
         </div>
       ) : null}
       <div className={`${dockColumnClass} flex flex-col overflow-x-hidden pb-1`}>

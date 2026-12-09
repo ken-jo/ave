@@ -109,7 +109,7 @@ describe("Queue chips and controls clear WCAG AA", () => {
     assertUi("empty checkbox edge", line, panel);
     for (const surface of [panel, selected, muted]) {
       assertText("mode chip and row actions", foreground, surface);
-      assertUi("mode chip edge", mutedText, surface);
+      assertUi("mode chip edge", surface === selected ? info : line, surface);
       assertUi("row focus ring", ring, surface);
       for (const tone of [info, warning]) {
         const ground = tint(tone, surface);

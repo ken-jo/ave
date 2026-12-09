@@ -1,5 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
+import { t } from "../../../../i18n/runtime.js";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
@@ -28,7 +29,6 @@ describe("queue Send Now with composer attachments", () => {
       const command = vi.fn(async (_input: ConversationInputCommand) => ({
         ok: true as const, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: 1,
       }));
-      const onComposerWarning = vi.fn();
       const onAsk = vi.fn();
       const setQuestion = vi.fn();
       const setAttachments = vi.fn();
@@ -36,7 +36,6 @@ describe("queue Send Now with composer attachments", () => {
       const { result } = renderHook(() => useConversationInput({
         command, composerRef: { current: { textarea: () => textarea } as ComposerHandle }, currentSessionId: "session",
         question, attachments: [attachment], setQuestion, setAttachments, onAsk, onAbort: vi.fn(),
-        onComposerWarning,
       }));
       await waitFor(() => expect(result.current.store.getItems()).toMatchObject([{ id, selected: true }]));
       const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
@@ -45,7 +44,7 @@ describe("queue Send Now with composer attachments", () => {
       expect(onAsk).not.toHaveBeenCalled();
       expect(setQuestion).not.toHaveBeenCalled();
       expect(setAttachments).not.toHaveBeenCalled();
-      expect(onComposerWarning).toHaveBeenCalledOnce();
+      expect(result.current.notice).toBe(t("messageQueuePanel.sendAttachmentSeparately"));
     } finally {
       textarea.remove();
     }
@@ -61,7 +60,7 @@ describe("conversation input draft claims", () => {
       const snapshot = { ok: true as const, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: 1 };
       const delayed = deferred<typeof snapshot>();
       const command = vi.fn(async (input: ConversationInputCommand) => input.kind === "add" ? delayed.promise : snapshot);
-      const guide = action === "Guide" ? { inject: vi.fn(async () => ({ ok: true })), onError: vi.fn() } : undefined;
+      const guide = action === "Guide" ? { inject: vi.fn(async () => ({ ok: true })) } : undefined;
       const attachments: Attachment[] = [];
       const { result, rerender } = renderHook(({ question }) => useConversationInput({
         command, composerRef: { current: { textarea: () => textarea } as ComposerHandle }, currentSessionId: "session",

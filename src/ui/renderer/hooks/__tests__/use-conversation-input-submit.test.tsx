@@ -1,17 +1,16 @@
 import "../../../../../test/renderer/setup.js";
 import { useRef, useState } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
-import { CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
 import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../../../shared/conversation-input-command.js";
 import { BusyEnterModeRow } from "../../components/BusyEnterModeRow.js";
 import { Composer, type ComposerHandle } from "../../components/Composer.js";
 import { MessageQueuePanel } from "../../components/MessageQueuePanel.js";
-import { RefusedConversationDrafts } from "../../components/RefusedConversationDrafts.js";
 import type { Attachment } from "../../types/attachments.js";
 import { __resetShortcutsForTest, rendererShortcutPlatform, setShortcutSettings } from "../use-shortcuts.js";
 import { useConversationInput } from "../use-conversation-input.js";
@@ -20,9 +19,8 @@ import { discardDeletedSessionDrafts } from "../../state/refused-conversation-dr
 
 type QueueCommand = (command: ConversationInputCommand) => Promise<ConversationInputReply>;
 
-function BusyComposer({ command, onWarning, subscribe, sessionId = "session", initialAppSource }: {
+function BusyComposer({ command, subscribe, sessionId = "session", initialAppSource }: {
   command: QueueCommand;
-  onWarning: (message: string) => void;
   subscribe?: (listener: (state: ConversationInputState) => void) => () => void;
   sessionId?: string;
   initialAppSource?: string;
@@ -35,12 +33,15 @@ function BusyComposer({ command, onWarning, subscribe, sessionId = "session", in
   const input = useConversationInput({
     command, subscribe, composerRef, currentSessionId: sessionId, question, attachments,
     appSource: draft.appSource, draftIdentity: draft, restoreAppDraft,
-    setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(), onComposerWarning: onWarning,
+    setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(),
   });
   return (
     <>
-      <MessageQueuePanel store={input.store} onSendNow={input.sendNow} onQueueShortcut={input.handleQueueShortcut} heldByApproval={input.held} />
-      <RefusedConversationDrafts drafts={input.refusedDrafts} canRestore={input.canRestoreDraft} onRestore={input.restoreRefusedDraft} />
+      <MessageQueuePanel
+        store={input.store} onSendNow={input.sendNow} onQueueShortcut={input.handleQueueShortcut}
+        heldByApproval={input.held} notice={input.notice}
+        refusedDrafts={input.refusedDrafts} canRestoreDraft={input.canRestoreDraft} onRestoreDraft={input.restoreRefusedDraft}
+      />
       {initialAppSource && <button type="button" onClick={() => restoreAppDraft("app draft", initialAppSource)}>Stage app draft</button>}
       <BusyEnterModeRow mode="steer" onSendOtherMode={input.sendOtherMode} disabled={!question.trim()} />
       <Composer
@@ -70,8 +71,7 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
     }
     return { ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision };
   });
-  const warning = vi.fn();
-  const view = (sessionId: string) => <BusyComposer key={sessionId} sessionId={sessionId} command={command} onWarning={warning} initialAppSource={initialAppSource} />;
+  const view = (sessionId: string) => <BusyComposer key={sessionId} sessionId={sessionId} command={command} initialAppSource={initialAppSource} />;
   const mounted = render(view("session"));
   await act(async () => {});
   const field = () => screen.getByRole<HTMLTextAreaElement>("textbox");
@@ -79,7 +79,7 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
   const sendAfter = () => fireEvent.keyDown(field(), { key: "Enter", altKey: true });
   const rows = () => screen.queryAllByTestId("message-queue-row-text").map(row => row.textContent);
   const switchSession = (sessionId: string) => act(async () => { mounted.rerender(view(sessionId)); });
-  return { textarea: field(), field, type, sendAfter, rows, warning, command, switchSession };
+  return { textarea: field(), field, type, sendAfter, rows, command, switchSession };
 }
 
 describe("after-turn composer submissions", () => {
@@ -160,8 +160,7 @@ describe("after-turn composer submissions", () => {
       }
       return { ok: true, ...state(sessionId, sessionId === "chat-a" ? queueA : queueB) };
     });
-    const warning = vi.fn();
-    const view = () => <BusyComposer sessionId={sessionId} command={command} subscribe={subscribe} onWarning={warning} />;
+    const view = () => <BusyComposer sessionId={sessionId} command={command} subscribe={subscribe} />;
     const mounted = render(view());
     await act(async () => {});
     const selectedRows = () => screen.queryAllByTestId("message-queue-row").filter(row => row.dataset.selected === "true");
@@ -223,7 +222,7 @@ describe("after-turn composer submissions", () => {
       return { ok: true, ...state() };
     });
 
-    await act(async () => { render(<BusyComposer command={command} subscribe={subscribe} onWarning={vi.fn()} />); });
+    await act(async () => { render(<BusyComposer command={command} subscribe={subscribe} />); });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: false })); });
     expect(screen.getByRole("button", { name: t("messageQueuePanel.selectAriaLabel", { text: "selected steer" }), pressed: true })).toBeTruthy();
     await act(async () => {
@@ -328,7 +327,32 @@ describe("after-turn composer submissions", () => {
     composer.sendAfter();
     expect(composer.textarea.value).toBe("keep this draft");
     expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
-    expect(composer.warning).toHaveBeenCalledWith(t("messageQueuePanel.fullNotice"));
+    const count = screen.getByTestId("message-queue-count");
+    expect(count).toHaveTextContent("50/50");
+    expect(count).toHaveClass("border-warning");
+    expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.fullNotice"));
+  });
+
+  it("keeps an oversized draft and its refusal beside the existing Restore action", async () => {
+    const composer = await renderBusyComposer(async () => ({ ok: false, error: "invalid-input" }));
+    composer.type("First draft");
+    await act(async () => { composer.sendAfter(); });
+    const longDraft = "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1);
+    composer.type(longDraft);
+    composer.sendAfter();
+
+    expect(composer.textarea.value).toBe(longDraft);
+    expect(composer.command.mock.calls.filter(([command]) => command.kind === "add")).toHaveLength(1);
+    const notice = screen.getByTestId("message-queue-notice");
+    expect(notice).toHaveTextContent(t("messageQueuePanel.tooLong"));
+    expect(screen.queryByTestId("status-toast")).toBeNull();
+    const restore = within(notice).getByRole("button", { name: t("messageQueuePanel.restoreDraft") });
+    expect(restore).toBeDisabled();
+
+    fireEvent.input(composer.field(), { target: { value: "" } });
+    expect(restore).toBeEnabled();
+    fireEvent.click(restore);
+    expect(composer.textarea.value).toBe("First draft");
   });
 
   it("does not keep pending or refused drafts after the owning session is deleted", async () => {

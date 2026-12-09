@@ -10,6 +10,7 @@ export interface MessageQueueItem {
   /** "steer" reaches the running turn at a safe point; "queue" waits for the turn to end. */
   mode?: "steer" | "queue";
   paused?: boolean;
+  refusalReason?: string;
   /** Owns a guide request awaiting acceptance; these rows remain visible but cannot be sent again. */
   handoffReservationId?: string;
   /** Keep accepted guidance visible until delivered at the next round boundary; engine acceptance alone does not mean it is
