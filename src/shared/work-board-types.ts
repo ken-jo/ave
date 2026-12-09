@@ -1,3 +1,4 @@
+import type { GuidanceDropReason } from "./chat-origin.js";
 import type { PendingWorkflowDecision, WorkflowRunPinView, WorkflowRunView, WorkflowStageActivityUpdate } from "./workflow-run-view.js";
 import type { RemoteProvisionalStart, TemplateVersionPin } from "./workflow-template-types.js";
 import type { EnvelopeToolRef, WorkItemStageRun } from "./workflow-template-types.js";
@@ -373,7 +374,7 @@ export const WORK_BOARD_TOOL_STEPS_MAX = 40;
  * (or the join limit was reached) before a round boundary took it, so the child never saw it. */
 export type WorkBoardSteerAck =
   | { messageId: string; status: "delivered"; turn: number }
-  | { messageId: string; status: "dropped"; reason: "joined-limit" | "turn-ended" };
+  | { messageId: string; status: "dropped"; reason: GuidanceDropReason };
 
 /** Transcript lines live at sessions/<itemId>/<runId>.jsonl and accumulate the run conversation. */
 export interface RunTranscriptEvent {

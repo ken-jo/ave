@@ -349,7 +349,7 @@ describe("useSideChat session identity", () => {
     act(() => {
       dispatch({ type: "text_delta", streamId: 1, text: "First " });
       dispatch({ type: "text_delta", streamId: 1, text: "round" });
-      dispatch({ type: "assistant_round", streamId: 1, stopReason: "tool_use", hasToolCalls: true });
+      dispatch({ type: "assistant_round", streamId: 1, stopReason: "tool_use", hasToolCalls: true, text: "First round" });
       dispatch({ type: "text_delta", streamId: 1, text: "Second round" });
     });
     const answers = result.current.entries.filter((entry) => entry.kind === "assistant");
@@ -1151,6 +1151,27 @@ describe("useSideChat stale-frame guard", () => {
       text: "world",
       streaming: true,
     });
+  });
+
+
+
+  it("renders accepted steering between its two side-chat replies", async () => {
+    const { api, emit, acceptTurn } = makeApi();
+    const { result } = renderHook(() => useSideChat(api));
+    await act(async () => { await result.current.send("Start"); });
+    acceptTurn(1);
+    emit({ type: "assistant_round", streamId: 1, stopReason: "end_turn", continuesForGuidance: true, text: "First reply" });
+    emit({ type: "guidance_injected", streamId: 2, steering: true, text: "Stale guidance" });
+    emit({ type: "guidance_injected", streamId: 1, steering: true, text: "Keep it short", messageId: "steering-row" });
+    emit({ type: "assistant_round", streamId: 1, stopReason: "end_turn", text: "Second reply" });
+    emit({ type: "done", streamId: 1 });
+    expect(result.current.entries).toMatchObject([
+      { kind: "user", text: "Start" },
+      { kind: "assistant", text: "First reply", phase: "final" },
+      { kind: "user", text: "Keep it short", messageId: "steering-row" },
+      { kind: "assistant", text: "Second reply", phase: "final" },
+    ]);
+    expect(result.current.entries[2]).not.toHaveProperty("injectHint");
   });
 
   it("keeps a max-token assistant round as work instead of a final answer", async () => {

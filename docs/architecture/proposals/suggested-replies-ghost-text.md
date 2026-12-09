@@ -57,12 +57,14 @@ three consumers so a tag spelling one accepts cannot leak through another.
 
 - Tag matching tolerates whitespace inside the brackets
   (`< suggested_replies >`), because models drift on exact spelling.
-- `createStreamingFilter()` runs per turn in `src/ipc/handlers/chat-stream.ts`.
+- `createStreamingFilter()` runs per logical assistant round in `src/ipc/handlers/chat-stream.ts`.
   `feed()` returns only text that is safe to show: everything before the open
   tag. A suffix that could still grow into the open tag (up to 64 characters)
   is held back across chunks. Once the open tag is seen, the rest of the stream
-  is buffered and never emitted. `finish()` returns any held-back plain text
-  and the parsed suggestion.
+  is buffered. At a committed round boundary, the canonical answer includes
+  any held-back plain text and the filter is reset. Length-prefill requests
+  within a round share the same filter. Only unfinished output flushes held
+  plain text at turn end.
 - `parseSuggestedReply()` takes the first non-empty line of the block, strips
   bullet markers, and drops lines over 80 characters. No block, or no valid
   line, means no suggestion. Parse failures are silent.
@@ -73,7 +75,9 @@ three consumers so a tag spelling one accepts cannot leak through another.
   `src/engine/turn/provider.ts`, so the block never reaches the session file or
   the next turn's context.
 - At turn end `chat-stream.ts` emits the platform event
-  `suggestions.updated` with `reply: string | null`.
+  `suggestions.updated` with `reply: string | null`. Only the current segment
+  can supply a suggestion from a completed answer on clean settlement. Guidance
+  delivery, an empty completion, failure and interruption clear earlier candidates.
   `src/api/platform-conversation-legacy-adapter.ts` maps it to the renderer
   stream frame `{ type: "suggested_replies", reply }`.
 

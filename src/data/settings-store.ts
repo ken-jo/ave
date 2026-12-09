@@ -425,6 +425,7 @@ export interface ChatSettings {
   autoCompact: boolean;
   /** Controls which model work items are visible inside transcript work groups. */
   processingDisplayLevel: ProcessingDisplayLevel;
+  busyEnterMode?: "steer" | "queue";
   /** Tool rounds a sub-agent may run before `round-cap` suspends it. Any positive integer; no ceiling sits above it.
    * SubAgentRunner runs exactly this budget and the child ConversationLoop honours it, so the number in Settings is the number that runs. */
   subAgentMaxRounds: number;

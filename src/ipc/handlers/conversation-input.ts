@@ -1,0 +1,332 @@
+import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
+import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
+import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
+import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
+import type { ConversationLoop } from "../../engine/conversation-loop.js";
+import { onSubscriptionRuntimeStatusChanged } from "../../main/subscription-runtime-service.js";
+import type { QueueDelivery } from "../../shared/chat-origin.js";
+import type { IpcDeps } from "../types.js";
+import { type ConversationInputClaim, ConversationInputQueue } from "../../engine/conversation-input-queue.js";
+import { ConversationInputCommandSchema, type ConversationInputState } from "../../shared/conversation-input-command.js";
+
+export function createConversationInputSteerer(
+  loop: ConversationLoop,
+  activeTurn: () => Promise<unknown> | null,
+  sanitize: (input: string, target: "model" | "display") => string | undefined,
+  reconcile: () => void,
+): (queue: ConversationInputQueue) => void {
+  const turnIds = new WeakMap<Promise<unknown>, string>();
+  return queue => {
+    const active = activeTurn();
+    if (!active || !loop.hasActiveTurn()) return;
+    const turnId = turnIds.get(active) ?? createDlpSafeUuid();
+    turnIds.set(active, turnId);
+    queue.tryClaim(claim => {
+      const source = queueAppSource(claim.rows);
+      const input = formatQueueInject(claim.rows);
+      try {
+        if (parseFileMentionReferences(input).length > 0) {
+          queue.refuseSteering(claim.requestId, "file-reference-unsupported");
+          return true;
+        }
+      } catch {
+        queue.refuse(claim.requestId, "file-reference-invalid");
+        return true;
+      }
+      const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source), "model");
+      if (text === undefined) return false;
+      const display = formatQueueDisplay(claim.rows);
+      const displayText = display === undefined ? undefined : sanitize(display, "display");
+      const handoffId = claim.requestId;
+      const result = loop.queueGuidanceWithDisposition(text, {
+        ...(source === undefined ? { steering: true as const } : {}),
+        ...(displayText === undefined ? {} : { displayText }),
+        onInjected: () => {
+          queue.settleHandoff(turnId, handoffId, true);
+          reconcile();
+        },
+        onDropped: () => {
+          const restored = queue.settleHandoff(turnId, handoffId, false);
+          reconcile();
+          if (restored.size === claim.rows.length) return "restored";
+          if (restored.size === 0) return;
+          const dropped = claim.rows.filter(row => !restored.has(row.id));
+          return { displayText: sanitize(formatQueueDisplay(dropped) ?? dropped[0].text, "display") };
+        },
+      });
+      if (result === "queued") {
+        queue.handOff(claim.requestId, handoffId);
+        logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
+      } else {
+        queue.refuseSteering(claim.requestId, result);
+      }
+      return true;
+    }, { turnId });
+  };
+}
+
+export interface ConversationInputAdmission {
+  readonly delivery: QueueDelivery;
+  readonly displayText?: string;
+  canEnter(): boolean;
+  enter(): void;
+}
+
+interface ConversationInputOwner {
+  getSessionId(): string;
+  isCurrent(): boolean;
+  isHeld(): boolean;
+  isReady(): boolean;
+  isBusy(): boolean;
+  isTurnRunning(): boolean;
+  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboard: boolean): boolean;
+  stop?(): void;
+  steer?(queue: ConversationInputQueue): void;
+  publish(state: ConversationInputState): void;
+}
+
+/** API credential construction and subscription account status are host facts. */
+export function observeQueueReadiness(loop: ConversationLoop, deps: IpcDeps, changed: () => void) {
+  let route: string | undefined;
+  let connected = false;
+  let revision = 0;
+  const probe = (): void => {
+    const selection = deps.settingsService.get("llm")?.activeChatRuntime;
+    const request = ++revision;
+    route = JSON.stringify(selection);
+    connected = selection?.kind !== "subscription";
+    changed();
+    if (selection?.kind !== "subscription") return;
+    void Promise.resolve(deps.isSubscriptionConnected?.(selection.provider)).then(result => {
+      if (request !== revision) return;
+      connected = result === true;
+      changed();
+    }, () => undefined);
+  };
+  const offProvider = loop.onProviderReadinessChanged?.(probe);
+  const offSubscription = onSubscriptionRuntimeStatusChanged(provider => {
+    const selection = deps.settingsService.get("llm")?.activeChatRuntime;
+    if (selection?.kind === "subscription" && selection.provider === provider) probe();
+  });
+  return {
+    isReady: () => !loop.providerPending && loop.hasProvider?.() === true
+      && JSON.stringify(deps.settingsService.get("llm")?.activeChatRuntime) === route && connected,
+    probe,
+    dispose: () => { ++revision; offProvider?.(); offSubscription(); },
+  };
+}
+
+function queueRefusal(result: unknown): string | undefined {
+  if (result instanceof Error) return "send-failed";
+  if (typeof result === "object" && result !== null && "error" in result && typeof result.error === "string") return result.error;
+  return undefined;
+}
+
+/** Tracks the queue across renderer attachments to a single live session holder. */
+export class ConversationInputBinding {
+  private queue = new ConversationInputQueue();
+  private epoch: number;
+  private intent: { ids: ReadonlySet<string>; keyboard: boolean; interrupting: boolean } | undefined;
+  private stopRequested = false;
+  private settlementStopRequested = false;
+  private cleanup: (() => void)[] = [];
+  private revision = 0;
+  private lastState: ConversationInputState | undefined;
+  private disposed = false;
+
+  constructor(private readonly sessionEpoch: () => number, private readonly owner: ConversationInputOwner) {
+    this.epoch = sessionEpoch();
+  }
+
+  current(): ConversationInputQueue {
+    const epoch = this.sessionEpoch();
+    if (epoch !== this.epoch) {
+      this.queue.retire();
+      this.queue = new ConversationInputQueue();
+      this.intent = undefined;
+      this.stopRequested = false;
+      this.settlementStopRequested = false;
+      this.epoch = epoch;
+    }
+    return this.queue;
+  }
+
+  observe(...cleanup: (() => void)[]): void {
+    this.cleanup.push(...cleanup);
+  }
+
+  retire(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.queue.retire();
+    this.intent = undefined;
+    if (this.lastState && this.owner.isCurrent()) {
+      this.owner.publish({ ...this.lastState, snapshot: this.queue.snapshot(), running: false, held: false, revision: ++this.revision });
+    }
+    for (const unsubscribe of this.cleanup.splice(0)) unsubscribe();
+  }
+
+  observeOutcome(result: unknown): void {
+    const queue = this.current();
+    const stopped = this.stopRequested;
+    this.stopRequested = false;
+    if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
+      queue.retire();
+      this.intent = undefined;
+      this.settlementStopRequested = false;
+      return;
+    }
+    const stopReason = result && typeof result === "object" && "stopReason" in result ? result.stopReason : undefined;
+    // The turn has finished issuing dispositions. Any remaining handoff has no committed delivery.
+    if (stopped || stopReason === "interrupted") queue.restoreUndeliveredHandoffs();
+    if (!stopped && !this.intent?.interrupting
+      && (result instanceof Error || (stopReason !== undefined && stopReason !== "end_turn"))) {
+      this.intent = undefined;
+      queue.pause();
+    }
+  }
+
+  settleDeferredStop(): void {
+    const queue = this.current();
+    if (!this.settlementStopRequested) return;
+    this.settlementStopRequested = false;
+    queue.restoreUndeliveredHandoffs();
+  }
+
+  pauseForStop(phase: "active" | "settling" = "active"): void {
+    if (this.disposed || !this.owner.isTurnRunning()) return;
+    const queue = this.current();
+    if (phase === "active") this.stopRequested = true;
+    else this.settlementStopRequested = true;
+    this.intent = undefined;
+    queue.pause();
+    this.publish();
+  }
+
+  private canDispatch(queue: ConversationInputQueue): boolean {
+    return !this.disposed && this.current() === queue && !this.stopRequested && !this.settlementStopRequested && this.owner.isCurrent()
+      && !this.owner.isHeld() && this.owner.isReady();
+  }
+
+  reconcile = (): void => {
+    if (this.disposed) return;
+    const queue = this.current();
+    const busy = this.owner.isBusy();
+    if (!this.canDispatch(queue)) {
+      this.publish();
+      return;
+    }
+    if (busy) {
+      if (!this.intent) this.owner.steer?.(queue);
+    } else {
+      const intent = this.intent;
+      const claimNext = (selected?: typeof intent) => queue.tryClaim(claim => {
+        const displayText = formatQueueDisplay(claim.rows);
+        const result = this.owner.send(claim, {
+          delivery: selected ? "interrupt" : "queue",
+          ...(displayText === undefined ? {} : { displayText }),
+          canEnter: () => this.canDispatch(queue),
+          enter: () => {
+            if (!queue.admit(claim.requestId)) return;
+            if (selected && this.intent === selected) {
+              const remaining = new Set(selected.ids);
+              for (const row of claim.rows) remaining.delete(row.id);
+              this.intent = remaining.size > 0 ? { ids: remaining, keyboard: false, interrupting: false } : undefined;
+            }
+            this.publish();
+          },
+        }, receipt => {
+          const refusal = queueRefusal(receipt);
+          const recoverable = refusal === "queue-blocked" || refusal === "streaming-active";
+          if (!queue.refuse(claim.requestId, recoverable ? undefined : refusal ?? "send-failed")) return;
+          if (selected && this.intent === selected && !recoverable) {
+            this.intent = undefined;
+            queue.pause();
+          }
+          this.publish();
+          if (refusal === "queue-blocked") this.reconcile();
+        }, selected?.keyboard ?? false);
+        return result;
+      }, selected ?? {});
+      if (!intent) claimNext();
+      else if (!claimNext(intent) && !queue.snapshot().rows.some(row => intent.ids.has(row.id))) {
+        this.intent = undefined;
+        queue.pause();
+      }
+    }
+    this.publish();
+  };
+
+  publish = (): ConversationInputState => {
+    const snapshot = this.current().snapshot();
+    const sessionId = this.owner.getSessionId();
+    const held = this.owner.isCurrent() && this.owner.isHeld();
+    const running = this.owner.isCurrent() && this.owner.isTurnRunning();
+    const previous = this.lastState;
+    if (previous && previous.sessionId === sessionId && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
+      && previous.snapshot.generation === snapshot.generation && previous.snapshot.paused === snapshot.paused
+      && previous.snapshot.retired === snapshot.retired) return previous;
+    const state = { sessionId, snapshot, held, running, revision: ++this.revision };
+    this.lastState = state;
+    if (!this.disposed && this.owner.isCurrent()) this.owner.publish(state);
+    return state;
+  };
+
+  command(raw: unknown, allowAppSource: boolean, keyboard = false) {
+    const parsed = ConversationInputCommandSchema.safeParse(raw);
+    if (!parsed.success) return { ok: false as const, error: "invalid-input" };
+    const command = parsed.data;
+    const queue = this.current();
+    if (command.kind !== "snapshot" && command.generation !== queue.generation) {
+      return { ok: false as const, error: "session-changed" };
+    }
+    if (("id" in command && this.intent?.ids.has(command.id)) || (command.kind === "clear" && this.intent)) {
+      return { ok: false as const, error: command.kind === "edit" || command.kind === "remove" ? "stale-row" : "streaming-active" };
+    }
+    switch (command.kind) {
+      case "snapshot": return { ok: true as const, ...this.publish() };
+      case "add": {
+        if (queue.isFull()) return { ok: false as const, error: "queue-full" };
+        if ((!allowAppSource && command.appSource !== undefined)
+          || queue.add(command.text, command.mode, command.appSource) === undefined) {
+          return { ok: false as const, error: "invalid-input" };
+        }
+        break;
+      }
+      case "edit": {
+        const error = queue.edit(command.id, command.text);
+        if (error) return { ok: false as const, error };
+        break;
+      }
+      case "remove":
+        if (!queue.remove(command.id)) return { ok: false as const, error: "stale-row" };
+        break;
+      case "move": queue.move(command.id, command.direction); break;
+      case "select": queue.select(command.id, command.selected); break;
+      case "resume": queue.resume(); break;
+      case "clear": queue.clear(); break;
+      case "interrupt": {
+        if (!keyboard || !this.owner.stop) return { ok: false as const, error: "user-keyboard-required" };
+        if (this.intent || !this.canDispatch(queue)) return { ok: false as const, error: "queue-blocked" };
+        const ids = new Set(command.ids);
+        if (command.draft !== undefined) {
+          if (queue.isFull()) return { ok: false as const, error: "queue-full" };
+          if (!allowAppSource && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
+          const id = queue.add(command.draft.text, "queue", command.draft.appSource);
+          if (!id) return { ok: false as const, error: "invalid-input" };
+          ids.add(id);
+        }
+        if (ids.size === 0 || !queue.snapshot().rows.some(row => ids.has(row.id)
+          && (row.delivery.state === "pending" || row.delivery.state === "paused"))) {
+          return { ok: false as const, error: "invalid-input" };
+        }
+        this.intent = { ids, keyboard, interrupting: this.owner.isBusy() };
+        if (this.owner.isBusy()) this.owner.stop();
+        break;
+      }
+    }
+    this.reconcile();
+    return { ok: true as const, ...this.publish() };
+  }
+}

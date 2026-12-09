@@ -62,6 +62,8 @@ export interface MessageMeta {
    * the host's resume instruction, so it never becomes the session's title.
    */
   resumesInterruptedTurn?: true;
+  /** User guidance delivered within an existing host turn. */
+  steering?: true;
   /** Host-minted nonce for rollbackable injected rows across history cloning. */
   hostInjectionId?: string;
   /**

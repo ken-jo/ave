@@ -1,7 +1,6 @@
 import { t } from "../../../i18n/runtime.js";
 import { stagedOriginForInput } from "../../../shared/staged-origins.js";
 
-/** Resolve staged labels through the registry; show unknown origins as raw strings rather than silently blank. */
 export function trustOriginLabel(origin: string | undefined): string {
   const staged = stagedOriginForInput(origin);
   if (staged) return t(staged.labelKey);
@@ -18,10 +17,8 @@ export function trustOriginLabel(origin: string | undefined): string {
       return t("trustOriginLabel.tailnetSurface");
     case "platform-bridge":
       return t("trustOriginLabel.platformBridge");
-    case undefined:
-      return t("trustOriginLabel.unknown");
     default:
-      return origin;
+      return t("trustOriginLabel.unknown");
   }
 }
 

@@ -86,6 +86,7 @@ describe("createDlpSafeUuid", () => {
   it("locks every cross-agent UUID generation site to the shared safe generator", () => {
     const productionSources = [
       "../../api/a2a-subagent-handler.ts",
+      "../../engine/conversation-input-queue.ts",
       "../../engine/conversation-loop.ts",
       "../../engine/subagent-runner.ts",
       "../../engine/turn/session.ts",

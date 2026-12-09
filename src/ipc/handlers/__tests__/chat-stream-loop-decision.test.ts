@@ -19,7 +19,7 @@ describe("runStreamedTurn loop.decision emission", () => {
     runTurn.mockResolvedValue({ text: "", toolCalls: [], route: "default", stopReason: "interrupted", projectWorkRevoked: true });
     const sink = vi.fn();
     await runStreamedTurn(loop, "go", sink, userKeyboardTurn());
-    expect(sink).toHaveBeenCalledWith({ kind: "turn.completed", projectWorkRevoked: true });
+    expect(sink).toHaveBeenCalledWith({ kind: "turn.completed", projectWorkRevoked: true, interrupted: true });
     expect(projectSharedConversationEvent({ kind: "turn.completed", projectWorkRevoked: true }))
       .toEqual({ kind: "turn.completed" });
   });

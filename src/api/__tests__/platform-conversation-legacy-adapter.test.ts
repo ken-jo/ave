@@ -12,8 +12,8 @@ describe("platform conversation legacy adapter", () => {
   it("preserves project work revocation in the terminal owner frame", () => {
     const sink = vi.fn();
     const send = createLegacyChatStreamEventSink(sink, { streamId: 7 });
-    send({ kind: "turn.completed", projectWorkRevoked: true });
-    expect(sink).toHaveBeenCalledWith(CHANNELS.chat.stream, { type: "done", streamId: 7, projectWorkRevoked: true });
+    send({ kind: "turn.completed", projectWorkRevoked: true, interrupted: true });
+    expect(sink).toHaveBeenCalledWith(CHANNELS.chat.stream, { type: "done", streamId: 7, projectWorkRevoked: true, interrupted: true });
     const timeline = createPlatformConversationTimeline();
     createPlatformConversationLegacyStreamAdapter(timeline).subscribe(sink);
     timeline.publish({

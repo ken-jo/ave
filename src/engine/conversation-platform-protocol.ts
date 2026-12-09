@@ -9,7 +9,7 @@ import {
   type RiskLevel,
   type PermissionReviewStatus,
 } from "../shared/permission-review-status.js";
-import type { ChatInputOrigin } from "../shared/chat-origin.js";
+import type { ChatInputOrigin, GuidanceDropReason, QueueDelivery } from "../shared/chat-origin.js";
 import type { ToolCallMeta } from "../tools/executor-contract.js";
 import type { ToolCategory, ToolSource } from "../tools/types.js";
 import type { FallbackStatus } from "./llm/vercel/fallback-chain.js";
@@ -62,6 +62,7 @@ interface ConversationAssistantRound {
   readonly text: string;
   readonly stopReason: "end_turn" | "tool_use" | "max_tokens";
   readonly hasToolCalls: boolean;
+  readonly continuesForGuidance?: true;
   /** Reasoning is intentionally owner-only by default. */
   readonly ownerDetail: {
     readonly thought: string;
@@ -101,6 +102,7 @@ export type PlatformConversationEvent =
       readonly sendRequestId?: string;
       // Host-started turns need rendering everywhere; text origin does not identify who submitted them.
       readonly hostSubmitted?: true;
+      readonly queueDelivery?: QueueDelivery;
     };
   }
   | { readonly kind: "assistant.reasoning.delta"; readonly ownerDetail: { readonly text: string } }
@@ -163,17 +165,19 @@ export type PlatformConversationEvent =
   | {
     readonly kind: "guidance.applied";
     readonly text: string;
+    readonly steering?: true;
     readonly subAgentReport?: { readonly title?: string };
-    // Injection row IDs remain owner-only history handles.
-    readonly ownerDetail: { readonly messageId: string };
+    // Injection row IDs and transcript placement belong to the owner.
+    readonly ownerDetail: { readonly messageId: string; readonly roundBoundary?: true };
   }
-  | { readonly kind: "guidance.dropped"; readonly text: string }
+  | { readonly kind: "guidance.dropped"; readonly text: string; readonly reason: GuidanceDropReason }
   // Decisions expose branch counts without private content; shared projections omit control flow.
   | { readonly kind: "loop.decision"; readonly decision: TurnDecisionEvent }
   | { readonly kind: "suggestions.updated"; readonly reply: string | null }
   | {
     readonly kind: "turn.completed";
     readonly route?: "command";
+    readonly interrupted?: true;
     /** Owner queues discard work from the revoked session scope. */
     readonly projectWorkRevoked?: true;
     /** Owner-safe terminal state for a host with no approval surface. */

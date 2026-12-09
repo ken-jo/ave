@@ -1,3 +1,4 @@
+import type { GuidanceDropReason } from "../../shared/chat-origin.js";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { A2ASubAgentMessageBus } from "../a2a-subagent-message-bus.js";
@@ -35,7 +36,7 @@ type ParentWake = (parentSessionId: string) => Promise<void>;
 
 interface GuidanceCallbacks {
   onInjected?: () => void;
-  onDropped?: (reason: "joined-limit" | "turn-ended") => void;
+  onDropped?: (reason: GuidanceDropReason) => void;
 }
 
 interface DrainFixture {

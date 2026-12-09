@@ -45,6 +45,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     systemPrompt:
       "You are Ave, an agent that works beside the user across the web, the terminal, and their files. You provide accurate, helpful answers grounded in the user's documents and context. Respond in the user's language.",
     autoCompact: true,
+    busyEnterMode: "steer",
     processingDisplayLevel: DEFAULT_PROCESSING_DISPLAY_LEVEL,
     // Tool rounds a sub-agent may run before it hits `round-cap` and suspends. Run as configured; no ceiling narrows it. Exposed because the right budget depends on the
     // work: a deep multi-repo review needs far more rounds than a single-file lookup, and guessing wrong shows up as an agent that stops mid-investigation with partial output.

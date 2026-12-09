@@ -1,3 +1,4 @@
+import type { ConversationInputAdmission } from "./conversation-input.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Shared chat handlers remain transport-independent; wrappers own sender and gesture validation.
 import { withLocalityDecision } from "../../shared/local-path-io.js";
@@ -387,6 +388,11 @@ export function sanitizeOutgoingInput(
   return sanitizeOutgoingTurnContent(settingsService, sink, input, undefined).input;
 }
 
+/** Display text is a second projection of input already checked and reported at the send boundary. */
+export function redactOutgoingDisplayText(settingsService: IpcDeps["settingsService"], text: string): string {
+  return settingsService.get("privacy")?.piiRedactEnabled ? redactForLLM(text).redacted : text;
+}
+
 export async function markMainActiveAfterTurn(
   deps: IpcDeps,
   input: string,
@@ -430,6 +436,7 @@ export interface ChatSendContext {
   onTurnSettled: (listener: () => void) => () => void;
   /** Host-owned remote-controller authority; external payloads cannot supply it. */
   remoteControllerAuthority?: RemoteControllerAuthority;
+  queueAdmission?: ConversationInputAdmission;
   /** Host-owned cancellation from admission and, when present, the public-turn owner. */
   abortSignal?: AbortSignal;
 }
@@ -502,9 +509,13 @@ export async function handleChatSend(
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
         return { ok: false, error: "remote-controller-revoked" };
       }
+      if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
       const sanitized = sanitizeOutgoingTurnContent(settingsService, sink, expanded.input, validated);
-      const displayText = expanded.displayText === undefined ? undefined
-        : sanitizeOutgoingInput(settingsService, sink, expanded.displayText);
+      const queueDisplayText = ctx.queueAdmission?.displayText;
+      const displayText = queueDisplayText !== undefined
+        ? redactOutgoingDisplayText(settingsService, queueDisplayText)
+        : expanded.displayText === undefined ? undefined
+          : sanitizeOutgoingInput(settingsService, sink, expanded.displayText);
       // No await may separate the last authority check from the model effect.
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
         return { ok: false, error: "remote-controller-revoked" };
@@ -514,8 +525,12 @@ export async function handleChatSend(
       const result = await runStreamedTurn(
         conversationLoop,
         sanitized.input,
-        completion.sink,
+        ctx.queueAdmission ? event => {
+          if (event.kind === "turn.started") ctx.queueAdmission?.enter();
+          completion.sink(event);
+        } : completion.sink,
         {
+          ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
           attachments: sanitized.attachments,
           inputOrigin,
           // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a
@@ -547,7 +562,10 @@ export async function handleChatSend(
       await markMainActiveAfterTurn(deps, sanitized.input, inputOrigin);
       return result;
     } catch (error) {
-      if (turnEntered || !abortSignal?.aborted) throw error;
+      if (turnEntered || !abortSignal?.aborted) {
+        if (ctx.queueAdmission) completion.failHostSubmittedTurn();
+        throw error;
+      }
       completion.sink({ kind: "turn.completed" });
       return { text: "", toolCalls: [], route: "default", stopReason: "interrupted" };
     }

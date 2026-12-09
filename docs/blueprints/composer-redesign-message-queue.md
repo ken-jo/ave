@@ -11,15 +11,16 @@ non-wrapping action row inside `ComposerFrame` in `Composer.tsx`:
 - Leading: slash/command picker (including personas), then attach.
 - Session controls: context ring, task and goal chips, pending approvals,
   permission mode, subscription plan speed, model, and reasoning level.
-- Trailing: shortcuts help, then a fixed-size turn-control button. Help
+- Trailing: shortcuts help, then fixed-size turn controls. Help
   includes the background-command shortcut, running count, and command
   management.
 
 Session labels truncate as space narrows. The sandbox badge has its own line
 below the frame. Side chat uses the shared attach, help, and turn controls.
 
-The turn-control button shows stop only while a turn is running and the draft
-is empty; it reverts to send as soon as anything is typed. Stop runs the same
+Stop remains visible while the host reports a running turn, including
+preparation before the first response. With a draft, Send appears alongside
+Stop and follows the selected busy Enter action. Stop runs the same
 action as `Escape` (see [Interrupt paths](#interrupt-paths)).
 
 `MessageQueuePanel` (`src/ui/renderer/components/MessageQueuePanel.tsx`) is a
@@ -114,6 +115,14 @@ path:
 
 The side chat has no guide channel; its queue drains only at turn end.
 
+### Transcript order
+
+A committed answer remains visible while the host continues. Committed guidance
+appears before the reasoning and answer of the round that consumed it. Each
+completed answer stays next to its prompt in Full, Reasoning and Tools, and one
+host-turn usage summary follows the last segment when available. Dropped guidance
+does not create a user row.
+
 ### Turn-end auto-send
 
 On `done` with `projectWorkRevoked: true`, clear pending and reserved rows,
@@ -169,14 +178,13 @@ same `chatSend` call.
 | Gesture | Effect |
 |---|---|
 | `Escape` in this composer, or the stop button, while streaming | Non-empty queue: take every item and send as one interrupting message. Empty queue: abort only. |
-| `Cmd/Ctrl+Enter` in this composer (idle or busy) | Send selected queue items plus the current input as one message; unselected items stay. Empty selection sends the input alone. |
+| Send Now shortcut (`Cmd/Ctrl+Enter` by default) in the composer or its queue panel | Send selected queue items plus the current input as one message; unselected items stay. Empty selection sends the input alone. |
 | Row "send now" | Send that one item; others stay. |
 
 `Escape` precedence while streaming: an open blocking surface (dialog or
 approval) takes it; otherwise, if any queue item is selected, `Escape` only
-clears the selection; otherwise it runs the interrupt above. Keyboard handlers
-check that the event target is this surface's own textarea, since several
-composers can be mounted at once.
+clears the selection; otherwise it runs the interrupt above. Escape applies
+to the owning composer's textarea.
 
 ### Other shortcuts
 

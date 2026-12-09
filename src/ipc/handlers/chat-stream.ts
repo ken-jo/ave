@@ -3,8 +3,9 @@ import type {
   PlatformConversationEvent,
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
+import { detectFromStream } from "../../lib/stream-markers.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import type { ChatInputOrigin, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
@@ -28,20 +29,37 @@ export type ConversationStreamEventSink = PlatformConversationEventSink;
 /** Hold the terminal event while its caller finishes post-turn work that still owns the turn lease. */
 export function deferTurnCompletion(sink: ConversationStreamEventSink): {
   sink: ConversationStreamEventSink;
+  failHostSubmittedTurn(): void;
   publish(): void;
   publishAfterTurnSettles(onTurnSettled: (listener: () => void) => () => void): void;
 } {
-  let completion: Extract<PlatformConversationEvent, { kind: "turn.completed" }> | undefined;
+  let terminal: Extract<PlatformConversationEvent, { kind: "turn.completed" | "turn.error" }> | undefined;
+  let hostSubmitted = false;
+  let reportedError = false;
   const publish = (): void => {
-    if (!completion) return;
-    const event = completion;
-    completion = undefined;
+    if (!terminal) return;
+    const event = terminal;
+    terminal = undefined;
     sink(event);
   };
   return {
     sink: (event) => {
-      if (event.kind === "turn.completed") completion = event;
-      else sink(event);
+      if (event.kind === "turn.completed") {
+        terminal = event;
+      } else {
+        if (event.kind === "user.message") hostSubmitted = event.ownerDetail.hostSubmitted === true;
+        if (event.kind === "turn.error") reportedError = true;
+        sink(event);
+      }
+    },
+    failHostSubmittedTurn: () => {
+      // A host-submitted prelude has no renderer invoke to settle its draft on rejection.
+      if (!hostSubmitted) return;
+      terminal = reportedError ? undefined : {
+        kind: "turn.error",
+        failure: deriveTurnFailureSummary({}),
+        ownerDetail: { message: "" }, // The owning renderer supplies its localized fallback.
+      };
     },
     publish,
     publishAfterTurnSettles: (onTurnSettled) => {
@@ -92,6 +110,7 @@ export async function runStreamedTurn(
     resumesInterruptedTurn?: true;
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
     hostSubmitted?: true;
+    queueDelivery?: QueueDelivery;
     abortSignal?: AbortSignal;
     maxRounds?: number;
   },
@@ -116,7 +135,8 @@ export async function runStreamedTurn(
   const inputOrigin = envelope?.kind.inputOrigin ?? options.inputOrigin;
   const originSource = envelope?.source ?? null;
   // Withhold possible trailing suggestion tags until parsing completes; see docs/architecture/proposals/suggested-replies-ghost-text.md.
-  const suggestedRepliesFilter = createStreamingFilter();
+  let suggestedRepliesFilter = createStreamingFilter();
+  let roundSuggestion: string | null = null;
   send({ kind: "turn.started" });
   // Announce input once after turn.started with host-resolved origin for every surface.
   send({
@@ -126,6 +146,7 @@ export async function runStreamedTurn(
       text: options.displayText ?? input,
       messageId: userMessageId,
       ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
+      ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
     },
   });
   const result = await conversationLoop.runTurn(
@@ -136,20 +157,29 @@ export async function runStreamedTurn(
         ownerDetail: { text },
       }),
       onTextDelta: (text) => {
+        roundSuggestion = null;
         const visible = suggestedRepliesFilter.feed(text);
         if (visible) send({ kind: "assistant.text.delta", text: visible });
       },
-      onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId }) =>
+      onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId, continuesForGuidance }) => {
+        const visible = stripSuggestedReplies(text);
+        const { suggestedReply } = suggestedRepliesFilter.finish();
+        roundSuggestion = stopReason === "end_turn" && !hasToolCalls
+          && detectFromStream(visible).cleanedText.trim() ? suggestedReply : null;
+        // The canonical body includes any literal suffix held back by the filter.
+        suggestedRepliesFilter = createStreamingFilter();
         send({
           kind: "assistant.round.completed",
           round: {
             roundIndex,
-            text: stripSuggestedReplies(text),
+            text: visible,
             stopReason,
             hasToolCalls,
+            ...(continuesForGuidance ? { continuesForGuidance } : {}),
             ownerDetail: { thought, messageId },
           },
-        }),
+        });
+      },
       onToolStart: (name, toolInput, meta) =>
         send({
           kind: "tool.started",
@@ -229,8 +259,13 @@ export async function runStreamedTurn(
             ...(meta.browserPreview === undefined ? {} : { browserPreview: meta.browserPreview }),
           },
         }),
-      onError: (error, systemNotice, classifierCategory, operation) =>
-        send(operation === "compaction" ? { kind: "compaction.failed" } : {
+      onError: (error, systemNotice, classifierCategory, operation) => {
+        if (operation === "compaction") {
+          send({ kind: "compaction.failed" });
+          return;
+        }
+        roundSuggestion = null;
+        send({
           kind: "turn.error",
           // Derive share-safe failures from a closed table, never raw errors.
           failure: deriveTurnFailureSummary({
@@ -241,7 +276,8 @@ export async function runStreamedTurn(
             message: error,
             ...(systemNotice === undefined ? {} : { systemNotice }),
           },
-        }),
+        });
+      },
       onPermissionModeChanged: (mode) => send({ kind: "permission.mode.changed", mode }),
       onCompactStarted: ({ triggerSource, estimatedBefore, preflight }) =>
         send({
@@ -289,15 +325,22 @@ export async function runStreamedTurn(
         }),
       onLlmStatus: (status) => send({ kind: "model.status", ownerDetail: { status } }),
       onFallback: (from, to) => send({ kind: "model.fallback", from, to }),
-      onGuidanceInjected: (text, row) => send({
-        kind: "guidance.applied",
-        text,
-        ...(row.source
-          ? { subAgentReport: row.source.title === undefined ? {} : { title: row.source.title } }
-          : {}),
-        ownerDetail: { messageId: row.messageId },
-      }),
-      onGuidanceDropped: (text) => send({ kind: "guidance.dropped", text }),
+      onGuidanceInjected: (text, row) => {
+        if (row.roundBoundary) roundSuggestion = null;
+        send({
+          kind: "guidance.applied",
+          text,
+          ...(row.steering ? { steering: true as const } : {}),
+          ...(row.source
+            ? { subAgentReport: row.source.title === undefined ? {} : { title: row.source.title } }
+            : {}),
+          ownerDetail: {
+            messageId: row.messageId,
+            ...(row.roundBoundary ? { roundBoundary: row.roundBoundary } : {}),
+          },
+        });
+      },
+      onGuidanceDropped: (text, reason) => send({ kind: "guidance.dropped", text, reason }),
       onDecision: (decision) => send({ kind: "loop.decision", decision }),
     },
     options.abortSignal,
@@ -334,14 +377,15 @@ export async function runStreamedTurn(
       userMessageId,
     },
   );
-  const { trailing, suggestedReply } = suggestedRepliesFilter.finish();
+  const { trailing } = suggestedRepliesFilter.finish();
   if (trailing) send({ kind: "assistant.text.delta", text: trailing });
-  send({ kind: "suggestions.updated", reply: suggestedReply });
+  send({ kind: "suggestions.updated", reply: result.stopReason === "end_turn" ? roundSuggestion : null });
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
   send({
     kind: "turn.completed",
+    ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),
     ...(result.route === "command" ? { route: "command" } : {}),
     ...(authorizationRequired

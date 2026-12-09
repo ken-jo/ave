@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../types/attachments.js";
 
 /** The path an attachment holds an authorization for in main: an image's file (a clipboard image is a temp file this app
@@ -7,6 +7,35 @@ function heldPath(attachment: Attachment): string | null {
   if (attachment.kind === "image") return attachment.path;
   if (attachment.kind === "file" && attachment.reference !== true) return attachment.path;
   return null;
+}
+
+// Each attachment carries one host authorization, even when two attachments share a path.
+const attachmentOwners = new WeakMap<Attachment, number>();
+
+function retainAttachment(attachment: Attachment): void {
+  attachmentOwners.set(attachment, (attachmentOwners.get(attachment) ?? 0) + 1);
+}
+
+function releaseAttachments(attachments: Iterable<Attachment>): void {
+  const paths: string[] = [];
+  for (const attachment of attachments) {
+    const owners = attachmentOwners.get(attachment);
+    if (owners === undefined) continue;
+    if (owners > 1) attachmentOwners.set(attachment, owners - 1);
+    else {
+      attachmentOwners.delete(attachment);
+      const path = heldPath(attachment);
+      if (path !== null) paths.push(path);
+    }
+  }
+  if (paths.length) void window.ave.attach.release(paths);
+}
+
+/** A pending or recoverable draft owns its paths independently of any mounted composer. */
+export function retainDraftAttachments(attachments: readonly Attachment[]): () => void {
+  const held = new Set(attachments.filter(attachment => heldPath(attachment) !== null));
+  for (const attachment of held) retainAttachment(attachment);
+  return () => releaseAttachments(held);
 }
 
 export interface AttachmentReclaim {
@@ -24,37 +53,30 @@ export interface AttachmentReclaim {
  * remember to release.
  */
 export function useAttachmentReclaim(attachments: readonly Attachment[]): AttachmentReclaim {
-  /** Attachment id → held path, for the attachments in the composer now. */
-  const presentRef = useRef(new Map<string, string>());
-  /** The same, for attachments that left and have not been released yet. */
-  const departedRef = useRef(new Map<string, string>());
+  const presentRef = useRef(new Set<Attachment>());
+  const departedRef = useRef(new Set<Attachment>());
   // State, not a ref: a send that settles must run the effect below again, after the commit that may have put a refused
   // draft back. A send starts in the same synchronous step that empties the composer, so both land in one render.
   const [sendsInFlight, setSendsInFlight] = useState(0);
 
-  useEffect(() => {
-    const present = new Map<string, string>();
-    for (const attachment of attachments) {
-      const held = heldPath(attachment);
-      if (held !== null) present.set(attachment.id, held);
+  useLayoutEffect(() => {
+    const present = new Set(attachments.filter(attachment => heldPath(attachment) !== null));
+    for (const attachment of presentRef.current) {
+      if (!present.has(attachment)) departedRef.current.add(attachment);
     }
-    for (const [id, held] of presentRef.current) {
-      if (!present.has(id)) departedRef.current.set(id, held);
+    for (const attachment of present) {
+      if (!departedRef.current.delete(attachment) && !presentRef.current.has(attachment)) retainAttachment(attachment);
     }
-    // Back in the composer (a refused send restored its draft): still in use.
-    for (const id of present.keys()) departedRef.current.delete(id);
     presentRef.current = present;
     if (sendsInFlight > 0 || departedRef.current.size === 0) return;
-    const paths = [...departedRef.current.values()];
+    releaseAttachments(departedRef.current);
     departedRef.current.clear();
-    void window.ave.attach.release(paths);
   }, [attachments, sendsInFlight]);
 
-  useEffect(() => () => {
-    const paths = [...presentRef.current.values(), ...departedRef.current.values()];
+  useLayoutEffect(() => () => {
+    releaseAttachments([...presentRef.current, ...departedRef.current]);
     presentRef.current.clear();
     departedRef.current.clear();
-    if (paths.length > 0) void window.ave.attach.release(paths);
   }, []);
 
   const holdDuring = useCallback(<T,>(send: Promise<T>): Promise<T> => {

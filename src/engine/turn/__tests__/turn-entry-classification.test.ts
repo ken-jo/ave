@@ -219,8 +219,8 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "runTurn spends the verified intent, refuses an unsigned keyboard origin, and records original user text only after that verification. An admitted, session-bound remote controller turn is the user's (owner decision 2026-11-02): its permission, tool-trust and request-anchor origin is user-keyboard, while the verified-keyboard-intent checks still read the transport origin, so a remote turn never spends or forges a keyboard intent. The scheduled turn's literal only checks verified stored owner text for file-content taint before staging skill memory; the turn itself remains unattended",
   },
   "ipc/domains/chat.ts": {
-    sites: { mintUserKeyboardIntent: 5, runStreamedTurn: 5, userKeyboardLiteral: 4, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1 },
-    classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: mints from its click and holds the intent as a single-use grant for that branch's auto-continue. The natural-language schedule request is the user's turn: preload consumes the submit gesture and the desktop chat command path mints the intent. Session-goal revival and the parent mailbox turn use agent-message. Waking a linked or first-run reserved chat in an open tile is a host-submitted agent-message turn with session authority withheld",
+    sites: { mintUserKeyboardIntent: 5, runStreamedTurn: 5, userKeyboardLiteral: 5, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1 },
+    classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: mints from its click and holds the intent as a single-use grant for that branch's auto-continue. The natural-language schedule request is the user's turn: preload consumes the submit gesture and the desktop chat command path mints the intent. Session-goal revival and the parent mailbox turn use agent-message. Waking a linked or first-run reserved chat in an open tile is a host-submitted agent-message turn with session authority withheld. Queue sends preserve their app or automatic origin. The first compatible group of a verified interrupt can use its consumed keyboard gesture for a plain send",
   },
   "ipc/domains/permissions.ts": {
     sites: { userKeyboardLiteral: 2 },
@@ -231,8 +231,8 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "plugin/MCP-app card guidance: other-principal guidance, never the user's",
   },
   "ipc/domains/sidechat.ts": {
-    sites: { runStreamedTurn: 2, mintUserKeyboardIntent: 2, userKeyboardLiteral: 1 },
-    classification: "side-chat and pane-chat send: queue-auto unless the payload says user-keyboard with a consumed gesture; a keyboard claim without one is refused",
+    sites: { runStreamedTurn: 2, mintUserKeyboardIntent: 2, userKeyboardLiteral: 2 },
+    classification: "side-chat and pane-chat send: queue-auto unless the payload says user-keyboard with a consumed gesture; a keyboard claim without one is refused. A verified queue interrupt can use its consumed gesture for the first selected group",
   },
   "ipc/domains/ui.ts": {
     sites: { computedCall: 1 },
@@ -244,7 +244,11 @@ const CLASSIFIED: Record<string, Classified> = {
   },
   "ipc/handlers/chat.ts": {
     sites: { mintUserKeyboardIntent: 2, runStreamedTurn: 2, userKeyboardLiteral: 1 },
-    classification: "chat.send (desktop composer, ESC queue, ⌘⏎ inject, send-now, the bottom button, slash commands typed there) and the conversation command port: user only when the payload says user-keyboard with userActivation true (preload consumed the gesture token); command-port actors (tailnet, platform bridge, surface) get their own non-user origin; queue-auto drains stay queue-auto; the literal names the persona of a keyboard send",
+    classification: "chat.send (desktop composer, the bottom button, slash commands typed there) and the conversation command port: user only when the payload says user-keyboard with userActivation true (preload consumed the gesture token); command-port actors (tailnet, platform bridge, surface) get their own non-user origin; queue-auto drains stay queue-auto; the literal names the persona of a keyboard send",
+  },
+  "ipc/handlers/conversation-input.ts": {
+    sites: { queueGuidanceWithDisposition: 1 },
+    classification: "main and side chat queue steering is host-fenced guidance without keyboard authority, committed only by the matching handoff receipt",
   },
   "main/a2a-remote-runtime.ts": {
     sites: { userKeyboardLiteral: 1 },

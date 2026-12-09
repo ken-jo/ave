@@ -1,6 +1,6 @@
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 import { afterAll, afterEach, beforeAll, describe, it, expect, vi, beforeEach } from "vitest";
-import { configureHostResources } from "../../../main/host-resources.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import path from "node:path";
 import os from "node:os";
 import { existsSync, mkdtempSync, realpathSync } from "node:fs";
@@ -8,8 +8,13 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import { formatAppMessageEnvelope } from "../../../shared/mcp-app-message-source.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
+import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
+import type { ConversationInputCommand, ConversationInputReply } from "../../../shared/conversation-input-command.js";
+import { deferred } from "../../../__tests__/test-helpers.js";
+import type { IpcDeps } from "../../types.js";
 import { BRANCH_CONTINUATION_REFUSED, USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
 import * as shellTasks from "../../../tools/shell-tools.js";
+import * as fileMentionContext from "../../handlers/file-mention-context.js";
 import {
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
   MCP_RESOURCE_FENCE_OPEN,
@@ -47,7 +52,7 @@ vi.mock("../../../shared/chat-history.js", () => ({
 }));
 // Authorize an explicit project so metadata tests exercise the real workspace authority.
 let explicitTestProjectRoot: string | undefined;
-beforeAll(() => configureHostResources({ resourcePath: path.resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 afterAll(() => {
   if (explicitTestProjectRoot !== undefined) {
     expect(existsSync(explicitTestProjectRoot), "Explicit project fixture must be removed").toBe(false);
@@ -194,11 +199,12 @@ function makeMinimalDeps(
 async function setupHandlers(
   loop: ReturnType<typeof makeConversationLoop>,
   opts: { getMainWindow?: () => unknown; personaPromptStore?: unknown; getSubAgentRunner?: () => unknown } = {},
+  overrides?: Partial<IpcDeps>,
 ) {
   handlers.clear();
   vi.clearAllMocks();
   const { registerChatHandlers } = await import("../chat.js");
-  const deps = makeMinimalDeps(loop, opts);
+  const deps = { ...makeMinimalDeps(loop, opts), ...overrides };
   await installNativeChatWindow(deps.getMainWindow());
   registerChatHandlers(deps as any);
   return deps;
@@ -2676,5 +2682,459 @@ describe("ave:chat:compact focus", () => {
 
     expect(() => invokeRegisteredHandler(handlers, CHANNELS.chat.compact, "main", { text: "x" })).toThrow("invalid compact focus");
     expect(loop.manualCompact).not.toHaveBeenCalled();
+  });
+});
+
+describe("host input queue through the main chat adapter", () => {
+  const clean = { text: "answer", toolCalls: [], route: "llm", stopReason: "end_turn" };
+
+  async function fixture(opts: Parameters<typeof setupHandlers>[1] = {}) {
+    const activityRuntime = createConversationSurfaceRuntime();
+    const holdListeners = new Set<() => void>();
+    const readinessListeners = new Set<() => void>();
+    const activationListeners = new Set<() => void>();
+    let active = true;
+    let held = false;
+    const guide = vi.fn((_text: string, _disposition: { onInjected(): void; onDropped(): void }) => "queued");
+    const original = makeConversationLoop("fcb144f2-f6a1-4485-acdf-c8c6c18be477", []);
+    const loop = Object.assign(original, {
+      getSessionEpoch: () => 1,
+      onProviderReadinessChanged: (listener: () => void) => {
+        readinessListeners.add(listener);
+        return () => { readinessListeners.delete(listener); };
+      },
+      onTurnActivated: (listener: () => void) => {
+        activationListeners.add(listener);
+        return () => { activationListeners.delete(listener); };
+      },
+      hasActiveTurn: () => active && activityRuntime.activity.activeTurn() !== null,
+      queueGuidanceWithDisposition: guide,
+    });
+    loop.runTurn.mockResolvedValue(clean);
+    const gate = {
+      hasConversationInputHold: () => held,
+      onConversationInputHoldChanged: (listener: () => void) => {
+        holdListeners.add(listener);
+        return () => { holdListeners.delete(listener); };
+      },
+    };
+    await setupHandlers(loop, opts, {
+      conversationSurfaceRuntime: activityRuntime,
+      approvalGate: gate as unknown as IpcDeps["approvalGate"],
+    });
+    const invoke = (command: ConversationInputCommand, gesture = false) =>
+      invokeRegisteredHandler<ConversationInputReply>(handlers, CHANNELS.chat.queueInput, command, "main", gesture);
+    const readQueue = () => {
+      const reply = invoke({ kind: "snapshot" });
+      if (!reply.ok) throw new Error(reply.error);
+      return reply;
+    };
+    const generation = readQueue().snapshot.generation;
+    const add = (text: string, mode: "queue" | "steer" = "queue", appSource?: string) =>
+      invoke({ kind: "add", text, mode, generation, appSource });
+    const send = (input: string) => invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.send, { input, inputOrigin: "queue-auto" }, "main");
+    return {
+      loop, guide, generation, readQueue, add, send, invoke, activity: activityRuntime.activity,
+      hold: (next: boolean) => { held = next; for (const notify of holdListeners) notify(); },
+      setTurnActivated: (next: boolean) => {
+        active = next;
+        if (next) for (const notify of activationListeners) notify();
+      },
+      ready: (next: boolean) => { loop.hasProvider.mockReturnValue(next); for (const notify of readinessListeners) notify(); },
+    };
+  }
+
+  it("publishes the main lease while persona preparation is still pending and cancels it", async () => {
+    const entered = deferred<void>();
+    const persona = deferred<{ id: string; name: string; systemPromptAdd: string }>();
+    const publish = vi.fn();
+    const f = await fixture({
+      getMainWindow: () => ({ webContents: { send: publish } }),
+      personaPromptStore: { get: () => { entered.resolve(); return persona.promise; } },
+    });
+    const pending = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.send, {
+      input: "Start", inputOrigin: "user-keyboard", userActivation: true, personaPromptId: "reviewer",
+    }, "main");
+    await entered.promise;
+    try {
+      expect(f.loop.runTurn).not.toHaveBeenCalled();
+      const sessionId = f.loop.getSessionId();
+      expect(f.readQueue()).toMatchObject({ sessionId, running: true });
+      expect(publish).toHaveBeenCalledWith(CHANNELS.chat.queueUpdated, expect.objectContaining({ sessionId, running: true }));
+    } finally {
+      const stopping = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+      persona.resolve({ id: "reviewer", name: "Reviewer", systemPromptAdd: "Review." });
+      await stopping;
+      await pending;
+    }
+    expect(f.loop.runTurn).not.toHaveBeenCalled();
+    expect(publish.mock.calls.filter(([channel]) => channel === CHANNELS.chat.queueUpdated).at(-1)?.[1])
+      .toMatchObject({ running: false });
+  });
+
+  it("hands off steering that was queued before the active turn could accept guidance", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    f.setTurnActivated(false);
+    const previous = f.send("original");
+    f.add("steer during preparation", "steer");
+    expect(f.guide).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.setTurnActivated(true);
+    const receipt = f.guide.mock.calls[0]?.[1];
+    if (!receipt) throw new Error("Missing steering handoff");
+    expect(f.guide).toHaveBeenCalledOnce();
+    receipt.onInjected();
+    running.resolve(clean);
+    await previous;
+    expect(f.readQueue().snapshot.rows).toEqual([]);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("admits an after-turn row once after the active main turn completes", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const first = f.send("Start the first response");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    const queued = f.add("끝나면 요약");
+    expect(queued).toMatchObject({ ok: true, running: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
+    expect(f.guide).not.toHaveBeenCalled();
+    running.resolve(clean);
+    await first;
+    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["Start the first response", "끝나면 요약"]));
+    await vi.waitFor(() => expect(f.readQueue()).toMatchObject({ running: false, snapshot: { rows: [] } }));
+  });
+
+  it("delivers when the hold clears during an unadmitted session lookup", async () => {
+    const f = await fixture();
+    f.hold(true);
+    f.add("waited for approval");
+    const transport = deferred<void>();
+    const lookup = invokeRegisteredHandler<Promise<{ sessions: unknown[] }>>(handlers, CHANNELS.chat.sessions, { kind: "main" });
+    const pendingPreflight = transport.promise.then(() => lookup);
+    const received = vi.fn();
+    void pendingPreflight.then(received);
+
+    expect(f.activity.activeTurn()).toBeNull();
+    expect(f.loop.runTurn).not.toHaveBeenCalled();
+    f.hold(false);
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    expect(received).not.toHaveBeenCalled();
+    expect(f.loop.runTurn.mock.calls[0]?.[0]).toBe("waited for approval");
+    transport.resolve();
+    await expect(pendingPreflight).resolves.toMatchObject({ sessions: [] });
+    await f.activity.activeTurn();
+    expect(f.readQueue().snapshot.rows).toEqual([]);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("delivers once after the busy lease releases without a transcript frame", async () => {
+    const f = await fixture();
+    const release = deferred<void>();
+    const mutation = f.activity.trackMutation(() => release.promise);
+    const order: string[] = [];
+    f.loop.runTurn.mockImplementation(async (input: string) => { order.push(input); return clean; });
+    const off = f.activity.onIdle(() => order.push("background"));
+    f.add("B");
+    expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
+    expect(f.loop.runTurn).not.toHaveBeenCalled();
+    release.resolve();
+    await mutation;
+    await vi.waitFor(() => expect(order).toEqual(["B", "background"]));
+    expect(f.readQueue().snapshot.rows).toEqual([]);
+    off();
+  });
+
+  it("gives a manual attachment interrupt priority over automatic queue drain during settlement", async () => {
+    const ack = deferred<number>();
+    const interrupt = deferred<typeof clean>();
+    const acknowledgeParentMailbox = vi.fn(async () => 0).mockReturnValueOnce(ack.promise);
+    const childReport = { id: "child-report", formattedText: "finished", approvalLabel: "Child" };
+    const runner = {
+      peekParentMailbox: vi.fn<() => Promise<(typeof childReport)[]>>()
+        .mockResolvedValue([]).mockResolvedValueOnce([childReport]),
+      acknowledgeParentMailbox,
+    };
+    const f = await fixture({ getSubAgentRunner: () => runner });
+    f.loop.runTurn.mockImplementation(async (input: string) =>
+      input === "urgent image" ? interrupt.promise : clean);
+    const first = f.send("first");
+    try {
+      await vi.waitFor(() => expect(acknowledgeParentMailbox).toHaveBeenCalledOnce());
+      expect(f.add("queued earlier")).toMatchObject({ ok: true });
+      const urgent = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.send, {
+        input: "urgent image", interrupt: true, inputOrigin: "user-keyboard", userActivation: true,
+        expectedSessionId: f.loop.getSessionId(),
+        attachments: [{ type: "image", image: "data:image/png;base64,aW1hZ2U=", mimeType: "image/png" }],
+      }, "main");
+      await vi.waitFor(() => expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce());
+      ack.resolve(1);
+      await first;
+      await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["first", "urgent image"]));
+      expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "queued earlier", delivery: { state: "pending" } }]);
+      interrupt.resolve(clean);
+      await expect(urgent).resolves.toMatchObject({ text: "answer" });
+      await vi.waitFor(() => expect(f.readQueue()).toMatchObject({ running: false, snapshot: { rows: [] } }));
+      expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["first", "urgent image", "queued earlier"]);
+    } finally {
+      ack.resolve(1);
+      interrupt.resolve(clean);
+      await first;
+      await f.activity.activeTurn();
+    }
+  });
+
+  it("waits through hydration and releases only after the last real blocker", async () => {
+    const f = await fixture();
+    f.ready(false);
+    f.hold(true);
+    f.add("pending during hydration");
+    f.ready(true);
+    expect(f.readQueue()).toMatchObject({ held: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
+    expect(f.loop.runTurn).not.toHaveBeenCalled();
+    f.hold(false);
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(1));
+    f.ready(true);
+    f.hold(false);
+    expect(f.readQueue().snapshot.rows).toHaveLength(0);
+  });
+
+  it("returns an unadmitted row through a readiness refusal and retries once on host recovery", async () => {
+    const f = await fixture();
+    const release = deferred<void>();
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext").mockImplementationOnce(async (_loop, input) => {
+      await release.promise;
+      return { input };
+    });
+    try {
+      f.add("B");
+      await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
+      const attempt = f.activity.activeTurn();
+      if (!attempt) throw new Error("Missing admission attempt");
+      f.ready(false);
+      release.resolve();
+      await expect(attempt).resolves.toEqual({ ok: false, error: "queue-blocked" });
+      expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
+      expect(expansion).toHaveBeenCalledOnce();
+      expect(f.loop.runTurn).not.toHaveBeenCalled();
+
+      f.ready(true);
+      await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["B"]));
+      expect(expansion).toHaveBeenCalledTimes(2);
+      expect(f.readQueue().snapshot.rows).toEqual([]);
+    } finally {
+      release.resolve();
+      expansion.mockRestore();
+    }
+  });
+
+  it("keeps an admission with an unknown result paused until an explicit retry", async () => {
+    const f = await fixture();
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext")
+      .mockRejectedValueOnce(new Error("fixture transport closed"));
+    try {
+      f.add("retry only by request");
+      await vi.waitFor(() => expect(f.readQueue().snapshot).toMatchObject({
+        paused: true, rows: [{ text: "retry only by request", delivery: { state: "paused" } }],
+      }));
+      f.ready(false);
+      f.ready(true);
+      expect(expansion).toHaveBeenCalledOnce();
+      expect(f.loop.runTurn).not.toHaveBeenCalled();
+
+      f.invoke({ kind: "resume", generation: f.generation });
+      await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+      expect(f.readQueue().snapshot).toMatchObject({ paused: false, rows: [] });
+    } finally {
+      expansion.mockRestore();
+    }
+  });
+
+  it.each(["injected", "returned"] as const)("advances past old guidance %s after a newer turn completes", async disposition => {
+    const f = await fixture();
+    const old = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(old.promise);
+    const first = f.send("old turn");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(1));
+    f.add("A", "steer");
+    expect(f.guide.mock.calls[0]?.[0]).toBe("A");
+    f.add("B");
+    old.resolve(clean);
+    await first;
+    await f.send("newer turn");
+    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["old turn", "newer turn"]);
+    const receipt = f.guide.mock.calls[0]?.[1];
+    if (!receipt) throw new Error("Missing steering disposition callbacks");
+    if (disposition === "injected") receipt.onInjected();
+    else receipt.onDropped();
+    receipt.onDropped();
+    const expected = disposition === "injected" ? ["old turn", "newer turn", "B"] : ["old turn", "newer turn", "A", "B"];
+    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(expected));
+    expect(f.readQueue().snapshot.rows).toHaveLength(0);
+  });
+
+  it("pauses after a plain cancel and a terminal error until explicit resume", async () => {
+    const f = await fixture();
+    for (const stopReason of ["interrupted", "stream-error"]) {
+      const running = deferred<typeof clean>();
+      f.loop.runTurn.mockReturnValueOnce(running.promise);
+      const turn = f.send("original");
+      f.add(stopReason);
+      running.resolve({ ...clean, stopReason });
+      await turn;
+      expect(f.readQueue().snapshot).toMatchObject({ paused: true, rows: [{ text: stopReason }] });
+      f.invoke({ kind: "resume", generation: f.generation });
+      await vi.waitFor(() => expect(f.readQueue().snapshot.rows).toHaveLength(0));
+      await f.activity.activeTurn();
+    }
+  });
+
+  it.each(["pending", "handed-off", "dropped", "committed"] as const)("keeps main steering recoverable on Stop when %s", async state => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    f.setTurnActivated(state !== "pending");
+    const turn = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("first steer", "steer");
+    f.add("second steer", "steer");
+    const receipt = f.guide.mock.calls[0]?.[1];
+    expect(f.guide).toHaveBeenCalledTimes(state === "pending" ? 0 : 1);
+    if (state === "committed") void running.promise.then(() => receipt?.onInjected());
+    if (state === "dropped") void running.promise.then(() => receipt?.onDropped());
+
+    const stopping = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+    // Stop can arrive after the last provider completion, before the turn lease settles.
+    running.resolve(clean);
+    await stopping;
+    await turn;
+    const expected = state === "committed" ? ["second steer"] : ["first steer", "second steer"];
+    expect(f.readQueue()).toMatchObject({ running: false, snapshot: { paused: true,
+      rows: expected.map(text => ({ text, delivery: { state: "pending" } })),
+    } });
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    receipt?.onDropped();
+    f.invoke({ kind: "resume", generation: f.generation });
+    await f.activity.activeTurn();
+    const inputs = f.loop.runTurn.mock.calls.map(([text]) => text);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]?.match(/(?:first|second) steer/g)).toEqual(expected);
+    if (expected.length > 1) {
+      expect(f.loop.runTurn.mock.calls[1]?.[3]).toMatchObject({ displayText: expected.join("\n\n") });
+      expect(inputs[1]).toContain("- first steer\n- second steer");
+    }
+    expect(f.readQueue().snapshot.rows).toEqual([]);
+  });
+
+  it.each(["edit", "remove"] as const)("reports stale-row for a late %s after admission", async kind => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const first = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("original pending text");
+    const id = f.readQueue().snapshot.rows[0]?.id;
+    if (!id) throw new Error("Missing pending row");
+    running.resolve(clean);
+    await first;
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(2));
+    const target = { id, generation: f.generation };
+    const command = kind === "edit" ? { ...target, kind, text: "late edit" } : { ...target, kind };
+    expect(f.invoke(command)).toEqual({ ok: false, error: "stale-row" });
+  });
+
+  it.each(["readiness", "hold", "admission"] as const)("keeps an accepted Send Now ahead of older rows through %s", async blocker => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    const release = deferred<void>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const previous = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("older");
+    f.add("selected");
+    const id = f.readQueue().snapshot.rows.find(row => row.text === "selected")?.id;
+    if (!id) throw new Error("Missing selected row");
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext");
+    if (blocker === "admission") expansion.mockImplementationOnce(async (_loop, input) => {
+      await release.promise;
+      return { input };
+    });
+    try {
+      expect(f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
+      expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+      if (blocker === "hold") f.hold(true);
+      else if (blocker === "readiness") f.ready(false);
+      running.resolve({ ...clean, stopReason: "interrupted" });
+      await previous;
+      if (blocker === "admission") {
+        await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
+        const attempt = f.activity.activeTurn();
+        if (!attempt) throw new Error("Missing selected admission attempt");
+        f.ready(false);
+        release.resolve();
+        await expect(attempt).resolves.toMatchObject({ error: "queue-blocked" });
+      }
+      expect(f.loop.runTurn).toHaveBeenCalledOnce();
+      if (blocker === "hold") f.hold(false);
+      else f.ready(true);
+      await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "selected", "older"]));
+      expect(f.loop.runTurn.mock.calls[1]?.at(-1)).toMatchObject({ inputOrigin: "user-keyboard" });
+      expect(f.loop.runTurn.mock.calls[2]?.at(-1)).toMatchObject({ inputOrigin: "queue-auto" });
+    } finally {
+      release.resolve();
+      expansion.mockRestore();
+    }
+  });
+
+  it("sends only the requested row from a paused queue until Resume", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    f.loop.abortCurrentTurn.mockImplementation(() => running.resolve({ ...clean, stopReason: "interrupted" }));
+    const turn = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    f.add("keep paused");
+    f.add("send now");
+    await invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+    await turn;
+    const { paused, rows } = f.readQueue().snapshot;
+    expect(paused).toBe(true);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    const id = rows.find(row => row.text === "send now")?.id;
+    if (!id) throw new Error("Missing queued row");
+    expect(f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
+    await f.activity.activeTurn();
+    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "send now"]);
+    expect(f.readQueue().snapshot).toMatchObject({ paused: true, rows: [{ text: "keep paused" }] });
+    f.invoke({ kind: "resume", generation: f.generation });
+    await f.activity.activeTurn();
+    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "send now", "keep paused"]);
+  });
+
+  it("interrupts once for selected rows with two app sources and a plain draft", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    f.loop.abortCurrentTurn.mockImplementation(() => running.resolve({ ...clean, stopReason: "interrupted" }));
+    const previous = f.send("old turn");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(1));
+    f.add("red origin", "queue", "app:red");
+    f.add("blue origin", "queue", "app:blue");
+    const ids = f.readQueue().snapshot.rows.map(row => row.id);
+    const command = { kind: "interrupt" as const, generation: f.generation, ids, draft: { text: "plain draft" } };
+    expect(f.invoke(command)).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(f.loop.abortCurrentTurn).not.toHaveBeenCalled();
+    expect(f.invoke(command, true)).toMatchObject({ ok: true });
+    await previous;
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(3));
+    const [first, second] = f.loop.runTurn.mock.calls.slice(1);
+    expect(first?.at(-1)).toMatchObject({ inputOrigin: "app-emitted", originSource: "app:red" });
+    expect(second?.at(-1)).toMatchObject({ inputOrigin: "app-emitted", originSource: "app:blue" });
+    expect(second?.[0]).toContain("plain draft");
+    expect(first?.at(-1)).not.toHaveProperty("userKeyboardIntent", true);
+    expect(second?.at(-1)).not.toHaveProperty("userKeyboardIntent", true);
+    expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
   });
 });

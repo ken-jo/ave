@@ -1,0 +1,402 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
+import type React from "react";
+import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
+import type {
+  ConversationInputCommand,
+  ConversationInputMutation,
+  ConversationInputReply,
+  ConversationInputState,
+} from "../../../shared/conversation-input-command.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../shared/conversation-input-limits.js";
+import { useTranslation } from "../../../i18n/react.js";
+import { queueRefusalMessage } from "../utils/queue-refusal-message.js";
+import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
+import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
+import type { Attachment } from "../types/attachments.js";
+import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
+import { getRefusedDrafts, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
+import { augmentFileReferenceMarkers } from "../utils/compose.js";
+import type { ComposerSendOptions } from "./use-send-message.js";
+import { matchesShortcut } from "./use-shortcuts.js";
+import { retainDraftAttachments } from "./use-attachment-reclaim.js";
+
+type QueueCommand = (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot) => Promise<ConversationInputReply>;
+
+const EMPTY_ROWS: readonly MessageQueueItem[] = [];
+const subscribeToSnapshot = () => () => undefined;
+
+function handleStaleRow(onStale: (() => void) | undefined) {
+  return (error: string) => {
+    if (error !== "stale-row" || !onStale) return false;
+    onStale();
+    return true;
+  };
+}
+
+function displayRows(state: ConversationInputState | undefined): readonly MessageQueueItem[] {
+  return state?.snapshot.rows.map(row => ({
+    ...row,
+    selected: row.selected && (row.delivery.state === "pending" || row.delivery.state === "paused"),
+    paused: state.snapshot.paused || row.delivery.state === "paused",
+    refusalReason: row.delivery.state === "paused" ? row.delivery.reason
+      : row.delivery.state === "pending" ? row.delivery.steerRefusal : undefined,
+    ...(row.delivery.state === "reserved" ? { handoffReservationId: row.delivery.requestId } : {}),
+    ...(row.delivery.state === "handed-off" ? { handedOffAs: row.delivery.handoffId } : {}),
+  })) ?? EMPTY_ROWS;
+}
+
+interface ConversationInputParams {
+  command?: QueueCommand;
+  subscribe?: (handler: (state: ConversationInputState) => void) => () => void;
+  composerRef: React.RefObject<ComposerHandle | null>;
+  currentSessionId: string;
+  question: string;
+  appSource?: string;
+  draftIdentity?: object;
+  attachments: Attachment[];
+  attachmentNCounter?: { current: number };
+  busyEnterMode?: "steer" | "queue";
+  registerQueueTestSeam?: boolean;
+  setQuestion: React.Dispatch<React.SetStateAction<string>>;
+  setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
+  restoreAppDraft?: (text: string, appSource: string) => void;
+  onAsk: (text: string, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => void | Promise<void>;
+  guide?: {
+    inject(text: string, intent?: UserKeyboardIntentSnapshot, appSource?: string): Promise<{ ok: boolean; error?: string }>;
+  };
+  onAbort: () => void | Promise<void>;
+  onQueueInterrupt?: (state: "requested" | "refused") => void;
+  interceptSubmit?: (text: string) => boolean;
+  chatSubmitBlocked?: boolean;
+}
+
+/** The view mirrors the host; only user actions invoke commands. */
+export function useConversationInput({
+  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
+  setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, chatSubmitBlocked, registerQueueTestSeam,
+}: ConversationInputParams) {
+  const { t } = useTranslation();
+  const [snapshot, setState] = useState<ConversationInputState>();
+  const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
+  const stateRef = useRef<ConversationInputState>(undefined);
+  const attachmentRef = useRef<{ sessionId: string }>(null);
+  const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
+  const [notice, setNotice] = useState<string | { draft: typeof draftRef.current }>();
+  const previousDraft = draftRef.current;
+  if (previousDraft.currentSessionId !== currentSessionId || previousDraft.draftIdentity !== draftIdentity
+    || previousDraft.appSource !== appSource || previousDraft.attachments !== attachments || previousDraft.question !== question) {
+    draftRef.current = { currentSessionId, draftIdentity, appSource, attachments, question };
+  }
+  const submittedDrafts = useRef(new WeakSet<typeof draftRef.current>());
+  const refusedDrafts = useSyncExternalStore(subscribeToRefusedDrafts, () => getRefusedDrafts(currentSessionId));
+  const canRestoreDraft = !question && attachments.length === 0 && Boolean(currentSessionId);
+
+  const restoreRefusedDraft = useCallback((id: number) => {
+    const current = draftRef.current;
+    if (!current.currentSessionId || current.question || current.attachments.length) return;
+    const draft = takeRefusedDraft(current.currentSessionId, id, restoreAppDraft !== undefined);
+    if (!draft) return;
+    // The receiving composer acquires its own path holds in this commit.
+    flushSync(() => {
+      if (draft.appSource === undefined) setQuestion(draft.question);
+      else restoreAppDraft?.(draft.question, draft.appSource);
+      if (attachmentNCounter) {
+        for (const attachment of draft.attachments) {
+          attachmentNCounter.current = Math.max(attachmentNCounter.current, attachment.n);
+        }
+      }
+      setAttachments(draft.attachments);
+    });
+    draft.releaseAttachments();
+    composerRef.current?.focus();
+  }, [attachmentNCounter, composerRef, restoreAppDraft, setAttachments, setQuestion]);
+
+  // Reset the shortcut's target before input can reach the newly committed composer.
+  useLayoutEffect(() => {
+    const attachment = { sessionId: currentSessionId };
+    attachmentRef.current = attachment;
+    stateRef.current = undefined;
+    setState(undefined);
+    setNotice(undefined);
+    const apply = (next: ConversationInputState) => {
+      if (attachmentRef.current !== attachment || next.sessionId !== attachment.sessionId
+        || (stateRef.current && next.revision <= stateRef.current.revision)) return;
+      stateRef.current = next;
+      setState(next);
+    };
+    const unsubscribe = subscribe?.(apply);
+    void command?.({ kind: "snapshot" }).then(reply => { if (reply.ok) apply(reply); }, () => undefined);
+    return () => {
+      attachmentRef.current = null;
+      unsubscribe?.();
+    };
+  }, [currentSessionId, command, subscribe]);
+
+  const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onRefusal?: (error: string) => boolean) => {
+    const generation = stateRef.current?.snapshot.generation;
+    const attachment = attachmentRef.current;
+    const refuse = (error: string) => {
+      if (!onRefusal?.(error) && attachmentRef.current === attachment) setNotice(queueRefusalMessage(error));
+      return false;
+    };
+    if (!generation || !command) return refuse("session-changed");
+    setNotice(undefined);
+    try {
+      const reply = await command({ ...mutation, generation }, intent);
+      const sameAttachment = attachmentRef.current === attachment;
+      // After-turn admission belongs to the submitted draft even if its composer has moved on.
+      if (!sameAttachment && !(mutation.kind === "add" && mutation.mode === "queue")) return false;
+      if (!reply.ok) return refuse(reply.error);
+      if (!sameAttachment || reply.sessionId !== attachment?.sessionId) return true;
+      if (reply.revision > (stateRef.current?.revision ?? 0)) {
+        stateRef.current = reply;
+        setState(reply);
+      }
+      return true;
+    } catch {
+      return refuse("send-failed");
+    }
+  }, [command]);
+
+  // The dev test seam submits through the same guarded command as the composer.
+  useEffect(() => {
+    const w = window as unknown as {
+      ave?: { env?: { isDev?: boolean; isE2E?: boolean } };
+      __ave_message_queue_store__?: { add(text: string): Promise<boolean> };
+    };
+    if (!registerQueueTestSeam || !w.ave?.env?.isDev || !w.ave?.env?.isE2E) return;
+    const surface = { add: (text: string) => mutate({ kind: "add", mode: "queue", text }) };
+    w.__ave_message_queue_store__ = surface;
+    return () => {
+      if (w.__ave_message_queue_store__ === surface) delete w.__ave_message_queue_store__;
+    };
+  }, [registerQueueTestSeam, mutate]);
+
+  const rows = useMemo(() => displayRows(state), [state]);
+  const store = useMemo<MessageQueueView>(() => ({
+    getItems: () => rows,
+    subscribe: subscribeToSnapshot,
+    update: (id, text, onStale) => { void mutate({ kind: "edit", id, text }, undefined, handleStaleRow(onStale)); },
+    remove: (id, onStale) => { void mutate({ kind: "remove", id }, undefined, handleStaleRow(onStale)); },
+    move: async (id, direction) => {
+      await mutate({ kind: "move", id, direction });
+      return displayRows(stateRef.current);
+    },
+    toggleSelect: id => { void mutate({ kind: "select", id, selected: !rows.find(row => row.id === id)?.selected }); },
+  }), [mutate, rows]);
+  const queueIsFull = useCallback(() => {
+    const now = Date.now();
+    return (stateRef.current?.snapshot.rows.filter(row =>
+      row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off"
+    ).length ?? 0) >= CONVERSATION_INPUT_MAX_ROWS;
+  }, []);
+  const streaming = state?.running === true;
+  const held = state?.held === true;
+  const isSubmitBlocked = useCallback(() => chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked]);
+
+  const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
+    if (draftRef.current !== submitted) return;
+    setQuestion(value => value === submitted.question ? "" : value);
+    if (clearAttachments) setAttachments(value => value === submitted.attachments ? [] : value);
+  }, [setQuestion, setAttachments]);
+
+  const sendDraft = useCallback((draft: typeof draftRef.current, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => {
+    submittedDrafts.current.add(draft);
+    void (async () => {
+      try {
+        await onAsk(draft.question, intent, options);
+      } finally {
+        submittedDrafts.current.delete(draft);
+      }
+    })();
+  }, [onAsk]);
+
+  const enqueue = useCallback((mode: "steer" | "queue") => {
+    const draft = draftRef.current;
+    if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    const text = augmentFileReferenceMarkers(draft.question, draft.attachments);
+    if (text.length > CONVERSATION_INPUT_MAX_CHARS) {
+      setNotice({ draft });
+      return;
+    }
+    if (queueIsFull()) {
+      setNotice(queueRefusalMessage("queue-full"));
+      return;
+    }
+    if (!command || !stateRef.current) {
+      setNotice(queueRefusalMessage("session-changed"));
+      return;
+    }
+    submittedDrafts.current.add(draft);
+    const mutation = {
+      kind: "add",
+      mode,
+      text,
+      ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
+    } satisfies ConversationInputMutation;
+    if (mode === "queue") {
+      const settle = trackQueueDraft(draft.currentSessionId, {
+        question: draft.question, appSource: draft.appSource, attachments: draft.attachments,
+        releaseAttachments: retainDraftAttachments(draft.attachments),
+      });
+      let refusal: string | undefined;
+      const admission = mutate(mutation, undefined, error => { refusal = error; return true; });
+      // Commit the clear before the next native input can read the old textarea value or draft identity.
+      flushSync(() => clearSubmittedDraft(draft, true));
+      void admission.then(accepted => settle(accepted, refusal));
+      return;
+    }
+    void mutate(mutation).then(accepted => {
+      if (accepted) clearSubmittedDraft(draft, true);
+      else submittedDrafts.current.delete(draft);
+    });
+  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull]);
+
+  const submitOtherMode = useCallback(() => {
+    const draft = draftRef.current;
+    if (submittedDrafts.current.has(draft)) return;
+    if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
+      submittedDrafts.current.add(draft);
+      clearSubmittedDraft(draft);
+    } else enqueue(busyEnterMode === "steer" ? "queue" : "steer");
+  }, [enqueue, busyEnterMode, interceptSubmit, clearSubmittedDraft]);
+
+  const handleComposerSend = useCallback((intent: UserKeyboardIntentSnapshot) => {
+    const draft = draftRef.current;
+    if (submittedDrafts.current.has(draft) || (!draft.question.trim() && draft.attachments.length === 0)) return;
+    if (draft.appSource === undefined && interceptSubmit?.(draft.question)) {
+      submittedDrafts.current.add(draft);
+      clearSubmittedDraft(draft);
+      return;
+    }
+    if (isSubmitBlocked()) return;
+    if (stateRef.current?.running) {
+      enqueue(busyEnterMode);
+    } else if (draft.appSource === undefined) {
+      sendDraft(draft, intent);
+    } else {
+      sendDraft(draft, undefined, { appSource: draft.appSource });
+    }
+  }, [interceptSubmit, isSubmitBlocked, enqueue, busyEnterMode, sendDraft, clearSubmittedDraft]);
+
+  const interrupt = useCallback((ids: string[], includeDraft = false) => {
+    const draft = draftRef.current;
+    const running = stateRef.current?.running === true;
+    if (includeDraft && submittedDrafts.current.has(draft)) return;
+    if (includeDraft && draft.appSource === undefined
+      && !stateRef.current?.snapshot.rows.some(row => ids.includes(row.id) && row.appSource !== undefined) && interceptSubmit?.(draft.question.trim())) {
+      submittedDrafts.current.add(draft);
+      clearSubmittedDraft(draft);
+      return;
+    }
+    if (isSubmitBlocked()) return;
+    if (includeDraft && ids.length > 0 && draft.attachments.length > 0) {
+      setNotice(t("messageQueuePanel.sendAttachmentSeparately"));
+      return;
+    }
+    const text = includeDraft ? draft.question.trim() : "";
+    if (ids.length === 0 && (!running || !text || text.startsWith("/") || draft.attachments.length > 0)) {
+      if (includeDraft && (text || draft.attachments.length)) sendDraft(draft,
+        captureComposerKeyboardIntent(), { injectHint: "interrupt", ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) });
+      return;
+    }
+    if (text && text.length > CONVERSATION_INPUT_MAX_CHARS) {
+      setNotice({ draft });
+      return;
+    }
+    if (text && queueIsFull()) {
+      setNotice(queueRefusalMessage("queue-full"));
+      return;
+    }
+    if (text) submittedDrafts.current.add(draft);
+    if (running) onQueueInterrupt?.("requested");
+    void mutate({
+      kind: "interrupt",
+      ids,
+      ...(text ? { draft: { text, ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) } } : {}),
+    }, captureComposerKeyboardIntent()).then(accepted => {
+      if (!accepted && running) onQueueInterrupt?.("refused");
+      if (accepted && text) clearSubmittedDraft(draft);
+      if (!accepted && text) submittedDrafts.current.delete(draft);
+    });
+  }, [interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onQueueInterrupt, queueIsFull, t]);
+
+  const selectedRowIds = useCallback(() => stateRef.current?.snapshot.rows.filter(row => row.selected
+    && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [], []);
+
+  const handleQueueShortcut = useCallback((event: KeyboardEvent): boolean => {
+    if (event.isComposing || blockingSurfaceCovers(event.target)) return false;
+    if (matchesShortcut("composer.sendNow", event)) {
+      event.preventDefault();
+      interrupt(selectedRowIds(), true);
+      return true;
+    }
+    if (!matchesShortcut("composer.stop", event)) return false;
+    const selected = selectedRowIds();
+    if (!selected.length) return false;
+    event.preventDefault();
+    for (const id of selected) void mutate({ kind: "select", id, selected: false });
+    return true;
+  }, [interrupt, mutate, selectedRowIds]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (composerRef.current?.textarea() !== event.target) return;
+      if (handleQueueShortcut(event) || blockingSurfaceCovers(event.target)) return;
+      if (stateRef.current?.running && matchesShortcut("composer.stop", event)) {
+        event.preventDefault();
+        if (!isSubmitBlocked()) void onAbort();
+      } else if (guide && !event.isComposing && matchesShortcut("composer.guide", event)) {
+        const draft = draftRef.current;
+        if (!draft.question.trim() || isSubmitBlocked()) return;
+        event.preventDefault();
+        if (submittedDrafts.current.has(draft)) return;
+        const input = augmentFileReferenceMarkers(draft.question.trim(), draft.attachments);
+        if (input.length > CONVERSATION_INPUT_MAX_CHARS) {
+          setNotice({ draft });
+          return;
+        }
+        submittedDrafts.current.add(draft);
+        setNotice(undefined);
+        const attachment = attachmentRef.current;
+        void guide.inject(input, draft.appSource === undefined ? captureComposerKeyboardIntent() : undefined, draft.appSource)
+          .then(result => {
+            if (result.ok) clearSubmittedDraft(draft);
+            else {
+              submittedDrafts.current.delete(draft);
+              if (attachmentRef.current !== attachment) return;
+              if (result.error === "too-long") {
+                if (draftRef.current === draft) setNotice({ draft });
+              } else setNotice(queueRefusalMessage(result.error, "steer"));
+            }
+          }, () => {
+            submittedDrafts.current.delete(draft);
+            if (attachmentRef.current === attachment) setNotice(queueRefusalMessage(undefined, "steer"));
+          });
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [composerRef, guide, isSubmitBlocked, handleQueueShortcut, clearSubmittedDraft, onAbort]);
+
+  return {
+    store,
+    hasQueueSelection: rows.some(row => row.selected),
+    streaming,
+    held,
+    notice: typeof notice === "object"
+      ? (notice.draft === draftRef.current ? queueRefusalMessage("too-long") : undefined)
+      : notice,
+    refusedDrafts,
+    canRestoreDraft,
+    restoreRefusedDraft,
+    paused: state?.snapshot.paused === true,
+    handleComposerSend,
+    sendOtherMode: submitOtherMode,
+    sendNow: (row: MessageQueueItem) => interrupt([row.id]),
+    handleQueueShortcut,
+    clear: () => { void mutate({ kind: "clear" }); },
+    resume: () => { void mutate({ kind: "resume" }); },
+  };
+}

@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
+import { guidanceDropNotice } from "../../../../i18n/guidance-drop-notice.js";
 import { AgentStatusGlyph, type AgentStatusBadge } from "../AgentStatusGlyph.js";
 import { Button } from "../../../../components/ui/button.js";
 import type { ApprovalRequest } from "../../types.js";
@@ -322,7 +323,7 @@ function SteerBubble({ steer }: { steer: RunSteer }) {
   const status = steer.status === "delivered"
     ? t("workBoard.liveSteerDelivered", { turn: steer.turn ?? 0 })
     : steer.status === "dropped"
-    ? steer.reason === "joined-limit" ? t("workBoard.liveSteerDroppedJoinedLimit") : t("workBoard.liveSteerDroppedTurnEnded")
+    ? guidanceDropNotice(steer.reason)
     : t("workBoard.liveSteerSent");
   return (
     // The user's own words to the run: the user bubble's plate (docs/DESIGN.md, Depth rule 8), not a foreground frame.

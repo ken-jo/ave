@@ -153,6 +153,7 @@ function setup(options?: {
     resetStreamAccumulators,
     beginStreamingRequest,
     finishStreamingRequest: vi.fn(),
+    captureHostStreamOwnership: () => () => true,
     setErrorWithThought,
     handleCompactCommand: options?.handleCompactCommand ?? vi.fn(),
     sessionLoad: options?.sessionLoad ?? vi.fn(),
@@ -203,16 +204,6 @@ function setup(options?: {
 }
 
 describe("handleAsk — a turn carrying an attached resource", () => {
-  it("passes the queue reservation correlation through the send options", async () => {
-    const { result, chatSend } = setup({ attachments: [] });
-    await act(async () => {
-      await result.current.handleAsk("queued", "default", undefined, {
-        inputOrigin: "queue-auto", queueDelivery: { accepted: false, sendRequestId: "queued-request" },
-      });
-    });
-    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session", sendRequestId: "queued-request" });
-  });
-
   it("uses the same location selector for the optimistic echo and refused-send removal", async () => {
     const attachments: Attachment[] = [{ id: "ref", n: 1, kind: "file", path: "src/app.ts", name: "app.ts",
       ext: "ts", bytes: 0, reference: true,
@@ -288,19 +279,6 @@ describe("handleAsk — a turn carrying an attached resource", () => {
     expect(onAccepted).not.toHaveBeenCalled();
     expect(onRefused).toHaveBeenCalledOnce();
     expect(s.chatSend.mock.calls[0]?.[2]).toBe("app-emitted");
-  });
-
-  it("keeps queued app input app-emitted and leaves a newer composer draft untouched", async () => {
-    const onAccepted = vi.fn();
-    const s = setup({ attachments: [] });
-    const envelope = '<app-message source="app:fixture">queued app draft</app-message>';
-    await act(async () => s.result.current.handleAsk(envelope, "app-message", undefined, {
-      inputOrigin: "queue-auto", appSource: "app:fixture", onAccepted,
-    }));
-    expect(s.chatSend.mock.calls[0]?.[0]).toBe(envelope);
-    expect(s.chatSend.mock.calls[0]?.[2]).toBe("app-emitted");
-    expect(s.setQuestion).not.toHaveBeenCalled();
-    expect(onAccepted).toHaveBeenCalledOnce();
   });
 
   it("never puts a staged envelope in the composer when a staged send throws", async () => {
@@ -522,41 +500,6 @@ describe("handleAsk — the host refuses the send with a resolved value", () => 
     expect(takeComposerDraft("replacement-session").text).toBe("");
   });
 
-  it("reports a refused queue-auto send without restoring queue-owned text into the composer", async () => {
-    const onAccepted = vi.fn();
-    const onRefused = vi.fn();
-    const chatSend = vi.fn(async () => ({ error: "streaming-active" }));
-    const { result, setQuestion, dropUserEntry } = setup({ chatSend, attachments: [] });
-
-    await act(async () => {
-      await result.current.handleAsk("queue-owned", "default", undefined, {
-        injectHint: "queue",
-        inputOrigin: "queue-auto",
-        onAccepted,
-        onRefused,
-      });
-    });
-
-    expect(onAccepted).not.toHaveBeenCalled();
-    expect(onRefused).toHaveBeenCalledOnce();
-    expect(dropUserEntry).toHaveBeenCalledWith("queue-owned");
-    expect(setQuestion).not.toHaveBeenCalled();
-  });
-
-  it("does not clear a live composer's attachments when queue-auto succeeds", async () => {
-    const { result, chatSend, setAttachments } = setup({ attachments: [RESOURCE] });
-
-    await act(async () => {
-      await result.current.handleAsk("queue-owned", "default", undefined, {
-        injectHint: "queue",
-        inputOrigin: "queue-auto",
-      });
-    });
-
-    expect(chatSend.mock.calls[0]?.[1]).toEqual([]);
-    expect(setAttachments).not.toHaveBeenCalled();
-  });
-
   it("treats a turn result as success — it has no error and no ok flag", async () => {
     const chatSend = vi.fn(async () => ({ text: "answer", toolCalls: [], route: "llm" }));
     const { result, dropUserEntry, setErrorWithThought } = setup({ chatSend, attachments: [] });
@@ -715,17 +658,6 @@ describe("handleAsk — a send while a turn is still running", () => {
 
     expect(chat().entries.map((e) => e.kind)).toEqual(["user", "assistant", "system"]);
     expect(chat().entries[1]).toMatchObject({ text: "partial answer", interrupted: true, streaming: false });
-  });
-
-  it("never interrupts on behalf of a queue drain, even while the renderer still counts the turn as streaming", async () => {
-    const { result, chatSend, markLastAssistantInterrupted } = setup({ streaming: true, attachments: [] });
-
-    await act(async () => {
-      await result.current.handleAsk("queued text", "default", undefined, { injectHint: "queue", inputOrigin: "queue-auto" });
-    });
-
-    expect(markLastAssistantInterrupted).not.toHaveBeenCalled();
-    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session" });
   });
 
   it("starts a fresh turn from empty accumulators and no interrupt flag when nothing is running", async () => {

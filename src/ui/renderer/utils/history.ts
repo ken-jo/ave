@@ -133,6 +133,7 @@ export function historyToEntries(
           : {}),
         ...(m.createdAt !== undefined ? { createdAt: m.createdAt } : {}),
         ...(m.messageId !== undefined ? { messageId: m.messageId } : {}),
+        ...(m.steering === true ? { steering: true as const } : {}),
         ...(m.resumesInterruptedTurn === true ? { resumesInterruptedTurn: true as const } : {}),
         restored: true,
       });

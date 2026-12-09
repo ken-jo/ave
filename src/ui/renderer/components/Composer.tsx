@@ -1,3 +1,4 @@
+import { readCommittedAttachments } from "../hooks/use-attachment-picker.js";
 import type { AveAttachApi } from "../types.js";
 import { chatSurface } from "./chat-surface.js";
 import { useTextareaGrow } from "../hooks/use-textarea-grow.js";
@@ -133,11 +134,14 @@ export interface ComposerProps {
   allocateN: () => number;
   /** Saves clipboard image to OS tmp via main process. */
   saveClipboardImage: AveAttachApi["saveClipboardImage"];
+  /** Checks that the composer still owns the pasted content after the clipboard read. */
+  canCommitAttachment?: () => boolean;
   /** Releases an app-owned clipboard temp image after this composer refuses it. */
   discardClipboardImage?: (path: string) => Promise<unknown>;
   /** Open via OS default app — for the overlay's open button. */
   openExternal?: OpenAttachmentExternally;
   onSend: (intent: UserKeyboardIntentSnapshot) => void;
+  onSendOtherMode?: () => void;
 
   disabled?: boolean;
   /** Pause editing while the host is changing the conversation that owns this field. */
@@ -221,9 +225,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onAttachmentsChange,
     allocateN,
     saveClipboardImage,
+    canCommitAttachment,
     discardClipboardImage,
     openExternal,
     onSend,
+    onSendOtherMode,
     disabled = false,
     textareaDisabled = false,
     imagesEnabled = true,
@@ -603,6 +609,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         saveClipboardImage,
         max: ATTACH_MAX_COUNT,
       });
+      if (canCommitAttachment?.() === false) {
+        if (outcome.newAttachment?.kind === "image") discardRejectedClipboardImage(outcome.newAttachment.path);
+        return;
+      }
       // A runtime switch may occur while the clipboard image is being saved. Recheck the live capability before committing
       // renderer attachment state, not only when the asynchronous operation started.
       if (outcome.newAttachment?.kind === "image" && !imagesEnabledRef.current) {
@@ -611,69 +621,34 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         warnImageAttachmentUnavailable();
         return;
       }
-      if (
-        outcome.newAttachment?.kind === "image"
-        && subscriptionImageAttachmentLimitViolation(
-          imageAttachmentLimitsRef.current,
-          [
-            ...liveAttachments
-              .filter((attachment) => attachment.kind === "image")
-              .map((attachment) => ({ bytes: attachment.bytes })),
-            { bytes: outcome.newAttachment.bytes },
-          ],
-        )
-      ) {
-        e.preventDefault();
-        discardRejectedClipboardImage(outcome.newAttachment.path);
-        warnImageAttachmentLimitExceeded();
-        return;
-      }
       if (!outcome.handled) return;
       e.preventDefault();
       if (outcome.warning) onWarning?.(outcome.warning);
       if (outcome.newAttachment) {
         const candidate = outcome.newAttachment;
-        // Recheck the latest attachment cap after async saves; flush marker text and attachments atomically so marker cleanup
-        // cannot delete the new chip.
-        let inserted = false;
-        let imageAttachmentBudgetRejected = false;
-        flushSync(() => {
-          onAttachmentsChange((prev) => {
-            if (attachmentSlotsFull(prev)) return prev;
-            if (candidate.kind === "image") {
-              const images = prev
-                .filter((attachment) => attachment.kind === "image")
-                .map((attachment) => ({ bytes: attachment.bytes }));
-              if (
-                subscriptionImageAttachmentLimitViolation(
-                  imageAttachmentLimitsRef.current,
-                  [...images, { bytes: candidate.bytes }],
-                )
-              ) {
-                imageAttachmentBudgetRejected = true;
-                return prev;
-              }
-            }
-            inserted = true;
-            return [...prev, candidate];
-          });
-          if (inserted && outcome.insertText) {
-            insertAtCursor(outcome.insertText);
-          }
-        });
-        if (imageAttachmentBudgetRejected) {
-          if (candidate.kind === "image") {
-            discardRejectedClipboardImage(candidate.path);
-          }
-          warnImageAttachmentLimitExceeded();
-        } else if (!inserted) {
-          if (candidate.kind === "image") {
-            discardRejectedClipboardImage(candidate.path);
-          }
-          onWarning?.(
-            t("composer.attachLimitPasteBlocked", { max: ATTACH_MAX_COUNT }),
-          );
+        // Read the latest attachments after the clipboard save, then commit the chip and marker together.
+        const current = readCommittedAttachments(onAttachmentsChange);
+        if (canCommitAttachment?.() === false) {
+          if (candidate.kind === "image") discardRejectedClipboardImage(candidate.path);
+          return;
         }
+        if (attachmentSlotsFull(current)) {
+          if (candidate.kind === "image") discardRejectedClipboardImage(candidate.path);
+          onWarning?.(t("composer.attachLimitPasteBlocked", { max: ATTACH_MAX_COUNT }));
+          return;
+        }
+        if (candidate.kind === "image" && subscriptionImageAttachmentLimitViolation(
+          imageAttachmentLimitsRef.current,
+          [...current.filter((attachment) => attachment.kind === "image"), candidate],
+        )) {
+          discardRejectedClipboardImage(candidate.path);
+          warnImageAttachmentLimitExceeded();
+          return;
+        }
+        flushSync(() => {
+          onAttachmentsChange((prev) => [...prev, candidate]);
+          if (outcome.insertText) insertAtCursor(outcome.insertText);
+        });
       } else if (outcome.insertText) {
         // Pure-text insert (no chip) — never blocked by the cap.
         insertAtCursor(outcome.insertText);
@@ -686,6 +661,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       liveAttachments,
       allocateN,
       saveClipboardImage,
+      canCommitAttachment,
       discardRejectedClipboardImage,
       onWarning,
       onAttachmentsChange,
@@ -889,7 +865,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         // Dismiss memory: a new user message means we are transitioning to the next turn — release the dismiss latch so the next
         // suggestion push renders fresh regardless of any prior Escape during this turn.
         clearDismissedReplies();
-        onSend(captureUserKeyboardIntent());
+        if (onSendOtherMode && matchesShortcut("composer.sendOtherMode", e)) onSendOtherMode();
+        else onSend(captureUserKeyboardIntent());
       }
     },
     [
@@ -897,6 +874,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       disabled,
       sendDisabled,
       onSend,
+      onSendOtherMode,
       text,
       onTextChange,
       suggestedReplies,

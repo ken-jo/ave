@@ -9,19 +9,22 @@ import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./Composer.js";
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
-import { ComposerApiKeyChip, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
+import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
 import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
+import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
-import { useMessageQueue } from "../hooks/use-message-queue.js";
+import { useConversationInput } from "../hooks/use-conversation-input.js";
+import type { ConversationInputCommand } from "../../../shared/conversation-input-command.js";
 import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
+import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
 import { collectPromptHistory } from "../utils/prompt-history.js";
-import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
+import { attachmentSlotsFull } from "../types/attachments.js";
 import type { AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import { useOptionalChatContext, type ChatContextValue } from "../context/ChatContext.js";
@@ -83,7 +86,7 @@ export type SideChatRuntime = Pick<ChatContextValue,
   | "subscriptionRuntimePolicy" | "subscriptionImageAttachmentProvider" | "subscriptionFileAttachmentProvider"
   | "subscriptionUnavailableProvider" | "subscriptionPendingProvider"
   | "llmVendor" | "llmModel" | "llmRouteModalities" | "processingDisplayLevel" | "usageAvailable"
-  | "llmContextWindow" | "llmInputLimit" | "autoCompactEnabled">;
+  | "llmContextWindow" | "llmInputLimit" | "autoCompactEnabled" | "busyEnterMode">;
 
 interface SideChatViewProps {
   api: AveApi;
@@ -171,6 +174,7 @@ function SideChatSession({
   const { t } = useTranslation();
   const chatContext = useOptionalChatContext();
   const runtime: SideChatRuntime | null = runtimeProp ?? chatContext;
+  const busyEnterMode = runtime?.busyEnterMode ?? "steer";
   // A side chat runs its own session; its approval cards belong in this panel, which holds the claim while hidden as well as
   // while shown.
   const approvals = useApprovalSurface();
@@ -220,16 +224,12 @@ function SideChatSession({
   const announceProviderFallback = useCallback((message: string) => {
     upsertToast("provider-fallback", { severity: "warning", message, ttlMs: DEFAULT_TOAST_TTL_MS });
   }, [upsertToast]);
-  // Called BEFORE `useMessageQueue` below, so the transcript's stream listener
-  // is registered first and judges each frame first. That ordering is no longer
-  // load-bearing — the shared verdict is a pure read and the queue's drain is
-  // deferred out of the dispatch — and `use-message-queue.test.ts` pins the
-  // reversed order to keep it that way.
   const {
     entries,
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,
+    draftOwnerToken,
     getSessionIdentity,
     beginPaneReset,
     send,
@@ -238,8 +238,7 @@ function SideChatSession({
     restore,
     clear,
     abort,
-    isCurrentTurnEvent,
-  } = useSideChat(api, { onSessionBound: handleSessionBound, paneTabId: boundSurface?.tabId, onProviderFallback: announceProviderFallback });
+  } = useSideChat(api, { retainRail: true, onSessionBound: handleSessionBound, paneTabId: boundSurface?.tabId, onProviderFallback: announceProviderFallback });
   useEffect(() => { removeToast("provider-fallback"); }, [sessionId, removeToast]);
   // A pane chat is its pane's conversation: it opens on what the pane already said, read without moving the side loop, and
   // "New" ends it for the pane instead of switching the loop under another view's turn.
@@ -326,9 +325,13 @@ function SideChatSession({
   }, [publishSideChatSurface, sessionId, askQuestions, shown, sessionOwned, isStreaming]);
   // Withdrawn on unmount only: a tile whose side chat is gone must not keep reporting a session that nothing draws any more.
   useEffect(() => () => publishSideChatSurface?.(null), [publishSideChatSurface]);
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  // This side chat clears its composer when it sends and never puts a draft back, so nothing needs holding during a send.
+  const { draft: composerDraft, setQuestion: setDraft, attachments, setAttachments } = useSessionComposerDraft(sessionId ?? "", draftOwnerToken);
+  const draft = composerDraft.text;
+  const composerSessionIdentity = getSessionIdentity();
+  const isComposerSessionCurrent = useCallback(
+    () => bindingActiveRef.current && composerSessionIdentity !== undefined && getSessionIdentity() === composerSessionIdentity,
+    [getSessionIdentity, composerSessionIdentity],
+  );
   useAttachmentReclaim(attachments);
   const attachmentNCounter = useRef(0);
   const composerRef = useRef<ComposerHandle | null>(null);
@@ -345,6 +348,7 @@ function SideChatSession({
   // cannot bypass a selected subscription login that is still checking, signed out, or unsupported.
   const hasApiKey = runtime?.hasApiKey ?? null;
   const subscriptionRuntimePolicy = runtime?.subscriptionRuntimePolicy;
+  const llmModel = runtime?.llmModel;
   const {
     runtimeImageAttachmentProvider,
     runtimeFileAttachmentProvider,
@@ -354,6 +358,7 @@ function SideChatSession({
     imagesEnabled,
     filesEnabled,
     draftHasUnsupportedAttachment,
+    draftImagesRejectedByModel,
   } = resolveComposerRuntimeGates({
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider: runtime?.subscriptionImageAttachmentProvider,
@@ -363,7 +368,7 @@ function SideChatSession({
     subscriptionPendingProvider: runtime?.subscriptionPendingProvider,
     attachments,
     llmVendor: runtime?.llmVendor,
-    llmModel: runtime?.llmModel,
+    llmModel,
     llmRouteModalities: runtime?.llmRouteModalities,
   });
   // The side loop runs no local slash commands, so a missing credential blocks the field outright — there is no keyless "/"
@@ -414,6 +419,10 @@ function SideChatSession({
       intent?: UserKeyboardIntentSnapshot,
       opts?: ComposerSendOptions,
     ) => {
+      if (!isComposerSessionCurrent()) {
+        opts?.onRefused?.();
+        return Promise.resolve();
+      }
       const origin = {
         ...(originSessionId ? { originSessionId } : {}),
         ...(boundKind !== undefined && boundTabId !== undefined ? { surface: {
@@ -423,55 +432,62 @@ function SideChatSession({
         } } : {}),
       };
       const settle = (turn: Promise<void>) => turn.finally(() => void onSessionsChanged?.());
-      if (opts?.inputOrigin === "queue-auto") {
-        return settle(send(text, {
-          injectHint: opts.injectHint,
-          inputOrigin: "queue-auto",
-          ...(opts.queueDelivery ? { sendRequestId: opts.queueDelivery.sendRequestId } : {}),
-          ...(opts.onAccepted ? { onAccepted: opts.onAccepted } : {}),
-          ...(opts.onRefused ? { onRefused: opts.onRefused } : {}),
-          ...origin,
-        }));
-      }
       const composed = composeOutgoing({ raw: text, activePreset: null, attachments });
       setDraft("");
       setAttachments([]);
       return settle(send(composed.text, {
         attachments: composed.attachments,
+        canSend: isComposerSessionCurrent,
         ...(opts?.injectHint ? { injectHint: opts.injectHint } : {}),
-        ...(opts?.queueDelivery ? { sendRequestId: opts.queueDelivery.sendRequestId } : {}),
         ...(intent ? { userIntent: intent } : {}),
         ...(opts?.onAccepted ? { onAccepted: opts.onAccepted } : {}),
         ...(opts?.onRefused ? { onRefused: opts.onRefused } : {}),
         ...origin,
       }));
     },
-    [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged],
+    [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged, setDraft, setAttachments, isComposerSessionCurrent],
   );
 
+  // Composer refusals are about this side chat, so they are drawn in its own status row, as the main chat draws its own.
+  const showComposerWarning = useCallback((message: string) => {
+    pushToast({ severity: "warning", message, ttlMs: 8000 });
+  }, [pushToast]);
+  const queueCommand = useMemo(() => {
+    if (sessionId === null || !sideChat.queueInput) return undefined;
+    return (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot) =>
+      sideChat.queueInput(command, sessionId, intent);
+  }, [sideChat, sessionId]);
   const {
-    messageQueueStore,
+    store: messageQueueStore,
+    hasQueueSelection,
     handleComposerSend,
-    handleMessageQueueSendNow,
-    flushQueueAsUserMessage,
-  } = useMessageQueue({
-    surface: "side",
-    subscribeStream: sideChat.onStream,
+    sendOtherMode,
+    sendNow: handleMessageQueueSendNow,
+    handleQueueShortcut,
+    streaming: composerStreaming,
+    held: queueHeld,
+    paused: queuePaused,
+    notice: queueNotice,
+    refusedDrafts,
+    canRestoreDraft,
+    restoreRefusedDraft,
+    resume: resumeQueue,
+  } = useConversationInput({
+    command: queueCommand,
+    subscribe: sideChat.onQueueUpdated,
+    busyEnterMode,
     composerRef,
     currentSessionId: sessionId ?? "",
     question: draft,
+    draftIdentity: composerDraft,
     attachments,
-    streaming: isStreaming,
+    attachmentNCounter,
     setQuestion: setDraft,
     setAttachments,
     onAsk: handleAsk,
     onAbort: abort,
     chatSubmitBlocked: approvalHead !== null,
-    // Same verdict the transcript uses. An interrupted turn's trailing `done`
-    // reaches this channel after the replacement turn has started; without the
-    // shared guard the queue would read it as "the turn ended" and drain a row
-    // onto the live turn.
-    isCurrentTurnEvent,
+
   });
 
   const handleBottomSend = useCallback(() => {
@@ -479,10 +495,6 @@ function SideChatSession({
     handleComposerSend(captureComposerKeyboardIntent());
   }, [handleComposerSend]);
 
-  // Composer refusals are about this side chat, so they are drawn in its own status row, as the main chat draws its own.
-  const showComposerWarning = useCallback((message: string) => {
-    pushToast({ severity: "warning", message, ttlMs: 8000 });
-  }, [pushToast]);
   const attachmentUnavailableProvider = subscriptionRuntimePolicy?.provider
     ?? runtimeImageAttachmentProvider
     ?? runtimeFileAttachmentProvider
@@ -504,6 +516,7 @@ function SideChatSession({
     setAttachments,
     setQuestion: setDraft,
     composerRef,
+    canCommitAttachment: isComposerSessionCurrent,
     onAttachmentRejected: emitAttachmentRejected,
     imagesEnabled,
     filesEnabled,
@@ -624,11 +637,19 @@ function SideChatSession({
         data-composer-surface="side"
       >
         <NoticeLiveRegion toast={visibleToast} />
-        <StatusBar persistent={persistent} visibleToast={visibleToast} pendingCount={pendingCount} onToastDismiss={handleToastDismiss} />
+        <StatusBar persistent={persistent} visibleToast={visibleToast} pendingCount={pendingCount} onToastDismiss={handleToastDismiss} toastInFlow={refusedDrafts.length > 0} />
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={handleMessageQueueSendNow}
-          heldByApproval={approvalHead !== null}
+          onQueueShortcut={handleQueueShortcut}
+          heldByApproval={queueHeld || approvalHead !== null}
+          onResume={resumeQueue}
+          paused={queuePaused}
+          running={composerStreaming}
+          notice={queueNotice}
+          refusedDrafts={refusedDrafts}
+          canRestoreDraft={canRestoreDraft}
+          onRestoreDraft={restoreRefusedDraft}
         />
         {/* The same no-credential affordance the main dock shows, in the strip
             above the input box. `hasApiKey` is the app's readiness verdict, so a
@@ -657,6 +678,7 @@ function SideChatSession({
             onAttachmentsChange={setAttachments}
             allocateN={allocateN}
             saveClipboardImage={(b64) => window.ave.attach.saveClipboardImage(b64)}
+            canCommitAttachment={isComposerSessionCurrent}
             discardClipboardImage={(filePath) => window.ave.attach.release([filePath])}
             openExternal={(p) => window.ave.attach.openExternal(p)}
             imagesEnabled={imagesEnabled}
@@ -664,6 +686,7 @@ function SideChatSession({
             onDropFiles={handleDropFiles}
             imageAttachmentLimits={subscriptionRuntimePolicy?.imageAttachmentLimits}
             onSend={handleComposerSend}
+            onSendOtherMode={composerStreaming ? sendOtherMode : undefined}
             commandActions={NO_COMMAND_ACTIONS}
             inlinePlugins={NO_INLINE_PLUGINS}
             onSelectPlugin={NOOP_SELECT_PLUGIN}
@@ -674,11 +697,20 @@ function SideChatSession({
             onImageAttachmentLimitExceeded={emitImageAttachmentLimitExceeded}
             placeholder={computeComposerPlaceholder({
               hasApiKey,
-              streaming: isStreaming,
+              streaming: composerStreaming,
               subscriptionUnavailable: runtimeUnavailable,
               subscriptionPending: runtimePending,
             })}
           />
+          {draftImagesRejectedByModel && llmModel !== undefined && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
+          {composerStreaming ? (
+            <BusyEnterModeRow
+              mode={busyEnterMode}
+              onSendOtherMode={sendOtherMode}
+              hasQueueSelection={hasQueueSelection}
+              disabled={composerSendDisabled || queueHeld || approvalHead !== null || draft.trim().length === 0}
+            />
+          ) : null}
           {/* Compact action row: the shared attach + shortcuts + turn control,
               without the main dock's slash picker, persona, and status sub-row —
               those act on the main loop (its commands, its persona, its context
@@ -709,11 +741,13 @@ function SideChatSession({
                 ? <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />
                 : <ShortcutsButton />}
               <TurnControlButton
-                isBusy={isStreaming}
+                isBusy={composerStreaming}
                 hasDraft={hasDraft}
                 isSendDisabled={composerSendDisabled || !hasDraft}
                 onSend={handleBottomSend}
-                onCancel={flushQueueAsUserMessage}
+                busyEnterMode={busyEnterMode}
+                isStopDisabled={queueHeld || approvalHead !== null}
+                onCancel={abort}
               />
             </div>
           </div>

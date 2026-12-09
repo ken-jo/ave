@@ -118,6 +118,7 @@ export interface ChatContextValue {
   // Thinking toggle
   enableThinkingChat: boolean;
   processingDisplayLevel: ProcessingDisplayLevel;
+  busyEnterMode?: "steer" | "queue";
   /** False when the selected chat runtime does not expose an effort control. */
   reasoningAvailable?: boolean;
   toggleThinking: (v: boolean) => Promise<void> | void;

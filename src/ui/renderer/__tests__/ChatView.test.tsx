@@ -2005,12 +2005,10 @@ describe("ChatView", () => {
   });
 
   // An empty assistant_round text must fall back to accumulated deltas; nullish coalescing would erase the answer.
-  it("preserves accumulated body when assistant_round.text is empty-string", async () => {
+  it("consumes the draft at an explicitly empty committed round", async () => {
     const { container, emitChatStream } = await renderApp({ hasApiKey: true });
     await act(async () => {
-      // Full body streams via deltas
-      emitChatStream({ type: "text_delta", text: "본문이 정상적으로 누적되었습니다" });
-      // Engine emits assistant_round with EMPTY text (the bug trigger)
+      emitChatStream({ type: "text_delta", text: "This draft is not the committed body." });
       emitChatStream({
         type: "assistant_round",
         text: "",
@@ -2021,7 +2019,7 @@ describe("ChatView", () => {
       emitChatStream({ type: "done" });
     });
     await waitFor(() => {
-      expect(container.textContent).toContain("본문이 정상적으로 누적되었습니다");
+      expect(container.textContent).not.toContain("This draft is not the committed body.");
     });
   });
 

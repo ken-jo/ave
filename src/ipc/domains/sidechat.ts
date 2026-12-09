@@ -4,6 +4,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 import { ipcMain } from "electron";
 import { controlShellTask, listShellTasks } from "../../tools/shell-tools.js";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
+import type { MainWindow } from "../../main/main-window-host.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { sendToWebContents } from "../safe-send.js";
@@ -27,9 +28,12 @@ import { isValidSessionId } from "../../shared/session-id.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
 import { isChatSendRequestId, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
-import { sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
+import { redactOutgoingDisplayText, sanitizeOutgoingInput, sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
 import type { SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
+import type { PaneChatSurface } from "../../shared/browser-surface.js";
+import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
+import { type ConversationInputAdmission, ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 
 const MAX_PANE_TAB_ID_LENGTH = 256;
 const log = createLogger("sidechat");
@@ -102,6 +106,10 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       if (!admitHostRendererSender(e, CHANNELS.sidechat.send)) return UNAUTHORIZED_FRAME;
       return unavailable();
     });
+    ipcMain.handle(CHANNELS.sidechat.queueInput, (e) => {
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.queueInput)) return UNAUTHORIZED_FRAME;
+      return unavailable();
+    });
     ipcMain.handle(CHANNELS.sidechat.new, (e) => {
       if (!admitHostRendererSender(e, CHANNELS.sidechat.new)) return UNAUTHORIZED_FRAME;
       return unavailable();
@@ -156,26 +164,140 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   };
 
   // Keep turn bookkeeping per loop so pane and rail turns cannot block or cancel one another.
+  interface SideTurnOwner {
+    promise: Promise<TurnResult>;
+    requestId: string | null;
+    senderId: number;
+    sessionEpoch: number;
+    sink: ConversationStreamEventSink;
+  }
   interface LoopTurns {
-    active: Promise<TurnResult> | null;
-    sendRequestId: string | null;
-    senderId: number | null;
-    sessionId: string | null;
+    active: SideTurnOwner | null;
+    settling: Set<SideTurnOwner>;
     // Reserve from send admission through session loading until turn tracking is published.
     reserved: boolean;
     restored: boolean;
     // If the agent closes its own pane, defer ending the chat until its turn finishes.
     endAfterTurn: { windowId: number; tabId: string } | null;
+    queueTarget?: { window: MainWindow; surface?: PaneChatSurface };
   }
   const turnsByLoop = new WeakMap<ConversationLoop, LoopTurns>();
+  const inputQueueByLoop = new WeakMap<ConversationLoop, ConversationInputBinding>();
+  ipcMain.handle(CHANNELS.sidechat.queueInput, (event, command: unknown, expectedSessionId: unknown, keyboard?: unknown) => {
+    if (!admitHostRendererSender(event, CHANNELS.sidechat.queueInput)) return UNAUTHORIZED_FRAME;
+    const window = approvalOwnerWindow(event);
+    if (!window) return UNAUTHORIZED_FRAME;
+    if (typeof expectedSessionId !== "string" || !isValidSessionId(expectedSessionId)) {
+      return { ok: false, error: "invalid-session-id" };
+    }
+    const pane = panes.holding(expectedSessionId);
+    const loop = pane && pane.windowId === window.id ? pane.loop
+      : turnsOf(railLoop).queueTarget?.window.webContents === event.sender ? railLoop : null;
+    if (!loop || loop.getSessionId() !== expectedSessionId) return { ok: false, error: "session-changed" };
+    const target = turnsOf(loop).queueTarget;
+    if (!target || target.window.webContents !== event.sender || target.window.id !== window.id) return { ok: false, error: "session-changed" };
+    let inputQueue = inputQueueByLoop.get(loop);
+    if (!inputQueue) {
+      inputQueue = bindQueue(loop, target);
+      inputQueueByLoop.set(loop, inputQueue);
+    }
+    return inputQueue.command(command, false, keyboard === true);
+  });
   const turnsOf = (loop: ConversationLoop): LoopTurns => {
     let turns = turnsByLoop.get(loop);
     if (!turns) {
-      turns = { active: null, sendRequestId: null, senderId: null, sessionId: null, reserved: false, restored: false, endAfterTurn: null };
+      turns = { active: null, settling: new Set(), reserved: false, restored: false, endAfterTurn: null };
       turnsByLoop.set(loop, turns);
     }
     return turns;
   };
+  const retireInput = (loop: ConversationLoop): void => {
+    inputQueueByLoop.get(loop)?.retire();
+    inputQueueByLoop.delete(loop);
+  };
+
+  const rememberQueueTarget = (loop: ConversationLoop, window: MainWindow, surface?: PaneChatSurface): void => {
+    const turns = turnsOf(loop);
+    const previous = turns.queueTarget;
+    if (previous?.window.webContents === window.webContents && previous.surface?.tabId === surface?.tabId) {
+      previous.surface = surface;
+      return;
+    }
+    retireInput(loop);
+    turns.queueTarget = { window, surface };
+  };
+
+  const watchQueueTarget = (loop: ConversationLoop, target: NonNullable<LoopTurns["queueTarget"]>) => {
+    const turns = turnsOf(loop);
+    const { window } = target;
+    const contents = window.webContents;
+    const release = (): void => {
+      contents.removeListener("did-navigate", release);
+      contents.removeListener("destroyed", release);
+      contents.removeListener("render-process-gone", release);
+      if (turns.queueTarget !== target) return;
+      retireInput(loop);
+      turns.queueTarget = undefined;
+    };
+    contents.on("did-navigate", release);
+    contents.on("destroyed", release);
+    contents.on("render-process-gone", release);
+    return () => {
+      contents.removeListener("did-navigate", release);
+      contents.removeListener("destroyed", release);
+      contents.removeListener("render-process-gone", release);
+    };
+  };
+
+  const bindQueue = (loop: ConversationLoop, target: NonNullable<LoopTurns["queueTarget"]>): ConversationInputBinding => {
+    const { window } = target;
+    const contents = window.webContents;
+    const turns = turnsOf(loop);
+    const readiness = observeQueueReadiness(loop, deps, () => binding.reconcile());
+    const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      getSessionId: () => loop.getSessionId(),
+      isCurrent: () => !window.isDestroyed() && !contents.isDestroyed() && mainWindowForContents(contents)?.id === window.id
+        && turns.queueTarget === target && (!target.surface || panes.get(window.id, target.surface.tabId) === loop),
+      isHeld: () => deps.approvalGate?.hasConversationInputHold(contents, sessionId => sessionId === loop.getSessionId()) ?? false,
+      isReady: readiness.isReady,
+      isBusy: () => turns.active !== null || turns.reserved || turns.settling.size > 0 || loop.isSessionTransitioning(),
+      isTurnRunning: () => turns.active !== null
+        || [...turns.settling].some(turn => turn.sessionEpoch === loop.getSessionEpoch()),
+      stop: () => {
+        const ending = turns.endAfterTurn !== null || (target.surface !== undefined
+          && browserTabRegistry.isClosedByAgent(window.id, target.surface.tabId));
+        if (!ending) void abortTurnOf(loop);
+      },
+      send: (claim, admission, finish, keyboard) => {
+        if (turns.active || turns.reserved || loop.isSessionTransitioning()) return false;
+        void sendSideTurn(window, {
+          input: formatQueueInject(claim.rows),
+          inputOrigin: keyboard ? "user-keyboard" : "queue-auto",
+          ...(keyboard ? { userActivation: true } : {}),
+          sendRequestId: claim.requestId,
+          sessionId: loop.getSessionId(),
+          ...(target.surface ? { surface: target.surface } : {}),
+        }, admission).then(finish, finish);
+        return true;
+      },
+      steer: createConversationInputSteerer(loop,
+        () => !turns.reserved && turns.endAfterTurn === null ? turns.active?.promise ?? null : null,
+        (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
+          : turns.active ? sanitizeOutgoingInput(settingsService, turns.active.sink, input) : undefined,
+        () => binding.reconcile()),
+      publish: state => sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, state, log),
+    });
+    binding.observe(readiness.dispose, watchQueueTarget(loop, target));
+    const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
+    const offTransition = loop.onSessionTransitionSettled?.(binding.reconcile);
+    if (offHold) binding.observe(offHold);
+    if (offTransition) binding.observe(offTransition);
+    const offActivation = loop.onTurnActivated?.(binding.reconcile);
+    if (offActivation) binding.observe(offActivation);
+    readiness.probe();
+    return binding;
+  };
+
   const originWritesBySession = new Map<string, Promise<void>>();
   let nextSideStreamId = 0;
 
@@ -189,7 +311,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     const active = turnsOf(loop).active;
     if (!active) return;
     try {
-      await active;
+      await active.promise;
     } catch {
     }
   };
@@ -209,6 +331,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       sender.removeListener("did-navigate", releaseAll);
       sender.removeListener("destroyed", releaseAll);
       for (const { tabId, loop } of panes.inWindow(windowId)) {
+        retireInput(loop);
         updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
         panes.release(windowId, tabId);
       }
@@ -222,6 +345,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     const loop = panes.get(windowId, tabId);
     const sessionId = loop && turnsOf(loop).restored ? loop.getSessionId() : storedPaneSession(windowId, tabId);
     if (loop) {
+      retireInput(loop);
       updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
       panes.release(windowId, tabId);
       await abortTurnOf(loop);
@@ -237,10 +361,12 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     return sessionId;
   };
 
-  ipcMain.handle(CHANNELS.sidechat.send, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.sidechat.send)) return UNAUTHORIZED_FRAME;
-    const senderWindow = approvalOwnerWindow(e);
-    if (!senderWindow) { auditUnauthorized(CHANNELS.sidechat.send); return UNAUTHORIZED_FRAME; }
+  const sendSideTurn = async (
+    senderWindow: MainWindow,
+    payload: unknown,
+    queueAdmission?: ConversationInputAdmission,
+  ) => {
+    const sender = senderWindow.webContents;
     const p = (payload ?? {}) as { input?: unknown; attachments?: unknown; originSessionId?: unknown; sendRequestId?: unknown; surface?: unknown; sessionId?: unknown; inputOrigin?: unknown; userActivation?: unknown };
     if (typeof p.input !== "string") {
       return { ok: false as const, error: "invalid-input" };
@@ -296,6 +422,8 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         return { ok: false as const, error: (err as Error).message };
       } finally {
         turns.reserved = false;
+        const inputQueue = inputQueueByLoop.get(loop);
+        if (inputQueue) queueMicrotask(inputQueue.reconcile);
       }
       // Pane closure during session loading must prevent both binding and execution.
       if (pane !== null && panes.get(pane.windowId, pane.tabId) !== loop) {
@@ -303,9 +431,11 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       }
       if (pane !== null) turns.restored = true;
     }
+    if (queueAdmission && !queueAdmission.canEnter()) return { ok: false as const, error: "queue-blocked" };
     const streamId = ++nextSideStreamId;
     // Bind the first turn's renderer ownership before tools can publish events.
     const turnSideChatSessionId = loop.getSessionId();
+    const sessionEpoch = loop.getSessionEpoch();
     // Bind pane identity before tools run; rail turns leave pane bindings unchanged.
     if (surface !== null) {
       const binding = browserTabRegistry.bindConversationSurface(turnSideChatSessionId, {
@@ -316,11 +446,13 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         panes.release(senderWindow!.id, surface.tabId);
         return binding;
       }
-      watchPaneWindow(e.sender, senderWindow!.id);
+      watchPaneWindow(sender, senderWindow!.id);
     }
     registerApprovalOwner(loop, senderWindow.webContents);
-    if (pane === null) { setSideChatOwnerContents(e.sender); railShellOwnerId = e.sender.id; }
-    const streamTarget = e.sender;
+    if (pane === null) { setSideChatOwnerContents(sender); railShellOwnerId = sender.id; }
+    rememberQueueTarget(loop, senderWindow, surface === null ? undefined
+      : { ...surface, ...(typeof browserSlotEmpty === "boolean" ? { browserSlotEmpty } : {}) });
+    const streamTarget = sender;
     const sink: ConversationStreamEventSink = createLegacyChatStreamEventSink(
       buildSink(streamTarget),
       {
@@ -338,28 +470,41 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       p.input as string,
       attachments,
     );
+    const displayText = queueAdmission?.displayText === undefined ? undefined
+      : redactOutgoingDisplayText(settingsService, queueAdmission.displayText);
     const completion = deferTurnCompletion(sink);
+    // Turn activation can synchronously reconcile the queue before runStreamedTurn returns.
+    turns.reserved = true;
     const turnPromise = (async () => {
-      return runStreamedTurn(
+      try {
+        const result = await runStreamedTurn(
         loop,
         sanitized.input,
-        completion.sink,
+        queueAdmission ? event => {
+          if (event.kind === "turn.started") queueAdmission.enter();
+          completion.sink(event);
+        } : completion.sink,
         {
+          ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
           inputOrigin,
+          ...(displayText === undefined ? {} : { displayText }),
           ...(userKeyboardIntent ? { userKeyboardIntent } : {}),
           ...(sanitized.attachments && sanitized.attachments.length > 0
             ? { attachments: sanitized.attachments }
             : {}),
         },
       );
+        inputQueueByLoop.get(loop)?.observeOutcome(result);
+        return result;
+      } catch (error) {
+        if (queueAdmission) completion.failHostSubmittedTurn();
+        inputQueueByLoop.get(loop)?.observeOutcome(error);
+        throw error;
+      }
     })().finally(async () => {
+      turns.settling.add(turnOwner);
+      if (turns.active === turnOwner) turns.active = null;
       try {
-        if (turns.active === turnPromise) {
-          turns.active = null;
-          turns.sendRequestId = null;
-          turns.senderId = null;
-          turns.sessionId = null;
-        }
         // Persist row facts after the turn creates a session file; no await may split admission from active-turn tracking.
         const previousWrite = originWritesBySession.get(turnSideChatSessionId) ?? Promise.resolve();
         const rowWrite = previousWrite.then(() => recordSideChatRow(
@@ -380,17 +525,31 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
           await closePaneChat(ending.windowId, ending.tabId);
         }
       } finally {
-        completion.publish();
+        try {
+          completion.publish();
+        } finally {
+          turns.settling.delete(turnOwner);
+          const inputQueue = inputQueueByLoop.get(loop);
+          // A Stop received during metadata persistence can latch after the runner reports its outcome.
+          if (turns.active === null && turns.settling.size === 0) inputQueue?.settleDeferredStop();
+          inputQueue?.reconcile();
+        }
       }
     });
-    turns.active = turnPromise;
-    turns.sendRequestId = typeof p.sendRequestId === "string" ? p.sendRequestId : null;
-    turns.senderId = e.sender.id;
-    turns.sessionId = turnSideChatSessionId;
+    const turnOwner: SideTurnOwner = {
+      promise: turnPromise,
+      requestId: typeof p.sendRequestId === "string" ? p.sendRequestId : null,
+      senderId: sender.id,
+      sessionEpoch,
+      sink,
+    };
+    turns.active = turnOwner;
+    turns.reserved = false;
+    inputQueueByLoop.get(loop)?.reconcile();
     // Cancel on owning-document replacement or death; a reloaded view loses the request id needed to abort.
-    const owner = e.sender;
+    const owner = sender;
     const cancelOrphanedTurn = (): void => {
-      if (turns.active === turnPromise) void abortTurnOf(loop);
+      if (turns.active === turnOwner) void abortTurnOf(loop);
     };
     const onOwnerLoadFailure = (_event: unknown, errorCode: number, _description: string, _url: string, isMainFrame: boolean): void => {
       if (isMainFrame && errorCode !== -3 /* ERR_ABORTED */) cancelOrphanedTurn();
@@ -410,6 +569,13 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       owner.removeListener("render-process-gone", cancelOrphanedTurn);
       owner.removeListener("destroyed", cancelOrphanedTurn);
     }
+  };
+
+  ipcMain.handle(CHANNELS.sidechat.send, async (e, payload: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.send)) return UNAUTHORIZED_FRAME;
+    const window = approvalOwnerWindow(e);
+    if (!window) { auditUnauthorized(CHANNELS.sidechat.send); return UNAUTHORIZED_FRAME; }
+    return sendSideTurn(window, payload);
   });
 
   const paneTabId = (payload: unknown): string | undefined => {
@@ -470,6 +636,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       try {
         await abortTurnOf(loop);
         await loop.runSessionTransition("sidechat-pane-new", (lease) => loop.newConversation("main", undefined, lease));
+        retireInput(loop);
         registerApprovalOwner(loop, senderWindow.webContents);
       } finally {
         turns.reserved = false;
@@ -489,7 +656,9 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     return railLoop.runSessionTransition("sidechat-new", async (lease) => {
       await abortTurnOf(railLoop);
       await railLoop.newConversation("main", undefined, lease);
+      retireInput(railLoop);
       registerApprovalOwner(railLoop, senderWindow.webContents);
+      rememberQueueTarget(railLoop, senderWindow);
       return { ok: true as const, sessionId: railLoop.getSessionId() };
     });
   });
@@ -506,11 +675,14 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     if (refusal) return { ...refusal, messages: [] };
     return railLoop.runSessionTransition("sidechat-load", async (lease) => {
       await abortTurnOf(railLoop);
+      const previous = railLoop.getSessionId();
       const loaded = await railLoop.loadSession(sessionId, lease);
       if (!loaded) {
         return { ok: false as const, error: "session-not-found", messages: [] };
       }
+      if (previous !== railLoop.getSessionId()) retireInput(railLoop);
       registerApprovalOwner(railLoop, senderWindow.webContents);
+      rememberQueueTarget(railLoop, senderWindow);
       const messages = railLoop.getHistory().getMessages() as GenericMessage[];
       return {
         ok: true as const,
@@ -529,17 +701,20 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       return { ok: false as const, error: "invalid-send-request-id" };
     }
     // Neither another renderer nor an unaccepted or finished request owns a turn.
-    const loop = [railLoop, ...panes.all()].find((candidate) => {
-      const turns = turnsOf(candidate);
-      return turns.sendRequestId === sendRequestId && turns.senderId === e.sender.id;
-    });
-    if (!loop) return { ok: true as const };
-    const paneOfLoop = loop === railLoop ? undefined : panes.holding(loop.getSessionId());
-    if (turnsOf(loop).endAfterTurn !== null
-      || (paneOfLoop !== undefined && browserTabRegistry.isClosedByAgent(paneOfLoop.windowId, paneOfLoop.tabId))) {
-      return { ok: true as const };
+    for (const loop of [railLoop, ...panes.all()]) {
+      const turns = turnsOf(loop);
+      const matches = (owner: SideTurnOwner) => owner.requestId === sendRequestId
+        && owner.senderId === e.sender.id && owner.sessionEpoch === loop.getSessionEpoch();
+      const active = turns.active !== null && matches(turns.active);
+      if (!active && ![...turns.settling].some(matches)) continue;
+      const paneOfLoop = loop === railLoop ? undefined : panes.holding(loop.getSessionId());
+      if (turns.endAfterTurn !== null
+        || (paneOfLoop !== undefined && browserTabRegistry.isClosedByAgent(paneOfLoop.windowId, paneOfLoop.tabId))) break;
+      inputQueueByLoop.get(loop)?.pauseForStop(active ? "active" : "settling");
+      // A settling request owns its queue pause but can no longer cancel a runner.
+      if (active) await abortTurnOf(loop);
+      break;
     }
-    await abortTurnOf(loop);
     return { ok: true as const };
   });
 }
