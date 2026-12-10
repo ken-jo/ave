@@ -340,7 +340,9 @@ export const APP_SETTING_KEYS: readonly AppSettingKey[] = [
   { key: "chat.processingDisplayLevel", section: "chat", field: "processingDisplayLevel", summary: "How much of a turn's work the conversation shows.", values: oneOf(PROCESSING_DISPLAY_LEVELS), valid: isProcessingDisplayLevel },
   { key: "chat.busyEnterMode", section: "chat", field: "busyEnterMode", summary: "What Enter does while a turn runs: steer it, or queue the message.", values: oneOf(["steer", "queue"]), valid: (value) => value === "steer" || value === "queue" },
   { key: "chat.autoCompact", section: "chat", field: "autoCompact", summary: "Compact long conversations automatically.", values: "`true` or `false`", valid: isBoolean },
-  { key: "features.automaticSkillMemory", section: "features", field: "automaticSkillMemory", summary: "Improve skill memory automatically from your own input.", values: "`true` or `false`", valid: isBoolean },
+  // Turning it off discards the unreviewed evidence and the attended review authority, and turning it back on does not
+  // restore them: not a reversible change, so it is made only in Ave.
+  { key: "features.automaticSkillMemory", section: "features", field: "automaticSkillMemory", summary: "Improve skill memory automatically from your own input.", values: "`true` or `false`", where: "Change it in Settings › Chat in Ave; turning it off discards evidence not yet reviewed." },
   { key: "features.idleMemoryConsolidation", section: "features", field: "idleMemoryConsolidation", summary: "Tidy memory while Ave is idle.", values: "`true` or `false`", valid: isBoolean },
   // Choosing a provider also chooses which credential and route the chat uses, and whether that provider is connected is known
   // only to Settings › Models: readable here, changed only there.

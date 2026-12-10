@@ -358,11 +358,11 @@ describe("app command runner — settings", () => {
     const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: "dark" }, origin: "cli" }))
       .toEqual({ ok: true, data: { key: "appearance.mode", value: "dark" } });
-    expect(await api.run({ command: "settings.set", args: { key: "features.automaticSkillMemory", value: false }, origin: "cli" }))
-      .toEqual({ ok: true, data: { key: "features.automaticSkillMemory", value: false } });
+    expect(await api.run({ command: "settings.set", args: { key: "chat.autoCompact", value: false }, origin: "cli" }))
+      .toEqual({ ok: true, data: { key: "chat.autoCompact", value: false } });
     expect(applySettingsPatchFromMain.mock.calls.map(([partial]) => partial)).toEqual([
       { appearance: { mode: "dark" } },
-      { features: { automaticSkillMemory: false } },
+      { chat: { autoCompact: false } },
     ]);
   });
 
@@ -387,6 +387,14 @@ describe("app command runner — settings", () => {
       .toMatchObject({ ok: false, error: "unavailable" });
     expect(await api.run({ command: "settings.get", args: { key: "appearance.mode" }, origin: "cli" }))
       .toEqual({ ok: true, data: { settings: { "appearance.mode": "system" } } });
+  });
+
+  it("refuses turning automatic skill memory off from outside: it discards unreviewed evidence for good", async () => {
+    const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
+    const result = await api.run({ command: "settings.set", args: { key: "features.automaticSkillMemory", value: false }, origin: "cli" });
+    expect(result).toMatchObject({ ok: false, error: "change-in-app" });
+    expect(result.ok ? "" : result.where).toMatch(/Settings › Chat.*discards/);
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
   });
 
   it("passes the Settings pipeline's own refusal through", async () => {
