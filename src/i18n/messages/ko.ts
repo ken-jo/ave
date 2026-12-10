@@ -5978,6 +5978,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sidebar.removeProjectConfirm": "제거",
   "sidebar.projectRemoved": "{name} 프로젝트를 제거했습니다.",
   "sidebar.projectRemovedUndo": "되돌리기",
+  "sidebar.projectRemovedElsewhere": "{name} 프로젝트가 이 창 밖에서 제거되어 이 창의 탭을 닫았습니다.",
   "sidebar.projectRestored": "{name} 프로젝트를 다시 추가했습니다.",
   "sidebar.projectRestoreExpired": "되돌릴 수 있는 시간이 지났습니다. 폴더를 다시 추가하면 프로젝트가 돌아옵니다.",
 

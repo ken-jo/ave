@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { WorkspaceRemovalCounts } from "../../../ipc/domains/workspace.js";
-import { projectRootEquals, type ProjectIdentity } from "../../../shared/project-identity.js";
+import { projectBasename, projectRootEquals, type ProjectIdentity } from "../../../shared/project-identity.js";
 import { addedOutcome, type ProjectErrorReporter } from "./use-add-project-folder.js";
 
 /** The case 31 dialog's content: what main would end or prune, and the terminals and pages this window would close. */
@@ -21,7 +21,7 @@ interface ProjectSurfaceRef {
 }
 
 interface RemoveProjectToast {
-  severity: "success" | "warning" | "error";
+  severity: "info" | "success" | "warning" | "error";
   message: string;
   ttlMs: number;
   action?: { label: string; run: () => void };
@@ -95,11 +95,14 @@ export function useRemoveProject(options: UseRemoveProjectOptions): UseRemovePro
   }, [t]);
 
   // What every window does once main has removed a project, wherever the removal came from.
+  // Returns how many surfaces it closed.
   const closeRemoved = useCallback(async (projectRoot: string) => {
     const { surfacesIn, closeSurface, forgetProject, refreshProjects } = optionsRef.current;
-    for (const surface of surfacesIn(projectRoot)) closeSurface(surface.tabId);
+    const surfaces = surfacesIn(projectRoot);
+    for (const surface of surfaces) closeSurface(surface.tabId);
     forgetProject(projectRoot);
     await refreshProjects();
+    return surfaces.length;
   }, []);
 
   const remove = useCallback(async (project: ProjectIdentity) => {
@@ -162,8 +165,10 @@ export function useRemoveProject(options: UseRemoveProjectOptions): UseRemovePro
 
   const removedElsewhere = useCallback(async (projectRoot: string) => {
     setPrompt((current) => (current && projectRootEquals(current.project.projectRoot, projectRoot) ? null : current));
-    await closeRemoved(projectRoot);
-  }, [closeRemoved]);
+    const name = optionsRef.current.projectName({ projectRoot, projectName: projectBasename(projectRoot) });
+    if (await closeRemoved(projectRoot) === 0) return;
+    optionsRef.current.pushToast({ severity: "info", message: t("sidebar.projectRemovedElsewhere", { name }), ttlMs: TOAST_TTL_MS });
+  }, [t, closeRemoved]);
 
   return { requestRemove, prompt, confirm, cancel, removedElsewhere };
 }

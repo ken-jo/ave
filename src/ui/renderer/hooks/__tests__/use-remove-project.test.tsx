@@ -32,7 +32,19 @@ describe("useRemoveProject — a project removed elsewhere", () => {
     expect(opts.closeSurface.mock.calls.map(([tabId]) => tabId)).toEqual(["t-1", "t-2"]);
     expect(opts.forgetProject).toHaveBeenCalledWith(APP);
     expect(opts.refreshProjects).toHaveBeenCalledOnce();
+  });
+
+  it("tells the window why its tabs in the folder closed, and says nothing when it had none", async () => {
+    const opts = options();
+    const { result } = renderHook(() => useRemoveProject(opts));
+    await act(async () => { await result.current.removedElsewhere("/work/carol-empty"); });
     expect(opts.pushToast).not.toHaveBeenCalled();
+    await act(async () => { await result.current.removedElsewhere(APP); });
+    expect(opts.pushToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "info",
+      message: "alice-app 프로젝트가 이 창 밖에서 제거되어 이 창의 탭을 닫았습니다.",
+      ttlMs: 10_000,
+    });
   });
 
   it("drops an open confirmation for that project and keeps one for another", async () => {

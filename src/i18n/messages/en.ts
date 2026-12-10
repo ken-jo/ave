@@ -5976,6 +5976,7 @@ export const en = {
   "sidebar.removeProjectConfirm": "Remove",
   "sidebar.projectRemoved": "Removed {name}.",
   "sidebar.projectRemovedUndo": "Undo",
+  "sidebar.projectRemovedElsewhere": "{name} was removed outside this window, so its tabs here were closed.",
   "sidebar.projectRestored": "Added {name} back.",
   "sidebar.projectRestoreExpired": "It is too late to undo. Add the folder again to bring the project back.",
 
