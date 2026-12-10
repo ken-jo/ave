@@ -125,6 +125,15 @@ describe("ave command install on Windows", () => {
     expect(userPath.current()).toEqual({ value: "C:\\tools;%USERPROFILE%\\bin", type: "REG_EXPAND_SZ" });
   });
 
+  it("reports an app path the shim cannot carry instead of failing, and writes nothing", () => {
+    const { deps, disk } = windows();
+    const odd = { ...deps, execPath: "C:\\Users\\100%\\Ave\\Ave.exe" };
+    expect(cliCommandStatus(odd)).toEqual({ state: "unusable-path", location: WIN_SHIM });
+    expect(installCliCommand(odd)).toEqual({ ok: false, error: "unusable-path", status: { state: "unusable-path", location: WIN_SHIM } });
+    expect(removeCliCommand(odd)).toEqual({ ok: false, error: "unusable-path", status: { state: "unusable-path", location: WIN_SHIM } });
+    expect(disk.ops).toEqual([]);
+  });
+
   it("refuses without a store or a location", () => {
     const { deps, disk } = windows();
     expect(installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "unsupported" });

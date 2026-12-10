@@ -1,5 +1,5 @@
 // The `ave` command install state the Settings row shows. Probed on every read, never stored.
-type CliCommandState = "installed" | "not-installed" | "not-on-path" | "stale" | "occupied" | "unsupported";
+type CliCommandState = "installed" | "not-installed" | "not-on-path" | "stale" | "occupied" | "unusable-path" | "unsupported";
 
 export interface CliCommandStatus {
   readonly state: CliCommandState;
@@ -8,7 +8,7 @@ export interface CliCommandStatus {
   readonly pathLine?: string;
 }
 
-export type CliCommandError = "user-keyboard-required" | "unsupported" | "occupied" | "read-failed" | "write-failed" | "too-long" | "shim-failed";
+export type CliCommandError = "user-keyboard-required" | "unsupported" | "occupied" | "read-failed" | "write-failed" | "too-long" | "shim-failed" | "unusable-path";
 
 export type CliCommandResult =
   | { ok: true; broadcast: boolean; status: CliCommandStatus }

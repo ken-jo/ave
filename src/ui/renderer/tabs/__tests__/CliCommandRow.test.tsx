@@ -91,6 +91,32 @@ describe("CliCommandRow", () => {
     expect(screen.getByTestId("cli-command-state")).toHaveTextContent(location);
   });
 
+  it("explains an app path the command cannot use instead of hiding the row", async () => {
+    status.mockResolvedValue({ state: "unusable-path", location });
+    render(<CliCommandRow />);
+    expect(await screen.findByTestId("cli-command-state")).toHaveTextContent(t("localApiSurfaces.cliStateUnusablePath"));
+    expect(screen.queryByTestId("cli-command-install")).toBeNull();
+    expect(screen.queryByTestId("cli-command-remove")).toBeNull();
+  });
+
+  it("names each refusal in words rather than its code", async () => {
+    const keys = {
+      "too-long": "cliErrorTooLong", "read-failed": "cliErrorReadFailed", "write-failed": "cliErrorWriteFailed",
+      "shim-failed": "cliErrorShimFailed", occupied: "cliErrorOccupied", unsupported: "cliErrorUnsupported",
+      "unusable-path": "cliStateUnusablePath",
+    } as const;
+    for (const [error, key] of Object.entries(keys)) {
+      status.mockResolvedValue({ state: "not-installed", location });
+      install.mockResolvedValue({ ok: false, error: error as never, status: { state: "not-installed", location } });
+      const view = render(<CliCommandRow />);
+      fireEvent.click(await screen.findByTestId("cli-command-install"));
+      const shown = await screen.findByTestId("cli-command-error");
+      expect(shown).toHaveTextContent(t(`localApiSurfaces.${key}`));
+      expect(shown.textContent).not.toContain(error);
+      view.unmount();
+    }
+  });
+
   it("stays hidden where the command is not offered", async () => {
     status.mockResolvedValue({ state: "unsupported", location: "" });
     const { container } = render(<CliCommandRow />);

@@ -32,14 +32,30 @@ interface Target {
   readonly userPath: UserPathStore | null;
 }
 
-function target(deps: CliCommandDeps): Target | null {
+/** The app's own path holds a character the shim cannot quote (`"`, `%`, CR, LF); a user name may contain `%`. */
+interface Unusable {
+  readonly unusable: string;
+}
+
+function target(deps: CliCommandDeps): Target | Unusable | null {
   if (deps.shimDir === "") return null;
+  const build = (shimPath: string, shim: () => string, userPath: UserPathStore | null): Target | Unusable => {
+    try {
+      return { shimPath, shim: shim(), userPath };
+    } catch {
+      return { unusable: shimPath };
+    }
+  };
   if (deps.platform === "win32") {
     if (!deps.userPath) return null;
-    return { shimPath: win32.join(deps.shimDir, "ave.cmd"), shim: windowsCliShim(deps.execPath, deps.cliEntryPath), userPath: deps.userPath };
+    return build(win32.join(deps.shimDir, "ave.cmd"), () => windowsCliShim(deps.execPath, deps.cliEntryPath), deps.userPath);
   }
-  if (deps.platform === "darwin") return { shimPath: posix.join(deps.shimDir, "ave"), shim: macCliShim(deps.execPath, deps.cliEntryPath), userPath: null };
+  if (deps.platform === "darwin") return build(posix.join(deps.shimDir, "ave"), () => macCliShim(deps.execPath, deps.cliEntryPath), null);
   return null;
+}
+
+function unusable(found: Unusable): CliCommandResult {
+  return { ok: false, error: "unusable-path", status: { state: "unusable-path", location: found.unusable } };
 }
 
 // Windows only: the registry user PATH is what new terminals get. On macOS the app's own PATH is launchd's for a Finder or Dock
@@ -66,12 +82,14 @@ const UNSUPPORTED: CliCommandStatus = { state: "unsupported", location: "" };
 
 export function cliCommandStatus(deps: CliCommandDeps): CliCommandStatus {
   const found = target(deps);
-  return found ? statusOf(deps, found) : UNSUPPORTED;
+  if (!found) return UNSUPPORTED;
+  return "unusable" in found ? unusable(found).status : statusOf(deps, found);
 }
 
 export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
   const found = target(deps);
   if (!found) return { ok: false, error: "unsupported", status: UNSUPPORTED };
+  if ("unusable" in found) return unusable(found);
   const text = deps.fs.readText(found.shimPath);
   if (text !== null && !isOwnedCliShim(text)) return { ok: false, error: "occupied", status: statusOf(deps, found) };
   if (text !== found.shim) {
@@ -90,6 +108,7 @@ export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
 export function removeCliCommand(deps: CliCommandDeps): CliCommandResult {
   const found = target(deps);
   if (!found) return { ok: false, error: "unsupported", status: UNSUPPORTED };
+  if ("unusable" in found) return unusable(found);
   let broadcast = false;
   if (found.userPath) {
     const change = applyUserPathChange(found.userPath, planUserPathRemove, deps.expand);

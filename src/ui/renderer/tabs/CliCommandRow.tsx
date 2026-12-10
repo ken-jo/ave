@@ -16,15 +16,26 @@ function stateText(status: CliCommandStatus, t: (key: string, vars?: Record<stri
       return t("localApiSurfaces.cliStateStale", vars);
     case "occupied":
       return t("localApiSurfaces.cliStateOccupied", vars);
+    case "unusable-path":
+      return t("localApiSurfaces.cliStateUnusablePath");
     default:
       return t("localApiSurfaces.cliStateNotInstalled");
   }
 }
 
-function errorText(error: CliCommandError, t: (key: string, vars?: Record<string, string>) => string): string {
-  return error === "user-keyboard-required"
-    ? t("localApiSurfaces.cliErrorGesture")
-    : t("localApiSurfaces.cliErrorOther", { code: error });
+const ERROR_KEYS: Record<CliCommandError, string> = {
+  "user-keyboard-required": "localApiSurfaces.cliErrorGesture",
+  unsupported: "localApiSurfaces.cliErrorUnsupported",
+  occupied: "localApiSurfaces.cliErrorOccupied",
+  "read-failed": "localApiSurfaces.cliErrorReadFailed",
+  "write-failed": "localApiSurfaces.cliErrorWriteFailed",
+  "too-long": "localApiSurfaces.cliErrorTooLong",
+  "shim-failed": "localApiSurfaces.cliErrorShimFailed",
+  "unusable-path": "localApiSurfaces.cliStateUnusablePath",
+};
+
+function errorText(error: CliCommandError, t: (key: string) => string): string {
+  return t(ERROR_KEYS[error] ?? ERROR_KEYS.unsupported);
 }
 
 export function CliCommandRow() {
