@@ -1408,13 +1408,13 @@ export async function* fullStreamToStreamEvent(
           // On this wire `content-filter` is a policy decline (`stop_reason:
           // "refusal"`) delivered as a successful response, possibly after
           // partial output. It is not an answer: the round fails so nothing
-          // streamed before the decline is committed, and "model" keeps the
+          // streamed before the decline is committed, and "refusal" keeps the
           // fallback chain from re-sending the same declined request.
           yield {
             type: "error",
             error: "Provider declined the request (stop_reason: refusal)",
             code: "provider-refusal",
-            classification: "model",
+            classification: "refusal",
           };
           return;
         } else if (

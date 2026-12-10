@@ -109,9 +109,9 @@ describe("declined claude round", () => {
     expect(fetchResponse).toHaveBeenCalledOnce();
     expect(result).toEqual({
       kind: "stream_error",
-      classification: "model",
+      classification: "refusal",
       userMessage,
-      providerError: expect.objectContaining({ classification: "model" }),
+      providerError: expect.objectContaining({ classification: "refusal" }),
     });
   });
 });

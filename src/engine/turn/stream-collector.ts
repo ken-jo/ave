@@ -234,8 +234,10 @@ export async function collectRoundStream(
             && event.providerError?.providerCode === "subscription-runtime-unauthenticated";
           const subscriptionReleaseMetadataUnavailable = provider.subscriptionRuntime !== undefined
             && event.providerError?.providerCode === "subscription-runtime-release-metadata-unavailable";
-          const classification = imageInputRefused || providerDeclined || subscriptionModelRefused
-            ? "model" : event.providerError?.classification ?? classified.category;
+          const classification = providerDeclined
+            ? "refusal"
+            : imageInputRefused || subscriptionModelRefused
+              ? "model" : event.providerError?.classification ?? classified.category;
           const userMessage = imageInputRefused
             ? `${t("be_streamCollector.imageInputUnsupported")} ${imageInputRecoveryMessage(t)}`
             : providerDeclined

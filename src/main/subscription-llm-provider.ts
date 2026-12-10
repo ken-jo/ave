@@ -120,6 +120,7 @@ function isErrorCategory(value: unknown): value is ErrorCategory {
     || value === "context-length"
     || value === "model"
     || value === "network"
+    || value === "refusal"
     || value === "unknown";
 }
 

@@ -352,7 +352,7 @@ describe("provider stream completion", () => {
       type: "error",
       error: expect.any(String),
       code: "provider-refusal",
-      classification: "model",
+      classification: "refusal",
     });
     expect(events.some((event) => event.type === "message_complete")).toBe(false);
   });
