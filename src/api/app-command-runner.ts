@@ -185,6 +185,51 @@ function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): AppCommandR
   return { ok: true, data: { id, pinned } };
 }
 
+type ProjectPreference = { pinned: boolean } | { archived: false } | { label: string };
+
+/**
+ * Change one project preference in main, as one read-modify-write with no await in between, and broadcast the
+ * settings snapshot so open windows (and their project menus) pick it up. The root must be a registered project.
+ */
+async function setProjectPreference(ipc: IpcDeps, requested: string, change: ProjectPreference): Promise<AppCommandResult> {
+  const { computeRoots } = await import("../ipc/domains/workspace.js");
+  let roots: ReturnType<typeof computeRoots>;
+  try {
+    roots = computeRoots();
+  } catch (error) {
+    if (error instanceof PermissionSettingsUnreadableError) return { ok: false, error: "settings-unreadable" };
+    throw error;
+  }
+  const target = roots.find((entry) => projectRootEquals(entry.path, requested));
+  const key = target ? projectRootKey(target.path) : undefined;
+  if (!target || !key) return { ok: false, error: "not-found" };
+  const system = ipc.settingsService.get("system");
+  const without = (list: readonly string[] | undefined) => (list ?? []).filter((entry) => !projectRootEquals(entry, target.path));
+  let patch: Record<string, unknown>;
+  let data: Record<string, unknown>;
+  if ("pinned" in change) {
+    patch = { pinnedProjectRoots: change.pinned ? [...without(system.pinnedProjectRoots), target.path] : without(system.pinnedProjectRoots) };
+    data = { root: target.path, pinned: change.pinned };
+  } else if ("archived" in change) {
+    patch = { archivedProjectRoots: without(system.archivedProjectRoots) };
+    data = { root: target.path, archived: false };
+  } else {
+    // An empty label clears the name back to the derived one, as in the sidebar.
+    const labels = { ...(system.projectLabels ?? {}) };
+    const label = change.label.trim();
+    if (label) labels[key] = label;
+    else delete labels[key];
+    patch = { projectLabels: labels };
+    data = { root: target.path, label };
+  }
+  // Only the changed field goes in the patch: the store merges `system` field by field, and a whole-object patch would
+  // re-write every other system setting (the local API switch among them) from this snapshot.
+  await ipc.settingsService.patch({ system: patch } as unknown as Parameters<IpcDeps["settingsService"]["patch"]>[0]);
+  const { broadcastSettingsSnapshot } = await import("../ipc/domains/settings.js");
+  await broadcastSettingsSnapshot(ipc);
+  return { ok: true, data };
+}
+
 function skillSource(skill: SkillCatalogEntry): string {
   if (skill.pluginOwner) return `plugin:${skill.pluginOwner.pluginId}`;
   if (skill.mcpOrigin) return `mcp:${skill.mcpOrigin.serverId}`;
@@ -210,6 +255,10 @@ const ROUTES: Record<RoutedId, Route> = {
   "conversation.pin": async (args, { ipc }) => pinConversation(ipc, args.id as string, true),
   "conversation.unpin": async (args, { ipc }) => pinConversation(ipc, args.id as string, false),
   "project.list": (_args, { ipc }) => listProjects(ipc),
+  "project.pin": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { pinned: true }),
+  "project.unpin": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { pinned: false }),
+  "project.unarchive": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { archived: false }),
+  "project.edit": (args, { ipc }) => setProjectPreference(ipc, args.root as string, { label: args.label as string }),
   "permission.mode": (_args, { channel }) => channel(PERMISSIONS.getMode),
   "permission.set-mode": (args, { channel }) => channel(PERMISSIONS.setMode, { mode: args.mode }),
   "plugin.list": (_args, { channel }) => channel(CHANNELS.plugins.cards),

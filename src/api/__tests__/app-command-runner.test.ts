@@ -13,6 +13,9 @@ import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
 import { computeRoots } from "../../ipc/domains/workspace.js";
 import { projectRootKey } from "../../shared/project-identity.js";
 
+const broadcastSettingsSnapshot = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../../ipc/domains/settings.js", () => ({ broadcastSettingsSnapshot }));
+
 const temporaryDirectories = createTmpDirTracker();
 
 beforeEach(() => {
@@ -225,6 +228,51 @@ describe("app command runner — conversation writes", () => {
     expect(updateSessionRowFields).not.toHaveBeenCalled();
     expect(starredStore.add).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("app command runner — project preference writes", () => {
+  function projectIpc(system: Record<string, unknown>) {
+    let current = { ...system };
+    const patch = vi.fn(async (partial: { system: Record<string, unknown> }) => {
+      current = { ...current, ...partial.system };
+      return {};
+    });
+    const ipc = makeIpc({ settingsService: { get: (name: string) => (name === "system" ? current : undefined), patch } });
+    return { ipc, patch, read: () => current };
+  }
+
+  it("pins, labels and unarchives a registered root, patching only that field and broadcasting", async () => {
+    const [{ path }] = computeRoots();
+    const key = projectRootKey(path) as string;
+    const { ipc, patch, read } = projectIpc({ pinnedProjectRoots: [], archivedProjectRoots: [path], projectLabels: { other: "Keep" }, localApiServer: true });
+    const api = createLocalApi({ ipc, conversationCommandPort });
+
+    expect(await api.run({ command: "project.pin", args: { root: path }, origin: "cli" })).toEqual({ ok: true, data: { root: path, pinned: true } });
+    expect(await api.run({ command: "project.edit", args: { root: path, label: "  Home  " }, origin: "cli" })).toEqual({ ok: true, data: { root: path, label: "Home" } });
+    expect(await api.run({ command: "project.unarchive", args: { root: path }, origin: "cli" })).toEqual({ ok: true, data: { root: path, archived: false } });
+    expect(patch.mock.calls.map(([partial]) => partial)).toEqual([
+      { system: { pinnedProjectRoots: [path] } },
+      { system: { projectLabels: { other: "Keep", [key]: "Home" } } },
+      { system: { archivedProjectRoots: [] } },
+    ]);
+    expect(broadcastSettingsSnapshot).toHaveBeenCalledTimes(3);
+
+    // Pinning twice keeps one entry; an empty label clears back to the derived name.
+    await api.run({ command: "project.pin", args: { root: path }, origin: "cli" });
+    expect(read().pinnedProjectRoots).toEqual([path]);
+    await api.run({ command: "project.edit", args: { root: path, label: " " }, origin: "cli" });
+    expect(read().projectLabels).toEqual({ other: "Keep" });
+    await api.run({ command: "project.unpin", args: { root: path }, origin: "cli" });
+    expect(read().pinnedProjectRoots).toEqual([]);
+    expect(read().localApiServer).toBe(true);
+  });
+
+  it("refuses a folder that is not a registered project", async () => {
+    const { ipc, patch } = projectIpc({});
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    expect(await api.run({ command: "project.pin", args: { root: "/definitely/not/a/project" }, origin: "cli" })).toEqual({ ok: false, error: "not-found" });
+    expect(patch).not.toHaveBeenCalled();
   });
 });
 

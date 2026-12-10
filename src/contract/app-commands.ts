@@ -54,6 +54,8 @@ export interface AppCommandSpec {
 
 const id = (summary: string): AppCommandArg => ({ name: "id", type: "string", required: true, positional: true, summary });
 const CONVERSATION_ID = "Conversation id (from `conversation list`).";
+const root = (summary: string): AppCommandArg => ({ name: "root", type: "string", required: true, positional: true, summary });
+const PROJECT_ROOT = "Project root path, as `project list` prints it.";
 
 export const APP_COMMANDS = [
   // ── conversation ─────────────────────────────────────────────────────────
@@ -131,6 +133,24 @@ export const APP_COMMANDS = [
     summary: "List project roots with their label, pin and archive state.",
     args: [],
     output: "`{ defaultRoot, projects: [{ root, isDefault, label?, pinned, archived }] }`",
+  },
+  {
+    id: "project.pin", domain: "project", verb: "pin", class: "write", uiAction: "project.pin",
+    summary: "Pin a project in the sidebar.", args: [root(PROJECT_ROOT)], output: "`{ root, pinned: true }`",
+  },
+  {
+    id: "project.unpin", domain: "project", verb: "unpin", class: "write", uiAction: "project.unpin",
+    summary: "Unpin a project.", args: [root(PROJECT_ROOT)], output: "`{ root, pinned: false }`",
+  },
+  {
+    id: "project.edit", domain: "project", verb: "edit", class: "write", uiAction: "project.edit",
+    summary: "Set a project's display label; an empty label clears it.",
+    args: [root(PROJECT_ROOT), { name: "label", type: "string", required: true, positional: true, rest: true, summary: "The label." }],
+    output: "`{ root, label }`",
+  },
+  {
+    id: "project.unarchive", domain: "project", verb: "unarchive", class: "write", uiAction: "project.unarchive",
+    summary: "Restore an archived project.", args: [root(PROJECT_ROOT)], output: "`{ root, archived: false }`",
   },
   ...([
     ["add", "project.add", "Use Add project in Ave. Adding a folder widens what Ave may read, so only you can do it."],
