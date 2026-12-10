@@ -4187,7 +4187,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
 
   readonly name = "powershell";
   readonly unattendedEffect = "safe";
-  readonly systemPromptDescription = "Run a non-interactive PowerShell command in the local repository.";
+  readonly systemPromptDescription = "Run a non-interactive PowerShell command in the local repository under the host's permission checks. " +
+    "Prefer the dedicated tools when one fits: grep_files, glob_files or list_files to search and list, read_file " +
+    "to read, edit_file or apply_patch to edit, write_file to create a file. Quote paths that contain spaces. " +
+    `The command runs in the foreground until it exits or timeoutSeconds (default ${SHELL_DEFAULT_TIMEOUT_SECONDS}) ` +
+    "elapses. PowerShell always runs in the foreground, so leave run_in_background unset.";
 
   get description(): string {
     return `${this.systemPromptDescription}${hasWindowsGitBashHostGuidance() ?

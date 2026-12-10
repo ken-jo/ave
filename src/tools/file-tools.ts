@@ -255,8 +255,10 @@ export const ReadFileInputSchema = FilePathSchema.extend({
 });
 
 export const ListFilesInputSchema = FilePathSchema.extend({
-  depth: z.number().int().min(1).max(MAX_LIST_DEPTH).default(DEFAULT_LIST_DEPTH),
-  limit: z.number().int().min(1).max(MAX_RESULT_LIMIT).default(DEFAULT_RESULT_LIMIT),
+  depth: z.number().int().min(1).max(MAX_LIST_DEPTH).default(DEFAULT_LIST_DEPTH)
+    .describe(`Directory levels below path to list. Default ${DEFAULT_LIST_DEPTH}, at most ${MAX_LIST_DEPTH}.`),
+  limit: z.number().int().min(1).max(MAX_RESULT_LIMIT).default(DEFAULT_RESULT_LIMIT)
+    .describe(`Maximum entries to return. Default ${DEFAULT_RESULT_LIMIT}, at most ${MAX_RESULT_LIMIT}.`),
 });
 
 export const GlobFilesInputSchema = z.object({
@@ -980,7 +982,13 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
   readonly name = "list_files";
   readonly unattendedEffect = "safe";
   readonly description =
-    "List files and directories under a workspace path. Returns bounded, depth-limited entries.";
+    "List files and directories under a workspace path. Returns JSON with path, entries and truncated; each " +
+    "entry has path, relativePath, type (file, directory, symlink or other) and, where available, size and " +
+    "mtimeMs. truncated is true when the entry limit or the scan cap was reached, so narrow path or " +
+    "raise limit to see the rest. The walk stops at its depth limit and does not enter .git, node_modules, " +
+    "dist, build and similar output folders; those stops are not marked as truncated. Sensitive and policy-denied paths are left out, and entries that could " +
+    "not be read are reported in skippedUnreadable. Use glob_files to find files by name pattern and " +
+    "grep_files to search file contents.";
   readonly inputSchema = ListFilesInputSchema;
   override readonly category: ToolCategory = "read";
 

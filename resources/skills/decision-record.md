@@ -53,4 +53,4 @@ description: 의사결정 기록 skill — 배경·대안·선택·근거·책�
 저장 위치 제안: 사내 공유 드라이브 / Confluence / OneDrive 의 의사결정 폴더
 ```
 
-마지막 줄에 현재 한국시간 `YYYY-MM-DD HH:MM KST` 표기.
+마지막 줄에 현재 현지 시각을 `YYYY-MM-DD HH:MM ±HH:MM` (UTC 오프셋 포함) 으로 표기.

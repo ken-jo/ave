@@ -62,7 +62,7 @@ mode: explore
 - [열어볼 파일 / 회신할 메일 / 더 좁힐 검색 조건]
 ```
 
-마지막 줄에 현재 한국시간 `YYYY-MM-DD HH:MM KST` 표기.
+마지막 줄에 현재 현지 시각을 `YYYY-MM-DD HH:MM ±HH:MM` (UTC 오프셋 포함) 으로 표기.
 
 ## 실패 모드 회피
 

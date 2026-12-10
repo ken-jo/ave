@@ -80,7 +80,7 @@ export function createAskUserQuestionTool(deps: AskUserQuestionToolDeps): Tool {
               },
               choices: {
                 type: "array",
-                items: { type: "string", minLength: 1, maxLength: 20 },
+                items: { type: "string", minLength: 1, maxLength: MAX_CHOICE_WIDTH },
                 maxItems: 3,
                 uniqueItems: true,
                 description: t("be_askUserQuestion.choicesDesc"),

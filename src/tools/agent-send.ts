@@ -113,13 +113,13 @@ export type AgentSendFailureReason =
 export const SEND_FAILURE_GUIDANCE: Readonly<Record<AgentSendFailureReason, string>> =
   Object.freeze({
     "recipient-unavailable":
-      "The recipient is not accepting messages right now — it is neither running nor waiting for input. This is a timing miss, not a permanent failure: do NOT re-send in a loop, and do NOT ask for a replacement agent to be spawned. Carry on with what you can do and report what you still needed from it.",
+      "The recipient is not accepting messages right now — it is neither running nor waiting for input. This is a timing miss, not a permanent failure: do not re-send in a loop, and do not ask for a replacement agent to be spawned. Carry on with what you can do and report what you still needed from it.",
     "terminal-recipient":
       "The recipient has finished and can never receive another message. Use whatever it already returned; if the work is still open, say so rather than waiting.",
     "cross-origin":
       "That childSessionId belongs to another conversation's agent, so it is not addressable from here. Only your parent and your sibling sub-agents are.",
     "unknown-sender":
-      "agent_send is callable only from INSIDE a sub-agent. From a parent conversation, steer a RUNNING sub-agent with agent_guide, or continue a SUSPENDED one with agent_spawn using its resumeId.",
+      "agent_send is callable only from inside a sub-agent. From a parent conversation, steer a running sub-agent with agent_guide, or continue a suspended one with agent_spawn using its resumeId.",
     "unknown-recipient":
       "No sub-agent has that childSessionId. Agent names are not addresses — take the exact childSessionId from agent_list or agent_status.",
     "message-bus-unavailable":
