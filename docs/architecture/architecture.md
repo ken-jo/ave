@@ -1415,7 +1415,8 @@ notification, a memory-note change, skill memory, a capped tool result, an image
 and its turn boundary, a resume from disk, and compaction) through the real loop,
 replays every request through the API adapter on the Claude and the
 OpenAI-compatible wire, and fails on any break other than those two. It also
-covers a session that collects 25 schedule runs.
+covers a session that collects 25 schedule runs and a turn whose request fails
+after it was sent.
 
 Recorded schedule runs follow the same rule. Each run enters the request once, in
 recorded order among the transcript rows, as a bounded data row, and stays there
@@ -1424,6 +1425,13 @@ Compaction summarizes the runs recorded before the preserved tail even when no
 transcript row is old enough, which is what bounds a short conversation that
 has collected many runs. A boundary saved while the former rolling window was in
 use keeps its omitted-run cutoff.
+
+A turn that fails or is stopped keeps what the model has seen. The history notes
+every row a dispatched request carried; a host-injected row of that turn
+(initial guidance, an agent message's input, guidance delivered in the failed
+round) stays, marked `failedTurn`, when a request carried it, and is removed
+only when it was never sent. Guidance that stays counts as delivered rather than
+being queued again. So the next turn's request extends the failed one.
 
 On the Claude route the adapter places four cache breakpoints, as VS Code
 Copilot does: the last tool, the system block, and the last cacheable block of

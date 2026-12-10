@@ -727,14 +727,14 @@ async function runTurnInSpan(
     result = queryResult;
     await finalizeTurnState(guidanceStepLimitReached || result.stopReason === "round-cap");
     if (!commitsHostInjectedMessages(result.stopReason) && initialGuidanceId) {
-      self.history.removeByHostInjectionId(initialGuidanceId);
+      self.history.retireHostInjection(initialGuidanceId);
       initialGuidanceId = null;
     }
     if (
       !commitsHostInjectedMessages(result.stopReason) &&
       agentMessageInputId
     ) {
-      self.history.removeByHostInjectionId(agentMessageInputId);
+      self.history.retireHostInjection(agentMessageInputId);
       agentMessageInputId = null;
     }
     if (options.subAgentReport && commitsHostInjectedMessages(result.stopReason)) {
@@ -1062,14 +1062,12 @@ async function runTurnInSpan(
   } finally {
     if (!skillEvidenceCommitted) void skillMemory?.finish(null, false);
     try {
+    // Counts rows removed or newly marked as part of the failed turn; either change needs a flush.
     let removedHostInjectionRows = 0;
-    if (!retainHostInjectedMessages && initialGuidanceId) {
-      removedHostInjectionRows +=
-        self.history.removeByHostInjectionId(initialGuidanceId);
-    }
-    if (!retainHostInjectedMessages && agentMessageInputId) {
-      removedHostInjectionRows +=
-        self.history.removeByHostInjectionId(agentMessageInputId);
+    for (const injectionId of retainHostInjectedMessages ? [] : [initialGuidanceId, agentMessageInputId]) {
+      if (!injectionId) continue;
+      const { removed, marked } = self.history.retireHostInjection(injectionId);
+      removedHostInjectionRows += removed + marked;
     }
     // Flush accepted history after throws; load repairs unpaired calls without synthetic end markers.
     // Record host-exit interruption even when it lands between rounds.

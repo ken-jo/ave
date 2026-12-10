@@ -67,6 +67,11 @@ export interface MessageMeta {
   /** Host-minted nonce for rollbackable injected rows across history cloning. */
   hostInjectionId?: string;
   /**
+   * A host-injected row of a turn that failed or was stopped after a request carrying it was sent. The model has seen it,
+   * so it stays in history (the next request repeats the last one); a row that was never sent is removed instead.
+   */
+  failedTurn?: true;
+  /**
    * The host's re-prompt after a round that ended with reasoning only. It is
    * stored so later requests repeat it; it is not the user's words, so the
    * transcript does not show it and turn context never attaches to it.

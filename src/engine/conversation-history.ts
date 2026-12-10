@@ -50,6 +50,7 @@ export class ConversationHistory {
   /** Every row id this history has held, with what was committed under it. It survives clear(), so a clear() then restore() of the
    * same rows is not new content; an id is proof of nothing by itself, so a row under a held id is compared with what was committed. */
   private readonly committed = new Map<string, CommittedRow>();
+  private readonly sentMessageIds = new Set<string>();
   private readonly maxMessages: number;
   private userQuoteSessionId: string | undefined;
   private userQuoteEvidence = new WeakMap<GenericMessage, { text: string; bare: string; messageId: string; revoked: boolean }>();
@@ -193,6 +194,40 @@ export class ConversationHistory {
     return true;
   }
 
+  /** A request built from the rows held now was handed to the provider: the model has seen each of them. */
+  noteRequestSent(): void {
+    for (const row of this.messages) {
+      const id = row.meta?.messageId;
+      if (typeof id === "string") this.sentMessageIds.add(id);
+    }
+  }
+
+  /** Retire a host injection of a turn that did not commit: rows a sent request carried stay, marked `failedTurn`, so the
+   * next request still repeats the last one; rows never sent are removed. Reports how many rows changed either way. */
+  retireHostInjection(hostInjectionId: string): { removed: number; marked: number } {
+    const rows = this.messages.filter((message) => message.meta?.hostInjectionId === hostInjectionId);
+    // A failed turn's text never becomes quote evidence, kept or not, exactly as when every such row was removed.
+    this.revokeUserQuoteRows(rows);
+    const sent = rows.filter((row) => typeof row.meta?.messageId === "string" && this.sentMessageIds.has(row.meta.messageId));
+    let marked = 0;
+    for (const row of sent) {
+      if (row.meta?.failedTurn === true) continue;
+      this.updateRowMeta(row, { failedTurn: true });
+      marked += 1;
+    }
+    const unsent = new Set(rows.filter((row) => !sent.includes(row)));
+    if (unsent.size > 0) {
+      this.commit(this.messages.filter((message) => !unsent.has(message)), { via: "transform" });
+    }
+    return { removed: unsent.size, marked };
+  }
+
+  /** Whether a request carrying this row has been handed to the provider. */
+  wasSent(row: GenericMessage): boolean {
+    const id = row.meta?.messageId;
+    return typeof id === "string" && this.sentMessageIds.has(id);
+  }
+
   // Compaction replaces row identities; remove every clone when rolling back an injection.
   removeByHostInjectionId(hostInjectionId: string): number {
     const before = this.messages.length;
@@ -213,6 +248,7 @@ export class ConversationHistory {
   }
 
   clear(): void {
+    this.sentMessageIds.clear();
     this.commit([], { via: "transform" });
   }
 

@@ -468,6 +468,16 @@ export async function queryLoop(
     const rollbackPendingGuidance = (): void => {
       const delivery = pendingGuidanceDelivery;
       if (!delivery) return;
+      // Guidance a sent request carried was seen by the model: it stays, as part of the failed turn, and counts as delivered.
+      if (delivery.rows.some((row) => self.history.wasSent(row.historyMessage))) {
+        for (const row of delivery.rows) {
+          const injectionId = row.historyMessage.meta.hostInjectionId;
+          if (injectionId !== undefined) self.history.retireHostInjection(injectionId);
+        }
+        const delivered = publishCommittedGuidance();
+        void Promise.allSettled((delivered ?? []).map((entry) => Promise.resolve().then(() => entry.onInjected?.())));
+        return;
+      }
       pendingGuidanceDelivery = null;
       for (const row of delivery.rows) {
         const injectionId = row.historyMessage.meta.hostInjectionId;
@@ -931,6 +941,7 @@ export async function queryLoop(
             : callbacks?.onTextDelta,
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: () => {
+            self.history.noteRequestSent();
             turnModelSettings = requestModelSettings !== undefined && primaryRequestPricing !== undefined
               ? { ...requestModelSettings, pricing: primaryRequestPricing }
               : requestModelSettings;

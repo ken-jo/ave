@@ -51,13 +51,15 @@ class RecordingProvider implements LLMProvider {
   readonly requests: Recorded[] = [];
   /** How many compactions had run when each request was sent. */
   readonly compactionsBefore: number[] = [];
-  readonly script: StreamEvent[][] = [];
+  /** A `"fail"` entry receives the request, then fails it the way a dropped connection does. */
+  readonly script: Array<StreamEvent[] | "fail"> = [];
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools }));
     this.compactionsBefore.push(vi.mocked(compactWithBoundary).mock.calls.length);
     const next = this.script.shift();
     if (!next) throw new Error("script exhausted");
+    if (next === "fail") throw new Error("provider connection reset");
     yield* next;
   }
 }
@@ -329,6 +331,35 @@ describe("request history is append-only", () => {
     expect(nudged).not.toContain("<turn-context>");
     expect(JSON.stringify(provider.requests.at(-1)?.messages)).not.toContain("2026-12-12");
   });
+
+  it.each(["claude", "openai-compatible"] as const)(
+    "keeps host rows a failed turn already sent, so the next turn extends the failed request on the %s wire",
+    async (vendor) => {
+      const repository = new SessionRepository({ aveDir: dir });
+      const provider = new RecordingProvider();
+      const loop = makeLoop(repository, provider);
+      await loop.resetAndResume(SESSION_ID);
+      toolHooks.guide = () => expect(loop.queueGuidance("also check the tests")).toBe("queued");
+      // The round after the tool carries the queued guidance, and its request fails once sent.
+      provider.script.push(toolCall("toolu_guide", "guide"), "fail");
+      await loop.runTurn("review the plan", undefined, undefined, { ...userKeyboardTurn(), initialGuidance: "follow the release checklist" });
+      const failed = provider.requests.length - 1;
+      expect(JSON.stringify(provider.requests[failed]?.messages)).toContain("also check the tests");
+
+      const kept = (loop as unknown as { history: { getMessages: () => Array<{ content: unknown; meta?: { failedTurn?: true } }> } })
+        .history.getMessages().filter((row) => row.meta?.failedTurn === true).map((row) => JSON.stringify(row.content));
+      expect(kept.join("\n")).toContain("follow the release checklist");
+      expect(kept.join("\n")).toContain("also check the tests");
+
+      provider.script.push(answer("reviewed"));
+      await loop.runTurn("try again", undefined, undefined, { ...userKeyboardTurn() });
+      expect(provider.script).toEqual([]);
+      const before = await wireBlocks(vendor, provider.requests[failed] as Recorded);
+      const after = await wireBlocks(vendor, provider.requests.at(-1) as Recorded);
+      expect({ breaksAt: firstBreak(before, after), block: before[firstBreak(before, after)]?.slice(0, 160) ?? null })
+        .toEqual({ breaksAt: -1, block: null });
+    },
+  );
 
   it.each(["claude", "openai-compatible"] as const)(
     "repeats each request as the next one's prefix while a session collects 25 schedule runs on the %s wire",
