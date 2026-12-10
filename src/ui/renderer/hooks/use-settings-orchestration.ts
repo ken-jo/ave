@@ -51,6 +51,10 @@ type PendingSave =
 
 export type BusyEnterMode = NonNullable<AppSettings["chat"]["busyEnterMode"]>;
 
+function fallbackEntryView(entry: FallbackEntry): FallbackEntry {
+  return { provider: entry.provider, model: entry.model, ...(entry.midConversation === true ? { midConversation: true as const } : {}) };
+}
+
 function busyEnterModeOf(settings: AppSettings): BusyEnterMode {
   return settings.chat.busyEnterMode === "queue" ? "queue" : "steer";
 }
@@ -353,7 +357,7 @@ export function useSettingsOrchestration(
       setAutomaticSkillMemory(liveValues.automaticSkillMemory);
       setSubAgentAutonomousWake(liveValues.subAgentAutonomousWake);
       setSubAgentMaxRounds(liveValues.subAgentMaxRounds);
-      setFallbackChainState(s.llm.fallbackChain.map((e) => ({ provider: e.provider, model: e.model })));
+      setFallbackChainState(s.llm.fallbackChain.map(fallbackEntryView));
       setSettingsLoaded(true);
       setLoadError(null);
     })().catch(() => {
@@ -394,7 +398,7 @@ export function useSettingsOrchestration(
         setBaseUrl(block.baseUrl ?? "");
       }
       if (draft.fallback === saved.fallback) {
-        setFallbackChainState(next.llm.fallbackChain.map((entry) => ({ provider: entry.provider, model: entry.model })));
+        setFallbackChainState(next.llm.fallbackChain.map(fallbackEntryView));
       }
       webProviderBroadcastRef.current = { sequence: webProviderBroadcastRef.current.sequence + 1, provider: next.webSearch.provider };
       // The key-presence effect re-queries for the adopted provider.
@@ -601,7 +605,7 @@ export function useSettingsOrchestration(
           ...(Object.keys(activeBlock).length > 0 ? { vendors: { [vendor]: activeBlock } } : {}),
         };
         const patch: DeepPartial<AppSettings> = tab === "llm-fallback"
-          ? { llm: { fallbackChain: fallbackChain.map((entry) => ({ provider: entry.provider, model: entry.model.trim() })) } }
+          ? { llm: { fallbackChain: fallbackChain.map((entry) => ({ ...fallbackEntryView(entry), model: entry.model.trim() })) } }
           : tab === "llm"
           ? { llm: llmPatch }
           : tab === "web"
@@ -627,7 +631,7 @@ export function useSettingsOrchestration(
           setSettingsSnapshot(updateResult);
           llmSavedRevisionRef.current.fallback = llmRevisions.fallback;
           if (llmDraftRef.current.fallback === llmRevisions.fallback) {
-            setFallbackChainState(updateResult.llm.fallbackChain.map((entry) => ({ provider: entry.provider, model: entry.model })));
+            setFallbackChainState(updateResult.llm.fallbackChain.map(fallbackEntryView));
           }
         }
         if (tab === "web" && webProviderDraftRevisionRef.current === webProviderRevision) {

@@ -342,6 +342,7 @@ interface TabProps {
   marketplaceProviderPresets?: readonly MarketplaceInstalledProviderPreset[];
   marketplaceProviderPresetId?: string;
   fallbackChain?: import("../LlmTab.js").FallbackEntry[];
+  setFallbackChain?: import("../LlmTab.js").LlmTabProps["setFallbackChain"];
   fallbackOpen?: boolean;
 }
 
@@ -424,7 +425,7 @@ function TabHarness({
         }}
         outputTokenLimit={props.outputTokenLimit ?? 32_000}
         fallbackChain={props.fallbackChain ?? []}
-        setFallbackChain={vi.fn()}
+        setFallbackChain={props.setFallbackChain ?? vi.fn()}
         fallbackOpen={props.fallbackOpen ?? false}
         setFallbackOpen={vi.fn()}
         onSaved={vi.fn()}
@@ -749,6 +750,20 @@ describe("LlmTab provider cards", () => {
     expect(screen.getByTestId("llm-tab:save-fallback")).toBeDisabled();
     await view.rerender({ fallbackChain: [{ provider: "openai", model: "draft-model" }] });
     expect(screen.getByTestId("llm-tab:save-fallback")).toBeEnabled();
+  });
+
+  it("marks and unmarks a fallback route for mid-conversation use", async () => {
+    const setFallbackChain = vi.fn();
+    const view = await renderTab(makeApi(), { fallbackOpen: true, setFallbackChain, fallbackChain: [{ provider: "openai", model: "draft-model" }] });
+    const toggle = screen.getByTestId("fallback-chain-mid-conversation-0");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(setFallbackChain).toHaveBeenLastCalledWith([{ provider: "openai", model: "draft-model", midConversation: true }]);
+
+    await view.rerender({ fallbackChain: [{ provider: "openai", model: "draft-model", midConversation: true }] });
+    expect(screen.getByTestId("fallback-chain-mid-conversation-0")).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByTestId("fallback-chain-mid-conversation-0"));
+    expect(setFallbackChain).toHaveBeenLastCalledWith([{ provider: "openai", model: "draft-model" }]);
   });
 
   it("disables the incompatible fallback provider while a marketplace route is active", async () => {

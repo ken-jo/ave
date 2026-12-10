@@ -506,7 +506,9 @@ export function mergeLlmPatch(
     .filter((entry) =>
       isLLMVendor(entry.provider) &&
       !(marketplaceProviderPresetId && entry.provider === "openai-compatible")
-    );
+    )
+    // Only an explicit `true` marks a route for mid-conversation use.
+    .map(({ provider, model, midConversation }) => ({ provider, model, ...(midConversation === true ? { midConversation } : {}) }));
   const isProviderSelectionAccepted = isLLMVendor(partial.provider)
     && activeProvider === partial.provider
     && !removedActiveMarketplaceProviderPreset

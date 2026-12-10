@@ -1,6 +1,7 @@
 import type { CustomProviderWire } from "../../../shared/custom-provider.js";
 // Retry transient pre-stream failures only; auth, validation, cancellation, and partial output cannot fall back.
 import type {
+  GenericMessage,
   LLMProvider,
   ProviderRequestInputProjection,
   ProviderRequestInputProjectionParams,
@@ -27,6 +28,27 @@ export interface FallbackChainEntry {
   wire?: CustomProviderWire;
   vertexProject?: string;
   vertexLocation?: string;
+  /** The user chose this entry to serve after the conversation's first model turn. Absent: pre-first-turn only. */
+  midConversation?: true;
+}
+
+/** A model turn is committed once history holds assistant output or a compaction summary of earlier turns. */
+function conversationModelTurnCommitted(messages: readonly GenericMessage[]): boolean {
+  return messages.some((message) => message.role === "assistant" || (message.role === "user" && message.meta?.compactBoundary === true));
+}
+
+/**
+ * The routes a failed request may fall back to. Switching models after a committed turn drops the prior
+ * reasoning and cache, so mid-conversation only entries the user marked for that may serve, and only where the
+ * switch is shown to the user (`announced`); before the first committed turn the whole configured chain may.
+ */
+function fallbackRoutesFor(
+  chain: readonly FallbackChainEntry[],
+  messages: readonly GenericMessage[],
+  announced: boolean,
+): FallbackChainEntry[] {
+  if (!conversationModelTurnCommitted(messages)) return [...chain];
+  return announced ? chain.filter((entry) => entry.midConversation === true) : [];
 }
 
 export interface FallbackCallbacks {
@@ -226,11 +248,13 @@ export class FallbackProvider implements LLMProvider {
   projectRequestInput(
     input: ProviderRequestInputProjectionParams,
   ): ProviderRequestInputProjection | undefined {
-    if (this.chain.length === 0) return this.primary.projectRequestInput?.(input);
+    // The caller's notice sink is not known here; reserving for a marked route it may withhold only over-reserves.
+    const routes = fallbackRoutesFor(this.chain, input.messages, true);
+    if (routes.length === 0) return this.primary.projectRequestInput?.(input);
 
-    // Reserve the largest complete route projection, never sum mutually exclusive requests.
+    // Reserve the largest complete projection among routes that may serve this request, never sum mutually exclusive requests.
     let projection = estimateRequestInputProjection(input, this.primary);
-    for (const entry of this.chain) {
+    for (const entry of routes) {
       // Projection must not construct fallback providers or read their credentials.
       const candidate = estimateRequestInputProjection(input, { vendor: entry.provider });
       if (candidate.totalTokens > projection.totalTokens) projection = candidate;
@@ -324,7 +348,9 @@ export async function* streamWithFallback(
     const model = retirement?.getBlockedModelId?.();
     if (model !== undefined) throw new RetiredModelError(model);
   };
-  for (const entry of [undefined, ...chain]) {
+  // A mid-conversation switch must be shown; a caller without a fallback notice cannot show it.
+  const routes = fallbackRoutesFor(chain, params.messages, callbacks?.onFallback !== undefined);
+  for (const entry of [undefined, ...routes]) {
     throwIfAborted(params.abortSignal);
     assertSavedRouteAvailable();
     const getRetiredModelId = retirement
@@ -365,6 +391,9 @@ export async function* streamWithFallback(
       const retiredModelId = entry ? undefined : getRetiredModelId?.();
       previousFailure = { label, error: retiredModelId === undefined ? err : new RetiredModelError(retiredModelId) };
     }
+  }
+  if (routes.length < chain.length) {
+    log.warn(`fallback: ${chain.length - routes.length} configured route(s) withheld after the first model turn: not marked for mid-conversation use, or no fallback notice for this caller`);
   }
   // Subscription retries never construct API-key fallbacks; retain the structured event on exhaustion.
   const lastErr = previousFailure?.error;

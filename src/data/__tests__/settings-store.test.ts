@@ -2363,6 +2363,25 @@ describe("SettingsService LLM per-vendor patching", () => {
     });
   });
 
+  it("persists only an explicit mid-conversation mark on a fallback route", async () => {
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+
+    await service.patch({
+      llm: { fallbackChain: [{ provider: "ollama", model: "llama3.3", midConversation: true }, { provider: "openai", model: "gpt-x" }] },
+    });
+    expect(service.get("llm").fallbackChain).toEqual([
+      { provider: "ollama", model: "llama3.3", midConversation: true },
+      { provider: "openai", model: "gpt-x" },
+    ]);
+    const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(reloaded.get("llm").fallbackChain[0]).toEqual({ provider: "ollama", model: "llama3.3", midConversation: true });
+
+    await expect(service.patch({
+      llm: { fallbackChain: [{ provider: "ollama", model: "llama3.3", midConversation: "yes" as unknown as true }] },
+    })).rejects.toThrow("Invalid fallback chain entry");
+    expect(service.get("llm").fallbackChain[0]).toEqual({ provider: "ollama", model: "llama3.3", midConversation: true });
+  });
+
   it("retains bundled routes when legacy installation state is cleared", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
 

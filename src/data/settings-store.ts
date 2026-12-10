@@ -359,6 +359,13 @@ export function settingsFilePath(userDataPath: string): string {
 }
 
 /** Read lazy vendor blocks through getLlmVendorSettings; provider defaults govern sampling and stale controls drop on write. */
+/** One failover route. `midConversation` is the user's explicit choice that this route may serve after the first model turn. */
+interface LlmFallbackEntry {
+  provider: LLMVendor;
+  model: string;
+  midConversation?: true;
+}
+
 export interface LLMSettings {
   /** Saved summarizer destination and model. Null follows the current chat model. */
   compactionModelSelection?: JudgeModelRef | null;
@@ -375,7 +382,9 @@ export interface LLMSettings {
   marketplaceProviderPresetId?: string;
   vendors: LLMVendorSettingsMap;
   streamSmoothing: "none" | "word" | "char";
-  fallbackChain: Array<{ provider: LLMVendor; model: string }>;
+  /** Ordered failover routes. Each may serve before the conversation's first model turn; after it, only an entry the user marked
+   * `midConversation` may, because a switch then drops the prior reasoning and cache. */
+  fallbackChain: LlmFallbackEntry[];
   /** Last successful standard `/models` sync per provider/baseUrl. This keeps router catalogs (OpenRouter/free tiers, local gateways,
    * OpenAI-compatible endpoints) from collapsing back to the small built-in seed list after a settings remount or offline restart. */
   modelListCache: LlmModelListCache;
@@ -408,7 +417,7 @@ export interface LLMSettingsPatch {
   marketplaceProviderPresetId?: string;
   vendors?: Partial<Record<LLMVendor, Partial<LLMVendorSettings>>>;
   streamSmoothing?: "none" | "word" | "char";
-  fallbackChain?: Array<{ provider: LLMVendor; model: string }>;
+  fallbackChain?: LlmFallbackEntry[];
   modelListCache?: LlmModelListCache;
   /** Merge acknowledgments instead of overwriting other windows' dismissals. */
   dismissedModelDeprecations?: ModelDeprecation[];
@@ -1383,6 +1392,9 @@ export class SettingsService {
         )
       : [];
     if (partial.llm) {
+      if (partial.llm.fallbackChain?.some((entry) => Object.hasOwn(entry, "midConversation") && entry.midConversation !== true)) {
+        throw new Error("Invalid fallback chain entry");
+      }
       if (Object.hasOwn(partial.llm, "compactionModelSelection")
         && (!isCompactionModelSelection(partial.llm.compactionModelSelection)
           || (partial.llm.compactionModelSelection !== null && !partial.llm.compactionModelSelection?.route))) {
