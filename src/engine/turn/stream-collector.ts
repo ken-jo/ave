@@ -72,6 +72,8 @@ export type StreamCollectResult =
       userMessage: string;
       classification: string;
       providerError: ProviderErrorDiagnostics;
+      /** Billed usage the provider reported for a failed round (a decline). */
+      usage?: TokenUsage;
     };
 
 /** Name the provider's own reason when the classified text would hide it (a retry wrapper reads "Provider returned error").
@@ -262,6 +264,7 @@ export async function collectRoundStream(
             userMessage,
             classification,
             providerError,
+            ...(event.usage ? { usage: event.usage } : {}),
           };
         }
       }

@@ -1408,38 +1408,6 @@ export async function* fullStreamToStreamEvent(
             };
           };
         };
-        let stopReason: "tool_use" | "end_turn" | "max_tokens";
-        if (p.finishReason === "tool-calls") {
-          stopReason = "tool_use";
-        } else if (p.finishReason === "length") {
-          // Preserve the output ceiling as a truncation signal for the loop.
-          stopReason = "max_tokens";
-        } else if (vendor === "claude" && p.finishReason === "content-filter") {
-          // On this wire `content-filter` is a policy decline (`stop_reason:
-          // "refusal"`) delivered as a successful response, possibly after
-          // partial output. It is not an answer: the round fails so nothing
-          // streamed before the decline is committed, and "refusal" keeps the
-          // fallback chain from re-sending the same declined request.
-          yield {
-            type: "error",
-            error: "Provider declined the request (stop_reason: refusal)",
-            code: "provider-refusal",
-            classification: "refusal",
-          };
-          return;
-        } else if (
-          p.finishReason === "stop" ||
-          p.finishReason === "content-filter"
-        ) {
-          stopReason = "end_turn";
-        } else {
-          // A finish event can be synthesized at EOF with an unclassified
-          // reason. Its presence alone does not prove provider completion.
-          yield createProviderErrorEvent(new Error(
-            `Provider stream ended with an unsuccessful finish reason: ${p.finishReason ?? "missing"}`,
-          ));
-          return;
-        }
         // v5 exposes totalUsage; v4 exposed usage. Accept either and tolerate
         // both inputTokens/outputTokens (v5) and promptTokens/completionTokens (v4).
         const usageRaw = p.totalUsage ?? p.usage;
@@ -1462,6 +1430,40 @@ export async function* fullStreamToStreamEvent(
               ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
             }
           : undefined;
+        let stopReason: "tool_use" | "end_turn" | "max_tokens";
+        if (p.finishReason === "tool-calls") {
+          stopReason = "tool_use";
+        } else if (p.finishReason === "length") {
+          // Preserve the output ceiling as a truncation signal for the loop.
+          stopReason = "max_tokens";
+        } else if (vendor === "claude" && p.finishReason === "content-filter") {
+          // On this wire `content-filter` is a policy decline (`stop_reason:
+          // "refusal"`) delivered as a successful response, possibly after
+          // partial output. It is not an answer: the round fails so nothing
+          // streamed before the decline is committed, and "refusal" keeps the
+          // fallback chain from re-sending the same declined request. The
+          // decline is still billed, so its usage travels with the error.
+          yield {
+            type: "error",
+            error: "Provider declined the request (stop_reason: refusal)",
+            code: "provider-refusal",
+            classification: "refusal",
+            ...(usage ? { usage } : {}),
+          };
+          return;
+        } else if (
+          p.finishReason === "stop" ||
+          p.finishReason === "content-filter"
+        ) {
+          stopReason = "end_turn";
+        } else {
+          // A finish event can be synthesized at EOF with an unclassified
+          // reason. Its presence alone does not prove provider completion.
+          yield createProviderErrorEvent(new Error(
+            `Provider stream ended with an unsuccessful finish reason: ${p.finishReason ?? "missing"}`,
+          ));
+          return;
+        }
         yield {
           type: "message_complete",
           stopReason,

@@ -1524,6 +1524,27 @@ describe("ConversationLoop queryLoop", () => {
   });
 });
 
+describe("declined provider round", () => {
+  it("adds the declined round's billed usage to the turn usage", async () => {
+    const provider = new RecordingPromptProvider([[
+      {
+        type: "error",
+        error: "declined",
+        code: "provider-refusal",
+        classification: "refusal",
+        usage: { inputTokens: 120, outputTokens: 7, cacheReadTokens: 100, cacheWriteTokens: 0 },
+      },
+    ]]);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ disableSessionPersistence: true }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    const result = await loop.runTurn("answer this", undefined, undefined, { ...userKeyboardTurn() });
+
+    expect(result.stopReason).toBe("stream-error");
+    expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 7, cacheReadTokens: 100 });
+  });
+});
+
 describe("reasoning-only round is not a finished turn", () => {
   function createLoop(provider: LLMProvider): ConversationLoop {
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({

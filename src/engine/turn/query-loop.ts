@@ -947,6 +947,8 @@ export async function queryLoop(
       }
 
       if (stream.kind === "stream_error") {
+        // A failed round the provider still billed (a decline) counts toward the turn; it says nothing about the context size.
+        if (stream.usage) recordProviderUsage(stream.usage, false);
         const streamErrorMeta = {
           round,
           assistantRoundIndex: roundIndex,

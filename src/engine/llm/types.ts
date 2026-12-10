@@ -452,6 +452,8 @@ export type StreamEvent =
       /** A host capability refusal or a provider's policy decline, translated by the stream collector. */
       code?: "image-input-unsupported" | "provider-refusal";
       classification?: string;
+      /** Billed usage of a response that completed but is not an answer (a provider decline). */
+      usage?: TokenUsage;
       providerError?: ProviderErrorDiagnostics;
     };
 

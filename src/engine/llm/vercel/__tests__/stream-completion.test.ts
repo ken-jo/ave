@@ -356,4 +356,21 @@ describe("provider stream completion", () => {
     });
     expect(events.some((event) => event.type === "message_complete")).toBe(false);
   });
+
+  it("keeps the billed usage of a declined round on its error event", async () => {
+    const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
+      { type: "text-delta", id: "t1", text: "partial" },
+      {
+        type: "finish",
+        finishReason: "content-filter",
+        totalUsage: { inputTokens: 120, outputTokens: 7 },
+        providerMetadata: { anthropic: { cacheReadInputTokens: 100, cacheCreationInputTokens: 0 } },
+      },
+    ]), "claude"));
+    expect(events.at(-1)).toMatchObject({
+      type: "error",
+      code: "provider-refusal",
+      usage: { inputTokens: 120, outputTokens: 7, cacheReadTokens: 100, cacheWriteTokens: 0 },
+    });
+  });
 });

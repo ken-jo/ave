@@ -112,6 +112,8 @@ describe("declined provider round", () => {
       classification: "refusal",
       userMessage,
       providerError: expect.objectContaining({ classification: "refusal" }),
+      // The decline is billed; its usage still reaches the turn total.
+      usage: expect.objectContaining({ inputTokens: 1, outputTokens: 1 }),
     });
   });
 });
