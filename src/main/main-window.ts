@@ -22,7 +22,9 @@ import { CHANNELS } from "../contract/app-contract.js";
 import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { normalizeLocale } from "../i18n/index.js";
+import { DEFAULT_SETTINGS } from "../data/settings-defaults.js";
 import { settingsFilePath } from "../data/settings-store.js";
+import { isRecord } from "../shared/is-record.js";
 import { resolveAppIconPath } from "./app-icon.js";
 import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
 import { MAIN_WINDOW_MIN_HEIGHT, MAIN_WINDOW_MIN_WIDTH } from "../shared/shell-geometry.js";
@@ -73,10 +75,13 @@ function readCurrentAppearance() {
   let stored: unknown;
   const path = settingsFilePath(app.getPath("userData"));
   if (existsSync(path)) {
-    try { stored = (JSON.parse(readFileSync(path, "utf8")) as { appearance?: unknown }).appearance; }
-    catch (error) {
+    try {
+      const settings: unknown = JSON.parse(readFileSync(path, "utf8"));
+      if (!isRecord(settings)) throw new TypeError("Invalid settings document");
+      stored = settings.appearance;
+    } catch (error) {
       log.warn({ err: error }, "Could not read initial appearance");
-      return normalizeAppearance(undefined);
+      return structuredClone(DEFAULT_SETTINGS.appearance);
     }
   }
   return normalizeAppearance(stored, undefined, app.getPreferredSystemLanguages()[0]);

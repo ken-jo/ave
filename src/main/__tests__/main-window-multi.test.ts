@@ -1,9 +1,13 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "../../shared/appearance-settings.js";
-import { release } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { release, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
 import { ko } from "../../i18n/messages/ko.js";
+import { SettingsService, settingsFilePath } from "../../data/settings-store.js";
+import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -331,6 +335,39 @@ describe("main windows", () => {
     expect(decodeURIComponent(englishUrl.slice(prefix.length))).toContain('<html lang="en">');
     expect(readAppearance(other, englishUrl)).toMatchObject({ ok: true });
     expect(readAppearance(win, englishUrl)).toEqual(denied);
+  });
+
+  it.each([
+    { saved: "[]", language: "en" },
+    { saved: "42", language: "en" },
+    { saved: "null", language: "en" },
+    { saved: "{", language: "en" },
+    { saved: "{}", language: "ko" },
+  ])("uses the boot locale with saved settings $saved", async ({ saved, language }) => {
+    const userDataPath = mkdtempSync(resolve(tmpdir(), "ave-splash-settings-"));
+    const systemLocale = "ko-KR";
+    electronMock.app.getPath.mockReturnValue(userDataPath);
+    electronMock.app.getPreferredSystemLanguages.mockReturnValue([systemLocale]);
+    vi.stubEnv("AVE_HOME", userDataPath);
+    try {
+      writeFileSync(settingsFilePath(userDataPath), saved);
+      const win = open();
+      await showStartupSplash(win as never);
+      const url = win.loadURL.mock.calls[0]?.[0];
+      assert(url);
+
+      const settings = new SettingsService({
+        userDataPath, systemLocale, sealLegacyMarketplace: true, encryption: unavailableSecretEncryption,
+      });
+      const bootLocale = settings.get("appearance").language;
+      expect(bootLocale).toBe(language);
+      expect(decodeURIComponent(url)).toContain(`<html lang="${bootLocale}">`);
+    } finally {
+      electronMock.app.getPath.mockReset();
+      electronMock.app.getPreferredSystemLanguages.mockReset();
+      vi.unstubAllEnvs();
+      await cleanupTmpDir(userDataPath);
+    }
   });
 
   it("reads current in-memory appearance after a scheme change and reload", () => {

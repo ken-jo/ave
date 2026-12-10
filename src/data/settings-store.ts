@@ -2156,7 +2156,7 @@ export class SettingsService {
       } catch {
         return unreadable(true);
       }
-      const holdsSettings = rawParsed !== null && typeof rawParsed === "object" && !Array.isArray(rawParsed);
+      const holdsSettings = isRecord(rawParsed);
       if (managed && !holdsSettings) return unreadable(true);
       const stored = holdsSettings
         ? rawParsed as Record<string, any>
