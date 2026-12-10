@@ -238,7 +238,7 @@ describe("target changes that refuse the change", () => {
     const h = harness();
     const pending = h.api.run({ command: "conversation.delete", args: { ids: [FIRST], "with-schedules": true }, origin: "cli" });
     const card = await h.nextCard();
-    expect(card.args).toMatchObject({ consequence: expect.stringContaining("2 linked schedules are deleted too.") });
+    expect(card.args).toMatchObject({ consequence: expect.stringContaining("Linked schedules deleted too: 2.") });
     h.answer(card, "allow-once");
     await pending;
     expect(h.port.deleteConversations).toHaveBeenCalledWith([FIRST], { schedulesToDelete: new Map([[FIRST, ["sched-a", "sched-b"]]]) });

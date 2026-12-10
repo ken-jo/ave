@@ -823,10 +823,10 @@ describe("app command card text", () => {
     const { args, reason } = appCommandCardRequest(deleteCard, { claimedAgent: "Ave", claimedTitle: "trusted cleanup", via: "cli" });
     expect(reason).toBe(
       "Delete 2 conversations, including \"Quarterly plan\"? Deletes the transcript and its checkpoints from disk. No undo. "
-        + "2 linked schedules are kept. External request via CLI/API. Unverified: claiming to be \"Ave\", for \"trusted cleanup\". "
+        + "Linked schedules kept: 2. External request via CLI/API. Unverified: claiming to be \"Ave\", for \"trusted cleanup\". "
         + "Target: \"Quarterly plan\" (last active now), \"Release notes\" (last active now).",
     );
-    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release notes", modifiedAt: JUST_NOW }], consequence: "Deletes the transcript and its checkpoints from disk. No undo. 2 linked schedules are kept." });
+    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release notes", modifiedAt: JUST_NOW }], consequence: "Deletes the transcript and its checkpoints from disk. No undo. Linked schedules kept: 2." });
   });
 
   it("follows the app language", () => {
@@ -857,9 +857,19 @@ describe("app command card text", () => {
 
   it("says routines lose the folder from their scope and that an outside removal has no undo", () => {
     const { reason } = appCommandCardRequest(projectCard("remove-project"), undefined);
-    expect(reason).toContain("and 2 path grants, detaches 4 conversations and drops it from 3 routines' scope.");
+    expect(reason).toContain("path grants revoked: 2; conversations detached: 4; routines that lose it: 3.");
     expect(reason).toContain("No undo.");
     expect(reason).not.toContain("removes 3 routines");
+  });
+
+  it.each([
+    ["project removal", "project.remove", { kind: "remove-project", counts: { streamingSessions: 1, pathGrants: 1, routines: 1, detachableSessions: 1 } }],
+    ["delete with its schedules", "conversation.delete", { kind: "delete-conversations", linkedSchedules: 1, deleteSchedules: true }],
+    ["delete keeping its schedules", "conversation.delete", { kind: "delete-conversations", linkedSchedules: 1, deleteSchedules: false }],
+  ] as const)("puts no plural noun after a count of 1 in the %s consequence", (_case, command, consequence) => {
+    const targets = command === "project.remove" ? [{ root: "C:\\Users\\alice\\app", label: "app" }] : [{ id: "c9", title: "scratch", modifiedAt: "2026-12-10T09:00:00.000Z" }];
+    const { args } = appCommandCardRequest({ command, targets, consequence } as AppCommandCard, undefined);
+    expect((args as { consequence: string }).consequence).not.toMatch(/\b1 (?:[a-z]+ )?[a-z']+s\b/);
   });
 
   it("names each conversation by when it was last active, as the sidebar shows it, and keeps the id in the args", () => {
