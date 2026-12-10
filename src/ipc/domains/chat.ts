@@ -17,7 +17,7 @@ import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "..
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
 import { isRewindMode } from "../../shared/code-rewind.js";
-import { formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
+import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
   BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
@@ -26,7 +26,7 @@ import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
-import { isUserTurnMessage, userContentText } from "../../engine/llm/types.js";
+import { isTurnStartMessage, isUserTurnMessage, userContentText } from "../../engine/llm/types.js";
 import { transcriptMarkdownLines } from "../../shared/chat-history.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
 import { normalizeToolPairInvariant } from "../../engine/conversation-history.js";
@@ -595,6 +595,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       const messages = [...(loop.getHistory().getMessages() as GenericMessage[])];
       if (messages.length === 0) return { ok: false, error: "no-user-message" };
       let lastUserIdx = messages.length - 1;
+      let retriedSteering: string[] = [];
       // Host-exit interruption resumes persisted progress rather than replaying the user's last request.
       const resumeInterrupted = opts.requireTerminalUser && endsInHostExitInterruption(messages);
       if (resumeInterrupted) {
@@ -609,8 +610,15 @@ export function registerChatHandlers(deps: IpcDeps): void {
           return { ok: false, error: "last-message-not-user" };
         }
       } else {
-        // Retry replays the user's own request, never a row the host injected into the turn.
-        lastUserIdx = messages.findLastIndex(isUserTurnMessage);
+        // Retry re-runs the latest turn from its own start row and never crosses into an older turn. A turn another
+        // principal started (an agent message) is not the user's to replay, so it is refused and kept.
+        lastUserIdx = messages.findLastIndex(isTurnStartMessage);
+        const start = messages[lastUserIdx];
+        if (start !== undefined && !isUserTurnMessage(start)) return { ok: false, error: "no-user-message" };
+        // The user's typed steering is part of the turn; host guidance, hook context and the re-prompt are not re-sent.
+        retriedSteering = messages.slice(lastUserIdx + 1).flatMap((message) =>
+          message.role === "user" && message.meta?.userGuidance === true
+            ? [message.meta.displayText ?? userContentText(message.content)] : []);
       }
       if (lastUserIdx < 0) return { ok: false, error: "no-user-message" };
       const lastUser = messages[lastUserIdx] as Extract<GenericMessage, { role: "user" }>;
@@ -642,15 +650,19 @@ export function registerChatHandlers(deps: IpcDeps): void {
         return { ok: true, result };
       }
       // Preserve display text so resource replay does not expose folded fences in the user bubble.
-      const priorDisplayText = (lastUser.meta as { displayText?: unknown } | undefined)?.displayText;
+      const storedDisplayText = (lastUser.meta as { displayText?: unknown } | undefined)?.displayText;
+      const priorDisplayText = typeof storedDisplayText === "string" ? storedDisplayText : undefined;
+      // Steering joins the turn's message the way the composer queue joins several of the user's inputs.
+      const replayed = retriedSteering.length === 0 ? undefined
+        : [{ text: lastUserText, display: priorDisplayText ?? lastUserText }, ...retriedSteering.map((text) => ({ text, display: text }))];
       loop.getHistory().truncate(lastUserIdx);
       try {
         const result = await runStreamTurn(
           transport,
-          lastUserText,
+          replayed === undefined ? lastUserText : formatQueueInject(replayed),
           lastUserAttachments,
           personaPrompt.rolePrompt,
-          typeof priorDisplayText === "string" ? priorDisplayText : undefined,
+          replayed === undefined ? priorDisplayText : formatQueueDisplay(replayed.map((part) => ({ text: part.display }))),
           undefined,
           opts.userKeyboardIntent,
           opts.thinkingOverride,

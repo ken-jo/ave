@@ -1797,6 +1797,53 @@ describe("reasoning-only round is not a finished turn", () => {
     expect(seen).toEqual([false, expectedOtherPrincipal]);
   });
 
+  it.each([
+    ["typed by the user", "guide", true],
+    ["queued from the user's composer", "queue", true],
+    ["from another principal", "other", false],
+  ] as const)("marks in-turn guidance %s so retry can tell it from a turn start", async (_label, producer, userTyped) => {
+    let loop!: ConversationLoop;
+    let calls = 0;
+    const provider: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn() {
+        calls += 1;
+        if (calls === 1) {
+          if (producer === "guide") loop.queueUserGuidance("use the other installer");
+          else if (producer === "queue") loop.queueGuidanceWithDisposition("use the other installer", { steering: true });
+          else loop.queueGuidance("use the other installer");
+          yield* reasoningOnlyRound(REASONING);
+          return;
+        }
+        yield { type: "text_delta", text: "Done." };
+        yield { type: "message_complete", stopReason: "end_turn" };
+      },
+    };
+    loop = createLoop(provider);
+
+    await loop.runTurn("install it", undefined, undefined, { ...userKeyboardTurn() });
+
+    const rows = loop.getHistory().getMessages().filter((message) => message.role === "user");
+    expect(rows[0]?.meta?.withinTurn).toBeUndefined();
+    const guidance = rows.find((message) => JSON.stringify(message.content).includes("use the other installer"));
+    expect(guidance?.meta?.withinTurn).toBe(true);
+    expect(guidance?.meta?.userGuidance).toBe(userTyped ? true : undefined);
+  });
+
+  it("marks the stored re-prompt as an in-turn row", async () => {
+    const provider = new RecordingPromptProvider([
+      reasoningOnlyRound(REASONING),
+      [{ type: "text_delta", text: "Done." }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const loop = createLoop(provider);
+
+    await loop.runTurn("install it", undefined, undefined, { ...userKeyboardTurn() });
+
+    const rePrompt = loop.getHistory().getMessages().find((message) => message.meta?.reasoningNudge === true);
+    expect(rePrompt?.meta?.withinTurn).toBe(true);
+    expect(rePrompt?.meta?.userGuidance).toBeUndefined();
+  });
+
   it("bounds the re-prompt so a model that only ever reasons still terminates", async () => {
     const thought = "still thinking";
     let calls = 0;

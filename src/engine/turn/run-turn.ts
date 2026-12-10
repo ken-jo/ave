@@ -586,6 +586,7 @@ async function runTurnInSpan(
         }),
         meta: {
           hostInjectionId: initialGuidanceId,
+          withinTurn: true,
           ...(options.initialGuidanceDisplayText !== undefined ? { displayText: options.initialGuidanceDisplayText } : {}),
           ...(options.subAgentReport ? { subAgentReport: options.subAgentReport } : {}),
         },
@@ -596,7 +597,7 @@ async function runTurnInSpan(
     if (influence) {
       influence.onContext = (text) => {
         memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID() } });
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
       for (const text of influence.context) influence.onContext(text);
