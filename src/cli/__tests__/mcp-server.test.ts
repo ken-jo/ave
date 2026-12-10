@@ -227,6 +227,47 @@ describe("ave mcp over stdio", () => {
   });
 });
 
+describe("ave mcp finding Ave", () => {
+  it("follows Ave to its new port and secret when Ave restarts between calls", async () => {
+    const seen: string[] = [];
+    const answering = (name: string) => createServer((req, res) => {
+      seen.push(`${name} ${req.headers.authorization}`);
+      req.resume();
+      req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, data: [] })));
+    });
+    const first = answering("first");
+    const second = answering("second");
+    await Promise.all([first, second].map((host) => new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve))));
+    const portOf = (host: typeof first) => (host.address() as AddressInfo).port;
+    let conn = { port: portOf(first), secret: "example-secret-1" };
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    let output = "";
+    stdout.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
+    try {
+      const serving = serveAppMcp({ readOnly: true, stdin, stdout, readConnection: async () => conn });
+      const send = (message: object) => stdin.write(`${JSON.stringify(message)}\n`);
+      const answered = (id: number) => vi.waitFor(() => expect(output).toContain(`"id":${id}`));
+      send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1" } } });
+      send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "conversation_list", arguments: {} } });
+      await answered(2);
+      conn = { port: portOf(second), secret: "example-secret-2" };
+      send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "conversation_list", arguments: {} } });
+      await answered(3);
+      expect(seen).toEqual(["first Bearer example-secret-1", "second Bearer example-secret-2"]);
+      stdin.end();
+      await serving;
+    } finally {
+      stdin.destroy();
+      for (const host of [first, second]) {
+        host.closeAllConnections();
+        await new Promise((resolve) => host.close(resolve));
+      }
+    }
+  });
+});
+
 describe("ave mcp arguments", () => {
   it("serves, serves read-only, or refuses an unknown flag with exit 2", () => {
     expect(parseMcpArgs([])).toEqual({ kind: "serve", readOnly: false });
