@@ -32,6 +32,13 @@ export async function registerExtraRoot(home: string): Promise<string> {
   return root;
 }
 
+/** The host's record of one conversation, for a test to edit. */
+export function conversationRow(state: CardHostState, id: string) {
+  const row = state.conversations.get(id);
+  if (!row) throw new Error(`no conversation ${id}`);
+  return row;
+}
+
 export function cardHost() {
   const state: CardHostState = {
     conversations: new Map([

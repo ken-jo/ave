@@ -1,9 +1,9 @@
 // The risky app-control rows through the real approval gate and the real single-flight approver: one host-built card,
 // this time only, a target re-check after Allow, and the shared core called at most once.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as configureTestOwner } from "../../__tests__/support/configuration-owner.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
-import { useTempPaths } from "../../__tests__/test-helpers.js";
+import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
 import { EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { buildAppCommandCardApprover } from "../../main/local-api-server.js";
@@ -16,10 +16,10 @@ import { SUGGESTIONS_SESSION_ID } from "../../shared/suggestions-session.js";
 import { startLocalApiHttpServer } from "../http-server.js";
 import { createLocalApi } from "../local-api.js";
 import { createStreamBroadcaster } from "../stream-broadcaster.js";
-import { cardHost, FIRST, MISSING, registerExtraRoot, SECOND } from "./app-command-card-fixtures.js";
+import { cardHost, conversationRow, FIRST, MISSING, registerExtraRoot, SECOND } from "./app-command-card-fixtures.js";
 
-useConfigurationOwner();
-const freshHome = useTempPaths("app-command-approval-", ".ave");
+configureTestOwner();
+const freshHome = configureTempPaths("app-command-approval-", ".ave");
 const permissionEvents = trackPermissionEvents();
 const hostLocale = getLocale();
 let home = "";
@@ -74,7 +74,7 @@ const ROWS: Row[] = [
     core: (host) => host.updateSessionRowFields,
     data: () => ({ id: FIRST, archived: true }),
     shown: () => ({ id: FIRST, title: "Quarterly plan" }),
-    change: (host) => { host.state.conversations.get(FIRST)!.title = "Renamed elsewhere"; },
+    change: (host) => { conversationRow(host.state, FIRST).title = "Renamed elsewhere"; },
     audit: () => ({ sessionId: FIRST }),
   },
   {
@@ -84,7 +84,7 @@ const ROWS: Row[] = [
     data: () => ({ results: [{ id: FIRST, ok: true }, { id: SECOND, ok: true }] }),
     shown: () => ({ id: SECOND, title: "Release notes" }),
     // One of the two ids changes: nothing is deleted.
-    change: (host) => { host.state.conversations.get(SECOND)!.modifiedAt = new Date(Date.UTC(2026, 0, 9)); },
+    change: (host) => { conversationRow(host.state, SECOND).modifiedAt = new Date(Date.UTC(2026, 0, 9)); },
     audit: () => ({ sessionIds: `${FIRST},${SECOND}`, sessionCount: 2 }),
   },
   {
@@ -212,7 +212,7 @@ describe.each(ROWS)("$command under a card", (row) => {
 
 describe("target changes that refuse the change", () => {
   it.each([
-    ["conversation.archive update time", "conversation.archive", (h: Host) => { h.state.conversations.get(FIRST)!.modifiedAt = new Date(Date.UTC(2026, 0, 9)); }],
+    ["conversation.archive update time", "conversation.archive", (h: Host) => { conversationRow(h.state, FIRST).modifiedAt = new Date(Date.UTC(2026, 0, 9)); }],
     ["conversation.delete linked schedule set", "conversation.delete", (h: Host) => { h.state.schedules.set(SECOND, ["sched-c"]); }],
     ["plugin.disable on/off state", "plugin.disable", (h: Host) => { h.state.plugin.enabled = false; }],
   ] as const)("%s", async (_name, command, change) => {

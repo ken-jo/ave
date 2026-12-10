@@ -2011,7 +2011,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const holder = groupHolding(sessionId);
     const loop = holder?.loop ?? conversationLoop;
     return loop.deps.sessionHeldElsewhere?.(sessionId, holder === undefined) === true
-      || (holder !== undefined && holder.surfaceRuntime.activity.isBusy());
+      || holder?.surfaceRuntime.activity.isBusy() === true;
   };
 
   ipcMain.handle(CHANNELS.chat.sessionDelete, async (e, payload: unknown): Promise<ChatSessionDeleteResult | ChatSessionBulkDeleteResult> => {
@@ -2050,8 +2050,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (confirmation?.response !== 1 && !deleteSchedules) return { ok: false, canceled: true };
 
     const results = await deleteConversationsCore([...sessionIds], deleteSchedules ? { schedulesToDelete: linked } : {});
-    if (!bulk) {
-      const { sessionId: _sessionId, ...result } = results[0]!;
+    const [first] = results;
+    if (!bulk && first) {
+      const { sessionId: _sessionId, ...result } = first;
       return result;
     }
     return { ok: true, results };

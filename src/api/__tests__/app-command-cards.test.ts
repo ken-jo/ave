@@ -1,8 +1,8 @@
 // The card for a risky app-control command is built from the host's own records, and its fingerprint moves with them.
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
-import { useTempPaths } from "../../__tests__/test-helpers.js";
+import { useConfigurationOwner as configureTestOwner } from "../../__tests__/support/configuration-owner.js";
+import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
 import { registeredWorkspaceRoots } from "../../permissions/workspace-authorized-roots.js";
 import { projectRootKey } from "../../shared/project-identity.js";
 import { SUGGESTIONS_SESSION_ID } from "../../shared/suggestions-session.js";
@@ -13,10 +13,10 @@ import {
   resolveProjectArchive,
   resolveProjectRemove,
 } from "../app-command-cards.js";
-import { cardHost, FIRST, MISSING, registerExtraRoot, ROUTINE, SECOND } from "./app-command-card-fixtures.js";
+import { cardHost, conversationRow, FIRST, MISSING, registerExtraRoot, ROUTINE, SECOND } from "./app-command-card-fixtures.js";
 
-useConfigurationOwner();
-const freshHome = useTempPaths("app-command-cards-", ".ave");
+configureTestOwner();
+const freshHome = configureTempPaths("app-command-cards-", ".ave");
 let home = "";
 
 beforeEach(() => {
@@ -36,10 +36,10 @@ describe("app command cards — conversations", () => {
     const { state, ipc, port } = cardHost();
     const first = resolveConversationArchive(ipc, port, FIRST);
     expect(first).toMatchObject({ ok: true, target: { card: { command: "conversation.archive", targets: [{ id: FIRST, title: "Quarterly plan" }] } } });
-    state.conversations.get(FIRST)!.title = "Renamed";
+    conversationRow(state, FIRST).title = "Renamed";
     const renamed = resolveConversationArchive(ipc, port, FIRST);
     expect(fingerprintOf(renamed)).not.toBe(fingerprintOf(first));
-    state.conversations.get(FIRST)!.modifiedAt = new Date(Date.UTC(2026, 0, 9));
+    conversationRow(state, FIRST).modifiedAt = new Date(Date.UTC(2026, 0, 9));
     expect(fingerprintOf(resolveConversationArchive(ipc, port, FIRST))).not.toBe(fingerprintOf(renamed));
   });
 
@@ -51,7 +51,7 @@ describe("app command cards — conversations", () => {
     state.busy.add(FIRST);
     expect(resolveConversationArchive(ipc, port, FIRST)).toEqual({ ok: false, error: "streaming-active" });
     state.busy.clear();
-    state.conversations.get(FIRST)!.archivedAt = "2026-01-04T00:00:00.000Z";
+    conversationRow(state, FIRST).archivedAt = "2026-01-04T00:00:00.000Z";
     expect(resolveConversationArchive(ipc, port, FIRST)).toMatchObject({ ok: false, error: "invalid-args" });
   });
 
@@ -68,7 +68,7 @@ describe("app command cards — conversations", () => {
         },
       },
     });
-    expect((kept as { target: { plan: Map<string, string[]> } }).target.plan.get(FIRST)).toEqual(["sched-a", "sched-b"]);
+    expect(kept.ok && kept.target.plan.get(FIRST)).toEqual(["sched-a", "sched-b"]);
     expect(fingerprintOf(resolveConversationDelete(ipc, port, [FIRST, SECOND], true))).not.toBe(fingerprintOf(kept));
     state.schedules.set(SECOND, []);
     expect(fingerprintOf(resolveConversationDelete(ipc, port, [FIRST, SECOND], false))).not.toBe(fingerprintOf(kept));
