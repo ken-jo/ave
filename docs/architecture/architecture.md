@@ -964,8 +964,13 @@ transports are transport-agnostic and free of Electron runtime imports, which is
 what lets the same host services run under a windowless host process rather than
 only inside the Electron boot. Consent for an external-origin mutating request
 is still resolved at the single `ApprovalGate` chokepoint; when no consent
-surface can present the request, the gate denies it for that call. This section
-records only the boundary the rest of the host depends on.
+surface can present the request, the gate denies it for that call. The local API
+and the CLI accept only commands listed in the app command table
+(`src/contract/app-commands.ts`), never a renderer channel name; a command the
+table marks app-only is refused with where in Ave to make the change. Desktop-only
+pieces such as the Settings pipeline are handed in by the desktop host, so the
+headless host refuses what it cannot run. This section records only the boundary
+the rest of the host depends on.
 
 ## Project Identity
 
