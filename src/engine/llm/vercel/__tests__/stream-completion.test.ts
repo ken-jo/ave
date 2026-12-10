@@ -343,7 +343,7 @@ describe("provider stream completion", () => {
   it.each([
     ["before any output", []],
     ["after partial output", [{ type: "text-delta", id: "t1", text: "partial" }]],
-  ] as const)("fails a declined claude round %s instead of completing it", async (_when, before) => {
+  ] as const)("fails a declined round %s instead of completing it", async (_when, before) => {
     const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
       ...before,
       { type: "finish", finishReason: "content-filter" },

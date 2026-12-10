@@ -77,7 +77,7 @@ describe("image capability refusal", () => {
   });
 });
 
-describe("declined claude round", () => {
+describe("declined provider round", () => {
   function declinedStream(partialText: string | null): string {
     const events = [
       { type: "message_start", message: { id: "response", model: "fixture", role: "assistant", usage: { input_tokens: 1 } } },
