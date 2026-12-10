@@ -278,9 +278,16 @@ export type GenericMessage =
   | { role: "tool_result"; toolUseId: string; toolName?: string; content: string; isError?: boolean; image?: ToolResultImage; meta?: MessageMeta;
     };
 
-/** Wire-only context can use a user-role envelope without becoming the latest prompt. */
+/** Wire-only context and the host's stored re-prompt use a user-role envelope without becoming the latest prompt. */
 export function latestUserPromptIndex(messages: readonly GenericMessage[]): number {
-  return messages.findLastIndex((message) => message.role === "user" && message.meta?.requestOnly !== true);
+  return messages.findLastIndex((message) =>
+    message.role === "user" && message.meta?.requestOnly !== true && message.meta?.reasoningNudge !== true);
+}
+
+/** The user's own turn message: not a compaction marker and not a row the host injected (guidance, reports, hook
+ * feedback, the reasoning re-prompt). Every "last user turn" lookup reads this one rule. */
+export function isUserTurnMessage(message: GenericMessage): message is Extract<GenericMessage, { role: "user" }> {
+  return message.role === "user" && message.meta?.compactBoundary !== true && message.meta?.hostInjectionId === undefined;
 }
 
 /**

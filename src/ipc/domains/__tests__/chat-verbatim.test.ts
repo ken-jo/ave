@@ -2501,6 +2501,57 @@ describe("ave:chat:continue-last-user — a resource turn's row", () => {
   });
 });
 
+describe("replay after the host's stored reasoning re-prompt", () => {
+  const SESSION = "5d2f0c8e-7a41-4b6e-9c3d-1e8f2a6b4c90";
+  const REPROMPT = { role: "user", content: "host re-prompt", meta: { messageId: "row-reprompt", hostInjectionId: "nudge-1", reasoningNudge: true } };
+
+  it("retries the user's own message, not the re-prompt", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "", thought: "plan", meta: { messageId: "row-reasoning" } },
+      REPROMPT,
+      { role: "assistant", content: "Installed.", meta: { messageId: "row-answer" } },
+    ]);
+    await setupHandlers(loop);
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+
+    await invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, { enableThinking: true }, "main", KEYBOARD_GESTURE);
+
+    expect(loop.runTurn).toHaveBeenCalledTimes(1);
+    expect(loop.runTurn.mock.calls[0][0]).toBe("install it");
+    expect(loop.getHistory().truncate).toHaveBeenCalledWith(0);
+  });
+
+  it("continues the user's own message when the history ends on the re-prompt", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "", thought: "plan", meta: { messageId: "row-reasoning" } },
+      REPROMPT,
+    ]);
+    await setupHandlers(loop);
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+
+    await invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId: SESSION, intent: KEYBOARD_GESTURE }, "main");
+
+    expect(loop.runTurn).toHaveBeenCalledTimes(1);
+    expect(loop.runTurn.mock.calls[0][0]).toBe("install it");
+    expect(loop.getHistory().truncate).toHaveBeenCalledWith(0);
+  });
+
+  it("still refuses to continue when the user's message was answered", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "Installed.", meta: { messageId: "row-answer" } },
+      REPROMPT,
+    ]);
+    await setupHandlers(loop);
+
+    await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId: SESSION, intent: KEYBOARD_GESTURE }, "main"))
+      .resolves.toEqual({ ok: false, error: "last-message-not-user" });
+    expect(loop.runTurn).not.toHaveBeenCalled();
+  });
+});
+
 describe("shared main-conversation lease on replay commands", () => {
   it("does not truncate history or patch retry settings while another surface owns the turn", async () => {
     const messages = [

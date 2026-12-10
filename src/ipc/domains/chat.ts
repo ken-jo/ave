@@ -26,7 +26,7 @@ import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
-import { userContentText } from "../../engine/llm/types.js";
+import { isUserTurnMessage, userContentText } from "../../engine/llm/types.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
 import { normalizeToolPairInvariant } from "../../engine/conversation-history.js";
 import {
@@ -442,9 +442,14 @@ function historyIndexOfMessageId(history: GenericMessage[], messageId: string): 
   return history.findIndex((m) => m.meta?.messageId === messageId);
 }
 
+/** Rows after a user's message that do not answer it: the host's stored re-prompt and an assistant round with no text and no tool call. */
+function isUnansweredTail(message: GenericMessage): boolean {
+  if (message.role === "user") return message.meta?.reasoningNudge === true;
+  return message.role === "assistant" && message.content.length === 0 && (message.toolCalls?.length ?? 0) === 0;
+}
+
 function latestReviewTurnId(loop: ConversationLoop): string | undefined {
-  const latest = loop.getHistory().getMessages().findLast((message) =>
-    message.role === "user" && message.meta?.compactBoundary !== true && message.meta?.hostInjectionId === undefined);
+  const latest = loop.getHistory().getMessages().findLast(isUserTurnMessage);
   return typeof latest?.meta?.messageId === "string" ? latest.meta.messageId : undefined;
 }
 
@@ -592,19 +597,19 @@ export function registerChatHandlers(deps: IpcDeps): void {
       // Host-exit interruption resumes persisted progress rather than replaying the user's last request.
       const resumeInterrupted = opts.requireTerminalUser && endsInHostExitInterruption(messages);
       if (resumeInterrupted) {
-        lastUserIdx = -1;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (messages[i].role === "user") { lastUserIdx = i; break; }
-        }
+        lastUserIdx = messages.findLastIndex(isUserTurnMessage);
       } else if (opts.requireTerminalUser) {
+        // A stored re-prompt and the empty reasoning rounds around it carry no answer: the user's message is still the one unanswered.
+        // Without a re-prompt in that tail the rule is unchanged: the last row itself must be the user's.
+        let unansweredFrom = lastUserIdx;
+        while (unansweredFrom >= 0 && isUnansweredTail(messages[unansweredFrom]!)) unansweredFrom -= 1;
+        if (messages.slice(unansweredFrom + 1).some((message) => message.meta?.reasoningNudge === true)) lastUserIdx = unansweredFrom;
         if (messages[lastUserIdx]?.role !== "user") {
           return { ok: false, error: "last-message-not-user" };
         }
       } else {
-        lastUserIdx = -1;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (messages[i].role === "user") { lastUserIdx = i; break; }
-        }
+        // Retry replays the user's own request, never a row the host injected into the turn.
+        lastUserIdx = messages.findLastIndex(isUserTurnMessage);
       }
       if (lastUserIdx < 0) return { ok: false, error: "no-user-message" };
       const lastUser = messages[lastUserIdx] as Extract<GenericMessage, { role: "user" }>;
