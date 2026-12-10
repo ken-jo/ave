@@ -17,6 +17,14 @@ function memoryStore() {
 }
 
 describe("SessionGoalStore", () => {
+  it("forgets a deleted conversation's held goal and reads it again from disk", async () => {
+    const { store, disk } = memoryStore();
+    await store.set(SESSION, "ship the release");
+    disk.delete(SESSION);
+    store.forget(SESSION);
+    expect(store.get(SESSION)).toBeNull();
+  });
+
   it("sets a goal with a fresh budget when there is none", async () => {
     const { store } = memoryStore();
     const goal = await store.set(SESSION, "  ship the release  ");

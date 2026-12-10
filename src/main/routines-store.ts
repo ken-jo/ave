@@ -1,5 +1,6 @@
 // Serialize read-modify-write operations within this process only; the scheduler owns timers and dispatch.
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { conversationDeleteCore } from "./conversation-delete-core.js";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
@@ -1568,14 +1569,20 @@ interface RemoveRoutineDeps {
 }
 
 /** Delete a schedule item and its own runs' sessions. A connected chat is never one of them: its runs carry no routine id. The
- * panel's delete and the agent's routine_schedule remove share this. */
+ * panel's delete and the agent's routine_schedule remove share this. With the chat handlers running, the runs go through the
+ * conversation delete core, so a run conversation a turn holds stays. */
 export async function removeRoutineWithRuns(deps: RemoveRoutineDeps, id: string): Promise<boolean> {
   const ok = await deps.routinesStore.remove(id);
-  if (ok) {
-    for (const session of deps.memoryManager.sessions.listSessionsByRoutine(id)) {
-      await deps.memoryManager.sessions.deleteSession(session.id);
-      await deps.endSessionScope(session.id);
-    }
+  if (!ok) return ok;
+  const runs = deps.memoryManager.sessions.listSessionsByRoutine(id).map((session) => session.id);
+  const core = conversationDeleteCore();
+  if (core) {
+    if (runs.length > 0) await core(runs);
+    return ok;
+  }
+  for (const sessionId of runs) {
+    await deps.memoryManager.sessions.deleteSession(sessionId);
+    await deps.endSessionScope(sessionId);
   }
   return ok;
 }

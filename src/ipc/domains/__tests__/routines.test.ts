@@ -164,7 +164,7 @@ describe("routine pending results", () => {
     expect(results[0]).toHaveProperty("summary", "");
   });
 
-  it("waits for every routine session deletion before reporting removal", async () => {
+  it("without the chat handlers (headless), deletes every run session directly and waits for it before reporting removal", async () => {
     const deps = await setup([
       { id: "routine-session-1", preview: "first" },
       { id: "routine-session-2", preview: "second" },
