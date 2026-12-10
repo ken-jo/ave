@@ -268,7 +268,8 @@ exit 97
   });
 });
 
-describe("POSIX install step", () => {
+// The action runs this step only when `runner.os != 'Windows'`; a Windows runner's bash may lack the unzip it uses.
+describe.skipIf(process.platform === "win32")("POSIX install step", () => {
   const steps: { name?: string; run?: string }[] = parse(readFileSync(resolve(".github/actions/setup-bun/action.yml"), "utf8")).runs.steps;
   const install = steps.find((step) => step.name === "Install the pinned bun release");
   if (!install?.run) throw new Error("action.yml has no POSIX install step");
