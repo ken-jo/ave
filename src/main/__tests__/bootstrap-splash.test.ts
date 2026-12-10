@@ -65,7 +65,7 @@ describe("bootstrap splash motion", () => {
 });
 
 describe("bootstrap splash on glass", () => {
-  it("drops the logo filter and puts muted version text directly on glass with a glyph shadow", async () => {
+  it("drops the logo filter and puts the version text directly on glass in the foreground ink, with no outline", async () => {
     const html = await splashHtml("en");
     const parsed = new DOMParser().parseFromString(html, "text/html");
     const style = parsed.querySelector("style");
@@ -89,7 +89,8 @@ describe("bootstrap splash on glass", () => {
       logo.remove();
     }
     expect(html).not.toMatch(/\.version[^{}]*\{[^}]*(?:background:|border-radius:|padding:)/);
-    expect(html).toMatch(/html\[data-glass\] \.version\{\s*color:hsl\(var\(--muted-foreground\)\);opacity:1;\s*text-shadow:1px 0 hsl\(var\(--background\)\)/);
+    expect(html).toMatch(/html\[data-glass\] \.version\{color:hsl\(var\(--foreground\)\);opacity:1;text-shadow:none\}/);
+    expect(html).not.toMatch(/\.version[^{}]*\{[^}]*text-shadow:(?!none)/);
   });
 
   it("keeps its text at 4.5:1 and its brand marks at 3:1 on the glass panel over the whole material range, in every scheme", async () => {
@@ -110,8 +111,6 @@ describe("bootstrap splash on glass", () => {
       const theme = resolveTheme(scheme);
       const surface = rgb(theme.surfaces.surface);
       const foreground = hex(rgb(theme.tokens.foreground));
-      // The one-pixel shadow supplies the theme background right against the glyph edges.
-      expect(contrastRatio(hex(rgb(theme.tokens["muted-foreground"])), hex(rgb(theme.tokens.background))), scheme.id).toBeGreaterThanOrEqual(4.5);
       const brand = SPLASH_BRAND[scheme.shell];
       // The material model the app's glass rules are measured on: neutral greys, dark 0–140 and light 168–255.
       const [low, high] = scheme.shell === "dark" ? [0, 140] : [168, 255];

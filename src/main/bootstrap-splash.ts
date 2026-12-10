@@ -121,11 +121,9 @@ function renderBootstrapSplash(locale: Locale): string {
   }
   html[data-glass] .logo{filter:none}
   html[data-glass] .status{color:hsl(var(--foreground))}
-  /* The muted ink is solved against the theme background. Put that ground around each glyph. */
-  html[data-glass] .version{
-    color:hsl(var(--muted-foreground));opacity:1;
-    text-shadow:1px 0 hsl(var(--background)),-1px 0 hsl(var(--background)),0 1px hsl(var(--background)),0 -1px hsl(var(--background));
-  }
+  /* The version lines stand on the bare material, which has no fixed ground for a muted ink to be solved against:
+     they take the full foreground, with no outline. */
+  html[data-glass] .version{color:hsl(var(--foreground));opacity:1;text-shadow:none}
   @media (prefers-reduced-transparency: reduce){
     html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:hsl(var(--background))}
     html[data-glass] .panel{background:transparent}
