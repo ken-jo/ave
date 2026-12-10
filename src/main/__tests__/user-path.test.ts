@@ -1,0 +1,139 @@
+import { describe, expect, it } from "vitest";
+import {
+  AVE_USER_PATH_ENTRY,
+  applyUserPathChange,
+  planUserPathAdd,
+  planUserPathRemove,
+  USER_PATH_MAX_LENGTH,
+  type UserPathStore,
+  type UserPathValue,
+} from "../user-path.js";
+
+const LOCAL = "C:\\Users\\alice\\AppData\\Local";
+const expand = (value: string) => value.replace(/%LOCALAPPDATA%/giu, LOCAL);
+const EXPANDED = `${LOCAL}\\Ave\\bin`;
+
+function fakeStore(initial: UserPathValue | Error) {
+  const writes: { value: string; type: string }[] = [];
+  let broadcasts = 0;
+  const store: UserPathStore = {
+    read: () => {
+      if (initial instanceof Error) throw initial;
+      return initial;
+    },
+    write: (value, type) => {
+      writes.push({ value, type });
+    },
+    broadcast: () => {
+      broadcasts += 1;
+      return true;
+    },
+  };
+  return { store, writes, broadcasts: () => broadcasts };
+}
+
+describe("planUserPathAdd", () => {
+  it("appends the unexpanded entry once and keeps REG_EXPAND_SZ", () => {
+    expect(planUserPathAdd({ value: "%USERPROFILE%\\bin;C:\\tools", type: "REG_EXPAND_SZ" }, expand))
+      .toEqual({ kind: "write", value: `%USERPROFILE%\\bin;C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
+  });
+
+  it("creates a missing or empty value as REG_EXPAND_SZ", () => {
+    expect(planUserPathAdd({ value: null }, expand)).toEqual({ kind: "write", value: AVE_USER_PATH_ENTRY, type: "REG_EXPAND_SZ" });
+    expect(planUserPathAdd({ value: "", type: "REG_SZ" }, expand)).toEqual({ kind: "write", value: AVE_USER_PATH_ENTRY, type: "REG_EXPAND_SZ" });
+    expect(planUserPathAdd({ value: "C:\\tools;", type: "REG_SZ" }, expand))
+      .toEqual({ kind: "write", value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
+  });
+
+  it("keeps a REG_SZ value that holds a literal percent sign and adds the expanded entry", () => {
+    expect(planUserPathAdd({ value: "C:\\100%\\bin", type: "REG_SZ" }, expand))
+      .toEqual({ kind: "write", value: `C:\\100%\\bin;${EXPANDED}`, type: "REG_SZ" });
+  });
+
+  it.each([
+    AVE_USER_PATH_ENTRY,
+    "%localappdata%\\ave\\bin\\",
+    ` ${EXPANDED.toUpperCase()}/ `,
+  ])("is idempotent when %j is already present", (present) => {
+    expect(planUserPathAdd({ value: `C:\\tools;${present}`, type: "REG_EXPAND_SZ" }, expand)).toEqual({ kind: "unchanged" });
+  });
+
+  it("refuses rather than truncating past the PATH length limit", () => {
+    const long = "C:\\".padEnd(USER_PATH_MAX_LENGTH - 5, "x");
+    expect(planUserPathAdd({ value: long, type: "REG_EXPAND_SZ" }, expand)).toEqual({ kind: "refused", reason: "too-long" });
+  });
+});
+
+describe("planUserPathRemove", () => {
+  it("removes only Ave's entry and leaves every other byte in place", () => {
+    const value = `%USERPROFILE%\\bin;;C:\\Ave\\bin;${AVE_USER_PATH_ENTRY};C:\\tools\\`;
+    expect(planUserPathRemove({ value, type: "REG_EXPAND_SZ" }, expand))
+      .toEqual({ kind: "write", value: "%USERPROFILE%\\bin;;C:\\Ave\\bin;C:\\tools\\", type: "REG_EXPAND_SZ" });
+  });
+
+  it("removes the expanded entry Ave wrote into a REG_SZ value and keeps the type", () => {
+    expect(planUserPathRemove({ value: `C:\\100%\\bin;${EXPANDED}\\`, type: "REG_SZ" }, expand))
+      .toEqual({ kind: "write", value: "C:\\100%\\bin", type: "REG_SZ" });
+  });
+
+  it("does nothing when the entry is absent or the value is missing", () => {
+    expect(planUserPathRemove({ value: "C:\\tools", type: "REG_EXPAND_SZ" }, expand)).toEqual({ kind: "unchanged" });
+    expect(planUserPathRemove({ value: null }, expand)).toEqual({ kind: "unchanged" });
+  });
+});
+
+describe("applyUserPathChange", () => {
+  it("writes, then broadcasts", () => {
+    const fake = fakeStore({ value: "C:\\tools", type: "REG_EXPAND_SZ" });
+    expect(applyUserPathChange(fake.store, planUserPathAdd, expand)).toEqual({ ok: true, changed: true, broadcast: true });
+    expect(fake.writes).toEqual([{ value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" }]);
+    expect(fake.broadcasts()).toBe(1);
+  });
+
+  it("never writes after a failed read", () => {
+    const fake = fakeStore(new Error("access denied"));
+    expect(applyUserPathChange(fake.store, planUserPathAdd, expand)).toEqual({ ok: false, error: "read-failed" });
+    expect(applyUserPathChange(fake.store, planUserPathRemove, expand)).toEqual({ ok: false, error: "read-failed" });
+    expect(fake.writes).toEqual([]);
+    expect(fake.broadcasts()).toBe(0);
+  });
+
+  it("neither writes nor broadcasts when nothing changes or the result is refused", () => {
+    const present = fakeStore({ value: AVE_USER_PATH_ENTRY, type: "REG_EXPAND_SZ" });
+    expect(applyUserPathChange(present.store, planUserPathAdd, expand)).toEqual({ ok: true, changed: false, broadcast: false });
+    const full = fakeStore({ value: "C:\\".padEnd(USER_PATH_MAX_LENGTH, "x"), type: "REG_EXPAND_SZ" });
+    expect(applyUserPathChange(full.store, planUserPathAdd, expand)).toEqual({ ok: false, error: "too-long" });
+    expect([...present.writes, ...full.writes]).toEqual([]);
+    expect(present.broadcasts() + full.broadcasts()).toBe(0);
+  });
+
+  it("reports a failed write and a failed broadcast", () => {
+    const failing = fakeStore({ value: "C:\\tools", type: "REG_EXPAND_SZ" });
+    failing.store.write = () => {
+      throw new Error("denied");
+    };
+    expect(applyUserPathChange(failing.store, planUserPathAdd, expand)).toEqual({ ok: false, error: "write-failed" });
+    const silent = fakeStore({ value: "C:\\tools", type: "REG_EXPAND_SZ" });
+    silent.store.broadcast = () => false;
+    expect(applyUserPathChange(silent.store, planUserPathAdd, expand)).toEqual({ ok: true, changed: true, broadcast: false });
+  });
+});
+
+describe("the native user PATH binding", () => {
+  it("is not imported by any test", async () => {
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(entry.name) && /windows-user-path(?:\.js)?["']/u.test(readFileSync(path, "utf8"))) offenders.push(path);
+      }
+    };
+    walk("src");
+    walk("test");
+    expect(offenders).toEqual([]);
+  });
+});
