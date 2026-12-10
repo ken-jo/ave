@@ -277,9 +277,13 @@ async function main() {
     log(`run-as-node CLI listed ${Array.isArray(listed) ? listed.length : "?"} conversations`);
 
     // The exe itself, without run-as-node: app-entry must hand an `ave` command word to the CLI before the desktop app loads.
-    const plainEnv = { ...process.env, AVE_HOME: home };
+    // Isolated like the app launch, so a regressed entry boots a throwaway profile instead of the real one or a running Ave.
+    const fallbackTemp = join(work, "temp");
+    mkdirSync(fallbackTemp);
+    const plainEnv = { ...process.env, AVE_HOME: home, AVE_USER_DATA_DIR: userData, TEMP: fallbackTemp, TMP: fallbackTemp };
     delete plainEnv.ELECTRON_RUN_AS_NODE;
-    expectJson("argv fallback conversation list", await runCli(executable, ["conversation", "list"], plainEnv, 30_000));
+    const fallbackArgs = [`--user-data-dir=${userData}`, "conversation", "list"];
+    expectJson("argv fallback conversation list", await runCli(executable, fallbackArgs, plainEnv, 30_000));
     log("the exe's argv fallback ran the CLI");
 
     const mcp = await runMcp(executable, [cliEntry, "mcp"], cliEnv, 30_000);
