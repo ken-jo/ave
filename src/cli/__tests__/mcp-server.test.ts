@@ -189,7 +189,10 @@ describe("ave mcp while a call waits on Ave", () => {
 });
 
 describe("ave mcp over stdio", () => {
-  it("withdraws a waiting call when the client goes away: the socket to Ave closes, progress stops and the server ends", async () => {
+  it.each([
+    ["ends", (stdin: PassThrough) => stdin.end()],
+    ["closes without ending", (stdin: PassThrough) => stdin.emit("close")],
+  ] as const)("withdraws a waiting call when the client's input %s: the socket to Ave closes, progress stops and the server ends", async (_how, goAway) => {
     const requests: IncomingMessage[] = [];
     const closed = vi.fn();
     const host = createServer((req) => {
@@ -213,7 +216,7 @@ describe("ave mcp over stdio", () => {
       await vi.waitFor(() => expect(requests).toHaveLength(1));
       await vi.waitFor(() => expect(written.join("")).toContain("notifications/progress"));
 
-      stdin.end();
+      goAway(stdin);
       await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
       await expect(serving).resolves.toBeUndefined();
       const seen = written.length;
