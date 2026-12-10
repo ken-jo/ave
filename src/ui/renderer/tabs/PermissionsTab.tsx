@@ -1372,6 +1372,9 @@ export function PermissionsTab({
           description={t("permissionsTab.pageDescription")}
         />
 
+        {/* The settings nav badge counts these entries; they lead the page so the count matches what is shown. Hidden when empty. */}
+        <RecentlyDeniedPanel />
+
         <HomeContentReview />
 
         {/* ── 인라인 배너 (§F9 — alert 대체) ── */}
@@ -1666,8 +1669,6 @@ export function PermissionsTab({
           stored={worktreeSeedLists}
           loadNotice={panelLoadNotice("work-board-worktrees", ["settings"])}
         />
-
-        <RecentlyDeniedPanel showEmpty />
 
         {osSandboxSection}
 

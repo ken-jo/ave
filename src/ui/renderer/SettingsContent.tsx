@@ -171,7 +171,7 @@ export function SettingsContent({
   const [tab, setTab] = useState(() => normalizeSettingsTab(initialTab));
   const [pluginSettingsTarget, setPluginSettingsTarget] = useState<string | null>(null);
   const [marketplaceKind, setMarketplaceKind] = useState<PackageKind | null>(null);
-  const [pendingPermissions, setPendingPermissions] = useState(0);
+  const [recentlyDeniedCount, setRecentlyDeniedCount] = useState(0);
 
   // Each save replaces the one "Saved" notice in its own queue, so a second save restarts its time.
   const { notifySaved, visibleToast: savedToast, dismiss: dismissSavedToast } = useSavedNotice();
@@ -249,14 +249,14 @@ export function SettingsContent({
     const refreshPending = async () => {
       try {
         const result = await window.ave.permission.recentlyDeniedList();
-        if (alive && result.ok) setPendingPermissions(result.entries.length);
+        if (alive && result.ok) setRecentlyDeniedCount(result.entries.length);
       } catch {
-        if (alive) setPendingPermissions(0);
+        if (alive) setRecentlyDeniedCount(0);
       }
     };
     void refreshPending();
     const unsubscribe = window.ave.permission.onRecentlyDeniedChanged((summary) => {
-      setPendingPermissions(summary.total);
+      setRecentlyDeniedCount(summary.total);
     });
     return () => {
       alive = false;
@@ -460,14 +460,17 @@ export function SettingsContent({
                 >
                   <Icon className={navIconCls} aria-hidden="true" />
                   <span className="min-w-0 truncate">{t(item.labelKey)}</span>
-                  {isPermissions && pendingPermissions > 0 && (
+                  {isPermissions && recentlyDeniedCount > 0 && (
                     <span
                       className={cn(
                         "rounded-full bg-destructive px-1.5 py-0.5 text-tiny leading-none text-destructive-foreground",
                         !isNarrow && "ml-auto",
                       )}
+                      role="img"
+                      aria-label={`${t("recentlyDenied.title")} ${recentlyDeniedCount}`}
+                      title={t("recentlyDenied.title")}
                     >
-                      {pendingPermissions}
+                      {recentlyDeniedCount}
                     </span>
                   )}
                   {/* Narrow depth-1 rows read as a drill-in list: trailing
