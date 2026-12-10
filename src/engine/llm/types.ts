@@ -72,6 +72,12 @@ export interface MessageMeta {
    */
   failedTurn?: true;
   /**
+   * What a host-injected user row is, stamped where it is written, so a reload renders it as the live view did:
+   * `guidance` (queued or initial guidance, hook context), `agent-message` (the input of a turn an agent started), or
+   * `stop-hook-feedback` (a stop hook's reason the turn continues with; never shown in the transcript).
+   */
+  hostInputKind?: "guidance" | "agent-message" | "stop-hook-feedback";
+  /**
    * The host's re-prompt after a round that ended with reasoning only. It is
    * stored so later requests repeat it; it is not the user's words, so the
    * transcript does not show it and turn context never attaches to it.

@@ -675,6 +675,7 @@ export async function queryLoop(
             meta: {
               hostInjectionId: randomUUID(),
               withinTurn: true,
+              hostInputKind: "guidance",
               displayText,
               ...(steeringText === undefined ? {} : { steering: true as const }),
               ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : {}),
@@ -1363,7 +1364,7 @@ export async function queryLoop(
               self.history.append({
                 role: "user",
                 content: t("be_conversationLoop.stopHookFeedback", { reason: feedback }),
-                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback },
+                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback, hostInputKind: "stop-hook-feedback" },
               });
               continue;
             }

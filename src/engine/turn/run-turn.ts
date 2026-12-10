@@ -545,7 +545,7 @@ async function runTurnInSpan(
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
       ...(options.userMessageId !== undefined ? { messageId: options.userMessageId } : {}),
-      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId } : {}),
+      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       ...(options.displayText !== undefined
@@ -590,6 +590,7 @@ async function runTurnInSpan(
         }),
         meta: {
           hostInjectionId: initialGuidanceId,
+          hostInputKind: "guidance",
           withinTurn: true,
           ...(options.initialGuidanceDisplayText !== undefined ? { displayText: options.initialGuidanceDisplayText } : {}),
           ...(options.subAgentReport ? { subAgentReport: options.subAgentReport } : {}),
@@ -601,7 +602,7 @@ async function runTurnInSpan(
     if (influence) {
       influence.onContext = (text) => {
         memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true } });
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
       for (const text of influence.context) influence.onContext(text);

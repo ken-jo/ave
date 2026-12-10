@@ -74,7 +74,8 @@ export function historyToEntries(
     fallbackGroupId = null;
     if (m.role === "user") {
       // The host's stored re-prompt is model input, not something the user said; the live stream never showed it either.
-      if (m.reasoningNudge === true) continue;
+      // Host re-prompts the live view never shows: the reasoning nudge and stop-hook feedback.
+      if (m.reasoningNudge === true || m.hostInput === "stop-hook-feedback") continue;
       // Compact-boundary marker — rebuild a CheckpointDivider rather than a normal user bubble so the visual matches what a live
       // structured-compact turn would have rendered.
       if (m.checkpointMeta) {

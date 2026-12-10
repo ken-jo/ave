@@ -639,19 +639,41 @@ describe("host-injected rows after reload", () => {
     historyToEntries([serializeHistoryMessage({ role: "user", content, meta } as never, 0)])[0];
 
   it.each([
-    { kind: "initial guidance", meta: { hostInjectionId: "g", withinTurn: true },
+    { kind: "initial guidance", meta: { hostInjectionId: "g", withinTurn: true, hostInputKind: "guidance" },
       expected: { injectHint: "queue" } },
-    { kind: "steering guidance", meta: { hostInjectionId: "g", withinTurn: true, steering: true },
+    { kind: "steering guidance", meta: { hostInjectionId: "g", withinTurn: true, steering: true, hostInputKind: "guidance" },
       expected: { steering: true } },
-    { kind: "an agent's turn input", meta: { hostInjectionId: "a" },
+    { kind: "an agent's turn input", meta: { hostInjectionId: "a", hostInputKind: "agent-message" },
       expected: { origin: "agent-message" } },
-    { kind: "a sub-agent report", meta: { hostInjectionId: "r", withinTurn: true, subAgentReport: { title: "Auditor" } },
+    { kind: "a sub-agent report",
+      meta: { hostInjectionId: "r", withinTurn: true, hostInputKind: "guidance", subAgentReport: { title: "Auditor" } },
       expected: { injectHint: "sub-agent", subAgentTitle: "Auditor" } },
   ])("renders $kind like its live frame, never as a plain user bubble", ({ meta, expected }) => {
     expect(reload(meta)).toMatchObject({ kind: "user", ...expected });
     expect(reload(meta)).not.toHaveProperty("failedTurn");
     // The same row kept by a failed turn carries the failed mark.
     expect(reload({ ...meta, failedTurn: true })).toMatchObject({ kind: "user", ...expected, failedTurn: true });
+  });
+
+  it.each([
+    { kind: "delivered", failedTurn: undefined },
+    { kind: "kept by a failed turn", failedTurn: true },
+  ])("hides $kind stop-hook feedback, as the live view does", ({ failedTurn }) => {
+    const entries = historyToEntries([
+      serializeHistoryMessage({ role: "user", content: "keep going", meta: {} } as never, 0),
+      serializeHistoryMessage({ role: "user", content: "[Stop hook] tests still fail", meta: {
+        hostInjectionId: "h", withinTurn: true, displayText: "tests still fail", hostInputKind: "stop-hook-feedback",
+        ...(failedTurn ? { failedTurn } : {}),
+      } } as never, 1),
+    ]);
+    expect(entries.filter((entry) => entry.kind === "user").map((entry) => entry.kind === "user" && entry.text)).toEqual(["keep going"]);
+  });
+
+  it("renders a host row without a recorded kind as before, unbadged", () => {
+    const entry = reload({ hostInjectionId: "legacy", withinTurn: true }, "older host row");
+    expect(entry).toMatchObject({ kind: "user", text: "older host row" });
+    expect(entry).not.toHaveProperty("injectHint");
+    expect(entry).not.toHaveProperty("origin");
   });
 
   it("leaves the user's own row unmarked", () => {
