@@ -1,9 +1,9 @@
 // The card for a risky app-control command is built from the host's own records, and its fingerprint moves with them.
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useConfigurationOwner as configureTestOwner } from "../../__tests__/support/configuration-owner.js";
-import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
+import { beforeEach, describe, expect, it } from "vitest";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { registeredWorkspaceRoots } from "../../permissions/workspace-authorized-roots.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { projectRootKey } from "../../shared/project-identity.js";
 import { SUGGESTIONS_SESSION_ID } from "../../shared/suggestions-session.js";
 import {
@@ -15,16 +15,12 @@ import {
 } from "../app-command-cards.js";
 import { cardHost, conversationRow, FIRST, MISSING, registerExtraRoot, ROUTINE, SECOND } from "./app-command-card-fixtures.js";
 
-configureTestOwner();
-const freshHome = configureTempPaths("app-command-cards-", ".ave");
+setupCommittedAveHome("app-command-cards-");
 let home = "";
 
 beforeEach(() => {
-  home = freshHome();
-  vi.stubEnv("AVE_HOME", home);
+  home = aveHome();
 });
-
-afterEach(() => vi.unstubAllEnvs());
 
 function fingerprintOf(result: { ok: boolean }): string {
   if (!("target" in result)) throw new Error(`not resolved: ${JSON.stringify(result)}`);

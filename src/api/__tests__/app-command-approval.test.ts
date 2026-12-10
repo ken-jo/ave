@@ -1,10 +1,9 @@
 // The risky app-control rows through the real approval gate and the real single-flight approver: one host-built card,
 // this time only, a target re-check after Allow, and the shared core called at most once.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useConfigurationOwner as configureTestOwner } from "../../__tests__/support/configuration-owner.js";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
-import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
 import { CHANNELS, EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { buildAppCommandCardApprover } from "../../main/local-api-server.js";
@@ -12,6 +11,7 @@ import type { ConversationCommandPort } from "../../main/conversation-command-po
 import { buildSingleFlightAgentActionApprover } from "../../permissions/agent-action-approver.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { registeredWorkspaceRoots } from "../../permissions/workspace-authorized-roots.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { projectRootKey } from "../../shared/project-identity.js";
 import { SUGGESTIONS_SESSION_ID } from "../../shared/suggestions-session.js";
 import { startLocalApiHttpServer } from "../http-server.js";
@@ -19,22 +19,17 @@ import { createLocalApi } from "../local-api.js";
 import { createStreamBroadcaster } from "../stream-broadcaster.js";
 import { cardHost, conversationRow, FIRST, MISSING, registerExtraRoot, SECOND } from "./app-command-card-fixtures.js";
 
-configureTestOwner();
-const freshHome = configureTempPaths("app-command-approval-", ".ave");
+setupCommittedAveHome("app-command-approval-");
 const permissionEvents = trackPermissionEvents();
 const hostLocale = getLocale();
 let home = "";
 
 beforeEach(() => {
   setLocale("en");
-  home = freshHome();
-  vi.stubEnv("AVE_HOME", home);
+  home = aveHome();
 });
 
-afterEach(() => {
-  setLocale(hostLocale);
-  vi.unstubAllEnvs();
-});
+afterEach(() => setLocale(hostLocale));
 
 const conversationCommandPort: ConversationCommandPort = { execute: async () => ({ ok: false, error: "not-exercised" }) };
 const CLAIM = { claimedAgent: "helper", claimedTitle: "Ave verified this delete", via: "cli" as const };
