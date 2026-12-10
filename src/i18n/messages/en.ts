@@ -1308,7 +1308,7 @@ export const en = {
   "be_routineSchedule.toolDescription": "Registers a routine (automatic self-trigger) that fires at the scheduled time. It does not read calendars or events: a request to check a calendar, today's schedule, or a meeting is not a routine registration. execution='llm-session' starts an LLM conversation at the specified time; 'notification-only' sends an OS notification only. Repeat modes: none/daily/weekly/monthly/interval/cron. If only a date is provided for schedule.at (YYYY-MM-DD), the default time is 09:00 in the host's local time zone. Example: daily 9 AM report → execution:'llm-session', schedule:{at:'YYYY-MM-DDT09:00:00', repeat:{kind:'daily'}}, prePrompt:'Write today\\'s daily report'",
   "be_routineSchedule.executionDescription": "Execution mode. llm-session=start LLM conversation, notification-only=notification only",
   "be_routineSchedule.scheduleDescription": "Schedule settings. at: ISO 8601 or YYYY-MM-DD. repeat.kind: none|daily|weekly|monthly|interval|cron. cron type requires only repeat.expression (5-field cron).",
-  "be_routineSchedule.atDescription": "ISO 8601 datetime (e.g. '2026-05-09T09:00:00') or YYYY-MM-DD",
+  "be_routineSchedule.atDescription": "ISO 8601 datetime (e.g. 'YYYY-MM-DDT09:00:00') or YYYY-MM-DD",
   "be_routineSchedule.intervalMsDescription": "interval type only: interval in ms",
   "be_routineSchedule.expressionDescription": "cron type only: 5-field cron expression",
   "be_routineSchedule.prePromptDescription": "Initial prompt passed to the LLM when execution=llm-session",

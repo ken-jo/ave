@@ -984,8 +984,9 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
   readonly description =
     "List files and directories under a workspace path. Returns JSON with path, entries and truncated; each " +
     "entry has path, relativePath, type (file, directory, symlink or other) and, where available, size and " +
-    "mtimeMs. truncated is true when the listing stopped before covering everything, so narrow path or " +
-    "raise limit to see the rest. Sensitive and policy-denied paths are left out, and entries that could " +
+    "mtimeMs. truncated is true when the entry limit or the scan cap was reached, so narrow path or " +
+    "raise limit to see the rest. The walk stops at its depth limit and does not enter .git, node_modules, " +
+    "dist, build and similar output folders; those stops are not marked as truncated. Sensitive and policy-denied paths are left out, and entries that could " +
     "not be read are reported in skippedUnreadable. Use glob_files to find files by name pattern and " +
     "grep_files to search file contents.";
   readonly inputSchema = ListFilesInputSchema;
