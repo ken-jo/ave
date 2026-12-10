@@ -1,6 +1,7 @@
 // Attribution and licenses: resources/licenses/appearance/NOTICE.
 import { DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT, glassTintAlpha, type AppearanceSettings } from "../../../shared/appearance-settings.js";
 import { FONT_SIZE_SCALE_DEFAULT } from "../../../shared/appearance-font.js";
+import { SPLASH_GLASS_TINT_FLOOR } from "../../../shared/bootstrap-splash-palette.js";
 import { THEME_TOKEN_NAMES, THEME_SURFACE_NAMES } from "../../../shared/theme-tokens.js";
 import type { ThemeTokens, ThemeSurfaces } from "../../../shared/theme-tokens.js";
 import { hexToLinear, hexToOklch, linearToOklch, mixOklch, oklchToHex } from "./oklch.js";
@@ -550,6 +551,8 @@ export function applyAppearance(appearance: AppearanceSettings, doc: Document = 
   // The one glass token, shared by both shells. Only `html[data-glass]` rules read it, so a window without the material
   // carries it unused.
   doc.documentElement.style.setProperty("--glass-tint-alpha", String(glassTintAlpha(appearance.glassTint ?? DEFAULT_GLASS_TINT)));
+  // The least cover of the full-window glass surface the splash and the app's empty root paint, from the one constant.
+  doc.documentElement.style.setProperty("--glass-tint-floor", String(SPLASH_GLASS_TINT_FLOOR));
   return theme;
 }
 

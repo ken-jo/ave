@@ -1448,15 +1448,25 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
-/* Use the dark scheme surface while the renderer is empty so the wash can't paint a black startup frame.
- * Once content mounts, keep the wash below the scheme tint and clear it over live native pages. */
+/* Until the renderer mounts, the empty root carries on the splash's full-window surface (bootstrap-splash.ts): the
+ * scheme surface at the user's tint, raised to the same floor, which `applyAppearance` sets as `--glass-tint-floor`
+ * from the splash palette. Without it the handoff shows one frame of bare material (or, on Windows dark, black)
+ * between the splash and the app. Under reduced transparency it is the splash's opaque ground. */
+@media (prefers-reduced-transparency: no-preference) {
+  html[data-glass] #root:empty:not([data-ave-native-branch]) {
+    background-color: hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)));
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-glass] #root:empty:not([data-ave-native-branch]) {
+    background-color: hsl(var(--background));
+  }
+}
+/* Once content mounts on Windows dark, keep the black wash below the scheme tint, and clear it over live native pages. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
-  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not([data-ave-native-branch]) {
+  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not(:empty):not([data-ave-native-branch]) {
     --glass-wash-ink: 0 0% 0%;
     background-color: hsl(var(--glass-wash-ink) / var(--glass-tint-alpha));
-  }
-  html[data-platform="win32"][data-glass][data-shell="dark"] #root:empty:not([data-ave-native-branch]) {
-    --glass-wash-ink: var(--surface);
   }
 }
 html[data-glass] .ave-glass-tint {

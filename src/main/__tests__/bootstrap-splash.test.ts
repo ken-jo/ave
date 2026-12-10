@@ -95,12 +95,10 @@ describe("bootstrap splash on glass", () => {
 
   it("paints the glass tint across the whole window once, on the root, with no card under the logo and status", async () => {
     const html = await splashHtml("en");
-    const { SPLASH_GLASS_TINT_FLOOR } = await import("../../shared/bootstrap-splash-palette.js");
     const style = html.slice(html.indexOf("<style>") + "<style>".length, html.indexOf("</style>"));
-    // The full-window surface: the app's glass tint (scheme surface at the user's alpha), raised to the floor.
-    expect(style).toContain(
-      `html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${SPLASH_GLASS_TINT_FLOOR}))}`,
-    );
+    // The full-window surface: the app's glass tint (scheme surface at the user's alpha), raised to the floor that
+    // applyAppearance writes from the palette constant (theme-provider.test.tsx), not a literal of its own.
+    expect(style).toContain("html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)))}");
     // Reduced transparency keeps an opaque full-window ground, still on the root.
     const reduced = style.slice(style.indexOf("@media (prefers-reduced-transparency: reduce)"));
     expect(reduced).toMatch(/^@media \(prefers-reduced-transparency: reduce\)\{\s*html\[data-glass\]\{background:hsl\(var\(--background\)\)\}\s*\}/);
@@ -178,6 +176,126 @@ describe("bootstrap splash on glass", () => {
           expect(contrastRatio(brand, ground), `${at}: wordmark and dots`).toBeGreaterThanOrEqual(3);
         }
       }
+    }
+  });
+});
+
+type CascadeRule = { selectors: string[]; media: string[]; declarations: Map<string, string>; order: number };
+
+/** The style rules of a stylesheet whose selector mentions `needle`, with their enclosing @media preludes. */
+function cascadeRules(css: string, needle: string): CascadeRule[] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules: CascadeRule[] = [];
+  const stack: string[] = [];
+  let start = 0;
+  let order = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === "{") {
+      stack.push(text.slice(start, index).split(";").pop()!.trim());
+      start = index + 1;
+    } else if (char === "}") {
+      const prelude = stack.pop();
+      if (prelude !== undefined && !prelude.startsWith("@")) {
+        order++;
+        if (prelude.includes(needle)) {
+          const declarations = new Map(text.slice(start, index).split(";").filter((entry) => entry.includes(":")).map((entry) => {
+            const colon = entry.indexOf(":");
+            return [entry.slice(0, colon).trim(), entry.slice(colon + 1).trim()] as const;
+          }));
+          rules.push({ selectors: prelude.split(",").map((selector) => selector.trim()), media: stack.filter((at) => at.startsWith("@media")), declarations, order });
+        }
+      }
+      start = index + 1;
+    }
+  }
+  return rules;
+}
+
+function specificity(selector: string): number {
+  const ids = selector.match(/#[\w-]+/g)?.length ?? 0;
+  const bare = selector.replace(/\[[^\]]*\]/g, "[]");
+  const classes = bare.match(/\.[\w-]+|\[\]|:(?!not\()[\w-]+/g)?.length ?? 0;
+  const types = bare.replace(/:[\w-]+\(?/g, " ").replace(/[#.][\w-]+/g, " ").match(/(?:^|[\s>+~(])[a-z][\w-]*/g)?.length ?? 0;
+  return ids * 10_000 + classes * 100 + types;
+}
+
+/** The winning value of the first named property present, by media, selector match, specificity and order. */
+function cascade(rules: CascadeRule[], element: Element, properties: string[], media: Record<string, string>): string | undefined {
+  const applies = (at: string) => [...at.matchAll(/\(([\w-]+):\s*([\w-]+)\)/g)].every(([, feature = "", value]) => {
+    if (!(feature in media)) throw new Error(`No emulated value for ${feature} in ${at}`);
+    return media[feature] === value;
+  });
+  let winner: { rank: number; order: number; value: string } | undefined;
+  for (const rule of rules) {
+    if (!rule.media.every(applies)) continue;
+    const value = properties.map((property) => rule.declarations.get(property)).find((entry) => entry !== undefined);
+    if (value === undefined) continue;
+    for (const selector of rule.selectors) {
+      if (!element.matches(selector)) continue;
+      const rank = specificity(selector);
+      if (!winner || rank > winner.rank || (rank === winner.rank && rule.order > winner.order)) winner = { rank, order: rule.order, value };
+    }
+  }
+  return winner?.value;
+}
+
+describe("splash to app handoff on glass", () => {
+  it("paints the app's empty root exactly as the splash paints its window, on every platform, shell and transparency", async () => {
+    const html = await splashHtml("en");
+    const splash = cascadeRules(html.slice(html.indexOf("<style>") + "<style>".length, html.indexOf("</style>")), "html");
+    const app = cascadeRules(readFileSync(resolve(import.meta.dirname, "../../styles.css"), "utf-8"), "#root");
+    expect(app.length).toBeGreaterThan(0);
+    const page = document.documentElement;
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+    try {
+      for (const platform of ["darwin", "win32"]) {
+        for (const shell of ["light", "dark"] as const) {
+          for (const transparency of ["no-preference", "reduce"]) {
+            const at = `${platform} ${shell} ${transparency}`;
+            const media = {
+              "prefers-reduced-transparency": transparency,
+              "forced-colors": "none",
+              "prefers-color-scheme": shell,
+              "prefers-reduced-motion": "no-preference",
+            };
+            page.setAttribute("data-platform", platform);
+            page.setAttribute("data-shell", shell);
+            page.setAttribute("data-glass", "");
+            root.replaceChildren();
+            root.removeAttribute("data-ave-native-branch");
+            const splashGround = cascade(splash, page, ["background", "background-color"], media);
+            expect(splashGround, at).toBe(transparency === "reduce"
+              ? "hsl(var(--background))"
+              : "hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)))");
+            // Empty: the same surface as the splash, in the same document variables, so the handoff has no gap frame.
+            expect(cascade(app, root, ["background-color"], media), `${at} empty root`).toBe(splashGround);
+            // A live native page below stays uncovered.
+            root.setAttribute("data-ave-native-branch", "");
+            expect(cascade(app, root, ["background-color"], media), `${at} empty native branch`).toBeUndefined();
+            root.removeAttribute("data-ave-native-branch");
+            // Mounted: only Windows dark keeps its black wash at the user's alpha; elsewhere the root clears.
+            root.append(document.createElement("main"));
+            expect(cascade(app, root, ["background-color"], media), `${at} mounted root`).toBe(
+              platform === "win32" && shell === "dark" && transparency === "no-preference"
+                ? "hsl(var(--glass-wash-ink) / var(--glass-tint-alpha))"
+                : undefined,
+            );
+            expect(cascade(app, root, ["--glass-wash-ink"], media), `${at} mounted wash ink`).toBe(
+              platform === "win32" && shell === "dark" && transparency === "no-preference" ? "0 0% 0%" : undefined,
+            );
+            // Without the material there is nothing to cover.
+            page.removeAttribute("data-glass");
+            root.replaceChildren();
+            expect(cascade(app, root, ["background-color"], media), `${at} empty root without glass`).toBeUndefined();
+          }
+        }
+      }
+    } finally {
+      root.remove();
+      for (const name of ["data-platform", "data-shell", "data-glass"]) page.removeAttribute(name);
     }
   });
 });

@@ -97,6 +97,66 @@ test("the boot splash paints the glass tint across the whole window, with no car
       // Back to the app, whose preload carries the settings call the next shell needs.
       await withPageWindow(app, page, async (win, url) => { await win.webContents.loadURL(url); }, appUrl);
       await expect.poll(() => page.evaluate(() => typeof window.aveApi?.updateSettings)).toBe("function");
+      await expect.poll(() => page.evaluate(() => document.getElementById("root")?.childElementCount ?? 0)).toBeGreaterThan(0);
+      if (!clear.glass) continue;
+
+      // The handoff: until React mounts, the app document's empty #root must paint the very ground the splash painted,
+      // edge to edge, or the window blinks to bare material between the two. An empty root of the document's own
+      // classes stands in for the one React has filled, on each glass platform's rules, then the live root returns.
+      const appCdp = await page.context().newCDPSession(page);
+      for (const [transparency, splashGround] of [["no-preference", clear.grounds[0]], ["reduce", reduced.grounds[0]]] as const) {
+        await appCdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: transparency }] });
+        for (const platform of ["darwin", "win32"] as const) {
+          const probe = await page.evaluate((emulated) => {
+            const html = document.documentElement;
+            const live = document.getElementById("root");
+            if (!live) throw new Error("Expected the app's #root");
+            const platform = html.getAttribute("data-platform");
+            html.setAttribute("data-platform", emulated);
+            const empty = document.createElement("div");
+            empty.className = live.className;
+            live.removeAttribute("id");
+            // Out of the flow while the stand-in is measured: two full-height roots would overflow into a scrollbar.
+            live.style.setProperty("display", "none");
+            empty.id = "root";
+            live.before(empty);
+            let paint: string, native: string, rect: number[];
+            try {
+              const { left, top, width, height } = empty.getBoundingClientRect();
+              rect = [left, top, width, height];
+              paint = getComputedStyle(empty).backgroundColor;
+              empty.setAttribute("data-ave-native-branch", "");
+              native = getComputedStyle(empty).backgroundColor;
+            } finally {
+              empty.remove();
+              live.style.removeProperty("display");
+              live.id = "root";
+            }
+            try {
+              return {
+                paint,
+                native,
+                rect,
+                viewport: [0, 0, window.innerWidth, window.innerHeight],
+                mounted: getComputedStyle(live).backgroundColor,
+                tint: getComputedStyle(html).getPropertyValue("--glass-tint-alpha").trim(),
+              };
+            } finally {
+              if (platform === null) html.removeAttribute("data-platform");
+              else html.setAttribute("data-platform", platform);
+            }
+          }, platform);
+          const at = `${shell} ${platform} ${transparency}`;
+          expect(probe.paint, `${at}: empty root paints the splash's ground`).toBe(splashGround);
+          expect(probe.rect, `${at}: empty root covers the window`).toEqual(probe.viewport);
+          expect(probe.native, `${at}: a native branch stays clear`).toBe("rgba(0, 0, 0, 0)");
+          // Mounted, the Windows dark wash is unchanged: black at the user's alpha; every other root stays clear.
+          expect(probe.mounted, `${at}: mounted root`).toBe(platform === "win32" && shell === "dark" && transparency === "no-preference"
+            ? `rgba(0, 0, 0, ${probe.tint})`
+            : "rgba(0, 0, 0, 0)");
+        }
+      }
+      await appCdp.detach();
     }
   } finally {
     await teardownSeededElectron(context, { terminate: true });

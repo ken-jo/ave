@@ -6,7 +6,7 @@ import { getAveAppVersion } from "../shared/app-version.js";
 import { getMainWindow } from "./app-state.js";
 import { sleep } from "../shared/abortable-deadline.js";
 import { MOTION_EASE, MOTION_MS } from "../ui/renderer/theme/design-tokens.js";
-import { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } from "../shared/bootstrap-splash-palette.js";
+import { SPLASH_BRAND } from "../shared/bootstrap-splash-palette.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import type { MainWindow } from "./main-window-host.js";
 
@@ -114,8 +114,9 @@ function renderBootstrapSplash(locale: Locale): string {
      the logo, name and status stand on that surface, and its lines take the full foreground, as the app's glass
      surfaces do. These rules come after the saved-appearance ones above, which they must outrank. Reduced transparency
      keeps the opaque ground the window itself then paints, edge to edge. The tint is painted once, on the root, so
-     body and .wrap stay clear and do not stack a second layer of it. */
-  html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${SPLASH_GLASS_TINT_FLOOR}))}
+     body and .wrap stay clear and do not stack a second layer of it. The floor is --glass-tint-floor, which preload's
+     applyAppearance sets from SPLASH_GLASS_TINT_FLOOR, and the app's empty #root paints this same surface (styles.css). */
+  html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha), var(--glass-tint-floor)))}
   html[data-glass] body,html[data-glass] .wrap{background:transparent}
   html[data-glass] .logo{filter:none}
   html[data-glass] .status{color:hsl(var(--foreground))}

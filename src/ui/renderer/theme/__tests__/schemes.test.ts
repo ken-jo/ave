@@ -715,14 +715,23 @@ describe("curated color schemes", () => {
     expect(rules.length).toBeGreaterThanOrEqual(3);
     for (const [selector, paint] of rules) expect(paint, selector).toMatch(/^hsl\(var\(--surface\)/);
   });
-  it("uses the dark scheme surface until the root has content, then paints the slider-controlled wash", () => {
+  it("paints the splash surface on every glass platform until the root has content, then the Windows dark wash", () => {
     const css = readRepoFile("src/styles.css");
-    const root = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root/;
-    const excludesNative = /:not\(\[data-ave-native-branch\]\)\s*\{\s*/;
+    // Empty: one rule for every platform and shell, the splash's surface at the shared floor, and its opaque ground under
+    // reduced transparency. The cascade against the splash itself is checked in bootstrap-splash.test.ts.
+    const empty = /html\[data-glass\] #root:empty:not\(\[data-ave-native-branch\]\)\s*\{\s*background-color: /;
+    expect(css).toMatch(new RegExp(/@media \(prefers-reduced-transparency: no-preference\)\s*\{\s*/.source + empty.source
+      + /hsl\(var\(--surface\) \/ max\(var\(--glass-tint-alpha\), var\(--glass-tint-floor\)\)\);\s*\}\s*\}/.source));
+    expect(css).toMatch(new RegExp(/@media \(prefers-reduced-transparency: reduce\)\s*\{\s*/.source + empty.source
+      + /hsl\(var\(--background\)\);\s*\}\s*\}/.source));
+    // The floor has one source, the splash palette constant, which applyAppearance writes as --glass-tint-floor.
+    expect(css).not.toMatch(/0?\.85\b/);
+    // Mounted on Windows dark: the black wash at the user's alpha, as before, and never over the empty root.
     const gate = /@media \(forced-colors: none\) and \(prefers-reduced-transparency: no-preference\)\s*\{\s*/;
-    const wash = /--glass-wash-ink: 0 0% 0%;\s*background-color: hsl\(var\(--glass-wash-ink\) \/ var\(--glass-tint-alpha\)\);\s*\}\s*/;
-    const startup = /--glass-wash-ink: var\(--surface\);\s*\}\s*\}/;
-    expect(css).toMatch(new RegExp(`${gate.source}${root.source}${excludesNative.source}${wash.source}${root.source}:empty${excludesNative.source}${startup.source}`));
+    const root = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root:not\(:empty\):not\(\[data-ave-native-branch\]\)\s*\{\s*/;
+    const wash = /--glass-wash-ink: 0 0% 0%;\s*background-color: hsl\(var\(--glass-wash-ink\) \/ var\(--glass-tint-alpha\)\);\s*\}\s*\}/;
+    expect(css).toMatch(new RegExp(`${gate.source}${root.source}${wash.source}`));
+    expect(css.match(/#root/g)).toHaveLength(3);
     for (const scheme of SCHEMES.filter((entry) => entry.shell === "dark")) {
       expect(rgbHex(resolveTheme(scheme).surfaces.surface), scheme.id).not.toBe("#000000");
     }
