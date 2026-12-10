@@ -80,7 +80,7 @@ import type {
 } from "./a2a-agent-message-bus.js";
 import type { A2AAgentMailboxEntry } from "./a2a-agent-message-mailbox.js";
 
-import { parseWorkBoardOriginSessionId } from "../shared/work-board-types.js";
+import { parseWorkBoardOriginSessionId, workBoardOriginSessionId } from "../shared/work-board-types.js";
 import { hasControlChars } from "../shared/display-safe-text.js";
 import {
   authorizationRequiredStateForOutput,
@@ -2097,6 +2097,24 @@ export class SubAgentRunner {
       kind: "subagent",
       workBoardRuns: true,
     });
+  }
+
+  /** Delete the stage sessions a deleted work-board item spawned, through the ordinary session delete. A task delete the user asked
+   * for removes that task's own records (uninstall, which keeps user data, is a different path). A stage still running is left for
+   * its run to settle; the rest are removed. Returns the deleted session ids. */
+  async deleteWorkBoardItemSessions(itemId: number): Promise<string[]> {
+    const sessions = this.deps.subAgentMemoryManager.sessions;
+    const deleted: string[] = [];
+    for (const { id } of sessions.listSessions({ kind: "subagent", originSessionId: workBoardOriginSessionId(itemId) })) {
+      if (this.getSessionActivity(id)?.running) continue;
+      try {
+        const removed = await sessions.tryTrackSessionDeletion(id, async () => { await sessions.deleteSession(id); return true; });
+        if (removed) deleted.push(id);
+      } catch (error) {
+        log.warn({ err: error }, "Work-board stage session could not be deleted");
+      }
+    }
+    return deleted;
   }
 
   /** List ordinary child conversations from the same store that records their origin. */

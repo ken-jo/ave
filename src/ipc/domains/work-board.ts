@@ -489,7 +489,13 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     const revision = hasExactly(target, ["revision"]) ? target.revision : undefined;
     if (typeof revision !== "string" || !PLAN_HASH_PATTERN.test(revision)) return { status: "invalid", itemId: id, reason: "work-item-changed" };
     const result = await workBoardStore.remove(id, revision);
-    if (result.status === "deleted") broadcastItemChanged(result.itemId, "removed");
+    if (result.status === "deleted") {
+      // The user's delete removes the task's own stage records too; the sidebar would otherwise keep rows that open nothing.
+      await deps.getSubAgentRunner?.()?.deleteWorkBoardItemSessions(result.itemId).catch((error: unknown) => {
+        log.warn({ err: error }, "Stage sessions of a deleted work item were kept");
+      });
+      broadcastItemChanged(result.itemId, "removed");
+    }
     return result;
   });
 

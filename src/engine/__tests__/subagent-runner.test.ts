@@ -3603,6 +3603,32 @@ describe("listWorkBoardRunSessions", () => {
       workBoardRuns: true,
     });
   });
+
+  // A deleted task's plan and execute stage sessions go with it; another task's stages and ordinary children stay.
+  it("deletes every stage session of a deleted work-board item and nothing else", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-subagent-item-delete-"));
+    try {
+      const memory = new MemoryManager({ aveDir: dir });
+      const registry = new ToolRegistry();
+      const runner = new SubAgentRunner({ parentDeps: buildLoopDeps(registry), toolRegistry: registry, subAgentMemoryManager: memory });
+      const ids = {
+        plan: "sub-7b46aba6-1083018d-1e38-49a4-85d4-95f7eeb1d0e4",
+        execute: "sub-7b46aba6-e8332da6-8c32-4d8f-9375-a34eac33be1c",
+        other: "sub-aaaaaaaa-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+        child: "sub-11111111-22222222-3333-4444-8555-666666666666",
+      };
+      const origin = { plan: "work-board:4", execute: "work-board:4", other: "work-board:5", child: "aaaaaaaa-1111-4111-8111-111111111111" };
+      for (const [key, id] of Object.entries(ids)) {
+        await memory.sessions.saveSession(id, [{ role: "user", content: key }] as never);
+        await memory.sessions.saveSessionMetadata(id, { sessionKind: "subagent", originSessionId: origin[key as keyof typeof origin] } as never);
+      }
+      expect((await runner.deleteWorkBoardItemSessions(4)).sort()).toEqual([ids.plan, ids.execute].sort());
+      expect(Object.values(ids).map((id) => memory.sessions.hasSessionTranscript(id))).toEqual([false, false, true, true]);
+      memory.sessions.closeSearchIndex();
+    } finally {
+      await cleanupTmpDir(dir);
+    }
+  });
 });
 
 describe("SubAgentRunner activity ordering", () => {

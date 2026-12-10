@@ -380,6 +380,24 @@ describe("listed row delete", () => {
   });
 });
 
+describe("listed row delete removes the row's stage sessions", () => {
+  it("deletes the deleted item's stage sessions, and none for a refused delete", async () => {
+    const store = new WorkBoardStore(join(root, "board.json"));
+    const created = await store.create({ title: "Export notes", projectRoot: workspace });
+    if (created.status !== "created") throw new Error("Create failed");
+    const deleteWorkBoardItemSessions = vi.fn(async (_itemId: number) => []);
+    registerWorkBoardHandlers({
+      workBoardStore: store, getMainWindow: () => null, getAppWindows: () => [],
+      getSubAgentRunner: () => ({ deleteWorkBoardItemSessions }),
+    } as unknown as IpcDeps);
+    const remove = registeredHandler(WORK_BOARD.remove);
+    await remove({}, created.itemId, { revision: "unknown" });
+    expect(deleteWorkBoardItemSessions).not.toHaveBeenCalled();
+    await expect(remove({}, created.itemId, { revision: created.item.mutationRevision })).resolves.toMatchObject({ status: "deleted" });
+    expect(deleteWorkBoardItemSessions).toHaveBeenCalledWith(created.itemId);
+  });
+});
+
 describe("invalid row delete", () => {
   it("deletes an entry that does not validate only as its invalid card names it, by its place and content, and only while the project it names is authorized", async () => {
     const path = join(root, "board.json");
