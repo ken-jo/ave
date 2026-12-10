@@ -994,6 +994,8 @@ export class ConversationLoop {
     if (this.activeSessionTransition !== null) {
       throw new Error("conversation-loop:session-transition-in-progress");
     }
+    // Every turn starter lands here: a turn on a deleted conversation would write it back.
+    if (this.holdsDeletedSession()) throw new Error("session-changed");
     if (this.projectWorkRevoked) {
       return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true };
     }

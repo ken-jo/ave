@@ -145,6 +145,8 @@ describe("ConversationLoop.resetAndResume", () => {
       await sessions.deleteSession(openId);
       loop.discardDeletedSession(openId);
       expect(loop.holdsDeletedSession()).toBe(true);
+      await expect(loop.runTurn("next")).rejects.toThrow("session-changed");
+      expect(existsSync(join(dir, "sessions", `${openId}.jsonl`))).toBe(false);
 
       expect(await loop.loadSession(otherId)).toBe(true);
       expect(loop.holdsDeletedSession()).toBe(false);
