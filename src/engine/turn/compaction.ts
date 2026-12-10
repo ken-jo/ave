@@ -360,7 +360,12 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         return {
           compacted: false,
           compactedAt: null,
-          summary: t("be_conversationLoop.manualCompactNoop"),
+          // NOOP means nothing lies outside the preserved recent tail (turn floor or token budget), not a message count.
+          summary: t("be_conversationLoop.manualCompactNoop", {
+            historyTokens: result.estimatedAfter.toLocaleString("en-US"),
+            turns: DEFAULT_PRESERVE_RECENT_TURNS,
+            keepTokens: preserveRecentTokens.toLocaleString("en-US"),
+          }),
           removedMessageCount: 0,
         };
       }

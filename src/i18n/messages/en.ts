@@ -865,7 +865,7 @@ export const en = {
   "be_conversationLoop.rateLimitCompactMessage": "The per-minute token limit (TPM) was reached and the conversation was automatically compacted.{waitText} will continue processing with the compacted context.",
   "be_conversationLoop.manualCompactNoProvider": "LLM provider not configured — cannot run compaction.",
   "be_conversationLoop.manualCompactAlreadyRunning": "Another compaction is already in progress.",
-  "be_conversationLoop.manualCompactNoop": "Compaction not needed: message count is already small enough.",
+  "be_conversationLoop.manualCompactNoop": "Compaction not needed: the conversation history (about {historyTokens} tokens) already fits in the recent context that compaction always keeps (the last {turns} turns or about {keepTokens} tokens).",
   "be_conversationLoop.manualCompactSummaryTruncated": "{count} messages partially truncated (LLM call skipped)",
   "be_conversationLoop.manualCompactSummaryForced": "{count} messages force-truncated (compact #{num})",
   "be_conversationLoop.manualCompactSummarySummarized": "{count} messages summarized (compact #{num})",

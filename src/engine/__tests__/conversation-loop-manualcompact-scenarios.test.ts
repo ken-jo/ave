@@ -83,7 +83,7 @@ describe("manualCompact — /compact deadlock guidance (M3 scenarios)", () => {
     }));
   });
 
-  it("M3-B: removedCount=0 returns generic 'not needed' message (both small-history and deadlock branches)", async () => {
+  it("M3-B: a NOOP states the token-based reason: the history already fits in the kept recent context", async () => {
     const small: GenericMessage[] = [
       { role: "user", content: "hi" },
       { role: "assistant", content: "hello" },
@@ -98,13 +98,19 @@ describe("manualCompact — /compact deadlock guidance (M3 scenarios)", () => {
       boundary: null,
       newHistory: small,
       removedCount: 0,
-      estimatedAfter: 0,
+      estimatedAfter: 1_234,
       truncatedCount: 0,
     });
 
     const result = await loop.manualCompact();
     expect(result.compacted).toBe(false);
-    expect(result.summary).toBe("컴팩트 불필요: 메시지 수가 충분히 적습니다.");
+    const args = vi.mocked(compactWithBoundary).mock.lastCall?.[0];
+    assert(args);
+    expect(result.summary).toBe(
+      `압축할 필요 없음: 대화 기록(약 1,234 토큰)이 압축해도 항상 남겨 두는 최근 범위` +
+        `(최근 ${args.preserveRecentTurns}턴 또는 약 ${args.preserveRecentTokens.toLocaleString("en-US")} 토큰) 안에 이미 들어갑니다.`,
+    );
+    expect(result.summary).not.toContain("메시지 수");
   });
 
   it("uses the provider-native projection for manual compact estimates", async () => {

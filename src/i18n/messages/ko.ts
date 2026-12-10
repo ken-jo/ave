@@ -867,7 +867,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.rateLimitCompactMessage": "분당 토큰 처리 한도(TPM)에 도달해 대화를 자동 압축했습니다.{waitText} 압축된 컨텍스트로 이어서 처리됩니다.",
   "be_conversationLoop.manualCompactNoProvider": "LLM provider 미구성 — 압축 실행 불가.",
   "be_conversationLoop.manualCompactAlreadyRunning": "이미 다른 압축이 진행 중입니다.",
-  "be_conversationLoop.manualCompactNoop": "컴팩트 불필요: 메시지 수가 충분히 적습니다.",
+  "be_conversationLoop.manualCompactNoop": "압축할 필요 없음: 대화 기록(약 {historyTokens} 토큰)이 압축해도 항상 남겨 두는 최근 범위(최근 {turns}턴 또는 약 {keepTokens} 토큰) 안에 이미 들어갑니다.",
   "be_conversationLoop.manualCompactSummaryTruncated": "{count}개 메시지 부분 절단됨 (LLM 호출 생략)",
   "be_conversationLoop.manualCompactSummaryForced": "{count}개 메시지 강제 절단됨 (compact #{num})",
   "be_conversationLoop.manualCompactSummarySummarized": "{count}개 메시지 요약됨 (compact #{num})",
