@@ -78,9 +78,8 @@ import {
 } from "../../main/subscription-runtime-service.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { isOwnerAwayAutoSkipMinutes } from "../../shared/owner-away-permission.js";
-import { readJudgeStoredModels, type StoredJudgeModelRef } from "../../permissions/permission-settings-store.js";
-import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
-import { systemSubagentCurrentRouteIdentity } from "../../engine/system-subagent-route.js";
+import { readJudgeStoredModels } from "../../permissions/permission-settings-store.js";
+import { selectedReviewerRouteState } from "../../permissions/judge/reviewer-route-identity.js";
 import { isProcessingDisplayLevel } from "../../shared/processing-display-level.js";
 import { mainWindowForContents, getPrimaryMainWindow } from "../../main/app-state.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
@@ -179,29 +178,8 @@ function activeLlmIdentity(
 ): string {
   const provider = llm.provider;
   const block = llm.vendors?.[provider];
-  const stored = readJudgeStoredModels();
-  const reviewerModel = stored.reviewer;
-  const catalog = judgeModelCatalogFrom({ ...llm, installedProviderPresets: installedProviderPresets ?? [] });
-  const offered = (ref: StoredJudgeModelRef) => catalog.optionsFor(ref.vendor, ref.route).includes(ref.model);
-  const routeState = (ref: StoredJudgeModelRef) => {
-    const preset = installedProviderPresets?.find((entry) => entry.providerId === ref.route?.marketplaceProviderPresetId);
-    return {
-      saved: ref.route ?? null,
-      current: systemSubagentCurrentRouteIdentity(llm, installedProviderPresets, ref.vendor, ref.route?.marketplaceProviderPresetId),
-      configuredModel: ref.vendor !== provider ? llm.vendors?.[ref.vendor]?.model ?? null : null,
-      presetPolicy: preset ? {
-        requiresApiKey: preset.requiresApiKey,
-        capabilities: preset.capabilities ?? null,
-        trust: preset.trust ?? null,
-      } : null,
-    };
-  };
   return JSON.stringify({
-    ...(reviewerModel ? { reviewerModelAvailable: offered(reviewerModel), reviewerRoute: routeState(reviewerModel) } : {}),
-    ...(stored.stages.some((stage) => stage !== null) ? {
-      stageModelsAvailable: stored.stages.map((stage) => stage === null ? null : offered(stage)),
-      stageModelRoutes: stored.stages.map((stage) => stage === null ? null : routeState(stage)),
-    } : {}),
+    ...selectedReviewerRouteState(llm, installedProviderPresets, readJudgeStoredModels()),
     provider,
     retiredProvider: llm.retiredProvider ?? null,
     marketplaceProviderPresetId:

@@ -1,5 +1,5 @@
 // The command table is the external allowlist: unknown ids, app-only rows and bad arguments are refused before any handler.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,14 @@ import { registeredWorkspaceRoots } from "../../permissions/workspace-authorized
 import { projectRootKey } from "../../shared/project-identity.js";
 import { APP_SETTING_KEYS } from "../../contract/app-commands.js";
 import { containsSecuritySettings } from "../../shared/security-settings.js";
+import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
+import { mergeLlmPatch } from "../../data/settings-normalization.js";
+import type { LLMSettings, LLMSettingsPatch } from "../../data/settings-store.js";
+import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
+import { selectedReviewerRouteState } from "../../permissions/judge/reviewer-route-identity.js";
+import { readJudgeStoredModels } from "../../permissions/permission-settings-store.js";
+import { canonicalStringify } from "../../shared/canonical-json.js";
+import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 
 const broadcastSettingsSnapshot = vi.fn(async () => undefined);
 const applySettingsPatchFromMain = vi.fn(async (_partial: unknown): Promise<unknown> => ({}));
@@ -302,7 +310,7 @@ describe("app command runner — settings", () => {
       appearance: { mode: "system", language: "en", zoomLevel: 0 },
       chat: { autoCompact: true, systemPrompt: "secret instructions" },
       features: { automaticSkillMemory: true, osToolSandbox: true },
-      llm: { provider: "anthropic", vendors: { anthropic: { model: "claude-x" } } },
+      llm: { provider: "claude", vendors: { claude: { model: "claude-x" } } },
       system: { localApiServer: true },
     };
     applySettingsPatchFromMain.mockReset();
@@ -315,14 +323,16 @@ describe("app command runner — settings", () => {
     return makeIpc({ settingsService: { get: (name: string) => sections[name] } });
   }
 
-  it("lists readable and writable keys; the model and provider are readable only", async () => {
+  it("lists readable and writable keys; the provider is readable only and the model writable under its condition", async () => {
     const api = createLocalApi({ ipc: settingsIpc(), conversationCommandPort, settings: settingsPort });
     const result = await api.run({ command: "settings.keys", origin: "cli" });
-    const data = (result as { data: { readable: string[]; writable: string[] } }).data;
-    expect(data.readable).toEqual(expect.arrayContaining(["appearance.mode", "llm.model", "features.automaticSkillMemory"]));
+    const data = (result as { data: { readable: string[]; writable: string[]; conditions: Record<string, string> } }).data;
+    expect(data.readable).toEqual(expect.arrayContaining(["appearance.mode", "llm.model", "llm.provider", "features.automaticSkillMemory"]));
     expect(data.writable).toContain("appearance.mode");
-    expect(data.writable).not.toContain("llm.model");
+    expect(data.writable).toContain("llm.model");
     expect(data.writable).not.toContain("llm.provider");
+    expect(Object.keys(data.conditions)).toEqual(["llm.model"]);
+    expect(data.conditions["llm.model"]).toMatch(/reviewer/);
   });
 
   it("never lists a security, permission, system or prompt setting", () => {
@@ -362,7 +372,7 @@ describe("app command runner — settings", () => {
       .toEqual({ ok: false, error: "invalid-args", message: "appearance.zoomLevel must be an integer from -8 to 8" });
     expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: { mode: "dark", extra: 1 } }, origin: "cli" }))
       .toMatchObject({ ok: false, error: "invalid-args" });
-    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: "other" }, origin: "cli" }))
+    expect(await api.run({ command: "settings.set", args: { key: "llm.provider", value: "openai" }, origin: "cli" }))
       .toEqual({ ok: false, error: "change-in-app", where: "Change it in Settings › Models in Ave." });
     for (const key of ["system.localApiServer", "features.osToolSandbox", "chat.systemPrompt", "permissions.mode", "appearance"]) {
       expect(await api.run({ command: "settings.set", args: { key, value: false }, origin: "cli" }), key)
@@ -384,6 +394,107 @@ describe("app command runner — settings", () => {
     applySettingsPatchFromMain.mockResolvedValueOnce({ ok: false, error: "invalid-input" });
     expect(await api.run({ command: "settings.set", args: { key: "appearance.language", value: "ko" }, origin: "cli" }))
       .toEqual({ ok: false, error: "invalid-input" });
+  });
+});
+
+describe("app command runner — chat model writes", () => {
+  // The real settings shapes and the real reviewer derivation; only the Settings pipeline is a stand-in, applying the llm
+  // merge the store applies.
+  function chatModelIpc(llmOverrides: Partial<LLMSettings> = {}) {
+    const sections: Record<string, unknown> = {
+      llm: { ...structuredClone(DEFAULT_SETTINGS.llm), provider: "claude", ...llmOverrides },
+      marketplace: structuredClone(DEFAULT_SETTINGS.marketplace),
+    };
+    applySettingsPatchFromMain.mockReset();
+    applySettingsPatchFromMain.mockImplementation(async (partial: unknown) => {
+      const llmPatch = (partial as { llm?: LLMSettingsPatch }).llm;
+      if (llmPatch) sections.llm = mergeLlmPatch(sections.llm as LLMSettings, llmPatch, []);
+      return {};
+    });
+    const ipc = makeIpc({ settingsService: { get: (name: string) => sections[name] } });
+    return { ipc, llm: () => sections.llm as LLMSettings };
+  }
+
+  function pinReviewer(model: string): string {
+    const path = join(process.env.AVE_HOME as string, "settings.json");
+    writeFileSync(path, JSON.stringify({ permissions: { judge: { model } } }), { mode: 0o600 });
+    return readFileSync(path, "utf8");
+  }
+
+  const offeredFor = (llm: LLMSettings, vendor: "claude" | "openai") =>
+    judgeModelCatalogFrom({ ...llm, installedProviderPresets: [] }).optionsFor(vendor);
+  const reviewerState = (llm: LLMSettings) => canonicalStringify(selectedReviewerRouteState(llm, [], readJudgeStoredModels()));
+
+  it("refuses while the chat model also runs the reviewer, and says why", async () => {
+    const { ipc, llm } = chatModelIpc();
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
+    const target = offeredFor(llm(), "claude").find((model) => model !== getLlmVendorSettings(llm().vendors, "claude").model) as string;
+    const result = await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" });
+    expect(result).toMatchObject({ ok: false, error: "change-in-app", where: "Change it in Settings › Models in Ave." });
+    expect(result.ok ? "" : result.message).toMatch(/also runs the permission reviewer.*Settings › Permissions/);
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
+  });
+
+  it("changes only the chat model while a separate reviewer model is selected, and the reviewer route stays the same", async () => {
+    const { ipc, llm } = chatModelIpc();
+    const reviewerModel = offeredFor(llm(), "openai")[0] as string;
+    const pinned = pinReviewer(`openai/${reviewerModel}`);
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
+    const target = offeredFor(llm(), "claude").find((model) => model !== getLlmVendorSettings(llm().vendors, "claude").model) as string;
+    const before = reviewerState(llm());
+
+    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" }))
+      .toEqual({ ok: true, data: { key: "llm.model", value: target } });
+    // Exactly the chat route's model: no provider, credential, endpoint or permission field rides along.
+    expect(applySettingsPatchFromMain.mock.calls.map(([partial]) => partial)).toEqual([{ llm: { vendors: { claude: { model: target } } } }]);
+    expect(getLlmVendorSettings(llm().vendors, "claude").model).toBe(target);
+    expect(reviewerState(llm())).toBe(before);
+    expect(JSON.parse(before)).toMatchObject({ reviewerModelAvailable: true });
+    expect(readFileSync(join(process.env.AVE_HOME as string, "settings.json"), "utf8")).toBe(pinned);
+  });
+
+  it("refuses a change that would also move a selected reviewer model", async () => {
+    // A reviewer model on the chat's own provider that the catalogue offers only because it is that provider's saved model:
+    // changing the chat model would drop it from the catalogue and leave the reviewer unavailable.
+    const { ipc, llm } = chatModelIpc({ vendors: { ...structuredClone(DEFAULT_SETTINGS.llm.vendors), claude: { ...getLlmVendorSettings(DEFAULT_SETTINGS.llm.vendors, "claude"), model: "claude-house-build" } } });
+    pinReviewer("claude/claude-house-build");
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
+    const target = offeredFor(llm(), "claude").find((model) => model !== "claude-house-build") as string;
+    const candidate = mergeLlmPatch(llm(), { vendors: { claude: { model: target } } }, []);
+    // The comparison the runner makes does differ here.
+    expect(reviewerState(candidate)).not.toBe(reviewerState(llm()));
+
+    const result = await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" });
+    expect(result).toMatchObject({ ok: false, error: "change-in-app" });
+    expect(result.ok ? "" : result.message).toMatch(/permission reviewer's model or route/);
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
+  });
+
+  it("accepts only a model the Models page offers for the current route", async () => {
+    const { ipc, llm } = chatModelIpc();
+    pinReviewer(`openai/${offeredFor(llm(), "openai")[0]}`);
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
+    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: "not-a-listed-model" }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "invalid-args" });
+    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: 4 }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "invalid-args" });
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
+  });
+
+  it("refuses while the chat runs on a subscription, or the settings cannot be read", async () => {
+    const subscription = chatModelIpc({ activeChatRuntime: { kind: "subscription", provider: "claude-code" } });
+    pinReviewer(`openai/${offeredFor(subscription.llm(), "openai")[0]}`);
+    const target = offeredFor(subscription.llm(), "claude")[0] as string;
+    let api = createLocalApi({ ipc: subscription.ipc, conversationCommandPort, settings: settingsPort });
+    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "change-in-app", message: expect.stringMatching(/subscription/) });
+
+    const unreadable = chatModelIpc();
+    writeFileSync(join(process.env.AVE_HOME as string, "settings.json"), "{ not json", { mode: 0o600 });
+    api = createLocalApi({ ipc: unreadable.ipc, conversationCommandPort, settings: settingsPort });
+    expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "change-in-app", message: expect.stringMatching(/could not be read/) });
+    expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
   });
 });
 

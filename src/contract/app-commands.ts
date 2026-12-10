@@ -318,8 +318,14 @@ export interface AppSettingKey {
   readonly values: string;
   /** Present only on writable keys. */
   readonly valid?: (value: unknown) => boolean;
-  /** For read-only keys: where in Ave the user changes it. */
+  /** Where in Ave the user changes it: the reply for a read-only key, or for a conditional key whose condition fails. */
   readonly where?: string;
+  /**
+   * A writable key that is writable only while its condition holds. `reviewer-pinned`: the chat model also runs the permission
+   * reviewer unless a separate reviewer model is selected, so the write is accepted only while one is, and only when it leaves
+   * that reviewer's model and route exactly as they were.
+   */
+  readonly condition?: { readonly kind: "reviewer-pinned"; readonly summary: string };
 }
 
 const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
@@ -336,10 +342,18 @@ export const APP_SETTING_KEYS: readonly AppSettingKey[] = [
   { key: "chat.autoCompact", section: "chat", field: "autoCompact", summary: "Compact long conversations automatically.", values: "`true` or `false`", valid: isBoolean },
   { key: "features.automaticSkillMemory", section: "features", field: "automaticSkillMemory", summary: "Improve skill memory automatically from your own input.", values: "`true` or `false`", valid: isBoolean },
   { key: "features.idleMemoryConsolidation", section: "features", field: "idleMemoryConsolidation", summary: "Tidy memory while Ave is idle.", values: "`true` or `false`", valid: isBoolean },
-  // The chat model also runs the permission reviewer unless one is chosen for it, so changing it can change what reviews
-  // the agent's actions: readable here, changed only in Settings.
+  // Choosing a provider also chooses which credential and route the chat uses, and whether that provider is connected is known
+  // only to Settings › Models: readable here, changed only there.
   { key: "llm.provider", section: "llm", field: "provider", summary: "The provider the chat uses.", values: "a provider id", where: "Change it in Settings › Models in Ave." },
-  { key: "llm.model", section: "llm", field: "model", summary: "The model the chat uses on that provider.", values: "a model id", where: "Change it in Settings › Models in Ave." },
+  {
+    key: "llm.model", section: "llm", field: "model", summary: "The model the chat uses on its current provider.",
+    values: "a model Settings › Models offers for the current provider", valid: (value) => typeof value === "string" && value.trim() === value && value !== "",
+    where: "Change it in Settings › Models in Ave.",
+    condition: {
+      kind: "reviewer-pinned",
+      summary: "Only while a separate permission reviewer model is selected in Settings › Permissions, and only to a model that leaves that reviewer unchanged.",
+    },
+  },
 ];
 
 export function findAppSettingKey(key: string): AppSettingKey | undefined {

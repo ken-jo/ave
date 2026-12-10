@@ -21,7 +21,12 @@ import { broadcastToAppWindows } from "../ipc/window-fanout.js";
 import { t } from "../i18n/index.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
-import { PermissionSettingsUnreadableError } from "../permissions/permission-settings-store.js";
+import { PermissionSettingsUnreadableError, readJudgeStoredModels } from "../permissions/permission-settings-store.js";
+import { judgeModelCatalogFrom } from "../permissions/judge/judge-model-catalog.js";
+import { selectedReviewerRouteState, type StoredJudgeModels } from "../permissions/judge/reviewer-route-identity.js";
+import { mergeLlmPatch } from "../data/settings-normalization.js";
+import { canonicalStringify } from "../shared/canonical-json.js";
+import { activeLlmRouteModel } from "../shared/llm-vendor-defaults.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
@@ -253,7 +258,8 @@ const OTHER_SETTINGS_WHERE = "Only the keys `settings keys` lists can be read or
 function readSetting(ipc: IpcDeps, entry: AppSettingKey): unknown {
   if (entry.section === "llm") {
     const llm = ipc.settingsService.get("llm");
-    return entry.field === "provider" ? llm.provider : llm.vendors?.[llm.provider]?.model;
+    // The model of the route the chat is on: a marketplace preset keeps its own model apart from the vendor's.
+    return entry.field === "provider" ? llm.provider : activeLlmRouteModel(llm);
   }
   const section = ipc.settingsService.get(entry.section) as unknown as Record<string, unknown> | undefined;
   return section?.[entry.field];
@@ -263,6 +269,52 @@ function readSettings(ipc: IpcDeps, key: string | undefined): AppCommandResult {
   const entries = key === undefined ? APP_SETTING_KEYS : [findAppSettingKey(key)].filter((entry) => entry !== undefined);
   if (entries.length === 0) return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, where: OTHER_SETTINGS_WHERE };
   return { ok: true, data: { settings: Object.fromEntries(entries.map((entry) => [entry.key, readSetting(ipc, entry)])) } };
+}
+
+function chatModelRefusal(entry: AppSettingKey, message: string): AppCommandResult {
+  return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, ...(entry.where ? { where: entry.where } : {}), message };
+}
+
+/**
+ * The chat-model patch the Settings pipeline would get, or why it may not be sent from outside. The chat model also runs the
+ * permission reviewer unless a separate reviewer model is selected, so the write is admitted only while one is, and only when
+ * the reviewer's model and route (as the pipeline itself derives them for its re-wire check) are the same before and after.
+ * The value must be one of the models the Models page offers for the current route; nothing about credentials or endpoints
+ * is in the patch.
+ */
+function chatModelPatch(ipc: IpcDeps, entry: AppSettingKey, model: string): { ok: true; partial: unknown } | { ok: false; result: AppCommandResult } {
+  const refuse = (message: string) => ({ ok: false as const, result: chatModelRefusal(entry, message) });
+  const llm = ipc.settingsService.get("llm");
+  const presets = ipc.settingsService.get("marketplace")?.installedProviderPresets ?? [];
+  if (llm.activeChatRuntime?.kind === "subscription") return refuse("The chat runs on a subscription; its model is chosen in Ave.");
+  if (llm.retiredProvider) return refuse("The chat's provider is retired; choose a replacement in Ave.");
+  if (llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId) {
+    return refuse("The chat runs on a marketplace provider, whose model is chosen in Ave.");
+  }
+  let stored: StoredJudgeModels;
+  try {
+    stored = readJudgeStoredModels();
+  } catch {
+    return refuse("The permission settings could not be read, so whether the change would move the permission reviewer is unknown.");
+  }
+  if (!stored.reviewer) {
+    return refuse("The chat model also runs the permission reviewer. Select a separate reviewer model in Settings › Permissions to change the chat model from outside.");
+  }
+  const before = selectedReviewerRouteState(llm, presets, stored);
+  if (before.reviewerModelAvailable !== true) return refuse("The selected permission reviewer model is not available; fix it in Settings › Permissions first.");
+  const offered = judgeModelCatalogFrom({ ...llm, installedProviderPresets: presets }).optionsFor(llm.provider);
+  if (!offered.includes(model)) {
+    return {
+      ok: false,
+      result: { ok: false, error: APP_COMMAND_INVALID_ARGS, message: `llm.model must be one of the models offered for ${llm.provider}: ${offered.join(", ")}` },
+    };
+  }
+  const partial = { vendors: { [llm.provider]: { model } } };
+  const after = selectedReviewerRouteState(mergeLlmPatch(llm, partial, presets), presets, stored);
+  if (canonicalStringify(before) !== canonicalStringify(after)) {
+    return refuse("This change would also change the permission reviewer's model or route, so it is made only in Ave.");
+  }
+  return { ok: true, partial: { llm: partial } };
 }
 
 /**
@@ -278,7 +330,13 @@ async function writeSetting({ ipc, settings }: RouteContext, key: string, value:
   if (!settings) {
     return { ok: false, error: "unavailable", message: "Settings can be changed from outside only while Ave runs with its window." };
   }
-  const result = await settings.applyPatch({ [entry.section]: { [entry.field]: value } });
+  let partial: unknown = { [entry.section]: { [entry.field]: value } };
+  if (entry.condition?.kind === "reviewer-pinned") {
+    const admitted = chatModelPatch(ipc, entry, value as string);
+    if (!admitted.ok) return admitted.result;
+    partial = admitted.partial;
+  }
+  const result = await settings.applyPatch(partial);
   if (typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === false) {
     const refusal = result as { error?: unknown; message?: unknown };
     return {
@@ -324,6 +382,7 @@ const ROUTES: Record<RoutedId, Route> = {
     data: {
       readable: APP_SETTING_KEYS.map((entry) => entry.key),
       writable: APP_SETTING_KEYS.filter((entry) => entry.valid).map((entry) => entry.key),
+      conditions: Object.fromEntries(APP_SETTING_KEYS.flatMap((entry) => entry.condition ? [[entry.key, entry.condition.summary]] : [])),
     },
   }),
   "settings.get": async (args, { ipc }) => readSettings(ipc, args.key as string | undefined),
