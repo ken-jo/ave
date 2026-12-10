@@ -1,0 +1,52 @@
+// The real dependencies of the `ave` command install. Built only when Settings asks; the registry binding is imported only here,
+// only on Windows, and only at that moment.
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, win32 } from "node:path";
+import type { CliCommandDeps, CliCommandFs } from "./cli-command-install.js";
+import { mainDir } from "./main-paths.js";
+
+const nodeFs: CliCommandFs = {
+  readText(path) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  },
+  writeText(path, text, mode) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, { mode });
+    chmodSync(path, mode);
+  },
+  remove(path) {
+    rmSync(path, { force: true });
+  },
+};
+
+function expandEnvironment(value: string): string {
+  return value.replace(/%([^%]+)%/gu, (match, name: string) => process.env[name] ?? match);
+}
+
+function shimDir(): string {
+  if (process.platform === "win32") return process.env.LOCALAPPDATA ? win32.join(process.env.LOCALAPPDATA, "Ave", "bin") : "";
+  if (process.platform === "darwin") return join(homedir(), ".local", "bin");
+  return "";
+}
+
+export async function desktopCliCommandDeps(): Promise<CliCommandDeps> {
+  const userPath = process.platform === "win32"
+    ? (await import("./windows-user-path.js")).createWindowsUserPathStore()
+    : undefined;
+  return {
+    platform: process.platform,
+    execPath: process.execPath,
+    cliEntryPath: join(mainDir, "ave-cli.js"),
+    shimDir: shimDir(),
+    fs: nodeFs,
+    userPath,
+    expand: expandEnvironment,
+    pathEnv: process.env.PATH ?? "",
+  };
+}

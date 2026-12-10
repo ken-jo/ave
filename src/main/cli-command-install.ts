@@ -3,6 +3,7 @@
 // State is probed on every call, never stored. Uninstalling the app leaves both in place, so Settings says to remove first.
 import { posix, win32 } from "node:path";
 import { isOwnedCliShim, macCliShim, windowsCliShim } from "./cli-command-shim.js";
+import type { CliCommandResult, CliCommandStatus } from "../shared/cli-command.js";
 import { applyUserPathChange, planUserPathAdd, planUserPathRemove, type UserPathStore } from "./user-path.js";
 
 export interface CliCommandFs {
@@ -24,20 +25,6 @@ export interface CliCommandDeps {
   /** The PATH this process sees; macOS only. */
   readonly pathEnv: string;
 }
-
-export type CliCommandState = "installed" | "not-installed" | "not-on-path" | "stale" | "occupied" | "unsupported";
-
-export interface CliCommandStatus {
-  readonly state: CliCommandState;
-  readonly location: string;
-  readonly pathLine?: string;
-}
-
-export type CliCommandError = "unsupported" | "occupied" | "read-failed" | "write-failed" | "too-long" | "shim-failed";
-
-export type CliCommandResult =
-  | { ok: true; broadcast: boolean; status: CliCommandStatus }
-  | { ok: false; error: CliCommandError; status: CliCommandStatus };
 
 const MAC_PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"';
 

@@ -322,6 +322,13 @@ export const CHANNELS = {
     // Main → renderer only. Carries no data; consumers pull a fresh safe snapshot.
     changed: "ave:telegram-connection:changed",
   },
+  // Local-owner-only install of the `ave` command (a shim plus the user PATH). INTERNAL: it writes outside the app home, so only
+  // a click in the app window may drive it; no Local API, CLI, MCP or tailnet caller can.
+  cliCommand: {
+    status: "ave:cli-command:status",
+    install: "ave:cli-command:install",
+    remove: "ave:cli-command:remove",
+  },
   // Local-owner-only arming of the desk-armed away answerer. INTERNAL for the
   // same reasons as the two above, and additionally because arming is the one
   // gesture that lets an approval be answered while nobody is watching: it is a
@@ -988,6 +995,9 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.telegramConnection.revokePairing]: "required",
   [CHANNELS.telegramConnection.approveCurrentConversation]: "required",
   [CHANNELS.telegramConnection.revokeApproval]: "required",
+  // Installing or removing the `ave` command changes the user PATH: same rule.
+  [CHANNELS.cliCommand.install]: "required",
+  [CHANNELS.cliCommand.remove]: "required",
   // Steering or stopping a running work-board execution is the local user's
   // own action (permission-decision-tree.md S→T): a consumed keyboard gesture,
   // refused without one rather than downgraded to another principal.
