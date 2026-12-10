@@ -61,6 +61,15 @@ export interface SavedChatHistory {
   preambleChars?: number;
 }
 
+export type ChatNewReply = { ok: true } | {
+  ok: false;
+  error: RefusedChatHistory["error"] | "invalid-chat-new-options" | "project-not-allowed" | "streaming-active" | "queue-not-empty";
+};
+
+export function isChatNewResetUnavailable(error: Extract<ChatNewReply, { ok: false }>["error"]): boolean {
+  return error === "streaming-active" || error === "queue-not-empty";
+}
+
 /** Keep the primary window resume target when New Chat automatically selects its tile. */
 export interface ChatNewOptions {
   preserveResumeTarget: boolean;

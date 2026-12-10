@@ -15,7 +15,7 @@ import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js
 import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
 import type { Attachment } from "../types/attachments.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
-import { getRefusedDrafts, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
+import { getRefusedDrafts, hasPendingQueueDraft, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
 import { augmentFileReferenceMarkers } from "../utils/compose.js";
 import type { ComposerSendOptions } from "./use-send-message.js";
 import { matchesShortcut } from "./use-shortcuts.js";
@@ -83,6 +83,8 @@ export function useConversationInput({
   const [snapshot, setState] = useState<ConversationInputState>();
   const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
   const stateRef = useRef<ConversationInputState>(undefined);
+  const acceptedQueueRevision = useRef(0);
+  const renderedQueueRevision = useRef(0);
   const attachmentRef = useRef<{ sessionId: string }>(null);
   const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
   const [notice, setNotice] = useState<string | { draft: typeof draftRef.current }>();
@@ -121,6 +123,8 @@ export function useConversationInput({
     const attachment = { sessionId: currentSessionId };
     attachmentRef.current = attachment;
     stateRef.current = undefined;
+    acceptedQueueRevision.current = 0;
+    renderedQueueRevision.current = 0;
     setState(undefined);
     setNotice(undefined);
     const apply = (next: ConversationInputState) => {
@@ -136,6 +140,8 @@ export function useConversationInput({
       unsubscribe?.();
     };
   }, [currentSessionId, command, subscribe]);
+
+  useLayoutEffect(() => { renderedQueueRevision.current = state?.revision ?? 0; }, [state]);
 
   const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onRefusal?: (error: string) => boolean) => {
     if (mutation.kind !== "clear" && isSubmitLocked?.()) return false;
@@ -154,6 +160,9 @@ export function useConversationInput({
       if (!sameAttachment && !(mutation.kind === "add" && mutation.mode === "queue")) return false;
       if (!reply.ok) return refuse(reply.error);
       if (!sameAttachment || reply.sessionId !== attachment?.sessionId) return true;
+      if (mutation.kind === "add") {
+        acceptedQueueRevision.current = Math.max(acceptedQueueRevision.current, reply.revision);
+      }
       if (reply.revision > (stateRef.current?.revision ?? 0)) {
         stateRef.current = reply;
         setState(reply);
@@ -198,7 +207,13 @@ export function useConversationInput({
   }, []);
   const streaming = state?.running === true;
   const held = state?.held === true;
-  const getQueueSize = useCallback(() => stateRef.current?.snapshot.rows.length ?? 0, []);
+  const hasUnsentQueueInput = useCallback(() => {
+    const sessionId = draftRef.current.currentSessionId;
+    return Boolean(stateRef.current?.snapshot.rows.length)
+      || hasPendingQueueDraft(sessionId)
+      || acceptedQueueRevision.current > renderedQueueRevision.current
+      || getRefusedDrafts(sessionId).length > 0;
+  }, []);
   const isSubmitBlocked = useCallback(() => isSubmitLocked?.() || chatSubmitBlocked || stateRef.current?.held === true, [chatSubmitBlocked, isSubmitLocked]);
 
   const clearSubmittedDraft = useCallback((submitted: typeof draftRef.current, clearAttachments = false) => {
@@ -391,7 +406,7 @@ export function useConversationInput({
 
   return {
     store,
-    getQueueSize,
+    hasUnsentQueueInput,
     hasQueueSelection: rows.some(row => row.selected),
     streaming,
     held,

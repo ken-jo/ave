@@ -1,4 +1,4 @@
-import type { LiveChatHistory } from "../../../shared/chat-history-types.js";
+import { isChatNewResetUnavailable, type LiveChatHistory } from "../../../shared/chat-history-types.js";
 import type { ChatMessageRevealRequest } from "../hooks/use-chat-scroll.js";
 import type { SideChatOpenRequest } from "./SideChatView.js";
 import type { RewindMode } from "../../../shared/code-rewind.js";
@@ -383,7 +383,7 @@ export function ChatGroupSession({
   }), [tileNoticePersistent, tileNoticeVisible, tileNoticePending, removeTileNotice]);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
-  const queueSizeReader = useRef<(() => number) | null>(null);
+  const unsentQueueInputReader = useRef<(() => boolean) | null>(null);
   const pendingAttachments = useRef(0);
   const attachmentNCounter = useRef(0);
 
@@ -732,7 +732,7 @@ export function ChatGroupSession({
   }, [sessionChangePending]);
   const hasActiveComposition = useCallback(() => composerRef.current?.isComposing?.() ?? false, []);
   const hasUnsentInput = useCallback(() => pendingAttachments.current > 0 || attachmentsRef.current.length > 0
-    || (queueSizeReader.current?.() ?? 0) > 0 || hasActiveComposition() || !isComposerDraftEmpty(composerDraftRef.current),
+    || unsentQueueInputReader.current?.() === true || hasActiveComposition() || !isComposerDraftEmpty(composerDraftRef.current),
   [attachmentsRef, composerDraftRef, hasActiveComposition]);
   const startNewChat = useCallback(
     async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, options?: NewChatOptions) => {
@@ -834,7 +834,7 @@ export function ChatGroupSession({
             return false;
           }
           if (!created.ok) {
-            if (created.error === "streaming-active" && options?.onUnavailable) options.onUnavailable();
+            if (isChatNewResetUnavailable(created.error) && options?.onUnavailable) options.onUnavailable();
             else refused(created.error);
             return false;
           }
@@ -1217,7 +1217,7 @@ export function ChatGroupSession({
         isInputLocked={isInputLocked}
         isSubmitLocked={isSubmitLocked}
         acceptsPendingDraft={acceptsPendingDraft}
-        queueSizeReader={queueSizeReader}
+        unsentQueueInputReader={unsentQueueInputReader}
         newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) } : undefined)}
         composerRef={composerRef}
         trackStaging={trackStaging}

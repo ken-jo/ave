@@ -15,7 +15,7 @@ import type {
   ContinueAuthority,
   UserKeyboardIntentSnapshot,
 } from "../shared/chat-origin.js";
-import type { LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
+import type { ChatNewOptions, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../shared/subagent-transcript.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
@@ -85,7 +85,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     inputOrigin: "user-keyboard",
     userActivation: consumeUserKeyboardIntent(userIntent),
   }),
-  chatNew: async (project?: { projectRoot?: string; projectName?: string }, options?: import("../shared/chat-history-types.js").ChatNewOptions) =>
+  chatNew: async (project?: { projectRoot?: string; projectName?: string }, options?: ChatNewOptions): Promise<ChatNewReply> =>
     options === undefined ? ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId)
       : ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId, options),
   chatSessions: async (opts?: SessionListQuery) =>

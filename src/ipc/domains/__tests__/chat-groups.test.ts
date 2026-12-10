@@ -41,6 +41,7 @@ vi.mock("../../../memory/code-checkpoints.js", async (importOriginal) => {
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 
 vi.mock("electron", () => ({
+  dialog: { showMessageBox: vi.fn(async () => ({ response: 1 })) },
   ipcMain: {
     handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => {
       handlers.set(channel, fn);
@@ -89,6 +90,7 @@ vi.mock("../../../engine/conversation-surface-runtime.js", async (importOriginal
 });
 
 type FakeLoop = {
+  deps: Pick<ConversationLoop["deps"], "sessionHeldElsewhere">;
   id: string;
   sessionId: string;
   hasProvider: ReturnType<typeof vi.fn>;
@@ -127,6 +129,7 @@ function fakeLoop(id: string, seed: unknown[] = []): FakeLoop {
   let transitioning = false;
   let sessionEpoch = 0;
   const loop: FakeLoop = {
+    deps: {},
     id,
     sessionId: sessionUuid(`session-of-${id}`),
     hasProvider: vi.fn(() => id !== MAIN_CHAT_GROUP_ID),
@@ -230,6 +233,8 @@ async function registerWithGroups(
       saveSession: vi.fn(async () => undefined),
       pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),
       listSessions: vi.fn(() => []),
+      tryTrackSessionDeletion: (_id: string, remove: () => Promise<unknown>) => remove(),
+      deleteSession: vi.fn(async () => undefined),
     },
   };
   const goalDisk = new Map<string, SessionGoal | null>();
@@ -826,6 +831,75 @@ describe("ave:chat:* with chat groups", () => {
     await invoke(CHANNELS.chat.groupRelease, "group-5");
     for (const handler of events["did-navigate"] ?? []) handler();
     await expect(invoke(CHANNELS.chat.new, undefined, "group-2")).resolves.toEqual({ ok: true });
+  });
+
+  it.each([false, true])("refuses New Chat and preserves an accepted host queue row (paused: %s)", async (paused) => {
+    const { invoke, main } = await registerWithGroups();
+    const id = MAIN_CHAT_GROUP_ID;
+    let epoch = 0;
+    vi.spyOn(main, "getSessionEpoch").mockImplementation(() => epoch);
+    main.newConversation.mockImplementationOnce(async () => { epoch++; });
+    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    const initial = snapshot();
+    if (!initial.ok) throw new Error("Missing queue snapshot");
+    const text = "Accepted before renderer feedback";
+    const queued = invoke(CHANNELS.chat.queueInput, {
+      kind: "add", mode: "queue", generation: initial.snapshot.generation, text,
+    }, id);
+    expect(queued).toMatchObject({ ok: true, snapshot: { rows: [{ text }] } });
+
+    if (paused) {
+      const running = vi.spyOn(main, "hasActiveTurn").mockReturnValue(true);
+      await invoke(CHANNELS.chat.abort, id);
+      running.mockReturnValue(false);
+      expect(snapshot()).toMatchObject({ ok: true, snapshot: { paused: true } });
+    }
+
+    const result = await invoke(CHANNELS.chat.new, undefined, id);
+
+    expect(snapshot()).toMatchObject({ ok: true, snapshot: { paused, rows: [{ text }] } });
+    expect(result).toEqual({ ok: false, error: "queue-not-empty" });
+    expect(main.newConversation).not.toHaveBeenCalled();
+  });
+
+  it("retires the deleted conversation queue before repairing the tile", async () => {
+    const { invoke, main, memoryManager } = await registerWithGroups();
+    const id = MAIN_CHAT_GROUP_ID;
+    const snapshot = invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    if (!snapshot.ok) throw new Error("Missing queue snapshot");
+    const add = { kind: "add", mode: "queue", generation: snapshot.snapshot.generation, text: "Draft in the deleted conversation" };
+    expect(invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({ ok: true, snapshot: { rows: [{ text: add.text }] } });
+    memoryManager.sessions.deleteSession.mockRejectedValueOnce(new Error("Unable to delete"));
+    const remove = () => invoke(CHANNELS.chat.sessionDelete, { sessionId: main.getSessionId() });
+
+    await expect(remove()).resolves.toEqual({ ok: false, error: "session-delete-failed" });
+    expect(memoryManager.sessions.deleteSession).toHaveBeenCalledOnce();
+    await expect(invoke(CHANNELS.chat.new, undefined, id)).resolves.toEqual({ ok: false, error: "queue-not-empty" });
+
+    await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: true });
+    expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
+    await expect(invoke(CHANNELS.chat.new, undefined, id)).resolves.toEqual({ ok: true });
+  });
+
+  it("refuses queued drafts while a New Chat reset owns admission", async () => {
+    const { invoke, main } = await registerWithGroups();
+    const id = MAIN_CHAT_GROUP_ID;
+    const snapshot = invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    if (!snapshot.ok) throw new Error("Missing queue snapshot");
+    const reset = deferred<void>();
+    const entered = deferred<void>();
+    main.newConversation.mockImplementationOnce(() => { entered.resolve(); return reset.promise; });
+
+    const launch = invoke(CHANNELS.chat.new, undefined, id);
+    await entered.promise;
+    try {
+      expect(invoke(CHANNELS.chat.queueInput, {
+        kind: "add", mode: "queue", generation: snapshot.snapshot.generation, text: "Keep this draft recoverable",
+      }, id)).toEqual({ ok: false, error: "session-changed" });
+    } finally {
+      reset.resolve();
+      await launch;
+    }
   });
 
   it.each([MAIN_CHAT_GROUP_ID, "group-2"])("retires the %s queue when the renderer document is replaced", async (id) => {

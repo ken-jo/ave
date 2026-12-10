@@ -1,5 +1,5 @@
 import { isSecondaryMainWindow } from "./utils/main-window-role.js";
-import { isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
+import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -421,6 +421,12 @@ export function App() {
     cancel: () => void;
   };
   const newChatRequestRef = useRef<NewChatRequest | null>(null);
+  const canLaunchNewChat = useCallback(() => {
+    const pending = newChatRequestRef.current;
+    if (!pending) return true;
+    pending.allowLauncherFocus();
+    return false;
+  }, []);
   const [newChatDeparture, setNewChatDeparture] = useState<NewChatRequest | null>(null);
   const isNewChatDepartureLocked = useCallback((id: string) => newChatRequestRef.current?.sourceId === id, []);
   useLayoutEffect(() => {
@@ -1814,11 +1820,7 @@ export function App() {
   }, [chatGroups.groups, dismissNewChatNotice, isNewChatGroupBusy, newChatNotice]);
 
   const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
-    const pending = newChatRequestRef.current;
-    if (pending) {
-      pending.allowLauncherFocus();
-      return false;
-    }
+    if (!canLaunchNewChat()) return false;
     const groups = chatGroupsRef.current;
     const sourceId = groups.focusedId;
     const sourceContent = groups.contentById[sourceId];
@@ -1840,7 +1842,7 @@ export function App() {
       const active = document.activeElement;
       return active === focusOwner || active === document.body || active === launcherFocus
         // Pointer focus can reach a launcher before its click dispatches.
-        || active?.hasAttribute("data-new-chat-launcher") === true;
+        || Boolean(active?.closest("[data-new-chat-launcher]"));
     };
     const isCurrent = () => newChatRequestRef.current === request && request.ownsPane();
     const settle = (restoreFocus = false) => {
@@ -1961,7 +1963,7 @@ export function App() {
           : await groupApi.chatNew(projectPayload);
         if (!isCurrent()) return false;
         if (!created.ok) {
-          if (created.error === "chat-group-limit-reached" || (retainedPrimary && created.error === "streaming-active")) return "capacity";
+          if (created.error === "chat-group-limit-reached" || (retainedPrimary && isChatNewResetUnavailable(created.error))) return "capacity";
           showRefusal(created.error);
           return false;
         }
@@ -2011,7 +2013,7 @@ export function App() {
       if (!destination) settle(true);
     }
   }, [
-    activeProject, api, chatGroupSessions, defaultWorkspaceProject, followProject, isNewChatGroupBusy, refreshSessions,
+    activeProject, api, canLaunchNewChat, chatGroupSessions, defaultWorkspaceProject, followProject, isNewChatGroupBusy, refreshSessions,
     releaseChatGroupLoop, resolveKnownProject, statusPushToast, t,
   ]);
   handleNewChatRef.current = handleNewChat;
@@ -2851,6 +2853,7 @@ export function App() {
                 onSelectAllProjects={projectSelection.selectAll}
                 onProjectAdded={handleProjectAdded}
                 onLaunch={launchInProject}
+                canLaunchNewChat={canLaunchNewChat}
                 projectListUnavailable={projectListFailed}
                 onNewChatForProject={onNewChatForProject}
                 onRefreshProjects={refreshWorkspaceProjects}

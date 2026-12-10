@@ -1368,7 +1368,7 @@ describe("ChatView", () => {
     await act(async () => { held.resolve({ ok: true }); });
   });
 
-  it("uses a fresh group when main reports a turn the focused tile has yet to see", async () => {
+  it.each(["streaming-active", "queue-not-empty"])("uses a fresh group when the focused tile reset refuses with %s", async (error) => {
     const sourceId = "live-primary-before-new-chat";
     const history = deferred<{ sessionId: string; messages: Array<{ index: number; role: string; content: string }> }>();
     const { container, api } = await renderApp({
@@ -1388,7 +1388,7 @@ describe("ChatView", () => {
     const freshGroup = api.chatGroup("group-2");
     freshGroup.chatGetHistory.mockResolvedValue({ sessionId: "session-group-2", messages: [] });
     freshGroup.chatNew.mockResolvedValue({ ok: true });
-    api.chatNew.mockResolvedValueOnce({ ok: false, error: "streaming-active" });
+    api.chatNew.mockResolvedValueOnce({ ok: false, error });
 
     await act(async () => { fireEvent.click(launcher); });
 
@@ -1400,6 +1400,168 @@ describe("ChatView", () => {
     await act(async () => { fireEvent.click(fresh.getByTestId("composer-send-button")); });
     expect(freshGroup.chatSend.mock.lastCall?.[5]).toMatchObject({ expectedSessionId: "session-group-2" });
   });
+
+  it("keeps the source session when queue submission feedback is delayed", async () => {
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
+    const app = within(container);
+    const source = within(app.getByTestId("pane-cell:main"));
+    const input = source.getByTestId(TEST_IDS.composerTextarea);
+    await waitFor(() => expect(input).toBeEnabled());
+    const pending = deferred<void>();
+    const submit = api.chatQueueInput.getMockImplementation();
+    if (!submit) throw new Error("Missing host queue fixture");
+    api.chatQueueInput.mockImplementation(async (command) => {
+      if (command.kind === "add") await pending.promise;
+      return submit(command);
+    });
+    const fresh = api.chatGroup("group-2");
+    fresh.chatGetHistory.mockResolvedValue({ sessionId: "fresh-beside-queued-source", messages: [] });
+    fresh.chatNew.mockResolvedValue({ ok: true });
+
+    await act(async () => { emitChatQueueRunning("main", true); });
+    fireEvent.change(input, { target: { value: "Unacknowledged queued draft" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", altKey: true });
+    expect(input).toHaveValue("");
+    expect(api.chatQueueInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "add" }), undefined);
+    await act(async () => { emitChatQueueRunning("main", false); });
+    expect(source.queryByTestId("message-queue-row-text")).toBeNull();
+    try {
+      await act(async () => { fireEvent.click(app.getByTestId("sidebar-new-chat")); });
+      expect(api.chatNew).not.toHaveBeenCalled();
+      expect(fresh.chatNew).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => { pending.resolve(); });
+    }
+    expect(await source.findByText("Unacknowledged queued draft")).toBeInTheDocument();
+  });
+
+  it.each(["verified", "refused"])("settles an All Projects launch that is %s after a repeat", async (outcome) => {
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      settings: { ...MOCK_DEFAULT_SETTINGS, system: { closeBehavior: "hide-to-tray", projectSelection: { kind: "all" } } },
+      workspaceRoots: [{ path: "/ws", isDefault: true }, { path: "/proj-b", isDefault: false }],
+    });
+    const app = within(container);
+    const body = within(document.body);
+    const input = within(app.getByTestId("pane-cell:main")).getByTestId(TEST_IDS.composerTextarea);
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: "Existing draft" } });
+    const verification = deferred<{ sessionId: string; messages: [] }>();
+    const allocation = deferred<{ ok: false; error: string }>();
+    const group = api.chatGroup("group-2");
+    if (outcome === "verified") {
+      group.chatNew.mockResolvedValue({ ok: true });
+      group.chatGetHistory.mockReturnValueOnce(verification.promise);
+    } else {
+      group.chatNew.mockReturnValueOnce(allocation.promise);
+    }
+    const user = userEvent.setup();
+    const launcher = app.getByTestId("sidebar-new-chat");
+    await user.click(launcher);
+    await user.click(await body.findByTestId("project-picker-project-proj-b"));
+    expect(input).toHaveAttribute("readonly");
+    await waitFor(() => expect(body.queryByTestId("project-picker")).toBeNull());
+    await user.click(launcher);
+    expect.soft(body.queryByTestId("project-picker")).toBeNull();
+
+    if (outcome === "verified") {
+      await act(async () => { verification.resolve({ sessionId: "verified-after-picker-repeat", messages: [] }); });
+      expect(group.chatGroupRelease).not.toHaveBeenCalled();
+      expect(within(app.getByTestId("pane-cell:group-2")).getByTestId(TEST_IDS.composerTextarea)).toHaveFocus();
+    } else {
+      await act(async () => { allocation.resolve({ ok: false, error: "project-not-allowed" }); });
+      expect(group.chatGroupRelease).toHaveBeenCalledOnce();
+      expect(input).toHaveFocus();
+    }
+    expect(group.chatNew).toHaveBeenCalledOnce();
+    expect(input).not.toHaveAttribute("readonly");
+    expect(input).toHaveValue("Existing draft");
+  });
+
+  it.each(["sidebar", "All Projects", "keyboard", "composer shortcut", "project row", "native menu", "composer selector"] as const)(
+    "shares the pending request and restores refused focus from %s", async (entry) => {
+      const allProjects = entry === "All Projects" || entry === "project row" || entry === "native menu";
+      const { container, api, chooseNativeMenuCommand } = await renderApp({
+        hasApiKey: true,
+        nativeContextMenu: true,
+        settings: {
+          ...MOCK_DEFAULT_SETTINGS,
+          system: { closeBehavior: "hide-to-tray", projectSelection: allProjects ? { kind: "all" } : { kind: "root", root: "/proj-b" } },
+        },
+        workspaceRoots: [{ path: "/ws", isDefault: true }, { path: "/proj-b", isDefault: false }],
+      });
+      const app = within(container);
+      const body = within(document.body);
+      const source = within(app.getByTestId("pane-cell:main"));
+      const input = source.getByTestId<HTMLTextAreaElement>(TEST_IDS.composerTextarea);
+      await waitFor(() => expect(input).toBeEnabled());
+      fireEvent.change(input, { target: { value: "Keep this draft" } });
+      const group = api.chatGroup("group-2");
+      const allocation = deferred<{ ok: false; error: "project-not-allowed" }>();
+      group.chatNew.mockReturnValueOnce(allocation.promise);
+      const user = userEvent.setup();
+      const launcher = app.getByTestId("sidebar-new-chat");
+      const menu = () => app.getByTestId("sidebar-project-menu-proj-b");
+
+      switch (entry) {
+        case "sidebar":
+          await user.click(launcher);
+          break;
+        case "All Projects":
+          await user.click(launcher);
+          await user.click(await body.findByTestId("project-picker-project-proj-b"));
+          break;
+        case "keyboard":
+          launcher.focus();
+          await user.keyboard("{Enter}");
+          break;
+        case "composer shortcut": {
+          const label = t("commandActions.newChat");
+          const draft = `Keep this draft /${label.split(" ")[0]}`;
+          fireEvent.change(input, { target: { value: draft } });
+          input.setSelectionRange(draft.length, draft.length);
+          fireEvent.keyUp(input);
+          const shortcutMenu = within(await body.findByTestId("inline-slash-menu"));
+          const shortcut = await shortcutMenu.findByText(label);
+          const index = shortcutMenu.getAllByRole("option").findIndex((option) => option.contains(shortcut));
+          expect(index).toBeGreaterThanOrEqual(0);
+          input.focus();
+          await user.keyboard(`${"{ArrowDown}".repeat(index)}{Enter}`);
+          break;
+        }
+        case "project row":
+          await user.click(app.getByTestId("sidebar-project-new-proj-b"));
+          break;
+        case "native menu":
+          await user.click(menu());
+          await act(async () => { chooseNativeMenuCommand("project.new-chat"); });
+          break;
+        case "composer selector":
+          await user.click(source.getByTestId("composer-project-selector-trigger"));
+          await user.click(body.getByTestId("composer-project-selector-item"));
+          break;
+      }
+      expect(group.chatNew).toHaveBeenCalledOnce();
+      expect(input).toHaveAttribute("readonly");
+
+      await user.click(launcher);
+      if (allProjects) {
+        expect(body.queryByTestId("project-picker")).toBeNull();
+        await user.click(menu());
+        await act(async () => { chooseNativeMenuCommand("project.new-chat"); });
+      } else {
+        expect(source.queryByTestId("composer-project-selector-trigger")).toBeNull();
+      }
+      expect(group.chatNew).toHaveBeenCalledOnce();
+      expect(app.queryByTestId("pane-cell:group-2")).toBeNull();
+
+      await act(async () => { allocation.resolve({ ok: false, error: "project-not-allowed" }); });
+      expect(input).toHaveFocus();
+      expect(input).not.toHaveAttribute("readonly");
+      expect(input).toHaveValue(entry === "composer shortcut" ? "Keep this draft " : "Keep this draft");
+      expect(group.chatGroupRelease).toHaveBeenCalledOnce();
+    },
+  );
 
   it("discards typing while opening beside a busy chat and sends only after verified focus", async () => {
     const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true, aveEnv: { isDev: true, isE2E: true } });

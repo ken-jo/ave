@@ -41,7 +41,7 @@ import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admi
 import { listCustomCommands } from "../../core/custom-commands.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
-import type { LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
+import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
@@ -699,6 +699,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
     inputQueue?: ConversationInputBinding;
+    resetting?: boolean;
   }
   const lifecycle = deps.chatGroupLifecycle;
   const runtimeOf = (record: ChatGroupRecord) => record.runtime as ChatGroupContext | undefined;
@@ -1032,6 +1033,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
           || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId) ?? false;
       },
       isReady: readiness.isReady,
+      isResetting: () => group.resetting === true,
       isBusy: () => activity.isBusy() || loop.hasActiveTurn(),
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
       send: (claim, admission, finish, keyboard) => {
@@ -1410,7 +1412,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.chat.new, async (e, rawProject?: unknown, chatGroupId?: unknown, options?: unknown) => {
+  ipcMain.handle(CHANNELS.chat.new, async (e, rawProject?: unknown, chatGroupId?: unknown, options?: unknown): Promise<ChatNewReply> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.new)) return UNAUTHORIZED_FRAME;
     if (!isNativeGroupFrame(e)) {
       auditUnauthorized(CHANNELS.chat.new);
@@ -1431,19 +1433,26 @@ export function registerChatHandlers(deps: IpcDeps): void {
         const mutation = group.turns.trackSessionMutation(async () => {
           const resolved = resolveAuthorizedWorkspaceProject(parsed.projectRoot, parsed.projectName);
           if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
+          if (group.inputQueue?.current().snapshot().rows.length) return { ok: false as const, error: "queue-not-empty" as const };
           const { project } = resolved;
-          await conversationLoop.newConversation("main", project);
-          registerGroupApprovalOwner(group);
-          // Persist project identity only for explicit selections; default-directory access is not a project label.
-          if (!project.isDefault && (project.projectRoot || project.projectName)) {
-            await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
-              sessionKind: "main",
-              ...(project.projectRoot ? { projectRoot: project.projectRoot } : {}),
-              ...(project.projectName ? { projectName: project.projectName } : {}),
-            });
+          // Keep queue admission closed while the outgoing session is settling.
+          group.resetting = true;
+          try {
+            await conversationLoop.newConversation("main", project);
+            registerGroupApprovalOwner(group);
+            // Persist project identity only for explicit selections; default-directory access is not a project label.
+            if (!project.isDefault && (project.projectRoot || project.projectName)) {
+              await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
+                sessionKind: "main",
+                ...(project.projectRoot ? { projectRoot: project.projectRoot } : {}),
+                ...(project.projectName ? { projectName: project.projectName } : {}),
+              });
+            }
+            if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
+            return { ok: true as const };
+          } finally {
+            group.resetting = false;
           }
-          if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
-          return { ok: true as const };
         });
         return mutation ?? { ok: false as const, error: STREAMING_ACTIVE };
       });
@@ -1968,7 +1977,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (confirmation?.response !== 1 && !deleteSchedules) return { ok: false, canceled: true };
 
     // Guard each deletion against the loop holding that conversation. Unrelated sessions need no turn lease.
-    const deleteConversation = async (sessionId: string, wasLoaded: boolean) => {
+    const deleteConversation = async (sessionId: string, holder: ChatGroupContext | undefined) => {
       try {
         await endShellSession(sessionId, { forDeletion: true });
       } catch (error) {
@@ -1979,14 +1988,18 @@ export function registerChatHandlers(deps: IpcDeps): void {
       // Its "This session" rules, approvals and network hosts end with it.
       const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
       endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
+      if (holder) {
+        holder.inputQueue?.retire();
+        holder.inputQueue = undefined;
+      }
       if (isSuggestionsSession(sessionId)) ensureSuggestionsSession(memoryManager);
-      return { ok: true as const, wasLoaded };
+      return { ok: true as const, wasLoaded: holder !== undefined };
     };
     const deleteOne = async (sessionId: string) => {
       const holder = groupHolding(sessionId);
       const loop = holder?.loop ?? conversationLoop;
       if (loop.deps.sessionHeldElsewhere?.(sessionId, holder === undefined)) return { ok: false as const, error: STREAMING_ACTIVE };
-      const remove = () => memoryManager.sessions.tryTrackSessionDeletion(sessionId, () => deleteConversation(sessionId, holder !== undefined));
+      const remove = () => memoryManager.sessions.tryTrackSessionDeletion(sessionId, () => deleteConversation(sessionId, holder));
       const mutation = holder ? holder.turns.trackSessionMutation(remove) : remove();
       return (await mutation) ?? { ok: false as const, error: STREAMING_ACTIVE };
     };

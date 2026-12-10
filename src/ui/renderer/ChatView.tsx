@@ -90,7 +90,7 @@ export interface ChatViewProps {
   onOpenRoutine?: (routineId: string) => void;
   sessionChangePending: boolean;
   acceptsPendingDraft?: boolean;
-  queueSizeReader?: React.RefObject<(() => number) | null>;
+  unsentQueueInputReader?: React.RefObject<(() => boolean) | null>;
   newChatNotice?: React.ComponentProps<typeof ChatComposerDock>["newChatNotice"];
   composerRef: React.RefObject<ComposerHandle | null>;
   trackStaging?: import("./hooks/use-attachment-picker.js").TrackAttachmentStaging;
@@ -183,7 +183,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, queueSizeReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -654,7 +654,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const {
     store: messageQueueStore,
     hasQueueSelection,
-    getQueueSize,
+    hasUnsentQueueInput,
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
@@ -693,10 +693,10 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
   });
   useLayoutEffect(() => {
-    if (!queueSizeReader) return;
-    queueSizeReader.current = getQueueSize;
-    return () => { queueSizeReader.current = null; };
-  }, [getQueueSize, queueSizeReader]);
+    if (!unsentQueueInputReader) return;
+    unsentQueueInputReader.current = hasUnsentQueueInput;
+    return () => { unsentQueueInputReader.current = null; };
+  }, [hasUnsentQueueInput, unsentQueueInputReader]);
 
   // Clear queued messages only after the host confirms a conversation rewind.
   const [rewindEntryIdx, setRewindEntryIdx] = useState<number | null>(null);
@@ -1059,7 +1059,9 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
         onNewChatForProject={onNewChatForProject}
         onProjectError={onProjectError}
         projectSelectorOpen={projectSelectorOpen}
-        onProjectSelectorOpenChange={setProjectSelectorOpen}
+        onProjectSelectorOpenChange={(open) => {
+          if (!open || !isDepartureLocked?.()) setProjectSelectorOpen(open);
+        }}
       />
       {/* This conversation's approval card, floating over its own composer.
           The pane frame around this view is the dock's scope: the composer it

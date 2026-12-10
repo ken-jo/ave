@@ -631,9 +631,7 @@ export type AvePreloadApi = {
   chatGuide: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot, appSource?: string) => Promise<unknown>;
   onChatQueueUpdated: (handler: (state: import("../../shared/conversation-input-command.js").ConversationInputState) => void) => () => void;
   chatQueueInput: (command: import("../../shared/conversation-input-command.js").ConversationInputCommand, intent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<import("../../shared/conversation-input-command.js").ConversationInputReply>;
-  chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<
-    { ok: true } | { ok: false; error: string }
-  >;
+  chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<import("../../shared/chat-history-types.js").ChatNewReply>;
   chatSessions: (opts?: SessionListQuery) => Promise<SessionListResult>;
   onChatStream: (h: (e: ChatStreamEvent) => void) => () => void;
   /**

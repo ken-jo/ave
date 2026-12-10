@@ -2735,6 +2735,7 @@ export const en = {
   "formatIpcError.openFailed": "Failed to open.",
   "formatIpcError.checkpointNotFound": "The checkpoint could not be found.",
   "formatIpcError.sessionMismatch": "The session does not match.",
+  "formatIpcError.queueNotEmpty": "This conversation still has queued messages.",
   "formatIpcError.streamingActive": "A response is still being generated. Stop it or wait for it to finish, then send again.",
   "formatIpcError.queueBlocked": "The queue is busy. Wait a moment and try again.",
   "formatIpcError.sessionOpenInPane": "This chat is open in a terminal or page pane. Continue it there.",

@@ -11,6 +11,7 @@ export interface ProjectPickerProps {
   model: Pick<ProjectMenuModel, "projects" | "recentProjectRoots" | "projectName" | "isProjectPinned" | "onAddProject">;
   /** What is being opened, for the list's name: "새 터미널" and so on. */
   launchLabel: string;
+  launchesChat?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Open the new thing in this project. */
@@ -29,7 +30,7 @@ function preselectedProject(model: Pick<ProjectMenuModel, "projects" | "recentPr
  * asks where. The most recent project is preselected (Enter opens there at once), the 기본 프로젝트 is always listed, and there
  * is no "no project" choice.
  */
-export function ProjectPicker({ model, launchLabel, open, onOpenChange, onPick, children }: ProjectPickerProps) {
+export function ProjectPicker({ model, launchLabel, launchesChat, open, onOpenChange, onPick, children }: ProjectPickerProps) {
   const { t } = useTranslation();
   const preselected = preselectedProject(model);
   const sectionsFor = useCallback((query: string): ComboboxSection[] => {
@@ -65,7 +66,7 @@ export function ProjectPicker({ model, launchLabel, open, onOpenChange, onPick, 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent data-testid="project-picker" side="right" align="start" sideOffset={SHELL_GUTTER} className="w-72 p-2">
+      <PopoverContent data-new-chat-launcher={launchesChat ? "" : undefined} data-testid="project-picker" side="right" align="start" sideOffset={SHELL_GUTTER} className="w-72 p-2">
         <p className="px-1 pb-1.5 text-micro font-medium">{t("sidebar.projectPickerTitle", { label: launchLabel })}</p>
         <ProjectCombobox
           ariaLabel={t("sidebar.projectPickerTitle", { label: launchLabel })}
