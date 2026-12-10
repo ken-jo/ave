@@ -6,6 +6,7 @@ const LEGACY_SINGLE_MAIN_BUNDLE_BYTES = 10_828_547;
 // explicit so package-footprint validation does not accidentally permit an
 // arbitrary extra root JavaScript file in app.asar.
 export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
+  "app-entry.js",
   "main.js",
   "headless.js",
   "ave-cli.js",

@@ -200,6 +200,8 @@ const distRuntimeScriptEntries = resolveBuildAssets(root, "runtime-script")
   .map((asset) => `/${asset.out.slice(root.length + 1).replace(/\\/g, "/")}`);
 
 const requiredEntries = [
+  "/dist/src/main/app-entry.js",
+  "/dist/src/main/ave-cli.js",
   "/dist/src/main/main.js",
   "/dist/src/main/bundle-manifest.json",
   "/dist/src/renderer.js",

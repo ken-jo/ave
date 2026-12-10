@@ -27,6 +27,7 @@ function fixture(outputDirectory: string, mac: boolean) {
   const input = join(root, "asar-input");
   const appAsar = join(resources, "app.asar");
   for (const entry of [
+    "dist/src/main/app-entry.js", "dist/src/main/ave-cli.js",
     "dist/src/main/main.js", "dist/src/renderer.js", "dist/src/preload.cjs",
     "dist/src/renderer/chunks/mermaid.12345678.js",
     "dist/src/renderer/chunks/highlight.12345678.js",
@@ -36,7 +37,7 @@ function fixture(outputDirectory: string, mac: boolean) {
     ...resolveBuildAssets(repo, "runtime-script").map((asset) => relative(repo, asset.out)),
   ]) writeFixtureFile(input, entry, "");
   writeFixtureFile(input, "dist/src/main/bundle-manifest.json", JSON.stringify({
-    schemaVersion: 1, entry: "main.js", files: [{ path: "main.js", bytes: 0 }],
+    schemaVersion: 1, entry: "main.js", files: ["app-entry.js", "ave-cli.js", "main.js"].map((path) => ({ path, bytes: 0 })),
   }));
   mkdirSync(resources, { recursive: true });
   const pack = spawnSync(node, [asarCliPath(), "pack", input, appAsar], {

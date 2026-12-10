@@ -36,7 +36,7 @@
   "engines": {
     "node": ">=22.12"
   },
-  "main": "dist/src/main/main.js",
+  "main": "dist/src/main/app-entry.js",
   "scripts": {
     "postinstall": "node scripts/restore-node-pty-exec-bit.mjs && node scripts/fetch-uv.mjs && node scripts/fetch-mxc.mjs --current && node scripts/hooks/install.mjs",
     "build:main": "node scripts/build-main-esbuild.mjs",
