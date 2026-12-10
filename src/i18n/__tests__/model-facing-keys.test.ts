@@ -43,6 +43,7 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["main/device-code-dialog.ts", ["deviceCode.", "common."]], // host-owned sign-in instructions and actions
   ["main/global-shortcuts.ts", ["startupTab."]], // shortcut notifications
   ["main/host-api/pick-folders.ts", ["mainDialog."]], // folder picker
+  ["main/local-api-server.ts", ["appCommandCard."]], // host-built app-control approval cards
   ["main/provider-settings-startup-error.ts", ["providerSettingsError."]], // startup settings error dialog
   ["main/auth-window-content.ts", ["oauthWindow."]], // login window address and TLS chrome
   ["main/auth-window-service.ts", ["oauthWindow."]], // login window title and system-browser notice
