@@ -1101,8 +1101,10 @@ Important rules:
   committed reasoning row, which stays as committed: the reasoning is never
   rewritten into assistant text, and every later request repeats the bytes the
   re-prompt round sent, which signed reasoning after it is bound to. The
-  transcript does not show the stored re-prompt, and turn context never attaches
-  to it.
+  transcript, its export, session previews and search do not show the stored
+  re-prompt, and turn context never attaches to it. It is appended as a host
+  instruction, so it does not count as another principal speaking in the user's
+  turn. Retry and continue replay the user's own message, never the re-prompt.
 - Window notices, including foreground turn-end records, enter the bell's session
   history rather than the composer notification area. OS delivery keeps its focus,
   settings and cooldown gates and also records the event in the bell. Approval
@@ -1371,10 +1373,10 @@ change rather than on a schedule, and change approach when the current one is
 not converging. The cadence counts assistant rounds, not loop iterations —
 schema-drop retries and length continuations reuse the iteration without
 advancing the round — so a notification always falls on an ordinary round and
-never on a continuation, whose request must end with the assistant prefill. It is never written to
-history, because its numbers are true only for the round that sent it; the
-`progress.nudge` decision is where the cause is recorded instead. `0` turns it
-off.
+never on a continuation, whose request must end with the assistant prefill. It
+is never written to history, because its numbers are true only for the round
+that sent it; the `progress.nudge` decision is where the cause is recorded
+instead. `0` turns it off.
 
 It reaches the wire through the round's single assembly point: every
 request-only instruction for a round is appended to the last user row (a stored

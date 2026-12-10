@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
+import { extractSearchableContent } from "../session-repository.js";
 import { appendJsonlRecords, turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -311,5 +312,23 @@ describe("Continue after an interrupted turn", () => {
     const entry = mm.sessions.listSessions().find((s) => s.id === SESSION);
     expect(entry?.title).toBe("작업해 줘");
     expect(entry?.preview).toBe("이어서 마무리했습니다");
+  });
+});
+
+describe("host-injected rows in session summaries and search", () => {
+  const reasoning = row("a5", { role: "assistant", content: "", thought: "plan" });
+  const rePrompt = row("u3", { role: "user", content: "host re-prompt", meta: { hostInjectionId: "nudge-1", reasoningNudge: true } });
+
+  it("keeps the preview on the user's words when a host row ends the session", async () => {
+    await mm.sessions.saveSession(SESSION, [user, reasoning, rePrompt]);
+    const entry = mm.sessions.listSessions().find((s) => s.id === SESSION);
+    expect(entry?.title).toBe("작업해 줘");
+    expect(entry?.preview).toBe("작업해 줘");
+  });
+
+  it("does not index the host's stored re-prompt for search", () => {
+    const content = extractSearchableContent([user, reasoning, rePrompt]);
+    expect(content).toContain("작업해 줘");
+    expect(content).not.toContain("host re-prompt");
   });
 });

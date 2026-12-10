@@ -74,6 +74,29 @@ export type SerializedHistoryMessage = {
   reasoningNudge?: true;
 };
 
+/** Markdown for a transcript export: the rows the transcript shows, so the host's stored re-prompt is left out. */
+export function transcriptMarkdownLines(messages: readonly GenericMessage[]): string[] {
+  const lines: string[] = [];
+  for (const m of messages) {
+    if (m.role === "user") {
+      if (m.meta?.reasoningNudge === true) continue;
+      lines.push(`## User`, ``, userContentText(m.content), ``);
+    } else if (m.role === "assistant") {
+      lines.push(`## Assistant`, ``);
+      if (m.thought) lines.push(`> _reasoning:_ ${m.thought.replace(/\n/g, " ")}`, ``);
+      lines.push(m.content, ``);
+      if (m.toolCalls && m.toolCalls.length > 0) {
+        for (const tc of m.toolCalls) {
+          lines.push(`### Tool call: \`${tc.name}\``, ``, "```json", JSON.stringify(tc.input, null, 2), "```", ``);
+        }
+      }
+    } else if (m.role === "tool_result") {
+      lines.push(`### Tool result${m.toolName ? `: \`${m.toolName}\`` : ""}${m.isError ? " (error)" : ""}`, ``, "```", m.content, "```", ``);
+    }
+  }
+  return lines;
+}
+
 export function serializeHistoryMessage(
   m: GenericMessage,
   index: number,

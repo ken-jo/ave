@@ -27,6 +27,7 @@ import { t } from "../../i18n/index.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
 import { isUserTurnMessage, userContentText } from "../../engine/llm/types.js";
+import { transcriptMarkdownLines } from "../../shared/chat-history.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
 import { normalizeToolPairInvariant } from "../../engine/conversation-history.js";
 import {
@@ -1869,22 +1870,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     } else {
       const exportedAt = new Date().toISOString();
       const lines: string[] = [t("be_chatDomain.exportHeading"), ``, t("be_chatDomain.exportSessionLine", { sessionId }), t("be_chatDomain.exportTimeLine", { exportedAt }), ``];
-      for (const m of messages) {
-        if (m.role === "user") {
-          lines.push(`## User`, ``, userContentText(m.content), ``);
-        } else if (m.role === "assistant") {
-          lines.push(`## Assistant`, ``);
-          if (m.thought) lines.push(`> _reasoning:_ ${m.thought.replace(/\n/g, " ")}`, ``);
-          lines.push(m.content, ``);
-          if (m.toolCalls && m.toolCalls.length > 0) {
-            for (const tc of m.toolCalls) {
-              lines.push(`### Tool call: \`${tc.name}\``, ``, "```json", JSON.stringify(tc.input, null, 2), "```", ``);
-            }
-          }
-        } else if (m.role === "tool_result") {
-          lines.push(`### Tool result${m.toolName ? `: \`${m.toolName}\`` : ""}${m.isError ? " (error)" : ""}`, ``, "```", m.content, "```", ``);
-        }
-      }
+      lines.push(...transcriptMarkdownLines(messages));
       body = lines.join("\n");
     }
     await writeFile(res.filePath, body, "utf-8");
