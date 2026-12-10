@@ -69,7 +69,7 @@ export function HomeStartBand({ chips, inDefaultProject, now, onStart, onContinu
   return (
     <section aria-labelledby="home-start-title" className="flex min-w-0 flex-col gap-3" data-testid="home-start">
       <h3 id="home-start-title" className="text-body-sm font-semibold">{t("projectHome.startTitle")}</h3>
-      <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={(event) => { void submit(event); }}>
+      <form data-new-chat-launcher="" className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={(event) => { void submit(event); }}>
         <Input
           ref={input}
           value={draft}

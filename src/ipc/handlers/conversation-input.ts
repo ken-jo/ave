@@ -78,6 +78,7 @@ interface ConversationInputOwner {
   isCurrent(): boolean;
   isHeld(): boolean;
   isReady(): boolean;
+  isResetting?(): boolean;
   isBusy(): boolean;
   isTurnRunning(): boolean;
   send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboard: boolean): boolean;
@@ -278,7 +279,7 @@ export class ConversationInputBinding {
     if (!parsed.success) return { ok: false as const, error: "invalid-input" };
     const command = parsed.data;
     const queue = this.current();
-    if (command.kind !== "snapshot" && command.generation !== queue.generation) {
+    if (command.kind !== "snapshot" && (command.generation !== queue.generation || this.owner.isResetting?.())) {
       return { ok: false as const, error: "session-changed" };
     }
     if (("id" in command && this.intent?.ids.has(command.id)) || (command.kind === "clear" && this.intent)) {

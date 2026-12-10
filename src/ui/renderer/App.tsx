@@ -1,3 +1,5 @@
+import { isSecondaryMainWindow } from "./utils/main-window-role.js";
+import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -5,7 +7,7 @@ import { conversationDeleteError } from "./utils/conversation-delete-error.js";
 import { discardDeletedSessionDrafts } from "./state/refused-conversation-drafts.js";
 import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
-import { MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
+import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { disposeLiveTerminal } from "./preview/live-terminal-registry.js";
 import { TooltipProvider } from "../../components/ui/tooltip.js";
@@ -17,14 +19,15 @@ import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog
 import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
 import { MarketplaceAnnouncementBanner } from "./components/MarketplaceAnnouncementBanner.js";
 import { DeprecatedModelNotice, RetiredProviderNotice } from "./components/RetiredProviderNotice.js";
-import { NoticeLiveRegion } from "./components/StatusBar.js";
+import { NoticeLiveRegion, NoticeToast } from "./components/StatusBar.js";
+import { FLOATING_LANE_ITEM_WIDTH } from "./components/FloatingRightLane.js";
 import { QueueCountBadge } from "./components/QueueCountBadge.js";
 import { PendingAnswerDot } from "./components/PendingAnswerDot.js";
 import { DevToolsPanel } from "./components/DevToolsPanel.js";
 import { DevComponentLabels } from "./components/DevComponentLabels.js";
 import { UnifiedSearchPanel } from "./components/UnifiedSearchPanel.js";
 import { McpAppPanelContent } from "./components/McpAppPanelContent.js";
-import { ChatGroupSession, type ChatGroupEnvironment } from "./components/ChatGroupSession.js";
+import { ChatGroupSession, type CreatedChat, type ChatGroupEnvironment } from "./components/ChatGroupSession.js";
 import { ChatGroupSessionRegistry, useChatGroupSession, useTileSessions, tileHoldingSession, pruneGroupRequests, overlayCardTile, pendingAnswers as selectPendingAnswers, workingSessionIds as selectWorkingSessionIds, type OverlayCardPlacement, type NewChatOpening } from "./components/chat-group-session-registry.js";
 import { leafIds } from "./components/pane-tree.js";
 import type { ChatEntry } from "../../lib/chat-stream-state.js";
@@ -104,7 +107,7 @@ import { usePluginViewRouting } from "./hooks/use-plugin-view-routing.js";
 import { useOnboardingTourController } from "./hooks/use-onboarding-tour-controller.js";
 import { DocumentEngineInstallContent } from "./components/DocumentEngineInstallContent.js";
 import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.js";
-import type { NotificationToastMeta } from "./hooks/use-status-bar.js";
+import type { NotificationToastMeta, ToastItem } from "./hooks/use-status-bar.js";
 import { useWindowNotices } from "./hooks/use-window-notices.js";
 import { useMarketplaceContentRecovery } from "./installed-content.js";
 import { NotificationHistoryContext } from "./context/NotificationHistoryContext.js";
@@ -376,6 +379,7 @@ export function App() {
 
   // Release conversations on tile close or idle-group adoption, never when the canvas folds.
   const closeChatGroup = useCallback((chatGroupId: string) => {
+    if (newChatRequestRef.current?.sourceId === chatGroupId) newChatRequestRef.current.cancel();
     chatGroups.close(chatGroupId);
     releaseChatGroupLoop(chatGroupId);
   }, [chatGroups, releaseChatGroupLoop]);
@@ -387,23 +391,48 @@ export function App() {
   // Dropped once the tiles change without that conversation (settleComposerOffer), so it never reaches a later visit.
   const [pendingComposerText, setPendingComposerText] = useState<PendingComposerOffer | null>(null);
   // New Chat with an opening draft beside a busy tile: started in the adopted tile once it publishes its handle.
-  const [pendingNewChatOpening, setPendingNewChatOpening] = useState<{
-    chatGroupId: string;
-    project?: { projectRoot: string; projectName?: string };
-    opening: NewChatOpening;
-  } | null>(null);
-
-  // Hold the requested project on the adopted tile until hydration; a refused adoption must leave the window project
-  // unchanged.
-  const [freshProjectByGroup, setFreshProjectByGroup] =
-    useState<ReadonlyMap<string, ProjectIdentity>>(() => new Map());
+  const [createdChats, setCreatedChats] = useState<ReadonlyMap<string, CreatedChat>>(() => new Map());
   const liveGroupIds = useMemo(
     () => new Set(chatGroups.groups.map((group) => group.id)),
     [chatGroups.groups],
   );
   useEffect(() => {
-    setFreshProjectByGroup((current) => pruneGroupRequests(current, liveGroupIds, tileSessions));
+    setCreatedChats((current) => pruneGroupRequests(current, liveGroupIds, tileSessions));
   }, [liveGroupIds, tileSessions]);
+  const [newChatNotice, setNewChatNotice] = useState<{
+    groupId: string;
+    toast: ToastItem;
+    capacity?: { groupCount: number; busyGroupIds: readonly string[] };
+  } | null>(null);
+  const [newChatFocus, setNewChatFocus] = useState<{
+    groupId: string;
+    sessionId: string;
+    canFocus: () => boolean;
+    onFocused: () => void;
+    onUnavailable: () => void;
+  } | null>(null);
+  const dismissNewChatNotice = useCallback((toast: ToastItem) => {
+    setNewChatNotice((current) => current?.toast === toast ? null : current);
+  }, []);
+  type NewChatRequest = {
+    sourceId: string;
+    ownsPane: () => boolean;
+    allowLauncherFocus: () => void;
+    cancel: () => void;
+  };
+  const newChatRequestRef = useRef<NewChatRequest | null>(null);
+  const canLaunchNewChat = useCallback(() => {
+    const pending = newChatRequestRef.current;
+    if (!pending) return true;
+    pending.allowLauncherFocus();
+    return false;
+  }, []);
+  const [newChatDeparture, setNewChatDeparture] = useState<NewChatRequest | null>(null);
+  const isNewChatDepartureLocked = useCallback((id: string) => newChatRequestRef.current?.sourceId === id, []);
+  useLayoutEffect(() => {
+    const request = newChatRequestRef.current;
+    if (request && !request.ownsPane()) request.cancel();
+  });
 
   const focusTileHolding = useCallback((sessionId: string): boolean => {
     const holder = tileHoldingSession(tileSessions, sessionId);
@@ -415,12 +444,15 @@ export function App() {
 
   /** Adopt beside a busy group, or return null at the busy-group ceiling. Deliver the session after the new tile publishes
    * its handle. */
-  const adoptGroupBeside = useCallback((targetGroupId: string, reveal: "beside" | "alone" = "beside"): string | null => {
+  const adoptGroupBeside = useCallback((
+    targetGroupId: string,
+    reveal: "beside" | "alone" = "beside",
+  ): string | null => {
     const adopted = chatGroupsRef.current.adopt(targetGroupId, (chatGroupId) => {
-      const each = tileSessions.find((candidate) => candidate.chatGroupId === chatGroupId);
-      // Treat a group with no published tile as busy; releasing it could abort an unseen turn.
-      if (each === undefined) return false;
-      return !each.streaming;
+      const each = chatGroupSessions.read(chatGroupId);
+      // Until a tile holds a verified session, it cannot safely be set aside.
+      if (!each?.currentSessionId) return false;
+      return !each.streaming && !sessions.some((row) => row.id === each.currentSessionId && row.running);
     }, measuredCanvasSize(chatGroupCanvasRef.current), reveal);
     if (!adopted) {
       statusPushToast({
@@ -438,7 +470,7 @@ export function App() {
       });
     }
     return adopted.chatGroupId;
-  }, [releaseChatGroupLoop, statusPushToast, t, tileSessions]);
+  }, [chatGroupSessions, releaseChatGroupLoop, sessions, statusPushToast, t]);
 
   /** Never swap sessions on a running loop: saveSession would write one conversation into the other session file. */
   const reachSession = useCallback(async (
@@ -446,6 +478,7 @@ export function App() {
     targetGroupId: string,
     reveal: "beside" | "alone" = "beside",
   ): Promise<boolean> => {
+    newChatRequestRef.current?.cancel();
     if (focusTileHolding(sessionId)) return true;
     const target = tileSessions.find((tile) => tile.chatGroupId === targetGroupId);
     const tile = chatGroupSessions.read(targetGroupId);
@@ -520,20 +553,6 @@ export function App() {
     }
     setPendingComposerText(null);
   }, [pendingComposerText, tileSessions, chatGroupSessions]);
-
-  useEffect(() => {
-    if (!pendingNewChatOpening) return;
-    const { chatGroupId, project, opening } = pendingNewChatOpening;
-    const deliver = () => {
-      const tile = chatGroupSessions.read(chatGroupId);
-      if (!tile) return false;
-      setPendingNewChatOpening(null);
-      void tile.startNewChat(project, opening);
-      return true;
-    };
-    if (deliver()) return;
-    return chatGroupSessions.subscribe(chatGroupId, () => { deliver(); });
-  }, [pendingNewChatOpening, chatGroupSessions]);
 
   /** Move surface ownership and pane location together; the surface itself stays mounted. */
   const surfaceMoves = useMemo<SurfaceMoves>(() => {
@@ -1788,62 +1807,233 @@ export function App() {
     if (activeView !== "memory") setMemoryPanelQuery(null);
   }, [activeView]);
 
+  const isNewChatGroupBusy = useCallback((id: string) => {
+    const tile = chatGroupSessions.read(id);
+    return !tile?.currentSessionId || tile.streaming || workingSessions.has(tile.currentSessionId);
+  }, [chatGroupSessions, workingSessions]);
+  useEffect(() => {
+    const capacity = newChatNotice?.capacity;
+    if (!capacity) return;
+    if (chatGroups.groups.length < capacity.groupCount || capacity.busyGroupIds.some((id) => !isNewChatGroupBusy(id))) {
+      dismissNewChatNotice(newChatNotice.toast);
+    }
+  }, [chatGroups.groups, dismissNewChatNotice, isNewChatGroupBusy, newChatNotice]);
+
+  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
+    if (!canLaunchNewChat()) return false;
+    const groups = chatGroupsRef.current;
+    const sourceId = groups.focusedId;
+    const sourceContent = groups.contentById[sourceId];
+    const source = chatGroupSessions.read(sourceId);
+    if (source?.hasActiveComposition?.()) return false;
+    const nextProject = resolveKnownProject(projectIdentityFromPayload(project)) ?? activeProject ?? defaultWorkspaceProject;
+    const projectPayload = nextProject
+      ? { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName }
+      : undefined;
+    let request: NewChatRequest;
+    let focusOwner: Element | null;
+    let launcherFocus: Element | null;
+    let destination: string | undefined;
+    let reservation: string | undefined;
+    const ownsOrigin = () => chatGroupsRef.current.focusedId === sourceId
+      && chatGroupsRef.current.contentById[sourceId] === sourceContent
+      && leafIds(chatGroupsRef.current.tree).includes(sourceId);
+    const ownsFocus = () => {
+      const active = document.activeElement;
+      return active === focusOwner || active === document.body || active === launcherFocus
+        // Pointer focus can reach a launcher before its click dispatches.
+        || Boolean(active?.closest("[data-new-chat-launcher]"));
+    };
+    const isCurrent = () => newChatRequestRef.current === request && request.ownsPane();
+    const settle = (restoreFocus = false) => {
+      if (newChatRequestRef.current !== request) return;
+      newChatRequestRef.current = null;
+      setNewChatDeparture((current) => current === request ? null : current);
+      if (destination) setNewChatFocus(null);
+      if (reservation) {
+        releaseChatGroupLoop(reservation);
+        reservation = undefined;
+      }
+      if (restoreFocus && ownsOrigin() && ownsFocus()) {
+        const textarea = chatGroupSessions.read(sourceId)?.composerTextarea?.();
+        if (textarea && (sourceContent?.view ?? "home") === "home") textarea.focus({ preventScroll: true });
+      }
+    };
+    const claim = () => {
+      launcherFocus = null;
+      request = {
+        sourceId,
+        ownsPane: () => destination === undefined ? ownsOrigin() : (
+          chatGroupsRef.current.focusedId === destination
+          && (chatGroupsRef.current.contentById[destination]?.view ?? "home") === "home"
+        ),
+        allowLauncherFocus: () => { launcherFocus = document.activeElement; },
+        cancel: () => settle(),
+      };
+      newChatRequestRef.current = request;
+      setNewChatDeparture(request);
+      setNewChatNotice(null);
+      const textarea = source?.composerTextarea?.();
+      if (textarea && (sourceContent?.view ?? "home") === "home") textarea.focus({ preventScroll: true });
+      focusOwner = document.activeElement;
+    };
+    claim();
+
+    const showRefusal = (error: string, retryHistory?: () => Promise<boolean>) => {
+      if (!isCurrent()) return;
+      const retry = retryHistory && (() => {
+        if (newChatRequestRef.current || !ownsOrigin()) return;
+        claim();
+        void retryHistory().finally(() => { if (!destination) settle(true); });
+      });
+      const capacity = error === "chat-group-limit-reached";
+      const groups = chatGroupsRef.current.groups;
+      const busyGroupIds = groups.map(({ id }) => id).filter(isNewChatGroupBusy);
+      const allBusy = groups.length === MAX_CHAT_GROUPS && busyGroupIds.length === MAX_CHAT_GROUPS;
+      const message = capacity
+        ? t(allBusy ? "app.newChatAllSlotsBusy" : "app.newChatSlotsUnavailable", { count: MAX_CHAT_GROUPS })
+        : retry
+          ? t("app.newChatVerificationFailed")
+          : t("app.newChatRefused", { reason: formatIpcError(error, undefined) });
+      const toast: ToastItem = {
+        id: "new-chat-refusal", message, severity: capacity ? "warning" : "error", expiresAt: Infinity,
+        ...(retry ? { action: { label: t("app.newChatRetryVerification"), run: retry } } : {}),
+      };
+      setNewChatNotice({
+        groupId: sourceId, toast,
+        ...(capacity ? { capacity: { groupCount: groups.length, busyGroupIds } } : {}),
+      });
+      statusPushToast({ severity: toast.severity, message });
+      settle(true);
+    };
+    const reveal = (id: string, sessionId: string, history?: LiveChatHistory) => {
+      if (!isCurrent() || !ownsFocus()) { settle(); return false; }
+      const current = chatGroupsRef.current;
+      if (history) {
+        if (!current.revealNewChatGroup(id, sourceId, measuredCanvasSize(chatGroupCanvasRef.current))) return false;
+        reservation = undefined;
+        setCreatedChats((existing) => new Map(existing).set(id, { history, opening }));
+      } else {
+        if (!leafIds(current.tree).includes(id)) return false;
+        current.setPaneContent(id, PANE_HOME);
+        current.focus(id);
+      }
+      destination = id;
+      followProject(nextProject?.projectRoot);
+      setNewChatFocus({
+        groupId: id, sessionId, canFocus: ownsFocus,
+        onFocused: () => settle(), onUnavailable: request.cancel,
+      });
+      return true;
+    };
+
+    const tryMounted = async (id: string): Promise<boolean | "unavailable"> => {
+      const tile = chatGroupSessions.read(id);
+      if (!tile || isNewChatGroupBusy(id) || tile.hasUnsentInput?.() !== false) return "unavailable";
+      let unavailable = false;
+      const started = await tile.startNewChat(projectPayload, opening, {
+        acceptsDraft: id === sourceId,
+        preserveResumeTarget: id !== sourceId && id === MAIN_CHAT_GROUP_ID && !isSecondaryMainWindow(),
+        isCurrent: () => isCurrent() && ownsFocus(),
+        onUnavailable: () => { unavailable = true; },
+        onRefused: showRefusal,
+        onBindingRead: (sessionId) => {
+          if (chatGroupsRef.current.focusedId === id) followedSessionRef.current = sessionId;
+        },
+        onVerified: (sessionId) => { reveal(id, sessionId); },
+      });
+      return unavailable ? "unavailable" : started;
+    };
+    const createGroup = async (id: string, retainedPrimary = false): Promise<boolean | "capacity"> => {
+      const groupApi = chatGroupApi(api, id);
+      if (!retainedPrimary) reservation = id;
+      try {
+        let previousSessionId: string | undefined;
+        if (retainedPrimary) {
+          const previous = await groupApi.chatGetHistory();
+          if (!isCurrent()) return false;
+          if (isRefusedChatHistory(previous) || !previous.sessionId || !Array.isArray(previous.messages)) {
+            showRefusal("session-mismatch");
+            return false;
+          }
+          previousSessionId = previous.sessionId;
+        }
+        const created = retainedPrimary
+          ? await groupApi.chatNew(projectPayload, { preserveResumeTarget: true })
+          : await groupApi.chatNew(projectPayload);
+        if (!isCurrent()) return false;
+        if (!created.ok) {
+          if (created.error === "chat-group-limit-reached" || (retainedPrimary && isChatNewResetUnavailable(created.error))) return "capacity";
+          showRefusal(created.error);
+          return false;
+        }
+        for (let index = 0; index < 2 && isCurrent(); index++) {
+          const history = await groupApi.chatGetHistory().catch(() => null);
+          if (!history || isRefusedChatHistory(history) || !history.sessionId || !Array.isArray(history.messages)
+            || (retainedPrimary ? history.sessionId === previousSessionId : history.messages.length !== 0)) continue;
+          if (!reveal(id, history.sessionId, history)) return false;
+          void refreshSessions();
+          return true;
+        }
+        showRefusal("session-mismatch");
+        return false;
+      } catch {
+        showRefusal("session-mismatch");
+        return false;
+      }
+    };
+
+    try {
+      if (groups.groups.length === MAX_CHAT_GROUPS && groups.groups.every(({ id }) => isNewChatGroupBusy(id))) {
+        showRefusal("chat-group-limit-reached");
+        return false;
+      }
+      const inPlace = await tryMounted(sourceId);
+      if (inPlace !== "unavailable") return inPlace;
+      const candidates = groups.groups.filter(({ id }) => id !== sourceId);
+      for (const candidate of [...candidates.filter(({ hidden }) => hidden), ...candidates.filter(({ hidden }) => !hidden)]) {
+        if (!isCurrent()) return false;
+        const result = await tryMounted(candidate.id);
+        if (result !== "unavailable") return result;
+      }
+      if (!isCurrent()) return false;
+      if (chatGroupsRef.current.groups.length < MAX_CHAT_GROUPS) {
+        const result = await createGroup(groups.reserveGroupId());
+        if (result !== "capacity") return result;
+        if (reservation) releaseChatGroupLoop(reservation);
+        reservation = undefined;
+        if (!isSecondaryMainWindow() && !chatGroupsRef.current.conversationIds.has(MAIN_CHAT_GROUP_ID)) {
+          const restored = await createGroup(MAIN_CHAT_GROUP_ID, true);
+          if (restored !== "capacity") return restored;
+        }
+      }
+      showRefusal("chat-group-limit-reached");
+      return false;
+    } finally {
+      if (!destination) settle(true);
+    }
+  }, [
+    activeProject, api, canLaunchNewChat, chatGroupSessions, defaultWorkspaceProject, followProject, isNewChatGroupBusy, refreshSessions,
+    releaseChatGroupLoop, resolveKnownProject, statusPushToast, t,
+  ]);
+  handleNewChatRef.current = handleNewChat;
+
   // "Ave 에게 고치기": a new chat in the memory's project (the current one for a global memory) whose composer names the
   // memory, with a card above it showing the memory. Nothing changes until the user sends; Ave then edits it with
   // memory_write {id}.
   const handleAskAveToFix = useCallback(async (memory: MemoryFixTarget & { projectRoot?: string; projectName?: string }) => {
-    if (streaming) return false;
     const project = memory.projectRoot
       ? resolveKnownProject(projectIdentityFromPayload({ projectRoot: memory.projectRoot, projectName: memory.projectName }))
       : activeProject ?? defaultWorkspaceProject;
     if (!project) return false;
-    const started = await focusedSession.startNewChat(
+    return handleNewChat(
       { projectRoot: project.projectRoot, projectName: project.projectName },
       {
         draft: t("memorySaveNotice.askAveToFixPrefill", { title: memory.title }),
         fixMemory: { id: memory.id, title: memory.title, content: memory.content },
       },
     );
-    if (!started) return false;
-    followProject(project.projectRoot);
-    setActiveView("home");
-    return true;
-  }, [streaming, resolveKnownProject, activeProject, defaultWorkspaceProject, focusedSession, followProject, setActiveView, t]);
-
-  /** Resolves whether the new chat opened: false when it was refused (at the pane ceiling, or the tile could not start one). */
-  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
-    const nextProject = resolveKnownProject(projectIdentityFromPayload(project)) ?? activeProject ?? defaultWorkspaceProject;
-    if (streaming) {
-      // New Chat beside a busy tile adopts another group; at the ceiling it refuses without changing the current conversation.
-      const adopted = adoptGroupBeside(chatGroupsRef.current.focusedId, "alone");
-      if (adopted === null) return false;
-      // Hydrate the tile under its requested project; update the window project only after chatNew succeeds.
-      if (nextProject) {
-        setFreshProjectByGroup((current) => new Map(current).set(adopted, nextProject));
-      }
-      if (opening) {
-        setPendingNewChatOpening({
-          chatGroupId: adopted,
-          ...(nextProject ? { project: { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName } } : {}),
-          opening,
-        });
-      }
-      setActiveView("home");
-      return true;
-    }
-    // Start chatNew on the focused tile's loop and reset that tile's transcript.
-    const started = await focusedSession.startNewChat(nextProject
-      ? { projectRoot: nextProject.projectRoot, projectName: nextProject.projectName }
-      : undefined, opening);
-    if (!started) return false;
-    followProject(nextProject?.projectRoot);
-    setActiveView("home");
-    return true;
-  }, [
-    activeProject, adoptGroupBeside, defaultWorkspaceProject, focusedSession, followProject,
-    resolveKnownProject, setActiveView, streaming,
-  ]);
-  handleNewChatRef.current = handleNewChat;
+  }, [resolveKnownProject, activeProject, defaultWorkspaceProject, handleNewChat, t]);
 
   // A draft prepared elsewhere (Doctor's migration) opens a new conversation the way New Chat does, with the draft in its
   // composer: refused, or at the pane ceiling, it changes nothing in the conversation on screen.
@@ -1875,8 +2065,8 @@ export function App() {
       if (!holder || !tile) return;
       const { projectRoot, projectName } = tile.currentSessionProject;
       const scoped = projectRoot ? { projectRoot, projectName } : undefined;
-      const started = await tile.startNewChat(scoped);
-      if (!started && scoped) await tile.startNewChat(undefined);
+      const started = await tile.startNewChat(scoped, undefined, { repair: true });
+      if (!started && scoped) await tile.startNewChat(undefined, undefined, { repair: true });
       if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
     };
     return {
@@ -2056,7 +2246,6 @@ export function App() {
     commandActions, slashPickerOpen, onSlashPickerOpenChange: setSlashPickerOpen,
     approvalSentenceInterceptSubmit: interceptApprovalSentence,
     activeProject: activeProject ?? defaultWorkspaceProject,
-    freshProjectByGroup,
     workspaceProjects,
     onNewChatForProject,
     onProjectError: handleProjectError,
@@ -2077,7 +2266,7 @@ export function App() {
     handleExport, handleImport, pluginEntries, handleViewSelectWithDoctor,
     commandActions, slashPickerOpen,
     interceptApprovalSentence,
-    activeProject, defaultWorkspaceProject, freshProjectByGroup, workspaceProjects,
+    activeProject, defaultWorkspaceProject, workspaceProjects,
     onNewChatForProject, handleProjectError,
     pendingAnswers,
   ]);
@@ -2104,8 +2293,24 @@ export function App() {
 
   /** Draw each pane's lane once, in its visible frame. Unowned host/plugin approvals follow focus without covering a
    * composer. */
-  const paneLane = (chatGroupId: string): ReactNode => (
+  // A floating card sits above the conversation column. Stack its tile's notice in that same lane.
+  const laneNewChatNotice = newChatNotice && (
+    (newChatNotice.groupId === chatGroups.focusedId && laneApprovalHead !== null)
+    || overlayQueue.some((item) => overlayCardTileForWindow(item).chatGroupId === newChatNotice.groupId)
+  ) ? newChatNotice : null;
+  const paneLane = (chatGroupId: string, showNewChatNotice = false): ReactNode => (
     <>
+      {showNewChatNotice && laneNewChatNotice?.groupId === chatGroupId ? (
+        <NoticeToast
+          className={["pointer-events-auto", FLOATING_LANE_ITEM_WIDTH].join(" ")}
+          toast={laneNewChatNotice.toast}
+          onDismiss={(toast) => {
+            dismissNewChatNotice(toast);
+            chatGroupSessions.read(chatGroupId)?.composerTextarea?.()?.focus({ preventScroll: true });
+          }}
+          wrap
+        />
+      ) : null}
       {chatGroupId === chatGroups.focusedId && laneApprovalHead !== null ? (
         <ApprovalLaneCard
           queue={pendingAnswers.unattributed}
@@ -2211,19 +2416,8 @@ export function App() {
           project={activeProject ?? defaultWorkspaceProject}
           defaultProject={defaultWorkspaceProject}
           initialQuery={memoryPanelQuery}
-          onStartConversation={async () => {
-            const project = activeProject ?? defaultWorkspaceProject;
-            const started = await focusedSession.startNewChat(project
-              ? { projectRoot: project.projectRoot, projectName: project.projectName }
-              : undefined);
-            if (started) closePane();
-            return started;
-          }}
-          onAskAveToFix={async (memory) => {
-            const opened = await handleAskAveToFix(memory);
-            if (opened) closePane();
-            return opened;
-          }}
+          onStartConversation={() => handleNewChat()}
+          onAskAveToFix={handleAskAveToFix}
           onOpenSession={async (sessionId, messageId) => {
             const loaded = await handleLoadSessionAndRefresh(sessionId);
             if (loaded !== false) {
@@ -2659,6 +2853,7 @@ export function App() {
                 onSelectAllProjects={projectSelection.selectAll}
                 onProjectAdded={handleProjectAdded}
                 onLaunch={launchInProject}
+                canLaunchNewChat={canLaunchNewChat}
                 projectListUnavailable={projectListFailed}
                 onNewChatForProject={onNewChatForProject}
                 onRefreshProjects={refreshWorkspaceProjects}
@@ -2914,6 +3109,13 @@ export function App() {
                                     // them.
                                     hidden={group.hidden || paneView !== "home"}
                                     paneHidden={group.hidden}
+                                    createdChat={createdChats.get(group.id)}
+                                    newChatDeparturePending={newChatDeparture?.sourceId === group.id}
+                                    isNewChatDepartureLocked={isNewChatDepartureLocked}
+                                    newChatFocus={newChatFocus?.groupId === group.id ? newChatFocus : undefined}
+                                    newChatNotice={newChatNotice?.groupId === group.id && laneNewChatNotice !== newChatNotice ? {
+                                      visibleToast: newChatNotice.toast, onToastDismiss: dismissNewChatNotice,
+                                    } : undefined}
                                     onSidePanelOpenChange={(open) => chatGroups.setPanelOpen(group.id, open)}
                                   >
                                     {({ actions, trailing, titleAccessory, content, settle, currentSessionId: tileSessionId }) => (
@@ -2951,7 +3153,7 @@ export function App() {
                                         canSplit={chatGroups.canSplit}
                                         asideSlot
                                         bodyInset="none"
-                                        lane={paneView === "home" ? paneLane(group.id) : undefined}
+                                        lane={paneView === "home" ? paneLane(group.id, true) : undefined}
                                         trailing={trailing}
                                         titleAccessory={<>
                                           {titleAccessory}

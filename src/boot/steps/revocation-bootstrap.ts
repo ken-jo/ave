@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { mcpInstallOrigins } from "../../marketplace/app/mcp-installer.js";
 import { revocationFeed } from "../../marketplace/app/revocations.js";
-import { contentLedgerOrigins, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
+import { contentLedgerOrigins, HOST_PACKAGE_RECORDS, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
 import { pluginRegistryOrigins, type InstalledOrigin, type OriginReader } from "../../marketplace/sources/retained.js";
 import { readPinnedRevocations } from "../../marketplace/sources/sync.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
@@ -29,7 +29,7 @@ export async function feedRevocationsFromSnapshots(input: RevocationBootstrapInp
     ["content", contentLedgerOrigins(
       join(packagesRoot, "ledger.json"), input.contentSelections, "active", input.contentAuthority, input.hasRetainedContentOAuth,
     )],
-    ["mcp", mcpInstallOrigins(join(packagesRoot, "mcp-installs.json"))],
+    ["mcp", mcpInstallOrigins(join(packagesRoot, HOST_PACKAGE_RECORDS.mcpInstalls))],
   ];
   const installed: InstalledOrigin[] = [];
   for (const [what, read] of readers) {

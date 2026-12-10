@@ -19,6 +19,8 @@ export interface ConversationActivityCoordinator {
    * Transition settlement must notify idle listeners even outside a coordinator lease. */
   bindSessionTransitionGuard(guard: () => boolean, onSettled: (notify: () => void) => () => void): () => void;
   /** Close admission synchronously, capture its owner, then let the caller drain before transition. */
+  sealForRetirement(): void;
+  beginRetirementAdmission(): ConversationActivityAdmission | null;
   beginSessionTransitionAdmission(): ConversationActivityAdmission | null;
   /** Reserve admission while the interrupted turn finishes settling. */
   beginTurnHandoff(): ConversationActivityAdmission | null;
@@ -43,6 +45,7 @@ export interface ConversationActivityCoordinator {
 export function createConversationActivityCoordinator(
   busyError = "streaming-active",
 ): ConversationActivityCoordinator {
+  let sealed = false;
   let nextStreamId = 0;
   let activeTurn: Promise<unknown> | null = null;
   let activeTurnController: AbortController | null = null;
@@ -100,7 +103,7 @@ export function createConversationActivityCoordinator(
         notifyIfIdle();
       },
       handoff: <T>(start: () => T): T => {
-        if (activeAdmission !== token) throw new Error(busyError);
+        if (sealed || activeAdmission !== token) throw new Error(busyError);
         activeAdmission = null;
         try {
           publishTurnSettlement();
@@ -121,7 +124,7 @@ export function createConversationActivityCoordinator(
   };
 
   const tryTrackTurn = <T>(factory: (signal: AbortSignal) => Promise<T>): Promise<T> | null => {
-    if (isBusy()) return null;
+    if (sealed || isBusy()) return null;
     const controller = new AbortController();
     const reportOutcome = (result: unknown): void => {
       for (const listener of [...outcomeListeners]) {
@@ -154,7 +157,7 @@ export function createConversationActivityCoordinator(
     tryTrackTurn(factory) ?? Promise.reject(new Error(busyError));
 
   const trackMutation = <T>(factory: () => Promise<T>): Promise<T> | null => {
-    if (isBusy()) return null;
+    if (sealed || isBusy()) return null;
     const lease = Promise.resolve().then(factory).finally(() => {
       if (activeMutation === lease) activeMutation = null;
       notifyIfIdle();
@@ -181,8 +184,10 @@ export function createConversationActivityCoordinator(
         notifyIfIdle();
       };
     },
-    beginSessionTransitionAdmission: beginAdmission,
-    beginTurnHandoff: () => activeMutation !== null || isSessionTransitioning() ? null : beginAdmission(),
+    sealForRetirement: () => { sealed = true; },
+    beginRetirementAdmission: () => sealed ? beginAdmission() : null,
+    beginSessionTransitionAdmission: () => sealed ? null : beginAdmission(),
+    beginTurnHandoff: () => sealed || activeMutation !== null || isSessionTransitioning() ? null : beginAdmission(),
     trackTurn,
     tryTrackTurn,
     trackMutation,

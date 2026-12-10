@@ -25,7 +25,7 @@ import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
-import { contentLedgerOrigins } from "../../marketplace/content/ledger.js";
+import { contentLedgerOrigins, HOST_PACKAGE_RECORDS } from "../../marketplace/content/ledger.js";
 import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { MarketplaceError, scrubMarketplaceErrorDetail, scrubMarketplaceStrings } from "../../marketplace/errors.js";
 import { MarketplaceGit } from "../../marketplace/git/marketplace-git.js";
@@ -305,7 +305,7 @@ async function createGitMarketplaceService(
   });
   const packagesRoot = join(home, "packages");
   const { McpInstaller, mcpInstallOrigins } = await import("../../marketplace/app/mcp-installer.js");
-  const mcpRecordsPath = join(packagesRoot, "mcp-installs.json");
+  const mcpRecordsPath = join(packagesRoot, HOST_PACKAGE_RECORDS.mcpInstalls);
   const retainedCommits = retainedCommitsFrom([
       pluginRegistryOrigins(pluginPaths.registryPath),
       mcpInstallOrigins(mcpRecordsPath),
@@ -393,7 +393,7 @@ async function createGitMarketplaceService(
     onPackageTransactionsIdle: () => deps.mcpManager.packageTransactionsSettled(),
     log: { warn: (message) => log.warn(message) },
     legacyMigration: {
-      markerPath: join(packagesRoot, "legacy-migration.json"),
+      markerPath: join(packagesRoot, HOST_PACKAGE_RECORDS.legacyMigration),
 
       content: (ports) => migrateLegacyContent({ ...ports, ...legacyContentSettings(deps), log: { warn: (message) => log.warn(message) } }),
     },
@@ -857,7 +857,7 @@ export function registerGitMarketplaceHandlers(
       }
       background = startMarketplaceBackground({
         service: async () => (await loaded()).service,
-        appliedDefaults: () => AppliedDefaults.open(join(home, "packages", "default-installs.json")),
+        appliedDefaults: () => AppliedDefaults.open(join(home, "packages", HOST_PACKAGE_RECORDS.defaultInstalls)),
         defaults: DEFAULT_INSTALLS,
         settings: () => {
           const marketplace = deps.settingsService.get("marketplace");

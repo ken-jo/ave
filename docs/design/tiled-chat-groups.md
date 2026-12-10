@@ -349,25 +349,17 @@ Each piece is independently shippable and independently verifiable.
 
 ### Main process: group-addressable loops
 
-1. `resolveChatGroupLoop(chatGroupId)` in `boot/steps/conversation-wiring.ts`:
-   a lazy `Map<string, ConversationLoop>` over the shared memory manager,
-   enforcing `MAX_CHAT_GROUPS`. **Done.**
-2. `src/ipc/domains/chat.ts` builds a memoized `chatGroupContext(chatGroupId)`
-   — loop, command port, surface runtime, legacy adapter, **and the turn
-   machinery** (leases, stream ids, sinks, and the edit/continue/retry replay
-   paths). Every per-conversation handler resolves its group from the payload
-   and reaches turns only through it. The replay paths were once one closure
-   family over the primary loop; a handler that read a group's history and
-   replayed it through those ran that tile's turn in the primary conversation.
-   **Done.**
-3. `group-release`: closing a tile sends it, and main stops any running turn,
-   detaches the group's frames, and forgets the loop. Ids are never reused, so
-   without this a closed tile would count against `MAX_CHAT_GROUPS` for the
-   rest of the session. Release is tied to **close**, not visibility — folding a
-   narrow canvas hides tiles without destroying their conversations. A
-   renderer that navigates (reload) or dies releases every group at once:
-   the one that comes back numbers its tiles from the start, and must never
-   meet a context the previous renderer left behind. **Done.**
+1. Boot owns the non-primary group registry and its loop factory. The registry
+   reserves capacity before constructing a loop, using the renderer document
+   and tile ID as the address. The primary loop always counts toward the cap.
+2. The chat IPC domain attaches the surface runtime, command port, stream
+   adapter and turn machinery to that record. Active records route per-tile
+   requests and callbacks. Session ownership checks also see retiring records
+   and their in-flight load targets.
+3. Closing a tile or invalidating its document retires the exact record.
+   Retirement stops routing, drains admitted work and cleans up the held
+   session. A new renderer can reuse its tile IDs within the window's capacity.
+   Folding the canvas keeps its tiles and their existing conversations.
 
 ### Channels: frames say which tile they belong to
 
@@ -660,19 +652,32 @@ conversation and clears the persisted window-active session, so the next launch
 would open blank instead of where the user left off. A group whose tile has not
 published counts as busy — an unanswerable question is not an idle one.
 
-New Chat — the rail button, a folder row, the folder menu's "new chat" — takes
-the same ladder. An idle focused group starts the conversation in place; a
-mid-turn one gets a fresh group, drawn beside it on a wide canvas or focused
-alone on a narrow canvas, and the requested project is handed
-to that group (in the same commit that mounts its tile), which hydrates its
-empty conversation under it. The window's own project is not set on the way:
-it follows the focused tile's project, and only once that tile holds a
-conversation. A tile that has not published or hydrated has no project to
-report — reading its silence as "the default project" would reset the window —
-and a refused adoption or a `chatNew` main refuses therefore leaves the window
-on the project it was on. At the ceiling with nothing idle to set aside, the
-refusal is the same toast the sidebar rows give. None of these controls is
-disabled while a turn runs: the turn belongs to one tile, never to the window.
+New Chat starts in a verified, idle focused group with no unsent input.
+When it needs another group, it reuses a hidden idle group first, then an
+eligible visible group. A spare with a draft, committed or staging attachments,
+or queued messages stays with its conversation. For a new group on a split
+canvas, New Chat tries a row split, a column split, then the largest tile that
+can split. It maximizes when no split fits and refuses when no destination is
+available. Automatically resetting the primary preserves the saved resume
+target until its next send.
+
+The destination's conversation is created and verified before it is focused or
+the window follows its project. During verification, the composer cannot send.
+After an in-place reset is accepted, text typed during verification belongs to
+the new session. When New Chat opens beside the current conversation, the
+source textarea stays focused and read-only until the verified composer takes
+focus. The source keeps its existing draft, attachments and queued messages.
+Keystrokes and paste attempts during this handoff are discarded.
+A refusal returns focus to the current conversation. Its notice appears by
+the composer and stacks with existing cards when the floating lane is in use.
+A failed verification of a reset can be retried without another reset.
+
+The host tracks non-primary tiles by renderer document and tile ID. Active
+records route requests and deliver events. Retiring records retain session
+ownership and charge capacity until cleanup succeeds or the shell registry
+takes ownership of unresolved work. At capacity, a new allocation waits up to
+500 ms for retirement and can retry an earlier cleanup failure. A closed
+record prevents late requests from recreating the tile in the same document.
 
 Deleting a conversation a tile holds resets THAT tile to a fresh conversation
 under the project it was in — not the focused tile, which may show another

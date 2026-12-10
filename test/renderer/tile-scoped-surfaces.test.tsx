@@ -1,7 +1,7 @@
 // Session-owned surfaces stay with their tiles; unowned surfaces render once for the window.
 import "./setup.js";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { act, cleanup, createEvent, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
 import {
   approvalRequest,
@@ -26,6 +26,7 @@ import type { AveApi } from "../../src/ui/renderer/types.js";
 import { A2ATaskState } from "../../src/shared/a2a.js";
 import { SUGGESTIONS_SESSION_ID } from "../../src/shared/suggestions-session.js";
 import { requestNewChatDraft } from "../../src/ui/renderer/chat-draft-request.js";
+import { t } from "../../src/i18n/runtime.js";
 
 // Advance frames after committed layout when proving surface ownership and focus.
 beforeEach(() => {
@@ -1728,7 +1729,7 @@ describe("opening a conversation while another is mid-turn", () => {
 
   it("opens an empty New Chat and sends there while the busy chat keeps its unsent draft", async () => {
     const pendingSend = deferred<{ ok: true }>();
-    const { container, api, releasedGroupIds } = await renderApp(withOtherSession);
+    const { container, api, releasedGroupIds } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
     api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
@@ -1764,9 +1765,87 @@ describe("opening a conversation while another is mid-turn", () => {
     });
   });
 
+  describe("New Chat keeps its composer focused through a double-click's second click", () => {
+    const openWhileBusy = async (width = 600) => {
+      const pendingSend = deferred<{ ok: true }>();
+      const rendered = await renderApp({ ...withOtherSession, shellWidth: width, canvasWidth: width });
+      rendered.api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+      await submitChatMessage(rendered.container, "아직 답하는 중");
+      await waitFor(() => expect(rendered.api.chatSend).toHaveBeenCalled());
+      await act(async () => { fireEvent.click(rendered.container.querySelector('[data-testid="sidebar-new-chat"]')!); });
+      const composer = await waitFor(() => {
+        const adopted = collectTiles(rendered.container).find(({ chatGroupId }) => chatGroupId !== MAIN_CHAT_GROUP_ID);
+        expect(adopted).toBeDefined();
+        const textarea = adopted!.element.querySelector<HTMLTextAreaElement>(testIdSelector(TEST_IDS.composerTextarea));
+        expect(document.activeElement).toBe(textarea);
+        return textarea!;
+      });
+      const finish = async () => {
+        await act(async () => {
+          pendingSend.resolve({ ok: true });
+          await pendingSend.promise;
+        });
+      };
+      return { ...rendered, composer, finish };
+    };
+    // A click on a spot that cannot take focus, as the browser applies it: focus leaves for nothing.
+    const dropFocus = async (element: HTMLElement) => {
+      await act(async () => {
+        element.blur();
+        await Promise.resolve();
+      });
+    };
+
+    it("focus that falls to the body right after the composer took it goes back to the composer", async () => {
+      const { composer, finish } = await openWhileBusy();
+      await dropFocus(composer);
+      expect(document.activeElement).toBe(composer);
+      await finish();
+    });
+
+    it("focus moved to a real control is left there", async () => {
+      const { container, composer, finish } = await openWhileBusy();
+      const button = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-chat"]')!;
+      await act(async () => {
+        button.focus();
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(button);
+      // The hold ended with that move: focus coming back and falling again stays fallen.
+      await act(async () => { composer.focus(); });
+      await dropFocus(composer);
+      expect(document.activeElement).toBe(document.body);
+      await finish();
+    });
+
+    it("a press on the busy chat beside it chooses that chat, and focus is not pulled back", async () => {
+      const { container, composer, finish } = await openWhileBusy(1600);
+      const busy = collectTiles(container).find(({ chatGroupId }) => chatGroupId === MAIN_CHAT_GROUP_ID);
+      if (!busy) throw new Error("Expected the busy chat on screen beside the new one");
+      // A press on the busy chat's transcript: its frame takes the pane focus on mousedown, then the browser drops DOM focus
+      // because nothing there can take it.
+      await focusTile(busy);
+      await dropFocus(composer);
+      expect(document.activeElement).not.toBe(composer);
+      expect(busy.element.querySelector('[data-testid="pane"]')).toHaveAttribute("data-focused", "true");
+      await finish();
+    });
+
+    it("a press in its own transcript ends the hold, so a text selection there keeps going", async () => {
+      const { container, composer, finish } = await openWhileBusy();
+      const adopted = collectTiles(container).find(({ chatGroupId }) => chatGroupId !== MAIN_CHAT_GROUP_ID);
+      const transcript = adopted?.element.querySelector<HTMLElement>('[data-testid="chat-transcript-log"]');
+      if (!transcript) throw new Error("Expected the new chat's transcript");
+      await act(async () => { fireEvent.pointerDown(transcript); });
+      await dropFocus(composer);
+      expect(document.activeElement).toBe(document.body);
+      await finish();
+    });
+  });
+
   it("a prepared draft during a turn opens in the adopted tile, never in the busy one", async () => {
     const pendingSend = deferred<{ ok: true }>();
-    const { container, api, releasedGroupIds } = await renderApp(withOtherSession);
+    const { container, api, releasedGroupIds } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
     api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -1818,7 +1897,11 @@ describe("opening a conversation while another is mid-turn", () => {
 
     expect(releasedGroupIds()).toEqual([]);
     expect(mountedTileIds(container)).toEqual(before);
-    await waitFor(() => expect(container.textContent).toContain("비워 둘 수 있는 대화가 없습니다"));
+    const focusedPane = tiles.at(-1)?.element;
+    if (!focusedPane) throw new Error("Expected a focused pane");
+    const notice = within(focusedPane).getByTestId("status-toast");
+    expect(notice).toBeVisible();
+    expect(notice).toHaveTextContent(t("app.newChatAllSlotsBusy", { count: MAX_CHAT_GROUPS }));
 
     await act(async () => {
       for (const gate of pending) gate.resolve({ ok: true });
@@ -1857,7 +1940,13 @@ describe("opening a conversation while another is mid-turn", () => {
       rendered.api.chatGroup.mockImplementation((id: string) => {
         const made = groupImpl(id);
         if (id !== MAIN_CHAT_GROUP_ID) {
-          made.chatGetHistory.mockImplementation(async () => ({ sessionId: `session-${id}`, messages: [] }));
+          let project = {};
+          made.chatNew.mockImplementation(async (selected?: { projectRoot?: string; projectName?: string }) => {
+            const result = await rendered.api.chatNew(selected);
+            if (result.ok) project = selected ?? {};
+            return result;
+          });
+          made.chatGetHistory.mockImplementation(async () => ({ ...project, sessionId: `session-${id}`, messages: [] }));
         }
         return made;
       });
@@ -1878,8 +1967,13 @@ describe("opening a conversation while another is mid-turn", () => {
       rendered: Awaited<ReturnType<typeof busyInProjectA>>,
       expected: string,
     ) {
-      await waitFor(() => expect(collectTiles(rendered.container).map((tile) => tile.chatGroupId)).not.toContain(MAIN_CHAT_GROUP_ID));
-      await waitFor(() => expect(lastChatNewRoot(rendered.api)).toBe(expected));
+      await waitFor(() => {
+        const tiles = collectTiles(rendered.container);
+        expect(tiles).toHaveLength(2);
+        expect(tiles.find((tile) => tile.chatGroupId !== MAIN_CHAT_GROUP_ID)?.element.querySelector('[data-testid="pane"]'))
+          .toHaveAttribute("data-focused", "true");
+      });
+      expect(lastChatNewRoot(rendered.api)).toBe(expected);
       await act(async () => {
         rendered.pendingSend.resolve({ ok: true });
         await rendered.pendingSend.promise;
@@ -1923,12 +2017,16 @@ describe("opening a conversation while another is mid-turn", () => {
       const rendered = await busyInProjectA();
       rendered.api.chatNew.mockResolvedValueOnce({ ok: false, error: "project-not-allowed" } as never);
       await act(async () => { fireEvent.click(folderRow(rendered.container)); });
-      await expectAdoptedTileProject(rendered, "/proj-b");
-      await waitFor(() => expect(rendered.container.textContent).toContain("허용되지 않은 프로젝트입니다."));
+      const [source] = collectTiles(rendered.container);
+      if (!source) throw new Error("Expected the original pane");
+      expect(mountedTileIds(rendered.container)).toEqual([MAIN_CHAT_GROUP_ID]);
+      expect(within(source.element).getByTestId("pane")).toHaveAttribute("data-focused", "true");
+      expect(within(source.element).getByTestId("status-toast")).toHaveTextContent("허용되지 않은 프로젝트입니다.");
+      expect(lastChatNewRoot(rendered.api)).toBe("/proj-b");
       // A refused adoption must not seed the project of the next new conversation.
       rendered.api.chatNew.mockClear();
       await newChatInProjectA(rendered.container);
-      await waitFor(() => expect(lastChatNewRoot(rendered.api)).toBe("/proj-a"));
+      await expectAdoptedTileProject(rendered, "/proj-a");
     });
 
     it("a New Chat refused at the ceiling leaves the window on the project it was on", async () => {
@@ -1948,7 +2046,9 @@ describe("opening a conversation while another is mid-turn", () => {
       await waitFor(() => expect(folderRow(rendered.container)).not.toBeNull());
 
       await act(async () => { fireEvent.click(folderRow(rendered.container)); });
-      await waitFor(() => expect(rendered.container.textContent).toContain("비워 둘 수 있는 대화가 없습니다"));
+      expect(within(rendered.container).getByTestId("status-toast")).toHaveTextContent(
+        t("app.newChatAllSlotsBusy", { count: MAX_CHAT_GROUPS }),
+      );
       expect(collectTiles(rendered.container)).toHaveLength(MAX_CHAT_GROUPS);
 
       await act(async () => {

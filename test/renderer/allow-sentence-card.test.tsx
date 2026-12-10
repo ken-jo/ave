@@ -51,6 +51,7 @@ function mainComposer(container: HTMLElement) {
 async function appWithPendingApproval(overrides: Record<string, unknown> = {}) {
   const app = await renderApp({ hasApiKey: true });
   const composer = mainComposer(app.container);
+  await waitFor(() => expect(composer).toBeEnabled());
   act(() => composer.focus());
   await act(async () => {
     app.emitApproval(approvalRequest(overrides));

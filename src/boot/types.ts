@@ -1,3 +1,4 @@
+import type { ChatGroupLifecycle } from "./chat-group-lifecycle.js";
 /** Boot module; shared types + event bus Event handlers live here so every boot/* module
  * publishes/subscribes on the same map. Keeps boot.ts and boot/plugins.ts in sync without a circular dependency. */
 import type { PluginRuntime, PluginToolInvocationDelegate,
@@ -102,13 +103,10 @@ export interface AppServices {
   /** The side-chat store itself. The conversation list federates it beside the main store, and a listing is a read of the STORE, not of the loop
    * that happens to hold one of its sessions. Optional on the same terms as the loop above: absent in fixtures that boot only the main conversation. */
   sideChatMemoryManager?: MemoryManager;
-  /** Each chat tile needs its own single-turn loop; create non-main loops lazily under a cap.
-   * Fixtures without group support resolve only the main group. */
-  resolveChatGroupLoop?: (chatGroupId: string) => ConversationLoop;
-  /** Every live main-chat tile, including the primary loop, without creating missing tiles. */
+  /** Non-primary tile lifecycle. Fixtures without it support the primary group only. */
+  chatGroupLifecycle?: ChatGroupLifecycle;
+  /** Primary, active and retiring loops for session ownership checks. */
   listChatGroupLoops?: () => ConversationLoop[];
-  /** Forgets a group's loop once its tile is gone, so the ceiling counts live tiles only. */
-  releaseChatGroupLoop?: (chatGroupId: string) => void;
   /** Look up the loop already holding a session; undefined is a mismatch and must never fall back to the primary loop. */
   findLoopBySessionId: (sessionId: string) => ConversationLoop | undefined;
   /** Look up only existing groups; unknown IDs are refusals, never constructors or primary-loop substitutions. */

@@ -39,6 +39,17 @@ export type NewChatOpening = {
   };
 };
 
+export interface NewChatOptions {
+  preserveResumeTarget?: boolean;
+  repair?: boolean;
+  acceptsDraft?: boolean;
+  isCurrent?: () => boolean;
+  onUnavailable?: () => void;
+  onRefused?: (error: string, retry?: () => Promise<boolean>) => void;
+  onBindingRead?: (sessionId: string) => void;
+  onVerified?: (sessionId: string) => void;
+}
+
 export interface ChatGroupSessionHandle {
   /** The transcript. Its IDENTITY is the store's change signal, so it must be held as state and replaced only when the
    * transcript changes — a fresh array per render would republish forever. */
@@ -114,7 +125,14 @@ export interface ChatGroupSessionHandle {
    * refused `chatNew` (the tile has said why). The tile then still shows
    * what its loop still holds.
    */
-  startNewChat: (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => Promise<boolean>;
+  hasUnsentInput?: () => boolean;
+  hasActiveComposition?: () => boolean;
+  composerTextarea?: () => HTMLTextAreaElement | null;
+  startNewChat: (
+    project?: { projectRoot?: string; projectName?: string },
+    opening?: NewChatOpening,
+    options?: NewChatOptions,
+  ) => Promise<boolean>;
 }
 
 type Listener = () => void;
@@ -578,8 +596,11 @@ export class ChatGroupSessionRegistry {
       offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),
       appendSystemEntry: (message: string) => live()?.appendSystemEntry(message),
-      startNewChat: async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) =>
-        await live()?.startNewChat(project, opening) ?? false,
+      hasUnsentInput: () => live()?.hasUnsentInput?.() ?? true,
+      hasActiveComposition: () => live()?.hasActiveComposition?.() ?? false,
+      composerTextarea: () => live()?.composerTextarea?.() ?? null,
+      startNewChat: async (...args: Parameters<ChatGroupSessionHandle["startNewChat"]>) =>
+        await live()?.startNewChat(...args) ?? false,
     });
   }
 
