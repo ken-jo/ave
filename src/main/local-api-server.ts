@@ -291,15 +291,19 @@ function quotedCardText(value: string, max = CARD_TEXT_MAX): string {
   return `"${(sanitizeDisplayText(value, max) ?? "").replaceAll('"', "'")}"`;
 }
 
-/** The caller's claim on a risky-change card, in the app language; the claims are quoted like any other value. */
-function cardRequesterLabel(raw: AppCommandCaller | undefined): string {
-  const caller = sanitizeAppCommandCaller(raw);
+/** Where the request came from, in a fixed short form: the caller's claims are left to {@link cardCallerClaims}. */
+function cardOutsideMarker(caller: AppCommandCaller | undefined): string {
   const via = t(caller?.via === "mcp" ? "appCommandCard.viaMcp" : caller?.via === "sdk" ? "appCommandCard.viaSdk" : "appCommandCard.viaCli");
+  return t("appCommandCard.outsideRequest", { via });
+}
+
+/** The caller's own claims, quoted like any other value and marked unverified; empty when there are none. */
+function cardCallerClaims(caller: AppCommandCaller | undefined): string {
   const claims = [
     caller?.claimedAgent ? t("appCommandCard.claimingToBe", { agent: quotedCardText(caller.claimedAgent) }) : undefined,
     caller?.claimedTitle ? t("appCommandCard.forTask", { title: quotedCardText(caller.claimedTitle) }) : undefined,
   ].filter(Boolean);
-  return t("appCommandCard.requester", { details: [via, ...claims].join(", ") });
+  return claims.length > 0 ? t("appCommandCard.callerClaims", { details: claims.join(", ") }) : "";
 }
 
 const CARD_TEXT_MAX = 120;
@@ -315,8 +319,7 @@ function cardTargets(targets: readonly AppCommandCardTarget[]): AppCommandCardTa
   });
 }
 
-// The summary line shows only its start, so the targets come last, each shortened, and only the first few; the card's
-// target rows keep the whole list.
+// The summary line shows only its start: the headline names the first target, shortened, and the full list comes last.
 const SUMMARY_TARGETS = 5;
 const SUMMARY_TARGET_TEXT_MAX = 40;
 
@@ -333,21 +336,23 @@ function cardTargetsText(targets: readonly AppCommandCardTarget[]): string {
 }
 
 function cardHeadline(card: AppCommandCard): string {
+  const first = card.targets[0];
+  const target = !first ? "" : quotedCardText("id" in first ? first.title : "root" in first ? first.label : first.name, SUMMARY_TARGET_TEXT_MAX);
   switch (card.consequence.kind) {
     case "archive-conversation":
-      return t("appCommandCard.archiveConversation");
+      return t("appCommandCard.archiveConversation", { target });
     case "delete-conversations":
       return card.targets.length === 1
-        ? t("appCommandCard.deleteConversation")
-        : t("appCommandCard.deleteConversations", { count: card.targets.length });
+        ? t("appCommandCard.deleteConversation", { target })
+        : t("appCommandCard.deleteConversations", { count: card.targets.length, target });
     case "archive-project":
-      return t("appCommandCard.archiveProject");
+      return t("appCommandCard.archiveProject", { target });
     case "remove-project":
-      return t("appCommandCard.removeProject");
+      return t("appCommandCard.removeProject", { target });
     case "disable-plugin":
-      return t("appCommandCard.disablePlugin");
+      return t("appCommandCard.disablePlugin", { target });
     case "uninstall-plugin":
-      return t("appCommandCard.uninstallPlugin");
+      return t("appCommandCard.uninstallPlugin", { target });
   }
 }
 
@@ -372,19 +377,22 @@ function cardConsequenceText(consequence: AppCommandCardConsequence): string {
 }
 
 /**
- * The card for one risky app-control command: what it does and ends, the caller's claim, quoted, then the host's own
- * targets. The display `args` carries every target; nothing the caller sent reaches the card but the command id.
+ * The card for one risky app-control command: the host's target and what the command ends, that it came from outside,
+ * then the caller's quoted claims and the full target list. The display `args` carries every target; nothing the caller
+ * sent reaches the card but the command id and its quoted claims.
  */
 export function appCommandCardRequest(card: AppCommandCard, caller: AppCommandCaller | undefined): { args: unknown; reason: string } {
   const consequence = cardConsequenceText(card.consequence);
+  const claimed = sanitizeAppCommandCaller(caller);
   return {
     args: { command: card.command, targets: cardTargets(card.targets), consequence },
     reason: [
       cardHeadline(card),
       consequence,
-      t("appCommandCard.requestedBy", { requester: cardRequesterLabel(caller) }),
+      cardOutsideMarker(claimed),
+      cardCallerClaims(claimed),
       cardTargetsText(card.targets),
-    ].join(" "),
+    ].filter(Boolean).join(" "),
   };
 }
 
