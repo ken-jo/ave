@@ -1070,6 +1070,7 @@ it("keeps a starting child in its slot until the runner confirms its exit", asyn
     observeRunWork: true,
     runner: () => ({
       parentToolRegistry: boardParentToolRegistry,
+      deleteWorkBoardItemSessions: async () => [],
       spawn: async (input: Parameters<SubAgentRunner["spawn"]>[0], callbacks: Parameters<SubAgentRunner["spawn"]>[1]) => {
         const id = input.unattendedStage?.stageId;
         if (!id) throw new Error("Expected an unattended stage");

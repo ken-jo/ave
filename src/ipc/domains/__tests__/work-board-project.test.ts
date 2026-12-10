@@ -398,6 +398,23 @@ describe("listed row delete removes the row's stage sessions", () => {
   });
 });
 
+describe("a failing stage-session cleanup never changes a delete's result", () => {
+  it.each([
+    ["rejects", async (): Promise<string[]> => { throw new Error("cleanup rejected"); }],
+    ["throws", (): Promise<string[]> => { throw new Error("cleanup threw"); }],
+  ] as const)("reports the delete when the cleanup %s", async (_how, deleteWorkBoardItemSessions) => {
+    const store = new WorkBoardStore(join(root, "board.json"));
+    const created = await store.create({ title: "Export notes", projectRoot: workspace });
+    if (created.status !== "created") throw new Error("Create failed");
+    registerWorkBoardHandlers({
+      workBoardStore: store, getMainWindow: () => null, getAppWindows: () => [],
+      getSubAgentRunner: () => ({ deleteWorkBoardItemSessions }),
+    } as unknown as IpcDeps);
+    await expect(registeredHandler(WORK_BOARD.remove)({}, created.itemId, { revision: created.item.mutationRevision }))
+      .resolves.toMatchObject({ status: "deleted", itemId: created.itemId });
+  });
+});
+
 describe("invalid row delete removes the row's stage sessions", () => {
   it("deletes the stage sessions of an invalid row's id, unless a listed row still carries that id", async () => {
     const path = join(root, "board.json");

@@ -259,8 +259,13 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
   });
 
   // The user's delete removes the task's own stage records too; the sidebar would otherwise keep rows that open nothing.
+  // Best-effort: a failure, thrown or rejected, keeps the sessions, is logged, and never changes the delete's result.
   const deleteStageSessions = async (itemId: number): Promise<void> => {
-    await deps.getSubAgentRunner?.()?.deleteWorkBoardItemSessions(itemId).catch((error: unknown) => {
+    const remove = async () => {
+      const runner = deps.getSubAgentRunner?.();
+      if (runner) await runner.deleteWorkBoardItemSessions(itemId);
+    };
+    await remove().catch((error: unknown) => {
       log.warn({ err: error }, "Stage sessions of a deleted work item were kept");
     });
   };
