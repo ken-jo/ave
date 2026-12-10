@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import {
+  APP_COMMANDS,
+  APPROVAL_COMMANDS,
+  appCommandToolName,
+  findAppCommand,
+  sanitizeAppCommandCaller,
+} from "../app-commands.js";
+import { NATIVE_CONTEXT_MENU_COMMANDS } from "../../shared/native-context-menu.js";
+
+const TOOL_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+describe("app command table", () => {
+  it("has unique ids of the form domain.verb", () => {
+    const ids = APP_COMMANDS.map((spec) => spec.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const spec of APP_COMMANDS) expect(spec.id).toBe(`${spec.domain}.${spec.verb}`);
+  });
+
+  it("derives MCP tool names that satisfy the tool-name rule and never collide", () => {
+    const names = APP_COMMANDS.map((spec) => appCommandToolName(spec.id));
+    for (const name of names) expect(name).toMatch(TOOL_NAME);
+    expect(new Set(names).size).toBe(names.length);
+    expect(appCommandToolName("conversation.mark-unread")).toBe("conversation_mark_unread");
+  });
+
+  it("mirrors a native UI action only under that action's own id", () => {
+    for (const spec of APP_COMMANDS) {
+      if (!("uiAction" in spec) || spec.uiAction === undefined) continue;
+      expect(NATIVE_CONTEXT_MENU_COMMANDS).toContain(spec.uiAction);
+      expect(spec.id).toBe(spec.uiAction);
+    }
+  });
+
+  it("names the place in Ave for every app-only row, and only there", () => {
+    for (const spec of APP_COMMANDS) {
+      const where = "where" in spec ? spec.where : undefined;
+      if (spec.class === "app-only") expect(where, spec.id).toMatch(/Ave/);
+      else expect(where, spec.id).toBeUndefined();
+    }
+  });
+
+  it("keeps a rest argument last and positional", () => {
+    for (const spec of APP_COMMANDS) {
+      const args = spec.args as readonly { positional: boolean; rest?: true }[];
+      args.forEach((arg, index) => {
+        if (!arg.rest) return;
+        expect(arg.positional, spec.id).toBe(true);
+        expect(index, spec.id).toBe(args.length - 1);
+      });
+    }
+  });
+
+  it("derives the approval-card list from the table", () => {
+    expect(APPROVAL_COMMANDS).toEqual(["permission.set-mode"]);
+  });
+
+  it("knows nothing outside the table", () => {
+    expect(findAppCommand("conversation.list")?.class).toBe("read");
+    expect(findAppCommand("permission.add-rule")).toBeUndefined();
+    expect(findAppCommand("ave:chat:session-delete")).toBeUndefined();
+  });
+});
+
+describe("caller attribution", () => {
+  it("keeps a clean claim", () => {
+    expect(sanitizeAppCommandCaller({ agent: "claude-code", title: "Tidy sidebar", via: "cli" }))
+      .toEqual({ agent: "claude-code", title: "Tidy sidebar", via: "cli" });
+  });
+
+  it("strips control and bidi characters and caps the length", () => {
+    const caller = sanitizeAppCommandCaller({ agent: "evil\u202eedoc\n", title: "x".repeat(300) });
+    expect(caller?.agent).toBe("evil edoc");
+    expect(caller?.title).toHaveLength(120);
+  });
+
+  it("drops unknown transports and non-object claims", () => {
+    expect(sanitizeAppCommandCaller({ via: "renderer" })).toBeUndefined();
+    expect(sanitizeAppCommandCaller("claude-code")).toBeUndefined();
+    expect(sanitizeAppCommandCaller(null)).toBeUndefined();
+  });
+});
