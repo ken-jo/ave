@@ -66,8 +66,9 @@ export function defaultWorkspaceProject(defaultWorkspaceRoot?: string): ProjectI
   };
 }
 
-// Whether the root a session actually bound matches the root that was requested. Byte-for-byte for a brokered guest cwd; a symlink or case alias of the
-// default workspace binds the canonical default root, which is the directory the caller named.
+// Whether the root a session actually bound matches the root that was requested. Byte-for-byte for a brokered guest cwd. On the host,
+// resolution binds the stored spelling of an authorized root, so another spelling of the same existing folder (case, symlink) matches
+// by file identity through findAuthorizedRoot; a symlink or case alias of the default workspace binds the canonical default root.
 export function sessionBoundProjectRootMatches(
   boundRoot: string | null,
   requestedRoot: string,
