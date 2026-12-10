@@ -11,7 +11,7 @@ function stateText(status: CliCommandStatus, t: (key: string, vars?: Record<stri
     case "installed":
       return t("localApiSurfaces.cliStateInstalled", vars);
     case "not-on-path":
-      return t("localApiSurfaces.cliStateNotOnPath", vars);
+      return t(status.pathLine === undefined ? "localApiSurfaces.cliStatePathMissing" : "localApiSurfaces.cliStateNotOnPath", vars);
     case "stale":
       return t("localApiSurfaces.cliStateStale", vars);
     case "occupied":
@@ -69,7 +69,9 @@ export function CliCommandRow() {
 
   if (status === null || status.state === "unsupported") return null;
   const owned = status.state === "installed" || status.state === "not-on-path" || status.state === "stale";
-  const canInstall = status.state === "not-installed" || status.state === "stale";
+  // Without a line to copy, the missing PATH entry is Ave's to add: installing again retries it.
+  const canInstall = status.state === "not-installed" || status.state === "stale"
+    || (status.state === "not-on-path" && status.pathLine === undefined);
 
   return (
     <div className="mt-4 grid gap-1" data-setting-row="cli-command" data-testid="cli-command-row">

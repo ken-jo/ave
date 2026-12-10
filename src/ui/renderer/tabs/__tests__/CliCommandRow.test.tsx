@@ -59,6 +59,17 @@ describe("CliCommandRow", () => {
     expect(await screen.findByTestId("cli-command-path-line")).toHaveTextContent(pathLine);
   });
 
+  it("offers to finish the install when the PATH entry is missing on Windows", async () => {
+    status.mockResolvedValue({ state: "not-on-path", location });
+    install.mockResolvedValue({ ok: true, broadcast: true, status: { state: "installed", location } });
+    render(<CliCommandRow />);
+    expect(await screen.findByTestId("cli-command-state")).toHaveTextContent(t("localApiSurfaces.cliStatePathMissing", { location }));
+    expect(screen.queryByTestId("cli-command-path-line")).toBeNull();
+    fireEvent.click(screen.getByTestId("cli-command-install"));
+    await waitFor(() => expect(screen.getByTestId("cli-command-state")).toHaveTextContent(t("localApiSurfaces.cliStateInstalled", { location })));
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
   it("never offers to overwrite a file it does not own", async () => {
     status.mockResolvedValue({ state: "occupied", location });
     render(<CliCommandRow />);
