@@ -1096,7 +1096,12 @@ Important rules:
 - A round that stops at `end_turn` with reasoning but no visible text and no
   tool call does not end the turn: the loop re-prompts it a bounded number of
   times before returning, because that reasoning states the action the model
-  meant to take next.
+  meant to take next. The re-prompt is stored as a host user row after the
+  committed reasoning row, which stays as committed: the reasoning is never
+  rewritten into assistant text, and every later request repeats the bytes the
+  re-prompt round sent, which signed reasoning after it is bound to. The
+  transcript does not show the stored re-prompt, and turn context never attaches
+  to it.
 - Window notices, including foreground turn-end records, enter the bell's session
   history rather than the composer notification area. OS delivery keeps its focus,
   settings and cooldown gates and also records the event in the bell. Approval
@@ -1363,20 +1368,22 @@ the round count, elapsed time and tool call/error totals, and two instructions:
 verify once when the work is done, with the smallest check that proves each
 change rather than on a schedule, and change approach when the current one is
 not converging. The cadence counts assistant rounds, not loop iterations —
-schema-drop retries and
-length continuations reuse the iteration without advancing the round — so a
-notification always falls on an ordinary round and never on a continuation,
-whose request must end with the assistant prefill. It is never written to
+schema-drop retries and length continuations reuse the iteration without
+advancing the round — so a notification always falls on an ordinary round and
+never on a continuation, whose request must end with the assistant prefill. It is never written to
 history, because its numbers are true only for the round that sent it; the
 `progress.nudge` decision is where the cause is recorded instead. `0` turns it
 off.
 
-It reaches the wire through the round's single assembly point, alongside the
-reasoning-only re-prompt: every host instruction for a round shares ONE appended
-user row, because a second consecutive user row is what a chat template
-asserting role alternation rejects. The assembly point is also where each
-instruction's bookkeeping is spent, so a recorded notification always
-corresponds to one the model was actually handed.
+It reaches the wire through the round's single assembly point: every
+request-only instruction for a round is appended to the last user row (a stored
+reasoning-only re-prompt included), because a second consecutive user row is what
+a chat template asserting role alternation rejects. Where an omitted empty
+assistant row leaves two stored user rows adjacent, the API adapter joins them
+into one wire message; the join depends only on the rows, so later requests
+repeat it. The assembly point is also where each instruction's bookkeeping is
+spent, so a recorded notification always corresponds to one the model was
+actually handed.
 
 Tool-produced images remain tool-result data in stored history. The API adapter
 owns their wire representation. A route with text-only tool output sends the

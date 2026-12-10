@@ -848,10 +848,11 @@ describe("round-loop token preflight — a turn that grows its own context", () 
   });
 
   it("sends one instruction row, once, when the re-prompt round is also the compacting round", async () => {
-    // Measuring and rebuilding a round must not spend or consume its pending re-prompt twice.
+    // Compacting the round that sends a stored re-prompt must keep that row exactly once.
     const sessionId = "7c9d2b41-3e18-4c05-8b6a-9d4f1e0a2c73";
-    // Preflight must measure pending replay and instructions as part of the assembled request.
-    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "1400";
+    // Preflight measures the stored re-prompt as part of the assembled request; this threshold sits
+    // between the last tool round and the re-prompt round.
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "1220";
     const provider = new NudgeAndCompactProvider();
     const deps = makeDeps({
       settingsService: makeSettings(true, "gpt-4o", "openai"),
@@ -886,11 +887,8 @@ describe("round-loop token preflight — a turn that grows its own context", () 
       ...rePromptRequest,
       toolSchemas: rePromptRequest.tools ?? [],
     };
-    const rawHistoryProjection = estimateRequestInputProjection({
-      ...projectionInput,
-      messages: compactInput.messages,
-    }, provider);
-    expect(rawHistoryProjection.totalTokens).toBeLessThan(getModelPreflightThreshold("openai", "gpt-4o"));
+    // The re-prompt is a stored row, so compaction sees it in history rather than as pending request text.
+    expect(compactInput.messages.filter((message) => message.meta?.reasoningNudge === true)).toHaveLength(1);
     // Boundary pressure must match the pending content actually sent after compaction.
     const sentProjection = estimateRequestInputProjection(projectionInput, provider);
     expect(rePromptRound[0]?.meta?.checkpointMeta?.contextTokensAfter).toBe(sentProjection.totalTokens);
@@ -900,6 +898,7 @@ describe("round-loop token preflight — a turn that grows its own context", () 
           typeof message.content === "string" && message.content.includes(instruction),
       ),
     ).toHaveLength(1);
+    expect(rePromptRound.at(-1)?.meta?.reasoningNudge).toBe(true);
     expect(decisions.filter((event) => event.kind === "reasoning_only.continuation")).toEqual([
       expect.objectContaining({ branch: "continue", data: expect.objectContaining({ nudgesRun: 0 }) }),
       expect.objectContaining({ branch: "continue", data: expect.objectContaining({ nudgesRun: 1 }) }),

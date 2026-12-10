@@ -1569,8 +1569,31 @@ describe("reasoning-only round is not a finished turn", () => {
     });
   });
 
-  it("replays the reasoning as an assistant turn so the wire keeps role alternation", async () => {
-    // Replay reasoning as an assistant row so filtering empty rows cannot break role alternation.
+  function probeTools(): ToolRegistry {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "probe",
+      description: "Probe",
+      source: "builtin",
+      category: "read",
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "ok", isError: false }),
+    }));
+    return toolRegistry;
+  }
+
+  function expectAlternatingWire(rows: GenericMessage[]): void {
+    const wire = genericToModelMessages(rows, "openai");
+    for (let i = 1; i < wire.length; i++) {
+      expect(`${i}:${wire[i]!.role}`).not.toBe(`${i}:${wire[i - 1]!.role}`);
+    }
+    for (const message of wire) {
+      expect(JSON.stringify(message.content)).not.toBe("[]");
+    }
+  }
+
+  it("keeps role alternation without replaying reasoning as answer text", async () => {
+    // Reasoning stays reasoning: the re-prompt reaches the wire, the thought does not become assistant text.
     const provider = new RecordingPromptProvider([
       reasoningOnlyRound(REASONING),
       [
@@ -1584,44 +1607,13 @@ describe("reasoning-only round is not a finished turn", () => {
       ...userKeyboardTurn(),
     });
 
-    const wire = genericToModelMessages(provider.messages[1]!, "openai");
-    expect(wire.map((message) => message.role)).toEqual([
-      "user", "assistant", "user",
-    ]);
-    for (const message of wire) {
-      expect(JSON.stringify(message.content)).not.toBe("[]");
-    }
-    expect(JSON.stringify(wire[1]!.content)).toContain(REASONING);
-    expect(JSON.stringify(wire[2]!.content))
-      .toContain(t("be_conversationLoop.reasoningOnlyContinuePrompt"));
+    expectAlternatingWire(provider.messages[1]!);
+    const wireText = JSON.stringify(genericToModelMessages(provider.messages[1]!, "openai"));
+    expect(wireText).not.toContain(REASONING);
+    expect(wireText).toContain(t("be_conversationLoop.reasoningOnlyContinuePrompt"));
   });
 
-  it("replays only the tail of a long reasoning block", async () => {
-    // Replay the bounded reasoning tail to retain the next action without exhausting context.
-    const head = "H".repeat(5_000);
-    const tail = " and finally I will run the installer.";
-    const provider = new RecordingPromptProvider([
-      reasoningOnlyRound(head + tail),
-      [
-        { type: "text_delta", text: "Ran it." },
-        { type: "message_complete", stopReason: "end_turn" },
-      ],
-    ]);
-    const loop = createLoop(provider);
-
-    await loop.runTurn("install it", undefined, undefined, {
-      ...userKeyboardTurn(),
-    });
-
-    const secondRound = provider.messages[1]!;
-    const replay = secondRound[secondRound.length - 2]!;
-    expect(replay.role).toBe("assistant");
-    expect(replay.content).toContain(tail);
-    expect(replay.content).not.toContain(head);
-    expect(replay.content.length).toBe(2_000);
-  });
-
-  it("keeps the replay and the instruction on the wire only", async () => {
+  it("persists the re-prompt and leaves the committed reasoning row unchanged", async () => {
     const thought = "Let me verify the tokenizer.";
     const provider = new RecordingPromptProvider([
       reasoningOnlyRound(thought),
@@ -1636,21 +1628,68 @@ describe("reasoning-only round is not a finished turn", () => {
       ...userKeyboardTurn(),
     });
 
-    const secondRound = provider.messages[1]!;
-    const [replay, instruction] = secondRound.slice(-2);
-    expect(replay!.role).toBe("assistant");
-    expect(replay!.content).toBe(thought);
-    expect(instruction!.role).toBe("user");
-
-    // Replays and instructions are request-only; history keeps the committed reasoning shape.
+    const rePrompt = t("be_conversationLoop.reasoningOnlyContinuePrompt");
     const persisted = loop.getHistory().getMessages();
-    expect(JSON.stringify(persisted)).not.toContain(instruction!.content);
+    const reasoningRow = persisted.find((message) =>
+      message.role === "assistant" && message.thought === thought);
+    expect(reasoningRow?.content).toBe("");
+    const nudgeRows = persisted.filter((message) =>
+      message.role === "user" && message.meta?.reasoningNudge === true);
+    expect(nudgeRows).toHaveLength(1);
+    expect(nudgeRows[0]!.content).toBe(rePrompt);
+    expect(nudgeRows[0]!.meta?.requestOnlyParts).toBeUndefined();
+    // The re-prompt round sends the stored rows as stored, with no request-only text on the re-prompt row.
+    const secondRound = provider.messages[1]!;
+    expect(secondRound.at(-2)).toEqual(reasoningRow);
+    expect(secondRound.at(-1)).toEqual(nudgeRows[0]);
+    // Reasoning is never stored or sent as visible assistant text, where it would read as the answer.
     expect(persisted.filter((message) =>
-      message.role === "assistant" && message.content === thought)).toEqual([]);
-    expect(persisted.filter((message) =>
-      message.role === "assistant" && message.thought === thought))
-      .toHaveLength(1);
+      message.role === "assistant" && message.content.includes(thought))).toEqual([]);
+    for (const request of provider.messages) {
+      for (const vendor of ["claude", "openai"] as const) {
+        const assistantText = genericToModelMessages(request, vendor)
+          .filter((message) => message.role === "assistant")
+          .map((message) => JSON.stringify(message.content));
+        expect(assistantText.join("\n")).not.toContain(thought);
+      }
+    }
   });
+
+  it.each(["claude", "openai"] as const)(
+    "repeats the re-prompt round's %s wire as an exact prefix of the next request",
+    async (vendor) => {
+      const provider = new RecordingPromptProvider([
+        reasoningOnlyRound(REASONING),
+        [
+          { type: "tool_call", id: "t1", name: "probe", input: {} },
+          {
+            type: "message_complete",
+            stopReason: "tool_use",
+            thinkingBlocks: [{ thinking: "probe first", signature: "sig-1" }],
+          },
+        ],
+        [
+          { type: "text_delta", text: "Done." },
+          { type: "message_complete", stopReason: "end_turn" },
+        ],
+      ]);
+      const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+        disableSessionPersistence: true,
+        toolRegistry: probeTools(),
+      }));
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      await loop.runTurn("install it", undefined, undefined, {
+        ...userKeyboardTurn(),
+      });
+
+      expect(provider.messages).toHaveLength(3);
+      const nudgeRound = genericToModelMessages(provider.messages[1]!, vendor);
+      const nextRound = genericToModelMessages(provider.messages[2]!, vendor);
+      expect(nextRound.length).toBeGreaterThan(nudgeRound.length);
+      expect(nextRound.slice(0, nudgeRound.length)).toEqual(nudgeRound);
+    },
+  );
 
   it("lets queued guidance win the end-turn boundary without spending the cap", async () => {
     // Guidance takes precedence without spending the reasoning-only re-prompt budget.
@@ -1680,15 +1719,10 @@ describe("reasoning-only round is not a finished turn", () => {
 
     const secondRoundText = JSON.stringify(provider.messages[1]!);
     expect(secondRoundText).toContain("use the other installer");
-    // Guidance still needs assistant replay to avoid adjacent user rows.
-    const guidedWire = genericToModelMessages(provider.messages[1]!, "openai");
-    expect(guidedWire.map((message) => message.role)).toEqual([
-      "user", "assistant", "user",
-    ]);
-    for (const message of guidedWire) {
-      expect(JSON.stringify(message.content)).not.toBe("[]");
-    }
-    expect(JSON.stringify(guidedWire[1]!.content)).toContain(firstThought);
+    // Guidance after a reasoning-only row keeps alternation without replaying the reasoning as answer text.
+    expectAlternatingWire(provider.messages[1]!);
+    expect(JSON.stringify(genericToModelMessages(provider.messages[1]!, "openai")))
+      .not.toContain(firstThought);
     expect(secondRoundText)
       .not.toContain(t("be_conversationLoop.reasoningOnlyContinuePrompt"));
     expect(decisions.filter((event) =>
@@ -2012,13 +2046,17 @@ describe("ConversationLoop progress notification", () => {
     expect(trailingUserRows).toBe(1);
     const appended = secondRound.at(-1)!;
     expect(appended.role).toBe("user");
+    // The stored re-prompt comes first; the progress notification follows as its request-only part.
     // Assert instruction order, not an elapsed-seconds value controlled by scheduling.
     const rePrompt = t("be_conversationLoop.reasoningOnlyContinuePrompt");
-    const appendedText = String(appended.content);
-    expect(appendedText.startsWith(`${rePrompt}\n\n`)).toBe(true);
-    expect(appendedText.slice(rePrompt.length + 2)).toContain(NUDGE_HEADER);
+    expect(appended.meta?.reasoningNudge).toBe(true);
+    expect(appended.meta?.requestOnlyParts).toBe(1);
+    const parts = appended.content as Array<{ type: string; text: string }>;
+    expect(parts.map((part) => part.type)).toEqual(["text", "text"]);
+    expect(parts[0]!.text).toBe(rePrompt);
+    expect(parts[1]!.text).toContain(NUDGE_HEADER);
     expect(secondRound.at(-2)!.role).toBe("assistant");
-    expect(secondRound.at(-2)!.content).toBe(thought);
+    expect(secondRound.at(-2)!.content).toBe("");
     expect(decisions).toContain("progress.nudge");
     expect(decisions).toContain("reasoning_only.continuation");
 

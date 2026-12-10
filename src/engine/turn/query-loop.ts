@@ -98,8 +98,6 @@ const MAX_LENGTH_CONTINUATIONS = 3;
 const MAX_REASONING_ONLY_NUDGES = 2;
 // Cap stop-hook continuations as well as rounds so an always-blocking hook cannot keep a turn alive.
 export const MAX_STOP_HOOK_CONTINUATIONS = 8;
-// Replay a bounded reasoning tail as assistant text so next-action context and role alternation survive.
-const MAX_NUDGE_REASONING_CHARS = 2_000;
 // Bound schema drops despite a shrinking tool set so pathological rejections cannot burn the turn.
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
@@ -434,9 +432,8 @@ export async function queryLoop(
     let continuationCarryText = "";
     let continuationCarryThought = "";
     let continuationPrefillText: string | undefined = undefined;
-    // Arm one next-round re-prompt; assembly replays reasoning from the committed row.
+    // Re-prompts are stored rows; the count bounds them per turn.
     let reasoningNudgesRun = 0;
-    let reasoningNudgePending = false;
     let stopHookContinuationsRun = 0;
     // Honor the exact caller-assigned round budget, including values above the default.
     const requestedMaxRounds = bounds?.maxRounds;
@@ -685,12 +682,6 @@ export async function queryLoop(
 
       // Spend host instructions once outside assembly; preflight may rebuild the request after compaction.
       // Merge user instructions into one request-only row to preserve role alternation.
-      let nudgeTextForRound: string | undefined;
-      if (continuationPrefillText === undefined && reasoningNudgePending) {
-        reasoningNudgePending = false;
-        reasoningNudgesRun += 1;
-        nudgeTextForRound = t("be_conversationLoop.reasoningOnlyContinuePrompt");
-      }
       let progressNudgeText: string | undefined;
       if (continuationPrefillText === undefined && progressNudgeBranch !== null) {
         const elapsedSeconds = Math.round((Date.now() - turnStartedAtMs) / 1000);
@@ -725,27 +716,10 @@ export async function queryLoop(
         // Continuations carry no extra user context.
         if (continuationPrefillText !== undefined) return base;
         const rows: GenericMessage[] = [...base];
-        // Replay bounded reasoning as wire assistant text; otherwise empty-row filtering loses it and breaks alternation.
-        for (let i = rows.length - 1; i >= 0; i--) {
-          const row = rows[i]!;
-          if (row.role !== "assistant") continue;
-          const thought = row.thought ?? "";
-          if (
-            row.content.trim().length === 0 &&
-            (row.toolCalls?.length ?? 0) === 0 &&
-            thought.trim().length > 0
-          ) {
-            rows[i] = {
-              role: "assistant",
-              content: thought.slice(-MAX_NUDGE_REASONING_CHARS),
-            };
-          }
-          break;
-        }
         const appendedUserText: string[] = [];
-        // Attach turn context only inside user input or guidance, never tool-result rows; attaching it is what records memory use.
-        if (rows[rows.length - 1]?.role === "user") appendedUserText.push(turnContextForRound());
-        if (nudgeTextForRound !== undefined) appendedUserText.push(nudgeTextForRound);
+        // Attach turn context only inside user input or guidance, never tool-result rows or a stored re-prompt; attaching it is what records memory use.
+        const lastRow = rows[rows.length - 1];
+        if (lastRow?.role === "user" && lastRow.meta?.reasoningNudge !== true) appendedUserText.push(turnContextForRound());
         if (progressNudgeText !== undefined) appendedUserText.push(progressNudgeText);
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
         if (skillMemory) appendedUserText.push(skillMemory);
@@ -1303,11 +1277,18 @@ export async function queryLoop(
             },
           });
           if (willNudge) {
-            reasoningNudgePending = true;
             self.tracer.step("REASONING_ONLY_CONTINUATION", {
               round: roundIndex,
               nudgesRun: reasoningNudgesRun,
               thoughtLen: mergedThought.length,
+            });
+            reasoningNudgesRun += 1;
+            // Store the re-prompt beside the unchanged reasoning row: every later request then repeats
+            // the bytes this round sent, which signed reasoning after it is bound to.
+            self.history.append({
+              role: "user",
+              content: t("be_conversationLoop.reasoningOnlyContinuePrompt"),
+              meta: { hostInjectionId: randomUUID(), reasoningNudge: true },
             });
             continue;
           }

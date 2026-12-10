@@ -67,6 +67,12 @@ export interface MessageMeta {
   /** Host-minted nonce for rollbackable injected rows across history cloning. */
   hostInjectionId?: string;
   /**
+   * The host's re-prompt after a round that ended with reasoning only. It is
+   * stored so later requests repeat it; it is not the user's words, so the
+   * transcript does not show it and turn context never attaches to it.
+   */
+  reasoningNudge?: true;
+  /**
    * Durable identity of ONE history row, minted where the row is created.
    *
    * Why this exists rather than an index: a row's position is not stable.

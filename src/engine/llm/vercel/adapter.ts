@@ -1107,6 +1107,15 @@ export function genericToModelMessages(
       out.push({ role: "user", content: [...prior.content, ...content] } as ModelMessage);
       return;
     }
+    // An omitted empty assistant row leaves two user rows adjacent (a stored
+    // re-prompt or guidance after a reasoning-only round). Join them so the
+    // wire alternates roles; the join depends only on the rows, so every later
+    // request repeats it unchanged.
+    const previous = out[out.length - 1];
+    if (previous?.role === "user" && Array.isArray(previous.content)) {
+      out[out.length - 1] = { role: "user", content: [...previous.content, ...content] } as ModelMessage;
+      return;
+    }
     out.push({ role: "user", content } as ModelMessage);
   };
   // Sessions persisted before tool-call inputs were normalised can still hold a

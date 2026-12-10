@@ -70,6 +70,8 @@ export type SerializedHistoryMessage = {
   resumesInterruptedTurn?: true;
   /** User guidance delivered within an existing host turn. */
   steering?: true;
+  /** The host's stored re-prompt after a reasoning-only round; never a transcript bubble. */
+  reasoningNudge?: true;
 };
 
 export function serializeHistoryMessage(
@@ -106,6 +108,7 @@ export function serializeHistoryMessage(
     ...(systemNotice !== undefined ? { systemNotice } : {}),
     ...(meta?.interrupted === true ? { interrupted: true } : {}),
     ...(meta?.steering === true ? { steering: true as const } : {}),
+    ...(meta?.reasoningNudge === true ? { reasoningNudge: true as const } : {}),
     ...(meta?.resumesInterruptedTurn === true ? { resumesInterruptedTurn: true as const } : {}),
     ...(meta?.interrupted === true && meta.interruptedBy === "host-exit"
       ? { interruptedBy: "host-exit" as const }
