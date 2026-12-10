@@ -283,8 +283,21 @@ function externalRequesterLabel(raw: AppCommandCaller | undefined): string {
 }
 
 /** One host value on a card, quoted: a title or label can be renamed from outside, so it is shown as data, never as Ave's words. */
-function quotedCardText(value: string): string {
-  return JSON.stringify(sanitizeDisplayText(value, 120) ?? "");
+function quotedCardText(value: string, max = CARD_TEXT_MAX): string {
+  return JSON.stringify(sanitizeDisplayText(value, max) ?? "");
+}
+
+const CARD_TEXT_MAX = 120;
+const CARD_PATH_MAX = 1024;
+
+/** The card's display targets, cleaned the same way as the reason text. */
+function cardTargets(targets: readonly AppCommandCardTarget[]): AppCommandCardTarget[] {
+  const clean = (value: string, max = CARD_TEXT_MAX) => sanitizeDisplayText(value, max) ?? "";
+  return targets.map((target) => {
+    if ("id" in target) return { id: target.id, title: clean(target.title) };
+    if ("root" in target) return { root: clean(target.root, CARD_PATH_MAX), label: clean(target.label) };
+    return { plugin: clean(target.plugin), name: clean(target.name) };
+  });
 }
 
 function cardTargetText(target: AppCommandCardTarget): string {
@@ -296,7 +309,7 @@ function cardTargetText(target: AppCommandCardTarget): string {
 function cardActionText(card: AppCommandCard): string {
   const [first] = card.targets;
   const text = first ? cardTargetText(first) : "";
-  const root = first && "root" in first ? quotedCardText(first.root) : "";
+  const root = first && "root" in first ? quotedCardText(first.root, CARD_PATH_MAX) : "";
   switch (card.consequence.kind) {
     case "archive-conversation":
       return t("appCommandCard.archiveConversation", { title: text });
@@ -342,7 +355,7 @@ function cardConsequenceText(consequence: AppCommandCardConsequence): string {
 export function appCommandCardRequest(card: AppCommandCard, caller: AppCommandCaller | undefined): { args: unknown; reason: string } {
   const consequence = cardConsequenceText(card.consequence);
   return {
-    args: { command: card.command, targets: card.targets, consequence },
+    args: { command: card.command, targets: cardTargets(card.targets), consequence },
     reason: [cardActionText(card), consequence, t("appCommandCard.requestedBy", { requester: externalRequesterLabel(caller) })].join(" "),
   };
 }

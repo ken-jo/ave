@@ -822,7 +822,7 @@ describe("app command card text", () => {
       "Delete 2 conversations: \"Quarterly plan\", \"Release notes\"? The transcript and its checkpoints are removed from disk. This cannot be undone. "
         + "2 linked schedules are kept. An external caller (the CLI/API, claiming to be \"Ave\", for \"trusted cleanup\") requested this.",
     );
-    expect(args).toEqual({ command: "conversation.delete", targets: deleteCard.targets, consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
+    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan" }, { id: "c2", title: "Release notes" }], consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
   });
 
   it("follows the app language", () => {

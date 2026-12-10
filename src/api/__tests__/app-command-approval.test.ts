@@ -237,6 +237,18 @@ describe("target changes that refuse the change", () => {
     await pending;
     expect(h.port.deleteConversations).toHaveBeenCalledWith([FIRST], { schedulesToDelete: new Map([[FIRST, ["sched-a", "sched-b"]]]) });
   });
+
+  it("shows all 50 conversations of a full delete on one card", async () => {
+    const h = harness();
+    const ids = Array.from({ length: 50 }, (_, i) => `abcdefab-cdef-4abc-8def-${String(i).padStart(12, "a")}`);
+    for (const [i, id] of ids.entries()) h.state.conversations.set(id, { title: `Chat ${i}`, modifiedAt: new Date(Date.UTC(2026, 0, 2)) });
+    const pending = h.api.run({ command: "conversation.delete", args: { ids }, origin: "cli" });
+    const card = await h.nextCard();
+    expect((card.args as { targets: unknown[] }).targets).toEqual(ids.map((id, i) => ({ id, title: `Chat ${i}` })));
+    h.answer(card, "allow-once");
+    expect(await pending).toMatchObject({ ok: true });
+    expect(h.port.deleteConversations).toHaveBeenCalledWith(ids, {});
+  });
 });
 
 describe("refused before any card", () => {

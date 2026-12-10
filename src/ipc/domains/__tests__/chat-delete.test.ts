@@ -336,6 +336,25 @@ describe("ave:chat:sessionDelete", () => {
     }
   }));
 
+  it("tells a main-side caller which conversations a turn holds: the open one mid-turn, or one held by another loop", async () => {
+    const elsewhere = "44444444-4444-4444-8444-444444444444";
+    const { activity } = await setup(OPEN, { heldElsewhere: (id) => id === elsewhere });
+    const { isConversationHeldByTurn } = await import("../chat.js");
+    expect(isConversationHeldByTurn(OPEN)).toBe(false);
+    expect(isConversationHeldByTurn(DELETED)).toBe(false);
+    expect(isConversationHeldByTurn(elsewhere)).toBe(true);
+    const finish = deferred<void>();
+    const turn = activity.trackTurn(() => finish.promise);
+    try {
+      expect(isConversationHeldByTurn(OPEN)).toBe(true);
+      expect(isConversationHeldByTurn(DELETED)).toBe(false);
+    } finally {
+      finish.resolve();
+      await turn;
+    }
+    expect(isConversationHeldByTurn(OPEN)).toBe(false);
+  });
+
   it("uses one confirmation for bulk delete and limits it to the confirmed schedules", async () => {
     const { remove, listChatScheduleIds, deleteSession } = await setup();
     const other = "33333333-3333-4333-8333-333333333333";
