@@ -785,6 +785,11 @@ type SettingsRecovery = {
   absentLedger?: "retained" | "unidentified";
 };
 
+/** The settings source the store read (parsed bytes, or none) as a recovery: a readable file is backed up under the `.recovery-` name. */
+function recoveryFromSource(source: Pick<SettingsRecovery, "bytes" | "directory">): SettingsRecovery {
+  return { ...source, needsBackup: source.bytes !== undefined, source: source.bytes === undefined ? "missing" : "readable" };
+}
+
 function recoveryMarker(repair: ReadonlyMap<string, string | null>, global: boolean) {
   return repair.size ? Object.fromEntries(repair) : global ? true : undefined;
 }
@@ -2478,8 +2483,7 @@ export class SettingsService {
                 if (hold) this.marketplaceSelection = "unavailable";
                 this.saved.marketplace = this.visibleMarketplace(this.saved.marketplace, hold ? { status: "unavailable" } : undefined);
                 if (!recovery && this.settingsSource) {
-                  recovery = { ...this.settingsSource, needsBackup: this.settingsSource.bytes !== undefined,
-                    source: this.settingsSource.bytes === undefined ? "missing" : "readable" };
+                  recovery = recoveryFromSource(this.settingsSource);
                 }
                 if (recovery) {
                   recovery.absentLedger = hold;
@@ -2505,7 +2509,7 @@ export class SettingsService {
                   for (const key of unresolved) repair.set(key, null);
                   this.contentRepair = repair;
                   if (!recovery && this.settingsSource) {
-                    recovery = { ...this.settingsSource, needsBackup: this.settingsSource.bytes !== undefined };
+                    recovery = recoveryFromSource(this.settingsSource);
                     this.settingsRecovery = recovery;
                   }
                 }

@@ -241,6 +241,9 @@ describe("SourceSyncer", () => {
     let second = "";
     for (let step = 2; step <= 6; step++) second = repo.commit(files(`1.${step}.0`), `v${step}`);
     expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: second, changed: true });
+    // A previous pin an install retains is accounted for by the install, so it is not recorded as the previous pin.
+    const stateOf = () => JSON.parse(readFileSync(join(root, "acme", "state.json"), "utf8")) as Record<string, unknown>;
+    expect(stateOf()).not.toHaveProperty("previousPin");
     const third = repo.commit(files("2.0.0"), "v2");
     expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: third, changed: true });
 
@@ -253,6 +256,10 @@ describe("SourceSyncer", () => {
     // The kept previous pin is recorded, so a home without a content ledger can account for its snapshot.
     const state = JSON.parse(readFileSync(join(root, "acme", "state.json"), "utf8")) as Record<string, unknown>;
     expect({ pinnedCommit: state.pinnedCommit, previousPin: state.previousPin }).toEqual({ pinnedCommit: fourth, previousPin: third });
+    // Repair keeps the snapshots, so it keeps the record that accounts for the previous pin's snapshot.
+    await syncer.resetLocalData("acme");
+    expect(await registry.readState("acme")).toMatchObject({ pinnedCommit: fourth, previousPin: third });
+    expect(snapshotFiles("acme")).toContain(`${third}.json`);
   });
 
   it("re-proves ancestry from a fresh fetch when the local repository is lost", async () => {
