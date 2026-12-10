@@ -836,6 +836,7 @@ describe("bootstrap() integration lock", () => {
         "askUserQuestionGate",
         "autoUpdaterStop",
         "bashAstValidator",
+        "chatGroupLifecycle",
         "clearAuthPartitionService",
         "conversationLoop",
         "finalizeBackgroundShellsForExit",
@@ -874,12 +875,10 @@ describe("bootstrap() integration lock", () => {
         "refreshActiveLlmWildcard",
         "refreshSandboxNetworkConfig",
         "relaunchApp",
-        "releaseChatGroupLoop",
         "remoteA2AActionController",
         "remoteA2ABootGates",
         "remoteA2AStartFailureReason",
         "requestPluginOperationGrant",
-        "resolveChatGroupLoop",
         "revokePluginOperationSession",
         "rewireReviewerAgent",
         "routineEngine",
@@ -1091,7 +1090,7 @@ describe("bootstrap() headless launch opens no discretionary service connection"
     expect(headlessServices.pluginRuntime.listPluginIds()).toEqual([]);
   });
 
-  it("marks every windowless conversation lane as lacking a local approval surface", () => {
+  it("marks every windowless conversation lane as lacking a local approval surface", async () => {
     const routineEngineOptions = h.captured["routineEngineOptions"] as {
       createConversationLoop: (input: { scope: unknown }) => unknown;
     };
@@ -1113,18 +1112,56 @@ describe("bootstrap() headless launch opens no discretionary service connection"
       (h.captured["subAgentOptions"] as { parentDeps: Record<string, unknown> })
         .parentDeps["approvalSurface"],
     ).toBe("unavailable");
-    expect(headlessServices.resolveChatGroupLoop).toBeTypeOf("function");
-    const groupLoop = headlessServices.resolveChatGroupLoop?.("authorization-group");
-    expect(groupLoop).toBeDefined();
+    const lifecycle = headlessServices.chatGroupLifecycle;
+    if (!lifecycle) throw new Error("Chat group lifecycle missing");
+    const document = new AbortController().signal;
+    const group = lifecycle.reserve(document, "authorization-group", "authorization-group");
+    const loop = group.loop;
+    expect(loop).toBeDefined();
     expect(headlessServices.listChatGroupLoops?.()).toContain(headlessServices.conversationLoop);
-    expect(headlessServices.listChatGroupLoops?.()).toContain(groupLoop);
-    headlessServices.releaseChatGroupLoop?.("authorization-group");
-    expect(headlessServices.listChatGroupLoops?.()).not.toContain(groupLoop);
+    expect(headlessServices.listChatGroupLoops?.()).toContain(loop);
+    await lifecycle.retire(group, "test complete");
+    expect(headlessServices.listChatGroupLoops?.()).not.toContain(loop);
     const conversationDepsCalls = h.captured["conversationDepsCalls"] as Record<
       string,
       unknown
     >[];
     expect(conversationDepsCalls.at(-1)?.["approvalSurface"]).toBe("unavailable");
+  });
+
+  it("rechecks allocation when a closed tile releases the last available slot", async () => {
+    const lifecycle = headlessServices.chatGroupLifecycle;
+    if (!lifecycle) throw new Error("Chat group lifecycle missing");
+    const document = new AbortController();
+    const reserve = (id: string) => lifecycle.reserve(document.signal, id, id);
+    const retiring = reserve("retiring-group");
+    reserve("open-group");
+    reserve("working-group");
+    let rejectCleanup: (error: Error) => void = () => undefined;
+    const cleanup = new Promise<void>((_resolve, reject) => { rejectCleanup = reject; });
+    const retry = deferred<void>();
+    retiring.cleanup = vi.fn()
+      .mockRejectedValueOnce(new Error("Unknown cleanup failure"))
+      .mockReturnValueOnce(cleanup)
+      .mockReturnValueOnce(retry.promise);
+    try {
+      await expect(lifecycle.retire(retiring, "tile closed")).rejects.toThrow("Unknown cleanup failure");
+      const demands = [lifecycle.reconcileCapacity(document.signal), lifecycle.reconcileCapacity(document.signal)];
+      expect(() => reserve("new-group")).toThrow("chat-group-limit-reached");
+      rejectCleanup(new Error("Still unknown"));
+      await Promise.all(demands);
+      expect(retiring.cleanup).toHaveBeenCalledTimes(2);
+      expect(() => reserve("new-group")).toThrow("chat-group-limit-reached");
+      const admission = lifecycle.reconcileCapacity(document.signal);
+      retry.resolve();
+      await admission;
+      expect(reserve("new-group").loop).toBeDefined();
+    } finally {
+      document.abort();
+      rejectCleanup(new Error("Test complete"));
+      retry.resolve();
+      for (const record of lifecycle.held()) await lifecycle.retire(record, "test complete");
+    }
   });
 
   it("adds no `before-quit` listener of its own, and Node never reports a leak", () => {

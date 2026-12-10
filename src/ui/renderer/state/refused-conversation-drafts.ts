@@ -24,6 +24,10 @@ export function getRefusedDrafts(sessionId: string): readonly RefusedConversatio
   return draftsBySession.get(sessionId) ?? EMPTY_DRAFTS;
 }
 
+export function hasPendingQueueDraft(sessionId: string): boolean {
+  return Boolean(pendingBySession.get(sessionId)?.size);
+}
+
 /** Track an admission until its host reply decides whether recovery is needed. */
 export function trackQueueDraft(sessionId: string, draft: Omit<RefusedConversationDraft, "id" | "error">) {
   const id = ++lastDraftId;

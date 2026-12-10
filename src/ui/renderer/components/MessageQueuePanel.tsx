@@ -30,6 +30,7 @@ interface MessageQueuePanelProps {
   canRestoreDraft?: boolean;
   onRestoreDraft?: (id: number) => void;
   heldByApproval: boolean;
+  isFocusHeld?: () => boolean;
 }
 
 function displayOrder(items: readonly MessageQueueItem[]): readonly MessageQueueItem[] {
@@ -41,7 +42,7 @@ function displayOrder(items: readonly MessageQueueItem[]): readonly MessageQueue
 }
 
 export function MessageQueuePanel({
-  store, onSendNow, onQueueShortcut, heldByApproval, onResume, paused, running, notice, draftCount, refusedDrafts, canRestoreDraft, onRestoreDraft,
+  store, onSendNow, onQueueShortcut, heldByApproval, isFocusHeld, onResume, paused, running, notice, draftCount, refusedDrafts, canRestoreDraft, onRestoreDraft,
 }: MessageQueuePanelProps) {
   const { t } = useTranslation();
   const headerId = useId();
@@ -153,7 +154,7 @@ export function MessageQueuePanel({
                     const next = editable[(editableIndex + delta + editable.length) % editable.length];
                     if (next) rowRefs.current.get(next.id)?.focus();
                   }}
-                  onFocusRow={() => rowRefs.current.get(item.id)?.focus()}
+                  onFocusRow={() => { if (!isFocusHeld?.()) rowRefs.current.get(item.id)?.focus(); }}
                   position={index + 1}
                   count={ordered.length}
                   moveUpEnabled={editableIndex > 0 && Boolean(sameMode(editable[editableIndex - 1]))}
@@ -165,7 +166,7 @@ export function MessageQueuePanel({
                       const position = displayOrder(reordered).findIndex(candidate => candidate.id === item.id) + 1;
                       if (position === index + 1 || position === 0) return;
                       const row = rowRefs.current.get(item.id);
-                      if (row?.contains(document.activeElement) || document.activeElement === document.body) row?.focus();
+                      if (!isFocusHeld?.() && (row?.contains(document.activeElement) || document.activeElement === document.body)) row?.focus();
                       setAnnouncement(t("messageQueuePanel.movedAnnouncement", { text: item.text, position, count: reordered.length }));
                     });
                   }}

@@ -75,7 +75,7 @@ export function ProjectHomeView({
         {onNewChat || onNewWorkItem ? (
           <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="project-home-actions">
             {onNewChat ? (
-              <Button type="button" variant="outline" size="sm" onClick={onNewChat} data-testid="project-home-new-chat">
+              <Button type="button" variant="outline" size="sm" onClick={onNewChat} data-new-chat-launcher="" data-testid="project-home-new-chat">
                 <MessageSquareText className="h-4 w-4" aria-hidden="true" />
                 {t("mainToolbar.newChat")}
               </Button>

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../../shared/mcp-resource-bounds.js";
-import { ConversationLoop } from "../../conversation-loop.js";
+import { BrokerOwnedSessionCleanupError, ConversationLoop } from "../../conversation-loop.js";
 import type {
   LLMProvider,
   StreamEvent,
@@ -353,6 +353,30 @@ describe("RequestAnchor and rationale provenance host wiring", () => {
       expect.anything(),
     );
     settle.mockRestore();
+  });
+
+  it("clears rationale state when discarding a loop whose shell cleanup is unproven", async () => {
+    const closeRationaleSession = vi.fn();
+    const { loop } = makeHarness([], false, closeRationaleSession);
+    const sessionId = loop.getSessionId();
+    const settle = vi.spyOn(backgroundShellManager, "settleSessionCleanup")
+      .mockResolvedValueOnce({
+        sessionId,
+        state: "cleanup-unproven",
+        requested: 1,
+        settled: 1,
+        pending: 0,
+        cleanupUnproven: 1,
+        outcomes: [],
+      });
+    try {
+      const cleanup = loop.cleanupSession();
+      await expect(cleanup).rejects.toBeInstanceOf(BrokerOwnedSessionCleanupError);
+      await expect(cleanup).rejects.toMatchObject({ report: { sessionId, state: "cleanup-unproven" } });
+      expect(closeRationaleSession).toHaveBeenCalledWith(sessionId);
+    } finally {
+      settle.mockRestore();
+    }
   });
 
   // Replay folds resource parts into text; derive taint from that material so retries retain file-content trust.

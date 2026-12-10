@@ -180,6 +180,7 @@ export interface SidebarProps {
   /** Open the live terminal or page and its own chat panel. */
   onOpenPaneChat?: (tabId: string) => void;
   /** Start a new main-chat session scoped to the selected project root. */
+  canLaunchNewChat?: () => boolean;
   onNewChatForProject?: (project: { projectRoot?: string; projectName?: string }) => void | Promise<void>;
   /** Re-fetch the workspace project list (after a context-menu mutation e.g. remove). */
   onRefreshProjects?: () => void | Promise<void>;
@@ -726,6 +727,7 @@ export function Sidebar({
   onSelectAllProjects,
   onProjectAdded,
   onLaunch,
+  canLaunchNewChat,
   onNewChatForProject,
   collapsed,
   restoring = false,
@@ -911,8 +913,10 @@ export function Sidebar({
         key={kind}
         model={menuModel}
         launchLabel={label}
+        launchesChat={kind === "chat"}
         open={pickerFor === kind}
         onOpenChange={(open) => {
+          if (open && kind === "chat" && canLaunchNewChat?.() === false) return;
           // Viewing one project, a launcher opens there without asking; only the all-projects view asks where (case 06).
           if (open && selectedProject) {
             onLaunch(kind, selectedProject);
@@ -939,6 +943,7 @@ export function Sidebar({
           // Until the selection has loaded there is no project to open in, and nothing opens without one. A failed list keeps
           // the button live as its retry.
           disabled={!selectedProject && !allProjects && !listUnavailable}
+          data-new-chat-launcher={kind === "chat" ? "" : undefined}
           data-testid={testId}
         />
       </ProjectPicker>

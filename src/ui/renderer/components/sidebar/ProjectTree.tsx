@@ -1140,6 +1140,7 @@ export function ProjectTree({
           className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.newProjectChat", { project: name })}
           title={t("sidebar.newProjectChat", { project: name })}
+          data-new-chat-launcher=""
           data-testid={`sidebar-project-new-${testId}`}
         >
           <Plus className="h-3.5 w-3.5" />
@@ -1154,6 +1155,7 @@ export function ProjectTree({
           className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.projectMenu")}
           title={t("sidebar.projectMenu")}
+          data-new-chat-launcher=""
           data-testid={`sidebar-project-menu-${testId}`}
         >
           <MoreHorizontal className="h-3.5 w-3.5" />

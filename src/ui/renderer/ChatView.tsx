@@ -89,6 +89,15 @@ export interface ChatViewProps {
   api: AveApi;
   onOpenRoutine?: (routineId: string) => void;
   sessionChangePending: boolean;
+  acceptsPendingDraft?: boolean;
+  unsentQueueInputReader?: React.RefObject<(() => boolean) | null>;
+  newChatNotice?: React.ComponentProps<typeof ChatComposerDock>["newChatNotice"];
+  composerRef: React.RefObject<ComposerHandle | null>;
+  trackStaging?: import("./hooks/use-attachment-picker.js").TrackAttachmentStaging;
+  departurePending?: boolean;
+  isDepartureLocked?: () => boolean;
+  isInputLocked?: () => boolean;
+  isSubmitLocked?: () => boolean;
   appDraftSuggestion?: AppDraftBannerProps;
   onAsk: (
     q: string,
@@ -174,15 +183,14 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
   const workflowApi = getApi();
   const debugStreamEnabled = isDebugStreamEnabled();
-  const composerRef = useRef<ComposerHandle | null>(null);
   // The conversation column is the drop target, not only the input: a file let go over the transcript is attached too.
-  const composerDropZone = useMemo(() => composerDropZoneProps(composerRef), []);
+  const composerDropZone = useMemo(() => composerDropZoneProps(composerRef), [composerRef]);
   const suggestedReplies = useSuggestedReplies();
   const suggestedRepliesActive = hasActiveSuggestedReplies(suggestedReplies);
   const readingColumnClass = "chat-reading-column mx-auto w-full max-w-(--reading-column-max)";
@@ -438,6 +446,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
       ? {
           composerHasText: composerTextFlag,
           onRetry: () => {
+            if (isInputLocked?.()) return;
             setQuestion(commandText);
             requestAnimationFrame(() => composerRef.current?.focus());
           },
@@ -451,7 +460,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         {...(retry ? { retry } : {})}
       />
     );
-  }, [userTextByMessageId, composerTextFlag, setQuestion, memoryNoticeController, onOpenMemory]);
+  }, [userTextByMessageId, composerTextFlag, isInputLocked, setQuestion, memoryNoticeController, onOpenMemory, composerRef]);
   const renderAfterUserMessage = useCallback((messageId: string) => {
     const anchored = memoryNoticeList.filter((notice) => notice.anchorMessageId === messageId);
     return anchored.length > 0 ? renderMemoryNotices(anchored, messageId) : null;
@@ -468,12 +477,10 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   );
   // Suggested tasks fill the composer for user review and placeholder replacement before sending.
   const handleChooseSuggestedTask = useCallback((task: SuggestedTask) => {
+    if (isInputLocked?.()) return;
     setQuestion(task.prompt);
     requestAnimationFrame(() => composerRef.current?.focus());
-  }, [setQuestion]);
-  // A fix chat opens with its request already in the composer, so the cursor goes there for the user to add the correction, once:
-  // a remount (split, maximise) does not take the caret back.
-  useFocusOnce(memoryFix, () => composerRef.current?.focus());
+  }, [isInputLocked, setQuestion, composerRef]);
   // Text offered from outside the composer (the project home's continue-chat start) puts the caret here, whether it landed or
   // the user's own draft was kept; once, as above.
   useFocusOnce(composerFocusRequest, () => composerRef.current?.focus());
@@ -646,6 +653,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     && appSource === undefined && isApprovalSentenceInput(question);
   const {
     store: messageQueueStore,
+    hasUnsentQueueInput,
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
@@ -678,11 +686,18 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     onAsk,
     guide: messageQueueGuide,
     onAbort,
+    isSubmitLocked,
+    isDepartureLocked: chatSubmitBlocked ? undefined : isDepartureLocked,
     onQueueInterrupt,
     interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
     draftInterceptedOnSubmit: canSubmitApprovalSentence,
     chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
   });
+  useLayoutEffect(() => {
+    if (!unsentQueueInputReader) return;
+    unsentQueueInputReader.current = hasUnsentQueueInput;
+    return () => { unsentQueueInputReader.current = null; };
+  }, [hasUnsentQueueInput, unsentQueueInputReader]);
 
   // Clear queued messages only after the host confirms a conversation rewind.
   const [rewindEntryIdx, setRewindEntryIdx] = useState<number | null>(null);
@@ -702,8 +717,9 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   useEffect(() => { setRewindEntryIdx(null); }, [currentSessionId]);
 
   const handleInsertSlashCommand = useCallback((cmd: string) => {
+    if (isInputLocked?.()) return;
     setQuestion((prev) => (prev ? `${prev}${cmd} ` : `${cmd} `));
-  }, [setQuestion]);
+  }, [isInputLocked, setQuestion]);
 
   const handleBottomSend = useCallback(() => {
     // The click is the gesture: capture its one-shot keyboard intent now.
@@ -748,6 +764,8 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   }, [onAttachmentWarning]);
   const { handleAttach, handleDropFiles, attachPastedText, attachImage } = useAttachmentPicker({
     attachmentNCounter,
+    trackStaging,
+    isAttachmentLocked: isSubmitLocked,
     setAttachments,
     setQuestion,
     composerRef,
@@ -774,10 +792,10 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
       kind: "conversation",
       attach: (text) => attachPastedTextRef.current(text),
       attachImage: (base64) => attachImageRef.current(base64),
-      available: () => !conversationHiddenRef.current,
+      available: () => !conversationHiddenRef.current && !isSubmitLocked?.(),
       element: () => chatViewRootRef.current?.querySelector<HTMLElement>('[data-composer-surface="main"]') ?? null,
     });
-  }, [chatGroupId]);
+  }, [chatGroupId, isSubmitLocked]);
   // Side-panel terminal blocks attach to the group's last-used composer, including side chat.
   const attachFromSidePanel = useCallback(
     (text: string) => (chatGroupId === undefined ? attachPastedText(text) : attachToComposer(text, { fromGroup: chatGroupId })),
@@ -946,8 +964,8 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
             }}
           />
           {appDraftSuggestion ? <AppDraftBanner {...appDraftSuggestion}
-            onReplace={() => { appDraftSuggestion.onReplace(); composerRef.current?.focus(); }}
-            onDismiss={() => { appDraftSuggestion.onDismiss(); composerRef.current?.focus(); }}
+            onReplace={() => { if (isSubmitLocked?.()) return; appDraftSuggestion.onReplace(); composerRef.current?.focus(); }}
+            onDismiss={() => { if (isSubmitLocked?.()) return; appDraftSuggestion.onDismiss(); composerRef.current?.focus(); }}
           /> : null}
           {memoryFix && visibleEntries.length === 0 ? <MemoryFixCard memory={memoryFix} onDismiss={onDismissMemoryFix} /> : null}
           <ComposerContextNotice percent={contextOverflowPct} autoCompactEnabled={autoCompactEnabled} />
@@ -988,6 +1006,12 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         attachmentNCounter={attachmentNCounter}
         onComposerSend={handleComposerSend}
         sessionChangePending={sessionChangePending}
+        departurePending={departurePending}
+        isInputLocked={isInputLocked}
+        isAttachmentLocked={isSubmitLocked}
+        trackStaging={trackStaging}
+        acceptsPendingDraft={acceptsPendingDraft}
+        newChatNotice={newChatNotice}
         composerSubmitBlocked={(chatSubmitBlocked || queueHeld) && !canSubmitApprovalSentence}
         suggestedReplies={suggestedReplies}
         commandActions={commandActions}
@@ -1036,7 +1060,9 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         onNewChatForProject={onNewChatForProject}
         onProjectError={onProjectError}
         projectSelectorOpen={projectSelectorOpen}
-        onProjectSelectorOpenChange={setProjectSelectorOpen}
+        onProjectSelectorOpenChange={(open) => {
+          if (!open || !isDepartureLocked?.()) setProjectSelectorOpen(open);
+        }}
       />
       {/* This conversation's approval card, floating over its own composer.
           The pane frame around this view is the dock's scope: the composer it

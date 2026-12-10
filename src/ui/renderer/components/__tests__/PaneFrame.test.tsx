@@ -999,6 +999,24 @@ describe("chatGroupApi", () => {
 });
 
 describe("useChatGroups placement", () => {
+  it("splits below the source, then splits the remaining full-height tile when the source is too small", () => {
+    const canvas = { width: 1142, height: 816 };
+    const { result } = renderCanvasGroups(canvas.width);
+    act(() => result.current.split("main", "row"));
+    const addBeside = (source: string) => {
+      act(() => {
+        const id = result.current.reserveGroupId();
+        expect(result.current.revealNewChatGroup(id, source, canvas)).toBe(true);
+      });
+      for (const group of result.current.groups) expect(group.hidden).toBe(false);
+    };
+
+    addBeside("group-2");
+    expect(result.current.groups.find(({ id }) => id === "group-3")?.box).toMatchObject({ left: 50, top: 50 });
+    addBeside("group-3");
+    expect(result.current.groups.find(({ id }) => id === "group-4")?.box).toMatchObject({ left: 0, top: 50 });
+  });
+
   it("starts as a single tile filling the area", () => {
     const { result } = renderCanvasGroups();
 

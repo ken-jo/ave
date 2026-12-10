@@ -1,3 +1,4 @@
+import { stageWithoutSession, type TrackAttachmentStaging } from "../hooks/use-attachment-picker.js";
 import { readCommittedAttachments } from "../hooks/use-attachment-picker.js";
 import type { AveAttachApi } from "../types.js";
 import { chatSurface } from "./chat-surface.js";
@@ -60,6 +61,7 @@ import { matchesShortcut } from "../hooks/use-shortcuts.js";
 
 export interface ComposerHandle {
   focus(): void;
+  isComposing?(): boolean;
   /** Insert text at the current caret position (or replace selection if any). Used by the action-bar attach flow so
    * file-picker markers land where the user is typing rather than always appending to the end of the body. */
   insertAtCursor(insertion: string): void;
@@ -146,6 +148,10 @@ export interface ComposerProps {
   disabled?: boolean;
   /** Pause editing while the host is changing the conversation that owns this field. */
   textareaDisabled?: boolean;
+  readOnly?: boolean;
+  isInputLocked?: () => boolean;
+  isAttachmentLocked?: () => boolean;
+  trackStaging?: TrackAttachmentStaging;
   /** False when the active runtime cannot accept original local image input. */
   imagesEnabled?: boolean;
   /** False when the active runtime cannot take file attachments — no `@file` rows then. */
@@ -232,6 +238,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onSendOtherMode,
     disabled = false,
     textareaDisabled = false,
+    readOnly = false,
+    isInputLocked,
+    isAttachmentLocked,
+    trackStaging = stageWithoutSession,
     imagesEnabled = true,
     filesEnabled = true,
     onDropFiles,
@@ -256,8 +266,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   imagesEnabledRef.current = imagesEnabled;
   const imageAttachmentLimitsRef = useRef(imageAttachmentLimits);
   imageAttachmentLimitsRef.current = imageAttachmentLimits;
-  // Mirror of the controlled value for callbacks that outlive the render they were created in — the asynchronous resource
-  // attach is the one that needs it.
+  // Mirror the controlled value for callbacks that outlive their render.
   const textRef = useRef(text);
   textRef.current = text;
   const promptHistoryCursorRef = useRef<PromptHistoryCursor>(IDLE_PROMPT_HISTORY);
@@ -358,12 +367,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       const pos = insertAt + insertion.length;
       requestAnimationFrame(() => {
         // A newer edit, selection, or focus takes precedence over this pending caret placement.
-        if (ta !== taRef.current || ta.value !== next || ta.selectionStart !== selection.start
+        if (isInputLocked?.() || ta !== taRef.current || ta.value !== next || ta.selectionStart !== selection.start
           || ta.selectionEnd !== selection.end || document.activeElement !== focused) return;
         ta.setSelectionRange(pos, pos);
         ta.focus();
       });
-  }, [onAttachmentsChange, onTextChange]);
+  }, [isInputLocked, onAttachmentsChange, onTextChange]);
 
   // Inline "@" resource mention. Its accept path is asynchronous (it reads the resource
   // through the host) and it commits the marker and the attachment TOGETHER here, in one
@@ -371,6 +380,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // treats an attachment whose marker is missing from the body as deleted, and would
   // clean this one up before the text caught up.
   const resourceMention = useResourceMention({
+    isAttachmentLocked,
+    trackStaging,
     text,
     caret,
     enabled: !disabled,
@@ -409,28 +420,30 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const insertAtCursor = useCallback(
     (insertion: string) => {
       const ta = taRef.current;
+      const current = ta?.value ?? textRef.current;
       if (!ta) {
-        onTextChange(text + insertion);
+        onTextChange(current + insertion);
         return;
       }
-      const start = ta.selectionStart ?? text.length;
-      const end = ta.selectionEnd ?? text.length;
-      const next = text.slice(0, start) + insertion + text.slice(end);
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const next = current.slice(0, start) + insertion + current.slice(end);
       onTextChange(next);
+      const previousFocus = ta.ownerDocument.activeElement;
       requestAnimationFrame(() => {
-        if (taRef.current) {
+        if (taRef.current === ta && !isInputLocked?.() && ta.ownerDocument.activeElement === previousFocus) {
           const pos = start + insertion.length;
-          taRef.current.setSelectionRange(pos, pos);
-          taRef.current.focus();
+          ta.setSelectionRange(pos, pos);
+          ta.focus();
         }
       });
     },
-    [text, onTextChange],
+    [onTextChange, isInputLocked],
   );
 
   const insertFileMentionAttachment = useCallback((path: string, location?: FileAttachment["location"]): { inserted: boolean } => {
     const input = referenceInputRef.current;
-    if (input.disabled || !input.filesEnabled || isComposingRef.current || !taRef.current) return { inserted: false };
+    if (isAttachmentLocked?.() || input.disabled || !input.filesEnabled || isComposingRef.current || !taRef.current) return { inserted: false };
     if (typeof path !== "string" || !path || path.length > FILE_MENTION_REFERENCE_POLICY.maxPathChars || /[\u0000-\u001f\u007f]/.test(path)) return { inserted: false };
     if (input.attachments.some((attachment) => attachment.kind === "file" && attachment.reference
       && attachment.path === path && attachment.location?.startLine === location?.startLine
@@ -454,7 +467,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       ext: extension < 0 ? "" : name.slice(extension + 1), bytes: 0, reference: true, ...(location ? { location } : {}) },
     `[File #${n}]`, range, current.slice(range.start, range.end));
     return { inserted: true };
-  }, [onWarning, t, allocateN, spliceMention]);
+  }, [onWarning, t, allocateN, isAttachmentLocked, spliceMention]);
 
   const insertFileReference = useCallback((reference: FileMentionReference): { inserted: boolean } => {
     // The host independently verifies this selector and read authorization when the message is sent.
@@ -467,13 +480,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   // Marker and attachment go in one flush: the marker-sync effect would otherwise see one without the other.
   const removeAttachment = useCallback((attachment: Attachment) => {
+    if (isInputLocked?.()) return;
     const next = removeMarker(textRef.current, attachment.n);
     flushSync(() => {
       onAttachmentsChange((previous) => previous.filter((item) => item.id !== attachment.id));
       onTextChange(next);
     });
     taRef.current?.focus();
-  }, [onAttachmentsChange, onTextChange]);
+  }, [isInputLocked, onAttachmentsChange, onTextChange]);
 
   // Drop target. A file drag (types include "Files") and a dragged file row (FILE_MENTION_DRAG_MIME) are claimed; text and
   // other in-app drags keep their own behaviour. The File objects go to the preload, which resolves and registers them with
@@ -525,13 +539,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   }, []);
 
   // Expose imperative API to parents (focus + caret-aware insertion).
-  // Deps include `insertAtCursor` (which itself depends on `text` /
-  // `onTextChange`), so the handle is recreated whenever the closure's
-  // values change — callers via the ref always see the fresh function.
   useImperativeHandle(
     ref,
     () => ({
       focus() { taRef.current?.focus(); },
+      isComposing() { return isComposingRef.current; },
       insertAtCursor(insertion: string) { insertAtCursor(insertion); },
       insertFileReference,
       insertFileMention,
@@ -578,6 +590,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       // the action-bar attach button is also disabled. Without this
       // short-circuit, clipboard paste would silently bypass that gate
       // and grow attachment state while the user cannot send.
+      if (isInputLocked?.()) { e.preventDefault(); return; }
       if (disabled) return;
       // Chord honoured: the chipping engine sits this one out and the browser's
       // own paste inserts text/plain. Only when there IS text — an image-only
@@ -590,6 +603,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       // clipboard's files are gone once this event has been dispatched, and the copy also carries the file's name as text,
       // which the field would otherwise insert. An image keeps the path below, which also takes one that has no file on
       // disk (a screenshot).
+      if (isAttachmentLocked?.() && (e.clipboardData?.files?.length || clipboardContainsImage(e.nativeEvent))) {
+        e.preventDefault();
+        return;
+      }
       const pastedFiles = Array.from(e.clipboardData?.files ?? []).filter((file) => !file.type.startsWith("image/"));
       if (pastedFiles.length > 0 && onDropFiles) {
         e.preventDefault();
@@ -603,62 +620,67 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         warnImageAttachmentUnavailable();
         return;
       }
-      const outcome = await handleClipboardPaste(e.nativeEvent, {
-        count: chipStripCount,
-        allocateN,
-        saveClipboardImage,
-        max: ATTACH_MAX_COUNT,
-      });
-      if (canCommitAttachment?.() === false) {
-        if (outcome.newAttachment?.kind === "image") discardRejectedClipboardImage(outcome.newAttachment.path);
-        return;
-      }
-      // A runtime switch may occur while the clipboard image is being saved. Recheck the live capability before committing
-      // renderer attachment state, not only when the asynchronous operation started.
-      if (outcome.newAttachment?.kind === "image" && !imagesEnabledRef.current) {
-        e.preventDefault();
-        discardRejectedClipboardImage(outcome.newAttachment.path);
-        warnImageAttachmentUnavailable();
-        return;
-      }
-      if (!outcome.handled) return;
-      e.preventDefault();
-      if (outcome.warning) onWarning?.(outcome.warning);
-      if (outcome.newAttachment) {
-        const candidate = outcome.newAttachment;
-        // Read the latest attachments after the clipboard save, then commit the chip and marker together.
-        const current = readCommittedAttachments(onAttachmentsChange);
-        if (canCommitAttachment?.() === false) {
-          if (candidate.kind === "image") discardRejectedClipboardImage(candidate.path);
-          return;
-        }
-        if (attachmentSlotsFull(current)) {
-          if (candidate.kind === "image") discardRejectedClipboardImage(candidate.path);
-          onWarning?.(t("composer.attachLimitPasteBlocked", { max: ATTACH_MAX_COUNT }));
-          return;
-        }
-        if (candidate.kind === "image" && subscriptionImageAttachmentLimitViolation(
-          imageAttachmentLimitsRef.current,
-          [...current.filter((attachment) => attachment.kind === "image"), candidate],
-        )) {
-          discardRejectedClipboardImage(candidate.path);
-          warnImageAttachmentLimitExceeded();
-          return;
-        }
-        flushSync(() => {
-          onAttachmentsChange((prev) => [...prev, candidate]);
-          if (outcome.insertText) insertAtCursor(outcome.insertText);
+      await trackStaging(async (canCommit) => {
+        const outcome = await handleClipboardPaste(e.nativeEvent, {
+          count: chipStripCount,
+          allocateN,
+          saveClipboardImage,
+          max: ATTACH_MAX_COUNT,
         });
-      } else if (outcome.insertText) {
-        // Pure-text insert (no chip) — never blocked by the cap.
-        insertAtCursor(outcome.insertText);
-      }
+        if (!canCommit() || canCommitAttachment?.() === false) {
+          if (outcome.newAttachment?.kind === "image") discardRejectedClipboardImage(outcome.newAttachment.path);
+          return;
+        }
+        // A runtime switch may occur while the clipboard image is being saved. Recheck the live capability before committing
+        // renderer attachment state, not only when the asynchronous operation started.
+        if (outcome.newAttachment?.kind === "image" && !imagesEnabledRef.current) {
+          e.preventDefault();
+          discardRejectedClipboardImage(outcome.newAttachment.path);
+          warnImageAttachmentUnavailable();
+          return;
+        }
+        if (!outcome.handled) return;
+        e.preventDefault();
+        if (outcome.warning) onWarning?.(outcome.warning);
+        if (outcome.newAttachment) {
+          const candidate = outcome.newAttachment;
+          // Read the latest attachments after the clipboard save, then commit the chip and marker together.
+          const current = readCommittedAttachments(onAttachmentsChange);
+          if (!canCommit() || canCommitAttachment?.() === false) {
+            if (candidate.kind === "image") discardRejectedClipboardImage(candidate.path);
+            return;
+          }
+          if (attachmentSlotsFull(current)) {
+            if (candidate.kind === "image") discardRejectedClipboardImage(candidate.path);
+            onWarning?.(t("composer.attachLimitPasteBlocked", { max: ATTACH_MAX_COUNT }));
+            return;
+          }
+          if (candidate.kind === "image" && subscriptionImageAttachmentLimitViolation(
+            imageAttachmentLimitsRef.current,
+            [...current.filter((attachment) => attachment.kind === "image"), candidate],
+          )) {
+            discardRejectedClipboardImage(candidate.path);
+            warnImageAttachmentLimitExceeded();
+            return;
+          }
+          flushSync(() => {
+            onAttachmentsChange((prev) => [...prev, candidate]);
+            if (outcome.insertText) insertAtCursor(outcome.insertText);
+          });
+        } else if (outcome.insertText) {
+          // Pure-text insert (no chip) — never blocked by the cap.
+          insertAtCursor(outcome.insertText);
+        }
+      });
     },
     [
       disabled,
+      isInputLocked,
+      isAttachmentLocked,
+      trackStaging,
       onDropFiles,
-      imagesEnabled,
-      liveAttachments,
+      chipStripCount,
+      t,
       allocateN,
       saveClipboardImage,
       canCommitAttachment,
@@ -673,6 +695,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (isInputLocked?.()) {
+        if (e.key === "Enter") e.preventDefault();
+        return;
+      }
       // The ref covers the window between compositionstart and the first flagged keydown; the helper covers Chromium's commit
       // keydown (keyCode 229, isComposing false) that otherwise sends a half-typed syllable.
       if (isComposingKeyEvent(e) || isComposingRef.current) return;
@@ -870,6 +896,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       }
     },
     [
+      isInputLocked,
       captureUserKeyboardIntent,
       disabled,
       sendDisabled,
@@ -973,7 +1000,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           {...(surface === "main" ? { "data-tour-anchor": "composer-input" } : {})}
           value={text}
           disabled={textareaDisabled}
+          readOnly={readOnly}
+          aria-label={t("composer.inputLabel")}
           onChange={(e) => {
+            if (isInputLocked?.()) return;
             onTextChange(e.target.value);
             syncCaret();
           }}
@@ -992,6 +1022,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             syncCaret();
           }}
           onCompositionStart={() => {
+            if (isInputLocked?.()) return;
             isComposingRef.current = true;
             setIsComposing(true);
           }}

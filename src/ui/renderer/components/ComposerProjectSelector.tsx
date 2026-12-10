@@ -110,6 +110,7 @@ export function ComposerProjectSelector({
           size="sm"
           className="h-6 gap-1 rounded-full px-2 text-caption text-input-bar-placeholder transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           aria-label={t("composerProjectSelector.triggerAriaLabel")}
+          data-new-chat-launcher=""
           data-testid="composer-project-selector-trigger"
           data-selected={hasRealSelection ? "true" : "false"}
         >
@@ -136,6 +137,7 @@ export function ComposerProjectSelector({
         sideOffset={6}
         forceMount
         className="w-64 origin-bottom"
+        data-new-chat-launcher=""
         data-testid="composer-project-selector-menu"
       >
         {namedProjects.length > 0 ? (

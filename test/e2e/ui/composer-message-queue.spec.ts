@@ -1,11 +1,15 @@
+import { sendRendererEvent } from "./renderer-events.js";
 // Pin composer and queue structure from docs/blueprints/composer-redesign-message-queue.md.
 // Queue delivery uses a loopback provider so both turns finish without live credentials.
 import { test, expect, type ElectronFixtures } from './fixtures.js';
+import type { Locator } from "@playwright/test";
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { createServer, type ServerResponse } from 'node:http';
 import type { ChatStreamEvent } from "../../../src/lib/chat-stream-state.js";
 import type { AddressInfo } from 'node:net';
-import { buildLlmSettings } from './seeded-electron.js';
+import { buildLlmSettings, setWindowSize } from './seeded-electron.js';
+import type { AveApi } from "../../../src/ui/renderer/types.js";
+import { NEW_CHAT_FOCUS_SETTLE_MS } from "../../../src/ui/renderer/components/new-chat-focus-hold.js";
 
 // Scope locators to the main dock because the side chat renders the same controls and test ids.
 const MAIN = '[data-composer-surface="main"] ';
@@ -212,10 +216,11 @@ test('focused composer outline stays inside the queue panel edges, and a narrow 
 const QUEUE_CASES = {
   queue: 'queue sends after the response and labels the delivered message',
   steer: "busy Enter steers verbatim and renders the reply in the running turn",
+  newChat: 'queue-auto delivers queued input and New Chat opens a fresh session beside a held turn',
   rapidQueue: "two consecutive Alt+Enter submissions queue separate drafts",
 };
-for (const mode of ["queue", "steer", "rapidQueue"] as const) {
-test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
+for (const mode of ["queue", "steer", "rapidQueue", "newChat"] as const) {
+test(QUEUE_CASES[mode], async ({ app, mainWindow, t }, testInfo) => {
   const initialText = "Start the first response";
   const queuedText = "끝나면 요약";
   type ModelRequest = {
@@ -231,6 +236,8 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
       : content;
   };
   let finishInitialTurn: (() => void) | undefined;
+  const capacityTurns = new Map<string, () => void>();
+  const capacityPromptPrefix = "Hold chat slot ";
   let readiness: { before: unknown; after: unknown } | undefined;
   const complete = (response: ServerResponse, text: string) => {
     const chunk = (delta: Record<string, string>, finishReason: string | null) =>
@@ -258,7 +265,13 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
     requests.push(body);
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     // Hold the real first turn until the second keyboard submission is visibly queued.
-    if (lastUserText(body) === initialText) {
+    const prompt = lastUserText(body);
+    if (prompt?.startsWith(capacityPromptPrefix)) {
+      capacityTurns.set(prompt, () => complete(response, "Slot response completed."));
+      response.flushHeaders();
+      return;
+    }
+    if (prompt === initialText) {
       finishInitialTurn = () => complete(response, "Initial response completed.");
       response.flushHeaders();
       return;
@@ -367,7 +380,7 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
     // The transcript can commit a steer before the queue receives its delivery acknowledgement.
     const transcript = mainWindow.getByTestId("chat-main-column").getByTestId("chat-transcript-log");
     await expect(transcript.getByText("Initial response completed.", { exact: true })).toBeVisible();
-    const label = mode === "queue" ? "chatView.sentAfterResponse" : "chatView.steered";
+    const label = mode === "steer" ? "chatView.steered" : "chatView.sentAfterResponse";
     await expect(transcript.getByTestId("user-message-delivery-badge")).toHaveText(t(label));
     await expect(transcript.getByText("queue-auto", { exact: true })).toHaveCount(0);
     await expect(transcript.getByText(queuedText, { exact: true })).toBeVisible();
@@ -392,6 +405,145 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
       contentType: "application/json",
     });
     await mainWindow.screenshot({ path: testInfo.outputPath("queue-delivered.png") });
+
+    if (mode !== "newChat") return;
+
+    const readHistory = (groupId = "main") => mainWindow.evaluate(async (id) => {
+      const { aveApi } = window as unknown as { aveApi: AveApi };
+      const group = id === "main" ? aveApi : aveApi.chatGroup?.(id);
+      const result = await group?.chatGetHistory?.();
+      if (!result || !("sessionId" in result)) throw new Error("Unable to read the chat group's history");
+      return result;
+    }, groupId);
+
+    await test.step("New Chat resets the idle pane and leaves the busy pane running", async () => {
+      await setWindowSize(app, 1440, 860, mainWindow);
+      const primary = mainWindow.getByTestId("pane-cell:main");
+      await primary.getByTestId("pane-split").click();
+      await mainWindow.getByTestId("pane-split-row").click();
+      const busy = mainWindow.locator('[data-testid^="pane-cell:"]:not([data-testid="pane-cell:main"])');
+      const busyComposer = busy.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+      const busyCellId = await busy.getAttribute("data-testid");
+      if (!busyCellId) throw new Error("The busy pane has no group id");
+      const busyGroupId = busyCellId.slice("pane-cell:".length);
+      const previous = await readHistory();
+      const held = await readHistory(busyGroupId);
+      expect(previous.messages.length).toBeGreaterThan(0);
+      const heldRequestCount = requests.filter((body) => lastUserText(body) === initialText).length;
+      await busyComposer.fill(initialText);
+      await busyComposer.press("Enter");
+      await expect.poll(() => requests.filter((body) => lastUserText(body) === initialText).length).toBe(heldRequestCount + 1);
+      await expect(busy.getByTestId("composer-cancel-button")).toBeVisible();
+      await busy.getByTestId("pane-maximize").click();
+      const freshText = "First request in the fresh conversation";
+      await mainWindow.getByTestId("sidebar-new-chat").click();
+      await expect(primary).toBeVisible();
+      const freshComposer = primary.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+      await expect(freshComposer).toBeFocused();
+      await mainWindow.keyboard.type(freshText, { delay: 0 });
+      await expect(freshComposer).toHaveValue(freshText);
+      await expect(busyComposer).toHaveValue("");
+      await expect(busy.getByTestId("message-queue-panel")).toHaveCount(0);
+      await expect(primary.getByText("Initial response completed.", { exact: true })).toHaveCount(0);
+      await expect.poll(async () => (await readHistory()).messages).toEqual([]);
+      const fresh = await readHistory();
+      expect(fresh.sessionId).not.toBe(previous.sessionId);
+      expect(fresh.sessionId).not.toBe(held.sessionId);
+
+      await freshComposer.press("Enter");
+      await expect(primary.getByText("PONG", { exact: true })).toBeVisible();
+      expect(await readHistory()).toMatchObject({ sessionId: fresh.sessionId });
+      expect((await readHistory()).messages.filter(({ role }) => role === "user")).toMatchObject([{ content: freshText }]);
+      const freshRequest = requests.find((body) => lastUserText(body) === freshText);
+      expect(freshRequest?.messages.filter(({ role }) => role === "user")).toHaveLength(1);
+      expect(await readHistory(busyGroupId)).toMatchObject({ sessionId: held.sessionId });
+      await primary.getByTestId("pane-maximize").click();
+      await expect(busy.getByTestId("composer-cancel-button")).toBeVisible();
+      finishInitialTurn?.();
+      await expect(busy.getByTestId("composer-cancel-button")).toHaveCount(0);
+    });
+
+    await test.step("New Chat keeps running conversations visible before reaching the limit", async () => {
+      const tiles = mainWindow.locator('[data-testid^="pane-cell:"]');
+      const newChat = mainWindow.getByTestId("sidebar-new-chat");
+      const runningTiles: Locator[] = [];
+      let pane = tiles.first();
+      for (let slot = 0; slot < 4; slot += 1) {
+        if (slot === 1) pane = tiles.nth(1);
+        if (slot >= 2) {
+          await newChat.click();
+          await expect(tiles).toHaveCount(slot + 1);
+          for (const runningTile of runningTiles) {
+            await expect(runningTile.getByTestId("composer-cancel-button")).toBeVisible();
+            await expect.poll(async () => {
+              const rect = await runningTile.boundingBox();
+              return (rect?.width ?? 0) > 0 && (rect?.height ?? 0) > 0;
+            }).toBe(true);
+          }
+          pane = tiles.filter({ has: mainWindow.locator('[data-testid="pane"][data-focused="true"]') });
+          await expect(pane.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea))).toBeFocused();
+        }
+        const input = pane.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+        await input.fill(`${capacityPromptPrefix}${slot + 1}`);
+        await input.press("Enter");
+        await expect(pane.getByTestId("composer-cancel-button")).toBeVisible();
+        const cellId = await pane.getAttribute("data-testid");
+        if (!cellId) throw new Error("The running pane has no group id");
+        runningTiles.push(mainWindow.getByTestId(cellId));
+      }
+      await expect.poll(() => capacityTurns.size).toBe(4);
+      const focused = pane;
+      await newChat.click();
+      const notice = focused.getByTestId("status-toast");
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText(t("app.newChatAllSlotsBusy", { count: 4 }));
+      await expect(notice.getByTestId("status-toast-message")).toHaveCSS("word-break", "keep-all");
+      await expect(focused.getByTestId("pane")).toHaveAttribute("data-focused", "true");
+      await expect(focused.getByTestId("composer-cancel-button")).toBeVisible();
+      await notice.getByTestId("status-toast-dismiss").click();
+      await expect(notice).toHaveCount(0);
+      await expect(focused.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea))).toBeFocused();
+      await setWindowSize(app, 1284, 824, mainWindow);
+      const focusedId = (await focused.getAttribute("data-testid"))?.slice("pane-cell:".length);
+      if (!focusedId) throw new Error("Missing focused tile");
+      const approvalId = "extension-start-while-all-chats-busy";
+      await sendRendererEvent(app, mainWindow, "ave:approval:request", {
+        id: approvalId,
+        sessionId: (await readHistory(focusedId)).sessionId,
+        category: "tool",
+        kind: "extension-start",
+        toolName: "extension_start",
+        args: {
+          isolation: "none",
+          starts: Array.from({ length: 6 }, (_, index) => ({
+            id: `start-${index}`, label: `Extension start ${index}`, kind: "plugin-child", cause: "no-backend",
+          })),
+        },
+        reason: "Extension start approval",
+        createdAt: Date.now(),
+        requireExplicit: true,
+        allowedChoices: ["allow-once", "deny-once"],
+      });
+      await expect(focused.getByTestId("extension-start-row")).toHaveCount(6);
+      await newChat.click();
+      await expect(notice).toBeVisible();
+      const dismiss = notice.getByTestId("status-toast-dismiss");
+      await mainWindow.screenshot({ path: testInfo.outputPath("refusal-with-extension-approval.png") });
+      await expect.poll(() => dismiss.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return hit !== null && button.contains(hit);
+      })).toBe(true);
+      await dismiss.click();
+      await expect(notice).toHaveCount(0);
+      await newChat.click();
+      await expect(notice).toBeVisible();
+      capacityTurns.get(`${capacityPromptPrefix}1`)?.();
+      await expect(notice).toHaveCount(0);
+      capacityTurns.delete(`${capacityPromptPrefix}1`);
+      for (const completeTurn of capacityTurns.values()) completeTurn();
+      await expect(mainWindow.getByTestId("composer-cancel-button")).toHaveCount(0);
+    });
   } finally {
     if (mode === "steer" && !mainWindow.isClosed()) {
       observedRounds = await mainWindow.evaluate(() => {
@@ -404,6 +556,180 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
       body: JSON.stringify({ readiness, requests, rounds: observedRounds }, null, 2),
       contentType: "application/json",
     });
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+}
+
+// The All Projects New Chat picker, double-clicked while another chat streams: the second click lands on the closing picker
+// (it takes no pointer events) or on the empty rail under it, neither of which can take focus. Focus must stay in the new
+// chat's composer, so the keys typed next reach it and nothing else.
+const PICKER_CASES = {
+  doubleClick: "New Chat picker double-click while a chat streams leaves focus in the new composer",
+  strayClick: "a stray click where the closed New Chat picker was leaves focus in the new composer",
+};
+for (const kase of ["doubleClick", "strayClick"] as const) {
+test(PICKER_CASES[kase], async ({ mainWindow: page }, testInfo) => {
+  const initialText = "Start the first response";
+  const typed = "zq-probe";
+  const chunk = (delta: Record<string, string>, finishReason: string | null) =>
+    `data: ${JSON.stringify({ id: "picker", object: "chat.completion.chunk", created: 0, model: "queue-model", choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`;
+  let streamMore: (() => void) | undefined;
+  let finish: (() => void) | undefined;
+  const prompts: string[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/v1/models") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ object: "list", data: [{ id: "queue-model", object: "model" }] }));
+      return;
+    }
+    if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
+      response.writeHead(404).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const part of request) chunks.push(Buffer.from(part));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as { messages: Array<{ role: string; content: unknown }> };
+    const content = body.messages.findLast((message) => message.role === "user")?.content;
+    const prompt = Array.isArray(content)
+      ? (content as Array<{ type: string; text?: string }>).find((part) => part.type === "text")?.text
+      : content as string;
+    prompts.push(String(prompt));
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    response.write(chunk({ content: "Streaming part one. " }, null));
+    streamMore = () => response.write(chunk({ content: "more " }, null));
+    finish = () => {
+      response.write(chunk({}, "stop"));
+      response.end("data: [DONE]\n\n");
+    };
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let ticker: NodeJS.Timeout | undefined;
+  const timings: Record<string, number> = {};
+  try {
+    const settings = buildLlmSettings("openai-compatible", "queue-model");
+    const llm = settings.llm as { vendors: Record<string, { baseUrl?: string }> };
+    llm.vendors["openai-compatible"].baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    await page.evaluate(async (llm) => {
+      await (window as unknown as { aveApi: { updateSettings: (settings: unknown) => Promise<unknown> } }).aveApi.updateSettings({ llm });
+    }, llm);
+    await expect(page.locator(`${MAIN}[data-testid="iab-status-model"]`)).toContainText("queue-model");
+
+    // The All Projects view, whose rail New Chat asks which project.
+    await page.getByTestId("sidebar-project-button").click();
+    await page.getByTestId("project-menu-all").click();
+    await expect.poll(() => page.evaluate(async () => (await (window as unknown as {
+      aveApi: { getSettings: () => Promise<{ system?: { projectSelection?: unknown } }> };
+    }).aveApi.getSettings()).system?.projectSelection)).toEqual({ kind: "all" });
+
+    // Chat A streams for the whole test.
+    const composerA = page.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`);
+    await composerA.fill(initialText);
+    await composerA.press("Enter");
+    await expect.poll(() => typeof finish).toBe("function");
+    await expect(page.locator(`${MAIN}[data-testid="composer-cancel-button"]`)).toBeVisible();
+    ticker = setInterval(() => streamMore?.(), 150);
+    const cells = page.locator('[data-testid^="pane-cell:"]');
+    const cellIds = () => cells.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid")));
+    const cellsBefore = await cellIds();
+    const [aCellId] = cellsBefore;
+    if (cellsBefore.length !== 1 || !aCellId) throw new Error(`Expected chat A alone, got ${JSON.stringify(cellsBefore)}`);
+    const aCell = page.getByTestId(aCellId);
+    const aGroupId = aCellId.slice("pane-cell:".length);
+    const historyOfA = () => page.evaluate(async (id) => {
+      const { aveApi } = window as unknown as { aveApi: AveApi };
+      const group = id === "main" ? aveApi : aveApi.chatGroup?.(id);
+      const result = await group?.chatGetHistory?.();
+      if (!result || !("sessionId" in result)) throw new Error("Unable to read chat A's history");
+      return { sessionId: result.sessionId, userMessages: result.messages.filter(({ role }) => role === "user").length };
+    }, aGroupId);
+    const aBefore = await historyOfA();
+
+    await page.getByTestId("sidebar-new-chat").click();
+    const picker = page.getByTestId("project-picker");
+    await expect(picker).toBeVisible();
+    const box = await picker.locator('[data-testid^="project-picker-project-"]').first().boundingBox();
+    if (!box) throw new Error("The picker shows no project option");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    const newCell = page.locator(`[data-testid^="pane-cell:"]:not([data-testid="${aCellId}"])`);
+    const newComposer = newCell.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`);
+    const focusIsInNewComposer = () => newComposer.evaluate((node) => document.activeElement === node).catch(() => false);
+    // Time the hold against the page's own clock: when the new composer took focus (the hold starts there) and when each
+    // press arrived. The runner's clock would charge its own latency to the window.
+    type PickerClock = { focusAt?: number; presses: number[] };
+    await page.evaluate(([aCell, composerSelector]) => {
+      const clock: PickerClock = { presses: [] };
+      (window as unknown as { pickerClock: PickerClock }).pickerClock = clock;
+      document.addEventListener("focusin", (event) => {
+        const target = event.target as Element;
+        if (clock.focusAt === undefined && target.matches(composerSelector) && !target.closest(`[data-testid="${aCell}"]`)) {
+          clock.focusAt = performance.now();
+        }
+      }, true);
+      document.addEventListener("pointerdown", () => { clock.presses.push(performance.now()); }, true);
+    }, [aCellId, testIdSelector(TEST_IDS.composerTextarea)] as const);
+    const readClock = () => page.evaluate(() => (window as unknown as { pickerClock: PickerClock }).pickerClock);
+
+    const started = Date.now();
+    await page.mouse.click(x, y);
+    if (kase === "doubleClick") {
+      // Wait until the first click's chat holds focus, so the second click goes through the hold rather than past it.
+      // The page clock below still proves the second press lands inside the hold window.
+      await expect.poll(focusIsInNewComposer, { intervals: [10], message: "the new composer is focused before the second click" }).toBe(true);
+      // A double-click's second press: one press, counted as the second of the pair.
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
+    } else {
+      // The picker has finished closing and the new composer holds focus; the click lands on the empty rail beneath.
+      await expect(picker).toBeHidden();
+      await expect.poll(focusIsInNewComposer).toBe(true);
+      const sinceFocus = await page.evaluate(() => {
+        const clock = (window as unknown as { pickerClock: PickerClock }).pickerClock;
+        return clock.focusAt === undefined ? Number.NaN : performance.now() - clock.focusAt;
+      });
+      await page.waitForTimeout(Math.max(0, 300 - sinceFocus));
+      const hit = await page.evaluate(([px, py]) => {
+        const element = document.elementFromPoint(px, py) as HTMLElement | null;
+        return { inRail: Boolean(element?.closest('[data-testid="sidebar-sections"]')), focusable: (element?.tabIndex ?? -1) >= 0 };
+      }, [x, y] as const);
+      expect(hit).toEqual({ inRail: true, focusable: false });
+      await page.mouse.click(x, y);
+    }
+    const clock = await readClock();
+    const { focusAt, presses: [firstPress, secondPress, ...extra] } = clock;
+    if (focusAt === undefined || firstPress === undefined || secondPress === undefined || extra.length > 0) {
+      throw new Error(`Expected a focused composer and two presses, got ${JSON.stringify(clock)}`);
+    }
+    timings.focused = focusAt - firstPress;
+    timings.secondPressAfterFocus = secondPress - focusAt;
+    // The second press must land inside the hold for the case to test it.
+    expect(timings.secondPressAfterFocus, JSON.stringify(timings)).toBeGreaterThan(0);
+    expect(timings.secondPressAfterFocus, JSON.stringify(timings)).toBeLessThan(NEW_CHAT_FOCUS_SETTLE_MS);
+
+    await page.waitForTimeout(Math.max(0, 500 - (Date.now() - started)));
+    timings.check500 = Date.now() - started;
+    expect(await focusIsInNewComposer()).toBe(true);
+    await page.waitForTimeout(Math.max(0, 3000 - (Date.now() - started)));
+    timings.check3000 = Date.now() - started;
+    expect(await focusIsInNewComposer()).toBe(true);
+    await expect(picker).toBeHidden();
+    // The second click opened nothing more: exactly one new chat beside A.
+    expect(await cellIds()).toHaveLength(2);
+
+    await page.keyboard.type(typed, { delay: 0 });
+    await expect(newComposer).toHaveValue(typed);
+    await expect(aCell.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`)).toHaveValue("");
+    await expect(aCell.getByTestId("composer-cancel-button")).toBeVisible();
+    expect(await historyOfA()).toEqual(aBefore);
+    expect(prompts).toEqual([initialText]);
+  } finally {
+    if (ticker) clearInterval(ticker);
+    console.log(`[picker-focus-timings] ${kase} ${JSON.stringify(timings)}`);
+    await testInfo.attach("picker-focus-timings", { body: JSON.stringify(timings, null, 2), contentType: "application/json" });
+    finish?.();
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

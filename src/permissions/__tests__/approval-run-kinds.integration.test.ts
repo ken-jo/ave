@@ -1,3 +1,4 @@
+import { createChatGroupLifecycle } from "../../boot/chat-group-lifecycle.js";
 import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { allowOnceCardAnswer } from "../../__tests__/support/approval-card-answer.js";
 import { EventEmitter } from "node:events";
@@ -235,7 +236,7 @@ async function setup() {
     sessions.add(primary.sessionId);
     registerChatHandlers({
       ...deps, conversationLoop: primary, getMainWindow: () => ownerWindow,
-      resolveChatGroupLoop: () => loop, releaseChatGroupLoop: () => undefined,
+      chatGroupLifecycle: createChatGroupLifecycle(() => loop),
     } as unknown as Parameters<typeof registerChatHandlers>[0]);
     if (grouped) {
       const checkProvider = handlers.get(CHANNELS.chat.hasProvider);

@@ -311,7 +311,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   /** Which groups' loops were released; one spy per group, see the body. */
   releasedGroupIds: () => string[];
   emitChatStream: (ev: ChatStreamEvent) => void;
-  emitChatQueueRunning: (chatGroupId: string, running: boolean) => void;
+  emitChatQueueRunning: (chatGroupId: string, running: boolean, sessionId?: string) => void;
   emitChatQueueHeld: (chatGroupId: string, held: boolean) => void;
   /** `ave:chat:fallback` addressed to one tile, as preload's per-group filter delivers it. */
   emitChatFallback: (chatGroupId: string, payload: { from: string; to: string }) => void;
@@ -354,8 +354,9 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     let held = false;
     let running = false;
     let revision = 0;
+    let sessionIdOverride: string | undefined;
     const state = () => ({
-      sessionId: groupId === MAIN_CHAT_GROUP_ID ? mainQueueSessionId : `session-${groupId}`,
+      sessionId: sessionIdOverride ?? (groupId === MAIN_CHAT_GROUP_ID ? mainQueueSessionId : `session-${groupId}`),
       snapshot: queue.snapshot(), held, running, revision,
     });
     const publish = () => {
@@ -383,8 +384,9 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
         listeners.add(handler);
         return () => { listeners.delete(handler); };
       }),
-      setRunning(value: boolean) {
-        if (running === value) return;
+      setRunning(value: boolean, sessionId?: string) {
+        if (running === value && (sessionId === undefined || sessionIdOverride === sessionId)) return;
+        sessionIdOverride = sessionId ?? sessionIdOverride;
         running = value;
         publish();
       },
@@ -429,6 +431,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
   };
   const chatGroupApis = new Map<string, {
     chatGetHistory: ReturnType<typeof vi.fn>;
+    chatNew: ReturnType<typeof vi.fn>;
     chatGroupRelease: ReturnType<typeof vi.fn>;
     onChatFallback: ReturnType<typeof vi.fn>;
   }>();
@@ -628,6 +631,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
         chatQueueInput: input.chatQueueInput,
         onChatQueueUpdated: input.onChatQueueUpdated,
         chatGetHistory: vi.fn(async () => ({ ...(await history), sessionId: `session-${chatGroupId}` })),
+        chatNew: vi.fn((...args: Parameters<AveApi["chatNew"]>) => api.chatNew(...args)),
         chatGroupRelease: vi.fn(async () => ({ ok: true, released: true })),
         onChatFallback: subscribeChatFallback(chatGroupId),
         onChatStream: vi.fn((h: (ev: ChatStreamEvent) => void) => {
@@ -1073,7 +1077,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       chatStreamHandlers.forEach((h) => h(ev));
       groupStreamHandlers.forEach((handlers) => handlers.forEach((h) => h(ev)));
     },
-    emitChatQueueRunning: (chatGroupId, running) => inputFixture(chatGroupId).setRunning(running),
+    emitChatQueueRunning: (chatGroupId, running, sessionId) => inputFixture(chatGroupId).setRunning(running, sessionId),
     emitChatQueueHeld: (chatGroupId, held) => inputFixture(chatGroupId).setHeld(held),
     emitChatFallback: (chatGroupId, payload) =>
       chatFallbackHandlers.get(chatGroupId)?.forEach((h) => h(payload)),

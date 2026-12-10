@@ -10,7 +10,7 @@ import { SessionGoalPanel } from "./SessionGoalPanel.js";
 import { LatestTurnSummary } from "./LatestTurnSummary.js";
 import type { WorkspaceChanges } from "../preview/workspace-changes.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
-import { NoticeLiveRegion, StatusBar, type StatusBarProps } from "./StatusBar.js";
+import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from "./StatusBar.js";
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
@@ -77,6 +77,12 @@ export interface ChatComposerDockProps {
   attachmentNCounter: { current: number };
   onComposerSend: (intent: UserKeyboardIntentSnapshot) => void;
   sessionChangePending: boolean;
+  acceptsPendingDraft?: boolean;
+  departurePending?: boolean;
+  isInputLocked?: () => boolean;
+  isAttachmentLocked?: () => boolean;
+  trackStaging?: import("../hooks/use-attachment-picker.js").TrackAttachmentStaging;
+  newChatNotice?: Pick<StatusBarProps, "visibleToast" | "onToastDismiss">;
   composerSubmitBlocked: boolean;
   suggestedReplies: SuggestedRepliesSnapshot;
   commandActions: QuickAction[];
@@ -292,6 +298,12 @@ export function ChatComposerDock({
   attachmentNCounter,
   onComposerSend,
   sessionChangePending,
+  acceptsPendingDraft,
+  departurePending,
+  isInputLocked,
+  isAttachmentLocked,
+  trackStaging,
+  newChatNotice,
   composerSubmitBlocked,
   suggestedReplies,
   commandActions,
@@ -345,6 +357,7 @@ export function ChatComposerDock({
   workspaceChanges,
   onRevealChangedFile,
 }: ChatComposerDockProps) {
+  const { t } = useTranslation();
   // Keep allocateN stable so mention acceptance and memoized keyboard handlers do not rebuild on every render.
   const allocateN = useCallback(() => ++attachmentNCounter.current, [attachmentNCounter]);
   const {
@@ -380,7 +393,17 @@ export function ChatComposerDock({
     || draftHasUnsupportedAttachment;
   // The Enter mode applies only while a turn runs and the opposite action is wired; otherwise Enter and Alt+Enter both send.
   const busyEnterModeNow = streaming && onSendOtherMode ? busyEnterMode : undefined;
+  const composerReadOnly = sessionChangePending && !acceptsPendingDraft;
   return (
+    <>
+      {newChatNotice?.visibleToast ? (
+        <div data-testid="new-chat-notice-dock" className={`${dockColumnClass} relative z-50 px-6`}>
+          <NoticeToast toast={newChatNotice.visibleToast} onDismiss={(toast) => {
+            newChatNotice.onToastDismiss(toast);
+            composerRef.current?.focus();
+          }} wrap />
+        </div>
+      ) : null}
     <div
       className="relative z-30 w-full max-w-full min-w-0 overflow-visible"
       // The composer-dock anchor QuestionOverlay and ApprovalDock look up. The composer has one placement (bottom-docked); the
@@ -408,6 +431,7 @@ export function ChatComposerDock({
           refusedDrafts={refusedDrafts}
           canRestoreDraft={canRestoreDraft}
           onRestoreDraft={onRestoreDraft}
+          isFocusHeld={isInputLocked}
         />
         {notices}
         <LatestTurnSummary changes={workspaceChanges} onReveal={onRevealChangedFile} />
@@ -488,12 +512,16 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
-          textareaDisabled={sessionChangePending}
+          textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
+          readOnly={composerReadOnly}
+          isInputLocked={isInputLocked}
+          isAttachmentLocked={isAttachmentLocked}
+          trackStaging={trackStaging}
           sendDisabled={composerSendDisabled}
           onWarning={onComposerWarning}
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}
           onImageAttachmentLimitExceeded={onImageAttachmentLimitExceeded}
-          placeholder={computeComposerPlaceholder({
+          placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : computeComposerPlaceholder({
             hasApiKey,
             streaming,
             awaitingApproval: pendingApprovals.length > 0,
@@ -571,6 +599,7 @@ export function ChatComposerDock({
         onResolved={onResolveAskQuestion}
       />
     </div>
+    </>
   );
 }
 

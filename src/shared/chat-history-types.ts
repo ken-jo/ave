@@ -16,7 +16,7 @@ export interface RestoredSubAgentRow {
   toolUseId?: string;
 }
 
-/** The active loop's history. A refused sender gets {@link RefusedChatHistory} instead. */
+/** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
 export interface LiveChatHistory {
   sessionId: string;
   sessionTitle?: string;
@@ -31,13 +31,13 @@ export interface LiveChatHistory {
   messages: SerializedHistoryMessage[];
 }
 
-/** The getHistory refusal: the standard unauthorized-frame reply, carrying no history. */
+/** A live history refusal carries only its error code. */
 export interface RefusedChatHistory {
   ok: false;
-  error: "unauthorized-frame";
+  error: "unauthorized-frame" | "chat-group-limit-reached" | "chat-group-closed";
 }
 
-/** What the getHistory channel returns: the live history, or the refusal for a refused sender. */
+/** What the getHistory channel returns: the live history, or the refusal for an unavailable address. */
 export type LiveChatHistoryReply = LiveChatHistory | RefusedChatHistory;
 
 export function isRefusedChatHistory(reply: LiveChatHistoryReply): reply is RefusedChatHistory {
@@ -59,4 +59,18 @@ export interface SavedChatHistory {
   messages: SerializedHistoryMessage[];
   /** Chars in the rolling summary preamble applied to this session. 0 = no preamble. */
   preambleChars?: number;
+}
+
+export type ChatNewReply = { ok: true } | {
+  ok: false;
+  error: RefusedChatHistory["error"] | "invalid-chat-new-options" | "project-not-allowed" | "streaming-active" | "queue-not-empty";
+};
+
+export function isChatNewResetUnavailable(error: Extract<ChatNewReply, { ok: false }>["error"]): boolean {
+  return error === "streaming-active" || error === "queue-not-empty";
+}
+
+/** Keep the primary window resume target when New Chat automatically selects its tile. */
+export interface ChatNewOptions {
+  preserveResumeTarget: boolean;
 }
