@@ -881,11 +881,13 @@ function makeToolLedger(messages: GenericMessage[], k: number): ToolCallSummary[
   return entries.slice(-k);
 }
 
-/** Strip signed reasoning from retained assistant rows, except the tool round still open at the tail. */
+/** Strip signed reasoning from retained assistant rows, except the tool round still open at the tail.
+ * The round stays open while no assistant row follows it; mid-turn guidance rows may sit after its results. */
 function withoutReplayedReasoning(rows: GenericMessage[]): GenericMessage[] {
-  const tailIndex = rows.findLastIndex((row) => row.role !== "tool_result");
-  const tail = rows[tailIndex];
-  const openToolRound = tail?.role === "assistant" && (tail.toolCalls?.length ?? 0) > 0 ? tailIndex : -1;
+  const lastAssistantIndex = rows.findLastIndex((row) => row.role === "assistant");
+  const lastAssistant = rows[lastAssistantIndex];
+  const openToolRound = lastAssistant?.role === "assistant" && (lastAssistant.toolCalls?.length ?? 0) > 0
+    ? lastAssistantIndex : -1;
   return rows.map((row, i) => {
     if (row.role !== "assistant" || i === openToolRound || row.thinkingBlocks === undefined) return row;
     const { thinkingBlocks: _signedReasoning, ...rest } = row;

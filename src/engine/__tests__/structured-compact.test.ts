@@ -1165,6 +1165,29 @@ describe("compactWithBoundary — signed reasoning on retained rows", () => {
     expect(closed.some((row) => row.thought?.startsWith("shown "))).toBe(true);
   });
 
+  it("keeps the open round's reasoning when guidance arrives after its results", async () => {
+    const messages = historyWithReasoning(3, true);
+    messages.push({ role: "user", content: "also check the tests", meta: { hostInjectionId: "guidance-1" } });
+    const result = await compactWithBoundary({
+      buildProviderMessages,
+      messages,
+      memoryReviewer: makeMockReviewer([makeFullSummaryText()]),
+      preserveRecentTokens: 0,
+      preserveRecentTurns: 3,
+      sessionId: "test-sess-reasoning-guidance",
+      preflightTokens: 100_000,
+      compactNum: 1,
+    });
+
+    expect(result.status).toBe("summarized");
+    expect(result.newHistory.at(-1)?.content).toBe("also check the tests");
+    const retained = assistantRows(result.newHistory);
+    expect(retained.at(-1)?.thinkingBlocks).toEqual(signed("r2"));
+    for (const row of retained.slice(0, -1)) {
+      expect(row).not.toHaveProperty("thinkingBlocks");
+    }
+  });
+
   it("keeps no reasoning when the retained tail is a finished answer", async () => {
     const result = await compactWithBoundary({
       buildProviderMessages,
