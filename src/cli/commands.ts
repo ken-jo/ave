@@ -9,6 +9,7 @@
  *   1  the host refused or failed it (unknown command, app-only, a card that was not approved, bad arguments)
  *   2  usage error on this side (no such domain/verb, missing or malformed argument)
  *   3  Ave is not reachable (server off, not running, or the secret was rejected)
+ *   4  no answer: gave up waiting (`--timeout`), or the answer was not one Ave sends
  */
 import type { AppCommandApi, AppCommandResult } from "../api/app-command-runner.js";
 import { APP_COMMANDS, type AppCommandArg, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
@@ -17,6 +18,13 @@ export const CLI_EXIT_OK = 0;
 export const CLI_EXIT_REFUSED = 1;
 export const CLI_EXIT_USAGE = 2;
 export const CLI_EXIT_UNREACHABLE = 3;
+export const CLI_EXIT_NO_ANSWER = 4;
+
+/** The longest wait a timer can hold (2^31-1 ms, about 24.8 days); a longer one would fire at once. */
+const MAX_TIMEOUT_SECONDS = Math.floor(2_147_483_647 / 1000);
+
+/** Option names the CLI keeps for itself; no command argument may use one. */
+export const CLI_GLOBAL_OPTIONS = ["json", "help", "caller-agent", "caller-title", "timeout"] as const;
 
 /** How long the CLI waits when the row names no wait of its own. */
 const DEFAULT_TIMEOUT_SECONDS = 60;
@@ -25,6 +33,7 @@ const DEFAULT_TIMEOUT_SECONDS = 60;
 const ROWS: readonly AppCommandSpec[] = APP_COMMANDS;
 
 const TRANSPORT_UNREACHABLE = new Set(["server-unavailable", "unauthorized"]);
+const NO_ANSWER = new Set(["client-timeout", "unexpected-response"]);
 
 export type CliParse =
   | { kind: "help"; text: string }
@@ -60,9 +69,9 @@ function commandUsage(program: string, spec: AppCommandSpec): string {
 
 const GLOBAL_OPTIONS = [
   "  --json             Print the whole answer as JSON on stdout (refusals too).",
-  "  --agent <name>     Who is asking, shown on approval cards (for example claude-code).",
-  "  --title <text>     What the request is for, shown on approval cards.",
-  "  --timeout <sec>    Give up waiting after this many seconds (an approval card is retracted).",
+  "  --caller-agent <name>  Who is asking, as your own claim, shown on approval cards (for example claude-code).",
+  "  --caller-title <text>  What the request is for, as your own claim, shown on approval cards.",
+  "  --timeout <sec>        Give up waiting after this many seconds, at most 2147483 (an approval card is retracted).",
 ];
 
 /** Help for everything, one domain, or one command. */
@@ -96,6 +105,8 @@ export function cliHelp(program: string, domain?: string, verb?: string): string
     "",
     "Options:",
     ...GLOBAL_OPTIONS,
+    "",
+    "Exit codes: 0 ran · 1 refused by Ave · 2 usage error · 3 Ave not reachable · 4 no answer (timed out or not understood).",
     "",
     "Ave must be running with its local API on (Settings → System → Local API server).",
   ].join("\n");
@@ -163,18 +174,20 @@ export function parseCliArgs(argv: readonly string[], program = "ave"): CliParse
   const usageError = (message: string): CliParse => ({ kind: "usage-error", message, help: cliHelp(program, domain, verb) });
 
   const caller: AppCommandCaller = { via: "cli" };
-  const agent = named.get("agent");
-  const title = named.get("title");
+  const agent = named.get("caller-agent");
+  const title = named.get("caller-title");
   if (agent !== undefined) caller.claimedAgent = agent;
   if (title !== undefined) caller.claimedTitle = title;
-  named.delete("agent");
-  named.delete("title");
+  named.delete("caller-agent");
+  named.delete("caller-title");
 
   let timeoutSeconds = spec.waitSeconds ?? DEFAULT_TIMEOUT_SECONDS;
   const timeoutRaw = named.get("timeout");
   if (timeoutRaw !== undefined) {
     const parsed = Number(timeoutRaw);
-    if (!Number.isFinite(parsed) || parsed <= 0) return usageError("--timeout must be a positive number of seconds");
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_TIMEOUT_SECONDS) {
+      return usageError(`--timeout must be a positive number of seconds, at most ${MAX_TIMEOUT_SECONDS}`);
+    }
     timeoutSeconds = parsed;
     named.delete("timeout");
   }
@@ -223,6 +236,8 @@ function refusalText(command: string, result: Exclude<AppCommandResult<string>, 
       return `${command}: ${result.message ?? "invalid arguments"}`;
     case "client-timeout":
       return `${command}: gave up waiting (--timeout); any pending approval card was withdrawn`;
+    case "unexpected-response":
+      return `${command}: Ave answered with something this CLI does not understand; are the CLI and Ave the same version?`;
     case "server-unavailable":
       return "Ave is not reachable. Is it running with Settings → System → Local API server on?";
     case "unauthorized":
@@ -238,7 +253,9 @@ function renderCliResult(spec: AppCommandSpec, result: AppCommandResult<string>,
   if (result.ok) {
     return { stdout: `${JSON.stringify(json ? result : result.data, null, 2)}\n`, stderr: "", exitCode: CLI_EXIT_OK };
   }
-  const exitCode = TRANSPORT_UNREACHABLE.has(result.error) ? CLI_EXIT_UNREACHABLE : CLI_EXIT_REFUSED;
+  const exitCode = TRANSPORT_UNREACHABLE.has(result.error) ? CLI_EXIT_UNREACHABLE
+    : NO_ANSWER.has(result.error) ? CLI_EXIT_NO_ANSWER
+    : CLI_EXIT_REFUSED;
   if (json) return { stdout: `${JSON.stringify(result, null, 2)}\n`, stderr: "", exitCode };
   return { stdout: "", stderr: `${refusalText(words, result)}\n`, exitCode };
 }
