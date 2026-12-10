@@ -1,0 +1,129 @@
+// Install and remove the `ave` command from Settings. Windows: a marked batch shim in %LOCALAPPDATA%\Ave\bin plus Ave's own user
+// PATH entry. macOS: a marked shell shim in ~/.local/bin and a PATH line to copy; no admin rights and no shell profile edits.
+// State is probed on every call, never stored. Uninstalling the app leaves both in place, so Settings says to remove first.
+import { posix, win32 } from "node:path";
+import { isOwnedCliShim, macCliShim, windowsCliShim } from "./cli-command-shim.js";
+import { applyUserPathChange, planUserPathAdd, planUserPathRemove, type UserPathStore } from "./user-path.js";
+
+export interface CliCommandFs {
+  /** The file's text, or null when it does not exist. */
+  readText(path: string): string | null;
+  /** Creates missing parent folders. */
+  writeText(path: string, text: string, mode: number): void;
+  remove(path: string): void;
+}
+
+export interface CliCommandDeps {
+  readonly platform: NodeJS.Platform;
+  readonly execPath: string;
+  readonly cliEntryPath: string;
+  readonly shimDir: string;
+  readonly fs: CliCommandFs;
+  readonly userPath?: UserPathStore;
+  readonly expand: (value: string) => string;
+  /** The PATH this process sees; macOS only. */
+  readonly pathEnv: string;
+}
+
+export type CliCommandState = "installed" | "not-installed" | "not-on-path" | "stale" | "occupied" | "unsupported";
+
+export interface CliCommandStatus {
+  readonly state: CliCommandState;
+  readonly location: string;
+  readonly pathLine?: string;
+}
+
+export type CliCommandError = "unsupported" | "occupied" | "read-failed" | "write-failed" | "too-long" | "shim-failed";
+
+export type CliCommandResult =
+  | { ok: true; broadcast: boolean; status: CliCommandStatus }
+  | { ok: false; error: CliCommandError; status: CliCommandStatus };
+
+const MAC_PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"';
+
+interface Target {
+  readonly shimPath: string;
+  readonly shim: string;
+  readonly userPath: UserPathStore | null;
+}
+
+function target(deps: CliCommandDeps): Target | null {
+  if (deps.shimDir === "") return null;
+  if (deps.platform === "win32") {
+    if (!deps.userPath) return null;
+    return { shimPath: win32.join(deps.shimDir, "ave.cmd"), shim: windowsCliShim(deps.execPath, deps.cliEntryPath), userPath: deps.userPath };
+  }
+  if (deps.platform === "darwin") return { shimPath: posix.join(deps.shimDir, "ave"), shim: macCliShim(deps.execPath, deps.cliEntryPath), userPath: null };
+  return null;
+}
+
+function trimSeparators(dir: string): string {
+  return dir.replace(/[\\/]+$/u, "");
+}
+
+function onPath(deps: CliCommandDeps, found: Target): boolean {
+  if (found.userPath) {
+    try {
+      return planUserPathAdd(found.userPath.read(), deps.expand).kind === "unchanged";
+    } catch {
+      return false;
+    }
+  }
+  const dir = trimSeparators(deps.shimDir);
+  return deps.pathEnv.split(":").some((entry) => trimSeparators(entry) === dir);
+}
+
+function statusOf(deps: CliCommandDeps, found: Target): CliCommandStatus {
+  const location = found.shimPath;
+  const text = deps.fs.readText(location);
+  if (text === null) return { state: "not-installed", location };
+  if (!isOwnedCliShim(text)) return { state: "occupied", location };
+  if (text !== found.shim) return { state: "stale", location };
+  if (onPath(deps, found)) return { state: "installed", location };
+  return found.userPath ? { state: "not-on-path", location } : { state: "not-on-path", location, pathLine: MAC_PATH_LINE };
+}
+
+const UNSUPPORTED: CliCommandStatus = { state: "unsupported", location: "" };
+
+export function cliCommandStatus(deps: CliCommandDeps): CliCommandStatus {
+  const found = target(deps);
+  return found ? statusOf(deps, found) : UNSUPPORTED;
+}
+
+export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
+  const found = target(deps);
+  if (!found) return { ok: false, error: "unsupported", status: UNSUPPORTED };
+  const text = deps.fs.readText(found.shimPath);
+  if (text !== null && !isOwnedCliShim(text)) return { ok: false, error: "occupied", status: statusOf(deps, found) };
+  if (text !== found.shim) {
+    try {
+      deps.fs.writeText(found.shimPath, found.shim, 0o755);
+    } catch {
+      return { ok: false, error: "shim-failed", status: statusOf(deps, found) };
+    }
+  }
+  if (!found.userPath) return { ok: true, broadcast: false, status: statusOf(deps, found) };
+  const change = applyUserPathChange(found.userPath, planUserPathAdd, deps.expand);
+  if (!change.ok) return { ok: false, error: change.error, status: statusOf(deps, found) };
+  return { ok: true, broadcast: change.broadcast, status: statusOf(deps, found) };
+}
+
+export function removeCliCommand(deps: CliCommandDeps): CliCommandResult {
+  const found = target(deps);
+  if (!found) return { ok: false, error: "unsupported", status: UNSUPPORTED };
+  let broadcast = false;
+  if (found.userPath) {
+    const change = applyUserPathChange(found.userPath, planUserPathRemove, deps.expand);
+    if (!change.ok) return { ok: false, error: change.error, status: statusOf(deps, found) };
+    broadcast = change.broadcast;
+  }
+  const text = deps.fs.readText(found.shimPath);
+  if (text !== null && isOwnedCliShim(text)) {
+    try {
+      deps.fs.remove(found.shimPath);
+    } catch {
+      return { ok: false, error: "shim-failed", status: statusOf(deps, found) };
+    }
+  }
+  return { ok: true, broadcast, status: statusOf(deps, found) };
+}
