@@ -254,10 +254,12 @@ async function main() {
   const home = join(work, "home");
   const userData = join(work, "profile");
   const shimDir = join(work, "bin");
+  const temp = join(work, "temp");
   mkdirSync(home);
   mkdirSync(shimDir);
+  mkdirSync(temp);
 
-  const appEnv = prepareElectronLaunchEnv({ ...process.env, AVE_HOME: home, AVE_USER_DATA_DIR: userData, AVE_LOCAL_API: "1", AVE_DEV_CONSOLE: "0" });
+  const appEnv = prepareElectronLaunchEnv({ ...process.env, AVE_HOME: home, AVE_USER_DATA_DIR: userData, AVE_LOCAL_API: "1", AVE_DEV_CONSOLE: "0", TEMP: temp, TMP: temp });
   const cdpPort = await freePort();
   const args = prepareElectronLaunchArgs([`--user-data-dir=${userData}`, `--remote-debugging-port=${cdpPort}`], appEnv, { profileName: "Ave", platform: "win32" });
   log(`launching ${executable}`);
@@ -270,7 +272,7 @@ async function main() {
   let problems = [];
   try {
     await waitFor("the local API info file", READY_TIMEOUT_MS, () => readInfoFile(home));
-    const cliEnv = { ...process.env, AVE_HOME: home, ELECTRON_RUN_AS_NODE: "1" };
+    const cliEnv = { ...process.env, AVE_HOME: home, ELECTRON_RUN_AS_NODE: "1", TEMP: temp, TMP: temp };
     delete cliEnv.AVE_USER_DATA_DIR;
 
     const listed = expectJson("run-as-node conversation list", await runCli(executable, [cliEntry, "conversation", "list"], cliEnv, 30_000));
@@ -278,9 +280,7 @@ async function main() {
 
     // The exe itself, without run-as-node: app-entry must hand an `ave` command word to the CLI before the desktop app loads.
     // Isolated like the app launch, so a regressed entry boots a throwaway profile instead of the real one or a running Ave.
-    const fallbackTemp = join(work, "temp");
-    mkdirSync(fallbackTemp);
-    const plainEnv = { ...process.env, AVE_HOME: home, AVE_USER_DATA_DIR: userData, TEMP: fallbackTemp, TMP: fallbackTemp };
+    const plainEnv = { ...process.env, AVE_HOME: home, AVE_USER_DATA_DIR: userData, TEMP: temp, TMP: temp };
     delete plainEnv.ELECTRON_RUN_AS_NODE;
     const fallbackArgs = [`--user-data-dir=${userData}`, "conversation", "list"];
     expectJson("argv fallback conversation list", await runCli(executable, fallbackArgs, plainEnv, 30_000));
@@ -296,7 +296,7 @@ async function main() {
     const { windowsCliShim } = await import(pathToFileURL(join(root, "src", "main", "cli-command-shim.ts")).href);
     const shim = join(shimDir, "ave.cmd");
     writeFileSync(shim, windowsCliShim(executable, cliEntry));
-    const shimEnv = { ...process.env, AVE_HOME: home };
+    const shimEnv = { ...process.env, AVE_HOME: home, TEMP: temp, TMP: temp };
     delete shimEnv.ELECTRON_RUN_AS_NODE;
     expectJson("shim conversation list", await runCli("cmd.exe", ["/d", "/c", shim, "conversation", "list"], shimEnv, 30_000));
     log("shim ran the bundled CLI");
