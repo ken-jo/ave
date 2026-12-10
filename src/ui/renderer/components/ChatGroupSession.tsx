@@ -20,6 +20,7 @@ import { ChatView } from "../ChatView.js";
 import type { ComposerHandle } from "./Composer.js";
 import { defaultProjectFromProjects, findWorkspaceProject, projectIdentityFromPayload } from "../../../shared/project-identity.js";
 import { chatGroupApi } from "./PaneFrame.js";
+import { holdNewChatFocus } from "./new-chat-focus-hold.js";
 import {
   parksConversationTurn,
   sessionOwnedBy,
@@ -471,8 +472,19 @@ export function ChatGroupSession({
       --pendingAttachments.current;
     }
   }, [getAppliedSessionId]);
+  // The New Chat that just took focus holds it for a moment, so a second click of a double-click that lands on nothing
+  // cannot drop it (new-chat-focus-hold.ts). It outlives the request below, which settles as soon as focus arrives.
+  const newChatFocusHold = useRef<(() => void) | null>(null);
+  const newChatFocusTarget = useRef({ focused, hidden, sessionId: currentSessionId });
+  newChatFocusTarget.current = { focused, hidden, sessionId: currentSessionId };
+  useEffect(() => () => {
+    newChatFocusHold.current?.();
+    newChatFocusHold.current = null;
+  }, []);
   useLayoutEffect(() => {
     if (!newChatFocus) return;
+    newChatFocusHold.current?.();
+    newChatFocusHold.current = null;
     const textarea = composerRef.current?.textarea();
     if (!focused || hidden || sessionChangePending || currentSessionId !== newChatFocus.sessionId
       || !textarea || textarea.disabled || !newChatFocus.canFocus()) {
@@ -480,8 +492,17 @@ export function ChatGroupSession({
       return;
     }
     textarea.focus({ preventScroll: true });
-    if (textarea.ownerDocument.activeElement === textarea) newChatFocus.onFocused();
-    else newChatFocus.onUnavailable();
+    if (textarea.ownerDocument.activeElement !== textarea) {
+      newChatFocus.onUnavailable();
+      return;
+    }
+    const { sessionId } = newChatFocus;
+    newChatFocusHold.current = holdNewChatFocus(textarea, () => {
+      const target = newChatFocusTarget.current;
+      return target.focused && !target.hidden && target.sessionId === sessionId
+        && composerRef.current?.textarea() === textarea;
+    });
+    newChatFocus.onFocused();
   }, [currentSessionId, focused, hidden, newChatFocus, sessionChangePending]);
 
   const composeOutgoing = useCallback(

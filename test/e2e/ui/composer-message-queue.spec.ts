@@ -9,6 +9,7 @@ import type { ChatStreamEvent } from "../../../src/lib/chat-stream-state.js";
 import type { AddressInfo } from 'node:net';
 import { buildLlmSettings, setWindowSize } from './seeded-electron.js';
 import type { AveApi } from "../../../src/ui/renderer/types.js";
+import { NEW_CHAT_FOCUS_SETTLE_MS } from "../../../src/ui/renderer/components/new-chat-focus-hold.js";
 
 // Scope locators to the main dock because the side chat renders the same controls and test ids.
 const MAIN = '[data-composer-surface="main"] ';
@@ -446,6 +447,151 @@ test(QUEUE_CASES[mode], async ({ app, mainWindow, t }, testInfo) => {
       body: JSON.stringify({ readiness, requests, rounds: observedRounds }, null, 2),
       contentType: "application/json",
     });
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+}
+
+// The All Projects New Chat picker, double-clicked while another chat streams: the second click lands on the closing picker
+// (it takes no pointer events) or on the empty rail under it, neither of which can take focus. Focus must stay in the new
+// chat's composer, so the keys typed next reach it and nothing else.
+const PICKER_CASES = {
+  doubleClick: "New Chat picker double-click while a chat streams leaves focus in the new composer",
+  strayClick: "a stray click where the closed New Chat picker was leaves focus in the new composer",
+};
+for (const kase of ["doubleClick", "strayClick"] as const) {
+test(PICKER_CASES[kase], async ({ mainWindow: page }, testInfo) => {
+  const initialText = "Start the first response";
+  const typed = "zq-probe";
+  const chunk = (delta: Record<string, string>, finishReason: string | null) =>
+    `data: ${JSON.stringify({ id: "picker", object: "chat.completion.chunk", created: 0, model: "queue-model", choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`;
+  let streamMore: (() => void) | undefined;
+  let finish: (() => void) | undefined;
+  const prompts: string[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/v1/models") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ object: "list", data: [{ id: "queue-model", object: "model" }] }));
+      return;
+    }
+    if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
+      response.writeHead(404).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const part of request) chunks.push(Buffer.from(part));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as { messages: Array<{ role: string; content: unknown }> };
+    const content = body.messages.findLast((message) => message.role === "user")?.content;
+    const prompt = Array.isArray(content)
+      ? (content as Array<{ type: string; text?: string }>).find((part) => part.type === "text")?.text
+      : content as string;
+    prompts.push(String(prompt));
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    response.write(chunk({ content: "Streaming part one. " }, null));
+    streamMore = () => response.write(chunk({ content: "more " }, null));
+    finish = () => {
+      response.write(chunk({}, "stop"));
+      response.end("data: [DONE]\n\n");
+    };
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let ticker: NodeJS.Timeout | undefined;
+  const timings: Record<string, number> = {};
+  try {
+    const settings = buildLlmSettings("openai-compatible", "queue-model");
+    const llm = settings.llm as { vendors: Record<string, { baseUrl?: string }> };
+    llm.vendors["openai-compatible"].baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    await page.evaluate(async (llm) => {
+      await (window as unknown as { aveApi: { updateSettings: (settings: unknown) => Promise<unknown> } }).aveApi.updateSettings({ llm });
+    }, llm);
+    await expect(page.locator(`${MAIN}[data-testid="iab-status-model"]`)).toContainText("queue-model");
+
+    // The All Projects view, whose rail New Chat asks which project.
+    await page.getByTestId("sidebar-project-button").click();
+    await page.getByTestId("project-menu-all").click();
+    await expect.poll(() => page.evaluate(async () => (await (window as unknown as {
+      aveApi: { getSettings: () => Promise<{ system?: { projectSelection?: unknown } }> };
+    }).aveApi.getSettings()).system?.projectSelection)).toEqual({ kind: "all" });
+
+    // Chat A streams for the whole test.
+    const composerA = page.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`);
+    await composerA.fill(initialText);
+    await composerA.press("Enter");
+    await expect.poll(() => typeof finish).toBe("function");
+    await expect(page.locator(`${MAIN}[data-testid="composer-cancel-button"]`)).toBeVisible();
+    ticker = setInterval(() => streamMore?.(), 150);
+    const cells = page.locator('[data-testid^="pane-cell:"]');
+    const cellIds = () => cells.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid")));
+    const cellsBefore = await cellIds();
+    const [aCellId] = cellsBefore;
+    if (cellsBefore.length !== 1 || !aCellId) throw new Error(`Expected chat A alone, got ${JSON.stringify(cellsBefore)}`);
+    const aCell = page.getByTestId(aCellId);
+    const aGroupId = aCellId.slice("pane-cell:".length);
+    const historyOfA = () => page.evaluate(async (id) => {
+      const { aveApi } = window as unknown as { aveApi: AveApi };
+      const group = id === "main" ? aveApi : aveApi.chatGroup?.(id);
+      const result = await group?.chatGetHistory?.();
+      if (!result || !("sessionId" in result)) throw new Error("Unable to read chat A's history");
+      return { sessionId: result.sessionId, userMessages: result.messages.filter(({ role }) => role === "user").length };
+    }, aGroupId);
+    const aBefore = await historyOfA();
+
+    await page.getByTestId("sidebar-new-chat").click();
+    const picker = page.getByTestId("project-picker");
+    await expect(picker).toBeVisible();
+    const box = await picker.locator('[data-testid^="project-picker-project-"]').first().boundingBox();
+    if (!box) throw new Error("The picker shows no project option");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    const newCell = page.locator(`[data-testid^="pane-cell:"]:not([data-testid="${aCellId}"])`);
+    const newComposer = newCell.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`);
+    const focusIsInNewComposer = () => newComposer.evaluate((node) => document.activeElement === node).catch(() => false);
+    const started = Date.now();
+    await page.mouse.click(x, y);
+    if (kase === "doubleClick") {
+      await page.waitForTimeout(80);
+      timings.secondClick = Date.now() - started;
+      await page.mouse.click(x, y, { clickCount: 2 });
+    } else {
+      // The picker has finished closing and the new composer holds focus; the click lands on the empty rail beneath.
+      await expect(picker).toBeHidden();
+      await expect.poll(focusIsInNewComposer).toBe(true);
+      timings.focused = Date.now() - started;
+      await page.waitForTimeout(Math.max(0, 400 - (Date.now() - started)));
+      const hit = await page.evaluate(([px, py]) => {
+        const element = document.elementFromPoint(px, py) as HTMLElement | null;
+        return { inRail: Boolean(element?.closest('[data-testid="sidebar-sections"]')), focusable: (element?.tabIndex ?? -1) >= 0 };
+      }, [x, y] as const);
+      expect(hit).toEqual({ inRail: true, focusable: false });
+      timings.secondClick = Date.now() - started;
+      await page.mouse.click(x, y);
+    }
+    // The hold starts when the composer takes focus, after `started`; a second click this late would test nothing.
+    expect(timings.secondClick, `second click at ${timings.secondClick} ms`).toBeLessThan(NEW_CHAT_FOCUS_SETTLE_MS);
+
+    await page.waitForTimeout(Math.max(0, 500 - (Date.now() - started)));
+    timings.check500 = Date.now() - started;
+    expect(await focusIsInNewComposer()).toBe(true);
+    await page.waitForTimeout(Math.max(0, 3000 - (Date.now() - started)));
+    timings.check3000 = Date.now() - started;
+    expect(await focusIsInNewComposer()).toBe(true);
+    await expect(picker).toBeHidden();
+    // The second click opened nothing more: exactly one new chat beside A.
+    expect(await cellIds()).toHaveLength(2);
+
+    await page.keyboard.type(typed, { delay: 0 });
+    await expect(newComposer).toHaveValue(typed);
+    await expect(aCell.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`)).toHaveValue("");
+    await expect(aCell.getByTestId("composer-cancel-button")).toBeVisible();
+    expect(await historyOfA()).toEqual(aBefore);
+    expect(prompts).toEqual([initialText]);
+  } finally {
+    if (ticker) clearInterval(ticker);
+    console.log(`[picker-focus-timings] ${kase} ${JSON.stringify(timings)}`);
+    await testInfo.attach("picker-focus-timings", { body: JSON.stringify(timings, null, 2), contentType: "application/json" });
+    finish?.();
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

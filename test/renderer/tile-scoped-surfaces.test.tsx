@@ -26,6 +26,7 @@ import type { AveApi } from "../../src/ui/renderer/types.js";
 import { A2ATaskState } from "../../src/shared/a2a.js";
 import { SUGGESTIONS_SESSION_ID } from "../../src/shared/suggestions-session.js";
 import { requestNewChatDraft } from "../../src/ui/renderer/chat-draft-request.js";
+import { NEW_CHAT_FOCUS_SETTLE_MS } from "../../src/ui/renderer/components/new-chat-focus-hold.js";
 import { t } from "../../src/i18n/runtime.js";
 
 // Advance frames after committed layout when proving surface ownership and focus.
@@ -1762,6 +1763,82 @@ describe("opening a conversation while another is mid-turn", () => {
     await act(async () => {
       pendingSend.resolve({ ok: true });
       await pendingSend.promise;
+    });
+  });
+
+  describe("New Chat keeps its composer focused through a double-click's second click", () => {
+    const openWhileBusy = async (width = 600) => {
+      const pendingSend = deferred<{ ok: true }>();
+      const rendered = await renderApp({ ...withOtherSession, shellWidth: width, canvasWidth: width });
+      rendered.api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+      await submitChatMessage(rendered.container, "아직 답하는 중");
+      await waitFor(() => expect(rendered.api.chatSend).toHaveBeenCalled());
+      await act(async () => { fireEvent.click(rendered.container.querySelector('[data-testid="sidebar-new-chat"]')!); });
+      const composer = await waitFor(() => {
+        const adopted = collectTiles(rendered.container).find(({ chatGroupId }) => chatGroupId !== MAIN_CHAT_GROUP_ID);
+        expect(adopted).toBeDefined();
+        const textarea = adopted!.element.querySelector<HTMLTextAreaElement>(testIdSelector(TEST_IDS.composerTextarea));
+        expect(document.activeElement).toBe(textarea);
+        return textarea!;
+      });
+      const finish = async () => {
+        await act(async () => {
+          pendingSend.resolve({ ok: true });
+          await pendingSend.promise;
+        });
+      };
+      return { ...rendered, composer, finish };
+    };
+    // A click on a spot that cannot take focus, as the browser applies it: focus leaves for nothing.
+    const dropFocus = async (element: HTMLElement) => {
+      await act(async () => {
+        element.blur();
+        await Promise.resolve();
+      });
+    };
+
+    it("focus that falls to the body right after the composer took it goes back to the composer", async () => {
+      const { composer, finish } = await openWhileBusy();
+      await dropFocus(composer);
+      expect(document.activeElement).toBe(composer);
+      await finish();
+    });
+
+    it("focus moved to a real control is left there", async () => {
+      const { container, composer, finish } = await openWhileBusy();
+      const button = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-chat"]')!;
+      await act(async () => {
+        button.focus();
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(button);
+      // The hold ended with that move: focus coming back and falling again stays fallen.
+      await act(async () => { composer.focus(); });
+      await dropFocus(composer);
+      expect(document.activeElement).toBe(document.body);
+      await finish();
+    });
+
+    it("a press on the busy chat beside it chooses that chat, and focus is not pulled back", async () => {
+      const { container, composer, finish } = await openWhileBusy(1600);
+      const busy = collectTiles(container).find(({ chatGroupId }) => chatGroupId === MAIN_CHAT_GROUP_ID);
+      if (!busy) throw new Error("Expected the busy chat on screen beside the new one");
+      // A press on the busy chat's transcript: its frame takes the pane focus on mousedown, then the browser drops DOM focus
+      // because nothing there can take it.
+      await focusTile(busy);
+      await dropFocus(composer);
+      expect(document.activeElement).not.toBe(composer);
+      expect(busy.element.querySelector('[data-testid="pane"]')).toHaveAttribute("data-focused", "true");
+      await finish();
+    });
+
+    it("after the settle window, focus that falls to the body is left there", async () => {
+      const { composer, finish } = await openWhileBusy();
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, NEW_CHAT_FOCUS_SETTLE_MS + 50)); });
+      expect(document.activeElement).toBe(composer);
+      await dropFocus(composer);
+      expect(document.activeElement).toBe(document.body);
+      await finish();
     });
   });
 
