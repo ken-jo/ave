@@ -22,6 +22,7 @@ import {
 } from "../local-api-server.js";
 import { makeDeepProxy } from "../../__tests__/support/deep-proxy.js";
 import type { AppServices } from "../../boot.js";
+import type { AppCommandCard } from "../../api/app-command-cards.js";
 import type { SettingsService } from "../../data/settings-store.js";
 import type { FeatureFlags, SystemSettings } from "../../data/settings-store.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -837,13 +838,13 @@ describe("app command card text", () => {
     expect(reason).not.toContain("An external caller");
   });
 
-  const projectCard = (kind: "archive-project" | "remove-project") => ({
+  const projectCard = (kind: "archive-project" | "remove-project"): AppCommandCard => ({
     command: kind === "remove-project" ? "project.remove" : "project.archive",
     targets: [{ root: "C:\\Users\\alice\\app", label: "alice \"app\"" }],
     consequence: kind === "remove-project"
       ? { kind, counts: { streamingSessions: 1, pathGrants: 2, routines: 3, detachableSessions: 4 } }
       : { kind },
-  } as const);
+  });
 
   it("shows a Windows root with single backslashes and a quote inside a label as an apostrophe", () => {
     const { reason } = appCommandCardRequest(projectCard("archive-project"), undefined);
@@ -873,7 +874,7 @@ describe("app command card text", () => {
     projectCard("remove-project"),
     { command: "plugin.disable", targets: [{ plugin: "notes-sync", name: "n".repeat(120) }], consequence: { kind: "disable-plugin" } },
     { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: "n".repeat(120) }], consequence: { kind: "uninstall-plugin" } },
-  ] as const)("keeps $command's consequence and requester within the summary's first 220 characters", (card) => {
+  ] satisfies AppCommandCard[])("keeps $command's consequence and requester within the summary's first 220 characters", (card) => {
     const { args, reason } = appCommandCardRequest(card, { claimedAgent: "helper", via: "cli" });
     const summary = reason.slice(0, 220);
     expect(summary).toContain((args as { consequence: string }).consequence);

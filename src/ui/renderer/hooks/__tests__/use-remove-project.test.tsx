@@ -2,23 +2,23 @@
 import "../../../../../test/renderer/setup.js";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { useRemoveProject, type UseRemoveProjectOptions } from "../use-remove-project.js";
+import { useRemoveProject } from "../use-remove-project.js";
 
 const APP = "/work/alice-app";
 const OTHER = "/work/bob-notes";
 
-function options(): UseRemoveProjectOptions & { [K in "closeSurface" | "forgetProject" | "refreshProjects"]: ReturnType<typeof vi.fn> } {
+function options() {
   const surfaces = [
     { tabId: "t-1", kind: "terminal", root: APP },
     { tabId: "t-2", kind: "page", root: APP },
     { tabId: "t-3", kind: "page", root: OTHER },
   ];
   return {
-    surfacesIn: (root) => surfaces.filter((surface) => surface.root === root),
-    closeSurface: vi.fn(),
-    forgetProject: vi.fn(),
+    surfacesIn: (root: string) => surfaces.filter((surface) => surface.root === root),
+    closeSurface: vi.fn<(tabId: string) => void>(),
+    forgetProject: vi.fn<(projectRoot: string) => void>(),
     refreshProjects: vi.fn(async () => undefined),
-    projectName: (project) => project.projectName ?? project.projectRoot,
+    projectName: (project: { projectName: string }) => project.projectName,
     pushToast: vi.fn(),
     reportError: vi.fn(),
   };
