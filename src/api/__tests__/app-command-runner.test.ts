@@ -414,7 +414,7 @@ describe("app command runner — settings", () => {
     expect(await api.run({ command: "settings.set", args: { key: "appearance.mode", value: { mode: "dark", extra: 1 } }, origin: "cli" }))
       .toMatchObject({ ok: false, error: "invalid-args" });
     expect(await api.run({ command: "settings.set", args: { key: "llm.provider", value: "openai" }, origin: "cli" }))
-      .toEqual({ ok: false, error: "change-in-app", where: "Change it in Settings › Models in Ave." });
+      .toEqual({ ok: false, error: "change-in-app", where: "Change it in Settings › Model in Ave." });
     for (const key of ["system.localApiServer", "features.osToolSandbox", "chat.systemPrompt", "permissions.mode", "appearance"]) {
       expect(await api.run({ command: "settings.set", args: { key, value: false }, origin: "cli" }), key)
         .toMatchObject({ ok: false, error: "change-in-app" });
@@ -506,7 +506,7 @@ describe("app command runner — chat model writes", () => {
     const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
     const target = offeredFor(llm(), "claude").find((model) => model !== getLlmVendorSettings(llm().vendors, "claude").model) as string;
     const result = await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" });
-    expect(result).toMatchObject({ ok: false, error: "change-in-app", where: "Change it in Settings › Models in Ave." });
+    expect(result).toMatchObject({ ok: false, error: "change-in-app", where: "Change it in Settings › Model in Ave." });
     expect(result.ok ? "" : result.message).toMatch(/also runs the permission reviewer.*Settings › Permissions/);
     expect(applySettingsPatchFromMain).not.toHaveBeenCalled();
   });

@@ -1,9 +1,10 @@
 /**
  * cli/commands.ts — the `ave <domain> <verb>` command line, derived from the app command table.
  *
- * The CLI holds no command list of its own: every command, argument and help line comes from `APP_COMMANDS`, so the
- * CLI, the SDK, the skill docs and `ave mcp` cannot drift. The host decides everything; the CLI parses words into the
- * row's declared arguments, sends the request, and turns the answer into output and an exit code:
+ * The CLI holds no app command list of its own: every command, argument and help line comes from `APP_COMMANDS`, so the
+ * CLI, the SDK, the skill docs and `ave mcp` cannot drift. `guide` and `skills` print those docs from Ave's resources
+ * without a running app. The host decides everything; the CLI parses words into the row's declared arguments, sends the
+ * request, and turns the answer into output and an exit code:
  *
  *   0  the command ran
  *   1  the host refused or failed it (unknown command, app-only, a card that was not approved, bad arguments)
@@ -12,7 +13,8 @@
  *   4  no answer: gave up waiting (`--timeout`), or the answer was not one Ave sends
  */
 import type { AppCommandApi, AppCommandResult } from "../api/app-command-runner.js";
-import { APP_COMMANDS, type AppCommandArg, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
+import { APP_COMMANDS, LOCAL_API_SETTING, type AppCommandArg, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
+import { APP_API_DOC_NAMES, type AppApiDocRead, appApiDocsRoot, listAppApiDocs, readAppApiDoc } from "./app-api-docs.js";
 
 export const CLI_EXIT_OK = 0;
 export const CLI_EXIT_REFUSED = 1;
@@ -64,7 +66,8 @@ function argUsage(arg: AppCommandArg): string {
   return arg.required ? `--${arg.name} <${arg.type}>` : `[--${arg.name} <${arg.type}>]`;
 }
 
-function commandUsage(program: string, spec: AppCommandSpec): string {
+/** One command's usage line: `ave conversation rename <id> <title...>`. */
+export function commandUsage(program: string, spec: AppCommandSpec): string {
   return [program, cliWords(spec), ...spec.args.map(argUsage)].join(" ");
 }
 
@@ -74,6 +77,13 @@ const GLOBAL_OPTIONS = [
   "  --caller-title <text>  What the request is for, as your own claim, shown on approval cards.",
   "  --timeout <sec>        Give up waiting after this many seconds, at most 2147483 (an approval card is retracted).",
 ];
+
+/** Commands the CLI answers itself, from the docs shipped with Ave. */
+export const CLI_DOC_COMMANDS = [
+  { words: "guide [topic]", summary: "Print the app API guide, or one topic's doc." },
+  { words: "skills list", summary: "List the topic docs by name and description." },
+  { words: "skills show <name>", summary: "Print one topic's doc." },
+] as const;
 
 /** Help for everything, one domain, or one command. */
 export function cliHelp(program: string, domain?: string, verb?: string): string {
@@ -105,12 +115,15 @@ export function cliHelp(program: string, domain?: string, verb?: string): string
     "Commands:",
     ...commands,
     "",
+    "Docs (no running Ave needed):",
+    ...CLI_DOC_COMMANDS.map((command) => `  ${program} ${command.words.padEnd(20)}  ${command.summary}`),
+    "",
     "Options:",
     ...GLOBAL_OPTIONS,
     "",
     "Exit codes: 0 ran · 1 refused by Ave · 2 usage error · 3 Ave not reachable · 4 no answer (timed out or not understood).",
     "",
-    "Ave must be running with its local API on (Settings → System → Local API server).",
+    `Ave must be running with its local API on (${LOCAL_API_SETTING}).`,
   ].join("\n");
 }
 
@@ -252,7 +265,7 @@ function refusalText(command: string, result: Exclude<AppCommandResult<string>, 
     case "unexpected-response":
       return `${command}: Ave answered with something this CLI does not understand; are the CLI and Ave the same version?`;
     case "server-unavailable":
-      return "Ave is not reachable. Is it running with Settings → System → Local API server on?";
+      return `Ave is not reachable. Is it running with ${LOCAL_API_SETTING} on?`;
     case "unauthorized":
       return "Ave refused the connection secret. Restart Ave and try again.";
     default:
@@ -276,6 +289,8 @@ function renderCliResult(spec: AppCommandSpec, result: AppCommandResult<string>,
 export interface CliDeps {
   /** The program name shown in help (`ave`, or the dev script). */
   program?: string;
+  /** Where `guide` and `skills` read the docs; defaults to Ave's resources. */
+  docsRoot?: string;
   /** Find the running Ave; null when its local API is off or Ave is not running. */
   connect(options: { timeoutMs: number }): Promise<AppCommandApi<string> | null>;
 }
@@ -283,6 +298,7 @@ export interface CliDeps {
 /** The whole CLI as a function of argv, so it is testable without a subprocess. */
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<CliOutput> {
   const program = deps.program ?? "ave";
+  if (argv[0] === "guide" || argv[0] === "skills") return runDocCommand(argv, program, deps.docsRoot ?? appApiDocsRoot());
   const parsed = parseCliArgs(argv, program);
   if (parsed.kind === "help") return { stdout: `${parsed.text}\n`, stderr: "", exitCode: CLI_EXIT_OK };
   if (parsed.kind === "usage-error") {
@@ -294,4 +310,40 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<Cl
   }
   const result = await api.run({ command: parsed.spec.id, args: parsed.args, origin: "cli", caller: parsed.caller });
   return renderCliResult(parsed.spec, result, parsed.json);
+}
+
+function docUsageError(program: string, message: string): CliOutput {
+  const help = CLI_DOC_COMMANDS.map((command) => `  ${program} ${command.words}`).join("\n");
+  return { stdout: "", stderr: `error: ${message}\n\nUsage:\n${help}\nTopics: ${APP_API_DOC_NAMES.join(", ")}\n`, exitCode: CLI_EXIT_USAGE };
+}
+
+function docOutput(program: string, read: AppApiDocRead, name: string | undefined, root: string): CliOutput {
+  if (read.ok) return { stdout: read.text, stderr: "", exitCode: CLI_EXIT_OK };
+  if (read.error === "unknown-name") return docUsageError(program, `unknown topic: ${name}`);
+  return { stdout: "", stderr: `The app API docs are not installed at ${root}.\n`, exitCode: CLI_EXIT_REFUSED };
+}
+
+/** `guide [topic]`, `skills list` and `skills show <name>`: local files only, no connection to Ave. */
+function runDocCommand(argv: readonly string[], program: string, root: string): CliOutput {
+  if (argv.includes("--help")) {
+    return { stdout: `${CLI_DOC_COMMANDS.map((command) => `${program} ${command.words}  ${command.summary}`).join("\n")}\n`, stderr: "", exitCode: CLI_EXIT_OK };
+  }
+  const option = argv.find((token) => token.startsWith("--"));
+  if (option) return docUsageError(program, `unknown option: ${option}`);
+  const [command, ...rest] = argv;
+  if (command === "guide") {
+    if (rest.length > 1) return docUsageError(program, `unexpected argument: ${rest[1]}`);
+    return docOutput(program, readAppApiDoc(root, rest[0]), rest[0], root);
+  }
+  const [verb, ...names] = rest;
+  if (verb === "list" && names.length === 0) {
+    const listed = listAppApiDocs(root);
+    if (!listed.ok) return docOutput(program, listed, undefined, root);
+    const width = Math.max("NAME".length, ...listed.docs.map((doc) => doc.name.length));
+    const lines = [`${"NAME".padEnd(width)}  DESCRIPTION`, ...listed.docs.map((doc) => `${doc.name.padEnd(width)}  ${doc.description}`)];
+    return { stdout: `${lines.join("\n")}\n`, stderr: "", exitCode: CLI_EXIT_OK };
+  }
+  if (verb === "show" && names.length === 1) return docOutput(program, readAppApiDoc(root, names[0]), names[0], root);
+  if (verb === "list" || verb === "show") return docUsageError(program, verb === "list" ? "skills list takes no arguments" : "skills show needs one name");
+  return docUsageError(program, verb ? `unknown command: skills ${verb}` : "skills needs a verb: list or show");
 }
