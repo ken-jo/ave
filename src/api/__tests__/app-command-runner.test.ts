@@ -1,10 +1,7 @@
 // The command table is the external allowlist: unknown ids, app-only rows and bad arguments are refused before any handler.
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
-import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
+import { readFileSync, writeFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { createLocalApi, type ExternalMutationApprover } from "../local-api.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -21,7 +18,7 @@ import { mergeLlmPatch } from "../../data/settings-normalization.js";
 import type { LLMSettings, LLMSettingsPatch } from "../../data/settings-store.js";
 import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
 import { selectedReviewerRouteState } from "../../permissions/judge/reviewer-route-identity.js";
-import { readJudgeStoredModels } from "../../permissions/permission-settings-store.js";
+import { permissionSettingsPath, readJudgeStoredModels, setJudgeSettingsPersist } from "../../permissions/permission-settings-store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 
@@ -30,18 +27,11 @@ const applySettingsPatchFromMain = vi.fn(async (_partial: unknown): Promise<unkn
 /** The desktop Settings pipeline, as main.ts hands it to the local API. */
 const settingsPort = { applyPatch: applySettingsPatchFromMain, broadcast: broadcastSettingsSnapshot };
 
-const temporaryDirectories = createTmpDirTracker();
 const permissionEvents = trackPermissionEvents();
 
-beforeEach(() => {
-  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-  vi.stubEnv("AVE_HOME", temporaryDirectories.track(mkdtempSync(join(tmpdir(), "app-command-home-"))));
-});
-
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await temporaryDirectories.cleanup();
-});
+// A protected home with a committed configuration boundary, provisioned the way the host does it at boot: on Windows the
+// configuration reads refuse a home whose protection is unverified, such as a bare temp folder.
+setupCommittedAveHome("app-command-home-");
 
 const conversationCommandPort: ConversationCommandPort = {
   execute: async () => ({ ok: false, error: "not-exercised" }),
@@ -494,11 +484,18 @@ describe("app command runner — chat model writes", () => {
     return { ipc, llm: () => sections.llm as LLMSettings };
   }
 
-  function pinReviewer(model: string): string {
-    const path = join(process.env.AVE_HOME as string, "settings.json");
-    writeFileSync(path, JSON.stringify({ permissions: { judge: { model } } }), { mode: 0o600 });
-    return readFileSync(path, "utf8");
+  /**
+   * Selects the reviewer with the Permissions page's own writer, through the configuration boundary. The writer accepts only
+   * a model the picker offers for `pickerSettings`, the chat settings at the time the reviewer was chosen.
+   */
+  async function pinReviewer(model: string, pickerSettings: LLMSettings): Promise<string> {
+    await setJudgeSettingsPersist({ model }, undefined, judgeModelCatalogFrom({ ...pickerSettings, installedProviderPresets: [] }));
+    return readFileSync(permissionSettingsPath(), "utf8");
   }
+
+  /** The chat settings with `vendor`'s saved model replaced, so the picker offers that model. */
+  const withSavedModel = (llm: LLMSettings, vendor: "claude" | "openai", model: string): LLMSettings =>
+    ({ ...llm, vendors: { ...llm.vendors, [vendor]: { ...getLlmVendorSettings(llm.vendors, vendor), model } } });
 
   const offeredFor = (llm: LLMSettings, vendor: "claude" | "openai") =>
     judgeModelCatalogFrom({ ...llm, installedProviderPresets: [] }).optionsFor(vendor);
@@ -517,7 +514,7 @@ describe("app command runner — chat model writes", () => {
   it("changes only the chat model while a separate reviewer model is selected, and the reviewer route stays the same", async () => {
     const { ipc, llm } = chatModelIpc();
     const reviewerModel = offeredFor(llm(), "openai")[0] as string;
-    const pinned = pinReviewer(`openai/${reviewerModel}`);
+    const pinned = await pinReviewer(`openai/${reviewerModel}`, llm());
     const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
     const target = offeredFor(llm(), "claude").find((model) => model !== getLlmVendorSettings(llm().vendors, "claude").model) as string;
     const before = reviewerState(llm());
@@ -529,14 +526,14 @@ describe("app command runner — chat model writes", () => {
     expect(getLlmVendorSettings(llm().vendors, "claude").model).toBe(target);
     expect(reviewerState(llm())).toBe(before);
     expect(JSON.parse(before)).toMatchObject({ reviewerModelAvailable: true });
-    expect(readFileSync(join(process.env.AVE_HOME as string, "settings.json"), "utf8")).toBe(pinned);
+    expect(readFileSync(permissionSettingsPath(), "utf8")).toBe(pinned);
   });
 
   it("refuses a change that would also move a selected reviewer model", async () => {
     // A reviewer model on the chat's own provider that the catalogue offers only because it is that provider's saved model:
     // changing the chat model would drop it from the catalogue and leave the reviewer unavailable.
     const { ipc, llm } = chatModelIpc({ vendors: { ...structuredClone(DEFAULT_SETTINGS.llm.vendors), claude: { ...getLlmVendorSettings(DEFAULT_SETTINGS.llm.vendors, "claude"), model: "claude-house-build" } } });
-    pinReviewer("claude/claude-house-build");
+    await pinReviewer("claude/claude-house-build", llm());
     const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
     const target = offeredFor(llm(), "claude").find((model) => model !== "claude-house-build") as string;
     const candidate = mergeLlmPatch(llm(), { vendors: { claude: { model: target } } }, []);
@@ -551,7 +548,7 @@ describe("app command runner — chat model writes", () => {
 
   it("accepts only a model the Models page offers for the current route", async () => {
     const { ipc, llm } = chatModelIpc();
-    pinReviewer(`openai/${offeredFor(llm(), "openai")[0]}`);
+    await pinReviewer(`openai/${offeredFor(llm(), "openai")[0]}`, llm());
     const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: "not-a-listed-model" }, origin: "cli" }))
       .toMatchObject({ ok: false, error: "invalid-args" });
@@ -562,8 +559,9 @@ describe("app command runner — chat model writes", () => {
 
   // Each case is otherwise a write the gate admits: a separate, available reviewer on another provider and a target the
   // Models page offers. Only the condition named in the case stands between it and the Settings pipeline.
-  it.each<[string, Partial<LLMSettings>, { reviewer?: string; value?: string }, Record<string, unknown>]>([
-    ["a selected reviewer model that is no longer offered", {}, { reviewer: "openai/no-such-reviewer-model" },
+  it.each<[string, Partial<LLMSettings>, { staleReviewer?: string; value?: string }, Record<string, unknown>]>([
+    // Chosen while it was OpenAI's saved model, which has since changed: the picker no longer offers it.
+    ["a selected reviewer model that is no longer offered", {}, { staleReviewer: "retired-reviewer-model" },
       { error: "change-in-app", message: expect.stringMatching(/reviewer model is not available/) }],
     ["a model the Models page does not offer", {}, { value: "not-a-listed-model" },
       { error: "invalid-args", message: expect.stringMatching(/must be one of the models offered for claude/) }],
@@ -571,9 +569,10 @@ describe("app command runner — chat model writes", () => {
       { error: "change-in-app", message: expect.stringMatching(/provider is retired/) }],
     ["a chat on a marketplace provider preset", { provider: "openai-compatible", marketplaceProviderPresetId: "house-gateway" }, {},
       { error: "change-in-app", message: expect.stringMatching(/marketplace provider/) }],
-  ])("refuses the chat model write for %s and sends nothing", async (_name, llmOverrides, { reviewer, value }, refusal) => {
+  ])("refuses the chat model write for %s and sends nothing", async (_name, llmOverrides, { staleReviewer, value }, refusal) => {
     const { ipc, llm } = chatModelIpc(llmOverrides);
-    pinReviewer(reviewer ?? `openai/${offeredFor(llm(), "openai")[0]}`);
+    if (staleReviewer) await pinReviewer(`openai/${staleReviewer}`, withSavedModel(llm(), "openai", staleReviewer));
+    else await pinReviewer(`openai/${offeredFor(llm(), "openai")[0]}`, llm());
     const target = value ?? offeredFor(llm(), "claude").find((model) => model !== getLlmVendorSettings(llm().vendors, "claude").model) as string;
     const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" }))
@@ -583,14 +582,14 @@ describe("app command runner — chat model writes", () => {
 
   it("refuses while the chat runs on a subscription, or the settings cannot be read", async () => {
     const subscription = chatModelIpc({ activeChatRuntime: { kind: "subscription", provider: "claude-code" } });
-    pinReviewer(`openai/${offeredFor(subscription.llm(), "openai")[0]}`);
+    await pinReviewer(`openai/${offeredFor(subscription.llm(), "openai")[0]}`, subscription.llm());
     const target = offeredFor(subscription.llm(), "claude")[0] as string;
     let api = createLocalApi({ ipc: subscription.ipc, conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" }))
       .toMatchObject({ ok: false, error: "change-in-app", message: expect.stringMatching(/subscription/) });
 
     const unreadable = chatModelIpc();
-    writeFileSync(join(process.env.AVE_HOME as string, "settings.json"), "{ not json", { mode: 0o600 });
+    writeFileSync(permissionSettingsPath(), "{ not json", { mode: 0o600 });
     api = createLocalApi({ ipc: unreadable.ipc, conversationCommandPort, settings: settingsPort });
     expect(await api.run({ command: "settings.set", args: { key: "llm.model", value: target }, origin: "cli" }))
       .toMatchObject({ ok: false, error: "change-in-app", message: expect.stringMatching(/could not be read/) });

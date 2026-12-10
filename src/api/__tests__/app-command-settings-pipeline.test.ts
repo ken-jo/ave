@@ -1,22 +1,20 @@
 // `settings set` through the real Settings pipeline (`settings.update`'s own handler, called from main) and the real
 // settings store: an allowlisted leaf lands, and nothing else in the stored settings moves.
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 
-// biome-ignore lint/correctness/useHookAtTopLevel: not a React hook; it claims the Ave home configuration for this file before the settings modules load.
-useConfigurationOwner();
+// A protected home with a committed configuration boundary, provisioned the way the host does it at boot: on Windows the
+// configuration reads refuse a home whose protection is unverified, such as a bare temp folder.
+setupCommittedAveHome("app-command-pipeline-");
 
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsService } from "../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
-import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { applySettingsPatchFromMain, broadcastSettingsFromMain, registerSettingsHandlers } from "../../ipc/domains/settings.js";
 import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
 import { selectedReviewerRouteState } from "../../permissions/judge/reviewer-route-identity.js";
-import { readJudgeStoredModels } from "../../permissions/permission-settings-store.js";
+import { readJudgeStoredModels, setJudgeSettingsPersist } from "../../permissions/permission-settings-store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
@@ -24,7 +22,6 @@ import { createLocalApi } from "../local-api.js";
 
 vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() }, app: { isPackaged: false } }));
 
-const temporaryDirectories = createTmpDirTracker();
 const conversationCommandPort: ConversationCommandPort = { execute: async () => ({ ok: false, error: "not-exercised" }) };
 
 let settings: SettingsService;
@@ -40,9 +37,7 @@ function api() {
 
 beforeEach(() => {
   configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-  const home = temporaryDirectories.track(mkdtempSync(join(tmpdir(), "app-command-pipeline-")));
-  vi.stubEnv("AVE_HOME", home);
-  settings = new SettingsService({ userDataPath: home, encryption: unavailableSecretEncryption });
+  settings = new SettingsService({ userDataPath: process.env.AVE_HOME as string, encryption: unavailableSecretEncryption });
   rewireReviewerAgent = vi.fn(async () => undefined);
   registerSettingsHandlers({
     settingsService: settings,
@@ -50,11 +45,6 @@ beforeEach(() => {
     getAppWindows: () => [],
     rewireReviewerAgent,
   } as never);
-});
-
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await temporaryDirectories.cleanup();
 });
 
 /** The stored settings with one leaf taken out, to compare everything else. */
@@ -83,10 +73,8 @@ describe("settings set through the real Settings pipeline", () => {
   it("changes only the chat model while a reviewer model is selected, and the reviewer's route stays the same", async () => {
     const catalog = (vendor: "claude" | "openai") => judgeModelCatalogFrom({ ...settings.get("llm"), installedProviderPresets: [] }).optionsFor(vendor);
     const reviewer = catalog("openai")[0] as string;
-    writeFileSync(join(process.env.AVE_HOME as string, "settings.json"), JSON.stringify({
-      ...JSON.parse(JSON.stringify(settings.getAll())),
-      permissions: { judge: { model: `openai/${reviewer}` } },
-    }), { mode: 0o600 });
+    // The Permissions page's own writer, through the configuration boundary.
+    await setJudgeSettingsPersist({ model: `openai/${reviewer}` });
     settings = new SettingsService({ userDataPath: process.env.AVE_HOME as string, encryption: unavailableSecretEncryption });
     registerSettingsHandlers({ settingsService: settings, conversationLoop: { refreshProvider: vi.fn() }, getAppWindows: () => [], rewireReviewerAgent } as never);
     await settings.patch({ llm: { provider: "claude" } });

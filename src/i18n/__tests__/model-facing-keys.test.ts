@@ -49,6 +49,7 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["main/startup-launch.ts", ["startupTab."]], // login-item dialogs
   ["shared/format-time.ts", ["sidebar."]], // relative times in the sidebar
   ["shared/plugin-provenance.ts", ["alerts."]], // plugin identity on cards and notifications
+  ["shared/session-lookup.ts", ["useStarred.sessionFallbackText"]], // pinned-conversation label in the sidebar's starred list
 ]);
 /** The renderer and the catalogs themselves. */
 const RENDERER_ROOTS = ["ui", "components", "i18n"];
