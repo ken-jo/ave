@@ -282,9 +282,24 @@ function externalRequesterLabel(raw: AppCommandCaller | undefined): string {
   return `An external caller (${[via, ...claims].join(", ")})`;
 }
 
-/** One host value on a card, quoted: a title or label can be renamed from outside, so it is shown as data, never as Ave's words. */
+/**
+ * One value on a card, quoted: a title or label can be renamed from outside, so it is shown as data, never as Ave's words.
+ * The cleaned text has no controls and no double quotes left (they become '), so nothing inside can end the quotation, and a
+ * Windows path keeps single backslashes.
+ */
 function quotedCardText(value: string, max = CARD_TEXT_MAX): string {
-  return JSON.stringify(sanitizeDisplayText(value, max) ?? "");
+  return `"${(sanitizeDisplayText(value, max) ?? "").replaceAll('"', "'")}"`;
+}
+
+/** The caller's claim on a risky-change card, in the app language; the claims are quoted like any other value. */
+function cardRequesterLabel(raw: AppCommandCaller | undefined): string {
+  const caller = sanitizeAppCommandCaller(raw);
+  const via = t(caller?.via === "mcp" ? "appCommandCard.viaMcp" : caller?.via === "sdk" ? "appCommandCard.viaSdk" : "appCommandCard.viaCli");
+  const claims = [
+    caller?.claimedAgent ? t("appCommandCard.claimingToBe", { agent: quotedCardText(caller.claimedAgent) }) : undefined,
+    caller?.claimedTitle ? t("appCommandCard.forTask", { title: quotedCardText(caller.claimedTitle) }) : undefined,
+  ].filter(Boolean);
+  return t("appCommandCard.requester", { details: [via, ...claims].join(", ") });
 }
 
 const CARD_TEXT_MAX = 120;
@@ -306,9 +321,9 @@ const SUMMARY_TARGETS = 5;
 const SUMMARY_TARGET_TEXT_MAX = 40;
 
 function cardTargetText(target: AppCommandCardTarget): string {
-  if ("id" in target) return quotedCardText(target.title, SUMMARY_TARGET_TEXT_MAX);
+  if ("id" in target) return `${quotedCardText(target.title, SUMMARY_TARGET_TEXT_MAX)} (${target.id})`;
   if ("root" in target) return `${quotedCardText(target.label, SUMMARY_TARGET_TEXT_MAX)} (${quotedCardText(target.root, CARD_PATH_MAX)})`;
-  return quotedCardText(target.name, SUMMARY_TARGET_TEXT_MAX);
+  return `${quotedCardText(target.name, SUMMARY_TARGET_TEXT_MAX)} (${quotedCardText(target.plugin)})`;
 }
 
 function cardTargetsText(targets: readonly AppCommandCardTarget[]): string {
@@ -367,7 +382,7 @@ export function appCommandCardRequest(card: AppCommandCard, caller: AppCommandCa
     reason: [
       cardHeadline(card),
       consequence,
-      t("appCommandCard.requestedBy", { requester: externalRequesterLabel(caller) }),
+      t("appCommandCard.requestedBy", { requester: cardRequesterLabel(caller) }),
       cardTargetsText(card.targets),
     ].join(" "),
   };

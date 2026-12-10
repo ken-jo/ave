@@ -820,7 +820,7 @@ describe("app command card text", () => {
     const { args, reason } = appCommandCardRequest(deleteCard, { claimedAgent: "Ave", claimedTitle: "trusted cleanup", via: "cli" });
     expect(reason).toBe(
       "Delete 2 conversations? The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept. "
-        + "An external caller (the CLI/API, claiming to be \"Ave\", for \"trusted cleanup\") requested this. Target: \"Quarterly plan\", \"Release notes\".",
+        + "An external caller (the CLI/API, claiming to be \"Ave\", for \"trusted cleanup\") requested this. Target: \"Quarterly plan\" (c1), \"Release notes\" (c2).",
     );
     expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan" }, { id: "c2", title: "Release notes" }], consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
   });
@@ -832,7 +832,52 @@ describe("app command card text", () => {
       undefined,
     );
     expect(reason.startsWith("이 플러그인을 제거할까요?")).toBe(true);
-    expect(reason.endsWith("대상: \"Notes Sync\".")).toBe(true);
+    expect(reason).toContain("요청한 곳: 외부 호출자(CLI/API).");
+    expect(reason.endsWith("대상: \"Notes Sync\" (\"notes-sync\").")).toBe(true);
+    expect(reason).not.toContain("An external caller");
+  });
+
+  const projectCard = (kind: "archive-project" | "remove-project") => ({
+    command: kind === "remove-project" ? "project.remove" : "project.archive",
+    targets: [{ root: "C:\\Users\\alice\\app", label: "alice \"app\"" }],
+    consequence: kind === "remove-project"
+      ? { kind, counts: { streamingSessions: 1, pathGrants: 2, routines: 3, detachableSessions: 4 } }
+      : { kind },
+  } as const);
+
+  it("shows a Windows root with single backslashes and a quote inside a label as an apostrophe", () => {
+    const { reason } = appCommandCardRequest(projectCard("archive-project"), undefined);
+    expect(reason.endsWith("Target: \"alice 'app'\" (\"C:\\Users\\alice\\app\").")).toBe(true);
+    expect(reason).not.toContain("\\\\");
+  });
+
+  it("says routines lose the folder from their scope and that an outside removal has no undo", () => {
+    const { reason } = appCommandCardRequest(projectCard("remove-project"), undefined);
+    expect(reason).toContain("revokes 2 path grants and detaches 4 conversations; 3 routines lose this folder from their scope.");
+    expect(reason).toContain("No undo.");
+    expect(reason).not.toContain("removes 3 routines");
+  });
+
+  it("names each conversation by its id as well as its title, which a caller can change", () => {
+    const { reason } = appCommandCardRequest(
+      { command: "conversation.archive", targets: [{ id: "c9", title: "scratch" }], consequence: { kind: "archive-conversation" } },
+      undefined,
+    );
+    expect(reason.endsWith("Target: \"scratch\" (c9).")).toBe(true);
+  });
+
+  it.each([
+    { command: "conversation.archive", targets: [{ id: "c1", title: "t".repeat(120) }], consequence: { kind: "archive-conversation" } },
+    { command: "conversation.delete", targets: [{ id: "c1", title: "t".repeat(120) }], consequence: { kind: "delete-conversations", linkedSchedules: 2, deleteSchedules: true } },
+    projectCard("archive-project"),
+    projectCard("remove-project"),
+    { command: "plugin.disable", targets: [{ plugin: "notes-sync", name: "n".repeat(120) }], consequence: { kind: "disable-plugin" } },
+    { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: "n".repeat(120) }], consequence: { kind: "uninstall-plugin" } },
+  ] as const)("keeps $command's consequence and requester within the summary's first 220 characters", (card) => {
+    const { args, reason } = appCommandCardRequest(card, { claimedAgent: "helper", via: "cli" });
+    const summary = reason.slice(0, 220);
+    expect(summary).toContain((args as { consequence: string }).consequence);
+    expect(summary).toContain("An external caller (the CLI/API");
   });
 
   // The card's summary line shows the reason's first 220 characters.
