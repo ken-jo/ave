@@ -1,10 +1,10 @@
 /*
  * Portions adapted from microsoft/vscode extensions/copilot/src/platform/endpoint/node/messagesApi.ts @ 916c9fa0604499ab53ea75c4794423f10933b9ab, Copyright (c) Microsoft Corporation, MIT License.
  */
-// Cache the last tool, one system block, and the two newest conversation messages; exclude projected schedule-run tails.
+// Cache the last tool, one system block, and the two newest conversation messages. Projected schedule runs are history
+// like any other row (append-only between compactions), so they are cached the same way.
 // Keep the system block whole so bounded lookback can reach earlier cached content.
 import type { ModelMessage, SystemModelMessage, tool } from "ai";
-import type { GenericMessage } from "../types.js";
 
 const EPHEMERAL_BREAKPOINT = { anthropic: { cacheControl: { type: "ephemeral" } } } as const;
 
@@ -29,16 +29,6 @@ export function withCachedToolList(
       providerOptions: { ...(lastTool.providerOptions ?? {}), ...EPHEMERAL_BREAKPOINT },
     } as SdkTool,
   };
-}
-
-// Split only trailing request-only rows to avoid reordering content inside the conversation.
-export function splitRequestOnlyTail(messages: GenericMessage[]): {
-  conversation: GenericMessage[];
-  requestOnlyTail: GenericMessage[];
-} {
-  let start = messages.length;
-  while (start > 0 && messages[start - 1]!.meta?.requestOnly === true) start -= 1;
-  return { conversation: messages.slice(0, start), requestOnlyTail: messages.slice(start) };
 }
 
 type ContentPart = Exclude<ModelMessage["content"], string>[number];
@@ -70,10 +60,7 @@ function withLastBlockBreakpoint(message: ModelMessage): ModelMessage | undefine
  * covering everything up to it when the tail misses. A trailing assistant message is a prefill and is not marked.
  * Adapted from VS Code Copilot's addMessagesApiCacheControl (see the header).
  */
-export function withCachedConversationPrefix(
-  conversation: ModelMessage[],
-  requestOnlyTail: ModelMessage[],
-): ModelMessage[] {
+export function withCachedConversationPrefix(conversation: ModelMessage[]): ModelMessage[] {
   const out = conversation.slice();
   const isUserSide = (m: ModelMessage) => m.role === "user" || m.role === "tool";
   let end = out.length - 1;
@@ -92,5 +79,5 @@ export function withCachedConversationPrefix(
     }
     end = start - 1;
   }
-  return [...out, ...requestOnlyTail];
+  return out;
 }

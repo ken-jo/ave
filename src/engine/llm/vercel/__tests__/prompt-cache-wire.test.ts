@@ -157,6 +157,18 @@ describe("prompt-prefix cache breakpoints", () => {
     expect(countBreakpoints(body)).toBe(2);
   });
 
+  it("caches trailing schedule runs like any other row, so the next request hits their prefix", async () => {
+    const run = (id: string): GenericMessage => ({ role: "user", content: `<ave-schedule-result>run ${id}</ave-schedule-result>`,
+      meta: { requestOnly: true, scheduleRunId: id } });
+    const body = await sentBody("claude", "claude-haiku-4-5", {
+      messages: [USER, { role: "assistant", content: "Scheduled." }, run("1"), run("2")],
+    });
+    const marked = messageBlocks(body).flat().filter((b) => b.cache_control !== undefined);
+    // The trailing runs merge into one user message; its last block carries the tail mark.
+    expect(marked.at(-1)).toMatchObject({ text: "<ave-schedule-result>run 2</ave-schedule-result>" });
+    expect(countBreakpoints(body)).toBe(4);
+  });
+
   it("never puts a breakpoint on a trailing assistant row with reasoning", async () => {
     const body = await sentBody("claude", "claude-sonnet-4-5", {
       enableThinking: true,

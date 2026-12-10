@@ -46,7 +46,6 @@ import { normalizeLocalUserContentParts } from "../../../main/subscription-attac
 import { extractSignatureSafely } from "./signature-shim.js";
 import {
   cachedSystemPrompt,
-  splitRequestOnlyTail,
   withCachedConversationPrefix,
   withCachedToolList,
 } from "./prompt-cache.js";
@@ -424,11 +423,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       );
       let messages: ModelMessage[];
       if (markCacheBreakpoints) {
-        const { conversation, requestOnlyTail } = splitRequestOnlyTail(requestMessages);
-        messages = withCachedConversationPrefix(
-          toModelMessages(conversation),
-          toModelMessages(requestOnlyTail),
-        );
+        messages = withCachedConversationPrefix(toModelMessages(requestMessages));
       } else {
         messages = toModelMessages(requestMessages);
       }
