@@ -7,6 +7,9 @@ import { writeSync } from "node:fs";
 import { onLocaleChange } from "./i18n/index.js";
 import { registerIpcHandlers } from "./ipc-bridge.js";
 import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
+import { deleteConversations, isConversationHeldByTurn } from "./ipc/domains/chat.js";
+import { setPluginEnabledState, uninstallPluginAndBroadcast } from "./ipc/domains/plugins.js";
+import { previewWorkspaceRootRemoval, removeWorkspaceRoot } from "./ipc/domains/workspace.js";
 import { installHtmlPreviewPartitionBlock } from "./main/html-preview-partition.js";
 import { isAuthOwned } from "./main/auth-window-registry.js";
 import { syncNativeThemeSource } from "./main/window-chrome.js";
@@ -452,6 +455,14 @@ async function main() {
       conversationCommandPort,
       conversationSurfaceRuntime,
       settings: { applyPatch: applySettingsPatchFromMain, broadcast: broadcastSettingsFromMain },
+      mutations: (ipc) => ({
+        deleteConversations,
+        isConversationHeldByTurn,
+        previewRemoveRoot: previewWorkspaceRootRemoval,
+        removeWorkspaceRoot,
+        setPluginEnabled: (pluginId, enabled) => setPluginEnabledState(ipc, pluginId, enabled),
+        uninstallPlugin: (pluginId) => uninstallPluginAndBroadcast(ipc, pluginId),
+      }),
       createA2ARouter: ({ approveAgentAction }) => {
         const project = services.conversationLoop.getSessionProjectContext();
         return createA2ALoopbackRuntime({

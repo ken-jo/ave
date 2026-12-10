@@ -70,9 +70,6 @@ export interface ResolvedAppCommandTarget<Plan = undefined> {
 
 type Resolution<Plan = undefined> = { ok: true; target: ResolvedAppCommandTarget<Plan> } | Exclude<AppCommandResult, { ok: true }>;
 
-/** At most this many conversations in one delete: every one of them is named on the card. */
-export const MAX_DELETE_CONVERSATIONS = 50;
-
 const SIDEBAR_ONLY_WHERE = "Routine and sub-agent conversations are managed in Ave.";
 const SUGGESTIONS_WHERE = "The Suggestions conversation stays in the Ave sidebar; it cannot be archived.";
 

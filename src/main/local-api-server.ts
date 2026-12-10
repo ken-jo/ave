@@ -25,6 +25,7 @@ import type {
   AppCommandCardApprover,
   AppCommandCardConsequence,
   AppCommandCardTarget,
+  AppCommandMutationPort,
 } from "../api/app-command-cards.js";
 import { t } from "../i18n/index.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
@@ -380,6 +381,8 @@ interface LocalApiStartInput {
   conversationCommandPort?: ConversationCommandPort;
   /** The desktop Settings pipeline for the app-control API; the headless host has none. */
   settings?: AppCommandSettingsPort;
+  /** The desktop cores behind the risky app-control rows, bound to this server's deps; the headless host has none. */
+  mutations?: (ipc: IpcDeps) => AppCommandMutationPort;
 }
 
 async function startLocalApiServerForBoot(
@@ -449,7 +452,15 @@ async function startLocalApiServerForBoot(
     const externalMutationApprover = buildExternalMutationApproverFromAgentAction(
       approveAgentAction,
     );
-    const api = createLocalApi({ ipc, conversationCommandPort, externalMutationApprover, ...(input.settings ? { settings: input.settings } : {}) });
+    const approve = buildAppCommandCardApprover(approveAgentAction);
+    const api = createLocalApi({
+      ipc,
+      conversationCommandPort,
+      externalMutationApprover,
+      ...(input.settings ? { settings: input.settings } : {}),
+      ...(input.mutations ? { mutations: input.mutations(ipc) } : {}),
+      ...(approve ? { approve } : {}),
+    });
 
     // Fresh per-boot bearer secret (64 hex chars). Never logged.
     secret = randomBytes(32).toString("hex");

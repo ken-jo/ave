@@ -63,16 +63,23 @@ export function cardHost() {
     updateSessionRowFields,
   };
   const send = vi.fn();
+  const window = { isDestroyed: () => false, webContents: { isDestroyed: () => false, send } };
   const ipc = {
     memoryManager: { sessions },
     routinesStore: { listChatScheduleIds: (id: string) => state.schedules.get(id) ?? [] },
-    settingsService: { get: (name: string) => (name === "system" ? state.system : undefined) },
+    settingsService: {
+      get: (name: string) => (name === "system" ? state.system : undefined),
+      patch: vi.fn(async (partial: { system?: Partial<CardHostState["system"]> }) => {
+        Object.assign(state.system, partial.system);
+      }),
+    },
     pluginRuntime: {
       listPluginCards: () => (state.plugin.installed ? [{ id: state.plugin.id, name: state.plugin.name, version: state.plugin.version, loadStatus: "loaded" }] : []),
       isPluginEnabled: (id: string) => id === state.plugin.id && state.plugin.enabled,
     },
     toolRegistry: {},
-    mainWindow: { isDestroyed: () => false, webContents: { isDestroyed: () => false, send } },
+    getMainWindow: () => window,
+    getAppWindows: () => [window],
   } as unknown as IpcDeps;
   const port = {
     deleteConversations: vi.fn(async (ids: readonly string[]) => ids.map((sessionId) => {

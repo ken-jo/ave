@@ -15,6 +15,7 @@ import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.
 import type { IpcDeps } from "../ipc/types.js";
 import type { AppCommandCaller } from "../contract/app-commands.js";
 import { createAppCommandRunner, type AppCommandApi, type AppCommandSettingsPort } from "./app-command-runner.js";
+import type { AppCommandCardApprover, AppCommandMutationPort } from "./app-command-cards.js";
 import type { AgentActionApprovalFailure, AgentActionApprovalResult } from "../permissions/agent-action-approver.js";
 import {
   LOOPBACK_CONVERSATION_ACTOR,
@@ -73,6 +74,10 @@ export interface LocalApiDeps {
   externalMutationApprover?: ExternalMutationApprover;
   /** The desktop Settings pipeline; absent on the headless host. */
   settings?: AppCommandSettingsPort;
+  /** The desktop cores behind the risky rows; absent on the headless host, which refuses those rows before any card. */
+  mutations?: AppCommandMutationPort;
+  /** Shows the host-built card for a risky row; absent when there is no approval surface. */
+  approve?: AppCommandCardApprover;
 }
 
 /** Extra context a command carries into the channel dispatch: the caller's claim and its liveness. */
@@ -93,7 +98,15 @@ function isExternalMutationChannel(channel: string): channel is ExternalMutation
  */
 export function createLocalApi(deps: LocalApiDeps): AppCommandApi {
   const dispatch = createChannelDispatch(deps);
-  return { run: createAppCommandRunner({ ipc: deps.ipc, dispatchChannel: dispatch, ...(deps.settings ? { settings: deps.settings } : {}) }) };
+  return {
+    run: createAppCommandRunner({
+      ipc: deps.ipc,
+      dispatchChannel: dispatch,
+      ...(deps.settings ? { settings: deps.settings } : {}),
+      ...(deps.mutations ? { mutations: deps.mutations } : {}),
+      ...(deps.approve ? { approve: deps.approve } : {}),
+    }),
+  };
 }
 
 /** Test-only: the channel gate (gesture, public allowlist, external-mutation approval) that command rows route through. */

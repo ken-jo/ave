@@ -10,12 +10,13 @@ import {
   appCommandToolName,
   findAppCommand,
   findAppSettingKey,
+  MAX_DELETE_CONVERSATIONS,
   type AppSettingKey,
   type APP_COMMANDS,
   type AppCommandCaller,
   type AppCommandSpec,
 } from "../contract/app-commands.js";
-import { CHANNELS, PERMISSIONS } from "../contract/app-contract.js";
+import { CHANNELS, EXTERNAL_MUTATION_DENIED, PERMISSIONS } from "../contract/app-contract.js";
 import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.js";
 import { conversationRowFields } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
@@ -33,7 +34,17 @@ import { projectRootEquals, projectRootKey } from "../shared/project-identity.js
 import { sessionStarText } from "../shared/session-lookup.js";
 import type { AgentActionApprovalFailure } from "../permissions/agent-action-approver.js";
 import type { SavedChatHistory } from "../shared/chat-history-types.js";
-import { sidebarConversation } from "./app-command-cards.js";
+import {
+  resolveConversationArchive,
+  resolveConversationDelete,
+  resolvePlugin,
+  resolveProjectArchive,
+  resolveProjectRemove,
+  sidebarConversation,
+  type AppCommandCardApprover,
+  type AppCommandMutationPort,
+  type ResolvedAppCommandTarget,
+} from "./app-command-cards.js";
 import type { ChannelDispatchContext, LocalApiRequest, LocalApiResult } from "./local-api.js";
 
 export interface AppCommandRequest {
@@ -89,6 +100,13 @@ export interface AppCommandSettingsPort {
 interface RouteContext {
   ipc: IpcDeps;
   settings?: AppCommandSettingsPort;
+  /** The desktop cores behind the risky rows; the headless host has none. */
+  mutations?: AppCommandMutationPort;
+  /** The boot approver for host-built cards; absent when there is no approval surface. */
+  approve?: AppCommandCardApprover;
+  origin: ExternalOrigin;
+  caller?: AppCommandCaller;
+  signal?: AbortSignal;
   channel(channel: string, args?: unknown): Promise<RouteResult>;
 }
 
@@ -113,6 +131,10 @@ function parseAppCommandArgs(
       continue;
     }
     if (arg.type === "string" && typeof value !== "string") return { ok: false, message: `${arg.name} must be a string` };
+    if (arg.type === "strings" && (!Array.isArray(value) || !value.every((entry) => typeof entry === "string"))) {
+      return { ok: false, message: `${arg.name} must be a list of strings` };
+    }
+    if (arg.type === "boolean" && typeof value !== "boolean") return { ok: false, message: `${arg.name} must be true or false` };
     if (arg.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
       return { ok: false, message: `${arg.name} must be a number` };
     }
@@ -172,7 +194,7 @@ function sessionsChanged(ipc: IpcDeps): void {
 async function editConversationRow(
   ipc: IpcDeps,
   id: string,
-  edit: { title?: string; archived?: false; unread?: boolean },
+  edit: { title?: string; archived?: boolean; unread?: boolean },
   data: Record<string, unknown>,
 ): Promise<AppCommandResult> {
   const refused = sidebarConversation(ipc, id);
@@ -199,7 +221,7 @@ function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): AppCommandR
   return { ok: true, data: { id, pinned } };
 }
 
-type ProjectPreference = { pinned: boolean } | { archived: false } | { label: string };
+type ProjectPreference = { pinned: boolean } | { archived: boolean } | { label: string };
 
 /**
  * Change one project preference in main, as one read-modify-write with no await in between, and broadcast the
@@ -231,7 +253,7 @@ async function setProjectPreference(
     }
     patch = { pinnedProjectRoots: change.pinned ? [...without(system.pinnedProjectRoots), target.path] : without(system.pinnedProjectRoots) };
   } else if ("archived" in change) {
-    patch = { archivedProjectRoots: without(system.archivedProjectRoots) };
+    patch = { archivedProjectRoots: change.archived ? [...without(system.archivedProjectRoots), target.path] : without(system.archivedProjectRoots) };
   } else {
     // An empty label clears the name back to the derived one, as in the sidebar. A label the store would cut short is
     // refused rather than stored differently from what was asked.
@@ -351,6 +373,58 @@ async function writeSetting({ ipc, settings }: RouteContext, key: string, value:
   return { ok: true, data: { key, value: readSetting(ipc, entry) } };
 }
 
+function cardRefusal(outcome: AgentActionApprovalFailure): RouteResult {
+  return { ok: false, error: EXTERNAL_MUTATION_DENIED, approvalOutcome: outcome };
+}
+
+type CardResolution<Plan> = { ok: true; target: ResolvedAppCommandTarget<Plan> } | Exclude<AppCommandResult, { ok: true }>;
+
+/**
+ * A risky row, in the tree's order. `XD`: no mutation port or no approval surface, or a caller already gone, is refused
+ * before any card, and so is a target the sidebar or Settings would refuse. `ASKF`: one host-built card, this time only.
+ * `XLIVE`: after Allow the target is resolved again and must match what the card showed; the core is then called with
+ * no await between that compare and the call.
+ */
+async function underCard<Plan>(
+  context: RouteContext,
+  resolve: (mutations: AppCommandMutationPort) => CardResolution<Plan> | Promise<CardResolution<Plan>>,
+  apply: (plan: Plan, mutations: AppCommandMutationPort) => Promise<RouteResult>,
+): Promise<RouteResult> {
+  const { mutations, approve, signal } = context;
+  if (!mutations || !approve) return cardRefusal("unavailable");
+  if (signal?.aborted) return cardRefusal("cancelled");
+  const shown = await resolve(mutations);
+  if (!shown.ok) return shown;
+  const decision = await approve({
+    card: shown.target.card,
+    origin: context.origin,
+    ...(context.caller ? { caller: context.caller } : {}),
+    ...(signal ? { signal } : {}),
+  });
+  if (!decision.approved) return cardRefusal(decision.outcome);
+  if (signal?.aborted) return cardRefusal("cancelled");
+  const live = await resolve(mutations);
+  if (signal?.aborted) return cardRefusal("cancelled");
+  if (!live.ok || live.target.fingerprint !== shown.target.fingerprint) return { ok: false, error: "target-changed" };
+  const result = await apply(live.target.plan, mutations);
+  return result.ok ? { ok: true, data: { ...(result.data as Record<string, unknown>), decisionId: decision.decisionId } } : result;
+}
+
+function deleteConversationsUnderCard(context: RouteContext, ids: readonly string[], deleteSchedules: boolean): Promise<RouteResult> {
+  if (ids.length === 0 || ids.length > MAX_DELETE_CONVERSATIONS) {
+    return Promise.resolve({ ok: false, error: APP_COMMAND_INVALID_ARGS, message: `ids must name 1 to ${MAX_DELETE_CONVERSATIONS} conversations` });
+  }
+  if (new Set(ids).size !== ids.length) return Promise.resolve({ ok: false, error: APP_COMMAND_INVALID_ARGS, message: "ids must be distinct" });
+  return underCard(context, (mutations) => resolveConversationDelete(context.ipc, mutations, ids, deleteSchedules), async (linked, mutations) => {
+    const results = await mutations.deleteConversations(ids, deleteSchedules ? { schedulesToDelete: linked } : {});
+    sessionsChanged(context.ipc);
+    return {
+      ok: true,
+      data: { results: results.map((result) => ({ id: result.sessionId, ok: result.ok, ...(result.ok ? {} : { error: result.error ?? "session-delete-failed" }) })) },
+    };
+  });
+}
+
 function skillSource(skill: SkillCatalogEntry): string {
   if (skill.pluginOwner) return `plugin:${skill.pluginOwner.pluginId}`;
   if (skill.mcpOrigin) return `mcp:${skill.mcpOrigin.serverId}`;
@@ -373,6 +447,12 @@ const ROUTES: Record<RoutedId, Route> = {
   "conversation.mark-read": (args, { ipc }) => editConversationRow(ipc, args.id as string, { unread: false }, { unread: false }),
   "conversation.mark-unread": (args, { ipc }) => editConversationRow(ipc, args.id as string, { unread: true }, { unread: true }),
   "conversation.unarchive": (args, { ipc }) => editConversationRow(ipc, args.id as string, { archived: false }, { archived: false }),
+  "conversation.archive": (args, context) => underCard(
+    context,
+    (mutations) => resolveConversationArchive(context.ipc, mutations, args.id as string),
+    () => editConversationRow(context.ipc, args.id as string, { archived: true }, { archived: true }),
+  ),
+  "conversation.delete": (args, context) => deleteConversationsUnderCard(context, args.ids as string[], args["with-schedules"] === true),
   "conversation.pin": async (args, { ipc }) => pinConversation(ipc, args.id as string, true),
   "conversation.unpin": async (args, { ipc }) => pinConversation(ipc, args.id as string, false),
   "project.list": (_args, { ipc }) => listProjects(ipc),
@@ -380,6 +460,20 @@ const ROUTES: Record<RoutedId, Route> = {
   "project.unpin": (args, context) => setProjectPreference(context, args.root as string, { pinned: false }),
   "project.unarchive": (args, context) => setProjectPreference(context, args.root as string, { archived: false }),
   "project.edit": (args, context) => setProjectPreference(context, args.root as string, { label: args.label as string }),
+  "project.archive": (args, context) => underCard(
+    context,
+    () => resolveProjectArchive(context.ipc, args.root as string),
+    (root) => setProjectPreference(context, root, { archived: true }),
+  ),
+  "project.remove": (args, context) => underCard(
+    context,
+    (mutations) => resolveProjectRemove(context.ipc, mutations, args.root as string),
+    async ({ root, counts }, mutations) => {
+      const { result } = await mutations.removeWorkspaceRoot(root);
+      if (!result.ok) return { ok: false, error: result.error ?? "lifecycle-failed", ...(result.message ? { message: result.message } : {}) };
+      return { ok: true, data: { root, removed: true, ended: counts } };
+    },
+  ),
   "settings.keys": async () => ({
     ok: true,
     data: {
@@ -393,6 +487,26 @@ const ROUTES: Record<RoutedId, Route> = {
   "permission.mode": (_args, { channel }) => channel(PERMISSIONS.getMode),
   "permission.set-mode": (args, { channel }) => channel(PERMISSIONS.setMode, { mode: args.mode }),
   "plugin.list": (_args, { channel }) => channel(CHANNELS.plugins.cards),
+  "plugin.disable": (args, context) => underCard(
+    context,
+    () => resolvePlugin(context.ipc, args.id as string, "plugin.disable"),
+    async (_plan, mutations) => {
+      const result = await mutations.setPluginEnabled(args.id as string, false);
+      return result.ok ? { ok: true, data: { id: args.id, enabled: false } } : { ok: false, error: result.error, message: result.message };
+    },
+  ),
+  "plugin.uninstall": (args, context) => underCard(
+    context,
+    () => resolvePlugin(context.ipc, args.id as string, "plugin.uninstall"),
+    async (_plan, mutations) => {
+      try {
+        await mutations.uninstallPlugin(args.id as string);
+      } catch {
+        return { ok: false, error: "uninstall-failed" };
+      }
+      return { ok: true, data: { id: args.id, uninstalled: true } };
+    },
+  ),
   // The same catalog and project scope as the Skills tab; ids and fingerprints of plugin generations stay inside.
   "plugin.skills": async (_args, { ipc }) => {
     const catalog = ipc.skillStore?.listCatalogSync(ipc.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? [];
@@ -409,7 +523,13 @@ function fromChannelResult(result: LocalApiResult): RouteResult {
 }
 
 /** Which object a command names, for the audit row: an allowlisted key, or a redacted id. Never a title, label or value. */
-type AuditTarget = { settingKey: string } | { sessionId: string | undefined } | { projectKey: string | undefined } | Record<string, never>;
+type AuditTarget =
+  | { settingKey: string }
+  | { sessionId: string | undefined }
+  | { sessionIds?: string; sessionCount: number }
+  | { projectKey: string | undefined }
+  | { pluginId: string | undefined }
+  | Record<string, never>;
 
 function auditTarget(spec: AppCommandSpec, args: unknown): AuditTarget {
   const record = typeof args === "object" && args !== null && !Array.isArray(args) ? args as Record<string, unknown> : {};
@@ -418,7 +538,14 @@ function auditTarget(spec: AppCommandSpec, args: unknown): AuditTarget {
     // The key a caller sent is logged only when it is a row of the allowlist; anything else is caller text.
     return { settingKey: findAppSettingKey(record.key)?.key ?? "unlisted" };
   }
+  if (spec.id === "conversation.delete" && Array.isArray(record.ids)) {
+    const ids = record.ids as unknown[];
+    // A list too long for one card is counted, not listed.
+    if (ids.length > MAX_DELETE_CONVERSATIONS) return { sessionCount: ids.length };
+    return { sessionIds: ids.map((id) => permissionLogId(id, "session") ?? "unlisted").join(","), sessionCount: ids.length };
+  }
   if (spec.domain === "conversation" && typeof record.id === "string") return { sessionId: permissionLogId(record.id, "session") };
+  if (spec.domain === "plugin" && typeof record.id === "string") return { pluginId: permissionLogId(record.id) };
   if (spec.domain === "project" && typeof record.root === "string") {
     const key = projectRootKey(record.root);
     return { projectKey: key ? permissionLogDigestId(key) : undefined };
@@ -446,6 +573,7 @@ function audit(
     claimedAgent: permissionLogId(caller?.claimedAgent),
     ...target,
     outcome: outcome === "internal-error" ? outcome : outcome.ok ? "ok" : outcome.error,
+    ...(ok ? { decisionId: permissionLogId((outcome.data as { decisionId?: unknown } | undefined)?.decisionId) } : {}),
     ...(outcome === "internal-error" || outcome.ok || !outcome.approvalOutcome ? {} : { approvalOutcome: outcome.approvalOutcome }),
   }, ok ? "info" : "warn");
 }
@@ -453,6 +581,8 @@ function audit(
 export function createAppCommandRunner(deps: {
   ipc: IpcDeps;
   settings?: AppCommandSettingsPort;
+  mutations?: AppCommandMutationPort;
+  approve?: AppCommandCardApprover;
   dispatchChannel: (req: LocalApiRequest, context: ChannelDispatchContext) => Promise<LocalApiResult>;
 }): AppCommandApi["run"] {
   return async ({ command, args, origin, caller, signal }) => {
@@ -477,6 +607,11 @@ export function createAppCommandRunner(deps: {
     const context: RouteContext = {
       ipc: deps.ipc,
       ...(deps.settings ? { settings: deps.settings } : {}),
+      ...(deps.mutations ? { mutations: deps.mutations } : {}),
+      ...(deps.approve ? { approve: deps.approve } : {}),
+      origin,
+      ...(caller ? { caller } : {}),
+      ...(signal ? { signal } : {}),
       channel: async (channel, channelArgs) => fromChannelResult(
         await deps.dispatchChannel({ channel, args: channelArgs, origin }, { caller, signal }),
       ),

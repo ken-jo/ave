@@ -53,7 +53,10 @@ describe("app command table", () => {
   });
 
   it("derives the approval-card list from the table", () => {
-    expect(APPROVAL_COMMANDS).toEqual(["permission.set-mode"]);
+    expect([...APPROVAL_COMMANDS].sort()).toEqual([
+      "conversation.archive", "conversation.delete", "permission.set-mode", "plugin.disable", "plugin.uninstall", "project.archive",
+      "project.remove",
+    ]);
   });
 
   // The card-less surface is pinned row by row: adding a row to `write` or `send`, or a writable settings key, must
@@ -69,7 +72,10 @@ describe("app command table", () => {
       "conversation.list", "conversation.show", "permission.mode", "plugin.list", "plugin.skills", "project.list",
       "settings.get", "settings.keys", "usage.range", "usage.summary",
     ]);
-    expect(ids("approval")).toEqual(["permission.set-mode"]);
+    expect(ids("approval")).toEqual([
+      "conversation.archive", "conversation.delete", "permission.set-mode", "plugin.disable", "plugin.uninstall", "project.archive",
+      "project.remove",
+    ]);
     expect(APP_SETTING_KEYS.filter((entry) => entry.valid).map((entry) => entry.key).sort()).toEqual([
       "appearance.darkScheme", "appearance.language", "appearance.lightScheme", "appearance.mode", "appearance.zoomLevel",
       "chat.autoCompact", "chat.busyEnterMode", "chat.processingDisplayLevel", "llm.model",
