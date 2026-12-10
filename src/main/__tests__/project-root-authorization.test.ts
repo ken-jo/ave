@@ -41,6 +41,19 @@ vi.mock("../../workload/runtime.js", () => ({
   isActiveWorkloadBrokerCwd: (cwd: string) => broker.active && cwd === broker.cwd,
 }));
 
+// Wraps the real identity capture so a test can see which roots the identity pass touched.
+const identityCapture = vi.hoisted(() => ({ roots: [] as string[] }));
+vi.mock("../../permissions/shell-working-directory-identity.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../permissions/shell-working-directory-identity.js")>();
+  return {
+    ...actual,
+    captureShellWorkingDirectoryIdentity: (cwd: string, ...rest: unknown[]) => {
+      identityCapture.roots.push(cwd);
+      return (actual.captureShellWorkingDirectoryIdentity as (...args: unknown[]) => unknown)(cwd, ...rest);
+    },
+  };
+});
+
 import { writePermissionSettings } from "../../permissions/permission-settings-store.js";
 import {
   defaultWorkspaceProject,
@@ -224,6 +237,20 @@ describe("project root authorization of a same-folder spelling", () => {
       authorized: true,
       project: { projectRoot: stored, projectName: "repo" },
     });
+  });
+
+  it.runIf(process.platform !== "win32")("never probes an authorized root that cannot be the requested folder", async () => {
+    const { stored } = await authorizeTeamRepo();
+    const unrelated = join(realpathSync(root), "unrelated");
+    mkdirSync(unrelated);
+    await writePermissionSettings({ additionalDirectories: [stored, unrelated] });
+    const sibling = join(realpathSync(root), "team", "other");
+    mkdirSync(sibling);
+    identityCapture.roots.length = 0;
+    expect(isAuthorizedWorkspaceProjectRoot(sibling)).toBe(false);
+    expect(identityCapture.roots).toContain(sibling);
+    expect(identityCapture.roots).not.toContain(unrelated);
+    expect(identityCapture.roots).not.toContain(stored);
   });
 });
 
