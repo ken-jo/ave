@@ -425,7 +425,18 @@ export async function compactWithBoundary(
     preserveUnit,
   );
 
-  if (toCompact.length === 0) {
+  // The shared projection appends later records after the last transcript row; those stay for a later recap.
+  const projectedToCompact = buildProviderMessages(toCompact);
+  const lastCompacted = projectedToCompact.findLastIndex((message) => message.meta?.scheduleRunId === undefined);
+  // Schedule runs are history like any other row: when no transcript row is old enough to compact, the runs recorded
+  // before the first one still are. That is what bounds a short conversation that has collected many runs.
+  const leadingRuns = (projection: GenericMessage[]) =>
+    projection.slice(0, Math.max(0, projection.findIndex((message) => message.meta?.scheduleRunId === undefined)));
+  const projected = toCompact.length > 0
+    ? projectedToCompact.slice(0, lastCompacted + 1)
+    : leadingRuns(buildProviderMessages(workingMessages));
+
+  if (projected.length === 0) {
     if (truncatedCount > 0) {
       const estimatedAfter = estimateMessagesTokens(workingMessages);
       log.info(`compact: status=content_truncated truncated=${truncatedCount} estimatedAfter=${estimatedAfter} compactNum=${compactNum}`);
@@ -456,16 +467,8 @@ export async function compactWithBoundary(
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
   const llmInputBudget = Math.max(1, Math.min(preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity, summaryBudget));
-  // The omission marker belongs to request context and carries the projection's cutoff into the checkpoint.
-  const projection = buildProviderMessages(toCompact);
-  const omittedThrough = projection.find(({ meta }) =>
-    meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined)?.meta?.omittedScheduleRunsThrough;
-  const projected = projection.filter(({ meta }) => !(meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined));
-  // The shared projection appends later records after the last transcript row.
-  const lastCompacted = projected.findLastIndex((message) => message.meta?.scheduleRunId === undefined);
-  const recapMessages = projected.slice(0, lastCompacted + 1);
   const reverseBudgetResult = await dropOldestUntilUnderBudget(
-    recapMessages,
+    projected,
     llmInputBudget,
     sessionId,
     compactNum,
@@ -535,8 +538,9 @@ export async function compactWithBoundary(
     meta: {
       compactBoundary: true,
       compactedScheduleRunIds: [...compactedScheduleRunIds],
-      ...((omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough) !== undefined
-        ? { omittedScheduleRunsThrough: omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough }
+      // A cutoff from the rolling window older sessions used still applies to the runs before it.
+      ...(priorBoundary?.meta?.omittedScheduleRunsThrough !== undefined
+        ? { omittedScheduleRunsThrough: priorBoundary.meta.omittedScheduleRunsThrough }
         : {}),
       compactNum,
       removedCount: stubRemovedMessages,

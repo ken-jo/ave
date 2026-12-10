@@ -1414,13 +1414,16 @@ contract: it runs a multi-turn conversation (turn context, a progress
 notification, a memory-note change, skill memory, a capped tool result, an image
 and its turn boundary, a resume from disk, and compaction) through the real loop,
 replays every request through the API adapter on the Claude and the
-OpenAI-compatible wire, and fails on any break other than those two.
+OpenAI-compatible wire, and fails on any break other than those two. It also
+covers a session that collects 25 schedule runs.
 
-One known exception is still open: recorded schedule runs are projected into the
-request as a window of the newest 20 (at most 6,400 characters) after an
-"earlier results omitted" row. Below that cap a new run only appends. Once a
-session holds more, each new run drops the oldest projected run and rewrites the
-omission count, so the request after it is not a prefix of the one before.
+Recorded schedule runs follow the same rule. Each run enters the request once, in
+recorded order among the transcript rows, as a bounded data row, and stays there
+until compaction covers it; no window drops older runs and no count is rewritten.
+Compaction summarizes the runs recorded before the preserved tail even when no
+transcript row is old enough, which is what bounds a short conversation that
+has collected many runs. A boundary saved while the former rolling window was in
+use keeps its omitted-run cutoff.
 
 On the Claude route the adapter places four cache breakpoints, as VS Code
 Copilot does: the last tool, the system block, and the last cacheable block of

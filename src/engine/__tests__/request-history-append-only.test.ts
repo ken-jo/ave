@@ -329,4 +329,44 @@ describe("request history is append-only", () => {
     expect(nudged).not.toContain("<turn-context>");
     expect(JSON.stringify(provider.requests.at(-1)?.messages)).not.toContain("2026-12-12");
   });
+
+  it.each(["claude", "openai-compatible"] as const)(
+    "repeats each request as the next one's prefix while a session collects 25 schedule runs on the %s wire",
+    async (vendor) => {
+      const repository = new SessionRepository({ aveDir: dir });
+      const provider = new RecordingProvider();
+      const loop = makeLoop(repository, provider);
+      await loop.resetAndResume(SESSION_ID);
+      let clock = new Date("2026-12-10T10:00:00+09:00").getTime();
+      const recordRuns = async (count: number) => {
+        for (let i = 0; i < count; i++) {
+          clock += 60_000;
+          vi.setSystemTime(clock);
+          await repository.appendScheduleRunRecord(loop.sessionId, "Nightly digest", {
+            routineId: "digest", firedAt: new Date(clock).toISOString(), status: "done",
+          });
+        }
+        clock += 60_000;
+        vi.setSystemTime(clock);
+      };
+      const turn = async (text: string) => {
+        provider.script.push(toolCall(`toolu_${provider.requests.length}`, "small"), answer("done"));
+        await loop.runTurn(text, undefined, undefined, { ...userKeyboardTurn() });
+        expect(provider.script).toEqual([]);
+      };
+
+      await turn("summarize the nightly digest");
+      await recordRuns(12);
+      await turn("and the next ones");
+      await recordRuns(13);
+      await turn("now all of them");
+
+      const runRows = (request: Recorded | undefined) => request?.messages.filter((m) => m.meta?.scheduleRunId !== undefined).length;
+      expect(repository.listScheduleRunRecords(loop.sessionId)).toHaveLength(25);
+      expect(runRows(provider.requests.at(-1))).toBe(25);
+      const wire = await Promise.all(provider.requests.map((request) => wireBlocks(vendor, request)));
+      const breaks = wire.slice(1).flatMap((next, n) => (firstBreak(wire[n] ?? [], next) >= 0 ? [n + 1] : []));
+      expect(breaks).toEqual([]);
+    },
+  );
 });

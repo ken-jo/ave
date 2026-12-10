@@ -143,7 +143,7 @@ export interface MessageMeta {
   requestOnly?: true;
   /** Identity of a stored schedule run projected into a provider request. */
   scheduleRunId?: string;
-  /** Last stored record suppressed by the projection limit, in transcript append order. */
+  /** On a compaction boundary from a session that used the former rolling window: the last run that window left out. */
   omittedScheduleRunsThrough?: string;
   /**
    * Host-written text sent after this row (turn context, a progress
