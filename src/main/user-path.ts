@@ -46,10 +46,19 @@ export function planUserPathAdd(current: UserPathValue, expand: Expand): UserPat
   return { kind: "write", value, type: keepsLiteral ? "REG_SZ" : "REG_EXPAND_SZ" };
 }
 
+// Only the exact text Ave writes, ignoring case: the unexpanded entry, or the expanded one Ave puts into a REG_SZ value. A user's
+// own equivalent entry (expanded, trailing slash, spaces) counts as present for add but is never removed.
+function isOwnEntry(entry: string, type: UserPathType, expand: Expand): boolean {
+  const candidate = entry.toLowerCase();
+  if (candidate === AVE_USER_PATH_ENTRY.toLowerCase()) return true;
+  return type === "REG_SZ" && candidate === expand(AVE_USER_PATH_ENTRY).toLowerCase();
+}
+
 export function planUserPathRemove(current: UserPathValue, expand: Expand): UserPathPlan {
   if (current.value === null) return { kind: "unchanged" };
+  const { type } = current;
   const entries = current.value.split(";");
-  const kept = entries.filter((entry) => !isAveEntry(entry, expand));
+  const kept = entries.filter((entry) => !isOwnEntry(entry, type, expand));
   if (kept.length === entries.length) return { kind: "unchanged" };
   return { kind: "write", value: kept.join(";"), type: current.type };
 }

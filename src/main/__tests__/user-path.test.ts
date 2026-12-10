@@ -72,8 +72,15 @@ describe("planUserPathRemove", () => {
   });
 
   it("removes the expanded entry Ave wrote into a REG_SZ value and keeps the type", () => {
-    expect(planUserPathRemove({ value: `C:\\100%\\bin;${EXPANDED}\\`, type: "REG_SZ" }, expand))
+    expect(planUserPathRemove({ value: `C:\\100%\\bin;${EXPANDED.toUpperCase()}`, type: "REG_SZ" }, expand))
       .toEqual({ kind: "write", value: "C:\\100%\\bin", type: "REG_SZ" });
+  });
+
+  it("leaves a user's own expanded or equivalent entry in place", () => {
+    const user = `C:\\tools;${EXPANDED};%LOCALAPPDATA%\\Ave\\bin\\; ${AVE_USER_PATH_ENTRY}`;
+    expect(planUserPathRemove({ value: `${user};${AVE_USER_PATH_ENTRY.toLowerCase()}`, type: "REG_EXPAND_SZ" }, expand))
+      .toEqual({ kind: "write", value: user, type: "REG_EXPAND_SZ" });
+    expect(planUserPathRemove({ value: user, type: "REG_EXPAND_SZ" }, expand)).toEqual({ kind: "unchanged" });
   });
 
   it("does nothing when the entry is absent or the value is missing", () => {
