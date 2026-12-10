@@ -225,7 +225,7 @@ describe("ConversationLoop — provider fallback through the turn", () => {
 
     expect(factory).toHaveBeenCalledOnce();
     const turnSpan = exporter.getFinishedSpans().find((span) => span.name === TURN_SPAN_NAME);
-    expect(turnSpan!.events).toContainEqual(expect.objectContaining({
+    expect(turnSpan?.events).toContainEqual(expect.objectContaining({
       name: "ave.provider.fallback",
       attributes: { "ave.provider.from": expect.stringMatching(/^openai\//), "ave.provider.to": "gemini/marked-model" },
     }));
