@@ -269,6 +269,8 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       data-testid={showStop ? "composer-cancel-button" : "composer-send-button"}
       title={label}
       aria-label={label}
+      // Enter sends (or, while busy, takes the action the label names); the opposite busy action stays on the guide.
+      aria-keyshortcuts={showStop ? undefined : "Enter"}
       aria-description={disabledReason}
       className={
         "rounded-full " +

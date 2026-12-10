@@ -206,8 +206,9 @@
    * came out rounder than the box around it, and more so at a larger type scale.
    *
    * A container that holds a rounded child declares its own corner as `--r-outer` and the border plus padding between
-   * its edge and the child as `--r-pad`; the child takes `rounded-nested`. Nothing defaults the two: a child outside
-   * such a container computes an invalid radius and draws square, which the concentric e2e catches.
+   * its edge and the child as `--r-pad`; the child takes `rounded-nested`. Nothing defaults the two, and both inherit:
+   * a child takes the nearest declaring ancestor's values, and one with no such ancestor computes an invalid radius
+   * and draws square, which the concentric e2e catches. A portalled surface (menu, select) declares its own.
    *
    * The exception: when the gap reaches the outer radius the result is zero or less, and the child keeps a small corner
    * of its own rather than going square. That floor is 1.5px: still a softened corner on a 1x display, and the largest

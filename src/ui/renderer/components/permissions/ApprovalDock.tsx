@@ -529,7 +529,7 @@ export function ApprovalDock({
       {...approvalKeyboard}
       tabIndex={-1}
       data-pip-reservation
-      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal", shape: "composer" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground`}
       style={{
         left: laneInsets === null ? "max(0.75rem, env(safe-area-inset-left, 0px))" : `${laneInsets.left}px`,
         right: laneInsets === null ? "max(0.75rem, env(safe-area-inset-right, 0px))" : `${laneInsets.right}px`,
