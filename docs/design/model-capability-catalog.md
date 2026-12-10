@@ -433,8 +433,13 @@ Slice 4 is implemented.
   report can still answer, else nothing is stated, without another automatic catalog match.
   The settings vision badge uses the same resolver with the row's saved declarations,
   named entry and saved endpoint report.
-  The API transport checks the same resolved route before sending any user or
-  tool-result image, including direct calls and replayed history. A caller without a
+  The API transport checks the same resolved route before sending any user image,
+  including direct calls and replayed history. On a route that cannot take images, a
+  tool-result image is replaced for that request by a text marker saying the model does
+  not accept image input; the stored row keeps the image, so a later image-capable route
+  still receives it. One image tool call therefore cannot block every later text turn.
+  Such a route is not offered image-only tools (`requiresImageInput`, such as
+  `view_image`) on any rebuild within the turn. A caller without a
   route uses the catalog under the same endpoint-identity rule. A fallback resolves its own model rather than
   inheriting the primary route's reported or named capabilities.
   A transport refusal carries `image-input-unsupported`; the stream collector

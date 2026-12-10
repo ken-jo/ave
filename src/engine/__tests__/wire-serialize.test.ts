@@ -1,6 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, it, expect } from "vitest";
 import type { GenericMessage } from "../llm/types.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
+import { ConversationHistory } from "../conversation-history.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 describe("prepareMarkedToolResultsForWire", () => {
   it("returns reference-equal when no tool_result is marked", () => {
@@ -144,5 +150,47 @@ describe("prepareMarkedToolResultsForWire", () => {
     if (wireToolResult.role === "tool_result") {
       expect(wireToolResult.content).toContain("[tool_result stripped:");
     }
+  });
+});
+
+describe("stripped tool-result stub across a session resume", () => {
+  let dir: string | undefined;
+  afterEach(async () => {
+    if (dir) await cleanupTmpDir(dir);
+    dir = undefined;
+  });
+
+  it("sends the same wire bytes before and after the session is saved, reloaded and restored", async () => {
+    dir = mkdtempSync(join(tmpdir(), "ave-wire-resume-"));
+    const sessionId = "7c0f5a52-41f4-4d55-9d38-0a5fb4c1c0a1";
+    const mm = new MemoryManager({ aveDir: dir });
+    const live: GenericMessage[] = [
+      { role: "user", content: "read it" },
+      { role: "assistant", content: "", toolCalls: [{ id: "toolu_r1", name: "read_file", input: { path: "a.txt" } }] },
+      { role: "tool_result", toolUseId: "toolu_r1", toolName: "read_file", content: "r".repeat(2583), meta: { compactedAt: "2026-05-19T00:00:00.000Z" } },
+      { role: "assistant", content: "done" },
+    ];
+    const wireContent = (messages: GenericMessage[]): string | undefined => {
+      const row = prepareMarkedToolResultsForWire(messages).find((message) => message.role === "tool_result");
+      return row?.role === "tool_result" ? row.content : undefined;
+    };
+    const before = wireContent(live);
+    expect(before).toBe("[tool_result stripped: tool=read_file, origLen=2583]");
+
+    await mm.sessions.saveSession(sessionId, live);
+    const loaded = mm.sessions.loadSession(sessionId);
+    expect(loaded).not.toBeNull();
+    const history = new ConversationHistory();
+    // Persisted rows are untyped JSON; resume normalizes them before restore, which this fixture does not need.
+    history.restore((loaded ?? []) as GenericMessage[]);
+    expect(wireContent(history.getMessages())).toBe(before);
+  });
+
+  it("still re-stubs real tool output that only starts like a stub", () => {
+    const trick = "[tool_result stripped: tool=read_file, origLen=12] and then real output";
+    const out = prepareMarkedToolResultsForWire([
+      { role: "tool_result", toolUseId: "t1", toolName: "read_file", content: trick, meta: { compactedAt: "2026-05-08T00:00:00.000Z" } },
+    ]);
+    expect(out[0]).toMatchObject({ content: `[tool_result stripped: tool=read_file, origLen=${trick.length}]` });
   });
 });

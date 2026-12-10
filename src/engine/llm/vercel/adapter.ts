@@ -84,7 +84,7 @@ import {
   resolveToolCallSupport,
   type RouteModelCapabilities,
 } from "../../../shared/context-budget.js";
-import { supportsVision } from "../vendor-capabilities.js";
+import { supportsVision, withholdToolResultImages } from "../vendor-capabilities.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
 import { selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
@@ -395,15 +395,16 @@ export class VercelUnifiedProvider implements LLMProvider {
       const capabilities: RouteModelCapabilities = params.modelCapabilities ?? routelessModelCapabilities({
         vendor: this.vendor, model: params.model, baseUrl, catalogModel: params.catalogModel,
       });
-      const hasImages = params.messages.some((message) =>
-        message.role === "user"
-          ? Array.isArray(message.content) && message.content.some((part) => part.type === "image")
-          : message.role === "tool_result" && message.image !== undefined,
+      const acceptsImages = supportsVision(this.vendor, params.model, capabilities);
+      const hasUserImages = params.messages.some((message) =>
+        message.role === "user" && Array.isArray(message.content) && message.content.some((part) => part.type === "image"),
       );
-      if (hasImages && !supportsVision(this.vendor, params.model, capabilities)) {
+      if (hasUserImages && !acceptsImages) {
         yield { type: "error", error: "Model does not support image input", code: "image-input-unsupported", classification: "model" };
         return;
       }
+      // Tool-result images become a text marker on a text-only route, so one image tool call cannot end the conversation.
+      const requestMessages = acceptsImages ? params.messages : withholdToolResultImages(params.messages);
       const useOpenAIResponsesAliases = this.usesResponsesWire(params.model, capabilities.reasoning, baseUrl);
       // Only this slot's provider caches up to explicit breakpoints; the
       // `openai` / `azure-foundry` slots cache automatically, keyed by
@@ -423,7 +424,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       );
       let messages: ModelMessage[];
       if (markCacheBreakpoints) {
-        const { conversation, requestOnlyTail } = splitRequestOnlyTail(params.messages);
+        const { conversation, requestOnlyTail } = splitRequestOnlyTail(requestMessages);
         const lastRow = conversation[conversation.length - 1];
         messages = withCachedConversationPrefix(
           toModelMessages(conversation),
@@ -431,7 +432,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           lastRow?.role === "user" ? lastRow.meta?.requestOnlyParts ?? 0 : 0,
         );
       } else {
-        messages = toModelMessages(params.messages);
+        messages = toModelMessages(requestMessages);
       }
       const toolSchemas = capabilities.toolCall?.supported === false ? undefined : params.tools;
       const builtTools = buildTools(

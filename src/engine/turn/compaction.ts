@@ -1,5 +1,6 @@
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import type { ConversationLoop } from "../conversation-loop.js";
+import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
 import { compactionModelSelection } from "../../shared/compaction-model.js";
 import { systemSubagentLlmSettings } from "../system-subagent-route.js";
 import type { GenericMessage, MessageMeta } from "../llm/types.js";
@@ -147,6 +148,23 @@ function hasPendingCodexProfileFallback(
   return activeChatRuntime?.kind === "subscription"
     && activeChatRuntime.provider === "codex"
     && activeChatRuntime.model !== subscriptionRuntime.model;
+}
+
+/** Whether the current route's model refuses image input: the predicate the transport applies on send. The turn's tool
+ * list, preflight, manual compaction and request estimates all read it, so they see the request the wire sends. */
+export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
+  // Without a selected model there is no route to judge, so nothing is withheld: the verdict is route-bound, never a default.
+  const subscriptionRuntime = self.provider?.subscriptionRuntime;
+  if (subscriptionRuntime) {
+    return subscriptionRuntime.model !== undefined && subscriptionModelRefusesImages(subscriptionRuntime);
+  }
+  const budget = contextBudgetForCurrentRuntime(self);
+  if (budget.model.trim().length === 0) return false;
+  return !supportsVision(
+    self.deps.settingsService.get("llm").provider,
+    budget.model,
+    budget.inputModalities !== undefined ? { inputModalities: budget.inputModalities } : {},
+  );
 }
 
 export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeContextBudget {
@@ -360,7 +378,13 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         return {
           compacted: false,
           compactedAt: null,
-          summary: t("be_conversationLoop.manualCompactNoop"),
+          // NOOP means nothing lies outside the preserved recent tail (the larger of the turn floor and the token budget),
+          // not a message count. historyTokens is the message-only estimate the split used, not the request projection.
+          summary: t("be_conversationLoop.manualCompactNoop", {
+            historyTokens: result.estimatedAfter.toLocaleString("en-US"),
+            turns: DEFAULT_PRESERVE_RECENT_TURNS,
+            keepTokens: preserveRecentTokens.toLocaleString("en-US"),
+          }),
           removedMessageCount: 0,
         };
       }

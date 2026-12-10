@@ -52,7 +52,9 @@ history images leave explicit text markers. A fresh tool image that cannot fit
 returns a visible delivery error to the model so it can request fewer or smaller
 images; a valid tool result cannot silently terminate the conversation because
 older images consumed the request budget. Authored image input must fit as a
-whole, and malformed image payloads still fail at the boundary.
+whole, and malformed image payloads still fail at the boundary. A route whose model
+cannot take image input has no image budget: it is not offered image-only tools, each
+tool-result image reaches it as a text marker, and authored images are refused.
 
 The [image preparation contract](image-preparation.md) owns local image
 decoding, bounded source reads and derived visual copies. `view_image` accepts

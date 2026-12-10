@@ -65,9 +65,10 @@ describe("image capability refusal", () => {
     const result = await collectRoundStream({
       provider: new VercelUnifiedProvider("openai", "fixture-key", undefined, fetchResponse, { getRetiredModelId: noRetirementEvidence }),
       model: "gpt-4", systemPrompt: "Describe the image.", toolSchemas: [], llmSettings: LLM_SETTINGS,
+      // A user-authored image is still refused; tool-result images are withheld as text at the wire instead.
       messages: [
-        { role: "assistant", content: "", toolCalls: [{ id: "image-call", name: "view_image", input: {} }] },
-        { role: "tool_result", toolUseId: "image-call", toolName: "view_image", content: "Image loaded", image: { mimeType: "image/png", data: "QUJD" } },
+        { role: "user", content: [{ type: "image", image: "data:image/png;base64,QUJD", mimeType: "image/png" }] },
+        { role: "assistant", content: "It is a picture." },
         { role: "user", content: "Describe it." },
       ],
     });

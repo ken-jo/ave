@@ -227,6 +227,7 @@ export async function queryLoop(
     let cancelledSiblingProposalGuardIncomplete = false;
     // Scope rebuilds must retain activations, excluded rejected tools, and resolved tool-capability denials.
     const toolsWithheld = runtimeContextBudget.toolCall?.supported === false ? runtimeContextBudget.toolCall : undefined;
+    // self.rebuildToolSchemas already withholds image-only tools from a route that cannot take image input.
     const rebuildTurnToolSchemas = (): ToolSchema[] => toolsWithheld
       ? []
       : withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);

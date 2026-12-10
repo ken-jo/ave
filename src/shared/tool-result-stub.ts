@@ -28,6 +28,14 @@ export function buildToolResultStrippedStub(toolName: string | undefined, origLe
   return `[tool_result stripped: tool=${toolName ?? "?"}, origLen=${origLen}]`;
 }
 
+const STRIPPED_STUB_GRAMMAR = /^\[tool_result stripped: tool=[^,\]]*, origLen=\d+\]$/;
+
+/** True only for content that is exactly a stripped stub, never for output that merely starts like one.
+ * Re-stubbing such content would record the stub's own length, so the wire and persistence pass it through unchanged. */
+export function isToolResultStrippedStub(value: string): boolean {
+  return STRIPPED_STUB_GRAMMAR.test(value);
+}
+
 export function buildToolResultTruncatedStub(
   toolUseId: string,
   toolName: string | undefined,

@@ -5,8 +5,7 @@ import type {
   SubscriptionRuntimeId,
 } from "../../../shared/subscription-runtime.js";
 import { isPositiveSafeInteger } from "../../../shared/safe-integer.js";
-import { subscriptionRuntimeDescriptor } from "../../../shared/subscription-runtime.js";
-import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
+import { subscriptionModelRefusesImages } from "../../../engine/llm/vendor-capabilities.js";
 
 /**
  * Renderer-safe projection of the selected subscription runtime's verified
@@ -116,9 +115,8 @@ export function selectSubscriptionRuntimeUiPolicy({
       : capabilities?.chat === true || provableOnUse
     : false;
   // A runtime whose image input depends on the model (ChatGPT plan usage) offers images only for a model that accepts them.
-  const imageModelVendor = provider ? subscriptionRuntimeDescriptor(provider).imageInputFollowsModelOf : undefined;
-  const modelAcceptsImages = imageModelVendor === undefined
-    || (activeSubscriptionRuntime?.model !== undefined && supportsVision(imageModelVendor, activeSubscriptionRuntime.model));
+  const modelAcceptsImages = provider === undefined
+    || !subscriptionModelRefusesImages({ provider, ...(activeSubscriptionRuntime?.model !== undefined ? { model: activeSubscriptionRuntime.model } : {}) });
   const imageAttachmentLimits = subscriptionSelected && capabilities?.images === true && modelAcceptsImages
     ? safeImageAttachmentLimits(capabilities.imageAttachmentLimits)
     : null;

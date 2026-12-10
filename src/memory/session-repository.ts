@@ -37,6 +37,7 @@ import {
   buildToolResultStrippedStub,
   buildToolResultTruncatedStub,
   type ToolResultArtifactUnavailableInfo,
+  isToolResultStrippedStub,
   isToolResultStubContent,
   type ToolResultTruncatedInfo,
 } from "../shared/tool-result-stub.js";
@@ -2303,7 +2304,9 @@ export class SessionRepository {
       let truncated = normalizeTruncatedInfo(meta.truncated);
       const compactedAt = typeof meta.compactedAt === "string" ? meta.compactedAt : undefined;
       let artifactUnavailable = normalizeArtifactUnavailable(meta.artifactUnavailable);
-      const hasStubPrefix = isToolResultStubContent(message.content);
+      // A stripped stub is recognised only by its exact grammar; a truncated stub is confirmed by its artifact below.
+      const isStrippedStub = isToolResultStrippedStub(message.content);
+      const hasStubPrefix = isStrippedStub || message.content.startsWith("[tool_result truncated by host");
       const isSerializedStub = hasStubPrefix && (meta.serializedStub === true || !truncated);
       let previewContent = isSerializedStub ? null : message.content;
 
@@ -2350,6 +2353,9 @@ export class SessionRepository {
       }
 
       if (!truncated && compactedAt === undefined) return base;
+      // A stale result already persisted as a stub keeps its bytes: re-stubbing would record the stub's own length as origLen
+      // and change the provider prefix on every resume.
+      if (!truncated && isStrippedStub) return { ...base, meta: { ...meta, serializedStub: true } };
 
       const content = truncated
         ? buildToolResultTruncatedStub(

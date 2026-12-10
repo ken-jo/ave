@@ -5,6 +5,7 @@ import { freshAllVendorBlocks, llmImageInputKey } from "../../../../shared/llm-v
 import type { LLMProvider, StreamTurnParams } from "../../types.js";
 import { VercelUnifiedProvider } from "../adapter.js";
 import { FallbackProvider } from "../fallback-chain.js";
+import { TOOL_RESULT_IMAGE_WITHHELD_MARKER } from "../../vendor-capabilities.js";
 import { collectStreamEvents } from "./test-helpers.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
 
@@ -102,16 +103,37 @@ describe("image capability at the wire boundary", () => {
     expect(fixture.fetchResponse).not.toHaveBeenCalled();
   });
 
-  it("refuses retained tool-result images on a text-only route", async () => {
+  it("sends retained tool-result images as a text marker on a text-only route so later text turns still work", async () => {
     const fixture = wireFixture();
-    await collectStreamEvents(fixture.provider.streamTurn(request("gpt-4", {
+    const events = await collectStreamEvents(fixture.provider.streamTurn(request("gpt-4", {
       messages: [
         { role: "assistant", content: "", toolCalls: [{ id: "image-call", name: "view_image", input: {} }] },
         { role: "tool_result", toolUseId: "image-call", toolName: "view_image", content: "Image loaded", image: { mimeType: "image/png", data: "iVBORw0KGgo=" } },
         { role: "user", content: "Describe it." },
       ],
     })));
+    expect(events).not.toContainEqual(expect.objectContaining({ code: "image-input-unsupported" }));
+    expect(fixture.fetchResponse).toHaveBeenCalledOnce();
+    const body = JSON.stringify(fixture.body());
+    expect(body).not.toContain("iVBORw0KGgo=");
+    expect(body).not.toContain("image_url");
+    const messages = fixture.body().messages as Array<{ role: string; content: unknown }>;
+    expect(messages.find((message) => message.role === "tool")).toMatchObject({
+      content: `Image loaded\n${TOOL_RESULT_IMAGE_WITHHELD_MARKER}`,
+    });
+  });
+
+  it("still refuses a user-authored image on a route that states no modalities", async () => {
+    const fixture = wireFixture("openai-compatible");
+    const events = await collectStreamEvents(fixture.provider.streamTurn(request("opaque-model", {
+      modelCapabilities: {},
+      messages: [
+        { role: "tool_result", toolUseId: "image-call", toolName: "view_image", content: "Image loaded", image: { mimeType: "image/png", data: "QUJD" } },
+        ...IMAGE_MESSAGES,
+      ],
+    })));
     expect(fixture.fetchResponse).not.toHaveBeenCalled();
+    expect(events).toEqual([expect.objectContaining({ type: "error", code: "image-input-unsupported" })]);
   });
 
   it("allows tool-result images on an unknown served id when the endpoint reports image input", async () => {
@@ -134,17 +156,18 @@ describe("image capability at the wire boundary", () => {
     ] });
   });
 
-  it("refuses tool-result images when the endpoint reports text only despite an image-capable name", async () => {
+  it("withholds tool-result images when the endpoint reports text only despite an image-capable name", async () => {
     const fixture = wireFixture("openai-compatible");
-    const events = await collectStreamEvents(fixture.provider.streamTurn(request("gpt-5.4-mini", {
+    await collectStreamEvents(fixture.provider.streamTurn(request("gpt-5.4-mini", {
       modelCapabilities: { inputModalities: { input: ["text"], source: "provider-reported" } },
       messages: [
         { role: "assistant", content: "", toolCalls: [{ id: "image-call", name: "view_image", input: {} }] },
         { role: "tool_result", toolUseId: "image-call", toolName: "view_image", content: "Image loaded", image: { mimeType: "image/png", data: "QUJD" } },
       ],
     })));
-    expect(fixture.fetchResponse).not.toHaveBeenCalled();
-    expect(events).toEqual([expect.objectContaining({ type: "error", classification: "model" })]);
+    expect(fixture.fetchResponse).toHaveBeenCalledOnce();
+    expect(JSON.stringify(fixture.body())).not.toContain("QUJD");
+    expect(JSON.stringify(fixture.body())).toContain("does not accept image input");
   });
 
   it("does not inherit a primary endpoint's image capability on fallback", async () => {

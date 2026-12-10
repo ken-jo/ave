@@ -16,6 +16,7 @@ import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { VercelUnifiedProvider } from "../llm/vercel/adapter.js";
 import { estimateRequestInputProjection } from "../request-input-projection.js";
+import { withholdToolResultImages } from "../llm/vendor-capabilities.js";
 import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { activeModelCatalog, installModelCatalog } from "../../shared/model-catalog/active.js";
 import {
@@ -475,6 +476,123 @@ describe("ConversationLoop onTurnSummary", () => {
     const sent = await turnOn("gpt-5.4-mini");
     expect(sent.sentTools[0]).toContain("read_file");
     expect(sent.modelSettings).not.toHaveProperty("tools");
+  });
+
+  it("does not offer an image-only tool to a model that cannot take image input", async () => {
+    const toolRegistry = new ToolRegistry();
+    const readOnlyTool = (name: string) => createDynamicTool({
+      name,
+      description: name,
+      source: "builtin",
+      category: "read",
+      jsonSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      isReadOnly: () => true,
+      execute: async () => ({ output: "contents", isError: false }),
+    });
+    toolRegistry.register(readOnlyTool("read_file"));
+    toolRegistry.register(Object.assign(readOnlyTool("view_image"), { requiresImageInput: true as const }));
+    const sentToolsFor = async (model: string) => {
+      const sentTools: Array<string[] | undefined> = [];
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(params) {
+          sentTools.push(params.tools?.map((tool) => tool.name));
+          yield { type: "text_delta", text: "answer" };
+          yield { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 60, outputTokens: 10 } };
+        },
+      };
+      const loop = createLoopWithRegistry(provider, toolRegistry, {
+        settingsService: { get: () => fakeLlmSettings({ provider: "openai", model }), getSecret: () => "test-key" },
+      } as never);
+      await loop.runTurn("질문", {}, undefined, { ...userKeyboardTurn() });
+      return sentTools[0];
+    };
+
+    const textOnly = await sentToolsFor("gpt-4");
+    expect(textOnly).toContain("read_file");
+    expect(textOnly).not.toContain("view_image");
+    expect(await sentToolsFor("gpt-5.4-mini")).toEqual(expect.arrayContaining(["read_file", "view_image"]));
+  });
+
+  it("estimates a text-only route's request with the tools and images the wire sends", () => {
+    const toolRegistry = new ToolRegistry();
+    const readOnlyTool = (name: string) => createDynamicTool({
+      name,
+      description: name,
+      source: "builtin",
+      category: "read",
+      jsonSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      isReadOnly: () => true,
+      execute: async () => ({ output: "contents", isError: false }),
+    });
+    toolRegistry.register(readOnlyTool("read_file"));
+    toolRegistry.register(Object.assign(readOnlyTool("view_image"), { requiresImageInput: true as const }));
+    const history: GenericMessage[] = [
+      { role: "user", content: "look" },
+      { role: "assistant", content: "", toolCalls: [{ id: "image-call", name: "view_image", input: {} }] },
+      { role: "tool_result", toolUseId: "image-call", toolName: "view_image", content: "Image loaded", image: { mimeType: "image/png", data: "QUJD", width: 1024, height: 1024 } },
+    ];
+    const loopFor = (model: string) => createLoopWithRegistry({ vendor: "openai", async *streamTurn() {} }, toolRegistry, {
+      settingsService: { get: () => fakeLlmSettings({ provider: "openai", model }), getSecret: () => "test-key" },
+    } as never);
+
+    const textOnly = loopFor("gpt-4");
+    const textOnlySchemas = textOnly.rebuildToolSchemas(textOnly.resolveToolScope(""));
+    expect(textOnlySchemas.map((schema) => schema.name)).not.toContain("view_image");
+    const textOnlyProjection = textOnly.projectProviderRequestInput({ systemPrompt: "s", messages: history, toolSchemas: [] });
+    expect(textOnlyProjection.messageTokens).toBe(estimateRequestInputProjection({
+      systemPrompt: "s", messages: withholdToolResultImages(history), toolSchemas: [],
+    }).messageTokens);
+
+    // No selected model: no route to judge, so nothing is withheld.
+    const unselected = loopFor("");
+    expect(unselected.rebuildToolSchemas(unselected.resolveToolScope("")).map((schema) => schema.name)).toContain("view_image");
+
+    const vision = loopFor("gpt-5.4-mini");
+    expect(vision.rebuildToolSchemas(vision.resolveToolScope("")).map((schema) => schema.name)).toContain("view_image");
+    expect(vision.projectProviderRequestInput({ systemPrompt: "s", messages: history, toolSchemas: [] }).messageTokens)
+      .toBeGreaterThan(textOnlyProjection.messageTokens);
+  });
+
+  it("does not offer an image-only tool on a ChatGPT-plan model that cannot take image input", async () => {
+    const toolRegistry = new ToolRegistry();
+    const readOnlyTool = (name: string) => createDynamicTool({
+      name,
+      description: name,
+      source: "builtin",
+      category: "read",
+      jsonSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      isReadOnly: () => true,
+      execute: async () => ({ output: "contents", isError: false }),
+    });
+    toolRegistry.register(readOnlyTool("read_file"));
+    toolRegistry.register(Object.assign(readOnlyTool("view_image"), { requiresImageInput: true as const }));
+    const sentToolsFor = async (model: string) => {
+      const sentTools: Array<string[] | undefined> = [];
+      const subscriptionRuntime = { kind: "subscription" as const, provider: "chatgpt-plan" as const, model };
+      const provider: LLMProvider = {
+        vendor: "openai",
+        subscriptionRuntime,
+        async *streamTurn(params) {
+          sentTools.push(params.tools?.map((tool) => tool.name));
+          yield { type: "text_delta", text: "answer" };
+          yield { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 60, outputTokens: 10 } };
+        },
+      };
+      const loop = createLoopWithRegistry(provider, toolRegistry, {
+        settingsService: {
+          get: () => ({ ...fakeLlmSettings({ provider: "openai", model }), activeChatRuntime: subscriptionRuntime }),
+          getSecret: () => "test-key",
+        },
+      } as never);
+      await loop.runTurn("질문", {}, undefined, { ...userKeyboardTurn() });
+      return sentTools[0];
+    };
+
+    const textOnly = await sentToolsFor("gpt-4");
+    expect(textOnly).toContain("read_file");
+    expect(textOnly).not.toContain("view_image");
+    expect(await sentToolsFor("gpt-5.4-mini")).toEqual(expect.arrayContaining(["read_file", "view_image"]));
   });
 
   it("carries named route capabilities on every round alongside the recorded tool omission", async () => {

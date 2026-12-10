@@ -95,6 +95,8 @@ export interface Tool {
   /** Host-only builtin opt-in: wait for interrupted work and its cleanup to settle before publishing the interruption result. Settlement does not change the original timeout
    * or cancellation into success. The builtin must stop new work on abort and settle after cleanup; a stuck in-process operation can therefore delay the result indefinitely. */
   readonly awaitCancellationSettlement?: true;
+  /** The tool's only purpose is returning an image, so a route whose model cannot take image input is not offered it. */
+  readonly requiresImageInput?: true;
   /** Declares that this BUILTIN surfaces MCP-server data, so the turn scope's `includeMcp` switch applies to it as it does to `source: "mcp"` tools. Builtins are otherwise always eager and never scope-filtered, which is right for host-owned
    * capabilities; but a builtin that hands the model untrusted server content is an MCP surface wearing a builtin's badge. Headless loops (routines) deliberately run with no MCP tools; without this flag such a tool would route around that decision. */
   readonly requiresMcpScope?: boolean;
@@ -191,6 +193,7 @@ export abstract class ZodTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny>
   readonly decisionOverride?: ToolDecisionOverride;
   readonly parallelSafe?: boolean;
   readonly awaitCancellationSettlement?: true;
+  readonly requiresImageInput?: true;
   readonly pluginId?: string;
   readonly workerId?: string;
   readonly mcpServerId?: string;
