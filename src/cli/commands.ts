@@ -78,6 +78,9 @@ const GLOBAL_OPTIONS = [
   "  --timeout <sec>        Give up waiting after this many seconds, at most 2147483 (an approval card is retracted).",
 ];
 
+/** The MCP server command: it serves the table's commands to an MCP client over stdio until the client disconnects. */
+export const CLI_MCP_COMMAND = { words: "mcp [--read-only]", summary: "Serve these commands to an MCP client over stdio; --read-only serves the reads only." } as const;
+
 /** Commands the CLI answers itself, from the docs shipped with Ave. */
 export const CLI_DOC_COMMANDS = [
   { words: "guide [topic]", summary: "Print the app API guide, or one topic's doc." },
@@ -117,6 +120,9 @@ export function cliHelp(program: string, domain?: string, verb?: string): string
     "",
     "Docs (no running Ave needed):",
     ...CLI_DOC_COMMANDS.map((command) => `  ${program} ${command.words.padEnd(20)}  ${command.summary}`),
+    "",
+    "MCP server:",
+    `  ${program} ${CLI_MCP_COMMAND.words.padEnd(20)}  ${CLI_MCP_COMMAND.summary}`,
     "",
     "Options:",
     ...GLOBAL_OPTIONS,
@@ -247,6 +253,11 @@ export function parseCliArgs(argv: readonly string[], program = "ave"): CliParse
   if (missing) return usageError(`missing argument: ${missing.name}`);
 
   return { kind: "run", spec, args, json, caller, timeoutMs: Math.round(timeoutSeconds * 1000) };
+}
+
+/** The line the CLI prints for a refusal; `ave mcp` returns the same text. */
+export function cliRefusalText(spec: AppCommandSpec, result: Exclude<AppCommandResult<string>, { ok: true }>): string {
+  return refusalText(cliWords(spec), result);
 }
 
 function refusalText(command: string, result: Exclude<AppCommandResult<string>, { ok: true }>): string {
