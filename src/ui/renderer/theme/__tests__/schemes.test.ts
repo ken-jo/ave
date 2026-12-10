@@ -713,20 +713,22 @@ describe("curated color schemes", () => {
     expect(rules.length).toBeGreaterThanOrEqual(3);
     for (const [selector, paint] of rules) expect(paint, selector).toMatch(/^hsl\(var\(--surface\)/);
   });
-  it("leaves the empty root clear on every glass platform, opaque under reduced transparency, then the Windows dark wash", () => {
+  it("leaves the empty or splash-holding root clear on every glass platform, opaque under reduced transparency, then the Windows dark wash", () => {
     const css = readRepoFile("src/styles.css");
     // Empty: no rule paints it outside reduced transparency, as the splash leaves its window bare; under reduced
     // transparency it takes the splash's opaque ground. The cascade against the splash is checked in bootstrap-splash.test.ts.
+    // Holding index.html's static splash counts as empty: the same ground, until React's first commit replaces it.
     expect(css).toMatch(new RegExp(/@media \(prefers-reduced-transparency: reduce\)\s*\{\s*/.source
-      + /html\[data-glass\] #root:empty:not\(\[data-ave-native-branch\]\)\s*\{\s*background-color: hsl\(var\(--background\)\);\s*\}\s*\}/.source));
+      + /html\[data-glass\] #root:empty:not\(\[data-ave-native-branch\]\),\s*/.source
+      + /html\[data-glass\] #root:has\(> \[data-ave-boot-splash\]\):not\(\[data-ave-native-branch\]\)\s*\{\s*background-color: hsl\(var\(--background\)\);\s*\}\s*\}/.source));
     expect(css.match(/#root:empty/g)).toHaveLength(1);
     expect(css).not.toContain("--glass-tint-floor");
     // Mounted on Windows dark: the black wash at the user's alpha, as before, and never over the empty root.
     const gate = /@media \(forced-colors: none\) and \(prefers-reduced-transparency: no-preference\)\s*\{\s*/;
-    const root = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root:not\(:empty\):not\(\[data-ave-native-branch\]\)\s*\{\s*/;
+    const root = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root:not\(:empty\):not\(:has\(> \[data-ave-boot-splash\]\)\):not\(\[data-ave-native-branch\]\)\s*\{\s*/;
     const wash = /--glass-wash-ink: 0 0% 0%;\s*background-color: hsl\(var\(--glass-wash-ink\) \/ var\(--glass-tint-alpha\)\);\s*\}\s*\}/;
     expect(css).toMatch(new RegExp(`${gate.source}${root.source}${wash.source}`));
-    expect(css.match(/#root/g)).toHaveLength(2);
+    expect(css.match(/#root/g)).toHaveLength(3);
   });
   it("keeps the macOS glass band clear and scopes the titlebar tint to Windows", () => {
     const css = readRepoFile("src/styles.css");

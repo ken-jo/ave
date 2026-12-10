@@ -104,11 +104,6 @@
     },
     {
       "type": "exports",
-      "file": "src/i18n/index.ts",
-      "name": "loadAllLocaleMessages"
-    },
-    {
-      "type": "exports",
       "file": "src/ipc/index.ts",
       "name": "auditUnauthorized"
     },

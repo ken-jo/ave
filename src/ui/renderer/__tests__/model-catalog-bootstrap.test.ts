@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { installRendererModelCatalog, renderBootFailure } from "../model-catalog-bootstrap.js";
 import { activeModelCatalog, installModelCatalog } from "../../../shared/model-catalog/active.js";
@@ -33,6 +35,17 @@ describe("installRendererModelCatalog", () => {
 });
 
 describe("renderBootFailure", () => {
+  it("replaces index.html's static splash, its rules included, with the failure panel", async () => {
+    const index = new DOMParser().parseFromString(readFileSync(resolve(import.meta.dirname, "../../../index.html"), "utf8"), "text/html");
+    const root = index.getElementById("root");
+    assert(root);
+    expect(root.querySelector("[data-ave-boot-splash] .ave-splash-name")?.textContent).toBe("Ave");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await renderBootFailure(root, new Error("catalog-unavailable"));
+    expect(root.querySelector("[data-ave-boot-splash], style, .ave-splash-panel")).toBeNull();
+    expect([...root.children].map((child) => child.getAttribute("data-testid"))).toEqual(["model-catalog-unavailable"]);
+  });
+
   it("hydrates the persisted locale and localizes a host frame refusal before the application mounts", async () => {
     setLocale("en");
     document.documentElement.lang = "en";

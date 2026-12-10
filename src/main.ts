@@ -32,6 +32,7 @@ import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
 import { loadMainStartupDependencies } from "./main/startup-dependencies.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
+import { SPLASH_HANDOFF_STATUS_KEY } from "./main/bootstrap-splash-markup.js";
 import { createAppBeforeQuitHandler, registerShutdownHook } from "./main/app-shutdown.js";
 import type { AppServices } from "./boot/types.js";
 import {
@@ -239,7 +240,8 @@ async function main() {
     refreshTrayMenu();
   });
 
-  updateSplashStatus("be_main.splashOpeningWorkspace");
+  // The last status before index.html loads; its static splash continues this line until React mounts.
+  updateSplashStatus(SPLASH_HANDOFF_STATUS_KEY);
 
   // `--plugin-smoke=<id,...>` exits early after verifying that the
   // named plugins mounted + initialized. Boot already awaited

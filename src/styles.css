@@ -1469,17 +1469,19 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
-/* Until the renderer mounts, the empty root matches the splash (bootstrap-splash.ts): clear over the material, as
- * every glass surface above is by default, and under reduced transparency the splash's opaque ground, so the handoff
- * shows no change of ground. */
+/* Until the renderer mounts, the root (empty, or holding index.html's static splash) matches the splash
+ * (bootstrap-splash.ts): clear over the material, as every glass surface above is by default, and under reduced
+ * transparency the splash's opaque ground, so the handoff shows no change of ground. */
 @media (prefers-reduced-transparency: reduce) {
-  html[data-glass] #root:empty:not([data-ave-native-branch]) {
+  html[data-glass] #root:empty:not([data-ave-native-branch]),
+  html[data-glass] #root:has(> [data-ave-boot-splash]):not([data-ave-native-branch]) {
     background-color: hsl(var(--background));
   }
 }
-/* Once content mounts on Windows dark, keep the black wash below the scheme tint, and clear it over live native pages. */
+/* Once content mounts on Windows dark, keep the black wash below the scheme tint, and clear it over live native pages.
+ * The static splash is not content: it stands on the bare material like the data: splash. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
-  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not(:empty):not([data-ave-native-branch]) {
+  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not(:empty):not(:has(> [data-ave-boot-splash])):not([data-ave-native-branch]) {
     --glass-wash-ink: 0 0% 0%;
     background-color: hsl(var(--glass-wash-ink) / var(--glass-tint-alpha));
   }

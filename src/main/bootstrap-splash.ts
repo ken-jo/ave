@@ -1,12 +1,11 @@
 // Load the real renderer only after IPC registration; keep the splash visible long enough to avoid flicker.
 import type { WebContents } from "electron";
 import { DEFAULT_LOCALE, translate, tryLoadLocaleMessages, type Locale } from "../i18n/index.js";
-import { AVE_LOGO_PATH, AVE_LOGO_VIEW_BOX } from "../shared/ave-logo.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { getMainWindow } from "./app-state.js";
 import { sleep } from "../shared/abortable-deadline.js";
 import { MOTION_EASE, MOTION_MS } from "../ui/renderer/theme/design-tokens.js";
-import { SPLASH_BRAND } from "../shared/bootstrap-splash-palette.js";
+import { splashPanelCss, splashPanelHtml, type SPLASH_HANDOFF_STATUS_KEY } from "./bootstrap-splash-markup.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import type { MainWindow } from "./main-window-host.js";
 
@@ -16,7 +15,7 @@ const BOOTSTRAP_IDLE_STATUS_KEYS = [
   "be_main.bootstrapStatusSyncingMarketplace",
   "be_main.bootstrapStatusOpeningWorkspace",
 ] as const;
-type SplashStatusKey = "be_main.splashCheckingCerts" | "be_main.splashLoadingSettings" | "be_main.splashOpeningWorkspace";
+type SplashStatusKey = "be_main.splashCheckingCerts" | "be_main.splashLoadingSettings" | typeof SPLASH_HANDOFF_STATUS_KEY;
 
 const BOOTSTRAP_MESSAGE_MIN_VISIBLE_MS = 500;
 const BOOTSTRAP_SPLASH_MIN_VISIBLE_MS = 500;
@@ -47,32 +46,17 @@ function renderBootstrapSplash(locale: Locale): string {
      whitespace-normalizes before equality check. */
   html,body{margin:0;height:100%;background:#f3f3f3;color:#2c2c2c;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif}
   body{overflow:hidden}
+${splashPanelCss()}
 
-  /* Light shell (default) — cherry-blossom radial gradient + vivid red wordmark */
+  /* This document's own ground and entrance. The panel above is the one index.html's #root repeats until React's first
+     commit (bootstrap-splash-markup.ts); the ground, the fade-in and the version lines are this document's alone. */
+  /* Light shell (default) — cherry-blossom radial gradient */
   .wrap{
-    box-sizing:border-box;display:flex;align-items:center;justify-content:center;
-    min-height:100vh;padding:28px;
     background:radial-gradient(circle at 62% 34%,rgba(255,255,255,.94),rgba(255,220,228,.74) 34%,rgba(255,180,198,.68) 68%,rgba(255,255,255,.82));
     background-size:cover;
     opacity:0;
     animation:ave-splash-enter ${MOTION_MS.base}ms ${MOTION_EASE.enter} both;
   }
-  .panel{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
-  /* The logo sits above the wordmark with no overlap. */
-  .logo{
-    width:96px;height:auto;
-    filter:drop-shadow(0 8px 18px rgba(217,0,255,.18));
-  }
-  .name{margin:0;color:${SPLASH_BRAND.light};font-size:26px;font-weight:650;line-height:1;letter-spacing:0}
-  .status{min-height:18px;margin:8px 0 0;color:rgba(239,11,76,.62);font-size:12px;line-height:18px;text-align:center;transition:opacity ${MOTION_MS.base}ms ${MOTION_EASE.standard}}
-  .dots{display:flex;gap:6px;margin-top:10px}
-  .dot{
-    width:6px;height:6px;border-radius:999px;background:${SPLASH_BRAND.light};
-    /* The app is working: the one loop it may show, the same pulse as the renderer's working marks, offset per dot. */
-    animation:ave-splash-pulse ${MOTION_MS.loop}ms ${MOTION_EASE.standard} infinite;
-  }
-  .dot:nth-child(2){animation-delay:${MOTION_MS.loop / 6}ms}
-  .dot:nth-child(3){animation-delay:${MOTION_MS.loop / 3}ms}
   .version{
     position:fixed;right:14px;bottom:10px;
     color:rgba(44,44,44,.5);font-size:10px;line-height:1.35;
@@ -83,66 +67,38 @@ function renderBootstrapSplash(locale: Locale): string {
   .version span{display:block}
 
   @keyframes ave-splash-enter{from{opacity:0}to{opacity:1}}
-  @keyframes ave-splash-pulse{0%,100%{opacity:1}50%{opacity:.45}}
 
-  /* Dark OS preference — keeps the brand red mark but swaps the gradient
-     to a deep plum so the splash doesn't flash bright before a dark
-     bundle paints in the renderer. */
+  /* Dark OS preference — swaps the gradient to a deep plum so the splash doesn't flash bright before a dark bundle
+     paints in the renderer. */
   @media (prefers-color-scheme: dark){
     html,body{background:#0d0a14;color:#f0e6ff}
     .wrap{background:radial-gradient(circle at 62% 34%,rgba(70,28,52,.92),rgba(80,30,55,.82) 34%,rgba(50,18,42,.86) 68%,rgba(18,10,28,.96))}
-    .name{color:${SPLASH_BRAND.dark}}
-    .status{color:rgba(255,141,178,.72)}
-    .dot{background:${SPLASH_BRAND.dark}}
     .version{color:rgba(240,230,255,.5)}
   }
 
-  /* Saved appearance is applied by preload before this document's first paint. The brand marks follow the app's
-     shell, not the OS preference above. */
+  /* Saved appearance is applied by preload before this document's first paint. */
   html[data-shell],html[data-shell] body,html[data-shell] .wrap{
     background:hsl(var(--background));color:hsl(var(--foreground))
   }
-  html[data-shell] .status,html[data-shell] .version{color:hsl(var(--muted-foreground))}
-  html[data-shell="light"] .name{color:${SPLASH_BRAND.light}}
-  html[data-shell="light"] .dot{background:${SPLASH_BRAND.light}}
-  html[data-shell="dark"] .name{color:${SPLASH_BRAND.dark}}
-  html[data-shell="dark"] .dot{background:${SPLASH_BRAND.dark}}
+  html[data-shell] .version{color:hsl(var(--muted-foreground))}
 
   /* A window with material (data-glass) shows the bare material edge to edge, as the app's first frame does: no tint,
-     no card, no plate. The logo, name and status stand directly on the material, and the lines take the full foreground
-     ink. These rules come after the saved-appearance ones above, which they must outrank. Reduced transparency keeps
-     the opaque ground the window itself then paints, edge to edge, on the root alone; the app's empty #root paints the
-     same ground (styles.css). */
+     no card, no plate. These rules come after the saved-appearance ones above, which they must outrank. Reduced
+     transparency keeps the opaque ground the window itself then paints, edge to edge, on the root alone; the app's
+     #root paints the same ground until React mounts (styles.css). */
   html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:transparent}
-  html[data-glass] .logo{filter:none}
-  html[data-glass] .status{color:hsl(var(--foreground))}
   html[data-glass] .version{color:hsl(var(--foreground));opacity:1;text-shadow:none}
   @media (prefers-reduced-transparency: reduce){
     html[data-glass]{background:hsl(var(--background))}
   }
 
-  /* Reduced motion: nothing moves — the splash is simply there, and the dots hold still. */
+  /* Reduced motion: the splash is simply there. */
   @media (prefers-reduced-motion: reduce){
     .wrap{animation:none;opacity:1}
-    .status{transition:none}
-    .dot{animation:none;opacity:.6}
   }
 </style></head><body>
-  <div class="wrap">
-    <div class="panel" role="status" aria-live="polite">
-      <svg class="logo" viewBox="${AVE_LOGO_VIEW_BOX}" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-        <path d="${AVE_LOGO_PATH}" fill="url(#aveSplashLogo)" />
-        <defs>
-          <linearGradient id="aveSplashLogo" x1="50.1574" y1="-3.85755" x2="181.301" y2="235.331" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#FF0000" />
-            <stop offset="1" stop-color="#D900FF" />
-          </linearGradient>
-        </defs>
-      </svg>
-      <h1 class="name">Ave</h1>
-      <p id="status" class="status">${escapeHtml(initialStatus)}</p>
-      <div class="dots" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
-    </div>
+  <div class="wrap ave-splash-stage">
+    ${splashPanelHtml({ id: "status", html: escapeHtml(initialStatus) })}
   </div>
   <div class="version" aria-label="${escapeHtml(translate(locale, "be_main.splashVersionLabel"))}">
     <span>Ave v${getAveAppVersion()}</span>
