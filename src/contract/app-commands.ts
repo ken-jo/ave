@@ -294,10 +294,13 @@ function claimText(value: unknown, max: number): string | undefined {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** C0/C1 controls, zero-width and direction marks, line/paragraph separators and bidi embeddings/isolates. */
+/** Unicode format characters (Cf): invisible marks such as U+00AD, U+061C, U+180E, U+200B–U+200F, U+2060–U+2064, U+FEFF and the bidi embeddings and isolates. */
+const FORMAT_CHAR = /\p{Cf}/u;
+
+/** C0/C1 controls, line/paragraph separators, and every format character: none may hide or reorder text on a card. */
 function isUnsafeDisplayChar(code: number): boolean {
-  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || (code >= 0x200b && code <= 0x200f)
-    || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+    || FORMAT_CHAR.test(String.fromCodePoint(code));
 }
 
 /** Normalize an untrusted caller claim; returns undefined when nothing usable remains. */

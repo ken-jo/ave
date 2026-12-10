@@ -96,6 +96,15 @@ describe("caller attribution", () => {
     expect(caller?.claimedTitle).toHaveLength(120);
   });
 
+  it.each([
+    ["U+00AD soft hyphen", "\u00ad"], ["U+061C Arabic letter mark", "\u061c"], ["U+180E Mongolian vowel separator", "\u180e"],
+    ["U+2060 word joiner", "\u2060"], ["U+2061 function application", "\u2061"], ["U+2062 invisible times", "\u2062"],
+    ["U+2063 invisible separator", "\u2063"], ["U+2064 invisible plus", "\u2064"], ["U+FEFF byte order mark", "\ufeff"],
+  ])("strips the invisible format character %s", (_name, char) => {
+    expect(sanitizeAppCommandCaller({ claimedAgent: `cla${char}ude`, claimedTitle: `${char}tidy${char}` }))
+      .toEqual({ claimedAgent: "cla ude", claimedTitle: "tidy" });
+  });
+
   it("drops unknown transports and non-object claims", () => {
     expect(sanitizeAppCommandCaller({ via: "renderer" })).toBeUndefined();
     expect(sanitizeAppCommandCaller("claude-code")).toBeUndefined();
