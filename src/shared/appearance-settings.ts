@@ -129,10 +129,16 @@ function isAppearanceRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Retire released bundle selections once; current settings keep only the curated scheme contract. */
-export function normalizeAppearance(input: unknown, warn: (field: string) => void = (field) => console.warn(`Invalid appearance setting: ${field}`)): AppearanceSettings {
+export function normalizeAppearance(
+  input: unknown,
+  warn: (field: string) => void = (field) => console.warn(`Invalid appearance setting: ${field}`),
+  systemLocale?: string,
+): AppearanceSettings {
   const obj = isAppearanceRecord(input) ? input : {};
+  const { language = systemLocale } = obj;
   const result: AppearanceSettings = {
-    ...DEFAULT_APPEARANCE, terminalFont: { ...DEFAULT_APPEARANCE.terminalFont }, terminal: { ...DEFAULT_TERMINAL_BEHAVIOR }, language: normalizeLocale(obj.language),
+    ...DEFAULT_APPEARANCE, terminalFont: { ...DEFAULT_APPEARANCE.terminalFont }, terminal: { ...DEFAULT_TERMINAL_BEHAVIOR },
+    language: normalizeLocale(language),
   };
   result.zoomLevel = normalizeZoomLevel(obj.zoomLevel);
   if ("zoomLevel" in obj && !isZoomLevel(obj.zoomLevel)) warn("zoomLevel");

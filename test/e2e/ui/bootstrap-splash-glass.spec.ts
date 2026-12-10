@@ -38,6 +38,8 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
           panel: style(".panel").backgroundColor,
           version: style(".version").backgroundColor,
           versionOpacity: style(".version").opacity,
+          versionShadow: style(".version").textShadow,
+          logoFilter: style(".logo").filter,
           text: [style(".status").color, style(".version").color],
           name: style(".name").color,
           dot: style(".dot").backgroundColor,
@@ -66,15 +68,17 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
       expect([clear.name, clear.dot]).toEqual([brand, brand]);
       if (clear.glass) {
         expect(clear.grounds).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
-        // The panel and the version chip stand on the surface tint at no less than the floor the contrast test measures.
+        // The panel stands on the tint floor. The version has a shadow around each glyph.
         expect(alpha(clear.panel)).toBeGreaterThanOrEqual(SPLASH_GLASS_TINT_FLOOR - 0.005);
-        expect(clear.version).toBe(clear.panel);
+        expect(clear.version).toBe("rgba(0, 0, 0, 0)");
         expect(clear.versionOpacity).toBe("1");
-        // The glass rule outranks the saved-appearance muted rule.
-        expect(clear.text).toEqual([clear.foreground, clear.foreground]);
+        expect(clear.versionShadow).not.toBe("none");
+        expect(clear.logoFilter).toBe("none");
+        expect(clear.text).toEqual([clear.foreground, clear.muted]);
       } else {
         expect(clear.grounds).toEqual([clear.background, clear.background, clear.background]);
         expect(clear.text).toEqual([clear.muted, clear.muted]);
+        expect(clear.logoFilter).toContain("drop-shadow(");
       }
 
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });

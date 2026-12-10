@@ -715,15 +715,26 @@ describe("curated color schemes", () => {
     expect(rules.length).toBeGreaterThanOrEqual(3);
     for (const [selector, paint] of rules) expect(paint, selector).toMatch(/^hsl\(var\(--surface\)/);
   });
-  it("gates the dark glass wash and uses the slider alpha at the root", () => {
+  it("uses the dark scheme surface until the root has content, then paints the slider-controlled wash", () => {
     const css = readRepoFile("src/styles.css");
-    const paint = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root:not\(\[data-ave-native-branch\]\)\s*\{\s*--glass-wash-ink: 0 0% 0%;\s*background-color: hsl\(var\(--glass-wash-ink\) \/ var\(--glass-tint-alpha\)\);/;
+    const root = /html\[data-platform="win32"\]\[data-glass\]\[data-shell="dark"\] #root/;
+    const excludesNative = /:not\(\[data-ave-native-branch\]\)\s*\{\s*/;
     const gate = /@media \(forced-colors: none\) and \(prefers-reduced-transparency: no-preference\)\s*\{\s*/;
-    expect(css).toMatch(new RegExp(gate.source + paint.source));
+    const wash = /--glass-wash-ink: 0 0% 0%;\s*background-color: hsl\(var\(--glass-wash-ink\) \/ var\(--glass-tint-alpha\)\);\s*\}\s*/;
+    const startup = /--glass-wash-ink: var\(--surface\);\s*\}\s*\}/;
+    expect(css).toMatch(new RegExp(`${gate.source}${root.source}${excludesNative.source}${wash.source}${root.source}:empty${excludesNative.source}${startup.source}`));
+    for (const scheme of SCHEMES.filter((entry) => entry.shell === "dark")) {
+      expect(rgbHex(resolveTheme(scheme).surfaces.surface), scheme.id).not.toBe("#000000");
+    }
   });
-  it("shares the scheme surface and slider alpha between the glass titlebar and sidebar", () => {
+  it("keeps the macOS glass band clear and scopes the titlebar tint to Windows", () => {
     const css = readRepoFile("src/styles.css");
-    expect(css).toMatch(/html\[data-glass\] \.ave-glass-titlebar,\s*html\[data-glass\] \.ave-glass-tint\s*\{\s*background-color:\s*hsl\(var\(--surface\) \/ var\(--glass-tint-alpha\)\);\s*\}/);
+    expect(css).toMatch(/html\[data-glass\] \.ave-glass-clear\s*\{\s*background-color: transparent;/);
+    expect(css).toMatch(/@media \(prefers-reduced-transparency: reduce\)\s*\{[^{}]*html\[data-glass\] \.ave-glass-clear\s*\{\s*background-color: hsl\(var\(--canvas\)\);/);
+    const tint = /html\[data-platform="win32"\]\[data-glass\] \.ave-glass-titlebar,\s*html\[data-glass\] \.ave-glass-tint\s*\{\s*background-color: /;
+    expect(css).toMatch(new RegExp(tint.source + /hsl\(var\(--surface\) \/ var\(--glass-tint-alpha\)\);/.source));
+    expect(css).toMatch(new RegExp(tint.source + /hsl\(var\(--surface\)\);/.source));
+    expect(css).not.toContain("html[data-glass] .ave-glass-titlebar");
   });
   it("lets glass swap only the signal graphic for a 3:1 colour, never a text colour", () => {
     // Inside the glass tint, every token a text utility reads must point at a glass colour solved for body text; the

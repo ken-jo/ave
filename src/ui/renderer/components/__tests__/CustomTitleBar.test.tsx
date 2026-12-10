@@ -63,7 +63,8 @@ describe("CustomTitleBar", () => {
 
     it("renders a drag-only darwin band", () => {
       const { getByTestId, queryByTestId } = render(<CustomTitleBar />);
-      expect(getByTestId("custom-titlebar-darwin")).toBeTruthy();
+      expect(getByTestId("custom-titlebar-darwin")).toHaveClass("ave-glass-clear");
+      expect(getByTestId("custom-titlebar-darwin")).not.toHaveClass("ave-glass-titlebar");
       expect(queryByTestId("custom-titlebar")).toBeNull();
     });
 

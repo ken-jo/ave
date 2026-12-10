@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "../../shared/appearance-settings.js";
 import { release } from "node:os";
 import { resolve } from "node:path";
 import { setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
+import { ko } from "../../i18n/messages/ko.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -27,7 +28,7 @@ const electronMock = vi.hoisted(() => {
     readonly moveTop = vi.fn();
     readonly restore = vi.fn();
     readonly loadFile = vi.fn(async () => undefined);
-    readonly loadURL = vi.fn(async () => undefined);
+    readonly loadURL = vi.fn(async (_url: string) => undefined);
     private readonly contents = {
       id: this.id * 100,
       isDestroyed: () => this.destroyed,
@@ -83,7 +84,10 @@ const electronMock = vi.hoisted(() => {
     on: vi.fn((_event: string, listener: () => void) => { themeListeners.add(listener); }),
     removeListener: vi.fn((_event: string, listener: () => void) => { themeListeners.delete(listener); }),
   };
-  return { themeListeners, ipcListeners: new Map<string, Listener>(), savedAppearance: undefined as unknown, FakeBrowserWindow, nativeTheme, app: { name: "Ave", isPackaged: false, getPath: vi.fn(() => "/tmp/ave-test"), quit: vi.fn() } };
+  return {
+    themeListeners, ipcListeners: new Map<string, Listener>(), savedAppearance: undefined as unknown, FakeBrowserWindow, nativeTheme,
+    app: { name: "Ave", isPackaged: false, getPath: vi.fn(() => "/tmp/ave-test"), getPreferredSystemLanguages: vi.fn(() => ["en-US"]), quit: vi.fn() },
+  };
 });
 
 vi.mock("electron", () => ({
@@ -126,15 +130,14 @@ vi.mock("../terminal/pty-manager.js", async (importOriginal) => ({
 
 const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
-const { BOOTSTRAP_SPLASH_URL } = await import("../bootstrap-splash.js");
-const { createWindow, getAppWindows, loadMainInterface, rendererIndexUrl, showMainWindow } = await import("../main-window.js");
+const { createWindow, getAppWindows, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
 const { promptSurfaceResolver } = await import("../../boot/host-runtime.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
 type FakeWindow = InstanceType<typeof electronMock.FakeBrowserWindow>;
 
 function open(): FakeWindow {
-  return createWindow({ showBootstrapSplash: false }) as unknown as FakeWindow;
+  return createWindow() as unknown as FakeWindow;
 }
 
 function readAppearance(win: FakeWindow, frameUrl = rendererIndexUrl(), subframe = false): unknown {
@@ -294,13 +297,40 @@ describe("main windows", () => {
     expect(readAppearance(win)).toMatchObject({ ok: true, appearance: electronMock.savedAppearance });
   });
 
-  it("serves saved appearance to the actual encoded splash URL before services exist", () => {
-    electronMock.savedAppearance = { schemaVersion: 3, mode: "dark", darkScheme: "nord", lightScheme: "one-light", terminalFont: { family: "Menlo", size: 15, lineHeight: 1.4 } };
-    const win = createWindow() as unknown as FakeWindow;
-    expect(win.loadURL).toHaveBeenCalledWith(BOOTSTRAP_SPLASH_URL);
-    expect(BOOTSTRAP_SPLASH_URL.startsWith("data:text/html;charset=utf-8,%3C")).toBe(true);
-    expect(readAppearance(win, BOOTSTRAP_SPLASH_URL)).toMatchObject({ ok: true, appearance: electronMock.savedAppearance });
-    expect(readAppearance(win, BOOTSTRAP_SPLASH_URL + "#unexpected")).toEqual({ ok: false, error: "unauthorized-frame" });
+  it("localizes the splash before services exist and authorizes only its exact URL on its own main frame", async () => {
+    electronMock.app.getPreferredSystemLanguages.mockReturnValue(["ko-KR"]);
+    const appearance = { schemaVersion: 3, mode: "dark", darkScheme: "nord", lightScheme: "one-light", terminalFont: { family: "Menlo", size: 15, lineHeight: 1.4 } };
+    electronMock.savedAppearance = appearance;
+    const win = open();
+    // The appearance request can arrive before loadURL resolves.
+    let primedAppearance: unknown;
+    win.loadURL.mockImplementationOnce(async (url) => {
+      primedAppearance = readAppearance(win, url);
+    });
+    await showStartupSplash(win as never);
+    electronMock.app.getPreferredSystemLanguages.mockReturnValue(["en-US"]);
+    expect(primedAppearance).toMatchObject({ ok: true, appearance: { ...appearance, language: "ko" } });
+    expect(win.loadURL).toHaveBeenCalledOnce();
+    const url = win.loadURL.mock.calls[0]?.[0];
+    assert(url);
+    const prefix = "data:text/html;charset=utf-8,";
+    expect(url.startsWith(prefix)).toBe(true);
+    const html = decodeURIComponent(url.slice(prefix.length));
+    expect(html).toContain('<html lang="ko">');
+    expect(html).toContain(`id="status" class="status">${ko["be_main.bootstrapStatusPreparingRuntime"]}</p>`);
+    expect(html).toContain(`aria-label="${ko["be_main.splashVersionLabel"]}"`);
+
+    const other = open();
+    const denied = { ok: false, error: "unauthorized-frame" };
+    expect(readAppearance(win, url + "#unexpected")).toEqual(denied);
+    expect(readAppearance(win, url, true)).toEqual(denied);
+    expect(readAppearance(other, url)).toEqual(denied);
+    await showStartupSplash(other as never);
+    const englishUrl = other.loadURL.mock.calls[0]?.[0];
+    assert(englishUrl);
+    expect(decodeURIComponent(englishUrl.slice(prefix.length))).toContain('<html lang="en">');
+    expect(readAppearance(other, englishUrl)).toMatchObject({ ok: true });
+    expect(readAppearance(win, englishUrl)).toEqual(denied);
   });
 
   it("reads current in-memory appearance after a scheme change and reload", () => {

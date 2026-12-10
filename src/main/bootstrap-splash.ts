@@ -1,38 +1,46 @@
 // Load the real renderer only after IPC registration; keep the splash visible long enough to avoid flicker.
-import { t } from "../i18n/index.js";
+import type { WebContents } from "electron";
+import { DEFAULT_LOCALE, translate, tryLoadLocaleMessages, type Locale } from "../i18n/index.js";
 import { AVE_LOGO_PATH, AVE_LOGO_VIEW_BOX } from "../shared/ave-logo.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { getMainWindow } from "./app-state.js";
 import { sleep } from "../shared/abortable-deadline.js";
 import { MOTION_EASE, MOTION_MS } from "../ui/renderer/theme/design-tokens.js";
 import { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } from "../shared/bootstrap-splash-palette.js";
+import { escapeHtml } from "../shared/escape-html.js";
+import type { MainWindow } from "./main-window-host.js";
 
-const BOOTSTRAP_STATUS_MESSAGES = [
-  t("be_main.bootstrapStatusPreparingRuntime"),
-  t("be_main.bootstrapStatusLoadingSettingsAndMemory"),
-  t("be_main.bootstrapStatusVerifyingPluginIntegrity"),
-  t("be_main.bootstrapStatusSyncingMarketplace"),
-  t("be_main.bootstrapStatusOpeningWorkspace"),
+const BOOTSTRAP_IDLE_STATUS_KEYS = [
+  "be_main.bootstrapStatusLoadingSettingsAndMemory",
+  "be_main.bootstrapStatusVerifyingPluginIntegrity",
+  "be_main.bootstrapStatusSyncingMarketplace",
+  "be_main.bootstrapStatusOpeningWorkspace",
 ] as const;
+type SplashStatusKey = "be_main.splashCheckingCerts" | "be_main.splashLoadingSettings" | "be_main.splashOpeningWorkspace";
+
 const BOOTSTRAP_MESSAGE_MIN_VISIBLE_MS = 500;
 const BOOTSTRAP_SPLASH_MIN_VISIBLE_MS = 500;
-let bootstrapSplashShownAt = 0;
+const splashDocuments = new WeakMap<WebContents, { url: string; locale: Locale; shownAt: number }>();
 
-// Record the moment the splash became visible (called from createWindow).
-export function markBootstrapSplashShown(): void {
-  bootstrapSplashShownAt = Date.now();
+export function isBootstrapSplashUrl(contents: WebContents, url: string): boolean {
+  return splashDocuments.get(contents)?.url === url;
 }
 
-export async function waitForMinimumBootstrapSplash() {
-  if (bootstrapSplashShownAt <= 0) return;
-  const remaining = BOOTSTRAP_SPLASH_MIN_VISIBLE_MS - (Date.now() - bootstrapSplashShownAt);
+export async function waitForMinimumBootstrapSplash(win: MainWindow) {
+  if (win.isDestroyed()) return;
+  const splash = splashDocuments.get(win.webContents);
+  if (!splash) return;
+  const remaining = BOOTSTRAP_SPLASH_MIN_VISIBLE_MS - (Date.now() - splash.shownAt);
   if (remaining > 0) {
     await sleep(remaining);
   }
 }
 
-export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
-<html lang="ko"><head><meta charset="utf-8"><title>Ave</title>
+function renderBootstrapSplash(locale: Locale): string {
+  const initialStatus = translate(locale, "be_main.bootstrapStatusPreparingRuntime");
+  const messages = [initialStatus, ...BOOTSTRAP_IDLE_STATUS_KEYS.map((key) => translate(locale, key))];
+  return `<!DOCTYPE html>
+<html lang="${locale}"><head><meta charset="utf-8"><title>Ave</title>
 <style>
   /* font-family mirrors HOST_FONT_STACK (src/shared/host-font-stack.ts) — issue #556. Inline minified
      form (no space after comma) is intentional for splash byte-budget; test invariant
@@ -107,15 +115,21 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
      come after the saved-appearance ones above, which they must outrank. Reduced transparency keeps the opaque
      ground the window itself then paints, and no panel. */
   html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:transparent}
-  html[data-glass] .panel,html[data-glass] .version{
+  html[data-glass] .panel{
+    padding:20px 28px;
     border-radius:8px;background:hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${SPLASH_GLASS_TINT_FLOOR}))
   }
-  html[data-glass] .panel{padding:20px 28px}
-  html[data-glass] .version{padding:4px 8px;opacity:1}
-  html[data-glass] .status,html[data-glass] .version{color:hsl(var(--foreground))}
+  html[data-glass] .logo{filter:none}
+  html[data-glass] .status{color:hsl(var(--foreground))}
+  /* The muted ink is solved against the theme background. Put that ground around each glyph. */
+  html[data-glass] .version{
+    color:hsl(var(--muted-foreground));opacity:1;
+    text-shadow:1px 0 hsl(var(--background)),-1px 0 hsl(var(--background)),0 1px hsl(var(--background)),0 -1px hsl(var(--background));
+  }
   @media (prefers-reduced-transparency: reduce){
     html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:hsl(var(--background))}
-    html[data-glass] .panel,html[data-glass] .version{background:transparent}
+    html[data-glass] .panel{background:transparent}
+    html[data-glass] .version{text-shadow:none}
   }
 
   /* Reduced motion: nothing moves — the splash is simply there, and the dots hold still. */
@@ -137,11 +151,11 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
         </defs>
       </svg>
       <h1 class="name">Ave</h1>
-      <p id="status" class="status">${BOOTSTRAP_STATUS_MESSAGES[0]}</p>
+      <p id="status" class="status">${escapeHtml(initialStatus)}</p>
       <div class="dots" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
     </div>
   </div>
-  <div class="version" aria-label="${t("be_main.splashVersionLabel")}">
+  <div class="version" aria-label="${escapeHtml(translate(locale, "be_main.splashVersionLabel"))}">
     <span>Ave v${getAveAppVersion()}</span>
     <span>Electron v${process.versions.electron ?? ""}</span>
     <span>Node v${process.versions.node ?? ""}</span>
@@ -149,7 +163,7 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
     <span>V8 v${process.versions.v8 ?? ""}</span>
   </div>
   <script>
-    const messages = ${JSON.stringify(BOOTSTRAP_STATUS_MESSAGES)};
+    const messages = ${JSON.stringify(messages).replace(/</g, "\\u003c")};
     const statusEl = document.getElementById("status");
     let cycleI = 0;
     let cycleTimer = null;
@@ -177,19 +191,27 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
     });
   </script>
 </body></html>`;
+}
 
-export const BOOTSTRAP_SPLASH_URL = `data:text/html;charset=utf-8,${encodeURIComponent(BOOTSTRAP_SPLASH)}`;
+export async function loadBootstrapSplash(win: MainWindow, requestedLocale: Locale): Promise<void> {
+  const locale = await tryLoadLocaleMessages(requestedLocale) ? requestedLocale : DEFAULT_LOCALE;
+  if (win.isDestroyed()) return;
+  const url = `data:text/html;charset=utf-8,${encodeURIComponent(renderBootstrapSplash(locale))}`;
+  // Preload requests appearance during navigation. Authorize this document before calling loadURL.
+  splashDocuments.set(win.webContents, { url, locale, shownAt: Date.now() });
+  await win.loadURL(url);
+}
 
 // Push a status message to the splash window from the main process. Best-effort — silently no-ops if the splash has already navigated away to the real
 // renderer or if executeJavaScript rejects.
-export function updateSplashStatus(message: string): void {
-  // No splash was shown (headless run, or a re-created window that passed `showBootstrapSplash: false`), so there is no status line to drive.
-  // `bootstrapSplashShownAt` is the same fact `waitForMinimumBootstrapSplash` reads — asking it here keeps both answers derived from one place.
-  if (bootstrapSplashShownAt <= 0) return;
+export function updateSplashStatus(key: SplashStatusKey): void {
   const mainWindow = getMainWindow();
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const escaped = JSON.stringify(message);
-  mainWindow.webContents
+  const contents = mainWindow.webContents;
+  const splash = splashDocuments.get(contents);
+  if (!splash || contents.getURL() !== splash.url) return;
+  const escaped = JSON.stringify(translate(splash.locale, key));
+  contents
     .executeJavaScript(`window.__aveSetSplashStatus && window.__aveSetSplashStatus(${escaped})`)
     .catch(() => { /* splash window already replaced or page is mid-navigation */ });
 }

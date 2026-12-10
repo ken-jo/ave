@@ -1,49 +1,53 @@
-// Missing translation keys render literally without a type error; read source literals so new splash messages are covered.
-import { describe, it, expect, vi, beforeEach } from "vitest";
+// @vitest-environment jsdom
+import { assert, describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { en } from "../../i18n/messages/en.js";
-import { t } from "../../i18n/index.js";
+import { translate, type Locale } from "../../i18n/index.js";
+import { loadBootstrapSplash, updateSplashStatus } from "../bootstrap-splash.js";
+import type { MainWindow } from "../main-window-host.js";
 
 const SOURCE = resolve(import.meta.dirname, "../bootstrap-splash.ts");
+const { getMainWindow } = vi.hoisted(() => ({ getMainWindow: vi.fn() }));
+vi.mock("../app-state.js", () => ({ getMainWindow }));
 
-function splashKeysFromSource(): string[] {
-  const source = readFileSync(SOURCE, "utf-8");
-  return [...source.matchAll(/\bt\("([^"]+)"\)/g)].map((m) => m[1]!);
+function splashWindow() {
+  let loadedUrl = "";
+  return {
+    isDestroyed: () => false,
+    loadURL: vi.fn(async (url: string) => { loadedUrl = url; }),
+    webContents: {
+      getURL: () => loadedUrl,
+      executeJavaScript: vi.fn(async (_script: string) => undefined),
+    },
+  };
+}
+
+async function splashHtml(locale: Locale): Promise<string> {
+  const win = splashWindow();
+  await loadBootstrapSplash(win as unknown as MainWindow, locale);
+  const url = win.webContents.getURL();
+  return decodeURIComponent(url.slice(url.indexOf(",") + 1));
 }
 
 describe("bootstrap splash status messages", () => {
-  it("resolves every t() key the splash module names", () => {
-    const keys = splashKeysFromSource();
+  it.each(["en", "ko"] as const)("renders the %s catalog in the splash document", async (locale) => {
+    const html = await splashHtml(locale);
+    const source = readFileSync(SOURCE, "utf-8");
+    const keys = [...source.matchAll(/"be_main\.(?:bootstrapStatus\w+|splashVersionLabel)"/g)].map(([key]) => key.slice(1, -1));
     expect(keys.length).toBeGreaterThan(0);
-    const catalog = en as Record<string, string>;
+    expect(html).toContain(`<html lang="${locale}">`);
+    expect(html).not.toMatch(/be_main\.[A-Za-z]/);
     for (const key of keys) {
-      expect(catalog[key], `missing i18n key ${key}`).toBeTypeOf("string");
-    }
-  });
-
-  it("serves markup carrying translated status lines, not raw keys", async () => {
-    const { BOOTSTRAP_SPLASH } = await import("../bootstrap-splash.js");
-    const keys = splashKeysFromSource();
-    expect(keys.length).toBeGreaterThan(0);
-    // The <p id="status"> seed, the JSON-encoded idle-cycle array and the version-panel aria-label are all interpolated into BOOTSTRAP_SPLASH, so a key that
-    // failed to resolve would reach the served HTML verbatim.
-    expect(BOOTSTRAP_SPLASH).not.toMatch(/be_main\.[A-Za-z]/);
-    // Derived from the module source rather than re-listed, so renaming a key (module + all catalogs) or adding a message needs no edit here.
-    for (const key of keys) {
-      expect(
-        BOOTSTRAP_SPLASH,
-        `splash markup is missing the translation of ${key}`,
-      ).toContain(t(key));
+      expect(html, key).toContain(translate(locale, key));
     }
   });
 });
 
 describe("bootstrap splash motion", () => {
   it("moves only with the shared tokens, loops only its working dots, and stands still under reduced motion", async () => {
-    const { BOOTSTRAP_SPLASH } = await import("../bootstrap-splash.js");
+    const html = await splashHtml("en");
     const { MOTION_EASE, MOTION_MS } = await import("../../ui/renderer/theme/design-tokens.js");
-    const style = BOOTSTRAP_SPLASH.slice(BOOTSTRAP_SPLASH.indexOf("<style>"), BOOTSTRAP_SPLASH.indexOf("</style>"));
+    const style = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
     // No expressive motion: the logo does not breathe and the dots do not bounce.
     expect(style).not.toMatch(/breathing|bounce|translateY/);
     const reducedAt = style.indexOf("@media (prefers-reduced-motion: reduce)");
@@ -61,6 +65,33 @@ describe("bootstrap splash motion", () => {
 });
 
 describe("bootstrap splash on glass", () => {
+  it("drops the logo filter and puts muted version text directly on glass with a glyph shadow", async () => {
+    const html = await splashHtml("en");
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const style = parsed.querySelector("style");
+    const logo = parsed.querySelector(".logo");
+    assert(style && logo);
+    const root = document.documentElement;
+    document.head.append(style);
+    document.body.append(logo);
+    try {
+      for (const shell of ["light", "dark"]) {
+        root.setAttribute("data-shell", shell);
+        expect(getComputedStyle(logo).filter, shell).toContain("drop-shadow(");
+        root.setAttribute("data-glass", "");
+        expect(getComputedStyle(logo).filter, shell).toBe("none");
+        root.removeAttribute("data-glass");
+      }
+    } finally {
+      root.removeAttribute("data-glass");
+      root.removeAttribute("data-shell");
+      style.remove();
+      logo.remove();
+    }
+    expect(html).not.toMatch(/\.version[^{}]*\{[^}]*(?:background:|border-radius:|padding:)/);
+    expect(html).toMatch(/html\[data-glass\] \.version\{\s*color:hsl\(var\(--muted-foreground\)\);opacity:1;\s*text-shadow:1px 0 hsl\(var\(--background\)\)/);
+  });
+
   it("keeps its text at 4.5:1 and its brand marks at 3:1 on the glass panel over the whole material range, in every scheme", async () => {
     const { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } = await import("../../shared/bootstrap-splash-palette.js");
     const { SCHEMES } = await import("../../ui/renderer/theme/schemes/index.js");
@@ -79,6 +110,8 @@ describe("bootstrap splash on glass", () => {
       const theme = resolveTheme(scheme);
       const surface = rgb(theme.surfaces.surface);
       const foreground = hex(rgb(theme.tokens.foreground));
+      // The one-pixel shadow supplies the theme background right against the glyph edges.
+      expect(contrastRatio(hex(rgb(theme.tokens["muted-foreground"])), hex(rgb(theme.tokens.background))), scheme.id).toBeGreaterThanOrEqual(4.5);
       const brand = SPLASH_BRAND[scheme.shell];
       // The material model the app's glass rules are measured on: neutral greys, dark 0–140 and light 168–255.
       const [low, high] = scheme.shell === "dark" ? [0, 140] : [168, 255];
@@ -87,7 +120,7 @@ describe("bootstrap splash on glass", () => {
         for (let grey = low; grey <= high; grey++) {
           const ground = hex(surface.map((c) => c * Math.min(cover, 1) + grey * (1 - Math.min(cover, 1))));
           const at = `${scheme.id} ${Math.round(cover * 100)}% over grey ${grey}`;
-          expect(contrastRatio(foreground, ground), `${at}: status and version text`).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(foreground, ground), `${at}: status text`).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(brand, ground), `${at}: wordmark and dots`).toBeGreaterThanOrEqual(3);
         }
       }
@@ -95,34 +128,24 @@ describe("bootstrap splash on glass", () => {
   });
 });
 
-// `vi.mock` is hoisted above every const in this file, so the spy has to be created by `vi.hoisted` to exist when the factory runs.
-const { executeJavaScript } = vi.hoisted(() => ({
-  executeJavaScript: vi.fn((_script: string) => Promise.resolve(undefined)),
-}));
-vi.mock("../app-state.js", () => ({
-  getMainWindow: () => ({ isDestroyed: () => false, webContents: { executeJavaScript } }),
-}));
-
 describe("updateSplashStatus", () => {
-  beforeEach(() => {
-    vi.resetModules();
-    executeJavaScript.mockClear();
+  it("stays silent on a window with no splash", () => {
+    const win = splashWindow();
+    getMainWindow.mockReturnValue(win);
+    updateSplashStatus("be_main.splashCheckingCerts");
+    expect(win.webContents.executeJavaScript).not.toHaveBeenCalled();
   });
 
-  it("stays silent when no splash was ever shown", async () => {
-    // A headless run, or any window created with `showBootstrapSplash: false`, has no status line — evaluating script in that renderer is pure waste.
-    const { updateSplashStatus } = await import("../bootstrap-splash.js");
-    updateSplashStatus("checking certs");
-    expect(executeJavaScript).not.toHaveBeenCalled();
-  });
-
-  it("drives the status line once the splash has been marked shown", async () => {
-    const { markBootstrapSplashShown, updateSplashStatus } = await import(
-      "../bootstrap-splash.js"
-    );
-    markBootstrapSplashShown();
-    updateSplashStatus("checking certs");
+  it("updates the loaded splash in its own language and stops after navigation", async () => {
+    const win = splashWindow();
+    getMainWindow.mockReturnValue(win);
+    await loadBootstrapSplash(win as unknown as MainWindow, "ko");
+    updateSplashStatus("be_main.splashCheckingCerts");
+    const { executeJavaScript } = win.webContents;
     expect(executeJavaScript).toHaveBeenCalledTimes(1);
-    expect(executeJavaScript.mock.calls[0]![0]).toContain('"checking certs"');
+    expect(executeJavaScript.mock.calls[0]![0]).toContain(JSON.stringify(translate("ko", "be_main.splashCheckingCerts")));
+    await win.loadURL("file:///index.html");
+    updateSplashStatus("be_main.splashOpeningWorkspace");
+    expect(executeJavaScript).toHaveBeenCalledTimes(1);
   });
 });

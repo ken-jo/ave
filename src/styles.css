@@ -1448,11 +1448,15 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
-/* Keep the wash below the scheme tint. The root must stay clear over live native pages. */
+/* Use the dark scheme surface while the renderer is empty so the wash can't paint a black startup frame.
+ * Once content mounts, keep the wash below the scheme tint and clear it over live native pages. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
   html[data-platform="win32"][data-glass][data-shell="dark"] #root:not([data-ave-native-branch]) {
     --glass-wash-ink: 0 0% 0%;
     background-color: hsl(var(--glass-wash-ink) / var(--glass-tint-alpha));
+  }
+  html[data-platform="win32"][data-glass][data-shell="dark"] #root:empty:not([data-ave-native-branch]) {
+    --glass-wash-ink: var(--surface);
   }
 }
 html[data-glass] .ave-glass-tint {
@@ -1476,7 +1480,7 @@ html[data-glass] .ave-glass-tint {
   --signal-dot-ring: 0 0 0 3px hsl(var(--signal-fill) / 0.16);
   color: hsl(var(--foreground));
 }
-html[data-glass] .ave-glass-titlebar,
+html[data-platform="win32"][data-glass] .ave-glass-titlebar,
 html[data-glass] .ave-glass-tint {
   background-color: hsl(var(--surface) / var(--glass-tint-alpha));
 }
@@ -1509,7 +1513,7 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   html[data-glass] .ave-glass-clear {
     background-color: hsl(var(--canvas));
   }
-  html[data-glass] .ave-glass-titlebar,
+  html[data-platform="win32"][data-glass] .ave-glass-titlebar,
   html[data-glass] .ave-glass-tint {
     background-color: hsl(var(--surface));
   }
