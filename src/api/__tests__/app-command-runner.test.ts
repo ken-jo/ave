@@ -316,6 +316,26 @@ describe("app command runner — project preference writes", () => {
     expect(read().localApiServer).toBe(true);
   });
 
+  it("answers with the stored label, refuses a label the store would cut, and a pin past the cap", async () => {
+    const [{ path }] = registeredWorkspaceRoots();
+    const key = projectRootKey(path) as string;
+    const { ipc, patch } = projectIpc({ projectLabels: {}, pinnedProjectRoots: Array.from({ length: 200 }, (_, i) => `/elsewhere/p${i}`) });
+    const api = createLocalApi({ ipc, conversationCommandPort, settings: settingsPort });
+    expect(await api.run({ command: "project.edit", args: { root: path, label: "x".repeat(61) }, origin: "cli" }))
+      .toEqual({ ok: false, error: "invalid-args", message: "label must be at most 60 characters" });
+    expect(await api.run({ command: "project.pin", args: { root: path }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "limit-reached" });
+    expect(patch).not.toHaveBeenCalled();
+    // The store's own normalization decides what is answered.
+    patch.mockImplementationOnce(async () => {
+      const current = ipc.settingsService.get("system") as unknown as Record<string, unknown>;
+      current.projectLabels = { [key]: "stored as normalized" };
+      return {};
+    });
+    expect(await api.run({ command: "project.edit", args: { root: path, label: "x".repeat(60) }, origin: "cli" }))
+      .toEqual({ ok: true, data: { root: path, label: "stored as normalized" } });
+  });
+
   it("audits which project a write named, as a digest, never the path or label", async () => {
     const [{ path }] = registeredWorkspaceRoots();
     const { ipc } = projectIpc({ projectLabels: {} });

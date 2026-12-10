@@ -140,7 +140,7 @@ export const APP_COMMANDS = [
   },
   {
     id: "project.pin", domain: "project", verb: "pin", class: "write", uiAction: "project.pin",
-    summary: "Pin a project in the sidebar.", args: [root(PROJECT_ROOT)], output: "`{ root, pinned: true }`",
+    summary: "Pin a project in the sidebar (at most 200 pins).", args: [root(PROJECT_ROOT)], output: "`{ root, pinned }` as stored.",
   },
   {
     id: "project.unpin", domain: "project", verb: "unpin", class: "write", uiAction: "project.unpin",
@@ -149,8 +149,8 @@ export const APP_COMMANDS = [
   {
     id: "project.edit", domain: "project", verb: "edit", class: "write", uiAction: "project.edit",
     summary: "Set a project's display label; an empty label clears it.",
-    args: [root(PROJECT_ROOT), { name: "label", type: "string", required: true, positional: true, rest: true, summary: "The label." }],
-    output: "`{ root, label }`",
+    args: [root(PROJECT_ROOT), { name: "label", type: "string", required: true, positional: true, rest: true, summary: "The label, at most 60 characters." }],
+    output: "`{ root, label }` as stored.",
   },
   {
     id: "project.unarchive", domain: "project", verb: "unarchive", class: "write", uiAction: "project.unarchive",

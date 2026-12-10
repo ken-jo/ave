@@ -26,7 +26,7 @@ import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError, readJudgeStoredModels } from "../permissions/permission-settings-store.js";
 import { judgeModelCatalogFrom } from "../permissions/judge/judge-model-catalog.js";
 import { selectedReviewerRouteState, type StoredJudgeModels } from "../permissions/judge/reviewer-route-identity.js";
-import { mergeLlmPatch } from "../data/settings-normalization.js";
+import { MAX_PROJECT_LABEL_CHARS, MAX_PROJECT_ROOT_LIST, mergeLlmPatch } from "../data/settings-normalization.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { activeLlmRouteModel } from "../shared/llm-vendor-defaults.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
@@ -230,29 +230,38 @@ async function setProjectPreference(
   if (!target || !key) return { ok: false, error: "not-found" };
   const system = ipc.settingsService.get("system");
   const without = (list: readonly string[] | undefined) => (list ?? []).filter((entry) => !projectRootEquals(entry, target.path));
+  const isPinned = (list: readonly string[] | undefined) => (list ?? []).some((entry) => projectRootEquals(entry, target.path));
   let patch: Record<string, unknown>;
-  let data: Record<string, unknown>;
   if ("pinned" in change) {
+    // The store keeps at most MAX_PROJECT_ROOT_LIST pins and would drop the new one silently.
+    if (change.pinned && !isPinned(system.pinnedProjectRoots) && (system.pinnedProjectRoots ?? []).length >= MAX_PROJECT_ROOT_LIST) {
+      return { ok: false, error: "limit-reached", message: `At most ${MAX_PROJECT_ROOT_LIST} projects can be pinned; unpin one first.` };
+    }
     patch = { pinnedProjectRoots: change.pinned ? [...without(system.pinnedProjectRoots), target.path] : without(system.pinnedProjectRoots) };
-    data = { root: target.path, pinned: change.pinned };
   } else if ("archived" in change) {
     patch = { archivedProjectRoots: without(system.archivedProjectRoots) };
-    data = { root: target.path, archived: false };
   } else {
-    // An empty label clears the name back to the derived one, as in the sidebar.
-    const labels = { ...(system.projectLabels ?? {}) };
+    // An empty label clears the name back to the derived one, as in the sidebar. A label the store would cut short is
+    // refused rather than stored differently from what was asked.
     const label = change.label.trim();
+    if (label.length > MAX_PROJECT_LABEL_CHARS) {
+      return { ok: false, error: APP_COMMAND_INVALID_ARGS, message: `label must be at most ${MAX_PROJECT_LABEL_CHARS} characters` };
+    }
+    const labels = { ...(system.projectLabels ?? {}) };
     if (label) labels[key] = label;
     else delete labels[key];
     patch = { projectLabels: labels };
-    data = { root: target.path, label };
   }
   // Only the changed field goes in the patch: the store merges `system` field by field, and a whole-object patch would
   // re-write every other system setting (the local API switch among them) from this snapshot.
   await ipc.settingsService.patch({ system: patch } as unknown as Parameters<IpcDeps["settingsService"]["patch"]>[0]);
   // Headless has no settings port and no windows to tell.
   await settings?.broadcast();
-  return { ok: true, data };
+  // Answer with what the store kept, after its own normalization, not with what was asked.
+  const stored = ipc.settingsService.get("system");
+  if ("pinned" in change) return { ok: true, data: { root: target.path, pinned: isPinned(stored.pinnedProjectRoots) } };
+  if ("archived" in change) return { ok: true, data: { root: target.path, archived: (stored.archivedProjectRoots ?? []).some((entry) => projectRootEquals(entry, target.path)) } };
+  return { ok: true, data: { root: target.path, label: stored.projectLabels?.[key] ?? "" } };
 }
 
 const OTHER_SETTINGS_WHERE = "Only the keys `settings keys` lists can be read or changed from outside; change other settings in Settings in Ave.";
