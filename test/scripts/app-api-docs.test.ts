@@ -32,6 +32,16 @@ describe("app API docs", () => {
     expect(unreachable.stderr).toContain(place);
   });
 
+  it("names every Settings tab by the label the app shows", () => {
+    const tabs = new Set(Object.values(SETTINGS_TAB_LABEL_KEYS).map((key) => en[key as keyof typeof en]));
+    for (const { path, text } of docs) {
+      for (const match of text.matchAll(/Settings › (.{0,40})/g)) {
+        const named = [...tabs].some((label) => match[1].startsWith(label) && !/^[A-Za-z]/.test(match[1].slice(label.length)));
+        expect(named, `${path}: ${match[0]}`).toBe(true);
+      }
+    }
+  });
+
   it("puts every table domain in exactly one topic", () => {
     const domains = [...new Set(ROWS.map((spec) => spec.domain))].sort();
     expect(APP_API_DOC_TOPICS.flatMap((topic) => topic.domains).sort()).toEqual(domains);

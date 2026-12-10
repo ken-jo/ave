@@ -11,6 +11,7 @@ import {
   findAppCommand,
   findAppSettingKey,
   MAX_DELETE_CONVERSATIONS,
+  settingsPlace,
   type AppSettingKey,
   type APP_COMMANDS,
   type AppCommandCaller,
@@ -324,10 +325,10 @@ function chatModelPatch(ipc: IpcDeps, entry: AppSettingKey, model: string): { ok
     return refuse("The permission settings could not be read, so whether the change would move the permission reviewer is unknown.");
   }
   if (!stored.reviewer) {
-    return refuse("The chat model also runs the permission reviewer. Select a separate reviewer model in Settings › Permissions to change the chat model from outside.");
+    return refuse(`The chat model also runs the permission reviewer. Select a separate reviewer model in ${settingsPlace("permissions")} to change the chat model from outside.`);
   }
   const before = selectedReviewerRouteState(llm, presets, stored);
-  if (before.reviewerModelAvailable !== true) return refuse("The selected permission reviewer model is not available; fix it in Settings › Permissions first.");
+  if (before.reviewerModelAvailable !== true) return refuse(`The selected permission reviewer model is not available; fix it in ${settingsPlace("permissions")} first.`);
   const offered = judgeModelCatalogFrom({ ...llm, installedProviderPresets: presets }).optionsFor(llm.provider);
   if (!offered.includes(model)) {
     return {

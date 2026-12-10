@@ -297,12 +297,12 @@ export const APP_COMMANDS = [
   {
     id: "plugin.list", domain: "plugin", verb: "list", class: "read",
     doc: "Lists the extensions installed in Ave, with their state and the tools they add.",
-    summary: "List installed extensions.", args: [], output: "The installed extension cards, as Settings › Extensions shows them.",
+    summary: "List installed extensions.", args: [], output: `The installed extension cards, as ${settingsPlace("plugin-config")} shows them.`,
   },
   {
     id: "plugin.enable", domain: "plugin", verb: "enable", class: "app-only",
     summary: "Not available through the API.", args: [], output: "Refused with `change-in-app`.",
-    where: "Enable it in Settings › Extensions in Ave; enabling asks you to approve what the extension may do.",
+    where: `Enable it in ${settingsPlace("plugin-config")} in Ave; enabling asks you to approve what the extension may do.`,
   },
   {
     id: "plugin.disable", domain: "plugin", verb: "disable", class: "approval", waitSeconds: 330,
@@ -509,19 +509,19 @@ export const APP_SETTING_KEYS: readonly AppSettingKey[] = [
   { key: "chat.autoCompact", section: "chat", field: "autoCompact", summary: "Compact long conversations automatically.", values: "`true` or `false`", valid: isBoolean },
   // Turning it off discards the unreviewed evidence and the attended review authority, and turning it back on does not
   // restore them: not a reversible change, so it is made only in Ave.
-  { key: "features.automaticSkillMemory", section: "features", field: "automaticSkillMemory", summary: "Improve skill memory automatically from your own input.", values: "`true` or `false`", where: "Change it in Settings › Chat in Ave; turning it off discards evidence not yet reviewed." },
+  { key: "features.automaticSkillMemory", section: "features", field: "automaticSkillMemory", summary: "Improve skill memory automatically from your own input.", values: "`true` or `false`", where: `Change it in ${settingsPlace("chat")} in Ave; turning it off discards evidence not yet reviewed.` },
   // Turning it on starts background model calls that send memories to the configured provider and cost money.
-  { key: "features.idleMemoryConsolidation", section: "features", field: "idleMemoryConsolidation", summary: "Tidy memory while Ave is idle.", values: "`true` or `false`", where: "Change it in Settings › Chat in Ave; it runs background model calls with your memories." },
+  { key: "features.idleMemoryConsolidation", section: "features", field: "idleMemoryConsolidation", summary: "Tidy memory while Ave is idle.", values: "`true` or `false`", where: `Change it in ${settingsPlace("chat")} in Ave; it runs background model calls with your memories.` },
   // Choosing a provider also chooses which credential and route the chat uses, and whether that provider is connected is known
-  // only to Settings › Models: readable here, changed only there.
-  { key: "llm.provider", section: "llm", field: "provider", summary: "The provider the chat uses.", values: "a provider id", where: "Change it in Settings › Models in Ave." },
+  // only to the Model tab: readable here, changed only there.
+  { key: "llm.provider", section: "llm", field: "provider", summary: "The provider the chat uses.", values: "a provider id", where: `Change it in ${settingsPlace("llm")} in Ave.` },
   {
     key: "llm.model", section: "llm", field: "model", summary: "The model the chat uses on its current provider.",
-    values: "a model Settings › Models offers for the current provider", valid: (value) => typeof value === "string" && value.trim() === value && value !== "",
-    where: "Change it in Settings › Models in Ave.",
+    values: `a model ${settingsPlace("llm")} offers for the current provider`, valid: (value) => typeof value === "string" && value.trim() === value && value !== "",
+    where: `Change it in ${settingsPlace("llm")} in Ave.`,
     condition: {
       kind: "reviewer-pinned",
-      summary: "Only while a separate permission reviewer model is selected in Settings › Permissions, and only to a model that leaves that reviewer unchanged.",
+      summary: `Only while a separate permission reviewer model is selected in ${settingsPlace("permissions")}, and only to a model that leaves that reviewer unchanged.`,
     },
   },
 ];
