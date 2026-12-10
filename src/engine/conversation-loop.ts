@@ -754,7 +754,7 @@ export class ConversationLoop {
 
   /** True while the loop is still on a conversation that was deleted; a turn now would write it back. */
   holdsDeletedSession(): boolean {
-    return this.deletedSessionId === this.sessionId;
+    return typeof this.deletedSessionId === "string" && this.deletedSessionId === this.sessionId;
   }
 
   /** Clear runtime session activations when discarding a loop without a session reset. */

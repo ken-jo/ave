@@ -140,6 +140,7 @@ describe("ConversationLoop.resetAndResume", () => {
       const memoryManager = { ...resumeMemory(), sessions } as ConversationLoopDeps["memoryManager"];
       const loop = new ConversationLoop(resumeDeps({ memoryManager }));
       expect(await loop.loadSession(openId)).toBe(true);
+      expect(loop.holdsDeletedSession()).toBe(false);
       loop.discardDeletedSession(otherId);
       expect(loop.holdsDeletedSession()).toBe(false);
       await sessions.deleteSession(openId);
