@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
 import {
-  createLocalApi,
+  createChannelDispatchForTest,
   LOCAL_API_GESTURE_REQUIRED,
   LOCAL_API_CHANNEL_NOT_PUBLIC,
   LOCAL_API_ORIGIN_UNSUPPORTED,
@@ -59,7 +59,7 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}): LocalApiDep
 describe("local-api dispatch — public read routing", () => {
   it("routes a public read channel (permission get-mode) to its handler", async () => {
     const getMode = vi.fn(() => "plan");
-    const api = createLocalApi(
+    const api = createChannelDispatchForTest(
       makeDeps({ conversationLoop: { getSessionId: () => "s", permissionManager: { getMode } } }),
     );
     const result = await api.dispatch({ channel: PERMISSIONS.getMode, origin: "local-api" });
@@ -68,7 +68,7 @@ describe("local-api dispatch — public read routing", () => {
   });
 
   it("serves external Usage from persisted session summaries", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
 
     const result = await api.dispatch({ channel: CHANNELS.usage.summary, origin: "local-api" });
 
@@ -77,7 +77,7 @@ describe("local-api dispatch — public read routing", () => {
 
   it("routes chat sessions (read) to its handler", async () => {
     const listSessionsPage = vi.fn(() => []);
-    const api = createLocalApi(
+    const api = createChannelDispatchForTest(
       makeDeps({
         conversationLoop: { getSessionId: () => "session-1", permissionManager: { getMode: () => "default" } },
         memoryManager: { sessions: { listSessionsPage } },
@@ -90,7 +90,7 @@ describe("local-api dispatch — public read routing", () => {
 
   it("keeps usage daily summary internal because it can trigger an LLM call", async () => {
     const generateText = vi.fn(async () => "요약 완료");
-    const api = createLocalApi(
+    const api = createChannelDispatchForTest(
       makeDeps({
         conversationLoop: {
           getSessionId: () => "session-1",
@@ -113,19 +113,19 @@ describe("local-api dispatch — public read routing", () => {
 
 describe("local-api dispatch — gesture-gated mutating channels are blocked", () => {
   it("rejects permission set-mode for origin 'local-api' with the gated error", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
     const result = await api.dispatch({ channel: PERMISSIONS.setMode, args: { mode: "auto" }, origin: "local-api" });
     expect(result).toEqual({ ok: false, error: LOCAL_API_GESTURE_REQUIRED });
   });
 
   it("rejects permission set-mode for origin 'cli' with the gated error", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
     const result = await api.dispatch({ channel: PERMISSIONS.setMode, args: { mode: "auto" }, origin: "cli" });
     expect(result).toEqual({ ok: false, error: LOCAL_API_GESTURE_REQUIRED });
   });
 
   it("blocks every gesture:required channel for both external origins", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
     const gated = [
       PERMISSIONS.setMode,
       PERMISSIONS.addRule,
@@ -143,13 +143,13 @@ describe("local-api dispatch — gesture-gated mutating channels are blocked", (
 
 describe("local-api dispatch — non-public channels are rejected", () => {
   it("rejects a non-public channel (settings get)", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
     const result = await api.dispatch({ channel: CHANNELS.settings.get, origin: "local-api" });
     expect(result).toEqual({ ok: false, error: LOCAL_API_CHANNEL_NOT_PUBLIC });
   });
 
   it("rejects an unknown channel", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
     const result = await api.dispatch({ channel: "ave:not:a:real:channel", origin: "local-api" });
     expect(result).toEqual({ ok: false, error: LOCAL_API_CHANNEL_NOT_PUBLIC });
   });
@@ -157,7 +157,7 @@ describe("local-api dispatch — non-public channels are rejected", () => {
 
 describe("local-api dispatch — origin is fail-closed", () => {
   it("rejects a smuggled non-external origin (bad cast)", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
     const result = await api.dispatch({
       channel: PERMISSIONS.getMode,
       origin: "renderer" as unknown as "local-api",
@@ -207,7 +207,7 @@ function makeMutationDeps(
 
 describe("local-api dispatch — external mutation default posture (no approver)", () => {
   it("set-mode is still rejected 'gesture-required-origin-unsupported' when NO approver is wired", async () => {
-    const api = createLocalApi(makeDeps());
+    const api = createChannelDispatchForTest(makeDeps());
     const result = await api.dispatch({
       channel: PERMISSIONS.setMode,
       args: { mode: "auto" },
@@ -222,7 +222,7 @@ describe("local-api dispatch — external mutation with approver wired", () => {
     const fakeWin = makeFakeWindow();
     const approver = vi.fn(async () => ({ approved: false as const, outcome: "denied" as const }));
     const deps = makeMutationDeps(approver, fakeWin);
-    const api = createLocalApi(deps);
+    const api = createChannelDispatchForTest(deps);
 
     const result = await api.dispatch({
       channel: PERMISSIONS.setMode,
@@ -245,7 +245,7 @@ describe("local-api dispatch — external mutation with approver wired", () => {
       throw new Error("gate blew up");
     });
     const deps = makeMutationDeps(approver, fakeWin);
-    const api = createLocalApi(deps);
+    const api = createChannelDispatchForTest(deps);
 
     const result = await api.dispatch({
       channel: PERMISSIONS.setMode,
@@ -261,7 +261,7 @@ describe("local-api dispatch — external mutation with approver wired", () => {
     const fakeWin = makeFakeWindow();
     const approver = vi.fn(async () => ({ approved: true as const }));
     const deps = makeMutationDeps(approver, fakeWin);
-    const api = createLocalApi(deps);
+    const api = createChannelDispatchForTest(deps);
 
     const result = await api.dispatch({
       channel: PERMISSIONS.setMode,
@@ -280,7 +280,7 @@ describe("local-api dispatch — external mutation with approver wired", () => {
     const fakeWin = makeFakeWindow();
     const approver = vi.fn(async () => ({ approved: true as const }));
     const deps = makeMutationDeps(approver, fakeWin);
-    const api = createLocalApi(deps);
+    const api = createChannelDispatchForTest(deps);
 
     const result = await api.dispatch({
       channel: PERMISSIONS.policySet,
@@ -329,7 +329,7 @@ describe("local-api dispatch — external set-mode is session-scoped", () => {
   it("an approved external mode change applies now but does NOT survive a restart", async () => {
     const fakeWin = makeFakeWindow();
     const { deps, setMode, setModePersist, reload } = makeDurabilityDeps(fakeWin);
-    const api = createLocalApi(deps);
+    const api = createChannelDispatchForTest(deps);
 
     const result = await api.dispatch({
       channel: PERMISSIONS.setMode,
@@ -347,7 +347,7 @@ describe("local-api dispatch — external set-mode is session-scoped", () => {
   it("refuses the `allow` mode outright — the one mode that would end prompting for good", async () => {
     const fakeWin = makeFakeWindow();
     const { deps, setMode, setModePersist } = makeDurabilityDeps(fakeWin);
-    const api = createLocalApi(deps);
+    const api = createChannelDispatchForTest(deps);
 
     const result = await api.dispatch({
       channel: PERMISSIONS.setMode,
@@ -367,7 +367,7 @@ describe("local-api dispatch — external set-mode is session-scoped", () => {
   it("refuses a `--durable` smuggled into the mode string rather than silently honouring it", async () => {
     const fakeWin = makeFakeWindow();
     const { deps, setMode, setModePersist } = makeDurabilityDeps(fakeWin);
-    const api = createLocalApi(deps);
+    const api = createChannelDispatchForTest(deps);
 
     const result = await api.dispatch({
       channel: PERMISSIONS.setMode,
@@ -392,7 +392,7 @@ describe("local-api dispatch — shared conversation lease", () => {
     const busyConversationCommandPort: ConversationCommandPort = {
       execute,
     };
-    const api = createLocalApi({
+    const api = createChannelDispatchForTest({
       ...makeDeps(),
       conversationCommandPort: busyConversationCommandPort,
     });

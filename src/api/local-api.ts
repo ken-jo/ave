@@ -75,24 +75,34 @@ export interface LocalApiDeps {
   settings?: AppCommandSettingsPort;
 }
 
-interface LocalApi<E extends string = LocalApiErrorCode> {
-  dispatch(req: LocalApiRequest): Promise<LocalApiResult<E>>;
-}
-
 /** Extra context a command carries into the channel dispatch: the caller's claim and its liveness. */
 export interface ChannelDispatchContext {
   caller?: AppCommandCaller;
   signal?: AbortSignal;
 }
 
-/** The in-process dispatcher: channel routing plus the app-control command runner over it. */
-export type LocalAppApi = LocalApi & AppCommandApi;
+type ChannelDispatch = (req: LocalApiRequest, context?: ChannelDispatchContext) => Promise<LocalApiResult>;
 
 function isExternalMutationChannel(channel: string): channel is ExternalMutationChannel {
   return (EXTERNAL_MUTATION_CHANNELS as readonly string[]).includes(channel);
 }
 
-export function createLocalApi(deps: LocalApiDeps): LocalAppApi {
+/**
+ * The local API: the app-control command runner. The channel dispatcher under it is not exposed, so nothing outside can
+ * reach a channel except through a row of the command table.
+ */
+export function createLocalApi(deps: LocalApiDeps): AppCommandApi {
+  const dispatch = createChannelDispatch(deps);
+  return { run: createAppCommandRunner({ ipc: deps.ipc, dispatchChannel: dispatch, ...(deps.settings ? { settings: deps.settings } : {}) }) };
+}
+
+/** Test-only: the channel gate (gesture, public allowlist, external-mutation approval) that command rows route through. */
+export function createChannelDispatchForTest(deps: LocalApiDeps): { dispatch(req: LocalApiRequest): Promise<LocalApiResult> } {
+  const dispatch = createChannelDispatch(deps);
+  return { dispatch: (req) => dispatch(req) };
+}
+
+function createChannelDispatch(deps: LocalApiDeps): ChannelDispatch {
   const { ipc, conversationCommandPort, externalMutationApprover } = deps;
 
   // External consent bypasses only the duplicate prompt; changes remain session-scoped and cannot select allow mode.
@@ -192,6 +202,5 @@ export function createLocalApi(deps: LocalApiDeps): LocalAppApi {
     }
   }
 
-  const run = createAppCommandRunner({ ipc, dispatchChannel: dispatch, ...(deps.settings ? { settings: deps.settings } : {}) });
-  return { dispatch: (req) => dispatch(req), run };
+  return dispatch;
 }

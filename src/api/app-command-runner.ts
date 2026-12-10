@@ -20,7 +20,6 @@ import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.
 import { conversationRowFields } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
 import { broadcastToAppWindows } from "../ipc/window-fanout.js";
-import { t } from "../i18n/index.js";
 import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError, readJudgeStoredModels } from "../permissions/permission-settings-store.js";
@@ -32,7 +31,7 @@ import { activeLlmRouteModel } from "../shared/llm-vendor-defaults.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
-import { shortSessionId } from "../shared/session-lookup.js";
+import { sessionStarText } from "../shared/session-lookup.js";
 import type { AgentActionApprovalFailure } from "../permissions/agent-action-approver.js";
 import type { SavedChatHistory } from "../shared/chat-history-types.js";
 import type { ChannelDispatchContext, LocalApiRequest, LocalApiResult } from "./local-api.js";
@@ -198,8 +197,7 @@ function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): AppCommandR
   const store = ipc.starredStore;
   if (!store) return { ok: false, error: "unavailable" };
   if (pinned) {
-    const title = ipc.memoryManager.sessions.loadSessionMetadata(id)?.title?.trim();
-    store.add({ sessionId: id, messageIndex: -1, role: "session", text: title || t("useStarred.sessionFallbackText", { sessionId: shortSessionId(id) }) });
+    store.add({ sessionId: id, messageIndex: -1, role: "session", text: sessionStarText(id, ipc.memoryManager.sessions.loadSessionMetadata(id)?.title) });
   } else {
     store.removeBySessionAndIndex(id, -1);
   }

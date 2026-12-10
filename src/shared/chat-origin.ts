@@ -197,11 +197,6 @@ export interface ChatSendPayload extends Omit<ChatSendOptions, "interrupt"> {
   personaPromptId?: string;
 }
 
-/** External payloads omit actual provenance; the host adds it at the command boundary. */
-export interface ExternalChatSendPayload {
-  input: string;
-  attachments?: unknown;
-}
 export interface UserKeyboardIntentSnapshot {
   inputOrigin: "user-keyboard";
   token: string;

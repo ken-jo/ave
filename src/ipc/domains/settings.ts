@@ -350,8 +350,6 @@ export interface SettingsHandlerHooks {
   marketplaceSettingsChanged(): void;
 }
 
-/** Registers the settings IPC handlers. Returns the disposer for the subscription auto-verify listener, the one registration
- * here that outlives ipcMain's handler table. */
 let settingsPatchApplier: ((partial: unknown) => Promise<unknown>) | undefined;
 let settingsBroadcaster: (() => Promise<void>) | undefined;
 
@@ -371,6 +369,8 @@ export async function broadcastSettingsFromMain(): Promise<void> {
   await settingsBroadcaster();
 }
 
+/** Registers the settings IPC handlers. Returns the disposer for the subscription auto-verify listener, the one registration
+ * here that outlives ipcMain's handler table. */
 export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerHooks): () => void {
   const { settingsService, conversationLoop } = deps;
   let activeChatRuntimeTransitionRevision = 0;

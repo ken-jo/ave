@@ -197,6 +197,8 @@ async function handleDispatch(
   }
 }
 
+// Close slow SSE clients at backpressure instead of queuing frames or blocking synchronous fan-out.
+// Stream shutdown must run cleanup even when the socket never re-emits close.
 export function createSseFrameWriter(
   res: ServerResponse,
   cleanup: () => void,
