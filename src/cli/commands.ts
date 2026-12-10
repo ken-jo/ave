@@ -165,8 +165,8 @@ export function parseCliArgs(argv: readonly string[], program = "ave"): CliParse
   const caller: AppCommandCaller = { via: "cli" };
   const agent = named.get("agent");
   const title = named.get("title");
-  if (agent !== undefined) caller.agent = agent;
-  if (title !== undefined) caller.title = title;
+  if (agent !== undefined) caller.claimedAgent = agent;
+  if (title !== undefined) caller.claimedTitle = title;
   named.delete("agent");
   named.delete("title");
 

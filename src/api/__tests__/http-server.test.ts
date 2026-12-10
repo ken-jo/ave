@@ -298,13 +298,13 @@ describe("http-server — POST /v1/dispatch", () => {
       body: JSON.stringify({
         command: "permission.mode",
         origin: "renderer",
-        caller: { agent: "claude-code\n", title: "tidy", via: "cli", trusted: true },
+        caller: { claimedAgent: "claude-code\n", claimedTitle: "tidy", via: "cli", trusted: true },
       }),
     });
     expect(sentRequest(api)).toEqual({
       command: "permission.mode",
       origin: "local-api",
-      caller: { agent: "claude-code", title: "tidy", via: "cli" },
+      caller: { claimedAgent: "claude-code", claimedTitle: "tidy", via: "cli" },
     });
   });
 

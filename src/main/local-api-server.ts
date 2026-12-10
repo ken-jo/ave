@@ -265,8 +265,8 @@ function getBootAgentActionApprover(
 function externalRequesterLabel(caller: AppCommandCaller | undefined): string {
   const via = caller?.via === "mcp" ? "an MCP client" : caller?.via === "sdk" ? "the SDK" : "the CLI/API";
   const claims = [
-    caller?.agent ? `claiming to be ${caller.agent}` : undefined,
-    caller?.title ? `for "${caller.title}"` : undefined,
+    caller?.claimedAgent ? `claiming to be ${caller.claimedAgent}` : undefined,
+    caller?.claimedTitle ? `for "${caller.claimedTitle}"` : undefined,
   ].filter(Boolean);
   return `An external caller (${[via, ...claims].join(", ")})`;
 }

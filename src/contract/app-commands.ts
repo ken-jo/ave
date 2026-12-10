@@ -268,10 +268,13 @@ export const APP_COMMAND_UNKNOWN = "command-unknown";
 /** Refusal for arguments that do not match the row. */
 export const APP_COMMAND_INVALID_ARGS = "invalid-args";
 
-/** Caller attribution: the caller's own claim, shown to the user and audited. Never an authority input. */
+/**
+ * Caller attribution: the caller's own unverified claim of who it is and what the request is for, shown to the user as
+ * quoted data and audited. Never an authority input, never provenance.
+ */
 export interface AppCommandCaller {
-  agent?: string;
-  title?: string;
+  claimedAgent?: string;
+  claimedTitle?: string;
   via?: "cli" | "mcp" | "sdk";
 }
 
@@ -295,11 +298,11 @@ function isUnsafeDisplayChar(code: number): boolean {
 export function sanitizeAppCommandCaller(raw: unknown): AppCommandCaller | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const body = raw as Record<string, unknown>;
-  const agent = claimText(body.agent, 40);
-  const title = claimText(body.title, 120);
+  const agent = claimText(body.claimedAgent, 40);
+  const title = claimText(body.claimedTitle, 120);
   const via = typeof body.via === "string" && CALLER_VIA.has(body.via) ? body.via as AppCommandCaller["via"] : undefined;
   if (!agent && !title && !via) return undefined;
-  return { ...(agent ? { agent } : {}), ...(title ? { title } : {}), ...(via ? { via } : {}) };
+  return { ...(agent ? { claimedAgent: agent } : {}), ...(title ? { claimedTitle: title } : {}), ...(via ? { via } : {}) };
 }
 
 // ── settings keys ──────────────────────────────────────────────────────────

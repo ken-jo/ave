@@ -54,10 +54,10 @@ describe("AveClient — command routing + origin propagation", () => {
 
   it("carries the 'cli' origin and the caller claim", async () => {
     const { api, calls } = fakeApi(() => ({ ok: true, data: { mode: "default" } }));
-    const client = createAveClient(api, "cli", { agent: "claude-code", via: "cli" });
+    const client = createAveClient(api, "cli", { claimedAgent: "claude-code", via: "cli" });
     expect(client.origin).toBe("cli");
     await client.getPermissionMode();
-    expect(calls[0]).toMatchObject({ command: "permission.mode", origin: "cli", caller: { agent: "claude-code", via: "cli" } });
+    expect(calls[0]).toMatchObject({ command: "permission.mode", origin: "cli", caller: { claimedAgent: "claude-code", via: "cli" } });
   });
 
   it("returns the runner's data on success", async () => {

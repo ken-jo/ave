@@ -64,14 +64,14 @@ describe("app command table", () => {
 
 describe("caller attribution", () => {
   it("keeps a clean claim", () => {
-    expect(sanitizeAppCommandCaller({ agent: "claude-code", title: "Tidy sidebar", via: "cli" }))
-      .toEqual({ agent: "claude-code", title: "Tidy sidebar", via: "cli" });
+    expect(sanitizeAppCommandCaller({ claimedAgent: "claude-code", claimedTitle: "Tidy sidebar", via: "cli" }))
+      .toEqual({ claimedAgent: "claude-code", claimedTitle: "Tidy sidebar", via: "cli" });
   });
 
   it("strips control and bidi characters and caps the length", () => {
-    const caller = sanitizeAppCommandCaller({ agent: "evil\u202eedoc\n", title: "x".repeat(300) });
-    expect(caller?.agent).toBe("evil edoc");
-    expect(caller?.title).toHaveLength(120);
+    const caller = sanitizeAppCommandCaller({ claimedAgent: "evil\u202eedoc\n", claimedTitle: "x".repeat(300) });
+    expect(caller?.claimedAgent).toBe("evil edoc");
+    expect(caller?.claimedTitle).toHaveLength(120);
   });
 
   it("drops unknown transports and non-object claims", () => {

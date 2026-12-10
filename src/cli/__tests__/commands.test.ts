@@ -27,7 +27,7 @@ describe("parseCliArgs", () => {
       kind: "run", args: { limit: 5, project: "/work/app" },
     });
     expect(parseCliArgs(["permission", "set-mode", "auto", "--agent", "claude-code", "--title", "tidy up"])).toMatchObject({
-      kind: "run", args: { mode: "auto" }, caller: { via: "cli", agent: "claude-code", title: "tidy up" },
+      kind: "run", args: { mode: "auto" }, caller: { via: "cli", claimedAgent: "claude-code", claimedTitle: "tidy up" },
     });
   });
 

@@ -604,7 +604,7 @@ describe("local-api-server", () => {
         channel: PERMISSIONS.setMode,
         args: { mode: "auto" },
         origin: "local-api",
-        caller: { agent: "claude-code", title: "speed up review", via: "mcp" },
+        caller: { claimedAgent: "claude-code", claimedTitle: "speed up review", via: "mcp" },
         signal: gone.signal,
       });
       const req = requestAndWait.mock.calls[0][0] as Record<string, unknown>;

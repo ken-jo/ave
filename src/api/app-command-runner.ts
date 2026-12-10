@@ -416,7 +416,7 @@ function audited(spec: AppCommandSpec, origin: ExternalOrigin, caller: AppComman
     command: spec.id,
     origin,
     via: caller?.via,
-    callerAgent: permissionLogId(caller?.agent),
+    claimedAgent: permissionLogId(caller?.claimedAgent),
     outcome: result.ok ? "ok" : result.error,
     ...(result.ok || !result.approvalOutcome ? {} : { approvalOutcome: result.approvalOutcome }),
   }, result.ok ? "info" : "warn");

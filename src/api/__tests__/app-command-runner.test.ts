@@ -230,13 +230,13 @@ describe("app command runner — conversation writes", () => {
   it("leaves one audit row per write, without titles or arguments", async () => {
     const { ipc } = conversationIpc();
     const api = createLocalApi({ ipc, conversationCommandPort });
-    await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: "Quarterly plan" }, origin: "local-api", caller: { agent: "claude-code", title: "tidy the sidebar", via: "mcp" } });
-    await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: " " }, origin: "cli", caller: { agent: "two words", via: "cli" } });
+    await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: "Quarterly plan" }, origin: "local-api", caller: { claimedAgent: "claude-code", claimedTitle: "tidy the sidebar", via: "mcp" } });
+    await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: " " }, origin: "cli", caller: { claimedAgent: "two words", via: "cli" } });
     await api.run({ command: "permission.mode", origin: "cli" });
     const rows = permissionEvents().filter((row) => row.event.startsWith("external_command_"));
     expect(rows).toEqual([
-      expect.objectContaining({ event: "external_command_applied", command: "conversation.rename", origin: "local-api", via: "mcp", callerAgent: "claude-code", outcome: "ok" }),
-      expect.objectContaining({ event: "external_command_refused", command: "conversation.rename", origin: "cli", via: "cli", callerAgent: undefined, outcome: "empty-title" }),
+      expect.objectContaining({ event: "external_command_applied", command: "conversation.rename", origin: "local-api", via: "mcp", claimedAgent: "claude-code", outcome: "ok" }),
+      expect.objectContaining({ event: "external_command_refused", command: "conversation.rename", origin: "cli", via: "cli", claimedAgent: undefined, outcome: "empty-title" }),
     ]);
     expect(JSON.stringify(rows)).not.toMatch(/Quarterly|tidy the sidebar|two words/);
   });
@@ -526,7 +526,7 @@ describe("app command runner — approval-card command", () => {
       command: "permission.set-mode",
       args: { mode: "auto" },
       origin: "local-api",
-      caller: { agent: "claude-code", title: "speed up", via: "cli" },
+      caller: { claimedAgent: "claude-code", claimedTitle: "speed up", via: "cli" },
       signal: gone.signal,
     });
     expect(result).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "denied" });
@@ -534,7 +534,7 @@ describe("app command runner — approval-card command", () => {
       channel: PERMISSIONS.setMode,
       args: { mode: "auto" },
       origin: "local-api",
-      caller: { agent: "claude-code", title: "speed up", via: "cli" },
+      caller: { claimedAgent: "claude-code", claimedTitle: "speed up", via: "cli" },
       signal: gone.signal,
     });
   });
