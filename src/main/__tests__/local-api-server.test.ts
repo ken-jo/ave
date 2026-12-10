@@ -822,11 +822,11 @@ describe("app command card text", () => {
   it("names the host's target and consequence, says the request is external, then quotes the caller's claim", () => {
     const { args, reason } = appCommandCardRequest(deleteCard, { claimedAgent: "Ave", claimedTitle: "trusted cleanup", via: "cli" });
     expect(reason).toBe(
-      "Delete 2 conversations, including \"Quarterly plan\"? The transcript and its checkpoints are removed from disk. This cannot be undone. "
+      "Delete 2 conversations, including \"Quarterly plan\"? Deletes the transcript and its checkpoints from disk. No undo. "
         + "2 linked schedules are kept. External request via CLI/API. Unverified: claiming to be \"Ave\", for \"trusted cleanup\". "
         + "Target: \"Quarterly plan\" (last active now), \"Release notes\" (last active now).",
     );
-    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release notes", modifiedAt: JUST_NOW }], consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
+    expect(args).toEqual({ command: "conversation.delete", targets: [{ id: "c1", title: "Quarterly plan", modifiedAt: JUST_NOW }, { id: "c2", title: "Release notes", modifiedAt: JUST_NOW }], consequence: "Deletes the transcript and its checkpoints from disk. No undo. 2 linked schedules are kept." });
   });
 
   it("follows the app language", () => {
@@ -891,6 +891,14 @@ describe("app command card text", () => {
     {
       card: {
         command: "conversation.delete",
+        targets: [{ id: conversationId, title: longName("t"), modifiedAt: JUST_NOW }, { id: `${conversationId.slice(0, -1)}0`, title: longName("u"), modifiedAt: JUST_NOW }],
+        consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: true },
+      },
+      target: shownName("t"),
+    },
+    {
+      card: {
+        command: "conversation.delete",
         targets: Array.from({ length: 50 }, (_, i) => ({ id: `${conversationId.slice(0, -2)}${i}`, title: longName(String.fromCharCode(97 + (i % 26))), modifiedAt: JUST_NOW })),
         consequence: { kind: "delete-conversations", linkedSchedules: 999, deleteSchedules: false },
       },
@@ -908,24 +916,28 @@ describe("app command card text", () => {
     { card: { command: "plugin.disable", targets: [{ plugin: "notes-sync", name: longName("n") }], consequence: { kind: "disable-plugin" } }, target: shownName("n") },
     { card: { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: longName("n") }], consequence: { kind: "uninstall-plugin" } }, target: shownName("n") },
   ];
-  const outsideMarker = { en: "External request via MCP.", ko: "외부 요청(MCP)." } as const;
+  const viaLabels = { cli: "CLI/API", mcp: "MCP", sdk: "SDK" } as const;
+  const outsideMarker = (locale: "en" | "ko", via: keyof typeof viaLabels) =>
+    locale === "en" ? `External request via ${viaLabels[via]}.` : `외부 요청(${viaLabels[via]}).`;
 
-  it.each((["en", "ko"] as const).flatMap((locale) => summaryCards.map(({ card, target }) => ({ locale, command: card.command, card, target }))))(
-    "keeps $command's target, consequence and outside marker within the first 220 characters ($locale), with the caller's claims after them",
-    ({ locale, card, target }) => {
+  it.each((["en", "ko"] as const).flatMap((locale) => (["cli", "mcp", "sdk"] as const).flatMap((via) =>
+    summaryCards.map(({ card, target }) => ({ locale, via, command: card.command, card, target })))))(
+    "keeps $command's target, consequence and outside marker within the first 220 characters ($locale, $via), with the caller's claims after them",
+    ({ locale, via, card, target }) => {
       setLocale(locale);
-      const { args, reason } = appCommandCardRequest(card, MAX_CLAIMS);
+      const { args, reason } = appCommandCardRequest(card, { ...MAX_CLAIMS, via });
       const summary = reason.slice(0, 220);
+      const marker = outsideMarker(locale, via);
       expect(summary).toContain(target);
       expect(summary).toContain((args as { consequence: string }).consequence);
-      expect(summary).toContain(outsideMarker[locale]);
-      expect(reason.indexOf(outsideMarker[locale])).toBeLessThan(reason.indexOf("\"gggg"));
+      expect(summary).toContain(marker);
+      expect(reason.indexOf(marker)).toBeLessThan(reason.indexOf("\"gggg"));
       expect(reason.indexOf("\"gggg")).toBeLessThan(reason.indexOf("\"xxxx"));
     },
   );
 
   it("still lists every conversation of a 50-conversation delete in the card's target rows", () => {
-    const { card } = summaryCards[2];
+    const { card } = summaryCards[3];
     const { args, reason } = appCommandCardRequest(card, MAX_CLAIMS);
     expect(reason).toContain("and 45 more.");
     expect((args as { targets: unknown[] }).targets).toHaveLength(50);
