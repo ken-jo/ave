@@ -46,7 +46,7 @@ Arguments:
 
 - `<mode>`: The mode to switch to.
 
-`data`: `{ ok: true, mode }` with the applied mode; a mode Ave refuses comes back as `{ ok: false, error, message }`.
+`data`: `{ ok: true, mode, notice? }` with the applied mode and, when Ave adds one, a notice to pass on; a mode Ave refuses comes back as `{ ok: false, error, message }`.
 
 Example `data`:
 

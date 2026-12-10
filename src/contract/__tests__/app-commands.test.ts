@@ -60,6 +60,18 @@ describe("app command table", () => {
     }
   });
 
+  it("marks the data fields a command can leave out as optional", () => {
+    // Fields the runner adds only when present: no default project, a mode notice, an untitled conversation, an undated message.
+    const optional: Record<string, readonly string[]> = {
+      "project.list": ["defaultRoot", "label"],
+      "permission.set-mode": ["notice"],
+      "conversation.show": ["title", "createdAt"],
+    };
+    for (const [id, fields] of Object.entries(optional)) {
+      for (const field of fields) expect(findAppCommand(id)?.output, `${id} ${field}`).toMatch(new RegExp(`\\b${field}\\?`));
+    }
+  });
+
   it("keeps a rest argument last and positional", () => {
     for (const spec of APP_COMMANDS) {
       const args = spec.args as readonly { positional: boolean; rest?: true }[];

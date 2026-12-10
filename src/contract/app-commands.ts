@@ -196,7 +196,7 @@ export const APP_COMMANDS = [
     example: "{\"defaultRoot\":\"/home/alice/work\",\"projects\":[{\"root\":\"/home/alice/work\",\"isDefault\":true,\"pinned\":false,\"archived\":false},{\"root\":\"/home/alice/site\",\"isDefault\":false,\"label\":\"Site\",\"pinned\":true,\"archived\":false}]}",
     summary: "List project roots with their label, pin and archive state.",
     args: [],
-    output: "`{ defaultRoot, projects: [{ root, isDefault, label?, pinned, archived }] }`",
+    output: "`{ defaultRoot?, projects: [{ root, isDefault, label?, pinned, archived }] }`; `defaultRoot` is left out when no project is the default.",
   },
   {
     id: "project.pin", domain: "project", verb: "pin", class: "write", uiAction: "project.pin",
@@ -290,7 +290,7 @@ export const APP_COMMANDS = [
     example: "{\"ok\":true,\"mode\":\"strict\"}",
     summary: "Change the permission mode. Ave asks the user with a card; Allow mode cannot be chosen from outside.",
     args: [{ name: "mode", type: "string", required: true, positional: true, summary: "The mode to switch to." }],
-    output: "`{ ok: true, mode }` with the applied mode; a mode Ave refuses comes back as `{ ok: false, error, message }`.",
+    output: "`{ ok: true, mode, notice? }` with the applied mode and, when Ave adds one, a notice to pass on; a mode Ave refuses comes back as `{ ok: false, error, message }`.",
   },
 
   // ── plugin ───────────────────────────────────────────────────────────────

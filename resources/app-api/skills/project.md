@@ -29,7 +29,7 @@ Start here to find a project root before any other project command. Pass the roo
 
 Arguments: none.
 
-`data`: `{ defaultRoot, projects: [{ root, isDefault, label?, pinned, archived }] }`
+`data`: `{ defaultRoot?, projects: [{ root, isDefault, label?, pinned, archived }] }`; `defaultRoot` is left out when no project is the default.
 
 Example `data`:
 
