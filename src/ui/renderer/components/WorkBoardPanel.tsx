@@ -873,16 +873,11 @@ interface CreateDialogProps {
   onCreated: () => void;
 }
 
-function defaultDueIso(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 7);
-  return localDateKey(d);
-}
-
 export function WorkItemCreateDialog({ api, project, onClose, onCreated }: CreateDialogProps) {
   const [title, setTitle] = useState("");
   const [detail, setDetail] = useState("");
-  const [dueDate, setDueDate] = useState(defaultDueIso());
+  // Starts empty: the form's hint promises that an empty date means no deadline.
+  const [dueDate, setDueDate] = useState("");
   const [noDeadline, setNoDeadline] = useState(false);
   const [priority, setPriority] = useState<WorkItemPriority>(DEFAULT_PRIORITY);
   const [submitting, setSubmitting] = useState(false);
