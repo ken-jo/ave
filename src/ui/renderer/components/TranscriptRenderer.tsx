@@ -326,6 +326,16 @@ export function TranscriptRenderer({
       // text and must not read as such. It gets its own left-aligned box with
       // the reporting child named, and none of the edit/fork/pin affordances
       // that only make sense on something the user wrote.
+      // A restored host row of a failed turn: the model was sent it but never answered.
+      const failedTurnMark = entry.failedTurn ? (
+        <span
+          data-testid="failed-turn-mark"
+          title={t("chatView.failedTurnTitle")}
+          className="mb-1 ml-1 inline-flex items-center rounded bg-destructive/(--opacity-subtle) px-1.5 py-0.5 text-micro text-destructive/(--opacity-near)"
+        >
+          {t("chatView.failedTurnMark")}
+        </span>
+      ) : null;
       if (entry.injectHint === "sub-agent") {
         rendered.push(
           <div
@@ -348,6 +358,7 @@ export function TranscriptRenderer({
                   ? t("chatView.subAgentReportLabelNamed", { title: entry.subAgentTitle })
                   : t("chatView.subAgentReportLabel")}
               </div>
+              {failedTurnMark}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                 {searchHighlight ? highlightText(entry.text, searchHighlight) : entry.text}
               </div>
@@ -410,6 +421,7 @@ export function TranscriptRenderer({
                   {deliveryKey ? t(deliveryKey) : trustOriginLabel(origin)}
                 </div>
               ) : null}
+              {failedTurnMark}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                 {renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
               </div>

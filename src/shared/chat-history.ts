@@ -72,6 +72,10 @@ export type SerializedHistoryMessage = {
   steering?: true;
   /** The host's stored re-prompt after a reasoning-only round; never a transcript bubble. */
   reasoningNudge?: true;
+  /** A user row the host injected: guidance delivered within a turn, or the input of a turn an agent started. */
+  hostInput?: "guidance" | "agent-message";
+  /** A host-injected row of a turn that failed after a request carried it; the model saw it but never answered. */
+  failedTurn?: true;
 };
 
 /** Markdown for a transcript export: the rows the transcript shows, so the host's stored re-prompt is left out. */
@@ -133,6 +137,10 @@ export function serializeHistoryMessage(
     ...(meta?.steering === true ? { steering: true as const } : {}),
     ...(meta?.reasoningNudge === true ? { reasoningNudge: true as const } : {}),
     ...(meta?.resumesInterruptedTurn === true ? { resumesInterruptedTurn: true as const } : {}),
+    ...(typeof meta?.hostInjectionId === "string"
+      ? { hostInput: meta.withinTurn === true ? "guidance" as const : "agent-message" as const }
+      : {}),
+    ...(meta?.failedTurn === true ? { failedTurn: true as const } : {}),
     ...(meta?.interrupted === true && meta.interruptedBy === "host-exit"
       ? { interruptedBy: "host-exit" as const }
       : {}),

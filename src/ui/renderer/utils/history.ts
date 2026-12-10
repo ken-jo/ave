@@ -132,7 +132,14 @@ export function historyToEntries(
                 ? { subAgentTitle: m.subAgentReport.title }
                 : {}),
             }
-          : {}),
+          // Reload parity with the live frames: delivered guidance carries its delivery badge, and an agent's turn input
+          // its origin badge; neither reads as a plain user bubble.
+          : m.hostInput === "guidance" && m.steering !== true
+            ? { injectHint: "queue" as const }
+            : m.hostInput === "agent-message"
+              ? { origin: "agent-message" }
+              : {}),
+        ...(m.failedTurn === true ? { failedTurn: true as const } : {}),
         ...(m.createdAt !== undefined ? { createdAt: m.createdAt } : {}),
         ...(m.messageId !== undefined ? { messageId: m.messageId } : {}),
         ...(m.steering === true ? { steering: true as const } : {}),

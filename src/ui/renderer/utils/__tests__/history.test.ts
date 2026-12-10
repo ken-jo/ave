@@ -634,6 +634,33 @@ describe("historyToEntries", () => {
   });
 });
 
+describe("host-injected rows after reload", () => {
+  const reload = (meta: Record<string, unknown>, content = "host row") =>
+    historyToEntries([serializeHistoryMessage({ role: "user", content, meta } as never, 0)])[0];
+
+  it.each([
+    { kind: "initial guidance", meta: { hostInjectionId: "g", withinTurn: true },
+      expected: { injectHint: "queue" } },
+    { kind: "steering guidance", meta: { hostInjectionId: "g", withinTurn: true, steering: true },
+      expected: { steering: true } },
+    { kind: "an agent's turn input", meta: { hostInjectionId: "a" },
+      expected: { origin: "agent-message" } },
+    { kind: "a sub-agent report", meta: { hostInjectionId: "r", withinTurn: true, subAgentReport: { title: "Auditor" } },
+      expected: { injectHint: "sub-agent", subAgentTitle: "Auditor" } },
+  ])("renders $kind like its live frame, never as a plain user bubble", ({ meta, expected }) => {
+    expect(reload(meta)).toMatchObject({ kind: "user", ...expected });
+    expect(reload(meta)).not.toHaveProperty("failedTurn");
+    // The same row kept by a failed turn carries the failed mark.
+    expect(reload({ ...meta, failedTurn: true })).toMatchObject({ kind: "user", ...expected, failedTurn: true });
+  });
+
+  it("leaves the user's own row unmarked", () => {
+    const entry = reload({}, "my own words");
+    expect(entry).toMatchObject({ kind: "user", text: "my own words" });
+    for (const field of ["injectHint", "origin", "failedTurn", "steering"]) expect(entry).not.toHaveProperty(field);
+  });
+});
+
 describe("staged prompt turn start: live and reloaded", () => {
   const card = (entries: ReturnType<typeof historyToEntries>) => entries.map((entry) => entry.kind === "imported_trigger"
     ? { kind: entry.kind, source: entry.source, prompt: entry.prompt, summary: entry.summary, toolCallCount: entry.toolCallCount }

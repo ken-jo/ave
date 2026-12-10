@@ -196,6 +196,8 @@ export type ChatEntry =
       restored?: true;
       /** The host's "Continue" row that resumes an interrupted turn; it is not the user's own words. */
       resumesInterruptedTurn?: true;
+      /** A restored host-injected row of a turn that failed after the model was sent it. */
+      failedTurn?: true;
     }
   | {
       kind: "reasoning";
