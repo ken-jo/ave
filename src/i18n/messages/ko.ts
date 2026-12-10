@@ -7767,6 +7767,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workBoard.saveButton": "저장",
   "workBoard.submitButton": "등록",
   "workBoard.deleteButton": "삭제",
+  "workBoard.deleteTaskWithStagesLabel": "이 작업과 단계 대화 삭제",
   "workBoard.submittingLabel": "저장 중…",
   "workBoard.closeAriaLabel": "닫기",
   "workBoard.errorTitleRequired": "제목을 입력해주세요.",

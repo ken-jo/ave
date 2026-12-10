@@ -193,3 +193,14 @@ it("states the stage of the column the card sits in", async () => {
   expect(status.textContent).toContain(t("workBoard.columnReview"));
   expect(status.textContent).not.toContain(t("workBoard.columnPlanned"));
 });
+
+// A task delete also deletes the task's stage conversations; with no confirm (the user's own action), the button says so.
+it.each(SUPPORTED_LOCALES)("%s: the task delete button names the stage conversations it deletes", async (locale) => {
+  await loadLocaleMessages(locale);
+  setLocale(locale);
+  await openDetails(apiFor());
+  const button = screen.getByTestId("work-board-detail-delete");
+  expect(button).toHaveAccessibleName(t("workBoard.deleteTaskWithStagesLabel"));
+  expect(button).toHaveAttribute("title", t("workBoard.deleteTaskWithStagesLabel"));
+  expect(t("workBoard.deleteTaskWithStagesLabel")).toContain(t("workBoard.deleteButton"));
+});

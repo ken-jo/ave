@@ -7765,6 +7765,7 @@ export const en = {
   "workBoard.saveButton": "Save",
   "workBoard.submitButton": "Add",
   "workBoard.deleteButton": "Delete",
+  "workBoard.deleteTaskWithStagesLabel": "Delete this task and its stage conversations",
   "workBoard.submittingLabel": "Saving…",
   "workBoard.closeAriaLabel": "Close",
   "workBoard.errorTitleRequired": "A title is required.",

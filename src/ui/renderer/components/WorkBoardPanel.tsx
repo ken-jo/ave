@@ -1488,6 +1488,8 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
               className="text-destructive"
               disabled={busy}
               onClick={() => void runLifecycle("delete")}
+              aria-label={t("workBoard.deleteTaskWithStagesLabel")}
+              title={t("workBoard.deleteTaskWithStagesLabel")}
               data-testid="work-board-detail-delete"
             >
               {t("workBoard.deleteButton")}
