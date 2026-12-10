@@ -21,10 +21,10 @@ async function mutate(channel: string): Promise<CliCommandResult> {
     const result: unknown = await ipcRenderer.invoke(channel, { intent: ipcUserKeyboardIntent() });
     if (isResult(result)) return result;
     const error = typeof result === "object" && result !== null && (result as { error?: unknown }).error === "user-keyboard-required"
-      ? "user-keyboard-required" : "unsupported";
+      ? "user-keyboard-required" : "cli-command-unsupported";
     return { ok: false, error, status: UNAVAILABLE };
   } catch {
-    return { ok: false, error: "unsupported", status: UNAVAILABLE };
+    return { ok: false, error: "cli-command-unsupported", status: UNAVAILABLE };
   }
 }
 
