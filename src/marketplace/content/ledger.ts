@@ -720,8 +720,9 @@ function directoryEntries(path: string) {
 
 /**
  * App-owned records in the packages root, beside the ledger. Each is read by its own owner and none holds a package
- * payload, so the absence proof accounts for exactly these names. Every owner builds its path from this table: a new
- * host record added anywhere else would read as unknown content and withhold the whole marketplace selection.
+ * payload, so the absence proof accounts for exactly these files. Every writer and the marketplace readers build
+ * their paths from this table (home-trust and sensitive-path lists name some of them separately): a new host record
+ * added anywhere else would read as unknown content and withhold the whole marketplace selection.
  */
 export const HOST_PACKAGE_RECORDS = Object.freeze({
   defaultInstalls: "default-installs.json",
@@ -823,7 +824,7 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       if (PAYLOAD_KINDS.some((kind) => kind === item.name)) return !item.isDirectory() || containsUnknown(item.name);
       if (item.name === "artifacts" && item.isDirectory()) return false;
       // These authorities are owned by their respective readers, outside the content ledger.
-      return !(item.name === basename(path) || HOST_PACKAGE_RECORD_NAMES.includes(item.name))
+      return !(item.name === basename(path) || (item.isFile() && HOST_PACKAGE_RECORD_NAMES.includes(item.name)))
         && !(request.purpose === "seal" && item.isFile() && item.name === request.stagedFile);
     });
     const recovery = readRecoveryIdentities(join(root, HOST_PACKAGE_RECORDS.recoveryIdentities)).keys;
