@@ -3,9 +3,9 @@ import { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } from "../../../src/shared/boots
 import { withPageWindow } from "./renderer-events.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
 
-// The splash's ground and panel as the engine resolves its cascade: preload sets both `data-shell` and `data-glass`, so
-// rules of equal weight are decided by order, which a reading of the rule text cannot show.
-test("the boot splash leaves glass clear at the edge and sets its text on a tinted panel", async () => {
+// The splash's ground as the engine resolves its cascade: preload sets both `data-shell` and `data-glass`, so rules of
+// equal weight are decided by order, which a reading of the rule text cannot show.
+test("the boot splash paints the glass tint across the whole window, with no card under its text", async () => {
   const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
   try {
     const { app, page } = context;
@@ -17,7 +17,7 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
       await withPageWindow(app, page, async (win, url) => { await win.webContents.loadURL(url); }, splashUrl);
       await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-shell"))).toBe(shell);
       const cdp = await page.context().newCDPSession(page);
-      const read = () => page.evaluate(() => {
+      const read = () => page.evaluate((floor) => {
         const style = (selector: string) => {
           const element = document.querySelector(selector);
           if (!element) throw new Error(`Expected ${selector} in the splash`);
@@ -36,6 +36,8 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
           glass: document.documentElement.hasAttribute("data-glass"),
           grounds: ["html", "body", ".wrap"].map((selector) => style(selector).backgroundColor),
           panel: style(".panel").backgroundColor,
+          panelRadius: style(".panel").borderRadius,
+          panelShadow: style(".panel").boxShadow,
           version: style(".version").backgroundColor,
           versionOpacity: style(".version").opacity,
           versionShadow: style(".version").textShadow,
@@ -45,9 +47,10 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
           dot: style(".dot").backgroundColor,
           foreground: resolve("color", "hsl(var(--foreground))"),
           background: resolve("color", "hsl(var(--background))"),
+          tint: resolve("color", `hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${floor}))`),
           muted: resolve("color", "hsl(var(--muted-foreground))"),
         };
-      });
+      }, SPLASH_GLASS_TINT_FLOOR);
       const alpha = (color: string) => {
         const channels = color.match(/[\d.]+/g)?.map(Number) ?? [];
         return channels.length === 4 ? channels[3] ?? Number.NaN : 1;
@@ -67,14 +70,16 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
       // The brand follows the app's shell.
       expect([clear.name, clear.dot]).toEqual([brand, brand]);
       if (clear.glass) {
-        expect(clear.grounds).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
-        // The panel stands on the tint floor. The version has a shadow around each glyph.
-        expect(alpha(clear.panel)).toBeGreaterThanOrEqual(SPLASH_GLASS_TINT_FLOOR - 0.005);
+        // The whole window is one glass surface: the tint is painted once, on the root, at least at the floor, and
+        // nothing below it carries a card.
+        expect(clear.grounds).toEqual([clear.tint, "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+        expect(alpha(clear.tint)).toBeGreaterThanOrEqual(SPLASH_GLASS_TINT_FLOOR - 0.005);
+        expect([clear.panel, clear.panelRadius, clear.panelShadow]).toEqual(["rgba(0, 0, 0, 0)", "0px", "none"]);
         expect(clear.version).toBe("rgba(0, 0, 0, 0)");
         expect(clear.versionOpacity).toBe("1");
-        expect(clear.versionShadow).not.toBe("none");
+        expect(clear.versionShadow).toBe("none");
         expect(clear.logoFilter).toBe("none");
-        expect(clear.text).toEqual([clear.foreground, clear.muted]);
+        expect(clear.text).toEqual([clear.foreground, clear.foreground]);
       } else {
         expect(clear.grounds).toEqual([clear.background, clear.background, clear.background]);
         expect(clear.text).toEqual([clear.muted, clear.muted]);
@@ -83,8 +88,11 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
 
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
       const reduced = await read();
-      expect(reduced.grounds).toEqual([reduced.background, reduced.background, reduced.background]);
-      if (reduced.glass) expect([reduced.panel, reduced.version]).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+      // Reduced transparency: an opaque ground across the whole window, still with no card.
+      expect(reduced.grounds).toEqual(reduced.glass
+        ? [reduced.background, "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]
+        : [reduced.background, reduced.background, reduced.background]);
+      expect([reduced.panel, reduced.version]).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
       await cdp.detach();
       // Back to the app, whose preload carries the settings call the next shell needs.
       await withPageWindow(app, page, async (win, url) => { await win.webContents.loadURL(url); }, appUrl);

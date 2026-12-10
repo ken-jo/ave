@@ -93,7 +93,62 @@ describe("bootstrap splash on glass", () => {
     expect(html).not.toMatch(/\.version[^{}]*\{[^}]*text-shadow:(?!none)/);
   });
 
-  it("keeps its text at 4.5:1 and its brand marks at 3:1 on the glass panel over the whole material range, in every scheme", async () => {
+  it("paints the glass tint across the whole window once, on the root, with no card under the logo and status", async () => {
+    const html = await splashHtml("en");
+    const { SPLASH_GLASS_TINT_FLOOR } = await import("../../shared/bootstrap-splash-palette.js");
+    const style = html.slice(html.indexOf("<style>") + "<style>".length, html.indexOf("</style>"));
+    // The full-window surface: the app's glass tint (scheme surface at the user's alpha), raised to the floor.
+    expect(style).toContain(
+      `html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${SPLASH_GLASS_TINT_FLOOR}))}`,
+    );
+    // Reduced transparency keeps an opaque full-window ground, still on the root.
+    const reduced = style.slice(style.indexOf("@media (prefers-reduced-transparency: reduce)"));
+    expect(reduced).toMatch(/^@media \(prefers-reduced-transparency: reduce\)\{\s*html\[data-glass\]\{background:hsl\(var\(--background\)\)\}\s*\}/);
+    // No card anywhere: the panel carries no surface of its own, in any mode.
+    expect(style).not.toMatch(/\.panel[^{}]*\{[^}]*(?:background|border|box-shadow|padding)/);
+    // On glass, every element below the root stays clear, so the tint is not stacked a second time.
+    const rules = style.replace(/\/\*[\s\S]*?\*\//g, "");
+    const glassBackgrounds = [...rules.matchAll(/([^{}]*data-glass[^{}]*)\{([^}]*background[^}]*)\}/g)]
+      .map(([, selector = "", body = ""]) => ({ selector: selector.trim(), body: body.trim() }));
+    expect(glassBackgrounds.map(({ selector }) => selector)).toEqual(
+      expect.arrayContaining(["html[data-glass]", "html[data-glass] body,html[data-glass] .wrap"]),
+    );
+    for (const { selector, body } of glassBackgrounds) {
+      if (selector === "html[data-glass]") continue;
+      expect(body, selector).toBe("background:transparent");
+    }
+
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const wrap = parsed.querySelector(".wrap");
+    const styleEl = parsed.querySelector("style");
+    assert(wrap && styleEl);
+    const root = document.documentElement;
+    document.head.append(styleEl);
+    document.body.append(wrap);
+    try {
+      for (const shell of ["light", "dark"]) {
+        root.setAttribute("data-shell", shell);
+        root.setAttribute("data-glass", "");
+        // The working dots are brand marks, not a surface: they keep their brand fill.
+        for (const el of [document.body, wrap, ...wrap.querySelectorAll("*:not(.dot)")]) {
+          const { backgroundColor, backgroundImage, borderRadius, boxShadow } = getComputedStyle(el);
+          const at = `${shell} ${el.tagName.toLowerCase()}.${el.getAttribute("class") ?? ""}`;
+          expect(["", "transparent", "rgba(0, 0, 0, 0)"], `${at} background`).toContain(backgroundColor);
+          expect(["", "none"], `${at} background-image`).toContain(backgroundImage);
+          expect(["", "0", "0px"], `${at} radius`).toContain(borderRadius);
+          // jsdom reports an unset shadow as "currentcolor none": any shadow would carry a length.
+          expect(boxShadow, `${at} shadow`).not.toMatch(/\d(?:px|em|rem)/);
+        }
+      }
+    } finally {
+      root.removeAttribute("data-glass");
+      root.removeAttribute("data-shell");
+      styleEl.remove();
+      wrap.remove();
+    }
+  });
+
+  it("keeps its text at 4.5:1 and its brand marks at 3:1 on the full-window glass surface over the whole material range, in every scheme", async () => {
     const { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } = await import("../../shared/bootstrap-splash-palette.js");
     const { SCHEMES } = await import("../../ui/renderer/theme/schemes/index.js");
     const { contrastRatio, resolveTheme } = await import("../../ui/renderer/theme/resolve-theme.js");
@@ -114,7 +169,7 @@ describe("bootstrap splash on glass", () => {
       const brand = SPLASH_BRAND[scheme.shell];
       // The material model the app's glass rules are measured on: neutral greys, dark 0–140 and light 168–255.
       const [low, high] = scheme.shell === "dark" ? [0, 140] : [168, 255];
-      // The panel's cover is the user's tint raised to the floor, so every cover from the floor to opaque occurs.
+      // The window's cover is the user's tint raised to the floor, so every cover from the floor to opaque occurs.
       for (let cover = SPLASH_GLASS_TINT_FLOOR; cover <= 1.0001; cover += 0.01) {
         for (let grey = low; grey <= high; grey++) {
           const ground = hex(surface.map((c) => c * Math.min(cover, 1) + grey * (1 - Math.min(cover, 1))));

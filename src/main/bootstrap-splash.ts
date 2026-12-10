@@ -108,26 +108,20 @@ function renderBootstrapSplash(locale: Locale): string {
   html[data-shell="dark"] .name{color:${SPLASH_BRAND.dark}}
   html[data-shell="dark"] .dot{background:${SPLASH_BRAND.dark}}
 
-  /* A window with material (data-glass) shows it at its edge, as the app document does: the splash leaves its ground
-     clear instead of drawing an opaque rectangle of its own up to the window edge. What it says stands on the app's
-     glass tint (the surface over the material), raised to a floor so the text and brand marks stay readable over any
-     material whatever the user's tint; its lines take the full foreground, as the app's glass surfaces do. These rules
-     come after the saved-appearance ones above, which they must outrank. Reduced transparency keeps the opaque
-     ground the window itself then paints, and no panel. */
-  html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:transparent}
-  html[data-glass] .panel{
-    padding:20px 28px;
-    border-radius:8px;background:hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${SPLASH_GLASS_TINT_FLOOR}))
-  }
+  /* A window with material (data-glass) is one glass surface edge to edge, as the app's first frame is: the whole
+     window takes the app's glass tint (the scheme surface over the material, at the user's --glass-tint-alpha), raised
+     to a floor so the text and brand marks stay readable over any material whatever the user's tint. There is no card:
+     the logo, name and status stand on that surface, and its lines take the full foreground, as the app's glass
+     surfaces do. These rules come after the saved-appearance ones above, which they must outrank. Reduced transparency
+     keeps the opaque ground the window itself then paints, edge to edge. The tint is painted once, on the root, so
+     body and .wrap stay clear and do not stack a second layer of it. */
+  html[data-glass]{background:hsl(var(--surface) / max(var(--glass-tint-alpha, 0), ${SPLASH_GLASS_TINT_FLOOR}))}
+  html[data-glass] body,html[data-glass] .wrap{background:transparent}
   html[data-glass] .logo{filter:none}
   html[data-glass] .status{color:hsl(var(--foreground))}
-  /* The version lines stand on the bare material, which has no fixed ground for a muted ink to be solved against:
-     they take the full foreground, with no outline. */
   html[data-glass] .version{color:hsl(var(--foreground));opacity:1;text-shadow:none}
   @media (prefers-reduced-transparency: reduce){
-    html[data-glass],html[data-glass] body,html[data-glass] .wrap{background:hsl(var(--background))}
-    html[data-glass] .panel{background:transparent}
-    html[data-glass] .version{text-shadow:none}
+    html[data-glass]{background:hsl(var(--background))}
   }
 
   /* Reduced motion: nothing moves — the splash is simply there, and the dots hold still. */
