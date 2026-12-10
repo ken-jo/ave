@@ -10,7 +10,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { AppCommandApi, AppCommandResult } from "../api/app-command-runner.js";
-import { APP_API_DOC_TOPICS, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
+import { APP_API_DOC_TOPICS, appApiDocResourceUri, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
 import { appApiDocsRoot, readAppApiDoc } from "./app-api-docs.js";
 import { CLI_EXIT_OK, CLI_EXIT_USAGE, CLI_MCP_COMMAND, type CliOutput, cliRefusalText } from "./commands.js";
 import { type CliConnection, createHttpAppCommandApi, readLocalApiConnection } from "./http-client.js";
@@ -81,13 +81,13 @@ export function createAppMcpServer(options: AppMcpServerOptions): McpServer {
     });
   }
   const root = options.docsRoot ?? appApiDocsRoot();
-  server.registerResource("guide", "ave://guide", {
+  server.registerResource("guide", appApiDocResourceUri(), {
     title: "Ave app API guide",
     description: "How to reach Ave, the command list and the error codes. Read this first.",
     mimeType: "text/markdown",
   }, (uri) => docResource(uri, root));
   for (const topic of APP_API_DOC_TOPICS) {
-    server.registerResource(`skills-${topic.name}`, `ave://skills/${topic.name}`, {
+    server.registerResource(`skills-${topic.name}`, appApiDocResourceUri(topic.name), {
       title: topic.title,
       description: topic.description,
       mimeType: "text/markdown",

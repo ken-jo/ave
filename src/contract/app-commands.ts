@@ -368,6 +368,11 @@ export interface AppApiDocTopic {
   readonly description: string;
 }
 
+/** The MCP resource URI `ave mcp` serves the guide at, or one topic's doc. */
+export function appApiDocResourceUri(topic?: string): string {
+  return topic === undefined ? "ave://guide" : `ave://skills/${topic}`;
+}
+
 /** The skill docs, in the order the guide lists them; every table domain belongs to exactly one. */
 export const APP_API_DOC_TOPICS: readonly AppApiDocTopic[] = [
   {
