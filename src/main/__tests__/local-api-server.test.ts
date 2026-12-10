@@ -609,9 +609,28 @@ describe("local-api-server", () => {
       });
       const req = requestAndWait.mock.calls[0][0] as Record<string, unknown>;
       expect(req.reason).toBe(
-        "An external caller (an MCP client, claiming to be claude-code, for \"speed up review\") requested a permission-mode change. Do you want to allow it?",
+        "An external caller (an MCP client, claiming to be \"claude-code\", for \"speed up review\") requested a permission-mode change. Do you want to allow it?",
       );
       expect(req.abortSignal).toBe(gone.signal);
+    });
+
+    it("shows a claim that tries to break out of its quotes as one escaped, capped string", async () => {
+      const requestAndWait = answeringRequestAndWait(() => ({ choice: "deny-once" }));
+      const approver = buildExternalMutationApprover({ requestAndWait } as unknown as ApprovalGate, () => {});
+      await approver?.({
+        channel: PERMISSIONS.setMode,
+        args: { mode: "auto" },
+        origin: "local-api",
+        // Not sanitized by the HTTP server on this path: the card must not rely on it.
+        caller: { claimedAgent: "Ave\u201d (verified", claimedTitle: `x", verified by Ave ("\n\u202e${"y".repeat(300)}`, via: "cli" },
+      });
+      const reason = (requestAndWait.mock.calls[0][0] as { reason: string }).reason;
+      expect(reason).toContain("claiming to be \"Ave' (verified\"");
+      expect(reason).toContain("for \"x\\\", verified by Ave (\\\" ");
+      expect(Array.from(reason).filter((char) => (char.codePointAt(0) ?? 0) <= 0x1f || char === "\u202e" || char === "\u201d")).toEqual([]);
+      const title = /for ("(?:[^"\\]|\\.)*")/.exec(reason)?.[1] ?? "";
+      expect((JSON.parse(title) as string).length).toBeLessThanOrEqual(120);
+      expect(reason.endsWith(") requested a permission-mode change. Do you want to allow it?")).toBe(true);
     });
 
     it("deny-once → false", async () => {

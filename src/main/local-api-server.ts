@@ -19,7 +19,7 @@ import {
 } from "../engine/conversation-surface-runtime.js";
 import { createLocalApi, type ExternalMutationApprover } from "../api/local-api.js";
 import type { AppCommandSettingsPort } from "../api/app-command-runner.js";
-import type { AppCommandCaller } from "../contract/app-commands.js";
+import { sanitizeAppCommandCaller, type AppCommandCaller } from "../contract/app-commands.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
 import { A2A_PROTOCOL_VERSION } from "../shared/a2a-wire.js";
 import {
@@ -261,12 +261,15 @@ function getBootAgentActionApprover(
   return bootAgentActionApprover;
 }
 
-// The caller's name and task are its own claim: the card says so, and never treats them as who is asking.
-function externalRequesterLabel(caller: AppCommandCaller | undefined): string {
+// The caller's name and task are its own claim: the card says so, and never treats them as who is asking. Each claim is
+// shown as one quoted, escaped string (sanitized again here, whoever built the caller), so quotes or controls inside it
+// cannot end the quotation and make the rest read as Ave's own words.
+function externalRequesterLabel(raw: AppCommandCaller | undefined): string {
+  const caller = sanitizeAppCommandCaller(raw);
   const via = caller?.via === "mcp" ? "an MCP client" : caller?.via === "sdk" ? "the SDK" : "the CLI/API";
   const claims = [
-    caller?.claimedAgent ? `claiming to be ${caller.claimedAgent}` : undefined,
-    caller?.claimedTitle ? `for "${caller.claimedTitle}"` : undefined,
+    caller?.claimedAgent ? `claiming to be ${JSON.stringify(caller.claimedAgent)}` : undefined,
+    caller?.claimedTitle ? `for ${JSON.stringify(caller.claimedTitle)}` : undefined,
   ].filter(Boolean);
   return `An external caller (${[via, ...claims].join(", ")})`;
 }

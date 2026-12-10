@@ -280,10 +280,14 @@ export interface AppCommandCaller {
 
 const CALLER_VIA = new Set(["cli", "mcp", "sdk"]);
 
+/** Typographic quotation marks: a claim shown inside quotes could use them to look as if its quotation had ended. */
+const QUOTE_LIKE = new Set(["\u201c", "\u201d", "\u201e", "\u201f", "\u00ab", "\u00bb", "\u2039", "\u203a", "\uff02", "\u2018", "\u2019", "\u201a", "\u201b"]);
+
 function claimText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  // Strip control and bidi characters so a claim cannot reshape the card it appears on.
-  const text = Array.from(value, (char) => (isUnsafeDisplayChar(char.codePointAt(0) ?? 0) ? " " : char)).join("").replace(/\s+/g, " ").trim();
+  // Strip control and bidi characters so a claim cannot reshape the card it appears on, and flatten typographic quotes.
+  const text = Array.from(value, (char) => (isUnsafeDisplayChar(char.codePointAt(0) ?? 0) ? " " : QUOTE_LIKE.has(char) ? "'" : char))
+    .join("").replace(/\s+/g, " ").trim();
   if (!text) return undefined;
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
