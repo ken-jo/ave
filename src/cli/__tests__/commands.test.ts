@@ -1,0 +1,130 @@
+// `ave <domain> <verb>` is derived from the app command table: parsing, help, output and exit codes.
+import { describe, expect, it, vi } from "vitest";
+import type { AppCommandApi, AppCommandRequest, AppCommandResult } from "../../api/app-command-runner.js";
+import { APP_COMMANDS } from "../../contract/app-commands.js";
+import {
+  CLI_EXIT_OK,
+  CLI_EXIT_REFUSED,
+  CLI_EXIT_UNREACHABLE,
+  CLI_EXIT_USAGE,
+  cliHelp,
+  parseCliArgs,
+  runCli,
+} from "../commands.js";
+
+function fakeApi(answer: (req: AppCommandRequest) => AppCommandResult<string>) {
+  const run = vi.fn(async (req: AppCommandRequest) => answer(req));
+  const api: AppCommandApi<string> = { run };
+  return { api, run, connect: vi.fn(async () => api) };
+}
+
+describe("parseCliArgs", () => {
+  it("maps positionals, a rest argument and named options onto the row's arguments", () => {
+    expect(parseCliArgs(["conversation", "send", "hello", "there"])).toMatchObject({
+      kind: "run", args: { text: "hello there" }, caller: { via: "cli" },
+    });
+    expect(parseCliArgs(["conversation", "list", "--limit", "5", "--project=/work/app"])).toMatchObject({
+      kind: "run", args: { limit: 5, project: "/work/app" },
+    });
+    expect(parseCliArgs(["permission", "set-mode", "auto", "--agent", "claude-code", "--title", "tidy up"])).toMatchObject({
+      kind: "run", args: { mode: "auto" }, caller: { via: "cli", agent: "claude-code", title: "tidy up" },
+    });
+  });
+
+  it("keeps words after -- as positionals, even when they look like options", () => {
+    expect(parseCliArgs(["conversation", "send", "--", "--json", "is", "literal"])).toMatchObject({
+      kind: "run", args: { text: "--json is literal" }, json: false,
+    });
+  });
+
+  it("waits as long as the row says (past the five-minute card, through a turn) and a minute otherwise, unless told", () => {
+    expect(parseCliArgs(["permission", "set-mode", "auto"])).toMatchObject({ timeoutMs: 330_000 });
+    expect(parseCliArgs(["conversation", "send", "hi"])).toMatchObject({ timeoutMs: 1_800_000 });
+    expect(parseCliArgs(["permission", "mode"])).toMatchObject({ timeoutMs: 60_000 });
+    expect(parseCliArgs(["permission", "mode", "--timeout", "2.5"])).toMatchObject({ timeoutMs: 2_500 });
+  });
+
+  it("reports usage errors locally with the command's help", () => {
+    const cases: [string[], string][] = [
+      [["nope"], "unknown command: nope"],
+      [["conversation"], "conversation needs a verb"],
+      [["conversation", "nope"], "unknown command: conversation nope"],
+      [["conversation", "show"], "missing argument: id"],
+      [["conversation", "list", "--limit", "many"], "limit must be a number"],
+      [["conversation", "list", "--colour", "red"], "unknown option: --colour"],
+      [["permission", "mode", "extra"], "unexpected argument: extra"],
+      [["permission", "mode", "--timeout", "0"], "--timeout must be a positive number of seconds"],
+      [["permission", "mode", "--agent"], "--agent needs a value"],
+    ];
+    for (const [argv, message] of cases) {
+      expect(parseCliArgs(argv), argv.join(" ")).toMatchObject({ kind: "usage-error", message });
+    }
+  });
+
+  it("answers help for everything, a domain and a command", () => {
+    expect(parseCliArgs([])).toMatchObject({ kind: "help" });
+    expect(parseCliArgs(["help"])).toMatchObject({ kind: "help" });
+    const one = parseCliArgs(["permission", "set-mode", "--help"]);
+    expect(one.kind === "help" ? one.text : "").toContain("Usage: ave permission set-mode <mode>");
+    expect(one.kind === "help" ? one.text : "").toContain("Asks for approval in Ave first");
+  });
+});
+
+describe("cliHelp", () => {
+  it("lists every table row, marking card and in-Ave-only rows", () => {
+    const text = cliHelp("ave");
+    for (const row of APP_COMMANDS) expect(text).toContain(`${row.domain} ${row.verb}`);
+    expect(text).toMatch(/permission set-mode\s+.*\(asks in Ave\)/);
+    expect(text).toMatch(/routine list\s+.*\(in Ave only\)/);
+  });
+});
+
+describe("runCli", () => {
+  it("prints data and exits 0", async () => {
+    const { connect, run } = fakeApi(() => ({ ok: true, data: { mode: "plan" } }));
+    const out = await runCli(["permission", "mode"], { connect });
+    expect(out).toEqual({ stdout: `${JSON.stringify({ mode: "plan" }, null, 2)}\n`, stderr: "", exitCode: CLI_EXIT_OK });
+    expect(run).toHaveBeenCalledWith({ command: "permission.mode", args: {}, origin: "cli", caller: { via: "cli" } });
+    expect(connect).toHaveBeenCalledWith({ timeoutMs: 60_000 });
+  });
+
+  it("says how a card ended and exits 1", async () => {
+    for (const [outcome, text] of [
+      ["denied", "declined in Ave"],
+      ["rejected", "did not accept the answer"],
+      ["expired", "expired without an answer"],
+    ] as const) {
+      const { connect } = fakeApi(() => ({ ok: false, error: "external-mutation-denied", approvalOutcome: outcome }));
+      const out = await runCli(["permission", "set-mode", "auto"], { connect });
+      expect(out.exitCode).toBe(CLI_EXIT_REFUSED);
+      expect(out.stderr).toContain(text);
+    }
+  });
+
+  it("points app-only commands at the place in Ave", async () => {
+    const { connect } = fakeApi(() => ({ ok: false, error: "change-in-app", where: "Open Routines in Ave." }));
+    const out = await runCli(["routine", "list"], { connect });
+    expect(out).toEqual({ stdout: "", stderr: "routine list: not available from outside Ave. Open Routines in Ave.\n", exitCode: CLI_EXIT_REFUSED });
+  });
+
+  it("prints the refusal as JSON on stdout with --json, keeping the exit code", async () => {
+    const { connect } = fakeApi(() => ({ ok: false, error: "change-in-app", where: "Open Routines in Ave." }));
+    const out = await runCli(["routine", "list", "--json"], { connect });
+    expect(JSON.parse(out.stdout)).toEqual({ ok: false, error: "change-in-app", where: "Open Routines in Ave." });
+    expect(out.exitCode).toBe(CLI_EXIT_REFUSED);
+  });
+
+  it("exits 3 when Ave is not reachable or rejects the secret", async () => {
+    expect((await runCli(["permission", "mode"], { connect: async () => null })).exitCode).toBe(CLI_EXIT_UNREACHABLE);
+    const { connect } = fakeApi(() => ({ ok: false, error: "unauthorized" }));
+    expect((await runCli(["permission", "mode"], { connect })).exitCode).toBe(CLI_EXIT_UNREACHABLE);
+  });
+
+  it("exits 2 on a usage error without connecting", async () => {
+    const { connect } = fakeApi(() => ({ ok: true, data: null }));
+    const out = await runCli(["permission", "set-mode"], { connect });
+    expect(out.exitCode).toBe(CLI_EXIT_USAGE);
+    expect(out.stderr).toContain("error: missing argument: mode");
+    expect(connect).not.toHaveBeenCalled();
+  });
+});

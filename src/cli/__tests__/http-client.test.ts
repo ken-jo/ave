@@ -12,8 +12,7 @@
  *      passthrough, wrong-secret 401, and a closed server → server-unavailable.
  *   2. `readLocalApiConnection` with a per-test AVE_HOME temp override: missing
  *      file → null, tombstone → null, valid file → { port, secret }.
- *   3. End-to-end: `runCommand(["permission:mode"], createAveClient(httpApi,
- *      "cli"))` over the real server + a REAL `createLocalApi` (deep-proxy deps).
+ *   3. End-to-end: `runCli(["permission", "mode"])` over the real server + a REAL `createLocalApi` (deep-proxy deps).
  *
  * Every started server is torn down in afterEach so vitest exits clean.
  */
@@ -37,6 +36,7 @@ import { LOCAL_API_INFO_FILE, type LocalApiServerInfoFile } from "../../main/loc
 import { makeDeepProxy } from "../../__tests__/support/deep-proxy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { createAveClient } from "../../sdk/index.js";
+import { runCli } from "../commands.js";
 import {
   CLI_SERVER_UNAVAILABLE,
   CLI_TIMEOUT,
@@ -198,11 +198,9 @@ describe("runCommand over the real transport (cli origin, end-to-end)", () => {
     }) as unknown as IpcDeps;
 
     const conn = await bootServer(createLocalApi({ ipc, conversationCommandPort: inertConversationCommandPort }));
-    const client = createAveClient(createHttpAppCommandApi(conn), "cli");
 
-    const { runCommand } = await import("../commands.js");
-    const result = await runCommand(["permission:mode"], client);
-    expect(result).toEqual({ ok: true, command: "permission:mode", data: { mode: "acceptEdits" } });
+    const out = await runCli(["permission", "mode"], { connect: async () => createHttpAppCommandApi(conn) });
+    expect(out).toEqual({ stdout: `${JSON.stringify({ mode: "acceptEdits" }, null, 2)}\n`, stderr: "", exitCode: 0 });
   });
 });
 
@@ -247,15 +245,9 @@ describe("permission:set-mode over the real transport (approval-mediated externa
         externalMutationApprover: async () => ({ approved: true }),
       }),
     );
-    const client = createAveClient(createHttpAppCommandApi(conn), "cli");
-
-    const { runCommand } = await import("../commands.js");
-    const result = await runCommand(["permission:set-mode", "auto"], client);
-    expect(result).toEqual({
-      ok: true,
-      command: "permission:set-mode",
-      data: { ok: true, mode: "auto" },
-    });
+    const out = await runCli(["permission", "set-mode", "auto"], { connect: async () => createHttpAppCommandApi(conn) });
+    expect(out.exitCode).toBe(0);
+    expect(JSON.parse(out.stdout)).toEqual({ ok: true, mode: "auto" });
   });
 
   it("approver false → 403 external-mutation-denied surfaces through createHttpLocalApi + AveClientError", async () => {
@@ -279,7 +271,7 @@ describe("permission:set-mode over the real transport (approval-mediated externa
     });
   });
 
-  it("runCommand denial rejects with AveClientError (maps to CLI exit 1)", async () => {
+  it("a declined card is CLI exit 1 with the outcome", async () => {
     const conn = await bootServer(
       createLocalApi({
         ipc: mutationIpc(),
@@ -287,27 +279,7 @@ describe("permission:set-mode over the real transport (approval-mediated externa
         externalMutationApprover: async () => ({ approved: false, outcome: "denied" }),
       }),
     );
-    const client = createAveClient(createHttpAppCommandApi(conn), "cli");
-
-    const { runCommand } = await import("../commands.js");
-    await expect(runCommand(["permission:set-mode", "auto"], client)).rejects.toMatchObject({
-      code: "external-mutation-denied",
-      command: "permission.set-mode",
-    });
-  });
-
-  it("runCommand with no <mode> argument short-circuits as usage-error (maps to CLI exit 2, dispatcher never reached)", async () => {
-    const run = vi.fn(async () => ({ ok: true as const, data: {} }));
-    const client = createAveClient({ run }, "cli");
-
-    const { runCommand } = await import("../commands.js");
-    const result = await runCommand(["permission:set-mode"], client);
-    expect(result).toEqual({
-      ok: false,
-      error: "usage-error",
-      command: "permission:set-mode",
-      message: "permission:set-mode requires a <mode> argument",
-    });
-    expect(run).not.toHaveBeenCalled();
+    const out = await runCli(["permission", "set-mode", "auto"], { connect: async () => createHttpAppCommandApi(conn) });
+    expect(out).toEqual({ stdout: "", stderr: "permission set-mode: declined in Ave\n", exitCode: 1 });
   });
 });

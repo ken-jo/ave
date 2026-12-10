@@ -45,6 +45,11 @@ export interface AppCommandSpec {
   readonly where?: string;
   /** The native UI action this command mirrors. */
   readonly uiAction?: NativeContextMenuCommand;
+  /**
+   * How long a caller should wait for the answer by default, in seconds, when the command outlives a quick round trip:
+   * an approval card stays up for five minutes, and a sent message answers when its turn ends.
+   */
+  readonly waitSeconds?: number;
 }
 
 const id = (summary: string): AppCommandArg => ({ name: "id", type: "string", required: true, positional: true, summary });
@@ -69,7 +74,7 @@ export const APP_COMMANDS = [
     output: "`{ id, title?, messages: [{ role, text }] }`; tool payloads are omitted.",
   },
   {
-    id: "conversation.send", domain: "conversation", verb: "send", class: "write",
+    id: "conversation.send", domain: "conversation", verb: "send", class: "write", waitSeconds: 1800,
     summary: "Send a message to the active conversation and wait for the turn.",
     args: [{ name: "text", type: "string", required: true, positional: true, rest: true, summary: "The message text." }],
     output: "The finished turn result, or `{ error: \"streaming-active\" }` while another turn runs.",
@@ -111,7 +116,7 @@ export const APP_COMMANDS = [
     summary: "Show the current permission mode.", args: [], output: "`{ mode }`",
   },
   {
-    id: "permission.set-mode", domain: "permission", verb: "set-mode", class: "approval",
+    id: "permission.set-mode", domain: "permission", verb: "set-mode", class: "approval", waitSeconds: 330,
     summary: "Change the permission mode. Ave asks the user with a card; Allow mode cannot be chosen from outside.",
     args: [{ name: "mode", type: "string", required: true, positional: true, summary: "The mode to switch to." }],
     output: "The applied mode.",
