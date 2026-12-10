@@ -10,6 +10,8 @@ import { createLocalApi, type ExternalMutationApprover } from "../local-api.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { PERMISSIONS } from "../../contract/app-contract.js";
+import { computeRoots } from "../../ipc/domains/workspace.js";
+import { projectRootKey } from "../../shared/project-identity.js";
 
 const temporaryDirectories = createTmpDirTracker();
 
@@ -102,6 +104,43 @@ describe("app command runner — reads", () => {
     });
     expect(await api.run({ command: "conversation.show", args: { id: "0f2c1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6" }, origin: "cli" }))
       .toEqual({ ok: false, error: "not-found" });
+  });
+});
+
+describe("app command runner — project and skill reads", () => {
+  it("lists registered roots with the sidebar's label, pin and archive state", async () => {
+    const [defaultRoot] = computeRoots();
+    const key = projectRootKey(defaultRoot.path) as string;
+    const system = { projectLabels: { [key]: "Home base" }, pinnedProjectRoots: [defaultRoot.path], archivedProjectRoots: [] };
+    const api = createLocalApi({ ipc: makeIpc({ settingsService: { get: (name: string) => (name === "system" ? system : undefined) } }), conversationCommandPort });
+    expect(await api.run({ command: "project.list", origin: "cli" })).toEqual({
+      ok: true,
+      data: {
+        defaultRoot: defaultRoot.path,
+        projects: [{ root: defaultRoot.path, isDefault: true, label: "Home base", pinned: true, archived: false }],
+      },
+    });
+  });
+
+  it("lists skills with their source and nothing about plugin generations", async () => {
+    const listCatalogSync = vi.fn(() => [
+      { name: "review", description: "Review a diff", triggers: [] },
+      { name: "deploy", description: "Ship it", triggers: [], pluginOwner: { pluginId: "ops", pluginVersion: "1.0.0", generationId: "g1", localId: "l", fingerprint: "f" } },
+      { name: "docs", description: "Docs", triggers: [], mcpOrigin: { serverId: "wiki", uri: "skill://docs" } },
+    ]);
+    const ipc = makeIpc({
+      skillStore: { listCatalogSync },
+      conversationLoop: { getSessionId: () => "s", getSessionProjectRoot: () => "/work/app" },
+    });
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    const result = await api.run({ command: "plugin.skills", origin: "cli" });
+    expect(result).toEqual({ ok: true, data: { skills: [
+      { name: "review", description: "Review a diff", source: "ave" },
+      { name: "deploy", description: "Ship it", source: "plugin:ops" },
+      { name: "docs", description: "Docs", source: "mcp:wiki" },
+    ] } });
+    expect(listCatalogSync).toHaveBeenCalledWith("/work/app");
+    expect(JSON.stringify(result)).not.toContain("fingerprint");
   });
 });
 

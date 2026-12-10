@@ -394,7 +394,8 @@ function listDirFailure(err: unknown): "permission-denied" | "not-found" | "read
   return "read-failed";
 }
 
-function computeRoots(): WorkspaceRoot[] {
+/** The registered project roots (default first), read without reconciling: `listRoots` may remove stale roots, this never does. */
+export function computeRoots(): WorkspaceRoot[] {
   return withLocalityDecision(() => {
     const defaultRoot = getDefaultWorkspaceRoot();
     const additional = readPermissionSettings().permissions.additionalDirectories;

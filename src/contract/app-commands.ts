@@ -100,6 +100,12 @@ export const APP_COMMANDS = [
   })),
 
   // ── project ──────────────────────────────────────────────────────────────
+  {
+    id: "project.list", domain: "project", verb: "list", class: "read",
+    summary: "List project roots with their label, pin and archive state.",
+    args: [],
+    output: "`{ defaultRoot, projects: [{ root, isDefault, label?, pinned, archived }] }`",
+  },
   ...([
     ["add", "project.add", "Use Add project in Ave. Adding a folder widens what Ave may read, so only you can do it."],
     ["reveal", "project.reveal", "Use Reveal in Finder / Explorer from the project menu in Ave."],
@@ -131,6 +137,11 @@ export const APP_COMMANDS = [
     id: "plugin.enable", domain: "plugin", verb: "enable", class: "app-only",
     summary: "Not available through the API.", args: [], output: "Refused with `change-in-app`.",
     where: "Enable it in Settings › Plugins in Ave; enabling asks you to approve what the plugin may do.",
+  },
+  {
+    id: "plugin.skills", domain: "plugin", verb: "skills", class: "read",
+    summary: "List the skills Ave's own agent can load in the active project.", args: [],
+    output: "`{ skills: [{ name, description, source }] }`; `source` is `ave`, `plugin:<id>` or `mcp:<server>`.",
   },
 
   // ── usage ────────────────────────────────────────────────────────────────

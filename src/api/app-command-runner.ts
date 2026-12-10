@@ -13,6 +13,9 @@ import {
 import { CHANNELS, PERMISSIONS } from "../contract/app-contract.js";
 import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.js";
 import type { IpcDeps } from "../ipc/types.js";
+import type { SkillCatalogEntry } from "../main/skill-store.js";
+import { PermissionSettingsUnreadableError } from "../permissions/permission-settings-store.js";
+import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import type { AgentActionApprovalFailure } from "../permissions/agent-action-approver.js";
 import type { SavedChatHistory } from "../shared/chat-history-types.js";
 import type { ChannelDispatchContext, LocalApiRequest, LocalApiResult } from "./local-api.js";
@@ -94,6 +97,42 @@ function conversationText(history: SavedChatHistory, id: string): AppCommandResu
   return { ok: true, data: { id, ...(history.sessionTitle ? { title: history.sessionTitle } : {}), messages } };
 }
 
+/** Project rows as the sidebar shows them: registered roots plus the user's label, pin and archive preferences. */
+async function listProjects(ipc: IpcDeps): Promise<AppCommandResult> {
+  // Loaded on use: the workspace domain pulls in Electron, and the CLI reaches this module through local-api-server.
+  const { computeRoots } = await import("../ipc/domains/workspace.js");
+  let roots: ReturnType<typeof computeRoots>;
+  try {
+    roots = computeRoots();
+  } catch (error) {
+    if (error instanceof PermissionSettingsUnreadableError) return { ok: false, error: "settings-unreadable" };
+    throw error;
+  }
+  const system = ipc.settingsService.get("system");
+  const labels = system.projectLabels ?? {};
+  const pinned = system.pinnedProjectRoots ?? [];
+  const archived = system.archivedProjectRoots ?? [];
+  const projects = roots.map((root) => {
+    const key = projectRootKey(root.path);
+    const label = key ? labels[key] : undefined;
+    return {
+      root: root.path,
+      isDefault: root.isDefault,
+      ...(label ? { label } : {}),
+      pinned: pinned.some((entry) => projectRootEquals(entry, root.path)),
+      archived: archived.some((entry) => projectRootEquals(entry, root.path)),
+    };
+  });
+  const defaultRoot = roots.find((root) => root.isDefault)?.path;
+  return { ok: true, data: { ...(defaultRoot ? { defaultRoot } : {}), projects } };
+}
+
+function skillSource(skill: SkillCatalogEntry): string {
+  if (skill.pluginOwner) return `plugin:${skill.pluginOwner.pluginId}`;
+  if (skill.mcpOrigin) return `mcp:${skill.mcpOrigin.serverId}`;
+  return "ave";
+}
+
 const ROUTES: Record<RoutedId, Route> = {
   "conversation.list": (args, { channel }) => channel(CHANNELS.chat.sessions, definedEntries({
     limit: args.limit,
@@ -106,9 +145,16 @@ const ROUTES: Record<RoutedId, Route> = {
     return result.ok ? conversationText(result.data as SavedChatHistory, id) : result;
   },
   "conversation.send": (args, { channel }) => channel(CHANNELS.chat.send, { input: args.text }),
+  "project.list": (_args, { ipc }) => listProjects(ipc),
   "permission.mode": (_args, { channel }) => channel(PERMISSIONS.getMode),
   "permission.set-mode": (args, { channel }) => channel(PERMISSIONS.setMode, { mode: args.mode }),
   "plugin.list": (_args, { channel }) => channel(CHANNELS.plugins.cards),
+  // The same catalog and project scope as the Skills tab; ids and fingerprints of plugin generations stay inside.
+  "plugin.skills": async (_args, { ipc }) => {
+    const catalog = ipc.skillStore?.listCatalogSync(ipc.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? [];
+    const skills = catalog.map((skill) => ({ name: skill.name, description: skill.description, source: skillSource(skill) }));
+    return { ok: true, data: { skills } };
+  },
   "usage.summary": (args, { channel }) => channel(CHANNELS.usage.summary, args.days),
   "usage.range": (args, { channel }) => channel(CHANNELS.usage.range, { dateFrom: args.from, dateTo: args.to }),
 };

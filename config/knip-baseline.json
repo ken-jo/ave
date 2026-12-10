@@ -429,11 +429,6 @@
     },
     {
       "type": "types",
-      "file": "src/ipc/domains/workspace.ts",
-      "name": "WorkspaceRoot"
-    },
-    {
-      "type": "types",
       "file": "src/ipc/index.ts",
       "name": "IpcDeps"
     },
