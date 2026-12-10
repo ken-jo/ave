@@ -240,6 +240,8 @@ describe("MessageQueuePanel Send now while a response runs", () => {
     expect(mark).toContainElement(badge);
     expect(badge).toHaveClass("absolute", "right-0", "bottom-0", "size-1.5", "bg-current");
     expect(badge.className).not.toMatch(/-right-|-bottom-/);
+    // Forced colors (Windows high contrast) repaint backgrounds as Canvas; the badge stays visible as CanvasText.
+    expect(badge).toHaveClass("forced-colors:bg-[CanvasText]");
     // No ring repeats a ground colour: the glyph is notched under the badge, so it reads on any row state.
     expect(badge.className).not.toMatch(/(?:^|\s)ring-/);
     expect(glyph).toHaveClass("ave-glyph-notch-br");

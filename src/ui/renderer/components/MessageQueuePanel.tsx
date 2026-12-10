@@ -401,7 +401,8 @@ function MessageQueueRow({
                     <Send className={`size-3 ${running ? "ave-glyph-notch-br" : ""}`} aria-hidden="true" />
                     {running && (
                       <span
-                        className="absolute right-0 bottom-0 size-1.5 bg-current"
+                        // Forced colors replace backgrounds with Canvas, which would erase a bg-current badge: keep it CanvasText.
+                        className="absolute right-0 bottom-0 size-1.5 bg-current forced-colors:bg-[CanvasText]"
                         data-testid="message-queue-row-send-now-stop-badge"
                       />
                     )}
