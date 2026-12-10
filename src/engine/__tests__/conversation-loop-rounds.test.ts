@@ -1698,6 +1698,11 @@ describe("reasoning-only round is not a finished turn", () => {
       const loop = new ConversationLoop(makeBasicConversationLoopDeps({
         disableSessionPersistence: true,
         toolRegistry: probeRegistry(),
+        systemPromptBuilder: {
+          build: () => "system",
+          setActiveRolePrompt: vi.fn(),
+          buildTurnContext: () => "<turn-context>fixture</turn-context>",
+        },
       }));
       (loop as { provider: LLMProvider | null }).provider = provider;
 
@@ -1706,6 +1711,10 @@ describe("reasoning-only round is not a finished turn", () => {
       });
 
       expect(provider.messages).toHaveLength(3);
+      // The first round carries request-only turn context, so the re-prompt row's exclusion from it is exercised.
+      expect(provider.messages[0]?.at(-1)?.meta?.requestOnlyParts).toBeGreaterThan(0);
+      expect(provider.messages[1]?.at(-1)?.meta?.reasoningNudge).toBe(true);
+      expect(provider.messages[1]?.at(-1)?.meta?.requestOnlyParts).toBeUndefined();
       const nudgeRound = genericToModelMessages(provider.messages[1]!, vendor);
       const nextRound = genericToModelMessages(provider.messages[2]!, vendor);
       expect(nextRound.length).toBeGreaterThan(nudgeRound.length);
