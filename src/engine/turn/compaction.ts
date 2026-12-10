@@ -153,9 +153,13 @@ function hasPendingCodexProfileFallback(
 /** Whether the current route's model refuses image input: the predicate the transport applies on send. The turn's tool
  * list, preflight, manual compaction and request estimates all read it, so they see the request the wire sends. */
 export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
+  // Without a selected model there is no route to judge, so nothing is withheld: the verdict is route-bound, never a default.
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
-  if (subscriptionRuntime) return subscriptionModelRefusesImages(subscriptionRuntime);
+  if (subscriptionRuntime) {
+    return subscriptionRuntime.model !== undefined && subscriptionModelRefusesImages(subscriptionRuntime);
+  }
   const budget = contextBudgetForCurrentRuntime(self);
+  if (budget.model.trim().length === 0) return false;
   return !supportsVision(
     self.deps.settingsService.get("llm").provider,
     budget.model,

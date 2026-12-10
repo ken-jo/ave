@@ -544,6 +544,10 @@ describe("ConversationLoop onTurnSummary", () => {
       systemPrompt: "s", messages: withholdToolResultImages(history), toolSchemas: [],
     }).messageTokens);
 
+    // No selected model: no route to judge, so nothing is withheld.
+    const unselected = loopFor("");
+    expect(unselected.rebuildToolSchemas(unselected.resolveToolScope("")).map((schema) => schema.name)).toContain("view_image");
+
     const vision = loopFor("gpt-5.4-mini");
     expect(vision.rebuildToolSchemas(vision.resolveToolScope("")).map((schema) => schema.name)).toContain("view_image");
     expect(vision.projectProviderRequestInput({ systemPrompt: "s", messages: history, toolSchemas: [] }).messageTokens)
