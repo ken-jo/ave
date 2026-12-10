@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { createRequire } from "node:module";
@@ -2570,6 +2570,40 @@ describe("app-control cards on the paired owner page", () => {
     expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
     expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
   }));
+
+  describe("each answer check refuses on its own", () => {
+    let owner = "owner@example.com";
+    let serving = true;
+    const options: PairedWorkOptions = {
+      probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: owner }),
+      ownerIdentityError: (login, evidence) => evidence.ownerLogin === login ? null : "tailnet-owner-identity-mismatch",
+      verifyServeTarget: async () => serving,
+    };
+    const refusals = [
+      ["the owner identity probe", "tailnet-owner-identity-mismatch", async () => { owner = "bob@example.com"; }],
+      ["the serve target check", "work-decision-serve-required", async () => { serving = false; }],
+      ["the share refresh", "requested-output-card-unavailable", async (page: Awaited<ReturnType<typeof appControlPage>>) => { page.sharing.onNextRefresh(async () => false); }],
+      ["the pending re-check", "approval-already-resolved", async (page: Awaited<ReturnType<typeof appControlPage>>, desktop: ApprovalRequest) => {
+        page.sharing.onNextRefresh(async () => { page.desk(desktop, "deny-once"); return true; });
+      }],
+    ] as const;
+
+    beforeEach(() => {
+      owner = "owner@example.com";
+      serving = true;
+    });
+
+    it.each(refusals)("%s", (_check, error, refuse) => withPage(options, async (page) => {
+      const { pending, desktop } = await page.openCard();
+      const { scope, card } = await page.offered();
+      await refuse(page, desktop);
+      const response = await page.post(scope, card.handle, "allow-once");
+      expect(await response.json()).toMatchObject({ ok: false, error });
+      if (page.gate.pendingCount > 0) page.desk(desktop, "deny-once");
+      expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
+      expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
+    }));
+  });
 });
 
 it("posts a real plan binding from the paired snapshot and withholds reviews after revocation", async () => {
