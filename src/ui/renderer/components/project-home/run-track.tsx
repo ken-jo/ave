@@ -45,8 +45,8 @@ export function RunMarkShape({ state }: { state: RunMarkState }) {
   }
 }
 
-function markLabel(mark: RunMark, t: ReturnType<typeof useTranslation>["t"]): string {
-  const when = formatMediumDateTime(mark.at);
+function markLabel(mark: RunMark, t: ReturnType<typeof useTranslation>["t"], locale: string): string {
+  const when = formatMediumDateTime(mark.at, locale);
   if ("run" in mark) return `${when} · ${scheduleRunLabel(mark.run)}`;
   return t(mark.state === "running" ? "projectHome.markRunningAt" : "projectHome.markQueuedAt", { when });
 }
@@ -68,7 +68,7 @@ const HOVER_GRACE_MS = 120;
  * so a refresh that adds a run does not move it.
  */
 export function RunTrack({ marks, summary, testId }: { marks: readonly RunMark[]; summary: string; testId: string }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const keys = marks.map(runMarkKey);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const refs = useRef(new Map<string, HTMLSpanElement>());
@@ -121,7 +121,7 @@ export function RunTrack({ marks, summary, testId }: { marks: readonly RunMark[]
         {empty > 0 ? <span aria-hidden="true" className="h-[24px]" style={{ gridColumn: `span ${empty} / span ${empty}` }} data-empty-slots={empty} /> : null}
         {marks.map((mark, index) => {
           const key = keys[index] as string;
-          const label = markLabel(mark, t);
+          const label = markLabel(mark, t, locale);
           return (
             <Tooltip key={key} open={shown === key} onOpenChange={() => {}}>
               <TooltipTrigger asChild>

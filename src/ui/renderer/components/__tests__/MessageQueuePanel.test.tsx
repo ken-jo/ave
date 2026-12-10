@@ -61,7 +61,7 @@ describe("MessageQueuePanel keyboard navigation", () => {
     expect(send).toHaveAccessibleName("지금 보내기: second queued message");
     expect(send).toHaveAttribute("title", "지금 보내기: second queued message");
     expect(send.querySelector("svg.lucide-send")).toHaveAttribute("aria-hidden", "true");
-    expect(send.querySelector("span")).toHaveClass("@max-[560px]:hidden");
+    expect(send.lastElementChild).toHaveClass("@max-[560px]:hidden");
   });
 
   it("keeps focus on the disclosure when expanding the queue", async () => {
@@ -210,6 +210,53 @@ describe("MessageQueuePanel colour contract", () => {
     fireEvent.click(sendNow);
     expect(onSendNow).not.toHaveBeenCalled();
   });
+
+  // Hover is a cue of its own: a line and the stronger hover surface, since actions are always shown in wide panels.
+  it("draws a visible hover line on an editable row, and none on a delivering one", () => {
+    const { queue, reserve, update } = renderQueuePanel();
+    const claim = reserve(new Set(queue.snapshot().rows.slice(0, 1).map(row => row.id)));
+    act(() => update(() => queue.handOff(claim.requestId, "delivering")));
+    const [locked, pending] = screen.getAllByTestId("message-queue-row");
+    expect(pending).toHaveClass("border", "border-transparent", "hover:border-ui-line", "hover:bg-accent");
+    expect(pending).not.toHaveClass("hover:bg-muted");
+    expect(locked!.className).not.toMatch(/hover:/);
+  });
+});
+
+describe("MessageQueuePanel Send now while a response runs", () => {
+  it("keeps Send as the mark mid-turn and adds a stop badge in its corner, with the stop wording in its name", () => {
+    renderQueuePanel(false, ["queued message"], true);
+    const send = screen.getByTestId("message-queue-row-send-now-button");
+    // Send stays the primary mark in both the labelled and the icon-only form, so the row never shows a bare Stop.
+    expect(send.querySelector("svg.lucide-square")).toBeNull();
+    const mark = within(send).getByTestId("message-queue-row-send-now-mark");
+    expect(send.firstElementChild).toBe(mark);
+    expect(mark).toHaveAttribute("aria-hidden", "true");
+    // The badge sits inside the 14px icon box (no negative offset into the label gap), in both forms.
+    expect(mark).toHaveClass("relative", "size-3.5");
+    const glyph = mark.querySelector("svg.lucide-send");
+    expect(glyph).not.toBeNull();
+    const badge = within(send).getByTestId("message-queue-row-send-now-stop-badge");
+    expect(mark).toContainElement(badge);
+    expect(badge).toHaveClass("absolute", "right-0", "bottom-0", "size-1.5", "bg-current");
+    expect(badge.className).not.toMatch(/-right-|-bottom-/);
+    // Forced colors (Windows high contrast) repaint backgrounds as Canvas; the badge stays visible as CanvasText.
+    expect(badge).toHaveClass("forced-colors:bg-[CanvasText]");
+    // No ring repeats a ground colour: the glyph is notched under the badge, so it reads on any row state.
+    expect(badge.className).not.toMatch(/(?:^|\s)ring-/);
+    expect(glyph).toHaveClass("ave-glyph-notch-br");
+    expect(send).toHaveAccessibleName("지금 보내기 (진행 중인 응답 중지): queued message");
+    expect(send).toHaveAttribute("title", "지금 보내기 (진행 중인 응답 중지): queued message");
+  });
+
+  it("shows Send without the stop badge when idle", () => {
+    renderQueuePanel(false, ["queued message"], false);
+    const send = screen.getByTestId("message-queue-row-send-now-button");
+    expect(within(send).queryByTestId("message-queue-row-send-now-stop-badge")).toBeNull();
+    expect(send.querySelector("svg.lucide-send")).not.toBeNull();
+    expect(send.querySelector("svg.lucide-send")).not.toHaveClass("ave-glyph-notch-br");
+    expect(send).toHaveAccessibleName("지금 보내기: queued message");
+  });
 });
 
 describe("MessageQueuePanel guide reservation", () => {
@@ -342,6 +389,12 @@ describe("MessageQueuePanel row modes and pause", () => {
     const modes = screen.getAllByTestId("message-queue-row-mode");
     expect(modes.map(mode => [mode.getAttribute("data-mode"), mode.textContent])).toEqual([["steer", "반영"], ["queue", "끝난 뒤"]]);
     expect(modes[0]).toHaveAttribute("title", "진행 중인 응답에 반영됩니다.");
+    // Below the narrow threshold the chip yields width to the row text: a glyph shows, and the name stays for assistive tech.
+    for (const mode of modes) {
+      expect(within(mode).getByTestId("message-queue-row-mode-icon")).toHaveClass("hidden", "@max-[360px]:block");
+      expect(within(mode).getByTestId("message-queue-row-mode-icon")).toHaveAttribute("aria-hidden", "true");
+      expect(mode.querySelector("span")).toHaveClass("@max-[360px]:sr-only");
+    }
     expect(screen.queryByTestId("message-queue-paused-notice")).toBeNull();
   });
 

@@ -277,5 +277,5 @@ it("shows only the latest dated metrics in a busy weekly group", () => {
   fireEvent.click(view.getByRole("button", { expanded: false }));
   expect(view.getAllByTestId("routine-run-metrics")).toHaveLength(1);
   expect(view.getByTestId("routine-run-metrics").textContent).toBe("3분 12초 · 4.1k 토큰");
-  expect(view.getByTestId("board-schedule-week-row-brief").textContent).toContain(formatMediumDateTime(latest.firedAt));
+  expect(view.getByTestId("board-schedule-week-row-brief").textContent).toContain(formatMediumDateTime(latest.firedAt, "ko"));
 });

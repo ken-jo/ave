@@ -1,5 +1,6 @@
 // The chat header chip for the schedule items connected to this chat (routine case 15). Every action is the user's own and applies
 // at once; 삭제 is undone from the chip's own notice, not confirmed.
+import { useTranslation } from "../../../../i18n/react.js";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AlarmClock, AlertCircle, CalendarDays, ChevronDown, CircleDot, Pause, Pencil, Play, Trash2, Unlink } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
@@ -107,6 +108,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
   /** Open the schedule panel on this item: 스케줄에서 보기, and 시각·프롬프트 편집 in its popover. */
   onOpenRoutine: (routineId: string) => void;
 }) {
+  const { locale } = useTranslation();
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   // A successful read clears an old error: whatever failed is now shown as it stands.
@@ -222,7 +224,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                   </div>
                   <p className="text-micro text-muted-foreground">
                     {routine.dismissedAt ? t("schedulePanel.runDone") : routine.pausedAt ? t("schedulePanel.nextRunPaused")
-                      : routine.schedule?.at ? t("schedulePanel.chipNext", { when: formatMediumDateTime(routine.schedule.at) })
+                      : routine.schedule?.at ? t("schedulePanel.chipNext", { when: formatMediumDateTime(routine.schedule.at, locale) })
                       : describeSchedule(routine)}
                     {" · "}{t("schedulePanel.chipConnected")}
                   </p>
@@ -287,6 +289,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
   onDismiss: (firedAt: string) => void;
   onReveal: (firedAt: string) => void;
 }) {
+  const { locale } = useTranslation();
   const failure = failed(routine) ? routine.lastFailure : undefined;
   const lastFailure = routine.lastFailure;
   const matchingFailure = last?.status === "failed" && last.firedAt === lastFailure?.firedAt ? lastFailure : undefined;
@@ -301,7 +304,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
     ?? (resultFailure?.kind === "error" ? resultFailure.reason : undefined);
   const needsYou = status === "failed"
     && ((resultFailure !== undefined && routineFailureNeedsYou(resultFailure)) || (last !== undefined && routineRunDisplay(last) === "needs-you"));
-  const label = resultRunningAt ? t("schedulePanel.runningSince", { when: formatMediumDateTime(resultRunningAt) })
+  const label = resultRunningAt ? t("schedulePanel.runningSince", { when: formatMediumDateTime(resultRunningAt, locale) })
     : resultFailure?.kind === "shutdown-timeout" ? t("schedulePanel.lastRunTimedOut")
     : needsYou && failureReason ? t("schedulePanel.lastRunNeedsYou", { reason: reasonText(failureReason) ?? failureReason })
     : status === "failed" ? failureReason
@@ -309,7 +312,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
       : t("schedulePanel.lastRunFailedWithoutReason")
     : last ? scheduleRunLabel(last)
     : status === "skipped" ? routine.lastSkippedReason === "chat-busy" && at
-      ? t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(at) }) : t("schedulePanel.runSkippedMissingPlugins")
+      ? t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(at, locale) }) : t("schedulePanel.runSkippedMissingPlugins")
     : status === "done" ? t("schedulePanel.runDone") : t("schedulePanel.neverRun");
   return (
     <div className="space-y-1 px-2 py-1.5" data-testid="schedule-last-result">
@@ -318,8 +321,8 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
         {status && <ScheduleRunIcon status={needsYou ? "needs-you" : status} />}
         <span>
           {label}
-          {at && status !== "running" && status !== "skipped" && <> · {formatMediumDateTime(at)}</>}
-          {!status && routine.schedule?.at && <> · {t("schedulePanel.firstRun", { when: formatMediumDateTime(routine.schedule.at) })}</>}
+          {at && status !== "running" && status !== "skipped" && <> · {formatMediumDateTime(at, locale)}</>}
+          {!status && routine.schedule?.at && <> · {t("schedulePanel.firstRun", { when: formatMediumDateTime(routine.schedule.at, locale) })}</>}
           {status !== "running" && last?.firedAt === at && <RunMetrics metrics={last?.metrics} />}
         </span>
       </div>
@@ -327,7 +330,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
         <div className="flex items-start gap-1.5 break-words text-micro" data-testid="schedule-previous-failure">
           <ScheduleRunIcon status={routineFailureNeedsYou(previousFailure) ? "needs-you" : "failed"} />
           <span>
-            {t("schedulePanel.previousFailure", { when: formatMediumDateTime(previousFailure.firedAt) })}{" "}
+            {t("schedulePanel.previousFailure", { when: formatMediumDateTime(previousFailure.firedAt, locale) })}{" "}
             {previousFailure.kind === "error" ? reasonText(previousFailure.reason) ?? previousFailure.reason : t("schedulePanel.lastRunTimedOut")}
           </span>
         </div>
@@ -357,6 +360,7 @@ export function ScheduleToolResultLine({ name, input, result, failed, onOpenRout
   failed: boolean;
   onOpenRoutine?: (routineId: string) => void;
 }) {
+  const { locale } = useTranslation();
   if (name !== "routine_schedule" || failed || typeof result !== "string") return null;
   const action = isRecord(input) ? input.action : undefined;
   if (action !== undefined && action !== "add") return null;
@@ -368,7 +372,7 @@ export function ScheduleToolResultLine({ name, input, result, failed, onOpenRout
   const parts = [
     t("schedulePanel.toolLineAdded"),
     ...(value.connectedToThisChat === true ? [t("schedulePanel.chipConnected")] : []),
-    ...(at ? [t("schedulePanel.chipNext", { when: formatMediumDateTime(at) })] : []),
+    ...(at ? [t("schedulePanel.chipNext", { when: formatMediumDateTime(at, locale) })] : []),
   ];
   return (
     <div className="mx-3 my-1 flex min-w-0 items-center gap-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-subtle) px-2 py-1 text-micro text-info">

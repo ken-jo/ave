@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Check, ChevronDown, ChevronRight, ChevronUp, MessageSquarePlus, Pencil, Send, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, CornerDownRight, ListEnd, MessageSquarePlus, Pencil, Send, X } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Input } from "../../../components/ui/input.js";
 import { Kbd } from "../../../components/ui/kbd.js";
@@ -24,6 +24,8 @@ interface MessageQueuePanelProps {
   paused?: boolean;
   running?: boolean;
   notice?: string;
+  /** The live figure of an over-limit draft, drawn beside the notice but outside its live region. */
+  draftCount?: string;
   refusedDrafts?: readonly RefusedConversationDraft[];
   canRestoreDraft?: boolean;
   onRestoreDraft?: (id: number) => void;
@@ -40,7 +42,7 @@ function displayOrder(items: readonly MessageQueueItem[]): readonly MessageQueue
 }
 
 export function MessageQueuePanel({
-  store, onSendNow, onQueueShortcut, heldByApproval, isFocusHeld, onResume, paused, running, notice, refusedDrafts, canRestoreDraft, onRestoreDraft,
+  store, onSendNow, onQueueShortcut, heldByApproval, isFocusHeld, onResume, paused, running, notice, draftCount, refusedDrafts, canRestoreDraft, onRestoreDraft,
 }: MessageQueuePanelProps) {
   const { t } = useTranslation();
   const headerId = useId();
@@ -114,6 +116,7 @@ export function MessageQueuePanel({
       </button>}
       <QueueNotice
         messages={messages}
+        {...(draftCount === undefined ? {} : { count: draftCount })}
         paused={items.length > 0 && paused}
         rowRefused={rowRefused}
         onResume={onResume}
@@ -219,6 +222,7 @@ function MessageQueueRow({
   const selected = !locked && item.selected;
   const editing = !locked && draft !== undefined;
   const modeKey = item.mode === "steer" ? "messageQueuePanel.modeSteer" : "messageQueuePanel.modeQueue";
+  const ModeIcon = item.mode === "steer" ? CornerDownRight : ListEnd;
   const deliveryTitle = sending ? t("messageQueuePanel.handoffInProgressTitle")
     : delivering ? t("messageQueuePanel.handedOffTitle") : t("messageQueuePanel.pausedTitle");
   const sendNowLabel = t(running ? "messageQueuePanel.sendNowRunningAriaLabel" : "messageQueuePanel.sendNowAriaLabel", { text: item.text });
@@ -279,7 +283,7 @@ function MessageQueueRow({
   return (
     <li
       ref={rowRef}
-      className={`group col-span-4 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle)" : locked ? "" : "hover:bg-muted"}`}
+      className={`group col-span-4 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle) hover:border-info" : locked ? "" : "hover:border-ui-line hover:bg-accent"}`}
       data-testid="message-queue-row"
       data-selected={selected ? "true" : "false"}
       aria-label={item.text}
@@ -341,12 +345,14 @@ function MessageQueueRow({
           {item.mode && (
             <Badge
               variant="outline"
-              className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny ${selected ? "border-info" : "border-ui-line"}`}
+              className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny @max-[360px]:px-1 @max-[360px]:py-0.5 ${selected ? "border-info" : "border-ui-line"}`}
               title={t(item.mode === "steer" ? "messageQueuePanel.modeSteerTitle" : "messageQueuePanel.modeQueueTitle")}
               data-testid="message-queue-row-mode"
               data-mode={item.mode}
             >
-              {t(modeKey)}
+              {/* A narrow panel gives the row text the width: the chip keeps its name for assistive tech and shows a glyph. */}
+              <ModeIcon className="hidden size-3 @max-[360px]:block" aria-hidden="true" data-testid="message-queue-row-mode-icon" />
+              <span className="@max-[360px]:sr-only">{t(modeKey)}</span>
             </Badge>
           )}
           <div className="col-start-4 flex flex-col items-end">
@@ -387,7 +393,21 @@ function MessageQueueRow({
                   title={sendNowLabel}
                   data-testid="message-queue-row-send-now-button"
                 >
-                  <Send className="size-3" aria-hidden="true" />
+                  {/* Send is the mark in both forms, so the icon-only button never reads as the composer's Stop right
+                      below it. Mid-turn, Send now stops the running response first: a small stop badge in the corner
+                      says so as a modifier of Send, not as a Stop control of its own. */}
+                  {/* The badge stays inside the 14px icon box, so the label keeps its gap and the icon-only form
+                      matches; the glyph is notched under it rather than ringed, so no ground colour is repeated. */}
+                  <span className="relative inline-flex size-3.5 shrink-0 items-start justify-start" aria-hidden="true" data-testid="message-queue-row-send-now-mark">
+                    <Send className={`size-3 ${running ? "ave-glyph-notch-br" : ""}`} aria-hidden="true" />
+                    {running && (
+                      <span
+                        // Forced colors replace backgrounds with Canvas, which would erase a bg-current badge: keep it CanvasText.
+                        className="absolute right-0 bottom-0 size-1.5 bg-current forced-colors:bg-[CanvasText]"
+                        data-testid="message-queue-row-send-now-stop-badge"
+                      />
+                    )}
+                  </span>
                   <span className="@max-[560px]:hidden">{t("messageQueuePanel.sendNowLabel")}</span>
                 </button>
                 <button

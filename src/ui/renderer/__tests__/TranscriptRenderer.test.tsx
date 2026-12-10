@@ -858,6 +858,21 @@ describe("TranscriptRenderer — action suppression keys off callback presence",
     });
   });
 
+  it("words the send time in the app's UI locale, not the OS locale", () => {
+    // The suite runs with the Korean UI locale (vitest-ambient-intl); the OS locale of the runner must not leak in.
+    withTz("UTC", () => {
+      const { getByTestId } = renderCore(
+        <TranscriptRenderer
+          entries={[{ kind: "user", text: "timed", createdAt: Date.UTC(2026, 0, 2, 4, 26) }]}
+          streaming={false}
+          currentSessionId="s1"
+        />,
+      );
+
+      expect(getByTestId("user-message-time").textContent).toMatch(/오전/);
+    });
+  });
+
   it("shows no time on a message that never recorded one", () => {
     const { queryByTestId } = renderCore(
       <TranscriptRenderer

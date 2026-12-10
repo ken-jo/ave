@@ -80,7 +80,7 @@ describe("computeComposerPlaceholder", () => {
         streaming: false,
         suggestedReplies: DISMISSED,
       }),
-    ).toContain("typing");
+    ).toContain("입력");
   });
 
   it("suggested-replies 가 비어 있으면 기본 placeholder 노출 (macOS 는 Command)", () => {
@@ -91,7 +91,7 @@ describe("computeComposerPlaceholder", () => {
         streaming: false,
         suggestedReplies: EMPTY,
       }),
-    ).toBe("typing, ⌘+V, /");
+    ).toBe("입력, ⌘+V 또는 /");
   });
 
   it("macOS 가 아닌 호스트에서는 붙여넣기 키가 Ctrl", () => {
@@ -103,7 +103,7 @@ describe("computeComposerPlaceholder", () => {
         streaming: false,
         suggestedReplies: EMPTY,
       }),
-    ).toBe("typing, Ctrl+V, /");
+    ).toBe("입력, Ctrl+V 또는 /");
   });
 
   it("플랫폼 브리지가 없으면 (jsdom/Storybook) Command 를 주장하지 않는다", () => {
@@ -114,7 +114,7 @@ describe("computeComposerPlaceholder", () => {
         streaming: false,
         suggestedReplies: EMPTY,
       }),
-    ).toBe("typing, Ctrl+V, /");
+    ).toBe("입력, Ctrl+V 또는 /");
   });
 
   it("streaming + 활성 chip 이 동시에 있으면 추천 UI 가 placeholder 를 숨김", () => {

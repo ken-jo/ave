@@ -1,6 +1,7 @@
 import { AlertCircle, Check, CircleDot, LoaderCircle, SkipForward } from "lucide-react";
+import { useTranslation } from "../../../../i18n/react.js";
 import { Loader } from "../../../../components/ui/loader.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, t } from "../../../../i18n/runtime.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { routineRunDisplay, type RoutineRun, type RoutineRunDisplay } from "../../../../shared/routines-types.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
@@ -8,6 +9,7 @@ import { RunMetrics } from "./RunMetrics.js";
 
 /** A settled run in words, as `routineRunDisplay` reads it: a fire stopped for an approval or an allow rule needs you. */
 export function scheduleRunLabel(run: RoutineRun): string {
+  const locale = getLocale();
   switch (run.status) {
     case "done": return t("schedulePanel.runDone");
     case "failed":
@@ -16,7 +18,7 @@ export function scheduleRunLabel(run: RoutineRun): string {
       ? t("schedulePanel.runFailedWithReason", { reason: reasonText(run.reason) ?? run.reason })
       : t("schedulePanel.runFailed");
     case "skipped":
-      if (run.reason.code === "chat-busy") return t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(run.firedAt) });
+      if (run.reason.code === "chat-busy") return t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(run.firedAt, locale) });
       if (run.reason.code === "plugins-missing") return t("schedulePanel.runSkippedMissingPlugins");
       return t("schedulePanel.runSkipped");
   }
@@ -36,6 +38,7 @@ export function ScheduleRecentRuns({ runs, runningAt, limit, renderAction }: {
   limit: number;
   renderAction?: (run: RoutineRun) => React.ReactNode;
 }) {
+  const { locale } = useTranslation();
   if (runs.length === 0 && !runningAt) return null;
   return (
     <div className="space-y-1">
@@ -44,7 +47,7 @@ export function ScheduleRecentRuns({ runs, runningAt, limit, renderAction }: {
         {runningAt && (
           <li className="flex items-center gap-2">
             <ScheduleRunIcon status="running" />
-            <span>{formatMediumDateTime(runningAt)} · {t("schedulePanel.chipRunning")}</span>
+            <span>{formatMediumDateTime(runningAt, locale)} · {t("schedulePanel.chipRunning")}</span>
           </li>
         )}
         {runs.filter((run) => run.firedAt !== runningAt).slice(0, limit - (runningAt ? 1 : 0)).map((run) => {
@@ -53,7 +56,7 @@ export function ScheduleRecentRuns({ runs, runningAt, limit, renderAction }: {
             <li key={run.firedAt} className="flex items-center gap-2">
               <ScheduleRunIcon status={routineRunDisplay(run)} />
               <span className="min-w-0 flex-1 truncate" title={label}>
-                {formatMediumDateTime(run.firedAt)} · {label}<RunMetrics metrics={run.metrics} />
+                {formatMediumDateTime(run.firedAt, locale)} · {label}<RunMetrics metrics={run.metrics} />
               </span>
               {renderAction?.(run)}
             </li>

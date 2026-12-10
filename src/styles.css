@@ -450,6 +450,13 @@
     transition-timing-function: var(--motion-ease-standard);
   }
 
+  /* A corner badge's notch: the glyph is cut away under its bottom-right corner (badge plus a 1px gap), so the badge
+     stays legible on whatever ground is behind it (row, hover, selection, the button's own hover) without a ring
+     that would have to repeat that ground's colour. A mask reads only alpha; the glyph's own ink is the opaque stop. */
+  .ave-glyph-notch-br {
+    mask-image: conic-gradient(from 90deg at 0.4375rem 0.4375rem, transparent 90deg, currentColor 0);
+  }
+
   /* Press depth: a convex plate that sinks while held and springs back on
      release. The release timing is the base state, so letting go runs
      `--motion-base` (spring on the transform, standard on the shadow and
@@ -1448,9 +1455,17 @@ html[data-glass] body,
 html[data-glass] .ave-glass-clear {
   background-color: transparent;
 }
-/* Keep the wash below the scheme tint. The root must stay clear over live native pages. */
+/* Until the renderer mounts, the empty root matches the splash (bootstrap-splash.ts): clear over the material, as
+ * every glass surface above is by default, and under reduced transparency the splash's opaque ground, so the handoff
+ * shows no change of ground. */
+@media (prefers-reduced-transparency: reduce) {
+  html[data-glass] #root:empty:not([data-ave-native-branch]) {
+    background-color: hsl(var(--background));
+  }
+}
+/* Once content mounts on Windows dark, keep the black wash below the scheme tint, and clear it over live native pages. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
-  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not([data-ave-native-branch]) {
+  html[data-platform="win32"][data-glass][data-shell="dark"] #root:not(:empty):not([data-ave-native-branch]) {
     --glass-wash-ink: 0 0% 0%;
     background-color: hsl(var(--glass-wash-ink) / var(--glass-tint-alpha));
   }
@@ -1476,7 +1491,7 @@ html[data-glass] .ave-glass-tint {
   --signal-dot-ring: 0 0 0 3px hsl(var(--signal-fill) / 0.16);
   color: hsl(var(--foreground));
 }
-html[data-glass] .ave-glass-titlebar,
+html[data-platform="win32"][data-glass] .ave-glass-titlebar,
 html[data-glass] .ave-glass-tint {
   background-color: hsl(var(--surface) / var(--glass-tint-alpha));
 }
@@ -1509,7 +1524,7 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   html[data-glass] .ave-glass-clear {
     background-color: hsl(var(--canvas));
   }
-  html[data-glass] .ave-glass-titlebar,
+  html[data-platform="win32"][data-glass] .ave-glass-titlebar,
   html[data-glass] .ave-glass-tint {
     background-color: hsl(var(--surface));
   }

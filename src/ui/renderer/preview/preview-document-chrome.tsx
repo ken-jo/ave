@@ -109,13 +109,13 @@ const OBSERVATION_STATUS_KEYS: Record<DocumentObservationStatus, string> = {
 };
 
 function ObservationRecency({ ts }: { ts: number }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [, setTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setTick((tick) => tick + 1), 30_000);
     return () => clearInterval(timer);
   }, [ts]);
-  return <time dateTime={new Date(ts).toISOString()} title={new Date(ts).toLocaleTimeString()}
+  return <time dateTime={new Date(ts).toISOString()} title={new Date(ts).toLocaleTimeString(locale)}
     className="ml-auto shrink-0 text-tiny">{formatRelativeSessionTime(ts, t)}</time>;
 }
 

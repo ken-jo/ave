@@ -40,7 +40,7 @@ export function openNewMainWindow(reason: string): void {
 }
 
 function createAndLoadMainWindow(reason: string): void {
-  const win = createWindow({ showBootstrapSplash: false });
+  const win = createWindow();
   if (win && isRendererReloadReady()) {
     void loadMainInterface(win, reason).finally(() => {
       refreshApplicationMenu();

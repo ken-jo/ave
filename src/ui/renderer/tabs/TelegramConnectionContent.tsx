@@ -82,7 +82,7 @@ function sharedConversationIsOpen(snapshot: TelegramConnectionSnapshot): boolean
  * snapshot can reproduce.
  */
 export function TelegramConnectionContent({ api, onCompleted }: TelegramConnectionContentProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [snapshot, setSnapshot] = useState<TelegramConnectionSnapshot | null>(null);
   const editor = useSettingsEditor();
   const [loading, setLoading] = useState(true);
@@ -379,7 +379,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                   </a>
                 </div>
                 <p className="mt-2 text-dense text-muted-foreground">
-                  {t("telegramConnection.expiresAt", { time: formatMediumDateTime(issuedCode.expiresAt) })}
+                  {t("telegramConnection.expiresAt", { time: formatMediumDateTime(issuedCode.expiresAt, locale) })}
                 </p>
               </div>
             ) : null}
@@ -426,7 +426,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
 
             {snapshot.approval !== null ? (
               <p className="text-dense text-muted-foreground" data-testid="telegram-connection-approval">
-                {t("telegramConnection.expiresAt", { time: formatMediumDateTime(snapshot.approval.expiresAt) })}
+                {t("telegramConnection.expiresAt", { time: formatMediumDateTime(snapshot.approval.expiresAt, locale) })}
               </p>
             ) : null}
 

@@ -663,6 +663,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     held: queueHeld,
     paused: queuePaused,
     notice: queueNotice,
+    queueDraftOverLimit,
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,
@@ -690,6 +691,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     isDepartureLocked: chatSubmitBlocked ? undefined : isDepartureLocked,
     onQueueInterrupt,
     interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
+    draftInterceptedOnSubmit: canSubmitApprovalSentence,
     chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
   });
   useLayoutEffect(() => {
@@ -986,6 +988,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
         queueHeld={queueHeld}
         queuePaused={queuePaused}
         queueNotice={queueNotice}
+        queueDraftOverLimit={queueDraftOverLimit}
         refusedDrafts={refusedDrafts}
         canRestoreDraft={canRestoreDraft && !sessionChangePending}
         onRestoreDraft={restoreRefusedDraft}

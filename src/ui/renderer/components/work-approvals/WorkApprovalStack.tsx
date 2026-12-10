@@ -3,6 +3,7 @@ import { WorkflowDecisionCard, workflowDecisionKey } from "../work-board/Workflo
 // item is a real card; the rest are rows. Every action goes through its source's own channel (plan decide-plan, proposal accept/dismiss,
 // the routine panel); this component decides nothing by itself and has no approve shortcut — a decision is always a button press, and a
 // queued plan is expanded into the card before it can be decided. Stage tool approvals that waited for a project use its queue.
+import { useTranslation } from "../../../../i18n/react.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader } from "../../../../components/ui/loader.js";
 import { Segmented } from "../../../../components/ui/segmented.js";
@@ -364,13 +365,14 @@ export function projectLabel(project: Pick<WorkApprovalProject, "projectName" | 
 }
 
 function PlanFacts({ item }: { item: WorkPlanApprovalView }) {
+  const { locale } = useTranslation();
   const rows: Array<{ label: string; value: string }> = [
     {
       label: t("workApprovals.planFactProject"),
       value: item.scope.type === "project" ? item.scope.projectRoot : t("workApprovals.planFactNoProject"),
     },
     { label: t("workApprovals.planFactTools"), value: t("workApprovals.planFactToolsValue") },
-    { label: t("workApprovals.planFactPlannedAt"), value: formatMediumDateTime(item.arrivedAt) },
+    { label: t("workApprovals.planFactPlannedAt"), value: formatMediumDateTime(item.arrivedAt, locale) },
     { label: t("workApprovals.planFactRevisions"), value: t("workApprovals.planFactRevisionsValue", { count: item.revision }) },
   ];
   return (

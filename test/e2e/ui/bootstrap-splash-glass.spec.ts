@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { SPLASH_BRAND, SPLASH_GLASS_TINT_FLOOR } from "../../../src/shared/bootstrap-splash-palette.js";
+import { SPLASH_BRAND } from "../../../src/shared/bootstrap-splash-palette.js";
 import { withPageWindow } from "./renderer-events.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
 
-// The splash's ground and panel as the engine resolves its cascade: preload sets both `data-shell` and `data-glass`, so
-// rules of equal weight are decided by order, which a reading of the rule text cannot show.
-test("the boot splash leaves glass clear at the edge and sets its text on a tinted panel", async () => {
+// The splash's ground as the engine resolves its cascade: preload sets both `data-shell` and `data-glass`, so rules of
+// equal weight are decided by order, which a reading of the rule text cannot show.
+test("the boot splash leaves the whole window bare on glass, with no tint or card under its text, and the app's empty root matches it", async () => {
   const context = await launchSeededElectron({ historyRows: [], settings: buildLlmSettings() });
   try {
     const { app, page } = context;
@@ -36,8 +36,12 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
           glass: document.documentElement.hasAttribute("data-glass"),
           grounds: ["html", "body", ".wrap"].map((selector) => style(selector).backgroundColor),
           panel: style(".panel").backgroundColor,
+          panelRadius: style(".panel").borderRadius,
+          panelShadow: style(".panel").boxShadow,
           version: style(".version").backgroundColor,
           versionOpacity: style(".version").opacity,
+          versionShadow: style(".version").textShadow,
+          logoFilter: style(".logo").filter,
           text: [style(".status").color, style(".version").color],
           name: style(".name").color,
           dot: style(".dot").backgroundColor,
@@ -46,10 +50,6 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
           muted: resolve("color", "hsl(var(--muted-foreground))"),
         };
       });
-      const alpha = (color: string) => {
-        const channels = color.match(/[\d.]+/g)?.map(Number) ?? [];
-        return channels.length === 4 ? channels[3] ?? Number.NaN : 1;
-      };
       const brand = await page.evaluate((hex) => {
         const probe = document.createElement("span");
         probe.style.color = hex;
@@ -65,26 +65,91 @@ test("the boot splash leaves glass clear at the edge and sets its text on a tint
       // The brand follows the app's shell.
       expect([clear.name, clear.dot]).toEqual([brand, brand]);
       if (clear.glass) {
+        // The material shows edge to edge: no tint on the root and no card below it.
         expect(clear.grounds).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
-        // The panel and the version chip stand on the surface tint at no less than the floor the contrast test measures.
-        expect(alpha(clear.panel)).toBeGreaterThanOrEqual(SPLASH_GLASS_TINT_FLOOR - 0.005);
-        expect(clear.version).toBe(clear.panel);
+        expect([clear.panel, clear.panelRadius, clear.panelShadow]).toEqual(["rgba(0, 0, 0, 0)", "0px", "none"]);
+        expect(clear.version).toBe("rgba(0, 0, 0, 0)");
         expect(clear.versionOpacity).toBe("1");
-        // The glass rule outranks the saved-appearance muted rule.
+        expect(clear.versionShadow).toBe("none");
+        expect(clear.logoFilter).toBe("none");
         expect(clear.text).toEqual([clear.foreground, clear.foreground]);
       } else {
         expect(clear.grounds).toEqual([clear.background, clear.background, clear.background]);
         expect(clear.text).toEqual([clear.muted, clear.muted]);
+        expect(clear.logoFilter).toContain("drop-shadow(");
       }
 
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
       const reduced = await read();
-      expect(reduced.grounds).toEqual([reduced.background, reduced.background, reduced.background]);
-      if (reduced.glass) expect([reduced.panel, reduced.version]).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+      // Reduced transparency: an opaque ground across the whole window, still with no card.
+      expect(reduced.grounds).toEqual(reduced.glass
+        ? [reduced.background, "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]
+        : [reduced.background, reduced.background, reduced.background]);
+      expect([reduced.panel, reduced.version]).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
       await cdp.detach();
       // Back to the app, whose preload carries the settings call the next shell needs.
       await withPageWindow(app, page, async (win, url) => { await win.webContents.loadURL(url); }, appUrl);
       await expect.poll(() => page.evaluate(() => typeof window.aveApi?.updateSettings)).toBe("function");
+      await expect.poll(() => page.evaluate(() => document.getElementById("root")?.childElementCount ?? 0)).toBeGreaterThan(0);
+      if (!clear.glass) continue;
+
+      // The handoff: until React mounts, the app document's empty #root must leave the very ground the splash left,
+      // edge to edge, so the window does not change ground between the two. An empty root of the document's own
+      // classes stands in for the one React has filled, on each glass platform's rules, then the live root returns.
+      const appCdp = await page.context().newCDPSession(page);
+      for (const [transparency, splashGround] of [["no-preference", clear.grounds[0]], ["reduce", reduced.grounds[0]]] as const) {
+        await appCdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: transparency }] });
+        for (const platform of ["darwin", "win32"] as const) {
+          const probe = await page.evaluate((emulated) => {
+            const html = document.documentElement;
+            const live = document.getElementById("root");
+            if (!live) throw new Error("Expected the app's #root");
+            const platform = html.getAttribute("data-platform");
+            html.setAttribute("data-platform", emulated);
+            const empty = document.createElement("div");
+            empty.className = live.className;
+            live.removeAttribute("id");
+            // Out of the flow while the stand-in is measured: two full-height roots would overflow into a scrollbar.
+            live.style.setProperty("display", "none");
+            empty.id = "root";
+            live.before(empty);
+            let paint: string, native: string, rect: number[];
+            try {
+              const { left, top, width, height } = empty.getBoundingClientRect();
+              rect = [left, top, width, height];
+              paint = getComputedStyle(empty).backgroundColor;
+              empty.setAttribute("data-ave-native-branch", "");
+              native = getComputedStyle(empty).backgroundColor;
+            } finally {
+              empty.remove();
+              live.style.removeProperty("display");
+              live.id = "root";
+            }
+            try {
+              return {
+                paint,
+                native,
+                rect,
+                viewport: [0, 0, window.innerWidth, window.innerHeight],
+                mounted: getComputedStyle(live).backgroundColor,
+                tint: getComputedStyle(html).getPropertyValue("--glass-tint-alpha").trim(),
+              };
+            } finally {
+              if (platform === null) html.removeAttribute("data-platform");
+              else html.setAttribute("data-platform", platform);
+            }
+          }, platform);
+          const at = `${shell} ${platform} ${transparency}`;
+          expect(probe.paint, `${at}: empty root matches the splash's ground`).toBe(splashGround);
+          expect(probe.rect, `${at}: empty root covers the window`).toEqual(probe.viewport);
+          expect(probe.native, `${at}: a native branch stays clear`).toBe("rgba(0, 0, 0, 0)");
+          // Mounted, the Windows dark wash is unchanged: black at the user's alpha; every other root stays clear.
+          expect(probe.mounted, `${at}: mounted root`).toBe(platform === "win32" && shell === "dark" && transparency === "no-preference"
+            ? `rgba(0, 0, 0, ${probe.tint})`
+            : "rgba(0, 0, 0, 0)");
+        }
+      }
+      await appCdp.detach();
     }
   } finally {
     await teardownSeededElectron(context, { terminate: true });

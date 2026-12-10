@@ -69,7 +69,7 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
 
   const lastSyncedLabel = useMemo(() => {
     if (!stats.lastSyncedAt) return t("generalTab.notYetSynced");
-    return t("generalTab.lastSynced", { time: formatClockTime(stats.lastSyncedAt) });
+    return t("generalTab.lastSynced", { time: formatClockTime(stats.lastSyncedAt, locale) });
   }, [stats.lastSyncedAt, locale, t]);
 
   return (

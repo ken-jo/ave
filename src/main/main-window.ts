@@ -21,12 +21,15 @@ import type { InitialAppearanceResult, InitialGlassState } from "../shared/initi
 import { CHANNELS } from "../contract/app-contract.js";
 import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
+import { normalizeLocale } from "../i18n/index.js";
+import { DEFAULT_SETTINGS } from "../data/settings-defaults.js";
 import { settingsFilePath } from "../data/settings-store.js";
+import { isRecord } from "../shared/is-record.js";
 import { resolveAppIconPath } from "./app-icon.js";
 import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
 import { MAIN_WINDOW_MIN_HEIGHT, MAIN_WINDOW_MIN_WIDTH } from "../shared/shell-geometry.js";
 import { isAppUpdateInstallRequested } from "./app-update-install-intent.js";
-import { BOOTSTRAP_SPLASH_URL, markBootstrapSplashShown } from "./bootstrap-splash.js";
+import { isBootstrapSplashUrl, loadBootstrapSplash } from "./bootstrap-splash.js";
 import { requestNativeChromeRefresh } from "./native-window-coordinator.js";
 import { killTerminalsOwnedBy } from "./terminal/pty-manager.js";
 import { preloadPreferences } from "./preload-bundles.js";
@@ -72,10 +75,16 @@ function readCurrentAppearance() {
   let stored: unknown;
   const path = settingsFilePath(app.getPath("userData"));
   if (existsSync(path)) {
-    try { stored = (JSON.parse(readFileSync(path, "utf8")) as { appearance?: unknown }).appearance; }
-    catch (error) { log.warn({ err: error }, "Could not read initial appearance"); }
+    try {
+      const settings: unknown = JSON.parse(readFileSync(path, "utf8"));
+      if (!isRecord(settings)) throw new TypeError("Invalid settings document");
+      stored = settings.appearance;
+    } catch (error) {
+      log.warn({ err: error }, "Could not read initial appearance");
+      return structuredClone(DEFAULT_SETTINGS.appearance);
+    }
   }
-  return normalizeAppearance(stored);
+  return normalizeAppearance(stored, undefined, app.getPreferredSystemLanguages()[0]);
 }
 
 // Initial glass availability is stable for each document. The native ground also follows live reduced-transparency changes;
@@ -101,7 +110,7 @@ function registerInitialAppearance(): void {
     const frame = event.senderFrame;
     const owned = getMainWindows().some((win) => !win.isDestroyed() && win.webContents === event.sender);
     let result: InitialAppearanceResult;
-    if (!owned || !frame || frame !== event.sender.mainFrame || (!isRendererIndexUrl(frame.url) && frame.url !== BOOTSTRAP_SPLASH_URL)) {
+    if (!owned || !frame || frame !== event.sender.mainFrame || (!isRendererIndexUrl(frame.url) && !isBootstrapSplashUrl(event.sender, frame.url))) {
       result = { ok: false, error: "unauthorized-frame" };
     } else {
       // Outside the try: a main window without a recorded glass state is an internal contract violation, not an unreadable appearance.
@@ -120,12 +129,11 @@ function registerInitialAppearance(): void {
 // Open one main app window. Several may be open at once; the first live one owns the primary conversation (see `app-state.ts`). Returns the window, or
 // `null` for a headless run.
 export function createWindow(
-  options: { showBootstrapSplash?: boolean; headless?: boolean } = {},
+  options: { headless?: boolean } = {},
 ): MainWindow | null {
   // One-shot runs have no desktop surface and must not allocate a renderer.
   if (options.headless) return null;
   registerInitialAppearance();
-  const showBootstrapSplash = options.showBootstrapSplash ?? true;
   const hostPreload = preloadPreferences("preload");
   if (!existsSync(hostPreload.preload)) {
     throw new Error(`[ave] preload.cjs not found at ${hostPreload.preload} — run 'npm run build:preload' first`);
@@ -305,15 +313,15 @@ export function createWindow(
     });
   });
 
-  if (showBootstrapSplash) {
-    // §M-race: bootstrap 동안 splash만 표시. 실 index.html 로드는 main()이 IPC 핸들러 등록 후 수행.
-    markBootstrapSplashShown();
-    void win
-      .loadURL(BOOTSTRAP_SPLASH_URL)
-      .then(() => showMainWindow(win))
-      .catch((err) => log.error({ err }, "splash load failed"));
-  }
   return win;
+}
+
+export async function showStartupSplash(win: MainWindow): Promise<void> {
+  try {
+    await loadBootstrapSplash(win, normalizeLocale(readCurrentAppearance().language));
+  } catch (err) {
+    log.error({ err }, "splash load failed");
+  }
 }
 
 export async function loadMainInterface(win: MainWindow, reason: string) {

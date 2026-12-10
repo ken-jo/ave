@@ -70,8 +70,6 @@ import {
   isValidFontFamilyOverride,
 } from "../shared/appearance-font.js";
 import {
-  DEFAULT_LOCALE,
-  isDefaultVisibleLocale,
   normalizeLocale,
   type Locale,
 } from "../i18n/locale.js";
@@ -2117,8 +2115,7 @@ export class SettingsService {
     let recoveryDirectory: BigIntStats | undefined;
     const missing = () => {
       const defaults = structuredClone(DEFAULT_SETTINGS);
-      const locale = normalizeLocale(systemLocale);
-      defaults.appearance.language = isDefaultVisibleLocale(locale) ? locale : DEFAULT_LOCALE;
+      defaults.appearance.language = normalizeLocale(systemLocale);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       if (managed) {
         this.settingsSource = { bytes: undefined, directory: recoveryDirectory };
@@ -2159,7 +2156,7 @@ export class SettingsService {
       } catch {
         return unreadable(true);
       }
-      const holdsSettings = rawParsed !== null && typeof rawParsed === "object" && !Array.isArray(rawParsed);
+      const holdsSettings = isRecord(rawParsed);
       if (managed && !holdsSettings) return unreadable(true);
       const stored = holdsSettings
         ? rawParsed as Record<string, any>
@@ -2334,7 +2331,7 @@ export class SettingsService {
         migrationWriteBack = true;
       }
 
-      const appearance = normalizeAppearance(parsed.appearance, (field) => log.warn(`Invalid appearance setting: ${field}`));
+      const appearance = normalizeAppearance(parsed.appearance, (field) => log.warn(`Invalid appearance setting: ${field}`), systemLocale);
       if (typeof onDisk?.language === "string" && onDisk.language !== appearance.language) {
         log.warn("replaced an unsupported saved locale with %s", appearance.language);
       }

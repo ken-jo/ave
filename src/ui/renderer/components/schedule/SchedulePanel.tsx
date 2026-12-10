@@ -1,5 +1,6 @@
 // The schedule panel: one project's schedule items as a day, week or month grid. Chips are projected occurrences and past
 // runs from ROUTINES.listOccurrences; clicking an empty slot adds an item there, clicking a chip opens its popover.
+import { useTranslation } from "../../../../i18n/react.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader } from "../../../../components/ui/loader.js";
 import { RunMetrics } from "./RunMetrics.js";
@@ -144,6 +145,7 @@ function templateNoteFor(routine: RoutineRecord, installed: ReadonlySet<string>)
 }
 
 export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onFocusConsumed, now: nowFn }: SchedulePanelProps) {
+  const { locale } = useTranslation();
   const now = useCallback(() => (nowFn ? nowFn() : new Date()), [nowFn]);
   const projectRoot = project?.projectRoot;
   const templates = useInstalledContent().routineTemplates;
@@ -316,7 +318,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const templateScheduleRow = (routine: RoutineRecord) => {
     const { attachmentId } = routine;
     const breakerPaused = routine.pausedBy === "schedule-breaker" ? routine.pausedAt : undefined;
-    const status = breakerPaused ? t("schedulePanel.pausedByScheduleBreaker", { when: formatMediumDateTime(breakerPaused) })
+    const status = breakerPaused ? t("schedulePanel.pausedByScheduleBreaker", { when: formatMediumDateTime(breakerPaused, locale) })
       : routine.templateAttention === "attachment-missing" ? t("workflowSchedule.needsReattachOrDelete")
       : routine.templateAttention === "attachment-unavailable" ? t("workflowSchedule.attachmentUnavailable")
       : routine.templateAttention === "needs-new-version" ? t("workflowSchedule.needsNewVersion")

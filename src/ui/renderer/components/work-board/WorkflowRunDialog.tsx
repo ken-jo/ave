@@ -37,7 +37,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
   onClose: () => void;
   restoreFocus: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [selected, setSelected] = useState<string>();
@@ -251,7 +251,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
               onChange={event => { setInspectedRun(event.target.value || undefined); setSelected(undefined); }}>
               <option value="">{t("workflowTemplates.currentRun")}</option>
               {item.workflowRunPins.filter(entry => entry.runId !== item.runId).map(entry => <option key={entry.runId} value={entry.runId}>
-                {t("workflowTemplates.version", { version: entry.pin.version })} · {new Date(entry.startedAt).toLocaleString()}
+                {t("workflowTemplates.version", { version: entry.pin.version })} · {new Date(entry.startedAt).toLocaleString(locale)}
               </option>)}
             </select>
           </label>
