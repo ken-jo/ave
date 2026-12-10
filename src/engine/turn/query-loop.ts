@@ -40,7 +40,7 @@ import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, typ
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
-import { subscriptionModelRefusesImages, supportsVision, vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
+import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
@@ -227,17 +227,10 @@ export async function queryLoop(
     let cancelledSiblingProposalGuardIncomplete = false;
     // Scope rebuilds must retain activations, excluded rejected tools, and resolved tool-capability denials.
     const toolsWithheld = runtimeContextBudget.toolCall?.supported === false ? runtimeContextBudget.toolCall : undefined;
-    // A route whose model cannot take image input is not offered image-only tools; the same predicate gates images at the wire.
-    const imageOnlyToolsWithheld = apiRound !== undefined
-      ? !supportsVision(llmSettings.provider, model, apiRound.modelCapabilities ?? {})
-      : subscriptionRuntime !== undefined && subscriptionModelRefusesImages(subscriptionRuntime);
-    const rebuildTurnToolSchemas = (): ToolSchema[] => {
-      if (toolsWithheld) return [];
-      const schemas = withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
-      return imageOnlyToolsWithheld
-        ? schemas.filter((schema) => self.deps.toolRegistry.findByName(schema.name)?.requiresImageInput !== true)
-        : schemas;
-    };
+    // self.rebuildToolSchemas already withholds image-only tools from a route that cannot take image input.
+    const rebuildTurnToolSchemas = (): ToolSchema[] => toolsWithheld
+      ? []
+      : withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
     let toolSchemas: ToolSchema[] = rebuildTurnToolSchemas();
     // Where the primary route's model list was read, and what it reported. Each request's
     // recorded address decides whether these apply to it.

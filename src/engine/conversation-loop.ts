@@ -69,7 +69,8 @@ import {
   type WorkspaceRootRevocationResult,
   type SessionProjectContext,
 } from "./turn/session.js";
-import { manualCompact, runPreflightGuard, applyBoundaryToSession, type ManualCompactOptions } from "./turn/compaction.js";
+import { manualCompact, runPreflightGuard, applyBoundaryToSession, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
+import { withholdToolResultImages } from "./llm/vendor-capabilities.js";
 import { GUIDE_MAX_ENTRIES, GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 import { runTurn } from "./turn/run-turn.js";
 import type { A2AAgentCausalContext } from "./a2a-agent-message-envelope.js";
@@ -519,7 +520,9 @@ export class ConversationLoop {
   }
 
   projectProviderRequestInput(input: RequestInputProjectionInput): RequestInputProjection {
-    return estimateRequestInputProjection(input, this.provider ?? undefined);
+    // Count tool-result images as the marker the transport sends on a route that cannot take them.
+    const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(input.messages) : input.messages;
+    return estimateRequestInputProjection({ ...input, messages }, this.provider ?? undefined);
   }
 
   // Append varying turn context only inside a request user message; never persist it.
@@ -985,7 +988,11 @@ export class ConversationLoop {
   }
 
   rebuildToolSchemas(scope: ToolScope): ToolSchema[] {
-    return rebuildToolSchemas(this.deps.toolRegistry, scope);
+    const schemas = rebuildToolSchemas(this.deps.toolRegistry, scope);
+    // A route whose model cannot take image input is not offered image-only tools; its estimates count the same list.
+    return currentRouteRefusesImageInput(this)
+      ? schemas.filter((schema) => this.deps.toolRegistry.findByName(schema.name)?.requiresImageInput !== true)
+      : schemas;
   }
 
   buildToolExposureMetrics(
