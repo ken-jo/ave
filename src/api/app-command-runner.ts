@@ -1,5 +1,6 @@
 // Runs one app-control command from the table in src/contract/app-commands.ts. The table is the allowlist: an id that is not
 // a row is refused, an app-only row is refused with the place in Ave, and every other row has exactly one route below.
+// This is the `XS` → `XA` entry of docs/architecture/permission-decision-tree.md, and the checks run in its order.
 // Channel-backed rows go through the channel dispatcher, so its gesture and approval-card checks stay the only gate for them.
 import {
   APP_COMMAND_CHANGE_IN_APP,
