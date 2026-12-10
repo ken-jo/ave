@@ -236,9 +236,33 @@ describe("MemoryManager file-backed tool_result artifacts", () => {
     await mm.sessions.saveSession(SESSION_ID, loaded!);
 
     const resaved = mm.sessions.loadSession(SESSION_ID)?.[0] as { content?: string } | undefined;
+    expect(resaved?.content).toBe((loaded?.[0] as { content?: string } | undefined)?.content);
     expect(resaved?.content).toContain("[tool_result truncated by host");
     expect(resaved?.content).toContain("compacted artifact result");
     expect(mm.sessions.loadToolResultArtifact(SESSION_ID, "toolu_artifact_1")?.content).toBe(raw);
+  });
+
+  it("round-trips an already-stripped compacted stub byte-identically across resume and re-save", async () => {
+    const original = "r".repeat(2583);
+    await mm.sessions.saveSession(SESSION_ID, [{
+      role: "tool_result" as const,
+      toolUseId: "toolu_stripped_1",
+      toolName: "read_file",
+      content: original,
+      meta: { compactedAt: "2026-05-19T00:00:00.000Z" },
+    }]);
+    const first = mm.sessions.loadSession(SESSION_ID)?.[0] as { content: string };
+    expect(first.content).toBe("[tool_result stripped: tool=read_file, origLen=2583]");
+
+    // Resume: the loaded (already-stubbed) history is saved again, twice.
+    for (let resume = 0; resume < 2; resume++) {
+      const reopened = mm.sessions.loadSession(SESSION_ID);
+      expect(reopened).not.toBeNull();
+      await mm.sessions.saveSession(SESSION_ID, reopened ?? []);
+    }
+    const resaved = mm.sessions.loadSession(SESSION_ID)?.[0] as { content: string; meta?: Record<string, unknown> };
+    expect(resaved.content).toBe(first.content);
+    expect(resaved.meta?.serializedStub).toBe(true);
   });
 
   it("keeps checkpoint artifact content after the main session is compacted away", async () => {

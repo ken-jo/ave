@@ -2350,6 +2350,9 @@ export class SessionRepository {
       }
 
       if (!truncated && compactedAt === undefined) return base;
+      // A stale result already persisted as a stub keeps its bytes: re-stubbing would record the stub's own length as origLen
+      // and change the provider prefix on every resume.
+      if (!truncated && isSerializedStub) return { ...base, meta: { ...meta, serializedStub: true } };
 
       const content = truncated
         ? buildToolResultTruncatedStub(
