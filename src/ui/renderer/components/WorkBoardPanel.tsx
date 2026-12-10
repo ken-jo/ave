@@ -1108,11 +1108,12 @@ function PlanDecisionPanel({ api, item, onDecided }: { api: AveApi; item: WorkIt
   );
 }
 
-const STATUS_LABEL: Record<WorkItemResolved["status_resolved"], string> = {
+/** The detail states the column its card sits in (workBoardStage), so a planned row awaiting review reads 검토, as on the board. */
+const STAGE_LABEL: Record<WorkBoardStage, string> = {
   planned: "columnPlanned",
   in_progress: "columnInProgress",
+  review: "columnReview",
   completed: "columnCompleted",
-  overdue: "overdueBadge",
 };
 
 //
@@ -1451,7 +1452,8 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             </Label>
             <div className="flex flex-wrap items-center justify-between gap-1 text-dense text-muted-foreground">
               <span>
-                {t("workBoard.statusLabel")}: <strong>{t(`workBoard.${STATUS_LABEL[item.status_resolved]}`)}</strong>
+                {t("workBoard.statusLabel")}: <strong>{t(`workBoard.${STAGE_LABEL[workBoardStage(item)]}`)}</strong>
+                {item.status_resolved === "overdue" && <> · <strong>{t("workBoard.overdueBadge")}</strong></>}
               </span>
               <span>
                 {t("workBoard.metaCreated", { date: isoToLocalDate(item.created_at) })} ·{" "}

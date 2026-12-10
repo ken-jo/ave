@@ -179,3 +179,17 @@ describe("work item delete", () => {
     expect(api.removeWorkBoardItem).toHaveBeenCalledExactlyOnceWith(ITEM.id, { revision: ITEM.mutationRevision });
   });
 });
+
+// The detail names the column the card sits in. A planned row whose run left a result to review sits in 검토, not 예정.
+it("states the stage of the column the card sits in", async () => {
+  await loadLocaleMessages("ko");
+  setLocale("ko");
+  const review: WorkItemResolved = { ...ITEM, runId: "run-1", runStatus: "completed", output: "결과" };
+  render(withApprovalSurface(<WorkBoardPanel api={apiFor(review)} />));
+  fireEvent.click(await screen.findByTestId("work-board-card"));
+  fireEvent.click(await screen.findByRole("button", { name: t("workBoard.reviewEditDetails") }));
+  await screen.findByTestId("work-board-detail-title");
+  const status = screen.getByText(t("workBoard.statusLabel"), { exact: false });
+  expect(status.textContent).toContain(t("workBoard.columnReview"));
+  expect(status.textContent).not.toContain(t("workBoard.columnPlanned"));
+});
