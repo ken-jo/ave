@@ -2536,7 +2536,8 @@ export class SettingsService {
           }
           if (recovery?.needsBackup && recovery.bytes) {
             if (!this.settingsRecoverySourceMatches(recovery.bytes)) throw new Error("Settings changed during recovery");
-            const backup = `${this.settingsPath}.corrupt-${randomUUID()}.bak`;
+            // A readable file is held for marketplace content recovery, not because it is damaged.
+            const backup = `${this.settingsPath}.${recovery.source === "readable" ? "recovery" : "corrupt"}-${randomUUID()}.bak`;
             await writeAuthorityFileAtomicAtPath(backup, recovery.bytes, {
               validate: () => {
                 if (isWindows() && !profile?.isHeld()) throw new Error("Recovery directory could not be verified");

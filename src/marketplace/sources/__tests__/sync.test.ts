@@ -250,6 +250,9 @@ describe("SourceSyncer", () => {
     const fourth = repo.commit(files("2.1.0"), "v2.1");
     await syncer.sync("acme");
     expect(snapshotFiles("acme")).toEqual([`${first}.json`, `${third}.json`, `${fourth}.json`].sort());
+    // The kept previous pin is recorded, so a home without a content ledger can account for its snapshot.
+    const state = JSON.parse(readFileSync(join(root, "acme", "state.json"), "utf8")) as Record<string, unknown>;
+    expect({ pinnedCommit: state.pinnedCommit, previousPin: state.previousPin }).toEqual({ pinnedCommit: fourth, previousPin: third });
   });
 
   it("re-proves ancestry from a fresh fetch when the local repository is lost", async () => {
