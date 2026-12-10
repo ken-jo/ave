@@ -83,6 +83,25 @@ describe("manualCompact — /compact deadlock guidance (M3 scenarios)", () => {
     }));
   });
 
+  it("hands compaction a projection without host parts, so the summary never reads host text as the user's", async () => {
+    const history: GenericMessage[] = [
+      { role: "user", content: "question", meta: { hostParts: ["<turn-context>host date</turn-context>"] } },
+      { role: "assistant", content: "answer", meta: { hostParts: ["<progress>host notice</progress>"] } },
+    ];
+    const loop = new ConversationLoop(makeDeps({ memoryManager: makeMemoryManager(history) }));
+    await loop.resetAndResume("abe633f3-a47a-4758-874e-abe9160daf36");
+    loop.provider = { vendor: "claude", async *streamTurn() { yield { type: "message_complete", stopReason: "end_turn" }; } };
+    vi.mocked(compactWithBoundary).mockResolvedValueOnce({ status: CompressionStatus.NOOP, boundary: null,
+      newHistory: history, removedCount: 0, estimatedAfter: 0, truncatedCount: 0 });
+    await loop.manualCompact();
+    const { buildProviderMessages } = vi.mocked(compactWithBoundary).mock.calls[0]?.[0] ?? {};
+    assert(buildProviderMessages);
+    const summaryInput = buildProviderMessages(loop.history.getMessages());
+    expect(summaryInput.map(({ content }) => content)).toEqual(["question", "answer"]);
+    // The request itself still carries them.
+    expect(JSON.stringify(loop.buildProviderMessages(loop.history.getMessages()))).toContain("host notice");
+  });
+
   it("M3-B: a NOOP states the token-based reason: the history already fits in the kept recent context", async () => {
     const small: GenericMessage[] = [
       { role: "user", content: "hi" },

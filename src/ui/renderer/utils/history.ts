@@ -74,7 +74,8 @@ export function historyToEntries(
     fallbackGroupId = null;
     if (m.role === "user") {
       // The host's stored re-prompt is model input, not something the user said; the live stream never showed it either.
-      if (m.reasoningNudge === true) continue;
+      // Host re-prompts the live view never shows: the reasoning nudge and stop-hook feedback.
+      if (m.reasoningNudge === true || m.hostInput === "stop-hook-feedback") continue;
       // Compact-boundary marker — rebuild a CheckpointDivider rather than a normal user bubble so the visual matches what a live
       // structured-compact turn would have rendered.
       if (m.checkpointMeta) {
@@ -132,7 +133,14 @@ export function historyToEntries(
                 ? { subAgentTitle: m.subAgentReport.title }
                 : {}),
             }
-          : {}),
+          // Reload parity with the live frames: delivered guidance carries its delivery badge, and an agent's turn input
+          // its origin badge; neither reads as a plain user bubble.
+          : m.hostInput === "guidance" && m.steering !== true
+            ? { injectHint: "queue" as const }
+            : m.hostInput === "agent-message"
+              ? { origin: "agent-message" }
+              : {}),
+        ...(m.failedTurn === true ? { failedTurn: true as const } : {}),
         ...(m.createdAt !== undefined ? { createdAt: m.createdAt } : {}),
         ...(m.messageId !== undefined ? { messageId: m.messageId } : {}),
         ...(m.steering === true ? { steering: true as const } : {}),

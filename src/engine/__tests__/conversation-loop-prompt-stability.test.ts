@@ -1,4 +1,4 @@
-// Keep the cached prompt stable; varying turn facts belong in request-only content.
+// Keep the cached prompt stable; varying turn facts are written into the turn's user message once and repeated.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
@@ -41,22 +41,10 @@ function makeLoop(provider: LLMProvider): { loop: ConversationLoop; builder: Sys
   return { loop, builder };
 }
 
-function requestOnlyText(row: GenericMessage): string {
-  const n = row.meta?.requestOnlyParts ?? 0;
-  if (n === 0 || row.role !== "user" || typeof row.content === "string") return "";
-  return row.content.slice(-n).map((p) => (p.type === "text" ? p.text : "")).join("\n");
-}
-
-function withoutRequestOnly(row: GenericMessage): GenericMessage {
-  const n = row.meta?.requestOnlyParts ?? 0;
-  if (n === 0 || row.role !== "user" || typeof row.content === "string") return row;
-  const { requestOnlyParts: _n, ...meta } = row.meta!;
-  const own = row.content.slice(0, -n);
-  return {
-    ...row,
-    content: own.length === 1 && own[0]!.type === "text" ? own[0]!.text : own,
-    ...(Object.keys(meta).length > 0 ? { meta } : {}),
-  } as GenericMessage;
+// Host text a request carries after the user's own words (the projection puts it after the row's first part).
+function hostText(row: GenericMessage): string {
+  if (row.role !== "user" || typeof row.content === "string") return "";
+  return row.content.slice(1).map((p) => (p.type === "text" ? p.text : "")).join("\n");
 }
 
 function expectAlternatingUserRows(messages: GenericMessage[]): void {
@@ -83,7 +71,7 @@ describe("system prompt stability across turns", () => {
     expect(provider.requests).toHaveLength(2);
     const [first, second] = provider.requests as [StreamTurnParams, StreamTurnParams];
     expect(Buffer.from(second.systemPrompt, "utf8").equals(Buffer.from(first.systemPrompt, "utf8"))).toBe(true);
-    expect(first.systemPrompt).not.toContain("Time:");
+    expect(first.systemPrompt).not.toContain("Date:");
     expect(first.systemPrompt).not.toContain("note ranked for");
     expect(first.systemPrompt).toContain("<environment>");
   });
@@ -107,13 +95,13 @@ describe("system prompt stability across turns", () => {
     expect(staged.systemPrompt).toBe(first.systemPrompt);
     expect(first.systemPrompt).not.toContain("Release planning");
     expect(first.systemPrompt).not.toContain("overlay-trigger-origin-guidance");
-    expect(requestOnlyText(second.messages.at(-1)!)).toContain("Release planning");
-    expect(requestOnlyText(second.messages.at(-1)!)).not.toContain("overlay-trigger-origin-guidance");
-    expect(requestOnlyText(staged.messages.at(-1)!)).toContain("<overlay-trigger-origin-guidance");
+    expect(hostText(second.messages.at(-1)!)).toContain("Release planning");
+    expect(hostText(second.messages.at(-1)!)).not.toContain("overlay-trigger-origin-guidance");
+    expect(hostText(staged.messages.at(-1)!)).toContain("<overlay-trigger-origin-guidance");
     for (const request of provider.requests) expectAlternatingUserRows(request.messages);
   });
 
-  it("carries the clock, environment and ranked notes as request-only parts of the user message", async () => {
+  it("writes the date and ranked notes into the user message once and repeats them unchanged", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-15T09:30:05Z"));
     const provider = new RecordingProvider();
@@ -127,16 +115,19 @@ describe("system prompt stability across turns", () => {
     const firstUser = first.messages.at(-1)!;
     const secondUser = second.messages.at(-1)!;
     // Turn context belongs inside its user message, never in a separate user row.
-    expect(firstUser.meta?.requestOnlyParts).toBe(1);
-    expect(requestOnlyText(firstUser)).toContain("Time: ");
-    expect(requestOnlyText(firstUser)).toContain("note ranked for: plan the release budget");
-    expect(requestOnlyText(secondUser)).toContain("note ranked for: now draft the changelog");
-    expect(requestOnlyText(firstUser)).toMatch(/Time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} /);
+    expect(hostText(firstUser)).toMatch(/Date: \d{4}-\d{2}-\d{2} \(UTC[+-]\d{2}:\d{2}, /);
+    expect(hostText(firstUser)).not.toMatch(/T\d{2}:\d{2}/);
+    expect(hostText(firstUser)).toContain("note ranked for: plan the release budget");
+    // The next turn sends only what changed: the notes, not the date.
+    expect(hostText(secondUser)).toContain("note ranked for: now draft the changelog");
+    expect(hostText(secondUser)).not.toContain("Date:");
     expectAlternatingUserRows(first.messages);
     expectAlternatingUserRows(second.messages);
 
-    // Request-only text must not enter persisted history or alter its reusable prefix.
-    expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages.map(withoutRequestOnly));
-    expect(loop.history.getMessages().some((m) => m.meta?.requestOnlyParts !== undefined)).toBe(false);
+    // The first request is an exact prefix of the second, turn context included.
+    expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages);
+    const stored = loop.history.getMessages().filter((m) => m.role === "user");
+    expect(stored.map((m) => m.meta?.hostParts?.length)).toEqual([1, 1]);
+    expect(stored[0]!.content).toBe("plan the release budget");
   });
 });

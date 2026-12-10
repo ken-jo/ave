@@ -30,10 +30,11 @@ export interface HistoryAppendProvenance {
 }
 
 /** A host transform that rewrites rows the history already holds, declared by the transform itself, never inferred from the rows.
- * `stale-tool-result-truncation`: a tool result becomes exactly what {@link staleToolResultRewrite} makes of the committed row (its image
- * dropped, its compactedAt stamped); any other change under the same ids is new content.
+ * `image-placeholder`: a tool result becomes exactly what {@link dropToolResultImage} makes of the committed row (its image
+ * dropped, so the wire sends a placeholder); any other change under the same ids is new content. A user row's withheld
+ * image count is a metadata-only patch made in place, never part of this restore.
  * `metadata-only`: only row metadata changes; role, content, tool structure and provenance are as committed. */
-export type DeclaredHistoryTransform = "stale-tool-result-truncation" | "metadata-only";
+export type DeclaredHistoryTransform = "image-placeholder" | "metadata-only";
 
 /** How rows enter: a live append (a model reply, a tool result, injected guidance) or a host transform (restore after compaction,
  * eviction, reload or wire input; a removal), which may declare what kind of rewrite it is. */
@@ -50,6 +51,7 @@ export class ConversationHistory {
   /** Every row id this history has held, with what was committed under it. It survives clear(), so a clear() then restore() of the
    * same rows is not new content; an id is proof of nothing by itself, so a row under a held id is compared with what was committed. */
   private readonly committed = new Map<string, CommittedRow>();
+  private readonly sentMessageIds = new Set<string>();
   private readonly maxMessages: number;
   private userQuoteSessionId: string | undefined;
   private userQuoteEvidence = new WeakMap<GenericMessage, { text: string; bare: string; messageId: string; revoked: boolean }>();
@@ -89,7 +91,7 @@ export class ConversationHistory {
         typeof userText.sessionId !== "string" || !userText.sessionId.trim() || typeof userText.text !== "string")) {
       throw new Error("User quotation evidence requires a native user row, session and original text");
     }
-    const stored = stampMessageId(stampCreatedAt(applyToolResultCap(message)));
+    const stored = stampMessageId(stampCreatedAt(stampImageShown(applyToolResultCap(message))));
     const next = [...this.messages];
     next.splice(index, 0, stored);
     this.commit(next, { via: "append", row: stored, provenance });
@@ -193,6 +195,42 @@ export class ConversationHistory {
     return true;
   }
 
+  /** A request carrying `requestRows` was handed to the provider: the model has seen each held row among them. A row
+   * appended after the request was assembled was not carried, so it is not marked. */
+  noteRequestSent(requestRows: readonly GenericMessage[]): void {
+    const held = new Set(this.messages.flatMap((row) => typeof row.meta?.messageId === "string" ? [row.meta.messageId] : []));
+    for (const row of requestRows) {
+      const id = row.meta?.messageId;
+      if (typeof id === "string" && held.has(id)) this.sentMessageIds.add(id);
+    }
+  }
+
+  /** Retire a host injection of a turn that did not commit: rows a sent request carried stay, marked `failedTurn`, so the
+   * next request still repeats the last one; rows never sent are removed. Reports how many rows changed either way. */
+  retireHostInjection(hostInjectionId: string): { removed: number; marked: number } {
+    const rows = this.messages.filter((message) => message.meta?.hostInjectionId === hostInjectionId);
+    // A failed turn's text never becomes quote evidence, kept or not, exactly as when every such row was removed.
+    this.revokeUserQuoteRows(rows);
+    const sent = rows.filter((row) => typeof row.meta?.messageId === "string" && this.sentMessageIds.has(row.meta.messageId));
+    let marked = 0;
+    for (const row of sent) {
+      if (row.meta?.failedTurn === true) continue;
+      this.updateRowMeta(row, { failedTurn: true });
+      marked += 1;
+    }
+    const unsent = new Set(rows.filter((row) => !sent.includes(row)));
+    if (unsent.size > 0) {
+      this.commit(this.messages.filter((message) => !unsent.has(message)), { via: "transform" });
+    }
+    return { removed: unsent.size, marked };
+  }
+
+  /** Whether a request carrying this row has been handed to the provider. */
+  wasSent(row: GenericMessage): boolean {
+    const id = row.meta?.messageId;
+    return typeof id === "string" && this.sentMessageIds.has(id);
+  }
+
   // Compaction replaces row identities; remove every clone when rolling back an injection.
   removeByHostInjectionId(hostInjectionId: string): number {
     const before = this.messages.length;
@@ -213,6 +251,8 @@ export class ConversationHistory {
   }
 
   clear(): void {
+    // Sent ids outlive clear(): compaction, the image placeholder and restore clear and refill the same rows, and the
+    // model has still seen them.
     this.commit([], { via: "transform" });
   }
 
@@ -293,19 +333,15 @@ export class ConversationHistory {
   }
 }
 
-/** The one host rewrite of a stale tool result: drop its image (eviction) and/or stamp compactedAt (mark-stale, which serializes the
- * result as a stub). Content, call id, tool name and error state are kept. Image eviction and mark-stale both build their rows here, and a
- * restore declared `stale-tool-result-truncation` is accepted only when each changed row is this function applied to what was committed. */
-export function staleToolResultRewrite(
+/** The one host rewrite of a held tool result: drop its image at the turn boundary. Content, call id, tool name, error state and
+ * metadata (including the imageShown mark the wire turns into a placeholder) are kept. A restore declared
+ * `image-placeholder` is accepted only when each changed row is this function applied to what was committed. */
+export function dropToolResultImage(
   row: Extract<GenericMessage, { role: "tool_result" }>,
-  change: { dropImage?: boolean; compactedAt?: string },
+  change: { dropImage?: boolean },
 ): Extract<GenericMessage, { role: "tool_result" }> {
   const { image, ...rest } = row;
-  return {
-    ...rest,
-    ...(change.dropImage || image === undefined ? {} : { image }),
-    ...(change.compactedAt !== undefined ? { meta: { ...(row.meta ?? {}), compactedAt: change.compactedAt } } : {}),
-  };
+  return { ...rest, ...(change.dropImage || image === undefined ? {} : { image }) };
 }
 
 /** Digests of a row with and without its metadata. Row id and creation time are bookkeeping, never content. */
@@ -320,15 +356,10 @@ function rowDigests(row: GenericMessage): { full: string; bare: string } {
 function isDeclaredRewrite(prior: CommittedRow, current: CommittedRow, declared: DeclaredHistoryTransform | undefined): boolean {
   if (prior.full === current.full) return true;
   if (declared === "metadata-only") return prior.bare === current.bare;
-  if (declared === "stale-tool-result-truncation") {
+  if (declared === "image-placeholder") {
     if (prior.row.role !== "tool_result" || current.row.role !== "tool_result") return false;
-    const compactedAt = current.row.meta?.compactedAt;
-    if (compactedAt !== undefined && typeof compactedAt !== "string") return false;
-    // Rebuild what the host rewrite makes of the committed row with the changes the current row shows; only an exact match is exempt.
-    const expected = staleToolResultRewrite(prior.row, {
-      dropImage: current.row.image === undefined,
-      ...(compactedAt !== prior.row.meta?.compactedAt && compactedAt !== undefined ? { compactedAt } : {}),
-    });
+    // Rebuild what the host rewrite makes of the committed row with the change the current row shows; only an exact match is exempt.
+    const expected = dropToolResultImage(prior.row, { dropImage: current.row.image === undefined });
     return rowDigests(expected).full === current.full;
   }
   return false;
@@ -336,6 +367,12 @@ function isDeclaredRewrite(prior: CommittedRow, current: CommittedRow, declared:
 
 interface NormalizeToolPairOptions {
   preserveOpenToolTail?: boolean;
+}
+
+/** Mark a tool result that arrives with an image, so the row still says so after the image is dropped or not reloaded. */
+function stampImageShown(message: GenericMessage): GenericMessage {
+  if (message.role !== "tool_result" || message.image === undefined || message.meta?.imageShown === true) return message;
+  return { ...message, meta: { ...(message.meta ?? {}), imageShown: true } };
 }
 
 /** Stamp missing creation times at append; preserve timestamps already supplied. */

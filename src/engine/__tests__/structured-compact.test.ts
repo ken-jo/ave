@@ -15,7 +15,7 @@ import {
 import type { GenericMessage } from "../llm/types.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { t } from "../../i18n/runtime.js";
-import { estimateMessagesTokens, estimateTokens, markStaleToolResults } from "../auto-compact.js";
+import { estimateMessagesTokens, estimateTokens } from "../auto-compact.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 let originalAveHome: string | undefined;
@@ -900,7 +900,7 @@ describe("renderBoundaryAsPreamble — boundary → ⑧ slot text", () => {
 });
 
 describe("compactWithBoundary — oversize pre-pass measures WIRE cost, not raw", () => {
-  it("does not archive+clip a marked tool_result whose wire form is a short stub", async () => {
+  it("does not archive+clip a legacy stripped tool_result whose wire form is a short stub", async () => {
     // Measure marked results as wire stubs; archiving raw content would destroy the inspection copy.
     const huge = "x".repeat(200_000);
     const raw: GenericMessage[] = [
@@ -910,11 +910,8 @@ describe("compactWithBoundary — oversize pre-pass measures WIRE cost, not raw"
       { role: "user", content: "thanks" },
     ];
 
-    const { messages, result: markResult } = markStaleToolResults(raw, {
-      preserveRecentToolResults: 0,
-      minStubThreshold: 200,
-    });
-    expect(markResult.markedCount).toBe(1);
+    // A legacy stripped row, as sessions saved before in-turn stubbing was removed still hold.
+    const messages = raw.map((m) => (m.role === "tool_result" ? { ...m, meta: { compactedAt: "2026-01-01T00:00:00.000Z" } } : m));
     const marked = messages[2];
     if (marked.role !== "tool_result") throw new Error("expected tool_result");
     expect(marked.meta?.compactedAt).toBeDefined();

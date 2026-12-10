@@ -714,6 +714,8 @@ describe("runPreflightGuard — force-recover hard-cap (#917)", () => {
       { ...userKeyboardTurn() },
     );
     expect(compactWithBoundary).toHaveBeenCalled();
+    // Recovery may summarize every schedule run, so runs alone cannot hold an overflowing conversation up.
+    expect(vi.mocked(compactWithBoundary).mock.calls[0]?.[0]).toMatchObject({ keepRecentScheduleRuns: 0 });
     expect(compactStartedCb2).toHaveBeenCalled();
   });
 });

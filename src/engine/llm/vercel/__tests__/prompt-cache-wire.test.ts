@@ -4,7 +4,7 @@ import { forbidAmbientFetch } from "../../../../__tests__/support/network-fetch-
 import type { LLMVendor } from "../../../../shared/llm-vendor-defaults.js";
 import { VercelUnifiedProvider } from "../adapter.js";
 import type { GenericMessage, StreamTurnParams } from "../../types.js";
-import { appendRequestOnlyText } from "../../../turn/request-only-text.js";
+import { projectHostParts } from "../../../turn/host-parts.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
 
 const TOOLS: NonNullable<StreamTurnParams["tools"]> = [
@@ -16,7 +16,10 @@ const TURN_CONTEXT = "<turn-context>\nTime: 2026-10-15T09:30+09:00\n</turn-conte
 
 const USER: GenericMessage = { role: "user", content: "Open the report." };
 
-const OPENING_ROUND: GenericMessage[] = appendRequestOnlyText([USER], [TURN_CONTEXT]);
+// The turn's user row as stored once its opening round wrote the turn context into it.
+const STAMPED_USER: GenericMessage = { ...USER, meta: { hostParts: [TURN_CONTEXT] } };
+
+const OPENING_ROUND: GenericMessage[] = projectHostParts([STAMPED_USER]);
 
 const TOOL_ROUND: GenericMessage[] = [
   USER,
@@ -72,7 +75,7 @@ describe("prompt-prefix cache breakpoints", () => {
     vi.unstubAllGlobals();
   });
 
-  it("marks the last tool, the system block and the last conversation row on a tool round", async () => {
+  it("marks the last tool, the system block and the two newest messages on a tool round", async () => {
     const body = await sentBody("claude", "claude-haiku-4-5");
     const tools = body.tools as Block[];
     expect(tools.map((t) => t.cache_control)).toEqual([undefined, { type: "ephemeral" }]);
@@ -82,39 +85,38 @@ describe("prompt-prefix cache breakpoints", () => {
 
     const blocks = messageBlocks(body).flat();
     const marked = blocks.filter((b) => b.cache_control !== undefined);
-    expect(marked).toHaveLength(1);
-    expect(marked[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_01" });
-    expect(countBreakpoints(body)).toBe(3);
+    // VS Code's placement: the last block of the tool round's assistant message and of the tool result message.
+    expect(marked).toEqual([
+      expect.objectContaining({ type: "tool_use", id: "toolu_01" }),
+      expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_01" }),
+    ]);
+    expect(countBreakpoints(body)).toBe(4);
   });
 
-  it("carries no turn context on a tool round", async () => {
-    const body = await sentBody("claude", "claude-haiku-4-5");
-    expect(JSON.stringify(body.messages)).not.toContain("<turn-context>");
-  });
-
-  it("puts the turn context inside the user message, after the breakpoint", async () => {
+  it("puts the stored turn context inside the user message and caches it with the row", async () => {
     const body = await sentBody("claude", "claude-haiku-4-5", { messages: OPENING_ROUND });
     expect(roles(body)).toEqual(["user"]);
     const [blocks] = messageBlocks(body) as [Block[]];
     expect(blocks).toHaveLength(2);
-    expect(blocks[0]).toMatchObject({ text: "Open the report.", cache_control: { type: "ephemeral" } });
-    expect(blocks[1]).toMatchObject({ type: "text", text: TURN_CONTEXT });
-    expect(blocks[1]!.cache_control).toBeUndefined();
+    expect(blocks[0]).toMatchObject({ text: "Open the report." });
+    expect(blocks[0]!.cache_control).toBeUndefined();
+    expect(blocks[1]).toMatchObject({ type: "text", text: TURN_CONTEXT, cache_control: { type: "ephemeral" } });
   });
 
-  it("repeats the opening round's cached prefix byte-identical on the next round", async () => {
+  it("repeats the opening round's user message, turn context included, on the next round", async () => {
     const opening = await sentBody("claude", "claude-haiku-4-5", { messages: OPENING_ROUND });
-    const next = await sentBody("claude", "claude-haiku-4-5");
+    const next = await sentBody("claude", "claude-haiku-4-5", {
+      messages: projectHostParts([STAMPED_USER, ...TOOL_ROUND.slice(1)]),
+    });
     const [openingUser] = messageBlocks(opening) as [Block[]];
     const [nextUser] = messageBlocks(next) as [Block[]];
-    // The next round reuses the cached content block without its request-only turn context.
     const strip = ({ cache_control: _c, ...rest }: Block) => rest;
-    expect(strip(nextUser[0]!)).toEqual(strip(openingUser[0]!));
+    expect(nextUser.map(strip)).toEqual(openingUser.map(strip));
     expect(opening.system).toEqual(next.system);
     expect(opening.tools).toEqual(next.tools);
   });
 
-  it("marks the previous round too when one round adds more blocks than the lookback", async () => {
+  it("marks one block per provider message when many tool results share it", async () => {
     const calls = Array.from({ length: 12 }, (_, i) => ({ id: `toolu_${String(i).padStart(2, "0")}`, name: "read_file", input: {} }));
     const body = await sentBody("claude", "claude-haiku-4-5", {
       messages: [
@@ -123,19 +125,28 @@ describe("prompt-prefix cache breakpoints", () => {
         ...calls.map((c) => ({ role: "tool_result" as const, toolUseId: c.id, toolName: "read_file", content: "x" })),
       ],
     });
-    const blocks = messageBlocks(body).flat();
-    const marked = blocks.filter((b) => b.cache_control !== undefined);
-    expect(marked[0]).toMatchObject({ type: "text", text: "Open the report." });
-    expect(marked[1]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_11" });
+    const marked = messageBlocks(body).flat().filter((b) => b.cache_control !== undefined);
+    expect(marked).toEqual([
+      expect.objectContaining({ type: "tool_use", id: "toolu_11" }),
+      expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_11" }),
+    ]);
     expect(countBreakpoints(body)).toBe(4);
   });
 
-  it("adds no extra breakpoint while a round stays inside the lookback", async () => {
-    const body = await sentBody("claude", "claude-haiku-4-5");
-    expect(countBreakpoints(body)).toBe(3);
+  it("never exceeds four breakpoints on a long conversation", async () => {
+    const body = await sentBody("claude", "claude-haiku-4-5", {
+      messages: [
+        ...TOOL_ROUND,
+        { role: "assistant", content: "Read it." },
+        { role: "user", content: "Now summarize." },
+        { role: "assistant", content: "", toolCalls: [{ id: "toolu_02", name: "list_files", input: {} }] },
+        { role: "tool_result", toolUseId: "toolu_02", toolName: "list_files", content: "a b" },
+      ],
+    });
+    expect(countBreakpoints(body)).toBe(4);
   });
 
-  it("marks a plain user turn when no request-only text follows", async () => {
+  it("marks a plain user turn", async () => {
     const body = await sentBody("claude", "claude-haiku-4-5", {
       messages: [{ role: "user", content: "Hello." }],
       tools: undefined,
@@ -144,6 +155,18 @@ describe("prompt-prefix cache breakpoints", () => {
     expect(blocks[blocks.length - 1]).toMatchObject({ text: "Hello.", cache_control: { type: "ephemeral" } });
     expect(body.tools).toBeUndefined();
     expect(countBreakpoints(body)).toBe(2);
+  });
+
+  it("caches trailing schedule runs like any other row, so the next request hits their prefix", async () => {
+    const run = (id: string): GenericMessage => ({ role: "user", content: `<ave-schedule-result>run ${id}</ave-schedule-result>`,
+      meta: { requestOnly: true, scheduleRunId: id } });
+    const body = await sentBody("claude", "claude-haiku-4-5", {
+      messages: [USER, { role: "assistant", content: "Scheduled." }, run("1"), run("2")],
+    });
+    const marked = messageBlocks(body).flat().filter((b) => b.cache_control !== undefined);
+    // The trailing runs merge into one user message; its last block carries the tail mark.
+    expect(marked.at(-1)).toMatchObject({ text: "<ave-schedule-result>run 2</ave-schedule-result>" });
+    expect(countBreakpoints(body)).toBe(4);
   });
 
   it("never puts a breakpoint on a trailing assistant row with reasoning", async () => {
@@ -173,15 +196,14 @@ describe("prompt-prefix cache breakpoints", () => {
   });
 });
 
-describe("request-only text never adds a consecutive user message", () => {
+describe("stored host text never adds a consecutive user message", () => {
   beforeEach(forbidAmbientFetch);
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  const nudgedAfterReply: GenericMessage[] = appendRequestOnlyText(
-    [USER, { role: "assistant", content: "Thinking it over." }],
-    ["Continue."],
+  const nudgedAfterReply: GenericMessage[] = projectHostParts(
+    [USER, { role: "assistant", content: "Thinking it over.", meta: { hostParts: ["Continue."] } }],
   );
 
   it.each([
@@ -189,7 +211,7 @@ describe("request-only text never adds a consecutive user message", () => {
     ["openai", "gpt-4o", undefined],
     ["openai-compatible", "local-model", "https://provider.invalid/v1"],
   ] as const)("%s keeps roles alternating", async (vendor, model, baseUrl) => {
-    for (const messages of [OPENING_ROUND, nudgedAfterReply, appendRequestOnlyText(OPENING_ROUND, ["Continue."])]) {
+    for (const messages of [OPENING_ROUND, nudgedAfterReply, projectHostParts([{ ...USER, meta: { hostParts: [TURN_CONTEXT, "Continue."] } }])]) {
       const body = await sentBody(vendor, model, { messages, tools: undefined }, baseUrl);
       const sent = roles(body).filter((r) => r !== "system" && r !== "developer");
       for (let i = 1; i < sent.length; i++) {

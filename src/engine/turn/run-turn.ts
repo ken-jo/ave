@@ -538,14 +538,14 @@ async function runTurnInSpan(
         })()
       : null;
     if (inputOrigin === "agent-message") {
-      agentMessageInputId = randomUUID();
+      agentMessageInputId = options?.hostInjectionId ?? randomUUID();
     }
     // Show typed resource markers rather than server attachment bodies in the user transcript bubble.
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
       ...(options.userMessageId !== undefined ? { messageId: options.userMessageId } : {}),
-      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId } : {}),
+      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       ...(options.displayText !== undefined
@@ -582,7 +582,7 @@ async function runTurnInSpan(
       ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: input } }
       : undefined);
     if (options?.initialGuidance) {
-      initialGuidanceId = randomUUID();
+      initialGuidanceId = options?.hostInjectionId ?? randomUUID();
       self.history.append({
         role: "user",
         content: options.subAgentReport ? options.initialGuidance : t("be_conversationLoop.guidanceInjectionHeader", {
@@ -590,6 +590,7 @@ async function runTurnInSpan(
         }),
         meta: {
           hostInjectionId: initialGuidanceId,
+          hostInputKind: "guidance",
           withinTurn: true,
           ...(options.initialGuidanceDisplayText !== undefined ? { displayText: options.initialGuidanceDisplayText } : {}),
           ...(options.subAgentReport ? { subAgentReport: options.subAgentReport } : {}),
@@ -601,7 +602,7 @@ async function runTurnInSpan(
     if (influence) {
       influence.onContext = (text) => {
         memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true } });
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
       for (const text of influence.context) influence.onContext(text);
@@ -726,21 +727,23 @@ async function runTurnInSpan(
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);
     result = queryResult;
     await finalizeTurnState(guidanceStepLimitReached || result.stopReason === "round-cap");
-    if (!commitsHostInjectedMessages(result.stopReason) && initialGuidanceId) {
-      self.history.removeByHostInjectionId(initialGuidanceId);
-      initialGuidanceId = null;
+    const committedHostInput = commitsHostInjectedMessages(result.stopReason);
+    // A failed turn keeps the input rows a sent request carried (marked failedTurn) and removes the rest.
+    for (const injectionId of committedHostInput ? [] : [initialGuidanceId, agentMessageInputId]) {
+      if (injectionId) self.history.retireHostInjection(injectionId);
     }
-    if (
-      !commitsHostInjectedMessages(result.stopReason) &&
-      agentMessageInputId
-    ) {
-      self.history.removeByHostInjectionId(agentMessageInputId);
+    // A kept report counts as delivered, committed or not: the model has seen it, so the renderer shows it too.
+    const reportRow = options.initialGuidance
+      ? self.history.getMessages().find((message) => message.meta?.hostInjectionId === initialGuidanceId)
+      : inputOrigin === "agent-message"
+        && (committedHostInput || self.history.getMessages().some((message) => message.meta?.messageId === turnUserMessage.meta.messageId))
+        ? turnUserMessage
+        : undefined;
+    if (!committedHostInput) {
+      initialGuidanceId = null;
       agentMessageInputId = null;
     }
-    if (options.subAgentReport && commitsHostInjectedMessages(result.stopReason)) {
-      const reportRow = options.initialGuidance
-        ? self.history.getMessages().find((message) => message.meta?.hostInjectionId === initialGuidanceId)
-        : inputOrigin === "agent-message" ? turnUserMessage : undefined;
+    if (options.subAgentReport && reportRow) {
       const messageId = reportRow?.meta?.messageId;
       if (messageId) {
         try {
@@ -1062,14 +1065,12 @@ async function runTurnInSpan(
   } finally {
     if (!skillEvidenceCommitted) void skillMemory?.finish(null, false);
     try {
+    // Counts rows removed or newly marked as part of the failed turn; either change needs a flush.
     let removedHostInjectionRows = 0;
-    if (!retainHostInjectedMessages && initialGuidanceId) {
-      removedHostInjectionRows +=
-        self.history.removeByHostInjectionId(initialGuidanceId);
-    }
-    if (!retainHostInjectedMessages && agentMessageInputId) {
-      removedHostInjectionRows +=
-        self.history.removeByHostInjectionId(agentMessageInputId);
+    for (const injectionId of retainHostInjectedMessages ? [] : [initialGuidanceId, agentMessageInputId]) {
+      if (!injectionId) continue;
+      const { removed, marked } = self.history.retireHostInjection(injectionId);
+      removedHostInjectionRows += removed + marked;
     }
     // Flush accepted history after throws; load repairs unpaired calls without synthetic end markers.
     // Record host-exit interruption even when it lands between rounds.

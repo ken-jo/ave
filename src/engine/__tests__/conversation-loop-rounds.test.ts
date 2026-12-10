@@ -1662,7 +1662,7 @@ describe("reasoning-only round is not a finished turn", () => {
       message.role === "user" && message.meta?.reasoningNudge === true);
     expect(nudgeRows).toHaveLength(1);
     expect(nudgeRows[0]?.content).toBe(rePrompt);
-    expect(nudgeRows[0]?.meta?.requestOnlyParts).toBeUndefined();
+    expect(nudgeRows[0]?.meta?.hostParts).toBeUndefined();
     // The re-prompt round sends the stored rows as stored, with no request-only text on the re-prompt row.
     const secondRound = provider.messages[1]!;
     expect(secondRound.at(-2)).toEqual(reasoningRow);
@@ -1704,7 +1704,7 @@ describe("reasoning-only round is not a finished turn", () => {
         systemPromptBuilder: {
           build: () => "system",
           setActiveRolePrompt: vi.fn(),
-          buildTurnContext: () => "<turn-context>fixture</turn-context>",
+          turnContextItems: () => [{ key: "fixture", text: "fixture" }],
         },
       }));
       (loop as { provider: LLMProvider | null }).provider = provider;
@@ -1714,10 +1714,10 @@ describe("reasoning-only round is not a finished turn", () => {
       });
 
       expect(provider.messages).toHaveLength(3);
-      // The first round carries request-only turn context, so the re-prompt row's exclusion from it is exercised.
-      expect(provider.messages[0]?.at(-1)?.meta?.requestOnlyParts).toBeGreaterThan(0);
+      // The first round writes turn context into the user row, so the re-prompt row's exclusion from it is exercised.
+      expect(JSON.stringify(provider.messages[0]?.at(-1)?.content)).toContain("<turn-context>");
       expect(provider.messages[1]?.at(-1)?.meta?.reasoningNudge).toBe(true);
-      expect(provider.messages[1]?.at(-1)?.meta?.requestOnlyParts).toBeUndefined();
+      expect(JSON.stringify(provider.messages[1]?.at(-1)?.content)).not.toContain("<turn-context>");
       const nudgeRound = genericToModelMessages(provider.messages[1]!, vendor);
       const nextRound = genericToModelMessages(provider.messages[2]!, vendor);
       expect(nextRound.length).toBeGreaterThan(nudgeRound.length);
@@ -2142,11 +2142,10 @@ describe("ConversationLoop progress notification", () => {
     expect(trailingUserRows).toBe(1);
     const appended = secondRound.at(-1)!;
     expect(appended.role).toBe("user");
-    // The stored re-prompt comes first; the progress notification follows as its request-only part.
+    // The stored re-prompt comes first; the progress notification is stored after it as host text.
     // Assert instruction order, not an elapsed-seconds value controlled by scheduling.
     const rePrompt = t("be_conversationLoop.reasoningOnlyContinuePrompt");
     expect(appended.meta?.reasoningNudge).toBe(true);
-    expect(appended.meta?.requestOnlyParts).toBe(1);
     const parts = appended.content as Array<{ type: string; text: string }>;
     expect(parts.map((part) => part.type)).toEqual(["text", "text"]);
     expect(parts[0]?.text).toBe(rePrompt);
@@ -2156,8 +2155,10 @@ describe("ConversationLoop progress notification", () => {
     expect(decisions).toContain("progress.nudge");
     expect(decisions).toContain("reasoning_only.continuation");
 
-    expect(JSON.stringify(loop.getHistory().getMessages()))
-      .not.toContain(NUDGE_HEADER);
+    // The notification stays in history on the re-prompt row, so every later request repeats it.
+    const storedRePrompt = loop.getHistory().getMessages().find((message) => message.meta?.reasoningNudge === true);
+    expect(storedRePrompt?.content).toBe(rePrompt);
+    expect(storedRePrompt?.meta?.hostParts).toEqual([expect.stringContaining(NUDGE_HEADER)]);
   });
 
   it("injects nothing when the cadence is 0", async () => {

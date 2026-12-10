@@ -6,12 +6,13 @@ import {
   subscriptionRuntimeDescriptor,
 } from "../../shared/subscription-runtime.js";
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
-import { appendRequestOnlyText } from "./request-only-text.js";
+import { hostContextBaseline, hostPartsPatch, SKILL_MEMORY_KEY, turnContextBaseline } from "./host-parts.js";
+import { renderTurnContext } from "../../prompts/turn-context.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
-import type { GenericMessage, LLMProvider, LLMVendor, MessageMeta, TokenUsage, TokenUsageByModel, ToolCallBlock, ToolSchema } from "../llm/types.js";
+import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -44,7 +45,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
-import { markStaleToolResults, evictAgedToolResultImages, isContextLengthError } from "../auto-compact.js";
+import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { stripSuggestedReplies } from "../suggested-replies.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -102,13 +103,15 @@ export const MAX_STOP_HOOK_CONTINUATIONS = 8;
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
-// Bound per-round fan-out before round limits can intervene, including recursive tool-backed spawns.
-// Stub older results on wire to bound repeated input; preserve two rounds and raw in-memory text.
-const INTRA_TURN_PRESERVE_RECENT_RESULTS = 2 * MAX_TOOL_CALLS_PER_ROUND;
-// Delay stubbing overhead until input reaches half the preflight threshold.
-const MICRO_COMPACT_FLOOR_FACTOR = 0.5;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
 const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
+// Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
+// turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
+// a 200k-token window, platform.claude.com/docs/en/build-with-claude/vision), at the same 0.8 fill as the token preflight.
+const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
+// The bound itself does not depend on compaction: when compaction cannot run or leaves the request at the threshold, the
+// oldest images become the placeholder down to this count, one declared prefix break that leaves room for 10 more.
+const REQUEST_IMAGE_PLACEHOLDER_TARGET = 70;
 
 export async function queryLoop(
   self: LoopContext,
@@ -436,6 +439,9 @@ export async function queryLoop(
     // Re-prompts are stored rows; the count bounds them per turn.
     let reasoningNudgesRun = 0;
     let stopHookContinuationsRun = 0;
+    // Turn context is written for the turn's first request and for rounds that carry new input; never for a host notice.
+    let turnContextWritten = false;
+    let guidanceInjectedThisRound = false;
     // Honor the exact caller-assigned round budget, including values above the default.
     const requestedMaxRounds = bounds?.maxRounds;
     const effectiveMaxRounds =
@@ -460,6 +466,16 @@ export async function queryLoop(
     const rollbackPendingGuidance = (): void => {
       const delivery = pendingGuidanceDelivery;
       if (!delivery) return;
+      // Guidance a sent request carried was seen by the model: it stays, as part of the failed turn, and counts as delivered.
+      if (delivery.rows.some((row) => self.history.wasSent(row.historyMessage))) {
+        for (const row of delivery.rows) {
+          const injectionId = row.historyMessage.meta.hostInjectionId;
+          if (injectionId !== undefined) self.history.retireHostInjection(injectionId);
+        }
+        const delivered = publishCommittedGuidance();
+        void Promise.allSettled((delivered ?? []).map((entry) => Promise.resolve().then(() => entry.onInjected?.())));
+        return;
+      }
       pendingGuidanceDelivery = null;
       for (const row of delivery.rows) {
         const injectionId = row.historyMessage.meta.hostInjectionId;
@@ -497,16 +513,23 @@ export async function queryLoop(
       });
       return delivery.entries;
     };
-    const assembleProviderMessages = (
-      prepare?: (history: GenericMessage[]) => GenericMessage[],
-      assistantPrefill?: string,
-    ): GenericMessage[] => {
-      const history = self.history.getMessages();
-      const messages = self.buildProviderMessages(prepare ? prepare(history) : history, effectiveSessionId);
+    const assembleProviderMessages = (assistantPrefill?: string): GenericMessage[] => {
+      const messages = self.buildProviderMessages(self.history.getMessages(), effectiveSessionId);
       // Prefill is wire-only and must follow every transcript row, including a late schedule result.
       return assistantPrefill === undefined ? messages : [...messages, { role: "assistant", content: assistantPrefill }];
     };
 
+    // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
+    // Copilot's "[Image was previously shown to you.]"), the one host rewrite besides compaction. Images inside this
+    // turn are kept until it ends.
+    {
+      const { messages: withoutImages, dropped } = dropToolResultImages(self.history.getMessages());
+      if (dropped > 0) {
+        self.history.clear();
+        self.history.restore(withoutImages, "image-placeholder");
+        decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
+      }
+    }
     const loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
@@ -610,7 +633,7 @@ export async function queryLoop(
               systemPrompt,
               toolSchemas,
               estimateCurrent: () => self.estimateCurrentRequestProjection({
-                turnContext: self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin),
+                turnContext: self.pendingTurnContext(bounds.memoryQuery ?? "", stagedOrigin),
                 systemPrompt: self.buildSystemPromptForScope(
                   scope,
                   bounds.rolePrompt,
@@ -652,6 +675,7 @@ export async function queryLoop(
             meta: {
               hostInjectionId: randomUUID(),
               withinTurn: true,
+              hostInputKind: "guidance",
               displayText,
               ...(steeringText === undefined ? {} : { steering: true as const }),
               ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : {}),
@@ -660,6 +684,7 @@ export async function queryLoop(
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
           delivery.rows.push({ text: displayText, ...(source ? { source } : {}),
             ...(steeringText === undefined ? {} : { steering: true as const }), historyMessage });
+          guidanceInjectedThisRound = true;
         }
       }
 
@@ -683,8 +708,9 @@ export async function queryLoop(
         );
       }
 
-      // Spend host instructions once outside assembly; preflight may rebuild the request after compaction.
-      // Merge user instructions into one request-only row to preserve role alternation.
+      // Host text for this round is written into history before the first request that carries it, and every later
+      // request repeats it unchanged (see host-parts.ts). It goes on the last row: the turn's own user row on the round
+      // that opens it, else the newest tool result. Writing it is metadata-only, so it is not new content for the turn.
       let progressNudgeText: string | undefined;
       if (continuationPrefillText === undefined && progressNudgeBranch !== null) {
         const elapsedSeconds = Math.round((Date.now() - turnStartedAtMs) / 1000);
@@ -707,28 +733,38 @@ export async function queryLoop(
         toolErrorsAtLastProgressNudge = toolErrorsRun;
         roundIndexAtLastProgressNudge = roundIndex;
       }
-      // Build once so measured and sent assemblies share identical text and current staged origin.
-      // The first build records injected memory use: it happens when the round is assembled for send, before the provider is called.
-      let roundTurnContext: string | undefined;
-      const turnContextForRound = (): string =>
-        (roundTurnContext ??= self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse));
-      // Assembly is pure over history so compaction can rebuild without consuming state.
-      const prepareRoundHistory = (
-        base: GenericMessage[],
-      ): GenericMessage[] => {
-        // Continuations carry no extra user context.
-        if (continuationPrefillText !== undefined) return base;
-        const rows: GenericMessage[] = [...base];
-        const appendedUserText: string[] = [];
-        // Attach turn context only inside user input or guidance, never tool-result rows or a stored re-prompt; attaching it is what records memory use.
+      if (continuationPrefillText === undefined) {
+        // Continuations carry no extra context: their request must end with the assistant prefill.
+        const rows = self.history.getMessages();
         const lastRow = rows[rows.length - 1];
-        if (lastRow?.role === "user" && lastRow.meta?.reasoningNudge !== true) appendedUserText.push(turnContextForRound());
-        if (progressNudgeText !== undefined) appendedUserText.push(progressNudgeText);
+        const baseline = hostContextBaseline(rows);
+        const texts: string[] = [];
+        let emitted: Record<string, string> = {};
+        // Turn context goes with new input: the turn's first request, guidance injected this round, or a row of the user's
+        // own. A reasoning nudge or stop-hook feedback round carries none. Building it with turnMemoryUse is what records memory use.
+        const carriesInput = !turnContextWritten || guidanceInjectedThisRound || (lastRow !== undefined && isUserTurnMessage(lastRow));
+        turnContextWritten = true;
+        guidanceInjectedThisRound = false;
+        if (lastRow?.role === "user" && carriesInput) {
+          const rendered = renderTurnContext(
+            self.turnContextItems(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse),
+            turnContextBaseline(baseline),
+          );
+          if (rendered.text !== undefined) texts.push(rendered.text);
+          emitted = rendered.emitted;
+        }
+        if (progressNudgeText !== undefined) texts.push(progressNudgeText);
+        // Skill memory grows as skills load during the turn; it is written again only when it changed.
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
-        if (skillMemory) appendedUserText.push(skillMemory);
-        return appendRequestOnlyText(rows, appendedUserText);
-      };
-      const assembleRoundMessages = () => assembleProviderMessages(prepareRoundHistory, continuationPrefillText);
+        if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
+          texts.push(skillMemory);
+          emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
+        }
+        const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
+        if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+      }
+      // Assembly is pure over history so compaction can rebuild without consuming state.
+      const assembleRoundMessages = () => assembleProviderMessages(continuationPrefillText);
       const projectRound = (
         messages: GenericMessage[],
         requestSystemPrompt = systemPrompt,
@@ -756,8 +792,11 @@ export async function queryLoop(
         runtimeContextBudget.preflight > 0
       ) {
         const projected = self.lastRoundInputProjection.totalTokens;
-        if (projected >= runtimeContextBudget.preflight) {
-          if (projected < roundCompactArmedAbove) {
+        // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
+        const projectedImages = countRequestImages(messagesForRound);
+        const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;
+        if (projected >= runtimeContextBudget.preflight || imageBound) {
+          if (!imageBound && projected < roundCompactArmedAbove) {
             decide({
               kind: "compact.auto",
               branch: "rearm-hold",
@@ -768,7 +807,7 @@ export async function queryLoop(
               {
                 systemPrompt,
                 toolSchemas,
-                // Both preflight measurements must include request-only instructions, replay, and updated summary context.
+                // Both preflight measurements must include stored host text, replay, and updated summary context.
                 estimateCurrent: () => projectRound(
                   assembleRoundMessages(),
                   self.buildSystemPromptForScope(
@@ -781,12 +820,12 @@ export async function queryLoop(
               abortSignal,
               callbacks,
               // Protect recent tool rounds, not the entire active user turn.
-              { intraTurn: true },
+              { intraTurn: true, ...(projected < runtimeContextBudget.preflight ? { forceReason: "image-count" as const } : {}) },
             );
             decide({
               kind: "compact.auto",
               branch: compacted ? "fired" : "skipped",
-              data: { threshold: runtimeContextBudget.preflight, projected },
+              data: { threshold: runtimeContextBudget.preflight, projected, ...(imageBound ? { images: projectedImages } : {}) },
             });
             if (compacted) {
               systemPrompt = self.buildSystemPromptForScope(
@@ -808,6 +847,15 @@ export async function queryLoop(
             roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
           }
         }
+      }
+      // The image bound holds on every request, whatever the settings, the reviewer, the lock or recovery state allowed
+      // compaction to do above.
+      const requestImages = countRequestImages(messagesForRound);
+      if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
+        const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET);
+        decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
+        messagesForRound = assembleRoundMessages();
+        self.lastRoundInputProjection = projectRound(messagesForRound);
       }
       if (subscriptionRuntime) self.lastRoundProviderInputTokens = 0;
       const toolExposure = self.buildToolExposureMetrics(
@@ -873,12 +921,14 @@ export async function queryLoop(
         content: storedText(stripSuggestedReplies(carryTextAtStreamStart + streamedText), true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
+      // The rows this request carries; a row appended after assembly was not sent with it.
+      const requestRows = messagesForRound;
       const stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,
           model,
           systemPrompt,
-          messages: messagesForRound,
+          messages: requestRows,
           toolSchemas,
           llmSettings: roundLlmSettings,
           abortSignal,
@@ -900,6 +950,7 @@ export async function queryLoop(
             : callbacks?.onTextDelta,
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: () => {
+            self.history.noteRequestSent(requestRows);
             turnModelSettings = requestModelSettings !== undefined && primaryRequestPricing !== undefined
               ? { ...requestModelSettings, pricing: primaryRequestPricing }
               : requestModelSettings;
@@ -1033,8 +1084,8 @@ export async function queryLoop(
             {
               systemPrompt,
               toolSchemas,
+              // This round's host text is already in history.
               estimateCurrent: () => self.estimateCurrentRequestProjection({
-                turnContext: self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin),
                 systemPrompt,
                 toolSchemas,
               }),
@@ -1313,7 +1364,7 @@ export async function queryLoop(
               self.history.append({
                 role: "user",
                 content: t("be_conversationLoop.stopHookFeedback", { reason: feedback }),
-                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback },
+                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback, hostInputKind: "stop-hook-feedback" },
               });
               continue;
             }
@@ -2037,63 +2088,6 @@ export async function queryLoop(
           usage: turnUsage,
           stopReason: "stream-error",
         });
-      }
-
-      // Evict aged images regardless of token pressure; the protect window guarantees they were sent once.
-      {
-        const { messages: afterEvict, result: ie } = evictAgedToolResultImages(
-          self.history.getMessages(),
-          INTRA_TURN_PRESERVE_RECENT_RESULTS,
-        );
-        if (ie.evicted) {
-          self.history.clear();
-          // Evicting aged images rewrites tool results the model already saw, and nothing else.
-          self.history.restore(afterEvict, "stale-tool-result-truncation");
-          if (process.env.NODE_ENV !== "production") {
-            log.info(
-              `image-evict (intra-turn): dropped ${ie.evictedCount} aged image(s), ~${ie.freedChars} base64 chars`,
-            );
-          }
-        }
-      }
-
-      // Gate text stubbing on the current runtime budget, never inactive API-key context settings.
-      const microCompactFloor = Math.floor(
-        runtimeContextBudget.preflight * MICRO_COMPACT_FLOOR_FACTOR,
-      );
-      const microCompactProjected = self.lastRoundInputProjection?.totalTokens ?? 0;
-      if (microCompactFloor > 0 && microCompactProjected < microCompactFloor) {
-        decide({
-          kind: "compact.micro",
-          branch: "floor-hold",
-          data: { floor: microCompactFloor, projected: microCompactProjected },
-        });
-      }
-      if (microCompactFloor > 0 && microCompactProjected >= microCompactFloor) {
-        const { messages: afterMark, result: mr } = markStaleToolResults(
-          self.history.getMessages(),
-          { preserveRecentToolResults: INTRA_TURN_PRESERVE_RECENT_RESULTS },
-        );
-        decide({
-          kind: "compact.micro",
-          branch: mr.marked ? "fired" : "nothing-stale",
-          data: {
-            floor: microCompactFloor,
-            projected: microCompactProjected,
-            marked: mr.markedCount,
-            freedChars: mr.freedCharsOnSerialize,
-          },
-        });
-        if (mr.marked) {
-          self.history.clear();
-          // Stubbing stale tool results rewrites results the model already saw, and nothing else.
-          self.history.restore(afterMark, "stale-tool-result-truncation");
-          if (process.env.NODE_ENV !== "production") {
-            log.info(
-              `mark-stale (intra-turn): marked ${mr.markedCount} tool_results, ~${mr.freedCharsOnSerialize} chars saved on serialize`,
-            );
-          }
-        }
       }
     }
 

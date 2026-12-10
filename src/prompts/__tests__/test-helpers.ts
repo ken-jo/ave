@@ -2,7 +2,8 @@ import { vi } from "vitest";
 
 import type { PromptMemorySource } from "../../memory/memory-manager.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { SystemPromptBuilder } from "../system-prompt-builder.js";
+import { SystemPromptBuilder, type TurnMemoryUse } from "../system-prompt-builder.js";
+import { renderTurnContext } from "../turn-context.js";
 
 export function makePromptMemorySource(
   overrides: Partial<PromptMemorySource> = {},
@@ -24,4 +25,14 @@ export function makeSystemPromptBuilder(): SystemPromptBuilder {
     memoryManager: makePromptMemorySource(),
     toolRegistry: new ToolRegistry(),
   });
+}
+
+/** The full turn-context block a builder renders with no earlier copy in history. */
+export function turnContextText(
+  builder: Pick<SystemPromptBuilder, "turnContextItems">,
+  memoryQuery: string,
+  originSource: string | null,
+  memoryUse?: TurnMemoryUse,
+): string {
+  return renderTurnContext(builder.turnContextItems(memoryQuery, originSource, memoryUse)).text ?? "";
 }

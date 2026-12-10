@@ -17,7 +17,12 @@ import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import type { GenericMessage, LLMProvider, ProviderConfig, StreamTurnParams } from "../llm/types.js";
-import { compactWithBoundary, type CompactRecapReviewer, SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
+import {
+  compactWithBoundary,
+  type CompactRecapReviewer,
+  SCHEDULE_RUNS_KEPT_VERBATIM,
+  SUMMARY_TEMPLATE_HEADERS_V1,
+} from "../structured-compact.js";
 import { systemSubagentModelOptions } from "../system-subagent-route.js";
 import { projectScheduleRunHistory } from "../turn/schedule-run-context.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
@@ -43,61 +48,107 @@ afterEach(async () => {
 });
 
 describe("hidden compaction instance persistence", () => {
-  it("bounds 500 skip records before and after a short-history compaction", async () => {
-    const messages: GenericMessage[] = [{ role: "user", content: "Check the schedule", meta: { createdAt: 501 } }];
-    const records: ScheduleRunRecord[] = Array.from({ length: 500 }, (_, recordedAt) => ({
-      kind: "schedule-run", id: String(recordedAt), title: "Scheduled digest", recordedAt,
-      run: { routineId: "digest", firedAt: new Date(recordedAt).toISOString(), status: "skipped", reason: { code: "plugins-missing" } },
-    }));
-    const buildProviderMessages = (history: GenericMessage[]) => projectScheduleRunHistory(history, records);
-    const review = vi.fn<CompactRecapReviewer["review"]>(async () =>
-      SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nSummary`).join("\n\n"));
-    const compact = (preserveRecentTurns: number) => compactWithBoundary({
-      messages, buildProviderMessages, memoryReviewer: { review },
-      preserveRecentTurns, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1, sessionId: "many-skips",
-    });
-    const { status, newHistory } = await compact(1);
-    expect(status).toBe(CompressionStatus.NOOP);
-    expect(review).not.toHaveBeenCalled();
-    const request = buildProviderMessages(newHistory);
-    expect(estimateMessagesTokens(request)).toBeLessThan(2500);
-    expect(request.flatMap(({ meta }) => meta?.scheduleRunId ?? [])).toEqual(records.slice(-20).map(({ id }) => id));
-    const line = "480 earlier schedule results omitted (see the schedule panel)";
-    expect(request.filter(({ content }) => content === line)).toHaveLength(1);
+  const runs = (from: number, count: number): ScheduleRunRecord[] => Array.from({ length: count }, (_, index) => ({
+    kind: "schedule-run", id: String(from + index), title: "Scheduled digest", recordedAt: from + index,
+    run: { routineId: "digest", firedAt: new Date(from + index).toISOString(), status: "skipped", reason: { code: "plugins-missing" } },
+  }));
+  const summaryReview = () => vi.fn<CompactRecapReviewer["review"]>(async () =>
+    SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nSummary`).join("\n\n"));
+  const runIds = (request: GenericMessage[]) => request.flatMap(({ meta }) => meta?.scheduleRunId ?? []);
 
-    const summarized = await compact(0);
-    expect(summarized.status).toBe(CompressionStatus.SUMMARIZED);
-    const next = buildProviderMessages(summarized.newHistory);
-    expect(next.some(({ meta }) => meta?.scheduleRunId !== undefined)).toBe(false);
-    expect(next.filter(({ content }) => content === line)).toHaveLength(1);
+  it.each([
+    { layout: "runs recorded before the question", records: runs(0, 500),
+      messages: [{ role: "user", content: "Check the schedule", meta: { createdAt: 501 } }] },
+    { layout: "runs recorded after the answer", records: runs(10, 500),
+      messages: [{ role: "user", content: "Set up the digest", meta: { createdAt: 1 } }, { role: "assistant", content: "Done", meta: { createdAt: 2 } }] },
+    { layout: "runs after a prior boundary", records: runs(10, 500),
+      messages: [
+        { role: "user", content: "[earlier summary]", meta: { compactBoundary: true, compactedScheduleRunIds: [], createdAt: 0 } },
+        { role: "user", content: "Check", meta: { createdAt: 1000 } },
+      ] },
+  ] satisfies { layout: string; records: ScheduleRunRecord[]; messages: GenericMessage[] }[])(
+    "summarizes all but the newest runs wherever they sit: $layout", async ({ records, messages }) => {
+      const buildProviderMessages = (history: GenericMessage[]) => projectScheduleRunHistory(history, records);
+      const review = summaryReview();
+      // Append-only: every run is in the request, in recorded order, until compaction covers it.
+      const request = buildProviderMessages(messages);
+      expect(runIds(request)).toEqual(records.map(({ id }) => id));
+
+      // The whole transcript is inside the turn floor, so only the runs can shrink.
+      const summarized = await compactWithBoundary({
+        messages, buildProviderMessages, memoryReviewer: { review },
+        preserveRecentTurns: 5, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1, sessionId: "many-runs",
+      });
+      expect(summarized.status).toBe(CompressionStatus.SUMMARIZED);
+      expect(review).toHaveBeenCalled();
+      const newest = records.slice(-SCHEDULE_RUNS_KEPT_VERBATIM).map(({ id }) => id);
+      const after = buildProviderMessages(summarized.newHistory);
+      expect(runIds(after)).toEqual(newest);
+      // Every older run is covered, including those archived to fit the summary budget.
+      expect(new Set(summarized.newHistory[0]?.meta?.compactedScheduleRunIds))
+        .toEqual(new Set(records.slice(0, -SCHEDULE_RUNS_KEPT_VERBATIM).map(({ id }) => id)));
+      expect(summarized.newHistory.filter(({ meta }) => meta?.compactBoundary)).toHaveLength(1);
+      expect(summarized.newHistory.at(-1)?.content).toBe(messages.at(-1)?.content);
+      expect(estimateMessagesTokens(after)).toBeLessThan(estimateMessagesTokens(request) / 10);
+
+      // Between compactions the request only grows at its end.
+      const more = [...records, ...runs(10_000, 3)];
+      const grown = projectScheduleRunHistory(summarized.newHistory, more);
+      expect(grown.slice(0, after.length)).toEqual(after);
+      expect(runIds(grown).slice(-3)).toEqual(["10000", "10001", "10002"]);
+    });
+
+  it("lets force-recover summarize every run, the newest included", async () => {
+    const records = runs(10, 30);
+    const messages: GenericMessage[] = [{ role: "user", content: "Set up the digest", meta: { createdAt: 1 } }];
+    const buildProviderMessages = (history: GenericMessage[]) => projectScheduleRunHistory(history, records);
+    const base = { messages, buildProviderMessages, preserveRecentTurns: 5, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1 };
+    const kept = await compactWithBoundary({ ...base, memoryReviewer: { review: summaryReview() }, sessionId: "keep" });
+    expect(runIds(buildProviderMessages(kept.newHistory))).toHaveLength(SCHEDULE_RUNS_KEPT_VERBATIM);
+    const recovered = await compactWithBoundary({
+      ...base, memoryReviewer: { review: summaryReview() }, sessionId: "recover", keepRecentScheduleRuns: 0,
+    });
+    expect(recovered.status).toBe(CompressionStatus.SUMMARIZED);
+    expect(runIds(buildProviderMessages(recovered.newHistory))).toEqual([]);
+    expect(recovered.removedCount).toBe(0);
   });
 
-  it("fits escaped failure records into a small preflight and checkpoints the omitted prefix", async () => {
-    const messages: GenericMessage[] = [{ role: "user", content: "Check the schedule", meta: { createdAt: 21 } }];
+  it("summarizes the transcript without host parts and counts only real rows as removed", async () => {
+    const loop = new ConversationLoop(makeConversationLoopDeps());
+    const turn = (index: number): GenericMessage[] => [
+      { role: "user", content: `question ${index}`, meta: { createdAt: index * 10, hostParts: [`<turn-context>host ${index}</turn-context>`] } },
+      { role: "assistant", content: `answer ${index}`, meta: { createdAt: index * 10 + 1, hostParts: [`<progress>notice ${index}</progress>`] } },
+    ];
+    const messages = [1, 2, 3].flatMap(turn);
+    const review = summaryReview();
+    const result = await compactWithBoundary({
+      messages, buildProviderMessages: (rows) => loop.buildProviderMessages(rows, loop.getSessionId(), { hostParts: false }),
+      memoryReviewer: { review }, preserveRecentTurns: 1, preserveRecentTokens: 0, preflightTokens: 8192,
+      compactNum: 1, sessionId: "host-free-summary",
+    });
+    expect(result.status).toBe(CompressionStatus.SUMMARIZED);
+    const prompt = String(requiredFixture(review.mock.calls[0])[1]);
+    expect(prompt).toContain("question 1");
+    expect(prompt).not.toMatch(/host 1|notice 1|turn-context|progress>/);
+    // Two turns were summarized: four real rows, no synthetic host rows.
+    expect(result.removedCount).toBe(4);
+    expect(result.newHistory[0]?.meta?.checkpointMeta?.removedMessages).toBe(4);
+  });
+
+  it("bounds each projected field of long failure records and summarizes them through compaction", async () => {
+    const messages: GenericMessage[] = [{ role: "user", content: "Check the schedule", meta: { createdAt: 31 } }];
     const text = "<section>".repeat(55);
-    const records: ScheduleRunRecord[] = Array.from({ length: 20 }, (_, recordedAt) => ({
+    const records: ScheduleRunRecord[] = Array.from({ length: 30 }, (_, recordedAt) => ({
       kind: "schedule-run", id: String(recordedAt), title: text, recordedAt,
       run: { routineId: "digest", firedAt: new Date(recordedAt).toISOString(), status: "failed", reason: text },
     }));
     const buildProviderMessages = (history: GenericMessage[]) => projectScheduleRunHistory(history, records);
     const review = vi.fn<CompactRecapReviewer["review"]>(async () =>
       SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nSummary`).join("\n\n"));
-    const compact = (preserveRecentTurns: number) => compactWithBoundary({
-      messages, buildProviderMessages, memoryReviewer: { review },
-      preserveRecentTurns, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1, sessionId: "long-failures",
-    });
 
-    expect(estimateMessagesTokens(messages)).toBe(13);
-    const shortHistory = await compact(1);
-    expect(shortHistory.status).toBe(CompressionStatus.NOOP);
-    expect(review).not.toHaveBeenCalled();
-    const request = buildProviderMessages(shortHistory.newHistory);
-    expect(estimateMessagesTokens(request)).toBeLessThan(8192);
+    const request = buildProviderMessages(messages);
     const shown = request.filter(({ meta }) => meta?.scheduleRunId !== undefined);
-    expect(shown.length).toBeGreaterThan(0);
-    expect(shown.length).toBeLessThan(records.length);
-    expect(shown.map(({ meta }) => meta?.scheduleRunId)).toEqual(records.slice(-shown.length).map(({ id }) => id));
-    expect(shown.reduce((total, { content }) => total + JSON.stringify(content).length + 1, 0)).toBeLessThanOrEqual(6_400);
+    expect(shown.map(({ meta }) => meta?.scheduleRunId)).toEqual(records.map(({ id }) => id));
     for (const { content } of shown) {
       const { title, reason } = JSON.parse(requiredFixture(String(content).split("\n")[2]));
       for (const field of [title, reason]) {
@@ -105,16 +156,28 @@ describe("hidden compaction instance persistence", () => {
         expect(text.startsWith(field)).toBe(true);
       }
     }
-    const omitted = records.length - shown.length;
-    const line = `${omitted} earlier schedule results omitted (see the schedule panel)`;
-    expect(request.filter(({ content }) => content === line)).toHaveLength(1);
 
-    const summarized = await compact(0);
+    const summarized = await compactWithBoundary({
+      messages, buildProviderMessages, memoryReviewer: { review },
+      preserveRecentTurns: 1, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1, sessionId: "long-failures",
+    });
     expect(summarized.status).toBe(CompressionStatus.SUMMARIZED);
-    expect(summarized.newHistory[0]?.meta?.omittedScheduleRunsThrough).toBe(records[omitted - 1]?.id);
+    const covered = new Set(summarized.newHistory[0]?.meta?.compactedScheduleRunIds);
     const next = buildProviderMessages(summarized.newHistory);
-    expect(next.some(({ meta }) => meta?.scheduleRunId !== undefined)).toBe(false);
-    expect(next.filter(({ content }) => content === line)).toHaveLength(1);
+    expect(next.flatMap(({ meta }) => meta?.scheduleRunId ?? []).some((id) => covered.has(id))).toBe(false);
+    expect(estimateMessagesTokens(next)).toBeLessThan(estimateMessagesTokens(request));
+  });
+
+  it("still honours the omitted-run cutoff a compaction boundary saved under the former rolling window", () => {
+    const records: ScheduleRunRecord[] = Array.from({ length: 5 }, (_, recordedAt) => ({
+      kind: "schedule-run", id: String(recordedAt), title: "Digest", recordedAt,
+      run: { routineId: "digest", firedAt: new Date(recordedAt).toISOString(), status: "done" },
+    }));
+    const boundary: GenericMessage = { role: "user", content: "[summary]",
+      meta: { compactBoundary: true, compactedScheduleRunIds: ["3"], omittedScheduleRunsThrough: "1", createdAt: 10 } };
+    const ids = projectScheduleRunHistory([boundary, { role: "user", content: "next", meta: { createdAt: 20 } }], records)
+      .flatMap(({ meta }) => meta?.scheduleRunId ?? []);
+    expect(ids).toEqual(["2", "4"]);
   });
 
   it("keeps unsupplied records when the clock moves backward between appends", async () => {
