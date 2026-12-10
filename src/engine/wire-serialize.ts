@@ -1,5 +1,5 @@
 import type { GenericMessage } from "./llm/types.js";
-import { buildToolResultStrippedStub, buildToolResultTruncatedStub } from "../shared/tool-result-stub.js";
+import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
 import type { ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import type { ToolResultArtifactUnavailableInfo } from "../shared/tool-result-stub.js";
 
@@ -57,7 +57,10 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
         ? buildToolResultTruncatedStubForWire(
           msg.toolUseId, msg.toolName, msg.meta.truncated, msg.content, msg.meta.outputArtifact, msg.meta.artifactUnavailable, msg.meta.outputArtifactUnavailable,
         )
-        : buildToolResultStrippedStub(msg.toolName, msg.content.length);
+        : isToolResultStrippedStub(msg.content)
+          // An exact stub (e.g. restored from disk, where restore drops serializedStub) already carries the original length.
+          ? msg.content
+          : buildToolResultStrippedStub(msg.toolName, msg.content.length);
       out.push({
         role: "tool_result",
         toolUseId: msg.toolUseId,
