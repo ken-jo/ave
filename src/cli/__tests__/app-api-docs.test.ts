@@ -1,13 +1,16 @@
 // `ave guide` and `ave skills` print the docs shipped with Ave; they need no running app.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { APP_API_DOCS_DIR, generateAppApiDocs } from "../../../scripts/lib/app-api-docs.js";
 import { APP_API_DOC_TOPICS, APP_COMMANDS } from "../../contract/app-commands.js";
 import { appApiDocsRoot } from "../app-api-docs.js";
 import { CLI_DOC_COMMANDS, CLI_EXIT_OK, CLI_EXIT_REFUSED, CLI_EXIT_USAGE, cliHelp, runCli } from "../commands.js";
 
 const ROOT = resolve(import.meta.dirname, "../../../resources/app-api");
-const file = (path: string): string => readFileSync(join(ROOT, path), "utf8").replace(/\r\n/g, "\n");
+// The committed docs equal the generated ones (test/scripts/app-api-docs.test.ts), so the CLI must print exactly these.
+const GENERATED = new Map(generateAppApiDocs().map((doc) => [doc.path, doc.text]));
+const file = (path: string): string | undefined => GENERATED.get(`${APP_API_DOCS_DIR}/${path}`);
 
 async function cli(argv: string[], docsRoot = ROOT) {
   const connect = vi.fn(async () => null);
@@ -31,7 +34,7 @@ describe("ave guide and ave skills", () => {
     const lines = result.stdout.trimEnd().split("\n");
     expect(lines[0]).toMatch(/^NAME\s+DESCRIPTION$/);
     expect(lines.slice(1).map((line) => line.split(/\s{2,}/))).toEqual(APP_API_DOC_TOPICS.map((topic) => {
-      const front = /^---\nname: (.*)\ndescription: (.*)\n---\n/.exec(file(`skills/${topic.name}.md`));
+      const front = /^---\nname: (.*)\ndescription: (.*)\n---\n/.exec(file(`skills/${topic.name}.md`) ?? "");
       return [front?.[1], front?.[2]];
     }));
   });

@@ -43,7 +43,7 @@ export const PREFER_READS =
 
 const NOT_AVAILABLE_HEADING = "## Not available through the API — ask the user to do it in Ave";
 
-export function topicRows(topic: AppApiDocTopic): readonly AppCommandSpec[] {
+function topicRows(topic: AppApiDocTopic): readonly AppCommandSpec[] {
   return ROWS.filter((spec) => topic.domains.includes(spec.domain));
 }
 
