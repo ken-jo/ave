@@ -662,9 +662,9 @@ test(PICKER_CASES[kase], async ({ mainWindow: page }, testInfo) => {
     const started = Date.now();
     await page.mouse.click(x, y);
     if (kase === "doubleClick") {
-      await page.waitForTimeout(80);
-      // The first click's chat already holds focus, so the second click goes through the hold rather than past it.
-      expect(await focusIsInNewComposer(), "the new composer is focused before the second click").toBe(true);
+      // Wait until the first click's chat holds focus, so the second click goes through the hold rather than past it.
+      // The page clock below still proves the second press lands inside the hold window.
+      await expect.poll(focusIsInNewComposer, { intervals: [10], message: "the new composer is focused before the second click" }).toBe(true);
       // A double-click's second press: one press, counted as the second of the pair.
       await page.mouse.down({ clickCount: 2 });
       await page.mouse.up({ clickCount: 2 });
