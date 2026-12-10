@@ -79,3 +79,35 @@ it("does not hand the report tool to an attended stage", async () => {
     await h.cleanup();
   }
 });
+
+it("keeps the reported failure when the report interrupts the child, and across a restart", async () => {
+  const h = await stageRunHarness({ observeRunWork: true });
+  await h.runThenEnd(async () => {
+    const version = await h.confirm([autoStageOf("a", { envelope: emptyStageEnvelope() })]);
+    const { source } = await h.attach(version);
+    if (source.kind !== "schedule-attachment") throw new Error("Expected a schedule source");
+    const started = await h.engine.startScheduledTemplate(source, "Scheduled work");
+    if (!started.ok) throw new Error(started.code);
+    const id = started.itemId;
+    const [child] = await h.untilLive(1, id);
+    // The harness's default interrupt ends the child as interrupted, as the real runner does.
+    expect(await child.input.stageFailureTool?.execute({ what: "The service is down" }, {} as never)).toMatchObject({ isError: false });
+    expect(child.ended).toBe(true);
+    expect(h.interrupts).toContain(child.sessionId);
+    await h.drainRunWork();
+    const expectReported = async () => {
+      const item = await h.item(id);
+      if (!item.record) throw new Error("Expected the saved run record");
+      expect(item.stageRuns[0]).toMatchObject({ status: "failed", failure: "reported", reportedFailure: { what: "The service is down" } });
+      expect(await h.engine.readScheduledOutcome(item.record)).toBe("failed");
+      expect(await h.engine.projectTemplateRuns([item])).toMatchObject([{
+        templateRunState: "awaiting_retry", reportedFailure: { stageId: "a", what: "The service is down" },
+      }]);
+      expect(h.events.filter(event => event.reasonCode === "stage-retry-needed")).toHaveLength(1);
+    };
+    await expectReported();
+    await expect(started.result).resolves.toMatchObject({ status: "awaiting_approval", reasonCode: "stage-failed" });
+    await h.makeEngine().adoptParkedTemplateRuns();
+    await expectReported();
+  });
+});

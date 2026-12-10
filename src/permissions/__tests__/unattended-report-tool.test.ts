@@ -85,6 +85,19 @@ describe("the host run-failure report tool in the unattended lane", () => {
   });
 });
 
+describe("the bound stage copy", () => {
+  it("refuses input the run file would refuse, without recording it", async () => {
+    const reports: unknown[] = [];
+    const tool = createStageReportFailureTool(report => { reports.push(report); return true; });
+    for (const input of [{ what: "bad\0byte" }, { what: "ok", evidence: "bad\0byte" }, { what: "  " }, { what: "x".repeat(501) }, { what: "ok", other: 1 }]) {
+      await expect(tool.execute(input, {} as never)).resolves.toMatchObject({ isError: true });
+    }
+    expect(reports).toEqual([]);
+    await expect(tool.execute({ what: " missing input ", evidence: " not found " }, {} as never)).resolves.toMatchObject({ isError: false });
+    expect(reports).toEqual([{ what: "missing input", evidence: "not found" }]);
+  });
+});
+
 describe("the host run-failure report tool outside unattended stages", () => {
   it("is hidden from every model listing and refuses every call from the main registry", async () => {
     const registry = new ToolRegistry();

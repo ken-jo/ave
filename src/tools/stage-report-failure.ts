@@ -22,6 +22,7 @@ function parseReport(raw: unknown): StageReportedFailure | string {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "Input must be an object with `what`.";
   const input = raw as Record<string, unknown>;
   if (Object.keys(input).some(key => key !== "what" && key !== "evidence")) return "Only `what` and `evidence` are accepted.";
+  if ([input.what, input.evidence].some(value => typeof value === "string" && value.includes("\0"))) return "Text must not contain NUL characters.";
   const what = typeof input.what === "string" ? input.what.trim() : "";
   if (what.length === 0 || what.length > STAGE_REPORT_WHAT_MAX) return `\`what\` must be 1 to ${STAGE_REPORT_WHAT_MAX} characters.`;
   if (input.evidence === undefined) return { what };

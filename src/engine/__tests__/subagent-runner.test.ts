@@ -3858,7 +3858,7 @@ describe("SubAgentRunner — host run-failure report tool", () => {
     tools: ["read_file", STAGE_REPORT_FAILURE_TOOL], readRoots: [], writePaths: [], commands: [], network: [],
     mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 4, minutes: 5, costUsd: 0 },
   };
-  async function runReportScript(options: { unattended: boolean; readOnly: boolean }) {
+  async function runReportScript(options: { unattended: boolean; readOnly: boolean; interrupt?: boolean }) {
     const dir = mkdtempSync(join(tmpdir(), "ave-stage-report-"));
     const registry = new ToolRegistry();
     registry.register(new ReadFileTool());
@@ -3866,17 +3866,23 @@ describe("SubAgentRunner — host run-failure report tool", () => {
     const permissionManager = new PermissionManager(join(dir, "permissions.json"));
     permissionManager.setUnattendedToolEffectResolver(createToolEffectResolver(registry));
     const reports: unknown[] = [];
-    const stageTool = createStageReportFailureTool(failure => { reports.push(failure); return true; });
+    let sessionId: string | undefined;
+    let runner: SubAgentRunner | undefined;
+    // As the stage engine does: record the report, then stop the child at once.
+    const stageTool = createStageReportFailureTool(failure => {
+      reports.push(failure);
+      if (options.interrupt && sessionId) runner?.interruptRun(sessionId, workBoardOriginSessionId(97));
+      return true;
+    });
     const provider = new ScriptedProvider([
       [{ type: "tool_call", id: "report", name: STAGE_REPORT_FAILURE_TOOL, input: { what: "input.txt is missing", evidence: "read_file: not found" } },
         { type: "message_complete", stopReason: "tool_use" }],
       ...endTurnScript("Stopped"),
     ]);
-    const runner = new SubAgentRunner({
+    runner = new SubAgentRunner({
       parentDeps: buildLoopDeps(registry, { permissionManager }), toolRegistry: registry, subAgentMemoryManager: fakeSubAgentMemoryManager(),
     });
     const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
-    let sessionId: string | undefined;
     try {
       const result = await runner.spawn({
         title: "Scheduled report", instructions: "Read report input",
@@ -3906,6 +3912,13 @@ describe("SubAgentRunner — host run-failure report tool", () => {
     const { reports, provider } = await runReportScript({ unattended: true, readOnly });
     expect(provider.observedToolNames[0]).toContain(STAGE_REPORT_FAILURE_TOOL);
     expect(reports).toEqual([{ what: "input.txt is missing", evidence: "read_file: not found" }]);
+  });
+
+  it("the stage engine's interrupt after a report stops the child instead of hanging", async () => {
+    const { result, reports, provider } = await runReportScript({ unattended: true, readOnly: true, interrupt: true });
+    expect(reports).toHaveLength(1);
+    expect(result).toMatchObject({ stopReason: "interrupted" });
+    expect(provider.turnsServed).toBe(1);
   });
 
   it("an attended stage or chat child never gets it, even when a copy is offered", async () => {

@@ -1553,7 +1553,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
           if (!attemptOpen || reportedFailure !== undefined || budgetFailure !== undefined || halted(state, stageId)) return false;
           const evidence = report.evidence === undefined ? undefined : maskWorkflowText(report.evidence).slice(0, STAGE_REPORT_EVIDENCE_MAX);
           reportedFailure = {
-            what: maskWorkflowText(report.what).slice(0, STAGE_REPORT_WHAT_MAX),
+            // Masking replaces text with markers and never empties it; the fallback keeps the stored record valid regardless.
+            what: maskWorkflowText(report.what).slice(0, STAGE_REPORT_WHAT_MAX).trim() || "[redacted]",
             ...(evidence ? { evidence } : {}),
           };
           log.info("stage reported a failure (id=%d, stage=%s, attempt=%d)", state.itemId, stageId, attempt);
