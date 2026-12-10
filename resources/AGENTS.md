@@ -60,10 +60,10 @@ once the evidence answers the core request.
 
 | Information needed | Evidence to use first | What to avoid |
 |---|---|---|
-| Private/on-machine state: installed extensions, MCP, settings, sessions | The owning store under `~/.ave/`, or HostApi | Inferring existence or state from WebSearch |
+| Private/on-machine state: installed extensions, MCP, settings, sessions | The owning store under `~/.ave/`, or HostApi | Inferring existence or state from web search results |
 | Latest version of a marketplace package | The installed sources' synced snapshots under `~/.ave/marketplaces/` | Public search engines |
-| Ave internal issues and PRs | `gh -R ken-jo/<repo> ...` | WebSearch |
-| Public library and API information | Official documentation and WebSearch | Inferring currency from internal files alone |
+| Ave internal issues and PRs | `gh -R ken-jo/<repo> ...` | Web search |
+| Public library and API information | Official documentation and web search | Inferring currency from internal files alone |
 
 Supplement an empty or narrow result from another valid source only while a core
 fact is still missing. After three consecutive irrelevant or empty results from
