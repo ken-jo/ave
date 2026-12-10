@@ -186,7 +186,7 @@ function guideDoc(): GeneratedDoc {
     "- Each command is a tool named `<domain>_<verb>`, for example `conversation_list`, with the command's arguments plus `claimedAgent` and `claimedTitle`. Commands Ave keeps in the app have no tool.",
     "- A refusal is a tool error with the line the CLI prints and the answer with its error code.",
     "- This guide and each topic are resources: `ave://guide` and `ave://skills/<topic>`.",
-    "- A call that waits on an approval card can outlast a client's usual 60-second request timeout. Give `ave mcp` a longer timeout, or send a progress token and reset the timeout on progress: the server reports progress every 10 seconds while it waits. Cancelling the call withdraws the card.",
+    "- A call that waits on an approval card can outlast a client's usual 60-second request timeout. Give `ave mcp` a longer timeout, or send a progress token and reset the timeout on progress: the server reports progress every 10 seconds while it waits. Cancelling the call, or closing the client, withdraws the card.",
     "",
     "## Topics",
     "",

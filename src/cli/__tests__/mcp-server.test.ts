@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,7 @@ import { APP_API_DOC_TOPICS, APP_COMMANDS, type AppCommandSpec } from "../../con
 import { appApiDocsRoot } from "../app-api-docs.js";
 import { cliHelp } from "../commands.js";
 import { createHttpAppCommandApi } from "../http-client.js";
-import { createAppMcpServer, parseMcpArgs, type AppMcpServerOptions } from "../mcp-server.js";
+import { createAppMcpServer, parseMcpArgs, serveAppMcp, type AppMcpServerOptions } from "../mcp-server.js";
 
 const ROWS: readonly AppCommandSpec[] = APP_COMMANDS;
 const TYPE_OF = { string: "string", strings: "array", number: "number", boolean: "boolean" } as const;
@@ -181,6 +182,45 @@ describe("ave mcp while a call waits on Ave", () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(requests).toHaveLength(1);
     } finally {
+      host.closeAllConnections();
+      await new Promise((resolve) => host.close(resolve));
+    }
+  });
+});
+
+describe("ave mcp over stdio", () => {
+  it("withdraws a waiting call when the client goes away: the socket to Ave closes, progress stops and the server ends", async () => {
+    const requests: IncomingMessage[] = [];
+    const closed = vi.fn();
+    const host = createServer((req) => {
+      requests.push(req);
+      req.socket.on("close", closed);
+    });
+    await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const written: string[] = [];
+    stdout.on("data", (chunk: Buffer) => written.push(chunk.toString("utf8")));
+    try {
+      const serving = serveAppMcp({
+        readOnly: false, stdin, stdout, progressIntervalMs: 5,
+        readConnection: async () => ({ port: (host.address() as AddressInfo).port, secret: "example-secret" }),
+      });
+      const send = (message: object) => stdin.write(`${JSON.stringify(message)}\n`);
+      send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1" } } });
+      send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "conversation_delete", arguments: { ids: ["c-1"] }, _meta: { progressToken: "p" } } });
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      await vi.waitFor(() => expect(written.join("")).toContain("notifications/progress"));
+
+      stdin.end();
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+      await expect(serving).resolves.toBeUndefined();
+      const seen = written.length;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(written).toHaveLength(seen);
+    } finally {
+      stdin.destroy();
       host.closeAllConnections();
       await new Promise((resolve) => host.close(resolve));
     }

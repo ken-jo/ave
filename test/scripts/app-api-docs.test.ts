@@ -42,6 +42,7 @@ describe("app API docs", () => {
     expect(section).toContain("`ave://skills/<topic>`");
     expect(section).toMatch(/progress/);
     expect(section).toMatch(/60-second/);
+    expect(section).toContain("Cancelling the call, or closing the client, withdraws the card.");
   });
 
   it("names every Settings tab by the label the app shows", () => {

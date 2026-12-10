@@ -8,6 +8,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { Readable, Writable } from "node:stream";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { AppCommandApi, AppCommandResult } from "../api/app-command-runner.js";
 import { APP_API_DOC_TOPICS, appApiDocResourceUri, type AppCommandCaller, type AppCommandSpec } from "../contract/app-commands.js";
@@ -125,7 +126,25 @@ function sharedLocalApi(
 }
 
 /** Serve over stdio until the client disconnects. */
-export async function serveAppMcp(options: { readOnly: boolean }): Promise<void> {
-  const server = createAppMcpServer({ readOnly: options.readOnly, connect: sharedLocalApi() });
-  await server.connect(new StdioServerTransport());
+export async function serveAppMcp(options: {
+  readOnly: boolean;
+  stdin?: Readable;
+  stdout?: Writable;
+  readConnection?: () => Promise<CliConnection | null>;
+  progressIntervalMs?: number;
+}): Promise<void> {
+  const stdin = options.stdin ?? process.stdin;
+  const server = createAppMcpServer({
+    readOnly: options.readOnly, connect: sharedLocalApi(options.readConnection), progressIntervalMs: options.progressIntervalMs,
+  });
+  const closed = new Promise<void>((resolve) => {
+    server.server.onclose = () => resolve();
+  });
+  // The stdio transport does not close when the client goes away; closing the server aborts every pending call, which
+  // ends its request to Ave and withdraws any card it opened.
+  const close = () => void server.close();
+  stdin.once("end", close);
+  stdin.once("close", close);
+  await server.connect(new StdioServerTransport(stdin, options.stdout ?? process.stdout));
+  await closed;
 }
