@@ -3,6 +3,8 @@ import { describe, it, expect } from "vitest";
 import {
   dropToolResultImages,
   countRequestImages,
+  projectWithheldImages,
+  withholdOldestImages,
   estimateTokens,
   estimateMessageTokensForWire,
   estimateMessagesTokens,
@@ -70,6 +72,37 @@ describe("dropToolResultImages (turn boundary)", () => {
     const { messages: out, dropped } = dropToolResultImages(msgs);
     expect(dropped).toBe(0);
     expect(out).toBe(msgs);
+  });
+});
+
+describe("withholdOldestImages (request image bound)", () => {
+  const image = { type: "image" as const, image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" };
+  it("replaces the oldest images first, user parts by count and tool results by dropping the image", () => {
+    const msgs: GenericMessage[] = [
+      { role: "user", content: [{ type: "text", text: "compare" }, image, image, image] },
+      imageRow("old"),
+      imageRow("recent"),
+    ];
+    const { messages: out, withheld } = withholdOldestImages(msgs, 4);
+    expect(withheld).toBe(4);
+    // The user row keeps its parts; only the count is recorded.
+    expect(out[0]?.content).toEqual(msgs[0]?.content);
+    expect(out[0]?.meta?.withheldImages).toBe(3);
+    expect(out[1]?.role === "tool_result" && out[1].image).toBeFalsy();
+    expect(out[2]).toBe(msgs[2]);
+
+    const projected = projectWithheldImages(out);
+    expect(countRequestImages(projected)).toBe(1);
+    expect(JSON.stringify(projected[0]?.content).match(/previously shown/g)).toHaveLength(3);
+    // Projection is idempotent.
+    expect(projectWithheldImages(projected)).toEqual(projected);
+  });
+
+  it("adds to a count a row already carries", () => {
+    const msgs: GenericMessage[] = [{ role: "user", content: [image, image, image], meta: { withheldImages: 1 } }];
+    const { messages: out, withheld } = withholdOldestImages(msgs, 5);
+    expect(withheld).toBe(2);
+    expect(out[0]?.meta?.withheldImages).toBe(3);
   });
 });
 

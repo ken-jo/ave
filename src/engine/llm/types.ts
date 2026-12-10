@@ -142,6 +142,11 @@ export interface MessageMeta {
    */
   imageShown?: true;
   /**
+   * How many of this user row's leading images the request sends as the text placeholder instead, because the
+   * request reached its image bound. Metadata only: the row keeps its parts, the projection replaces them.
+   */
+  withheldImages?: number;
+  /**
    * The row is projected into the request from records outside the history
    * (stored schedule runs); it is never appended to history.
    */

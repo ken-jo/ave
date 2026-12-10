@@ -37,6 +37,9 @@ import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "../wire-serialize.js";
+import { countRequestImages } from "../auto-compact.js";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
+import { CompressionStatus } from "../../shared/compact-status.js";
 
 // Only the prompt-cache key; resuming an unknown id starts a fresh session with its own id.
 const SESSION_ID = "3f1c2a9e-7b4d-4e21-9c6a-5d8e0f1a2b3c";
@@ -93,10 +96,10 @@ function registry(): ToolRegistry {
   return tools;
 }
 
-function settings() {
+function settings(autoCompact = true) {
   return {
     get: (key: string) => {
-      if (key === "chat") return { systemPrompt: "", autoCompact: true, progressNudgeRounds: 2 };
+      if (key === "chat") return { systemPrompt: "", autoCompact, progressNudgeRounds: 2 };
       if (key === "llm") return fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-5" });
       return {};
     },
@@ -108,7 +111,7 @@ function settings() {
   };
 }
 
-function makeLoop(repository: SessionRepository, provider: RecordingProvider): ConversationLoop {
+function makeLoop(repository: SessionRepository, provider: RecordingProvider, autoCompact = true): ConversationLoop {
   const memory = {
     ...makePromptMemorySource({
       selectRelevantMemories: (query: string) => ({ entries: [], context: `note ranked for: ${query}`, usedTokens: 0 }),
@@ -121,7 +124,7 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider): C
   };
   const builder = new SystemPromptBuilder({ memoryManager: memory as never, toolRegistry: registry() });
   const loop = new ConversationLoop(makeConversationLoopDeps({
-    settingsService: settings() as never,
+    settingsService: settings(autoCompact) as never,
     systemPromptBuilder: builder,
     memoryManager: memory as never,
     memoryReviewer: makeConversationLoopMemoryReviewer(),
@@ -297,6 +300,42 @@ describe("request history is append-only", () => {
     expect(vi.mocked(compactWithBoundary)).toHaveBeenCalledTimes(1);
     expect(Math.max(...provider.requests.map(images))).toBeLessThan(80);
     expect(provider.requests.map(images).slice(0, 80)).toEqual(Array.from({ length: 80 }, (_, i) => i));
+  });
+
+  it.each([
+    { mode: "automatic compaction is off", autoCompact: false, compaction: "unused" },
+    { mode: "compaction does not reduce the count", autoCompact: true, compaction: "noop" },
+  ] as const)("never sends a request at the image bound when $mode", async ({ autoCompact, compaction }) => {
+    if (compaction === "noop") {
+      vi.mocked(compactWithBoundary).mockImplementation(async ({ messages }) => ({
+        status: CompressionStatus.NOOP, boundary: null, newHistory: messages, removedCount: 0, estimatedAfter: 0, truncatedCount: 0,
+      }));
+    }
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider, autoCompact);
+    await loop.resetAndResume(SESSION_ID);
+    const placeholderAt: number[] = [];
+    const onDecision = (event: TurnDecisionEvent) => {
+      if (event.kind === "image.placeholder" && event.branch === "request-bound") placeholderAt.push(provider.requests.length);
+    };
+    for (let i = 0; i < 100; i++) provider.script.push(toolCall(`toolu_shot_${i}`, "shot"));
+    provider.script.push(answer("seen them all"));
+
+    await loop.runTurn("look at every page", { onDecision }, undefined, { ...userKeyboardTurn() });
+
+    expect(provider.requests).toHaveLength(101);
+    const counts = provider.requests.map((request) => countRequestImages(request.messages));
+    expect(Math.max(...counts)).toBeLessThan(80);
+    if (compaction === "unused") expect(vi.mocked(compactWithBoundary)).not.toHaveBeenCalled();
+    else expect(vi.mocked(compactWithBoundary)).toHaveBeenCalled();
+    // Each time the turn reaches 80 images the oldest ten become the placeholder, and only those requests break.
+    expect(placeholderAt).toEqual([80, 90, 100]);
+    expect(counts.slice(78, 82)).toEqual([78, 79, 70, 71]);
+    const wire = await Promise.all(provider.requests.map((request) => wireBlocks("claude", request)));
+    const breaks = wire.slice(1).flatMap((next, n) => firstBreak(requiredFixture(wire[n]), next) === -1 ? [] : [n + 1]);
+    expect(breaks).toEqual(placeholderAt);
+    expect(JSON.stringify(provider.requests[80]?.messages)).toContain(PREVIOUS_IMAGE_PLACEHOLDER);
   });
 
   it("writes turn context for new input only: the first request and injected guidance, not a tool or nudge round", async () => {

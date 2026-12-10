@@ -4,6 +4,7 @@ import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
 import { hostContextBaseline, projectHostParts, withPendingHostParts } from "./turn/host-parts.js";
+import { projectWithheldImages } from "./auto-compact.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
@@ -546,7 +547,7 @@ export class ConversationLoop {
     sessionId = this.sessionId,
     { hostParts = true }: { hostParts?: boolean } = {},
   ): GenericMessage[] {
-    const rows = hostParts ? projectHostParts(history) : history;
+    const rows = projectWithheldImages(hostParts ? projectHostParts(history) : history);
     if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return rows;
     const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
     return records.length === 0 ? rows : projectScheduleRunHistory(rows, records);

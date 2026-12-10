@@ -1,4 +1,4 @@
-import type { GenericMessage, LLMVendor } from "./llm/types.js";
+import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
 import { hostTpmDefault } from "../shared/model-host-policy.js";
@@ -14,6 +14,7 @@ import {
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { dropToolResultImage } from "./conversation-history.js";
+import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
 
@@ -190,6 +191,50 @@ export function dropToolResultImages(messages: GenericMessage[]): { messages: Ge
   return { messages: dropped > 0 ? out : messages, dropped };
 }
 
+const isImagePart = (part: UserContentPart): boolean =>
+  part.type === "image" || (part.type === "file" && part.mimeType.startsWith("image/"));
+
+/** The request bound on images: replace the oldest `excess` images still sent with the placeholder, oldest first. A tool
+ * result drops its image (the `image-placeholder` rewrite); a user row records how many of its leading images are
+ * withheld, so its own parts are never rewritten. */
+export function withholdOldestImages(
+  messages: GenericMessage[],
+  excess: number,
+): { messages: GenericMessage[]; withheld: number } {
+  let withheld = 0;
+  const out = messages.map((msg) => {
+    if (withheld >= excess) return msg;
+    if (msg.role === "tool_result" && msg.image !== undefined) {
+      withheld += 1;
+      return dropToolResultImage(msg, { dropImage: true });
+    }
+    if (msg.role !== "user" || !Array.isArray(msg.content)) return msg;
+    const images = msg.content.filter(isImagePart).length;
+    const already = msg.meta?.withheldImages ?? 0;
+    const more = Math.min(images - already, excess - withheld);
+    if (more <= 0) return msg;
+    withheld += more;
+    return { ...msg, meta: { ...(msg.meta ?? {}), withheldImages: already + more } };
+  });
+  return { messages: withheld > 0 ? out : messages, withheld };
+}
+
+/** Project withheld user images: the first `withheldImages` image parts of a user row go out as the placeholder.
+ * Idempotent: projected rows carry no count. */
+export function projectWithheldImages(rows: readonly GenericMessage[]): GenericMessage[] {
+  if (!rows.some((row) => (row.meta?.withheldImages ?? 0) > 0)) return [...rows];
+  return rows.map((row) => {
+    const limit = row.meta?.withheldImages ?? 0;
+    if (row.role !== "user" || limit <= 0 || !Array.isArray(row.content)) return row;
+    let seen = 0;
+    const content = row.content.map((part): UserContentPart =>
+      isImagePart(part) && seen++ < limit ? { type: "text", text: PREVIOUS_IMAGE_PLACEHOLDER } : part);
+    // The projected row no longer carries the count, so projecting it again changes nothing.
+    const { withheldImages: _withheld, ...meta } = row.meta ?? {};
+    return { ...row, content, meta };
+  });
+}
+
 /** Images a request carries: tool-result images and image parts of user messages. */
 export function countRequestImages(messages: readonly GenericMessage[]): number {
   let count = 0;
@@ -197,7 +242,7 @@ export function countRequestImages(messages: readonly GenericMessage[]): number 
     if (msg.role === "tool_result" && msg.image !== undefined) count += 1;
     else if (msg.role === "user" && Array.isArray(msg.content)) {
       for (const part of msg.content) {
-        if (part.type === "image" || (part.type === "file" && part.mimeType.startsWith("image/"))) count += 1;
+        if (isImagePart(part)) count += 1;
       }
     }
   }

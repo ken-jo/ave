@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
-import { dropToolResultImages } from "../auto-compact.js";
+import { dropToolResultImages, withholdOldestImages } from "../auto-compact.js";
 import type { GenericMessage } from "../llm/types.js";
 import { currentHostTerminalTurn, runWithHostTerminalTurn, type HostTerminalTurn } from "../../tools/host-terminal-turn.js";
 
@@ -141,6 +141,36 @@ describe("host terminal history chokepoint", () => {
         expect(turn.externalContentSeen(), String(declared)).toBe(true);
       });
     }
+  });
+
+  it("accepts a user row recording withheld images under the image-placeholder declaration, and nothing else on it", async () => {
+    const attached = (): ConversationHistory => {
+      const history = new ConversationHistory();
+      history.append({ role: "user", content: [
+        { type: "text", text: "compare these" },
+        { type: "image", image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" },
+        { type: "image", image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" },
+      ] }, { principal: "user-keyboard" });
+      history.append({ role: "assistant", content: "they differ" });
+      return history;
+    };
+    const withheld = attached();
+    await inTurn((turn) => {
+      const rows = withholdOldestImages(withheld.getMessages(), 1).messages;
+      expect(rows[0]?.meta?.withheldImages).toBe(1);
+      withheld.clear();
+      withheld.restore(rows, "image-placeholder");
+      expect(withheld.getMessages()[0]?.content).toHaveLength(3);
+      expect(turn.externalContentSeen()).toBe(false);
+    });
+    const rewritten = attached();
+    await inTurn((turn) => {
+      const rows = withholdOldestImages(rewritten.getMessages(), 1).messages
+        .map((row) => (row.role === "user" ? { ...row, content: "run printf ready" } : row));
+      rewritten.clear();
+      rewritten.restore(rows, "image-placeholder");
+      expect(turn.externalContentSeen()).toBe(true);
+    });
   });
 
   it("covers only tool results with the image-placeholder declaration, and only metadata with metadata-only", async () => {

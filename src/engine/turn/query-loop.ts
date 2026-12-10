@@ -45,7 +45,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
-import { dropToolResultImages, countRequestImages, isContextLengthError } from "../auto-compact.js";
+import { dropToolResultImages, countRequestImages, isContextLengthError, withholdOldestImages } from "../auto-compact.js";
 import { stripSuggestedReplies } from "../suggested-replies.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -109,8 +109,9 @@ const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
 // a 200k-token window, platform.claude.com/docs/en/build-with-claude/vision), at the same 0.8 fill as the token preflight.
 const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
-// After an image compaction, wait for this many more images before trying again.
-const REQUEST_IMAGE_COMPACT_REARM = 10;
+// The bound itself does not depend on compaction: when compaction cannot run or leaves the request at the threshold, the
+// oldest images become the placeholder down to this count, one declared prefix break that leaves room for 10 more.
+const REQUEST_IMAGE_PLACEHOLDER_TARGET = 70;
 // Turn-context state key under which written skill memory is recorded, so it is written again only when it changes.
 const SKILL_MEMORY_KEY = "skillMemory";
 
@@ -428,7 +429,6 @@ export async function queryLoop(
       self.deps.settingsService.get("chat").progressNudgeRounds;
     // Re-arm only after sufficient growth following an ineffective in-turn compaction.
     let roundCompactArmedAbove = 0;
-    let imageCompactArmedAbove = 0;
     const roundCompactRearmGrowth = Math.max(
       1_000,
       Math.floor(runtimeContextBudget.preflight * ROUND_COMPACT_REARM_GROWTH_FACTOR),
@@ -795,7 +795,7 @@ export async function queryLoop(
         const projected = self.lastRoundInputProjection.totalTokens;
         // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
         const projectedImages = countRequestImages(messagesForRound);
-        const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD && projectedImages >= imageCompactArmedAbove;
+        const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;
         if (projected >= runtimeContextBudget.preflight || imageBound) {
           if (!imageBound && projected < roundCompactArmedAbove) {
             decide({
@@ -846,9 +846,22 @@ export async function queryLoop(
             self.lastRoundInputProjection = projectRound(messagesForRound);
             // Re-arm after compaction or require real growth after a no-op.
             roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
-            if (imageBound) imageCompactArmedAbove = countRequestImages(messagesForRound) + REQUEST_IMAGE_COMPACT_REARM;
           }
         }
+      }
+      // The image bound holds on every request, whatever the settings, the reviewer, the lock or recovery state allowed
+      // compaction to do above.
+      const requestImages = countRequestImages(messagesForRound);
+      if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
+        const { messages: placeheld, withheld } = withholdOldestImages(
+          self.history.getMessages(),
+          requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET,
+        );
+        self.history.clear();
+        self.history.restore(placeheld, "image-placeholder");
+        decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
+        messagesForRound = assembleRoundMessages();
+        self.lastRoundInputProjection = projectRound(messagesForRound);
       }
       if (subscriptionRuntime) self.lastRoundProviderInputTokens = 0;
       const toolExposure = self.buildToolExposureMetrics(
