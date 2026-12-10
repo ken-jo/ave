@@ -11,7 +11,7 @@ function stateText(status: CliCommandStatus, t: (key: string, vars?: Record<stri
     case "installed":
       return t("localApiSurfaces.cliStateInstalled", vars);
     case "not-on-path":
-      return t(status.pathLine === undefined ? "localApiSurfaces.cliStatePathMissing" : "localApiSurfaces.cliStateNotOnPath", vars);
+      return t("localApiSurfaces.cliStatePathMissing", vars);
     case "stale":
       return t("localApiSurfaces.cliStateStale", vars);
     case "occupied":
@@ -69,9 +69,8 @@ export function CliCommandRow() {
 
   if (status === null || status.state === "unsupported") return null;
   const owned = status.state === "installed" || status.state === "not-on-path" || status.state === "stale";
-  // Without a line to copy, the missing PATH entry is Ave's to add: installing again retries it.
-  const canInstall = status.state === "not-installed" || status.state === "stale"
-    || (status.state === "not-on-path" && status.pathLine === undefined);
+  // A missing Windows PATH entry is Ave's to add: installing again retries it.
+  const canInstall = status.state === "not-installed" || status.state === "stale" || status.state === "not-on-path";
 
   return (
     <div className="mt-4 grid gap-1" data-setting-row="cli-command" data-testid="cli-command-row">
@@ -92,10 +91,13 @@ export function CliCommandRow() {
       </div>
       <span className="text-micro text-muted-foreground">{t("localApiSurfaces.cliHint")}</span>
       <span className="text-micro text-foreground" data-testid="cli-command-state">{stateText(status, t)}</span>
-      {status.pathLine !== undefined && status.state === "not-on-path" ? (
-        <code className="select-all break-all rounded bg-muted px-2 py-1 text-micro" data-testid="cli-command-path-line">
-          {status.pathLine}
-        </code>
+      {status.pathLine !== undefined && status.state === "installed" ? (
+        <>
+          <span className="text-micro text-muted-foreground" data-testid="cli-command-path-hint">{t("localApiSurfaces.cliPathLineHint")}</span>
+          <code className="select-all break-all rounded bg-muted px-2 py-1 text-micro" data-testid="cli-command-path-line">
+            {status.pathLine}
+          </code>
+        </>
       ) : null}
       {changed ? (
         <span className="text-micro text-muted-foreground" data-testid="cli-command-new-terminal">

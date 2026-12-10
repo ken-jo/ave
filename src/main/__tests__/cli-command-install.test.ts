@@ -52,15 +52,15 @@ function windows(files: Record<string, string> = {}, path: UserPathValue = { val
   const userPath = fakeUserPath(path, disk.ops);
   const deps: CliCommandDeps = {
     platform: "win32", execPath: WIN_EXE, cliEntryPath: WIN_CLI, shimDir: `${LOCAL}\\Ave\\bin`, fs: disk.fs,
-    userPath: userPath.store, expand: (value) => value.replace(/%LOCALAPPDATA%/giu, LOCAL), pathEnv: "",
+    userPath: userPath.store, expand: (value) => value.replace(/%LOCALAPPDATA%/giu, LOCAL),
   };
   return { deps, disk, userPath };
 }
 
-function mac(files: Record<string, string> = {}, pathEnv = "/usr/bin:/bin") {
+function mac(files: Record<string, string> = {}) {
   const disk = fakeFs(files);
   const deps: CliCommandDeps = {
-    platform: "darwin", execPath: MAC_EXE, cliEntryPath: MAC_CLI, shimDir: MAC_HOME_BIN, fs: disk.fs, expand: (value) => value, pathEnv,
+    platform: "darwin", execPath: MAC_EXE, cliEntryPath: MAC_CLI, shimDir: MAC_HOME_BIN, fs: disk.fs, expand: (value) => value,
   };
   return { deps, disk };
 }
@@ -134,21 +134,28 @@ describe("ave command install on Windows", () => {
 });
 
 describe("ave command install on macOS", () => {
-  it("writes an executable shim to ~/.local/bin and shows the PATH line when that folder is not on PATH", () => {
+  // The app's own PATH is launchd's for a Finder or Dock launch, so it says nothing about the user's terminals: no PATH probe,
+  // and the line to copy is offered with every installed state.
+  const pathLine = 'export PATH="$HOME/.local/bin:$PATH"';
+
+  it("writes an executable shim to ~/.local/bin and offers the PATH line", () => {
     const { deps, disk } = mac();
-    expect(installCliCommand(deps)).toEqual({
-      ok: true, broadcast: false,
-      status: { state: "not-on-path", location: `${MAC_HOME_BIN}/ave`, pathLine: 'export PATH="$HOME/.local/bin:$PATH"' },
-    });
+    expect(installCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "installed", location: `${MAC_HOME_BIN}/ave`, pathLine } });
     expect(disk.ops).toEqual([`write ${MAC_HOME_BIN}/ave 755`]);
     expect(disk.store.get(`${MAC_HOME_BIN}/ave`)).toBe(macCliShim(MAC_EXE, MAC_CLI));
   });
 
-  it("reports installed when ~/.local/bin is on PATH and removes only its own file", () => {
-    const { deps, disk } = mac({ [`${MAC_HOME_BIN}/ave`]: macCliShim(MAC_EXE, MAC_CLI) }, `/usr/bin:${MAC_HOME_BIN}/`);
-    expect(cliCommandStatus(deps)).toEqual({ state: "installed", location: `${MAC_HOME_BIN}/ave` });
-    expect(removeCliCommand(deps)).toMatchObject({ ok: true, status: { state: "not-installed" } });
-    expect(disk.ops).toEqual([`remove ${MAC_HOME_BIN}/ave`]);
+  it("reports installed whatever this process's PATH is and removes only its own file", () => {
+    const saved = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      const { deps, disk } = mac({ [`${MAC_HOME_BIN}/ave`]: macCliShim(MAC_EXE, MAC_CLI) });
+      expect(cliCommandStatus(deps)).toEqual({ state: "installed", location: `${MAC_HOME_BIN}/ave`, pathLine });
+      expect(removeCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "not-installed", location: `${MAC_HOME_BIN}/ave` } });
+      expect(disk.ops).toEqual([`remove ${MAC_HOME_BIN}/ave`]);
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 });
 

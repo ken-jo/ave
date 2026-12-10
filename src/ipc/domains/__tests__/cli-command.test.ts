@@ -44,7 +44,6 @@ function fakeDeps(): CliCommandDeps {
       },
     },
     expand: (value) => value.replace(/%LOCALAPPDATA%/giu, "C:\\Users\\alice\\AppData\\Local"),
-    pathEnv: "",
   };
 }
 

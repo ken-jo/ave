@@ -3756,7 +3756,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "localApiSurfaces.cliRemove": "명령 제거",
   "localApiSurfaces.cliStateNotInstalled": "설치되지 않았습니다.",
   "localApiSurfaces.cliStateInstalled": "{location} 에 설치되어 있습니다.",
-  "localApiSurfaces.cliStateNotOnPath": "{location} 에 설치되어 있지만 그 폴더가 PATH 에 없습니다. 셸 프로필에 다음 줄을 추가하세요:",
+  "localApiSurfaces.cliPathLineHint": "터미널에서 ave 를 찾지 못하면 셸 프로필에 다음 줄을 추가하세요:",
   "localApiSurfaces.cliStatePathMissing": "{location} 에 설치되어 있지만 그 폴더가 아직 PATH 에 없습니다. 다시 설치하면 추가합니다.",
   "localApiSurfaces.cliStateStale": "{location} 의 명령이 다른 앱 사본을 가리킵니다. 다시 설치하면 이 앱을 가리킵니다.",
   "localApiSurfaces.cliStateOccupied": "{location} 에 다른 파일이 이미 있습니다. 그 파일은 건드리지 않습니다.",

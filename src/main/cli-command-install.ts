@@ -22,8 +22,6 @@ export interface CliCommandDeps {
   readonly fs: CliCommandFs;
   readonly userPath?: UserPathStore;
   readonly expand: (value: string) => string;
-  /** The PATH this process sees; macOS only. */
-  readonly pathEnv: string;
 }
 
 const MAC_PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"';
@@ -44,20 +42,14 @@ function target(deps: CliCommandDeps): Target | null {
   return null;
 }
 
-function trimSeparators(dir: string): string {
-  return dir.replace(/[\\/]+$/u, "");
-}
-
-function onPath(deps: CliCommandDeps, found: Target): boolean {
-  if (found.userPath) {
-    try {
-      return planUserPathAdd(found.userPath.read(), deps.expand).kind === "unchanged";
-    } catch {
-      return false;
-    }
+// Windows only: the registry user PATH is what new terminals get. On macOS the app's own PATH is launchd's for a Finder or Dock
+// launch and says nothing about the user's shells, so there is no probe; the line to copy is shown with every installed state.
+function onUserPath(deps: CliCommandDeps, store: UserPathStore): boolean {
+  try {
+    return planUserPathAdd(store.read(), deps.expand).kind === "unchanged";
+  } catch {
+    return false;
   }
-  const dir = trimSeparators(deps.shimDir);
-  return deps.pathEnv.split(":").some((entry) => trimSeparators(entry) === dir);
 }
 
 function statusOf(deps: CliCommandDeps, found: Target): CliCommandStatus {
@@ -66,8 +58,8 @@ function statusOf(deps: CliCommandDeps, found: Target): CliCommandStatus {
   if (text === null) return { state: "not-installed", location };
   if (!isOwnedCliShim(text)) return { state: "occupied", location };
   if (text !== found.shim) return { state: "stale", location };
-  if (onPath(deps, found)) return { state: "installed", location };
-  return found.userPath ? { state: "not-on-path", location } : { state: "not-on-path", location, pathLine: MAC_PATH_LINE };
+  if (!found.userPath) return { state: "installed", location, pathLine: MAC_PATH_LINE };
+  return onUserPath(deps, found.userPath) ? { state: "installed", location } : { state: "not-on-path", location };
 }
 
 const UNSUPPORTED: CliCommandStatus = { state: "unsupported", location: "" };

@@ -52,11 +52,15 @@ describe("CliCommandRow", () => {
     expect(screen.getByTestId("cli-command-remove")).toBeTruthy();
   });
 
-  it("shows the PATH line to copy when the folder is not on PATH", async () => {
+  it("offers the PATH line as a fallback once installed on macOS", async () => {
     const pathLine = "export PATH=\"$HOME/.local/bin:$PATH\"";
-    status.mockResolvedValue({ state: "not-on-path", location: "/Users/alice/.local/bin/ave", pathLine });
+    const macLocation = "/Users/alice/.local/bin/ave";
+    status.mockResolvedValue({ state: "installed", location: macLocation, pathLine });
     render(<CliCommandRow />);
-    expect(await screen.findByTestId("cli-command-path-line")).toHaveTextContent(pathLine);
+    expect(await screen.findByTestId("cli-command-state")).toHaveTextContent(t("localApiSurfaces.cliStateInstalled", { location: macLocation }));
+    expect(screen.getByTestId("cli-command-path-hint")).toHaveTextContent(t("localApiSurfaces.cliPathLineHint"));
+    expect(screen.getByTestId("cli-command-path-line")).toHaveTextContent(pathLine);
+    expect(screen.queryByTestId("cli-command-install")).toBeNull();
   });
 
   it("offers to finish the install when the PATH entry is missing on Windows", async () => {

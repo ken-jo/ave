@@ -3754,7 +3754,7 @@ export const en = {
   "localApiSurfaces.cliRemove": "Remove command",
   "localApiSurfaces.cliStateNotInstalled": "Not installed.",
   "localApiSurfaces.cliStateInstalled": "Installed at {location}.",
-  "localApiSurfaces.cliStateNotOnPath": "Installed at {location}, but that folder is not on your PATH. Add this line to your shell profile:",
+  "localApiSurfaces.cliPathLineHint": "If a terminal does not find ave, add this line to your shell profile:",
   "localApiSurfaces.cliStatePathMissing": "Installed at {location}, but its folder is not on PATH yet. Install again to add it.",
   "localApiSurfaces.cliStateStale": "The command at {location} points to another copy of the app. Install it again to point it here.",
   "localApiSurfaces.cliStateOccupied": "Another file already exists at {location}. It is left untouched.",

@@ -4,6 +4,7 @@ type CliCommandState = "installed" | "not-installed" | "not-on-path" | "stale" |
 export interface CliCommandStatus {
   readonly state: CliCommandState;
   readonly location: string;
+  /** macOS: the shell-profile line to offer, since the app cannot see the user's shell PATH. */
   readonly pathLine?: string;
 }
 

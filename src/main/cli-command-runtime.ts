@@ -47,6 +47,5 @@ export async function desktopCliCommandDeps(): Promise<CliCommandDeps> {
     fs: nodeFs,
     userPath,
     expand: expandEnvironment,
-    pathEnv: process.env.PATH ?? "",
   };
 }
