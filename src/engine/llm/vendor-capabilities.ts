@@ -3,6 +3,7 @@
 // File attachment support describes agent-readable paths, not model image input.
 import type { GenericMessage, LLMVendor } from "./types.js";
 import { isSelfHostedVllmVendor } from "../../shared/llm-vendor-defaults.js";
+import { subscriptionRuntimeDescriptor, type SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
 import { resolveInputModalities, type RouteInputModalities } from "../../shared/context-budget.js";
 import type {
   MarketplaceInstalledProviderPreset,
@@ -24,6 +25,15 @@ export function supportsVision(
   if (m.length === 0) return false;
   const stated = route ? route.inputModalities : resolveInputModalities({ vendor, model: m });
   return stated?.input.includes("image") === true;
+}
+
+/** Whether a subscription runtime's selected model refuses image input. A runtime whose image input follows an API
+ * vendor's catalog (`imageInputFollowsModelOf`) takes images only for a model that catalog marks as vision, the same
+ * predicate its transport applies on send. Other runtimes decide by their own negotiated capability, which a turn does not see. */
+export function subscriptionModelRefusesImages(selection: Pick<SubscriptionChatRuntimeSelection, "provider" | "model">): boolean {
+  const vendor = subscriptionRuntimeDescriptor(selection.provider).imageInputFollowsModelOf;
+  if (vendor === undefined) return false;
+  return selection.model === undefined || !supportsVision(vendor, selection.model);
 }
 
 /** Marker that replaces a tool-result image on a route that cannot take image input. */

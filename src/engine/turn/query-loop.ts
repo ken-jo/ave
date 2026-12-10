@@ -40,7 +40,7 @@ import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, typ
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
-import { supportsVision, vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
+import { subscriptionModelRefusesImages, supportsVision, vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
@@ -229,7 +229,8 @@ export async function queryLoop(
     const toolsWithheld = runtimeContextBudget.toolCall?.supported === false ? runtimeContextBudget.toolCall : undefined;
     // A route whose model cannot take image input is not offered image-only tools; the same predicate gates images at the wire.
     const imageOnlyToolsWithheld = apiRound !== undefined
-      && !supportsVision(llmSettings.provider, model, apiRound.modelCapabilities ?? {});
+      ? !supportsVision(llmSettings.provider, model, apiRound.modelCapabilities ?? {})
+      : subscriptionRuntime !== undefined && subscriptionModelRefusesImages(subscriptionRuntime);
     const rebuildTurnToolSchemas = (): ToolSchema[] => {
       if (toolsWithheld) return [];
       const schemas = withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
