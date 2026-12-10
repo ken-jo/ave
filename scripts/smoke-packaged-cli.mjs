@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { prepareElectronLaunchArgs, prepareElectronLaunchEnv } from "./lib/electron-launch-options.mjs";
 import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
+import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const READY_TIMEOUT_MS = 60_000;
@@ -41,6 +42,10 @@ function parseArgs(argv) {
   }
   if (workRoot === null) throw new Error(`--work-root is required\n${usage()}`);
   return { workRoot, releaseDir };
+}
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function log(message) {
@@ -105,7 +110,8 @@ async function cdpPage(port) {
   const targets = await waitFor("the app window", READY_TIMEOUT_MS, async () => {
     try {
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      return list.find((target) => target.type === "page" && !target.url.startsWith("devtools:")) ?? null;
+      // The main window loads the bundled index.html; the boot splash is a data: page.
+      return list.find((target) => target.type === "page" && target.url.startsWith("file:") && target.url.endsWith("/index.html")) ?? null;
     } catch {
       return null;
     }
@@ -143,26 +149,39 @@ async function clickTestId(page, testId) {
     });
     return result.value ?? null;
   });
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x, y: box.y });
   for (const type of ["mousePressed", "mouseReleased"]) {
     await page.send("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
   }
 }
 
+// The marker travels in the environment, not the command line, so the scan never matches its own PowerShell.
 function instancePids(marker) {
-  const script = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${marker.replaceAll("'", "''")}') } | ForEach-Object { $_.ProcessId }`;
-  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true });
+  const script = "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:AVE_SMOKE_MARKER) } | ForEach-Object { $_.ProcessId }";
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    encoding: "utf8", windowsHide: true, env: { ...process.env, AVE_SMOKE_MARKER: marker },
+  });
   return result.stdout.split(/\s+/u).filter(Boolean).map(Number).filter((pid) => pid !== process.pid);
 }
 
 // Kills only this run's instance (matched by its own profile path) and returns what could not be cleaned up.
-function cleanUp(child, marker, work) {
+function cleanUp(child, marker, work, executable) {
   if (child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
   for (const pid of instancePids(marker)) spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true });
   const problems = [];
   const left = instancePids(marker);
   if (left.length > 0) problems.push(`processes left after the smoke: ${left.join(", ")}`);
-  rmSync(work, { recursive: true, force: true });
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (error) {
+    problems.push(`temporary folder not removed: ${messageOf(error)}`);
+  }
   if (existsSync(work)) problems.push(`temporary folder left behind: ${work}`);
+  try {
+    assertNoWindowsProtocolClaim(executable);
+  } catch (error) {
+    problems.push(messageOf(error));
+  }
   return problems;
 }
 
@@ -210,13 +229,14 @@ async function main() {
     log("approval answered in the app window resolved the CLI call");
   } finally {
     page?.close();
-    problems = cleanUp(app, userData, work);
+    problems = cleanUp(app, userData, work, executable);
+    for (const problem of problems) log(problem);
   }
   if (problems.length > 0) throw new Error(problems.join("; "));
   log("passed");
 }
 
 main().catch((error) => {
-  process.stderr.write(`[packaged-cli-smoke] ${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(`[packaged-cli-smoke] ${messageOf(error)}\n`);
   process.exit(1);
 });
