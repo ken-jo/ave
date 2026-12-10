@@ -194,11 +194,13 @@ export class ConversationHistory {
     return true;
   }
 
-  /** A request built from the rows held now was handed to the provider: the model has seen each of them. */
-  noteRequestSent(): void {
-    for (const row of this.messages) {
+  /** A request carrying `requestRows` was handed to the provider: the model has seen each held row among them. A row
+   * appended after the request was assembled was not carried, so it is not marked. */
+  noteRequestSent(requestRows: readonly GenericMessage[]): void {
+    const held = new Set(this.messages.flatMap((row) => typeof row.meta?.messageId === "string" ? [row.meta.messageId] : []));
+    for (const row of requestRows) {
       const id = row.meta?.messageId;
-      if (typeof id === "string") this.sentMessageIds.add(id);
+      if (typeof id === "string" && held.has(id)) this.sentMessageIds.add(id);
     }
   }
 

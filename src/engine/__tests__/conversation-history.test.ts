@@ -243,3 +243,17 @@ describe("ConversationHistory.restore — row identity", () => {
     expect(new Set(ids).size).toBe(3);
   });
 });
+
+describe("ConversationHistory sent rows", () => {
+  it("marks only the rows a request carried", () => {
+    const h = new ConversationHistory();
+    const carried = h.append({ role: "user", content: "question" });
+    const request = h.getMessages();
+    // A row appended after the request was assembled was not sent with it.
+    const late = h.append({ role: "user", content: "late hook context" });
+    h.noteRequestSent(request);
+    expect(h.wasSent(carried)).toBe(true);
+    expect(h.wasSent(late)).toBe(false);
+
+  });
+});

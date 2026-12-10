@@ -914,12 +914,14 @@ export async function queryLoop(
         content: storedText(stripSuggestedReplies(carryTextAtStreamStart + streamedText), true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
+      // The rows this request carries; a row appended after assembly was not sent with it.
+      const requestRows = messagesForRound;
       const stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,
           model,
           systemPrompt,
-          messages: messagesForRound,
+          messages: requestRows,
           toolSchemas,
           llmSettings: roundLlmSettings,
           abortSignal,
@@ -941,7 +943,7 @@ export async function queryLoop(
             : callbacks?.onTextDelta,
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: () => {
-            self.history.noteRequestSent();
+            self.history.noteRequestSent(requestRows);
             turnModelSettings = requestModelSettings !== undefined && primaryRequestPricing !== undefined
               ? { ...requestModelSettings, pricing: primaryRequestPricing }
               : requestModelSettings;
