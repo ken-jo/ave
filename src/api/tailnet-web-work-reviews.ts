@@ -203,15 +203,19 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
           for (const control of held.controls) control.disabled = locked;
           continue;
         }
-        const { toolName, ownerId, argsText, target, canonicalTarget, serviceEndpoint } = card.content;
+        const content = card.content;
         const node = element("article");
         node.className = "work-review-card work-review-body";
-        const title = element("h3", toolName);
+        const title = element("h3", content.toolName);
         node.append(title);
-        facts(node, [[workText("outputOwner"), ownerId], [workText("outputServiceEndpoint"), serviceEndpoint], [workText("outputTarget"), target ?? workText("outputTargetUnknown")],
-          [workText("outputCanonicalTarget"), canonicalTarget]]);
+        // An app-control card: the host's own card text, then its targets.
+        if (content.kind === "app-control") node.append(element("p", content.reason));
+        else {
+          facts(node, [[workText("outputOwner"), content.ownerId], [workText("outputServiceEndpoint"), content.serviceEndpoint],
+            [workText("outputTarget"), content.target ?? workText("outputTargetUnknown")], [workText("outputCanonicalTarget"), content.canonicalTarget]]);
+        }
         const args = element("pre");
-        args.textContent = argsText;
+        args.textContent = content.kind === "app-control" ? reveal(content.argsText) : content.argsText;
         args.tabIndex = 0;
         args.setAttribute("aria-label", workText("arguments"));
         node.append(element("h4", workText("arguments")), args);

@@ -16,10 +16,18 @@ export interface RequestedOutputCardContent {
   readonly serviceEndpoint?: string;
 }
 
+/** A host app-control card (archive, delete, remove, plugin off or uninstall) as the owner page shows it. */
+export interface AppControlCardContent {
+  readonly kind: "app-control";
+  readonly toolName: string;
+  readonly reason: string;
+  readonly argsText: string;
+}
+
 export type RequestedOutputCardChoice = "allow-once" | "deny-once";
 export type RequestedOutputCardResolution = "desk" | "tailnet-surface" | "expired";
 
 export type RequestedOutputCardView = { requestId: string } & (
-  | { content: RequestedOutputCardContent; handle: string }
+  | { content: RequestedOutputCardContent | AppControlCardContent; handle: string }
   | { resolvedBy: RequestedOutputCardResolution }
 );

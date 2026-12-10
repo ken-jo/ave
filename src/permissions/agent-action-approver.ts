@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalGate, type ApprovalRequestInput } from "./approval-gate.js";
+import type { AppControlCardMark } from "./app-control-card-mark.js";
 
 // Host-built description of one non-tool mutation that needs explicit consent.
 export interface AgentActionApprovalRequest {
@@ -9,6 +10,8 @@ export interface AgentActionApprovalRequest {
   trustOrigin: string;
   /** Retracts the card when the requester goes away; the request then settles as cancelled. */
   abortSignal?: AbortSignal;
+  /** Set only by the app-control card approver: the card may also be answered on the Tailnet owner page. */
+  appControlCard?: AppControlCardMark;
 }
 
 // Redacted diagnostic identity. Raw request arguments never cross this seam.
@@ -48,7 +51,7 @@ export function buildSingleFlightAgentActionApprover(
   if (!approvalGate) return undefined;
 
   let pending = false;
-  return async ({ toolName, args, reason, trustOrigin, abortSignal }) => {
+  return async ({ toolName, args, reason, trustOrigin, abortSignal, appControlCard }) => {
     const diagnostic: AgentActionApprovalDiagnostic = { toolName, trustOrigin };
     if (pending) {
       try {
@@ -77,6 +80,7 @@ export function buildSingleFlightAgentActionApprover(
         createdAt: Date.now(),
         trustOrigin,
         ...(abortSignal ? { abortSignal } : {}),
+        ...(appControlCard ? { appControlCard } : {}),
       } satisfies ApprovalRequestInput;
       const decision = await approvalGate.requestAndWait(card);
       admitApprovalAnswer(decision, { requestId: card.id, toolName: card.toolName, toolUseId: undefined });

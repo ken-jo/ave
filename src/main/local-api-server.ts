@@ -28,6 +28,7 @@ import type {
   AppCommandMutationPort,
 } from "../api/app-command-cards.js";
 import { t } from "../i18n/index.js";
+import { issueAppControlCardMark } from "../permissions/app-control-card-mark.js";
 import { formatRelativeSessionTime } from "../shared/format-time.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
 import { A2A_PROTOCOL_VERSION } from "../shared/a2a-wire.js";
@@ -400,12 +401,14 @@ export function appCommandCardRequest(card: AppCommandCard, caller: AppCommandCa
   };
 }
 
-/** The boot approver, for the risky app-control commands: one host-built card, this time only. */
+/** The boot approver, for the risky app-control commands: one host-built card, this time only, also answerable on the Tailnet owner page. */
 export function buildAppCommandCardApprover(approve: AgentActionApprover | undefined): AppCommandCardApprover | undefined {
   if (!approve) return undefined;
   return ({ card, origin, caller, signal }) => {
     const { args, reason } = appCommandCardRequest(card, caller);
-    return approve({ toolName: card.command, args, reason, trustOrigin: origin, ...(signal ? { abortSignal: signal } : {}) });
+    return approve({
+      toolName: card.command, args, reason, trustOrigin: origin, appControlCard: issueAppControlCardMark(), ...(signal ? { abortSignal: signal } : {}),
+    });
   };
 }
 

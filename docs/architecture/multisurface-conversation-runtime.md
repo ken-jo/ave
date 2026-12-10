@@ -193,6 +193,14 @@ Work reviews. This applies regardless of which surface approved the gate. The
 card shows the resolved owner, known destination facts and the full prepared
 arguments. If any required value cannot be displayed losslessly, both surfaces
 refuse the output. An execution card cannot answer native-only secondary asks.
+An app-control card (a listed risky change requested from outside the app,
+such as a delete) is also answerable from any current paired
+owner controller page whatever its conversation scope (owner decision
+2026-12-10 (app-control remote scope)). It is offered only while the desktop
+card is shown, with Allow once and Deny only, and the host re-checks the target
+before the change.
+The phone listing needs a readable work board: when the board cannot be read,
+the snapshot fails as before and the desktop card is the required answer place.
 
 The host verifies private Serve, pairing and controller authority before
 offering cards. An answer handle belongs to the exact pending request and the

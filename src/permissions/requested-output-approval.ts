@@ -14,6 +14,15 @@ export interface RequestedOutputApproval {
   readonly recordWinner: (winner: WorkDecisionAuthority | undefined) => void;
 }
 
+/** What the gate's phone-offerable slot needs from whoever raised the card. */
+export interface RequestedOutputSlotInvocation {
+  /** The work-board output the card executes; absent for an app-control card. */
+  readonly binding?: RequestedOutputApproval["binding"];
+  readonly projectRoot?: string;
+  readonly canExecute: () => boolean;
+  readonly recordWinner: (winner: WorkDecisionAuthority | undefined) => void;
+}
+
 export interface RequestedOutputPage {
   readonly id: string;
   readonly login: string;

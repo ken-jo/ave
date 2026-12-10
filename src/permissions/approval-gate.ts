@@ -32,8 +32,9 @@ import { NO_APPROVER_MESSAGE, type PermissionDecisionRequest } from "./decision-
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
-import type { RequestedOutputCardChoice, RequestedOutputCardContent, RequestedOutputCardResolution, RequestedOutputCardView } from "../shared/requested-output-card.js";
-import type { RequestedOutputApproval, RequestedOutputPage, RequestedOutputResolution } from "./requested-output-approval.js";
+import type { AppControlCardContent, RequestedOutputCardChoice, RequestedOutputCardContent, RequestedOutputCardResolution, RequestedOutputCardView } from "../shared/requested-output-card.js";
+import type { RequestedOutputApproval, RequestedOutputPage, RequestedOutputResolution, RequestedOutputSlotInvocation } from "./requested-output-approval.js";
+import { isIssuedAppControlCardMark, type AppControlCardMark } from "./app-control-card-mark.js";
 import type { WorkDecisionAuthority } from "../work-board/work-decision-authority.js";
 import { runSessionOf } from "./run-grants.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
@@ -338,6 +339,8 @@ export type ApprovalRequestInput = Omit<
   readonly ownerUnattended?: boolean;
   // Host-only execution budget handle for approval requests arriving through a transport callback.
   readonly toolApprovalWait?: ToolApprovalWait;
+  // Host-only: minted by the app-control card approver alone; such a card is also listed on the Tailnet owner page.
+  readonly appControlCard?: AppControlCardMark;
   // Host-only memory capability for this request. One-shot approval routes set this false so a renderer cannot turn a per-invocation decision into a user-approval-store record. It is retained only in pending state.
   readonly durableApprovalRecordAllowed?: boolean;
   // Host-only binding for an explicit plain-shell fallback permit. It is retained only in the pending entry and never serialized to the renderer or audit payload.
@@ -819,8 +822,21 @@ function isExactSaveStep(before: string, after: string, scope: string): boolean 
     ["session", "run", "persistent", "global"].includes(scope);
 }
 
+/** The card the Tailnet owner page shows for a phone-offerable entry. */
+function requestedOutputContent(entry: PendingEntry): RequestedOutputCardContent | AppControlCardContent | undefined {
+  return entry.requestedOutput?.appControl ? entry.requestedOutput.content : entry.rendererRequest?.requestedOutputCard;
+}
+
 interface PendingEntry {
-  requestedOutput?: { invocation: RequestedOutputApproval; deadline: number; resolvedBy?: RequestedOutputCardResolution };
+  /** A card the Tailnet owner page may also answer: a requested output, or a host app-control card (`appControl`). */
+  requestedOutput?: {
+    invocation: RequestedOutputSlotInvocation;
+    deadline: number;
+    resolvedBy?: RequestedOutputCardResolution;
+    appControl?: true;
+    /** The app-control card as the page shows it, built once from the masked renderer request. */
+    content?: AppControlCardContent;
+  };
   /** The pending-answer owner judges this card: an allow its person asks to remember is held until that answer stands. */
   defersAllowSaves?: true;
   explicitAskRule?: true;
@@ -1109,7 +1125,7 @@ export class ApprovalGate {
     for (const id of offers.keys()) if (!this.pending.has(id)) offers.delete(id);
     for (const [requestId, entry] of this.pending) {
       const output = entry.requestedOutput;
-      const content = entry.rendererRequest?.requestedOutputCard;
+      const content = requestedOutputContent(entry);
       if (!output || !content || !this.canOfferRequestedOutput(output, page, now)) continue;
       const offered = offers.get(requestId);
       const deadline = offered !== undefined && offered > now ? offered : Math.min(output.deadline, now + REQUESTED_OUTPUT_OFFER_TTL_MS);
@@ -1131,7 +1147,7 @@ export class ApprovalGate {
       if (!("handle" in card)) return true;
       const entry = this.pending.get(card.requestId);
       const deadline = registered.offers.get(card.requestId);
-      return entry?.requestedOutput !== undefined && entry.rendererRequest?.requestedOutputCard === card.content
+      return entry?.requestedOutput !== undefined && requestedOutputContent(entry) === card.content
         && deadline !== undefined && now < deadline && this.canOfferRequestedOutput(entry.requestedOutput, page, now)
         && card.handle === this.requestedOutputHandle(page.id, card.requestId, deadline, entry);
     });
@@ -1701,6 +1717,7 @@ export class ApprovalGate {
       runStage: _requestedRunStage,
       workBoardProjectApproval: _requestedProjectApproval,
       requestedOutputCard: _requestedOutputCard,
+      appControlCard: requestedAppControlCard,
       reviewerOutcome,
       reviewerApprovalBasis,
       approvalRuleBasis,
@@ -1726,6 +1743,8 @@ export class ApprovalGate {
       && invocationToolUseId === outputInvocation.binding.outputId && req.toolName === outputInvocation.toolName && req.source === outputInvocation.source
       && req.browserSite === undefined && requestedUserOwnedSurface === undefined && hostTerminal === undefined && hostShellExecutionPermitBinding === undefined
       ? outputInvocation : undefined;
+    const appControlCard = isIssuedAppControlCardMark(requestedAppControlCard) && req.category === "agent-action" && req.kind === "agent-action"
+      && req.sessionId === undefined && req.allowedChoices?.every(choice => choice === "allow-once" || choice === "deny-once") === true;
     let outputCard: RequestedOutputCardContent | undefined;
     if (requestedOutput) {
       requestedOutput.recordWinner(undefined);
@@ -2167,7 +2186,8 @@ export class ApprovalGate {
             if (this.requestedOutputResolutions.size <= MAX_REQUESTED_OUTPUT_RESOLUTIONS) break;
             this.requestedOutputResolutions.delete(oldest);
           }
-        } else this.notifyPendingSettled(fullReq.id, decision);
+        }
+        if (!outputEntry || outputEntry.appControl) this.notifyPendingSettled(fullReq.id, decision);
         const refetchers = this.refetchedBy.get(fullReq.id) ?? [];
         this.refetchedBy.delete(fullReq.id);
         // Finalization is independent of optional delivery to a new owner.
@@ -2175,7 +2195,7 @@ export class ApprovalGate {
         resolve(decision);
         this.notifyConversationInputHoldChanged();
         const recipients = [projectDelivery?.recipient ?? sentTo, ...refetchers, toastSurface];
-        const resolution = outputEntry && (outputEntry.resolvedBy ?? "expired");
+        const resolution = outputEntry && !outputEntry.appControl ? outputEntry.resolvedBy ?? "expired" : undefined;
         this.announceSettledToRenderer(fullReq.id, recipients.filter(recipient => recipient !== refusedRecipient), resolution);
         if (refusedRecipient && recipients.includes(refusedRecipient)) {
           this.announceSettlementOnRecovery(refusedRecipient, fullReq.id, resolution);
@@ -2200,7 +2220,9 @@ export class ApprovalGate {
         ? this.ownerAwayAutoSkipMinutes * 60_000
         : this.timeoutMs;
       const deadline = Date.now() + waitMs;
-      outputEntry = requestedOutput === undefined ? undefined : { invocation: requestedOutput, deadline };
+      outputEntry = requestedOutput !== undefined ? { invocation: requestedOutput, deadline }
+        : appControlCard ? { invocation: { canExecute: () => _callerAbortSignal?.aborted !== true, recordWinner: () => {} }, deadline, appControl: true }
+        : undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const expire = (): void => {
         const remaining = deadline - Date.now();
@@ -2386,6 +2408,11 @@ export class ApprovalGate {
       const parked = this.pending.get(fullReq.id);
       if (parked === undefined) return;
       parked.rendererRequest = maskedSignedReq;
+      if (parked.requestedOutput?.appControl) {
+        parked.requestedOutput.content = Object.freeze({
+          kind: "app-control", toolName: maskedSignedReq.toolName, reason: maskedSignedReq.reason ?? "", argsText: formatApprovalArgs(maskedSignedReq.args),
+        });
+      }
       this.notifyConversationInputHoldChanged();
       const denySendFailure = (error: unknown, surfaceUnavailable: boolean): void => {
         if (this.settleUnattendedPresentationFailure(fullReq.id, parked, error)) return;
@@ -2601,8 +2628,8 @@ export class ApprovalGate {
     const entry = this.pending.get(requestId);
     if (!entry) return null;
     const output = entry.requestedOutput;
-    if (output ? (!nativeRenderer && outputAnswer === undefined) || !output.invocation.canExecute() || Date.now() >= output.deadline
-      || (decision.choice !== "allow-once" && decision.choice !== "deny-once") || !verifyApprovalIntegrity(entry, decision)
+    if (output ? (!output.appControl && !nativeRenderer && outputAnswer === undefined) || !output.invocation.canExecute() || Date.now() >= output.deadline
+      || (decision.choice !== "allow-once" && decision.choice !== "deny-once") || (!output.appControl && !verifyApprovalIntegrity(entry, decision))
       : outputAnswer !== undefined) return null;
     if (nativeRenderer && !this.canAccessRendererRequest(requestId, responder, answeredBy)) {
       // Reject before integrity checks: a foreign response cannot settle or
