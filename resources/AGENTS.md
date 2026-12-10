@@ -60,7 +60,7 @@ once the evidence answers the core request.
 
 | Information needed | Evidence to use first | What to avoid |
 |---|---|---|
-| Private/on-machine state: installed extensions, MCP, settings, sessions | The owning store under `~/.ave/`, or HostApi | Inferring existence or state from web search results |
+| Private/on-machine state: installed extensions, MCP, settings, sessions | The owning store under `~/.ave/`, or HostApi | Guessing state from web search results |
 | Latest version of a marketplace package | The installed sources' synced snapshots under `~/.ave/marketplaces/` | Public search engines |
 | Ave internal issues and PRs | `gh -R ken-jo/<repo> ...` | Web search |
 | Public library and API information | Official documentation and web search | Inferring currency from internal files alone |
