@@ -74,7 +74,7 @@ export type ChatStreamEvent = {
 
 
 
-  triggerSource?: "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit";
+  triggerSource?: "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit" | "image-count";
   /** Exhausted recovery requires a persistent manual-action banner; compaction can no longer reduce context. */
   recoveryExhausted?: true;
   estimatedBefore?: number;

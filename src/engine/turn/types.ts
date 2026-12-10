@@ -76,6 +76,8 @@ export type TurnDecisionKind =
   | "plugin.expansion"
   | "compact.micro"
   | "progress.nudge"
+  // At a turn boundary, images from earlier turns become a text placeholder.
+  | "image.placeholder"
   // In-turn preflight invokes summary compaction; micro-compaction only stubs stale wire results.
   | "compact.auto"
   | "early_exit";
@@ -363,10 +365,11 @@ export interface RequestProjectionContext {
 export type ToolSourceCounts = Record<ToolSource, number>;
 
 export type CompactTriggerSource =
-  | "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit";
+  | "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit" | "image-count";
 
 export interface PreflightGuardOptions {
-  forceReason?: "rate-limit";
+  // `image-count`: the request holds too many images for a provider limit, whatever its token estimate.
+  forceReason?: "rate-limit" | "image-count";
   // Mid-turn preservation counts assistant tool rounds; user-turn floors would prevent active-turn reduction.
   intraTurn?: boolean;
 }

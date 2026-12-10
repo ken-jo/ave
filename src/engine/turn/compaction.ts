@@ -621,6 +621,7 @@ export async function runPreflightGuard(
     const overRecoveryBudget = self.contextErrorRecoveryCount >= MAX_FORCE_RECOVER_PER_SESSION;
     const forceRecover = self.contextErrorPending && !overRecoveryBudget;
     const forceRateLimit = options?.forceReason === "rate-limit";
+    const forceImageCount = options?.forceReason === "image-count";
     if (self.contextErrorPending && overRecoveryBudget) {
       log.warn(
         `preflight: force-recover BUDGET EXHAUSTED (count=${self.contextErrorRecoveryCount}/${MAX_FORCE_RECOVER_PER_SESSION}) — blocking all compact API calls`,
@@ -680,7 +681,7 @@ export async function runPreflightGuard(
     const contextTokensIn = self.lastContextInputTokens > 0
       ? self.lastContextInputTokens + pendingInputDelta
       : estimated;
-    if (!forceRecover && !forceRateLimit && estimated < preflight && contextTokensIn < preflight) {
+    if (!forceRecover && !forceRateLimit && !forceImageCount && estimated < preflight && contextTokensIn < preflight) {
       tracePreflightGuard(self, "not-reached", "below-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,
       });
@@ -690,7 +691,9 @@ export async function runPreflightGuard(
       ? "force-recover"
       : forceRateLimit
         ? "rate-limit"
-        : estimated >= preflight
+        : forceImageCount
+          ? "image-count"
+          : estimated >= preflight
           ? "estimate"
           : "context-tokens";
     tracePreflightGuard(self, "fired", triggerSource, {
@@ -711,7 +714,7 @@ export async function runPreflightGuard(
       // Reduce token preservation under pressure; forced recovery uses zero token preserve but retains the turn floor.
       const preflightPressure = Math.max(estimated, contextTokensIn);
       const usagePct = preflight > 0 ? preflightPressure / preflight : 0;
-      const basePreserveRecentTokens = forceRecover || forceRateLimit || usagePct >= 1.0
+      const basePreserveRecentTokens = forceRecover || forceRateLimit || forceImageCount || usagePct >= 1.0
         ? 0
         : usagePct >= 0.8
           ? Math.max(1_000, Math.floor(preflight * 0.2))

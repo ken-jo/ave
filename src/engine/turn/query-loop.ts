@@ -45,7 +45,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
-import { markStaleToolResults, evictAgedToolResultImages, isContextLengthError } from "../auto-compact.js";
+import { markStaleToolResults, dropToolResultImages, countRequestImages, isContextLengthError } from "../auto-compact.js";
 import { stripSuggestedReplies } from "../suggested-replies.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -110,6 +110,12 @@ const INTRA_TURN_PRESERVE_RECENT_RESULTS = 2 * MAX_TOOL_CALLS_PER_ROUND;
 const MICRO_COMPACT_FLOOR_FACTOR = 0.5;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
 const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
+// Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
+// turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
+// a 200k-token window, platform.claude.com/docs/en/build-with-claude/vision), at the same 0.8 fill as the token preflight.
+const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
+// After an image compaction, wait for this many more images before trying again.
+const REQUEST_IMAGE_COMPACT_REARM = 10;
 // Turn-context state key under which written skill memory is recorded, so it is written again only when it changes.
 const SKILL_MEMORY_KEY = "skillMemory";
 
@@ -427,6 +433,7 @@ export async function queryLoop(
       self.deps.settingsService.get("chat").progressNudgeRounds;
     // Re-arm only after sufficient growth following an ineffective in-turn compaction.
     let roundCompactArmedAbove = 0;
+    let imageCompactArmedAbove = 0;
     const roundCompactRearmGrowth = Math.max(
       1_000,
       Math.floor(runtimeContextBudget.preflight * ROUND_COMPACT_REARM_GROWTH_FACTOR),
@@ -509,6 +516,17 @@ export async function queryLoop(
       return assistantPrefill === undefined ? messages : [...messages, { role: "assistant", content: assistantPrefill }];
     };
 
+    // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
+    // Copilot's "[Image was previously shown to you.]"), the one host rewrite besides compaction. Images inside this
+    // turn are kept until it ends.
+    {
+      const { messages: withoutImages, dropped } = dropToolResultImages(self.history.getMessages());
+      if (dropped > 0) {
+        self.history.clear();
+        self.history.restore(withoutImages, "stale-tool-result-truncation");
+        decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
+      }
+    }
     const loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
@@ -770,8 +788,11 @@ export async function queryLoop(
         runtimeContextBudget.preflight > 0
       ) {
         const projected = self.lastRoundInputProjection.totalTokens;
-        if (projected >= runtimeContextBudget.preflight) {
-          if (projected < roundCompactArmedAbove) {
+        // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
+        const projectedImages = countRequestImages(messagesForRound);
+        const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD && projectedImages >= imageCompactArmedAbove;
+        if (projected >= runtimeContextBudget.preflight || imageBound) {
+          if (!imageBound && projected < roundCompactArmedAbove) {
             decide({
               kind: "compact.auto",
               branch: "rearm-hold",
@@ -795,12 +816,12 @@ export async function queryLoop(
               abortSignal,
               callbacks,
               // Protect recent tool rounds, not the entire active user turn.
-              { intraTurn: true },
+              { intraTurn: true, ...(projected < runtimeContextBudget.preflight ? { forceReason: "image-count" as const } : {}) },
             );
             decide({
               kind: "compact.auto",
               branch: compacted ? "fired" : "skipped",
-              data: { threshold: runtimeContextBudget.preflight, projected },
+              data: { threshold: runtimeContextBudget.preflight, projected, ...(imageBound ? { images: projectedImages } : {}) },
             });
             if (compacted) {
               systemPrompt = self.buildSystemPromptForScope(
@@ -820,6 +841,7 @@ export async function queryLoop(
             self.lastRoundInputProjection = projectRound(messagesForRound);
             // Re-arm after compaction or require real growth after a no-op.
             roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
+            if (imageBound) imageCompactArmedAbove = countRequestImages(messagesForRound) + REQUEST_IMAGE_COMPACT_REARM;
           }
         }
       }
@@ -2051,24 +2073,6 @@ export async function queryLoop(
           usage: turnUsage,
           stopReason: "stream-error",
         });
-      }
-
-      // Evict aged images regardless of token pressure; the protect window guarantees they were sent once.
-      {
-        const { messages: afterEvict, result: ie } = evictAgedToolResultImages(
-          self.history.getMessages(),
-          INTRA_TURN_PRESERVE_RECENT_RESULTS,
-        );
-        if (ie.evicted) {
-          self.history.clear();
-          // Evicting aged images rewrites tool results the model already saw, and nothing else.
-          self.history.restore(afterEvict, "stale-tool-result-truncation");
-          if (process.env.NODE_ENV !== "production") {
-            log.info(
-              `image-evict (intra-turn): dropped ${ie.evictedCount} aged image(s), ~${ie.freedChars} base64 chars`,
-            );
-          }
-        }
       }
 
       // Gate text stubbing on the current runtime budget, never inactive API-key context settings.

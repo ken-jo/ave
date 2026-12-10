@@ -279,41 +279,30 @@ function latestSkillReadIndices(messages: GenericMessage[], toolResultIndices: n
   return new Set(latestBySkill.values());
 }
 
-export interface EvictImagesResult {
-  evicted: boolean;
-  evictedCount: number;
-  freedChars: number;
-}
-
-/** Evict aged images regardless of token pressure; preserve recent images and all text.
- * The protect window exceeds a round fan-out, so every image is sent before aging out. */
-export function evictAgedToolResultImages(
-  messages: GenericMessage[],
-  preserveRecent: number,
-): { messages: GenericMessage[]; result: EvictImagesResult } {
-  const preserve = Math.max(0, preserveRecent);
-  const toolResultIndices: number[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === "tool_result") toolResultIndices.push(i);
-  }
-  if (toolResultIndices.length <= preserve) {
-    return { messages, result: { evicted: false, evictedCount: 0, freedChars: 0 } };
-  }
-
-  const agedIdx = new Set(toolResultIndices.slice(0, toolResultIndices.length - preserve));
-  let evictedCount = 0;
-  let freedChars = 0;
-  const out = messages.map((msg, i) => {
-    if (!agedIdx.has(i) || msg.role !== "tool_result" || msg.image === undefined) return msg;
-    freedChars += msg.image.data.length;
-    evictedCount += 1;
+/** Drop the image of every tool result: the turn boundary rewrite. The row keeps its `imageShown` mark, so the wire sends
+ * a text placeholder in the image's place, the same as for a row reloaded from disk, where image bytes are never stored. */
+export function dropToolResultImages(messages: GenericMessage[]): { messages: GenericMessage[]; dropped: number } {
+  let dropped = 0;
+  const out = messages.map((msg) => {
+    if (msg.role !== "tool_result" || msg.image === undefined) return msg;
+    dropped += 1;
     return staleToolResultRewrite(msg, { dropImage: true });
   });
+  return { messages: dropped > 0 ? out : messages, dropped };
+}
 
-  return {
-    messages: out,
-    result: { evicted: evictedCount > 0, evictedCount, freedChars },
-  };
+/** Images a request carries: tool-result images and image parts of user messages. */
+export function countRequestImages(messages: readonly GenericMessage[]): number {
+  let count = 0;
+  for (const msg of messages) {
+    if (msg.role === "tool_result" && msg.image !== undefined) count += 1;
+    else if (msg.role === "user" && Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (part.type === "image" || (part.type === "file" && part.mimeType.startsWith("image/"))) count += 1;
+      }
+    }
+  }
+  return count;
 }
 
 /** Match context-limit messages and Error codes; HTTP status and error.type are not inspected. */

@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 
 import {
   markStaleToolResults,
-  evictAgedToolResultImages,
+  dropToolResultImages,
+  countRequestImages,
   estimateTokens,
   estimateMessageTokensForWire,
   estimateMessagesTokens,
@@ -279,45 +280,42 @@ describe("markStaleToolResults — view_image image eviction", () => {
   });
 });
 
-describe("evictAgedToolResultImages", () => {
-  it("drops the image from aged image rows but keeps recent ones", () => {
+describe("dropToolResultImages (turn boundary)", () => {
+  it("drops every tool-result image and keeps the text", () => {
     const msgs: GenericMessage[] = [
       { role: "user", content: "hi" },
       imageRow("old", "A".repeat(100)),
       { role: "tool_result", toolUseId: "t1", toolName: "search", content: "x" },
       imageRow("recent"),
     ];
-    const { messages: out, result } = evictAgedToolResultImages(msgs, 1);
-    const old = out.find((m) => m.role === "tool_result" && m.toolUseId === "old");
-    const recent = out.find((m) => m.role === "tool_result" && m.toolUseId === "recent");
-    expect(old?.role === "tool_result" && old.image).toBeUndefined();
-    expect(recent?.role === "tool_result" && recent.image).toBeDefined();
-    expect(old?.role === "tool_result" && old.content).toBe("[image loaded]");
-    expect(result.evicted).toBe(true);
-    expect(result.evictedCount).toBe(1);
-    expect(result.freedChars).toBe(100);
+    const { messages: out, dropped } = dropToolResultImages(msgs);
+    expect(dropped).toBe(2);
+    for (const row of out) expect(row.role === "tool_result" && row.image).toBeFalsy();
+    expect(out.find((m) => m.role === "tool_result" && m.toolUseId === "old")?.content).toBe("[image loaded]");
+    expect(out[2]).toBe(msgs[2]);
   });
 
-  it("is a no-op (same array, evicted=false) when no image is aged", () => {
-    const msgs: GenericMessage[] = [
-      { role: "tool_result", toolUseId: "t1", toolName: "search", content: "x" },
-      imageRow("recent"),
-    ];
-    const { messages: out, result } = evictAgedToolResultImages(msgs, 4);
-    expect(result.evicted).toBe(false);
+  it("is a no-op (same array) when no row has an image", () => {
+    const msgs: GenericMessage[] = [{ role: "tool_result", toolUseId: "t1", toolName: "search", content: "x" }];
+    const { messages: out, dropped } = dropToolResultImages(msgs);
+    expect(dropped).toBe(0);
     expect(out).toBe(msgs);
   });
+});
 
-  it("never touches text tool_results or non-tool_result messages", () => {
-    const textRow: GenericMessage = { role: "tool_result", toolUseId: "t0", toolName: "search", content: "y".repeat(9000) };
+describe("countRequestImages", () => {
+  it("counts tool-result images and user image parts, not text or non-image files", () => {
     const msgs: GenericMessage[] = [
-      textRow,
-      { role: "tool_result", toolUseId: "t1", toolName: "search", content: "z" },
-      { role: "tool_result", toolUseId: "t2", toolName: "search", content: "w" },
+      { role: "user", content: [
+        { type: "text", text: "look" },
+        { type: "image", image: "data:image/png;base64,AA==", mimeType: "image/png" },
+        { type: "file", data: "AA==", mimeType: "image/jpeg" },
+        { type: "file", data: "AA==", mimeType: "application/pdf" },
+      ] },
+      imageRow("shot"),
+      { role: "tool_result", toolUseId: "t1", toolName: "search", content: "x" },
     ];
-    const { messages: out, result } = evictAgedToolResultImages(msgs, 1);
-    expect(result.evicted).toBe(false);
-    expect(out[0]).toBe(textRow);
+    expect(countRequestImages(msgs)).toBe(3);
   });
 });
 

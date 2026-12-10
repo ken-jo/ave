@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
-import { evictAgedToolResultImages, markStaleToolResults } from "../auto-compact.js";
+import { dropToolResultImages, markStaleToolResults } from "../auto-compact.js";
 import type { GenericMessage } from "../llm/types.js";
 import { currentHostTerminalTurn, runWithHostTerminalTurn, type HostTerminalTurn } from "../../tools/host-terminal-turn.js";
 
@@ -113,7 +113,7 @@ describe("host terminal history chokepoint", () => {
 
   it.each([
     ["mark-stale", (rows: GenericMessage[]) => markStaleToolResults(rows, { preserveRecentToolResults: 0 }).messages],
-    ["image eviction", (rows: GenericMessage[]) => evictAgedToolResultImages(rows, 0).messages],
+    ["turn-boundary image drop", (rows: GenericMessage[]) => dropToolResultImages(rows).messages],
   ])("keeps the flag off for a real %s truncation declared as such", async (_label, truncate) => {
     const history = priorTurnWithImage();
     await inTurn((turn) => {

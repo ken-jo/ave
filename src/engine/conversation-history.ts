@@ -89,7 +89,7 @@ export class ConversationHistory {
         typeof userText.sessionId !== "string" || !userText.sessionId.trim() || typeof userText.text !== "string")) {
       throw new Error("User quotation evidence requires a native user row, session and original text");
     }
-    const stored = stampMessageId(stampCreatedAt(applyToolResultCap(message)));
+    const stored = stampMessageId(stampCreatedAt(stampImageShown(applyToolResultCap(message))));
     const next = [...this.messages];
     next.splice(index, 0, stored);
     this.commit(next, { via: "append", row: stored, provenance });
@@ -336,6 +336,12 @@ function isDeclaredRewrite(prior: CommittedRow, current: CommittedRow, declared:
 
 interface NormalizeToolPairOptions {
   preserveOpenToolTail?: boolean;
+}
+
+/** Mark a tool result that arrives with an image, so the row still says so after the image is dropped or not reloaded. */
+function stampImageShown(message: GenericMessage): GenericMessage {
+  if (message.role !== "tool_result" || message.image === undefined || message.meta?.imageShown === true) return message;
+  return { ...message, meta: { ...(message.meta ?? {}), imageShown: true } };
 }
 
 /** Stamp missing creation times at append; preserve timestamps already supplied. */

@@ -132,6 +132,11 @@ export interface MessageMeta {
 
   compactedAt?: string;
   /**
+   * The tool result carried an image when it was appended. Once the image is gone (the turn boundary, or a reload,
+   * which never stores image bytes), the wire sends a text placeholder in its place, the same either way.
+   */
+  imageShown?: true;
+  /**
    * The row is projected into the request from records outside the history
    * (stored schedule runs); it is never appended to history.
    */

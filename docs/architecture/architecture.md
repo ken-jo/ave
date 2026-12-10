@@ -1442,6 +1442,17 @@ recall for the skills loaded in the turn changes. Each write is spent at the
 round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
+Images follow VS Code Copilot. A tool-produced image stays in history for the
+whole turn that produced it; there is no age- or round-based eviction inside a
+turn. At the next turn boundary every image still in history is dropped, and the
+row's `imageShown` mark makes the wire send `[Image was previously shown to
+you.]` after its text instead. Session files never store image bytes, so a
+reloaded row sends the same placeholder. Inside a turn, a request whose image
+count reaches 80 compacts through the in-turn compaction path even below the
+token threshold (trigger `image-count`), so a long screenshot turn stays under
+the smallest documented per-request image limit (100 for Claude models with a
+200k-token window); it re-arms after ten more images.
+
 Tool-produced images remain tool-result data in stored history. The API adapter
 owns their wire representation. A route with text-only tool output sends the
 paired tool results first, then derives one visual input with explicit tool

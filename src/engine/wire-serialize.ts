@@ -17,6 +17,15 @@ function buildToolResultTruncatedStubForWire(
   return buildToolResultTruncatedStub(toolUseId, toolName, info, content, { outputArtifact, artifactUnavailable, outputArtifactUnavailable });
 }
 
+/** What a tool result sends once its image is gone. Ported from VS Code Copilot's replaceImagesWithPlaceholders
+ * (microsoft/vscode, extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx, MIT). */
+export const PREVIOUS_IMAGE_PLACEHOLDER = "[Image was previously shown to you.]";
+
+/** The text a tool result sends: its content, then the placeholder when the image it carried has been dropped. */
+function toolResultWireText(msg: Extract<GenericMessage, { role: "tool_result" }>, content: string): string {
+  return msg.image === undefined && msg.meta?.imageShown === true ? `${content}\n${PREVIOUS_IMAGE_PLACEHOLDER}` : content;
+}
+
 // Compaction, size caps, and artifacts all replace tool-result content on wire.
 function toolResultIsMarkedForWireStub(meta: NonNullable<GenericMessage["meta"]>): boolean {
   return meta.compactedAt !== undefined
@@ -66,12 +75,12 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
         toolUseId: msg.toolUseId,
         toolName: msg.toolName,
         isError: msg.isError,
-        content: compactedResultText,
+        content: toolResultWireText(msg, compactedResultText),
       } as GenericMessage);
     } else {
       // Exclude host-only tool metadata from both request projection and provider payloads.
       const { meta: _meta, ...wireMessage } = msg;
-      out.push(wireMessage);
+      out.push({ ...wireMessage, content: toolResultWireText(msg, msg.content) } as GenericMessage);
     }
   }
   return out;

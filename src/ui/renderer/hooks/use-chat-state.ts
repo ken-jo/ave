@@ -88,7 +88,7 @@ export function useChatState(
   /** True while a pre-turn auto-compact is running. */
   const [isCompacting, setIsCompacting] = useState(false);
   /** Retain compact triggerSource until notice/done so force-recover overrides can be labeled. */
-  const [compactTriggerSource, setCompactTriggerSource] = useState<"estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit" | null>(null);
+  const [compactTriggerSource, setCompactTriggerSource] = useState<"estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit" | "image-count" | null>(null);
   /** True once recovery_exhausted fires — compact cannot reduce context (#917). Cleared on clearForNewChat. */
   const [isRecoveryExhausted, setIsRecoveryExhausted] = useState(false);
   const streamRef = useRef("");
