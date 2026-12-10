@@ -14,7 +14,6 @@ import { NoticeLiveRegion, StatusBar, type StatusBarProps } from "./StatusBar.js
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
-import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
 import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
@@ -61,11 +60,10 @@ export interface ChatComposerDockProps {
   refusedDrafts?: readonly RefusedConversationDraft[];
   canRestoreDraft?: boolean;
   onRestoreDraft?: (id: number) => void;
-  hasQueueSelection?: boolean;
   onQueueResume?: () => void;
   onMessageQueueSendNow: (item: MessageQueueItem) => void;
   onMessageQueueShortcut: (event: KeyboardEvent) => boolean;
-  /** Main chat: what Enter does while a turn runs, and the opposite action (Alt+Enter). */
+  /** Main chat: what Enter does while a turn runs, and the opposite action (Alt+Enter), both named in the shortcut guide. */
   busyEnterMode?: "steer" | "queue";
   onSendOtherMode?: () => void;
   question: string;
@@ -279,7 +277,6 @@ export function ChatComposerDock({
   refusedDrafts,
   canRestoreDraft,
   onRestoreDraft,
-  hasQueueSelection,
   onQueueResume,
   onMessageQueueSendNow,
   onMessageQueueShortcut,
@@ -381,6 +378,8 @@ export function ChatComposerDock({
     || !attachmentInputsReady
     || composerInputDisabled
     || draftHasUnsupportedAttachment;
+  // The Enter mode applies only while a turn runs and the opposite action is wired; otherwise Enter and Alt+Enter both send.
+  const busyEnterModeNow = streaming && onSendOtherMode ? busyEnterMode : undefined;
   return (
     <div
       className="relative z-30 w-full max-w-full min-w-0 overflow-visible"
@@ -504,15 +503,6 @@ export function ChatComposerDock({
           })}
         />
         {draftImagesRejectedByModel && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
-        {streaming && busyEnterMode && onSendOtherMode ? (
-          <BusyEnterModeRow
-            mode={busyEnterMode}
-            onSendOtherMode={onSendOtherMode}
-            hasQueueSelection={hasQueueSelection}
-            disabled={composerSendDisabled || question.trim().length === 0}
-            {...(queueDraftOverLimit === undefined ? {} : { disabledReason: queueDraftOverLimit.reason })}
-          />
-        ) : null}
         <InputActionBar
           statusSlot={
             <ComposerStatusRow
@@ -531,7 +521,7 @@ export function ChatComposerDock({
             />
           }
           helpSlot={currentSessionId
-            ? <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />
+            ? <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} busyEnterMode={busyEnterModeNow} />
             : undefined}
           plugins={plugins}
           onSelectPlugin={onSelectPlugin}
@@ -567,7 +557,7 @@ export function ChatComposerDock({
           }
           {...(queueDraftOverLimit === undefined ? {} : { sendDisabledReason: queueDraftOverLimit.reason })}
           onSend={onBottomSend}
-          busyEnterMode={onSendOtherMode ? busyEnterMode : undefined}
+          busyEnterMode={busyEnterModeNow}
           isStopDisabled={pendingApprovals.length > 0}
           onCancel={onCancel}
         />

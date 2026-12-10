@@ -646,7 +646,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     && appSource === undefined && isApprovalSentenceInput(question);
   const {
     store: messageQueueStore,
-    hasQueueSelection,
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
@@ -979,7 +978,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
         onMessageQueueShortcut={handleQueueShortcut}
         busyEnterMode={busyEnterMode ?? "steer"}
         onSendOtherMode={sendOtherMode}
-        hasQueueSelection={hasQueueSelection}
         question={question}
         promptHistory={promptHistory}
         statusBar={statusBar}

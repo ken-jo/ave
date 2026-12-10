@@ -308,6 +308,20 @@ test(QUEUE_CASES[mode], async ({ mainWindow, t }, testInfo) => {
     await textarea.press("Enter");
     await expect.poll(() => typeof finishInitialTurn).toBe("function");
     await expect(mainWindow.locator(MAIN + '[data-testid="composer-cancel-button"]')).toBeVisible();
+    if (mode === "queue") {
+      // Mid-turn the composer keeps its one send control: no row of key hints or alternate send button. The shortcut
+      // guide is where Enter and Alt+Enter are named, by the concrete action each takes under the default steer mode.
+      await expect(mainWindow.locator(`${MAIN}[data-testid^="composer-busy-enter"]`)).toHaveCount(0);
+      await mainWindow.locator(`${MAIN}[data-testid="composer-shortcuts-button"]`).click();
+      const guide = mainWindow.getByTestId("composer-shortcuts-popover");
+      const label = (id: string) => guide.locator(`[data-shortcut-ids~="${id}"] [data-testid="composer-shortcut-label"]`);
+      await expect(label("composer.send")).toHaveText(t("composerBusyEnter.steerAction"));
+      await expect(label("composer.sendOtherMode")).toHaveText(t("composerBusyEnter.queueAction"));
+      // Close with the trigger, not Escape: Escape mid-turn is also the stop key.
+      await mainWindow.locator(`${MAIN}[data-testid="composer-shortcuts-button"]`).click();
+      await expect(guide).toHaveCount(0);
+      await textarea.focus();
+    }
     await textarea.fill(queuedText);
     await textarea.press(mode === "steer" ? "Enter" : "Alt+Enter");
     const queueRows = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');

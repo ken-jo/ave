@@ -636,7 +636,7 @@ describe("SideChatView — the main composer's input system", () => {
     expect(release).toHaveBeenCalledExactlyOnceWith([path]);
   });
 
-  it("shows the live count and disables the queue actions while a mid-turn draft is over the limit", async () => {
+  it("shows the live count and disables Send while a mid-turn draft is over the limit", async () => {
     const { api, acceptTurn } = makeApi();
     renderView(api, { hasApiKey: true });
     await startTurn("side turn");
@@ -647,14 +647,11 @@ describe("SideChatView — the main composer's input system", () => {
     const count = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
     expect(view.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
     expect(view.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
-    expect(view.getByTestId("composer-busy-enter-other")).toBeDisabled();
-    expect(view.getByTestId("composer-busy-enter-other-wrapper")).toHaveAttribute("title", count);
     expect(view.getByTestId("composer-send-button")).toBeDisabled();
     expect(view.getByTestId("composer-send-button").parentElement).toHaveAttribute("title", count);
 
     await act(async () => { fireEvent.change(textarea, { target: { value: "short" } }); });
     expect(view.queryByTestId("message-queue-notice")).toBeNull();
-    expect(view.getByTestId("composer-busy-enter-other")).toBeEnabled();
     expect(view.getByTestId("composer-send-button")).toBeEnabled();
   });
 
@@ -692,7 +689,7 @@ describe("SideChatView — the main composer's input system", () => {
     const text = "Draft for A";
     const restoredText = textarea.value + text;
     fireEvent.change(textarea, { target: { value: restoredText } });
-    fireEvent.click(view.getByTestId("composer-busy-enter-other"));
+    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
     const restore = await view.findByRole("button", { name: t("messageQueuePanel.restoreDraft") });
     expect(side.queueInput).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "add", mode: "queue", text: restoredText }), "side-1", undefined,

@@ -11,7 +11,6 @@ import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
 import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
-import { BusyEnterModeRow } from "./BusyEnterModeRow.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
@@ -459,7 +458,6 @@ function SideChatSession({
   }, [sideChat, sessionId]);
   const {
     store: messageQueueStore,
-    hasQueueSelection,
     handleComposerSend,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
@@ -490,6 +488,8 @@ function SideChatSession({
     chatSubmitBlocked: approvalHead !== null,
 
   });
+  // Enter follows the busy Enter mode only while a turn runs; the shortcut guide names that action.
+  const busyEnterModeNow = composerStreaming ? busyEnterMode : undefined;
 
   const handleBottomSend = useCallback(() => {
     // The click is the gesture: capture its one-shot keyboard intent now.
@@ -706,15 +706,6 @@ function SideChatSession({
             })}
           />
           {draftImagesRejectedByModel && llmModel !== undefined && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
-          {composerStreaming ? (
-            <BusyEnterModeRow
-              mode={busyEnterMode}
-              onSendOtherMode={sendOtherMode}
-              hasQueueSelection={hasQueueSelection}
-              disabled={composerSendDisabled || queueHeld || approvalHead !== null || draft.trim().length === 0}
-              {...(queueDraftOverLimit === undefined ? {} : { disabledReason: queueDraftOverLimit.reason })}
-            />
-          ) : null}
           {/* Compact action row: the shared attach + shortcuts + turn control,
               without the main dock's slash picker, persona, and status sub-row —
               those act on the main loop (its commands, its persona, its context
@@ -742,8 +733,8 @@ function SideChatSession({
             />
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               {sessionId
-                ? <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />
-                : <ShortcutsButton />}
+                ? <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} busyEnterMode={busyEnterModeNow} />
+                : <ShortcutsButton busyEnterMode={busyEnterModeNow} />}
               <TurnControlButton
                 isBusy={composerStreaming}
                 hasDraft={hasDraft}
