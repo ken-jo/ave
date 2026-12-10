@@ -744,7 +744,7 @@ describe("local-api-server", () => {
   });
 
   describe("HTTP passthrough — approval-denied set-mode", () => {
-    it.each(["denied", "rejected", "expired", "unavailable", "cancelled"] as const)("logs the mode approval outcome and returns it with the public 403 (%s)", async (outcome) => {
+    it.each(["denied", "rejected", "expired", "unavailable", "cancelled"] as const)("logs the mode approval outcome before returning the public 403 (%s)", async (outcome) => {
       process.env.AVE_LOCAL_API = "1";
       const surface = {
         isDestroyed: () => false,
@@ -777,7 +777,7 @@ describe("local-api-server", () => {
 
       expect(res.status).toBe(403);
       // The caller learns how the card ended (declined, expired, no surface) so a CLI can say "try again" or "declined".
-      expect(await res.json()).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED, approvalOutcome: outcome });
+      expect(await res.json()).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "external_permission_refused", channel: PERMISSIONS.setMode, outcome }));
     });

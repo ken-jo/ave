@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import { isIP, type AddressInfo } from "node:net";
 import type { A2AHttpRouter } from "./a2a-router.js";
-import type { AppCommandApi } from "./app-command-runner.js";
+import type { AppCommandApi, AppCommandResult } from "./app-command-runner.js";
 import { sanitizeAppCommandCaller, type AppCommandCaller } from "../contract/app-commands.js";
 import type { StreamEventSource } from "./stream-broadcaster.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -150,6 +150,20 @@ function parseDispatchBody(raw: string): { command: string; args?: unknown; call
   };
 }
 
+/**
+ * The refusal as the caller sees it: the code, and for `change-in-app` or bad arguments the place in Ave and the reason.
+ * How an approval card ended (declined, expired, no window, another card waiting) stays in the audit log: telling them
+ * apart would tell the caller whether someone is at the desktop.
+ */
+function publicRefusal(result: Exclude<AppCommandResult, { ok: true }>): { ok: false; error: string; where?: string; message?: string } {
+  return {
+    ok: false,
+    error: result.error,
+    ...(result.where === undefined ? {} : { where: result.where }),
+    ...(result.message === undefined ? {} : { message: result.message }),
+  };
+}
+
 async function handleDispatch(
   req: IncomingMessage,
   res: ServerResponse,
@@ -176,7 +190,7 @@ async function handleDispatch(
   try {
     const result = await api.run({ ...parsed, origin: HTTP_ORIGIN, signal: gone.signal });
     if (result.ok) sendJson(res, 200, result);
-    else sendJson(res, 403, result);
+    else sendJson(res, 403, publicRefusal(result));
   } catch (err) {
     log?.(`dispatch handler threw: ${errorMessage(err)}`);
     sendJson(res, 500, { ok: false, error: "internal-error" });

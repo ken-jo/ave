@@ -40,14 +40,14 @@ export type UsageRangeResult = Awaited<ReturnType<typeof handleUsageRange>>;
 export type UsageRangeQuery = Parameters<typeof handleUsageRange>[1];
 
 /**
- * Raised when the host refuses a command (unknown, app-only, bad arguments, a declined or expired approval card).
+ * Raised when the host refuses a command (unknown, app-only, bad arguments, an approval card that was not approved).
  * Carries the defined error code and the command id so callers branch without string-matching messages.
  */
 export class AveClientError extends Error {
   constructor(
     readonly code: string,
     readonly command: string,
-    readonly detail: { approvalOutcome?: string; where?: string; message?: string } = {},
+    readonly detail: { where?: string; message?: string } = {},
   ) {
     super(`ave-client: command '${command}' rejected: ${code}`);
     this.name = "AveClientError";
@@ -93,7 +93,6 @@ export function createAveClient(
     const result = await api.run({ command, ...(args === undefined ? {} : { args }), origin, ...(caller ? { caller } : {}) });
     if (!result.ok) {
       throw new AveClientError(result.error, command, {
-        ...(result.approvalOutcome ? { approvalOutcome: result.approvalOutcome } : {}),
         ...(result.where ? { where: result.where } : {}),
         ...(result.message ? { message: result.message } : {}),
       });

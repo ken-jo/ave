@@ -248,7 +248,7 @@ describe("http-server — POST /v1/dispatch", () => {
     expect(sentRequest(api)).toEqual({ command: "permission.mode", origin: "local-api" });
   });
 
-  it("a declined approval passes through as 403 with its outcome", async () => {
+  it("a card that was not approved is a bare 403: how it ended stays in the audit log", async () => {
     const api = stubApi(() => ({ ok: false, error: "external-mutation-denied", approvalOutcome: "expired" }));
     const server = await start(api);
     const res = await fetch(url(server, "/v1/dispatch"), {
@@ -257,8 +257,24 @@ describe("http-server — POST /v1/dispatch", () => {
       body: JSON.stringify({ command: "permission.set-mode", args: { mode: "auto" } }),
     });
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "expired" });
+    expect(await res.json()).toEqual({ ok: false, error: "external-mutation-denied" });
     expect(sentRequest(api)).toEqual({ command: "permission.set-mode", args: { mode: "auto" }, origin: "local-api" });
+  });
+
+  it("a 403 carries only ok, error, where and message, whatever the runner returns", async () => {
+    const api = stubApi(() => ({
+      ok: false, error: "change-in-app", where: "In Ave.", message: "why", approvalOutcome: "unavailable", extra: "internal",
+    } as never));
+    const server = await start(api);
+    const res = await fetch(url(server, "/v1/dispatch"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ command: "routine.list" }),
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json() as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(["error", "message", "ok", "where"]);
+    expect(body).toEqual({ ok: false, error: "change-in-app", where: "In Ave.", message: "why" });
   });
 
   it("an app-only refusal carries where to do it", async () => {

@@ -95,18 +95,10 @@ describe("runCli", () => {
     expect(connect).toHaveBeenCalledWith({ timeoutMs: 60_000 });
   });
 
-  it("says how a card ended and exits 1", async () => {
-    for (const [outcome, text] of [
-      ["denied", "declined in Ave"],
-      ["rejected", "did not accept the answer"],
-      ["expired", "expired without an answer"],
-      ["concurrent", "another request is waiting"],
-    ] as const) {
-      const { connect } = fakeApi(() => ({ ok: false, error: "external-mutation-denied", approvalOutcome: outcome }));
-      const out = await runCli(["permission", "set-mode", "auto"], { connect });
-      expect(out.exitCode).toBe(CLI_EXIT_REFUSED);
-      expect(out.stderr).toContain(text);
-    }
+  it("says only that the card was not approved, and exits 1", async () => {
+    const { connect } = fakeApi(() => ({ ok: false, error: "external-mutation-denied" }));
+    const out = await runCli(["permission", "set-mode", "auto"], { connect });
+    expect(out).toEqual({ stdout: "", stderr: "permission set-mode: not approved in Ave\n", exitCode: CLI_EXIT_REFUSED });
   });
 
   it("points app-only commands at the place in Ave", async () => {

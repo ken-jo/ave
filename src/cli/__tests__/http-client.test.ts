@@ -86,10 +86,10 @@ describe("createHttpAppCommandApi — commands over a real loopback server", () 
     expect(result).toEqual({ ok: true, data: { mode: "plan" } });
   });
 
-  it("passes a declined approval (403) through with its outcome", async () => {
+  it("passes a declined approval (403) through without how the card ended", async () => {
     const conn = await bootServer(commandSwitchedApi());
     const result = await createHttpAppCommandApi(conn).run({ command: "permission.set-mode", args: { mode: "auto" }, origin: "cli" });
-    expect(result).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "denied" });
+    expect(result).toEqual({ ok: false, error: "external-mutation-denied" });
   });
 
   it("maps a wrong secret (401) to the unauthorized code", async () => {
@@ -261,17 +261,17 @@ describe("permission:set-mode over the real transport (approval-mediated externa
     const httpApi = createHttpAppCommandApi(conn);
 
     const direct = await httpApi.run({ command: "permission.set-mode", args: { mode: "auto" }, origin: "cli" });
-    expect(direct).toEqual({ ok: false, error: "external-mutation-denied", approvalOutcome: "denied" });
+    expect(direct).toEqual({ ok: false, error: "external-mutation-denied" });
 
     const client = createAveClient(httpApi, "cli");
     await expect(client.setPermissionMode("auto")).rejects.toMatchObject({
       code: "external-mutation-denied",
       command: "permission.set-mode",
-      detail: { approvalOutcome: "denied" },
+      detail: {},
     });
   });
 
-  it("a declined card is CLI exit 1 with the outcome", async () => {
+  it("a declined card is CLI exit 1, said only as not approved", async () => {
     const conn = await bootServer(
       createLocalApi({
         ipc: mutationIpc(),
@@ -280,6 +280,6 @@ describe("permission:set-mode over the real transport (approval-mediated externa
       }),
     );
     const out = await runCli(["permission", "set-mode", "auto"], { connect: async () => createHttpAppCommandApi(conn) });
-    expect(out).toEqual({ stdout: "", stderr: "permission set-mode: declined in Ave\n", exitCode: 1 });
+    expect(out).toEqual({ stdout: "", stderr: "permission set-mode: not approved in Ave\n", exitCode: 1 });
   });
 });

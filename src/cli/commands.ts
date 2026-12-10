@@ -6,7 +6,7 @@
  * row's declared arguments, sends the request, and turns the answer into output and an exit code:
  *
  *   0  the command ran
- *   1  the host refused or failed it (unknown command, app-only, declined or expired card, bad arguments)
+ *   1  the host refused or failed it (unknown command, app-only, a card that was not approved, bad arguments)
  *   2  usage error on this side (no such domain/verb, missing or malformed argument)
  *   3  Ave is not reachable (server off, not running, or the secret was rejected)
  */
@@ -212,21 +212,13 @@ export function parseCliArgs(argv: readonly string[], program = "ave"): CliParse
   return { kind: "run", spec, args, json, caller, timeoutMs: Math.round(timeoutSeconds * 1000) };
 }
 
-const APPROVAL_OUTCOME_TEXT: Record<string, string> = {
-  denied: "declined in Ave",
-  rejected: "Ave did not accept the answer to the approval card",
-  expired: "the approval card in Ave expired without an answer",
-  unavailable: "Ave could not show an approval card",
-  cancelled: "the approval card was withdrawn",
-  concurrent: "another request is waiting for an answer in Ave; try again after it",
-};
-
 function refusalText(command: string, result: Exclude<AppCommandResult<string>, { ok: true }>): string {
   switch (result.error) {
     case "change-in-app":
       return `${command}: not available from outside Ave. ${result.where ?? ""}`.trimEnd();
     case "external-mutation-denied":
-      return `${command}: ${APPROVAL_OUTCOME_TEXT[result.approvalOutcome ?? ""] ?? "not approved in Ave"}`;
+      // One answer for every way a card can end: which one it was stays in Ave's audit log.
+      return `${command}: not approved in Ave`;
     case "invalid-args":
       return `${command}: ${result.message ?? "invalid arguments"}`;
     case "client-timeout":

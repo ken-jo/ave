@@ -74,11 +74,12 @@ describe("AveClient — refusals", () => {
     expect(error).toMatchObject({ code: "change-in-app", command: "routine.list", detail: { where: "Open Routines in Ave." } });
   });
 
-  it("carries the approval outcome of a declined card", async () => {
+  it("does not carry how a declined card ended", async () => {
     const { api, calls } = fakeApi(() => ({ ok: false, error: "external-mutation-denied", approvalOutcome: "expired" }));
     const error = await createAveClient(api, "cli").setPermissionMode("auto").catch((err: unknown) => err);
     expect(calls[0]).toMatchObject({ command: "permission.set-mode", args: { mode: "auto" } });
-    expect(error).toMatchObject({ code: "external-mutation-denied", detail: { approvalOutcome: "expired" } });
+    expect(error).toMatchObject({ code: "external-mutation-denied", detail: {} });
+    expect((error as { detail: object }).detail).not.toHaveProperty("approvalOutcome");
   });
 });
 
