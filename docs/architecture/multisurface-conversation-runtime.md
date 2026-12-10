@@ -199,6 +199,8 @@ owner controller page whatever its conversation scope (owner decision
 2026-12-10 (app-control remote scope)). It is offered only while the desktop
 card is shown, with Allow once and Deny only, and the host re-checks the target
 before the change.
+The phone listing needs a readable work board: when the board cannot be read,
+the snapshot fails as before and the desktop card is the required answer place.
 
 The host verifies private Serve, pairing and controller authority before
 offering cards. An answer handle belongs to the exact pending request and the
