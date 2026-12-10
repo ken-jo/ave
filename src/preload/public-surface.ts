@@ -90,6 +90,11 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       : ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId, options),
   chatSessions: async (opts?: SessionListQuery) =>
     ipcRenderer.invoke(CHANNELS.chat.sessions, opts) as Promise<SessionListResult>,
+  onChatSessionsChanged: (handler: () => void) => {
+    const listener = () => handler();
+    ipcRenderer.on(CHANNELS.chat.sessionsChanged, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.chat.sessionsChanged, listener);
+  },
   chatGetHistory: async () =>
     ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<LiveChatHistoryReply>,
   chatMainActiveState: async () =>

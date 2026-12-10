@@ -9,7 +9,7 @@ import { answeringRequestAndWait } from "../../__tests__/support/answering-appro
 import { createLocalApi, type ExternalMutationApprover } from "../local-api.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import type { IpcDeps } from "../../ipc/types.js";
-import { PERMISSIONS } from "../../contract/app-contract.js";
+import { CHANNELS, PERMISSIONS } from "../../contract/app-contract.js";
 import { computeRoots } from "../../ipc/domains/workspace.js";
 import { projectRootKey } from "../../shared/project-identity.js";
 
@@ -141,6 +141,90 @@ describe("app command runner — project and skill reads", () => {
     ] } });
     expect(listCatalogSync).toHaveBeenCalledWith("/work/app");
     expect(JSON.stringify(result)).not.toContain("fingerprint");
+  });
+});
+
+const CONVERSATION = "0f2c1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+
+/** A memory store holding one sidebar conversation, a routine conversation, and a window that records broadcasts. */
+function conversationIpc(meta: Record<string, { sessionKind?: string; title?: string }> = { [CONVERSATION]: { title: "Old title" } }) {
+  const updateSessionRowFields = vi.fn(async (_id: string, _fields: Record<string, unknown>) => undefined);
+  const send = vi.fn();
+  const starred: { sessionId: string; messageIndex: number; role: string; text: string }[] = [];
+  const starredStore = {
+    add: vi.fn((entry: (typeof starred)[number]) => { starred.push(entry); return { ...entry, id: "s1", starredAt: "now" }; }),
+    removeBySessionAndIndex: vi.fn((sessionId: string, index: number) => {
+      const at = starred.findIndex((entry) => entry.sessionId === sessionId && entry.messageIndex === index);
+      if (at !== -1) starred.splice(at, 1);
+      return at !== -1;
+    }),
+  };
+  const ipc = makeIpc({
+    memoryManager: {
+      sessions: {
+        hasSessionMetadataFile: (id: string) => id in meta,
+        loadSession: () => null,
+        loadSessionMetadata: (id: string) => meta[id] ?? null,
+        updateSessionRowFields,
+      },
+    },
+    starredStore,
+    getAppWindows: () => [{ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }],
+  });
+  return { ipc, updateSessionRowFields, send, starred, starredStore };
+}
+
+describe("app command runner — conversation writes", () => {
+  it("renames with the sidebar's title rules and tells windows to refetch", async () => {
+    const { ipc, updateSessionRowFields, send } = conversationIpc();
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    expect(await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: "  New\ntitle " }, origin: "cli" }))
+      .toEqual({ ok: true, data: { id: CONVERSATION, title: "New title" } });
+    expect(updateSessionRowFields).toHaveBeenCalledWith(CONVERSATION, { title: "New title" });
+    expect(send).toHaveBeenCalledWith(CHANNELS.chat.sessionsChanged, undefined);
+    expect(await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: " \u2028 " }, origin: "cli" }))
+      .toEqual({ ok: false, error: "empty-title" });
+  });
+
+  it("marks read and unread, and restores from the archive", async () => {
+    const { ipc, updateSessionRowFields } = conversationIpc();
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    await api.run({ command: "conversation.mark-unread", args: { id: CONVERSATION }, origin: "cli" });
+    await api.run({ command: "conversation.mark-read", args: { id: CONVERSATION }, origin: "cli" });
+    await api.run({ command: "conversation.unarchive", args: { id: CONVERSATION }, origin: "cli" });
+    expect(updateSessionRowFields.mock.calls.map(([, fields]) => fields)).toEqual([
+      { unreadSince: expect.any(String) },
+      { unreadSince: null },
+      { archivedAt: null },
+    ]);
+  });
+
+  it("pins as the sidebar does (a session-level star) and unpins", async () => {
+    const { ipc, starred, send } = conversationIpc();
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    expect(await api.run({ command: "conversation.pin", args: { id: CONVERSATION }, origin: "cli" }))
+      .toEqual({ ok: true, data: { id: CONVERSATION, pinned: true } });
+    expect(starred).toEqual([{ sessionId: CONVERSATION, messageIndex: -1, role: "session", text: "Old title" }]);
+    await api.run({ command: "conversation.unpin", args: { id: CONVERSATION }, origin: "cli" });
+    expect(starred).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("touches only sidebar conversations", async () => {
+    const routine = "1f2c1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+    const { ipc, updateSessionRowFields, starredStore, send } = conversationIpc({ [routine]: { sessionKind: "routine" } });
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    expect(await api.run({ command: "conversation.rename", args: { id: routine, title: "x" }, origin: "cli" }))
+      .toMatchObject({ ok: false, error: "change-in-app" });
+    expect(await api.run({ command: "conversation.pin", args: { id: `sub-abc-${CONVERSATION}` }, origin: "cli" }))
+      .toEqual({ ok: false, error: "not-found" });
+    expect(await api.run({ command: "conversation.mark-read", args: { id: CONVERSATION }, origin: "cli" }))
+      .toEqual({ ok: false, error: "not-found" });
+    expect(await api.run({ command: "conversation.rename", args: { id: "../../etc", title: "x" }, origin: "cli" }))
+      .toEqual({ ok: false, error: "not-found" });
+    expect(updateSessionRowFields).not.toHaveBeenCalled();
+    expect(starredStore.add).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

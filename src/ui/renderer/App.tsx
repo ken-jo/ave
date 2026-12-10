@@ -1400,6 +1400,12 @@ export function App() {
     void refreshStarred();
   }, [refreshSessions, refreshStarred, searchOpen]);
 
+  // Rows and pins changed from outside (the app-control API): refetch both.
+  useEffect(() => api.onChatSessionsChanged(() => {
+    void refreshSessions();
+    void refreshStarred();
+  }), [api, refreshSessions, refreshStarred]);
+
   // Refresh the conversation list when work-board runs start or end.
   useEffect(() => {
     const unsubscribeStarted = api.onWorkBoardRunStarted(() => void refreshSessions());

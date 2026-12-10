@@ -79,6 +79,32 @@ export const APP_COMMANDS = [
     args: [{ name: "text", type: "string", required: true, positional: true, rest: true, summary: "The message text." }],
     output: "The finished turn result, or `{ error: \"streaming-active\" }` while another turn runs.",
   },
+  {
+    id: "conversation.rename", domain: "conversation", verb: "rename", class: "write", uiAction: "conversation.rename",
+    summary: "Rename a conversation.",
+    args: [id(CONVERSATION_ID), { name: "title", type: "string", required: true, positional: true, rest: true, summary: "The new title." }],
+    output: "`{ id, title }`",
+  },
+  {
+    id: "conversation.mark-read", domain: "conversation", verb: "mark-read", class: "write", uiAction: "conversation.mark-read",
+    summary: "Mark a conversation read.", args: [id(CONVERSATION_ID)], output: "`{ id, unread: false }`",
+  },
+  {
+    id: "conversation.mark-unread", domain: "conversation", verb: "mark-unread", class: "write", uiAction: "conversation.mark-unread",
+    summary: "Mark a conversation unread.", args: [id(CONVERSATION_ID)], output: "`{ id, unread: true }`",
+  },
+  {
+    id: "conversation.pin", domain: "conversation", verb: "pin", class: "write", uiAction: "conversation.pin",
+    summary: "Pin a conversation to the top of the sidebar.", args: [id(CONVERSATION_ID)], output: "`{ id, pinned: true }`",
+  },
+  {
+    id: "conversation.unpin", domain: "conversation", verb: "unpin", class: "write", uiAction: "conversation.unpin",
+    summary: "Unpin a conversation.", args: [id(CONVERSATION_ID)], output: "`{ id, pinned: false }`",
+  },
+  {
+    id: "conversation.unarchive", domain: "conversation", verb: "unarchive", class: "write", uiAction: "conversation.unarchive",
+    summary: "Restore an archived conversation.", args: [id(CONVERSATION_ID)], output: "`{ id, archived: false }`",
+  },
   ...([
     ["open", "conversation.open", "Open it from the sidebar in Ave."],
     ["open-split", "conversation.open-split", "Use Open in split from the conversation menu in Ave."],

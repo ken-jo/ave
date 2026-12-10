@@ -124,6 +124,8 @@ export const CHANNELS = {
     // ONLY the three fields these name, never arbitrary session metadata.
     sessionUpdate: "ave:chat:session-update",
     sessionDelete: "ave:chat:session-delete",
+    // Main → renderer: conversation rows or pins changed outside the renderer (the app-control API); refetch the list.
+    sessionsChanged: "ave:chat:sessions-changed",
     enterCheckpointView: "ave:chat:enter-checkpoint-view",
     exitCheckpointView: "ave:chat:exit-checkpoint-view",
     branchFromCheckpoint: "ave:chat:branch-from-checkpoint",

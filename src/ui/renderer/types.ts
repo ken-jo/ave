@@ -633,6 +633,8 @@ export type AvePreloadApi = {
   chatQueueInput: (command: import("../../shared/conversation-input-command.js").ConversationInputCommand, intent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<import("../../shared/conversation-input-command.js").ConversationInputReply>;
   chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<import("../../shared/chat-history-types.js").ChatNewReply>;
   chatSessions: (opts?: SessionListQuery) => Promise<SessionListResult>;
+  /** Conversation rows or pins changed outside this renderer (the app-control API); refetch the list and pins. */
+  onChatSessionsChanged: (handler: () => void) => () => void;
   onChatStream: (h: (e: ChatStreamEvent) => void) => () => void;
   /**
    * One tiled chat group's view of the per-conversation channels.

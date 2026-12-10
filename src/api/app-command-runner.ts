@@ -12,10 +12,15 @@ import {
 } from "../contract/app-commands.js";
 import { CHANNELS, PERMISSIONS } from "../contract/app-contract.js";
 import { isExternalOrigin, type ExternalOrigin } from "../contract/trust-origin.js";
+import { conversationRowFields } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
+import { broadcastToAppWindows } from "../ipc/window-fanout.js";
+import { t } from "../i18n/index.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import { PermissionSettingsUnreadableError } from "../permissions/permission-settings-store.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
+import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
+import { shortSessionId } from "../shared/session-lookup.js";
 import type { AgentActionApprovalFailure } from "../permissions/agent-action-approver.js";
 import type { SavedChatHistory } from "../shared/chat-history-types.js";
 import type { ChannelDispatchContext, LocalApiRequest, LocalApiResult } from "./local-api.js";
@@ -127,6 +132,59 @@ async function listProjects(ipc: IpcDeps): Promise<AppCommandResult> {
   return { ok: true, data: { ...(defaultRoot ? { defaultRoot } : {}), projects } };
 }
 
+const SIDEBAR_ONLY_WHERE = "Routine and sub-agent conversations are managed in Ave.";
+
+/**
+ * Resolve a conversation id to a sidebar conversation before writing to it. Namespaced ids (sub-agent, A2A wire) and
+ * routine or sub-agent sessions are refused, so an outside write can only touch rows the user sees in the sidebar.
+ */
+function sidebarConversation(ipc: IpcDeps, id: string): AppCommandResult | undefined {
+  if (!isValidSessionId(id) || SESSION_ID_NAMESPACE_KINDS.some((kind) => id.startsWith(`${kind}-`))) {
+    return { ok: false, error: "not-found" };
+  }
+  const sessions = ipc.memoryManager.sessions;
+  if (!sessions.hasSessionMetadataFile(id) && !Array.isArray(sessions.loadSession(id))) return { ok: false, error: "not-found" };
+  const kind = sessions.loadSessionMetadata(id)?.sessionKind ?? "main";
+  if (kind !== "main") return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, where: SIDEBAR_ONLY_WHERE };
+  return undefined;
+}
+
+/** Tell every Ave window to refetch its conversation list and pins. */
+function sessionsChanged(ipc: IpcDeps): void {
+  broadcastToAppWindows(ipc, CHANNELS.chat.sessionsChanged);
+}
+
+async function editConversationRow(
+  ipc: IpcDeps,
+  id: string,
+  edit: { title?: string; archived?: false; unread?: boolean },
+  data: Record<string, unknown>,
+): Promise<AppCommandResult> {
+  const refused = sidebarConversation(ipc, id);
+  if (refused) return refused;
+  const fields = conversationRowFields(id, edit, new Date().toISOString());
+  if (!fields.ok) return fields;
+  await ipc.memoryManager.sessions.updateSessionRowFields(id, fields.fields);
+  sessionsChanged(ipc);
+  return { ok: true, data: { id, ...data, ...(fields.fields.title === undefined ? {} : { title: fields.fields.title }) } };
+}
+
+/** A pinned conversation is a session-level star (`messageIndex: -1`), the same record the sidebar's Pin writes. */
+function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): AppCommandResult {
+  const refused = sidebarConversation(ipc, id);
+  if (refused) return refused;
+  const store = ipc.starredStore;
+  if (!store) return { ok: false, error: "unavailable" };
+  if (pinned) {
+    const title = ipc.memoryManager.sessions.loadSessionMetadata(id)?.title?.trim();
+    store.add({ sessionId: id, messageIndex: -1, role: "session", text: title || t("useStarred.sessionFallbackText", { sessionId: shortSessionId(id) }) });
+  } else {
+    store.removeBySessionAndIndex(id, -1);
+  }
+  sessionsChanged(ipc);
+  return { ok: true, data: { id, pinned } };
+}
+
 function skillSource(skill: SkillCatalogEntry): string {
   if (skill.pluginOwner) return `plugin:${skill.pluginOwner.pluginId}`;
   if (skill.mcpOrigin) return `mcp:${skill.mcpOrigin.serverId}`;
@@ -145,6 +203,12 @@ const ROUTES: Record<RoutedId, Route> = {
     return result.ok ? conversationText(result.data as SavedChatHistory, id) : result;
   },
   "conversation.send": (args, { channel }) => channel(CHANNELS.chat.send, { input: args.text }),
+  "conversation.rename": (args, { ipc }) => editConversationRow(ipc, args.id as string, { title: args.title as string }, {}),
+  "conversation.mark-read": (args, { ipc }) => editConversationRow(ipc, args.id as string, { unread: false }, { unread: false }),
+  "conversation.mark-unread": (args, { ipc }) => editConversationRow(ipc, args.id as string, { unread: true }, { unread: true }),
+  "conversation.unarchive": (args, { ipc }) => editConversationRow(ipc, args.id as string, { archived: false }, { archived: false }),
+  "conversation.pin": async (args, { ipc }) => pinConversation(ipc, args.id as string, true),
+  "conversation.unpin": async (args, { ipc }) => pinConversation(ipc, args.id as string, false),
   "project.list": (_args, { ipc }) => listProjects(ipc),
   "permission.mode": (_args, { channel }) => channel(PERMISSIONS.getMode),
   "permission.set-mode": (args, { channel }) => channel(PERMISSIONS.setMode, { mode: args.mode }),
