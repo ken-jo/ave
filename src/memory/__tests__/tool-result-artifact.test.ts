@@ -242,6 +242,19 @@ describe("MemoryManager file-backed tool_result artifacts", () => {
     expect(mm.sessions.loadToolResultArtifact(SESSION_ID, "toolu_artifact_1")?.content).toBe(raw);
   });
 
+  it("stubs compacted real output that only starts like a stripped stub instead of keeping it", async () => {
+    const real = `[tool_result stripped: a log line Ave printed]\n${"payload ".repeat(40)}`;
+    await mm.sessions.saveSession(SESSION_ID, [{
+      role: "tool_result" as const,
+      toolUseId: "toolu_lookalike_1",
+      toolName: "run_shell",
+      content: real,
+      meta: { compactedAt: "2026-05-19T00:00:00.000Z" },
+    }]);
+    const saved = mm.sessions.loadSession(SESSION_ID)?.[0] as { content: string };
+    expect(saved.content).toBe(`[tool_result stripped: tool=run_shell, origLen=${real.length}]`);
+  });
+
   it("round-trips an already-stripped compacted stub byte-identically across resume and re-save", async () => {
     const original = "r".repeat(2583);
     await mm.sessions.saveSession(SESSION_ID, [{
