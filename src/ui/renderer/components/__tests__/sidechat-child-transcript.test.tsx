@@ -1,3 +1,4 @@
+import { createChatGroupLifecycle } from "../../../../boot/chat-group-lifecycle.js";
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -172,11 +173,10 @@ async function setup() {
       all: () => [],
     },
     memoryManager: mainStore,
-    resolveChatGroupLoop: (group: string) => {
+    chatGroupLifecycle: createChatGroupLifecycle((group) => {
       if (group !== TILE_GROUP) throw new Error("Unknown test chat group");
-      return tileLoop;
-    },
-    releaseChatGroupLoop: vi.fn(),
+      return tileLoop as unknown as import("../../../../engine/conversation-loop.js").ConversationLoop;
+    }),
     getSubAgentRunner: () => runner,
     settingsService: { get: (key: string) => key === "llm" ? fakeLlmSettings() : {} },
     getMainWindow: () => ownerWindow,

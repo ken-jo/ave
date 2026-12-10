@@ -526,6 +526,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "checkpoint-not-found": "formatIpcError.checkpointNotFound",
   "session-mismatch": "formatIpcError.sessionMismatch",
   "session-delete-failed": "sidebar.deleteConversationFailed",
+  "queue-not-empty": "formatIpcError.queueNotEmpty",
   "streaming-active": "formatIpcError.streamingActive",
   "queue-blocked": "formatIpcError.queueBlocked",
   "stale-row": "messageQueuePanel.staleRow",
@@ -533,6 +534,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "pane-chat-ended": "formatIpcError.paneChatEnded",
   // ── Tiled chat groups ──
   "chat-group-limit-reached": "formatIpcError.chatGroupLimitReached",
+  "chat-group-closed": "formatIpcError.chatGroupClosed",
+  "invalid-chat-new-options": "formatIpcError.invalidChatNewOptions",
   "chat-groups-unavailable": "formatIpcError.chatGroupsUnavailable",
   "chat-group-required": "formatIpcError.chatGroupRequired",
   "session-id-required": "formatIpcError.sessionIdRequired",

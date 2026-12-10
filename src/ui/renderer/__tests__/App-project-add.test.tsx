@@ -35,13 +35,15 @@ function mountApp(pickRootResult: unknown, listRootsResult?: unknown) {
   // writes the resolved identity into the new session's metadata, and the next
   // `chat:get-history` read returns it. Without that echo the App-level session
   // reconciliation has nothing to reconcile against.
+  let sessionId = 1;
   let sessionProject: { projectRoot?: string; projectName?: string } = {};
   api.chatNew.mockImplementation(async (project?: { projectRoot?: string; projectName?: string }) => {
+    sessionId += 1;
     sessionProject = project ?? {};
     return { ok: true };
   });
   api.chatGetHistory.mockImplementation(async () => ({
-    sessionId: "s1",
+    sessionId: `s${sessionId}`,
     messages: [],
     ...sessionProject,
   }) as never);
