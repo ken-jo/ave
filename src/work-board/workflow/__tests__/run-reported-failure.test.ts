@@ -71,6 +71,7 @@ it("does not hand the report tool to an attended stage", async () => {
     const started = h.start(id, h.local(version));
     const [child] = await h.untilLive(1, id);
     expect(child.input.stageFailureTool).toBeUndefined();
+    expect(child.input.instructions).not.toContain("stage_report_failure");
     h.engine.cancelRun(id);
     child.finish();
     await started;
