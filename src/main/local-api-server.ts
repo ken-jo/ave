@@ -19,7 +19,14 @@ import {
 } from "../engine/conversation-surface-runtime.js";
 import { createLocalApi, type ExternalMutationApprover } from "../api/local-api.js";
 import type { AppCommandSettingsPort } from "../api/app-command-runner.js";
-import { sanitizeAppCommandCaller, type AppCommandCaller } from "../contract/app-commands.js";
+import { sanitizeAppCommandCaller, sanitizeDisplayText, type AppCommandCaller } from "../contract/app-commands.js";
+import type {
+  AppCommandCard,
+  AppCommandCardApprover,
+  AppCommandCardConsequence,
+  AppCommandCardTarget,
+} from "../api/app-command-cards.js";
+import { t } from "../i18n/index.js";
 import type { A2AHttpRouter } from "../api/a2a-router.js";
 import { A2A_PROTOCOL_VERSION } from "../shared/a2a-wire.js";
 import {
@@ -272,6 +279,80 @@ function externalRequesterLabel(raw: AppCommandCaller | undefined): string {
     caller?.claimedTitle ? `for ${JSON.stringify(caller.claimedTitle)}` : undefined,
   ].filter(Boolean);
   return `An external caller (${[via, ...claims].join(", ")})`;
+}
+
+/** One host value on a card, quoted: a title or label can be renamed from outside, so it is shown as data, never as Ave's words. */
+function quotedCardText(value: string): string {
+  return JSON.stringify(sanitizeDisplayText(value, 120) ?? "");
+}
+
+function cardTargetText(target: AppCommandCardTarget): string {
+  if ("id" in target) return quotedCardText(target.title);
+  if ("root" in target) return quotedCardText(target.label);
+  return quotedCardText(target.name);
+}
+
+function cardActionText(card: AppCommandCard): string {
+  const [first] = card.targets;
+  const text = first ? cardTargetText(first) : "";
+  const root = first && "root" in first ? quotedCardText(first.root) : "";
+  switch (card.consequence.kind) {
+    case "archive-conversation":
+      return t("appCommandCard.archiveConversation", { title: text });
+    case "delete-conversations":
+      return card.targets.length === 1
+        ? t("appCommandCard.deleteConversation", { title: text })
+        : t("appCommandCard.deleteConversations", { count: card.targets.length, titles: card.targets.map(cardTargetText).join(", ") });
+    case "archive-project":
+      return t("appCommandCard.archiveProject", { label: text, root });
+    case "remove-project":
+      return t("appCommandCard.removeProject", { label: text, root });
+    case "disable-plugin":
+      return t("appCommandCard.disablePlugin", { name: text });
+    case "uninstall-plugin":
+      return t("appCommandCard.uninstallPlugin", { name: text });
+  }
+}
+
+function cardConsequenceText(consequence: AppCommandCardConsequence): string {
+  switch (consequence.kind) {
+    case "archive-conversation":
+    case "archive-project":
+      return t("appCommandCard.archiveRestorable");
+    case "delete-conversations": {
+      const undone = t("appCommandCard.deleteCannotBeUndone");
+      if (consequence.linkedSchedules === 0) return undone;
+      const schedules = consequence.deleteSchedules ? "appCommandCard.schedulesDeleted" : "appCommandCard.schedulesKept";
+      return `${undone} ${t(schedules, { count: consequence.linkedSchedules })}`;
+    }
+    case "remove-project":
+      return t("appCommandCard.removeProjectEnds", { ...consequence.counts });
+    case "disable-plugin":
+      return t("appCommandCard.disablePluginEffect");
+    case "uninstall-plugin":
+      return t("appCommandCard.uninstallPluginEffect");
+  }
+}
+
+/**
+ * The card for one risky app-control command: the host's own targets and what the change ends, then the caller's claim,
+ * quoted. The display `args` carries the same host values; nothing the caller sent reaches the card but the command id.
+ */
+export function appCommandCardRequest(card: AppCommandCard, caller: AppCommandCaller | undefined): { args: unknown; reason: string } {
+  const consequence = cardConsequenceText(card.consequence);
+  return {
+    args: { command: card.command, targets: card.targets, consequence },
+    reason: [cardActionText(card), consequence, t("appCommandCard.requestedBy", { requester: externalRequesterLabel(caller) })].join(" "),
+  };
+}
+
+/** The boot approver, for the risky app-control commands: one host-built card, this time only. */
+export function buildAppCommandCardApprover(approve: AgentActionApprover | undefined): AppCommandCardApprover | undefined {
+  if (!approve) return undefined;
+  return ({ card, origin, caller, signal }) => {
+    const { args, reason } = appCommandCardRequest(card, caller);
+    return approve({ toolName: card.command, args, reason, trustOrigin: origin, ...(signal ? { abortSignal: signal } : {}) });
+  };
 }
 
 function buildExternalMutationApproverFromAgentAction(

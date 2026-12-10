@@ -30,10 +30,10 @@ import { canonicalStringify } from "../shared/canonical-json.js";
 import { activeLlmRouteModel } from "../shared/llm-vendor-defaults.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
-import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import { sessionStarText } from "../shared/session-lookup.js";
 import type { AgentActionApprovalFailure } from "../permissions/agent-action-approver.js";
 import type { SavedChatHistory } from "../shared/chat-history-types.js";
+import { sidebarConversation } from "./app-command-cards.js";
 import type { ChannelDispatchContext, LocalApiRequest, LocalApiResult } from "./local-api.js";
 
 export interface AppCommandRequest {
@@ -162,23 +162,6 @@ async function listProjects(ipc: IpcDeps): Promise<AppCommandResult> {
   });
   const defaultRoot = roots.find((root) => root.isDefault)?.path;
   return { ok: true, data: { ...(defaultRoot ? { defaultRoot } : {}), projects } };
-}
-
-const SIDEBAR_ONLY_WHERE = "Routine and sub-agent conversations are managed in Ave.";
-
-/**
- * Resolve a conversation id to a sidebar conversation before writing to it. Namespaced ids (sub-agent, A2A wire) and
- * routine or sub-agent sessions are refused, so an outside write can only touch rows the user sees in the sidebar.
- */
-function sidebarConversation(ipc: IpcDeps, id: string): AppCommandResult | undefined {
-  if (!isValidSessionId(id) || SESSION_ID_NAMESPACE_KINDS.some((kind) => id.startsWith(`${kind}-`))) {
-    return { ok: false, error: "not-found" };
-  }
-  const sessions = ipc.memoryManager.sessions;
-  if (!sessions.hasSessionMetadataFile(id) && !Array.isArray(sessions.loadSession(id))) return { ok: false, error: "not-found" };
-  const kind = sessions.loadSessionMetadata(id)?.sessionKind ?? "main";
-  if (kind !== "main") return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, where: SIDEBAR_ONLY_WHERE };
-  return undefined;
 }
 
 /** Tell every Ave window to refetch its conversation list and pins. */

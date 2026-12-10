@@ -285,9 +285,12 @@ const CALLER_VIA = new Set(["cli", "mcp", "sdk"]);
 /** Typographic quotation marks: a claim shown inside quotes could use them to look as if its quotation had ended. */
 const QUOTE_LIKE = new Set(["\u201c", "\u201d", "\u201e", "\u201f", "\u00ab", "\u00bb", "\u2039", "\u203a", "\uff02", "\u2018", "\u2019", "\u201a", "\u201b"]);
 
-function claimText(value: unknown, max: number): string | undefined {
+/**
+ * One line of untrusted text for a card, or undefined when nothing usable remains: control and bidi characters are stripped
+ * so the text cannot reshape the card it appears on, typographic quotes are flattened, and the length is capped.
+ */
+export function sanitizeDisplayText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  // Strip control and bidi characters so a claim cannot reshape the card it appears on, and flatten typographic quotes.
   const text = Array.from(value, (char) => (isUnsafeDisplayChar(char.codePointAt(0) ?? 0) ? " " : QUOTE_LIKE.has(char) ? "'" : char))
     .join("").replace(/\s+/g, " ").trim();
   if (!text) return undefined;
@@ -307,8 +310,8 @@ function isUnsafeDisplayChar(code: number): boolean {
 export function sanitizeAppCommandCaller(raw: unknown): AppCommandCaller | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const body = raw as Record<string, unknown>;
-  const agent = claimText(body.claimedAgent, 40);
-  const title = claimText(body.claimedTitle, 120);
+  const agent = sanitizeDisplayText(body.claimedAgent, 40);
+  const title = sanitizeDisplayText(body.claimedTitle, 120);
   const via = typeof body.via === "string" && CALLER_VIA.has(body.via) ? body.via as AppCommandCaller["via"] : undefined;
   if (!agent && !title && !via) return undefined;
   return { ...(agent ? { claimedAgent: agent } : {}), ...(title ? { claimedTitle: title } : {}), ...(via ? { via } : {}) };

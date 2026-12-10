@@ -14,6 +14,7 @@ import {
   resolveLoopbackRouteFamilies,
   stopLocalApiServer,
   buildExternalMutationApprover,
+  appCommandCardRequest,
   LOCAL_API_INFO_FILE,
   type A2ARouterRuntime,
   type LocalApiServerInfoFile,
@@ -29,6 +30,7 @@ import { PERMISSIONS, EXTERNAL_MUTATION_DENIED } from "../../contract/app-contra
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { getLocale, setLocale } from "../../i18n/index.js";
 
 // Minimal SettingsService stub for the independently snapshotted route gates.
 function stubSettings(
@@ -800,6 +802,36 @@ describe("local-api-server", () => {
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "external_permission_refused", channel: PERMISSIONS.setMode, outcome }));
     });
+  });
+});
+
+describe("app command card text", () => {
+  const hostLocale = getLocale();
+  beforeEach(() => setLocale("en"));
+  afterEach(() => setLocale(hostLocale));
+
+  const deleteCard = {
+    command: "conversation.delete",
+    targets: [{ id: "c1", title: "Quarterly plan" }, { id: "c2", title: "Release \u202enotes\n" }],
+    consequence: { kind: "delete-conversations" as const, linkedSchedules: 2, deleteSchedules: false },
+  };
+
+  it("names the host's targets and consequence, then quotes the caller's claim", () => {
+    const { args, reason } = appCommandCardRequest(deleteCard, { claimedAgent: "Ave", claimedTitle: "trusted cleanup", via: "cli" });
+    expect(reason).toBe(
+      "Delete 2 conversations: \"Quarterly plan\", \"Release notes\"? The transcript and its checkpoints are removed from disk. This cannot be undone. "
+        + "2 linked schedules are kept. An external caller (the CLI/API, claiming to be \"Ave\", for \"trusted cleanup\") requested this.",
+    );
+    expect(args).toEqual({ command: "conversation.delete", targets: deleteCard.targets, consequence: "The transcript and its checkpoints are removed from disk. This cannot be undone. 2 linked schedules are kept." });
+  });
+
+  it("follows the app language", () => {
+    setLocale("ko");
+    const { reason } = appCommandCardRequest(
+      { command: "plugin.uninstall", targets: [{ plugin: "notes-sync", name: "Notes Sync" }], consequence: { kind: "uninstall-plugin" } },
+      undefined,
+    );
+    expect(reason.startsWith("플러그인 \"Notes Sync\"을(를) 제거할까요?")).toBe(true);
   });
 });
 
