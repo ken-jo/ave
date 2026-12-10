@@ -1799,7 +1799,7 @@ describe("reasoning-only round is not a finished turn", () => {
 
   it.each([
     ["typed by the user", "guide", true],
-    ["queued from the user's composer", "queue", true],
+    ["queued from the composer without a keyboard proof", "queue", false],
     ["from another principal", "other", false],
   ] as const)("marks in-turn guidance %s so retry can tell it from a turn start", async (_label, producer, userTyped) => {
     let loop!: ConversationLoop;
@@ -1828,6 +1828,8 @@ describe("reasoning-only round is not a finished turn", () => {
     const guidance = rows.find((message) => JSON.stringify(message.content).includes("use the other installer"));
     expect(guidance?.meta?.withinTurn).toBe(true);
     expect(guidance?.meta?.userGuidance).toBe(userTyped ? true : undefined);
+    // Only the keyboard-verified guide becomes the user's quotable words.
+    expect(loop.getHistory().getUserQuoteTexts(loop.getSessionId()).some((text) => text.includes("use the other installer"))).toBe(userTyped);
   });
 
   it("marks the stored re-prompt as an in-turn row", async () => {

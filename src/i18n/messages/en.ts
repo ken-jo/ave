@@ -7118,6 +7118,7 @@ export const en = {
   "useChatState.fallbackToast": "⚡ {from}→{to} auto-switched",
   "useChatState.editFailedError": "Edit failed: {error}",
   "useChatState.retryFailedError": "Retry failed: {error}",
+  "useChatState.retrySteeringNotResent": "Queued messages sent during that turn were not re-sent.",
   "useChatState.continueFromLastUserStatus": "Resumed from this point. Generating a response to the last question.",
   "useChatState.continueGenerationFailedError": "Continue generation failed: {error}",
   "useChatState.compactBanner": "Conversation compressed: {count} message(s) summarized",

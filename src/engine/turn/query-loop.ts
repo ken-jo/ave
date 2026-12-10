@@ -653,7 +653,7 @@ export async function queryLoop(
               withinTurn: true,
               displayText,
               ...(steeringText === undefined ? {} : { steering: true as const }),
-              ...(group.every(isUserAuthoredGuidance) ? { userGuidance: true as const } : {}),
+              ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : {}),
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
@@ -2145,13 +2145,6 @@ function truncateGuidanceBatch<T extends { text: string }>(
 /** A guidance entry is the user's own words only when the renderer's guide path queued it and it does not carry a staged app/plugin envelope. */
 function isUserTypedGuidance(entry: { text: string; principal?: "user-keyboard" }): boolean {
   return entry.principal === "user-keyboard" && parseStagedEnvelope(entry.text) === null;
-}
-
-/** Words the user typed during the turn: the composer guide, or a queued composer message (steering, never an app's). Retry
- * re-sends exactly these; permission provenance stays with isUserTypedGuidance. */
-function isUserAuthoredGuidance(entry: { text: string; principal?: "user-keyboard"; steering?: true; source?: unknown }): boolean {
-  return isUserTypedGuidance(entry)
-    || (entry.steering === true && entry.source === undefined && parseStagedEnvelope(entry.text) === null);
 }
 
 /** Attribute to children only when every entry is a child report; mixed user guides keep user framing. */

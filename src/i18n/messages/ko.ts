@@ -7120,6 +7120,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "useChatState.fallbackToast": "⚡ {from}→{to} 자동 전환",
   "useChatState.editFailedError": "편집 실패: {error}",
   "useChatState.retryFailedError": "재시도 실패: {error}",
+  "useChatState.retrySteeringNotResent": "그 턴 중에 보낸 대기열 메시지는 다시 보내지 않았습니다.",
   "useChatState.continueFromLastUserStatus": "이 지점부터 다시 시작했습니다. 마지막 질문에 대한 답변을 이어서 생성합니다.",
   "useChatState.continueGenerationFailedError": "이어 생성 실패: {error}",
   "useChatState.compactBanner": "대화 압축: {count}개 메시지 요약됨",

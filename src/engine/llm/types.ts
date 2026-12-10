@@ -80,9 +80,9 @@ export interface MessageMeta {
    */
   withinTurn?: true;
   /**
-   * An in-turn row holding only words the user typed during the turn (the
-   * composer guide or a queued composer message). Retry re-sends these with the
-   * turn's own message; other in-turn rows are not re-sent.
+   * An in-turn row holding only the keyboard-verified composer guide, the
+   * user's own words. Retry re-sends its content with the turn's own message;
+   * other in-turn rows, a composer-queue flush included, are not re-sent.
    */
   userGuidance?: true;
   /**

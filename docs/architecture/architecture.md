@@ -1109,10 +1109,12 @@ Important rules:
   turn. Rows the host adds inside a turn (guidance, hook context, stop-hook
   feedback, the re-prompt) are marked as in-turn, so they are skipped when
   finding that row. A turn started by an agent message is refused and kept. A
-  turn the user started is replayed as its original message followed by the
-  steering the user typed during it, in order, joined the way the composer queue
-  joins several inputs, as one user-keyboard turn. Host and plugin guidance,
-  hook context and the re-prompt are not re-sent.
+  turn the user started is replayed as one user-keyboard turn: its original
+  message, then the text the model received from each keyboard-verified composer
+  guide row of that turn, in order, separated by blank lines. Host and plugin
+  guidance, hook context and the re-prompt are not re-sent. Composer-queue
+  steering has no keyboard proof, so it keeps its other-principal treatment and
+  is not re-sent either; when the turn had any, retry shows a notice saying so.
 - Window notices, including foreground turn-end records, enter the bell's session
   history rather than the composer notification area. OS delivery keeps its focus,
   settings and cooldown gates and also records the event in the bell. Approval
