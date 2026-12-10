@@ -27,8 +27,8 @@ vi.mock("electron", () => ({
   },
 }));
 
-const deleteConversations = vi.fn<(ids: readonly string[]) => Promise<unknown>>(async () => []);
-vi.mock("../chat.js", () => ({ deleteConversations }));
+const endSessionScopedPermissions = vi.fn();
+vi.mock("../../../permissions/session-scope-end.js", () => ({ endSessionScopedPermissions }));
 
 vi.mock("../../../lib/logger.js", () => ({
   createLogger: vi.fn(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() })),
@@ -164,7 +164,7 @@ describe("routine pending results", () => {
     expect(results[0]).toHaveProperty("summary", "");
   });
 
-  it("deletes the routine's sessions through the conversation delete core and waits for it before reporting removal", async () => {
+  it("without the chat handlers (headless), deletes every run session directly and waits for it before reporting removal", async () => {
     const deps = await setup([
       { id: "routine-session-1", preview: "first" },
       { id: "routine-session-2", preview: "second" },
@@ -174,9 +174,8 @@ describe("routine pending results", () => {
     const deleteGate = new Promise<void>((resolve) => {
       releaseDelete = resolve;
     });
-    deleteConversations.mockImplementationOnce(async () => {
+    deps.memoryManager.sessions.deleteSession.mockImplementation(async () => {
       await deleteGate;
-      return [];
     });
     let settled = false;
     const removing = invoke(ROUTINES.remove, "routine-a").then((result) => {
@@ -184,14 +183,19 @@ describe("routine pending results", () => {
       return result;
     });
     await vi.waitFor(() => {
-      expect(deleteConversations).toHaveBeenCalledTimes(1);
+      expect(deps.memoryManager.sessions.deleteSession).toHaveBeenCalledTimes(1);
     });
     expect(settled).toBe(false);
 
     releaseDelete();
 
     await expect(removing).resolves.toEqual({ ok: true });
-    expect(deleteConversations).toHaveBeenCalledExactlyOnceWith(["routine-session-1", "routine-session-2"]);
+    expect(deps.memoryManager.sessions.deleteSession.mock.calls).toEqual([
+      ["routine-session-1"],
+      ["routine-session-2"],
+    ]);
+    // Each deleted conversation's "This session" grants end with it (owner 2026-10-25).
+    expect(endSessionScopedPermissions.mock.calls.map(([sessionId]) => sessionId)).toEqual(["routine-session-1", "routine-session-2"]);
   });
 });
 
@@ -404,11 +408,10 @@ describe("대화에 연결 IPC", () => {
 
   it("removing a connected item never deletes the chat it entered", async () => {
     const deps = await setup([]);
-    deleteConversations.mockClear();
     deps.routinesStore.remove.mockResolvedValue(true);
     expect(await invoke(ROUTINES.remove, "routine-a")).toEqual({ ok: true });
     expect(deps.memoryManager.sessions.listSessionsByRoutine).toHaveBeenCalledWith("routine-a");
-    expect(deleteConversations).not.toHaveBeenCalled();
+    expect(deps.memoryManager.sessions.deleteSession).not.toHaveBeenCalled();
   });
 
   it("a connected item's runs open its chat", async () => {

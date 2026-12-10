@@ -102,7 +102,7 @@ it("the routine tool cannot create or edit a template-run routine and its remova
   expect(denied.isError).toBe(true);
   expect(JSON.parse(denied.output)).toEqual({ error: t("reasonCodes.detach-template-schedule-first") });
   expect(removeRoutine).not.toHaveBeenCalled();
-  await expect(removeRoutineWithRuns({ routinesStore: f.store, memoryManager: { sessions: { listSessionsByRoutine: vi.fn(() => []) } }, deleteConversations: vi.fn() }, routine.id)).rejects.toThrow(/detach/i);
+  await expect(removeRoutineWithRuns({ routinesStore: f.store, memoryManager: { sessions: { listSessionsByRoutine: vi.fn(() => []), deleteSession: vi.fn() } }, endSessionScope: vi.fn() }, routine.id)).rejects.toThrow(/detach/i);
   expect(f.store.list()).toHaveLength(1);
   expect(await f.h.templates.listByRoutine(routine.id)).toEqual([expect.objectContaining({ version: 1 })]);
 }));

@@ -1,5 +1,6 @@
 // Serialize read-modify-write operations within this process only; the scheduler owns timers and dispatch.
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { conversationDeleteCore } from "./conversation-delete-core.js";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
@@ -1561,19 +1562,27 @@ function validateRoutineContent(
 
 interface RemoveRoutineDeps {
   routinesStore: Pick<RoutinesStore, "remove">;
-  memoryManager: { sessions: Pick<MemoryManager["sessions"], "listSessionsByRoutine"> };
-  /** The conversation delete core, which guards an open conversation and ends its session scope. Injected: the plugin child
-   * bundles this module, and the chat handlers must stay out of its module graph. */
-  deleteConversations: (ids: readonly string[]) => Promise<unknown>;
+  memoryManager: { sessions: Pick<MemoryManager["sessions"], "listSessionsByRoutine" | "deleteSession"> };
+  /** Ends a deleted run session's session-scoped permissions. Injected: the plugin child bundles this module, and the
+   * permissions code must stay out of its module graph. */
+  endSessionScope: (sessionId: string) => void | Promise<void>;
 }
 
 /** Delete a schedule item and its own runs' sessions. A connected chat is never one of them: its runs carry no routine id. The
- * panel's delete and the agent's routine_schedule remove share this. A run conversation a turn is holding stays. */
+ * panel's delete and the agent's routine_schedule remove share this. With the chat handlers running, the runs go through the
+ * conversation delete core, so a run conversation a turn holds stays. */
 export async function removeRoutineWithRuns(deps: RemoveRoutineDeps, id: string): Promise<boolean> {
   const ok = await deps.routinesStore.remove(id);
-  if (ok) {
-    const runs = deps.memoryManager.sessions.listSessionsByRoutine(id).map((session) => session.id);
-    if (runs.length > 0) await deps.deleteConversations(runs);
+  if (!ok) return ok;
+  const runs = deps.memoryManager.sessions.listSessionsByRoutine(id).map((session) => session.id);
+  const core = conversationDeleteCore();
+  if (core) {
+    if (runs.length > 0) await core(runs);
+    return ok;
+  }
+  for (const sessionId of runs) {
+    await deps.memoryManager.sessions.deleteSession(sessionId);
+    await deps.endSessionScope(sessionId);
   }
   return ok;
 }

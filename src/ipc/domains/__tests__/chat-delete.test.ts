@@ -95,16 +95,19 @@ describe("ave:chat:sessionDelete", () => {
   }
 
   it("removes a schedule's open run conversation through the delete core, and keeps it while a turn holds it", async () => {
-    const { deleteConversations } = await import("../chat.js");
     const { deleteSession, discardDeletedSession, activity } = await setup(DELETED);
     const routinesStore = { remove: vi.fn(async () => true) };
-    const memoryManager = { sessions: { listSessionsByRoutine: () => [{ id: DELETED }] as ReturnType<MemoryManager["sessions"]["listSessionsByRoutine"]> } };
-    const removeRoutine = () => removeRoutineWithRuns({ routinesStore, memoryManager, deleteConversations }, "schedule");
+    const memoryManager = { sessions: {
+      listSessionsByRoutine: () => [{ id: DELETED }] as ReturnType<MemoryManager["sessions"]["listSessionsByRoutine"]>,
+      deleteSession: vi.fn(async () => undefined),
+    } };
+    const removeRoutine = () => removeRoutineWithRuns({ routinesStore, memoryManager, endSessionScope: vi.fn() }, "schedule");
 
     const turn = deferred<void>();
     const running = activity.trackTurn(() => turn.promise);
     await expect(removeRoutine()).resolves.toBe(true);
     expect(deleteSession).not.toHaveBeenCalled();
+    expect(memoryManager.sessions.deleteSession).not.toHaveBeenCalled();
     turn.resolve();
     await running;
 
