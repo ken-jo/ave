@@ -86,7 +86,7 @@ import {
 } from "../../../shared/context-budget.js";
 import { supportsVision, withholdToolResultImages } from "../vendor-capabilities.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
-import { selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
+import { assistantRowReachesWire, selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
 
 /** Vendor slot recognised by VercelUnifiedProvider. */
@@ -637,7 +637,10 @@ export class VercelUnifiedProvider implements LLMProvider {
       if (slot === "claude") {
         const anthropicOpts: Record<string, unknown> = {};
         if (reasoningPlan?.kind === "anthropic-adaptive") {
-          anthropicOpts.thinking = { type: "adaptive" };
+          // Adaptive reasoning may default to omitted text: signed blocks with an
+          // empty body. Summarized text is what the reasoning view shows and what
+          // the reasoning-only re-prompt reads; the beta "updates" form is not used.
+          anthropicOpts.thinking = { type: "adaptive", display: "summarized" };
           anthropicOpts.effort = reasoningPlan.effort;
         } else if (reasoningPlan?.kind === "anthropic-numeric") {
           anthropicOpts.thinking = { type: "enabled", budgetTokens: reasoningPlan.budgetTokens };
@@ -1105,6 +1108,15 @@ export function genericToModelMessages(
       out.push({ role: "user", content: [...prior.content, ...content] } as ModelMessage);
       return;
     }
+    // An omitted empty assistant row leaves two user rows adjacent (a stored
+    // re-prompt or guidance after a reasoning-only round). Join them so the
+    // wire alternates roles; the join depends only on the rows, so every later
+    // request repeats it unchanged.
+    const previous = out[out.length - 1];
+    if (previous?.role === "user" && Array.isArray(previous.content)) {
+      out[out.length - 1] = { role: "user", content: [...previous.content, ...content] } as ModelMessage;
+      return;
+    }
     out.push({ role: "user", content } as ModelMessage);
   };
   // Sessions persisted before tool-call inputs were normalised can still hold a
@@ -1196,7 +1208,8 @@ export function genericToModelMessages(
 
       // Omit the message entirely when there is neither visible text nor any
       // tool calls — SDK providers reject empty assistant turns with 400.
-      if (parts.length === 0) {
+      // Compaction reads the same rule to find the last round that is sent.
+      if (!assistantRowReachesWire(msg, vendor)) {
         continue;
       }
 
@@ -1396,25 +1409,6 @@ export async function* fullStreamToStreamEvent(
             };
           };
         };
-        let stopReason: "tool_use" | "end_turn" | "max_tokens";
-        if (p.finishReason === "tool-calls") {
-          stopReason = "tool_use";
-        } else if (p.finishReason === "length") {
-          // Preserve the output ceiling as a truncation signal for the loop.
-          stopReason = "max_tokens";
-        } else if (
-          p.finishReason === "stop" ||
-          p.finishReason === "content-filter"
-        ) {
-          stopReason = "end_turn";
-        } else {
-          // A finish event can be synthesized at EOF with an unclassified
-          // reason. Its presence alone does not prove provider completion.
-          yield createProviderErrorEvent(new Error(
-            `Provider stream ended with an unsuccessful finish reason: ${p.finishReason ?? "missing"}`,
-          ));
-          return;
-        }
         // v5 exposes totalUsage; v4 exposed usage. Accept either and tolerate
         // both inputTokens/outputTokens (v5) and promptTokens/completionTokens (v4).
         const usageRaw = p.totalUsage ?? p.usage;
@@ -1437,6 +1431,40 @@ export async function* fullStreamToStreamEvent(
               ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
             }
           : undefined;
+        let stopReason: "tool_use" | "end_turn" | "max_tokens";
+        if (p.finishReason === "tool-calls") {
+          stopReason = "tool_use";
+        } else if (p.finishReason === "length") {
+          // Preserve the output ceiling as a truncation signal for the loop.
+          stopReason = "max_tokens";
+        } else if (vendor === "claude" && p.finishReason === "content-filter") {
+          // On this wire `content-filter` is a policy decline (`stop_reason:
+          // "refusal"`) delivered as a successful response, possibly after
+          // partial output. It is not an answer: the round fails so nothing
+          // streamed before the decline is committed, and "refusal" keeps the
+          // fallback chain from re-sending the same declined request. The
+          // decline is still billed, so its usage travels with the error.
+          yield {
+            type: "error",
+            error: "Provider declined the request (stop_reason: refusal)",
+            code: "provider-refusal",
+            classification: "refusal",
+            ...(usage ? { usage } : {}),
+          };
+          return;
+        } else if (
+          p.finishReason === "stop" ||
+          p.finishReason === "content-filter"
+        ) {
+          stopReason = "end_turn";
+        } else {
+          // A finish event can be synthesized at EOF with an unclassified
+          // reason. Its presence alone does not prove provider completion.
+          yield createProviderErrorEvent(new Error(
+            `Provider stream ended with an unsuccessful finish reason: ${p.finishReason ?? "missing"}`,
+          ));
+          return;
+        }
         yield {
           type: "message_complete",
           stopReason,

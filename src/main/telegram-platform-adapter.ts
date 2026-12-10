@@ -89,6 +89,7 @@ const FAILURE_CATEGORY_TEXT: Readonly<Record<TurnFailureCategory, string>> = Obj
   context: "context limit",
   network: "network error",
   model: "model error",
+  refusal: "request declined",
   internal: "internal error",
 });
 

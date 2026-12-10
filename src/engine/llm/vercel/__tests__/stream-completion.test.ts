@@ -339,4 +339,38 @@ describe("provider stream completion", () => {
     ]), "openai-compatible"));
     expect(events).toEqual([{ type: "message_complete", stopReason, usage: undefined }]);
   });
+
+  it.each([
+    ["before any output", []],
+    ["after partial output", [{ type: "text-delta", id: "t1", text: "partial" }]],
+  ] as const)("fails a declined round %s instead of completing it", async (_when, before) => {
+    const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
+      ...before,
+      { type: "finish", finishReason: "content-filter" },
+    ]), "claude"));
+    expect(events.at(-1)).toEqual({
+      type: "error",
+      error: expect.any(String),
+      code: "provider-refusal",
+      classification: "refusal",
+    });
+    expect(events.some((event) => event.type === "message_complete")).toBe(false);
+  });
+
+  it("keeps the billed usage of a declined round on its error event", async () => {
+    const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
+      { type: "text-delta", id: "t1", text: "partial" },
+      {
+        type: "finish",
+        finishReason: "content-filter",
+        totalUsage: { inputTokens: 120, outputTokens: 7 },
+        providerMetadata: { anthropic: { cacheReadInputTokens: 100, cacheCreationInputTokens: 0 } },
+      },
+    ]), "claude"));
+    expect(events.at(-1)).toMatchObject({
+      type: "error",
+      code: "provider-refusal",
+      usage: { inputTokens: 120, outputTokens: 7, cacheReadTokens: 100, cacheWriteTokens: 0 },
+    });
+  });
 });

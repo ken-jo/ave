@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { serializeHistoryMessage, type SerializedHistoryMessage,
+import { serializeHistoryMessage, transcriptMarkdownLines, type SerializedHistoryMessage,
 } from "../chat-history.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
 
@@ -293,5 +293,20 @@ describe("serializeHistoryMessage resume row", () => {
     const resumed = serializeHistoryMessage({ role: "user", content: "Continue", meta: { resumesInterruptedTurn: true } }, 0);
     expect(resumed.resumesInterruptedTurn).toBe(true);
     expect("resumesInterruptedTurn" in serializeHistoryMessage({ role: "user", content: "hi" }, 1)).toBe(false);
+  });
+});
+
+describe("transcriptMarkdownLines", () => {
+  it("exports what the transcript shows: the host's stored re-prompt is left out", () => {
+    const body = transcriptMarkdownLines([
+      { role: "user", content: "install it" },
+      { role: "assistant", content: "", thought: "plan" },
+      { role: "user", content: "host re-prompt", meta: { hostInjectionId: "nudge-1", reasoningNudge: true } },
+      { role: "assistant", content: "Installed." },
+    ]).join("\n");
+    expect(body).not.toContain("host re-prompt");
+    expect(body.match(/## User/g)).toHaveLength(1);
+    expect(body).toContain("install it");
+    expect(body).toContain("Installed.");
   });
 });

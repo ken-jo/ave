@@ -451,20 +451,16 @@ describe("message-mapper — additional MEDIUM fixes", () => {
     });
   });
 
-  it("omits empty assistant message (no text, no toolCalls)", () => {
+  it("omits empty assistant message (no text, no toolCalls) and joins the user rows it separated", () => {
     const result = genericToModelMessages([
       { role: "user", content: "hi" },
       { role: "assistant", content: "" },
       { role: "user", content: "again" },
     ]);
-    expect(result).toHaveLength(2);
-    expect(result[0]).toEqual({
+    // Roles must alternate on the wire; the join is a pure function of the rows.
+    expect(result).toEqual([{
       role: "user",
-      content: [{ type: "text", text: "hi" }],
-    });
-    expect(result[1]).toEqual({
-      role: "user",
-      content: [{ type: "text", text: "again" }],
-    });
+      content: [{ type: "text", text: "hi" }, { type: "text", text: "again" }],
+    }]);
   });
 });

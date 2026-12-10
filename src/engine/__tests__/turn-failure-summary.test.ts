@@ -15,6 +15,7 @@ describe("turn failure summary", () => {
       ["context-length", "context"],
       ["network", "network"],
       ["model", "model"],
+      ["refusal", "refusal"],
       ["unknown", "provider"],
     ];
     for (const [classifierCategory, expected] of cases) {
@@ -26,6 +27,11 @@ describe("turn failure summary", () => {
       expect(summary.summary.length).toBeGreaterThan(0);
       expect(summary.summary.length).toBeLessThanOrEqual(MAX_TURN_FAILURE_SUMMARY_CHARS);
     }
+  });
+
+  it("names a declined request without calling it a missing model", () => {
+    expect(deriveTurnFailureSummary({ systemNotice: "stream-error", classifierCategory: "refusal" }))
+      .toEqual({ category: "refusal", summary: "The model declined the request." });
   });
 
   it("falls back to the system notice and never widens the union for a drifting classification", () => {

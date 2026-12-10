@@ -63,6 +63,25 @@ describe("host terminal history chokepoint", () => {
     });
   });
 
+  it("does not mark another principal for the host's own fixed instruction, and still does for other guidance after it", async () => {
+    await inTurn((turn) => {
+      const history = new ConversationHistory();
+      history.append({ role: "user", content: "install it" }, { principal: "user-keyboard" });
+      history.append({ role: "assistant", content: "", thought: "plan" });
+      history.append({ role: "user", content: "host re-prompt", meta: { hostInjectionId: "nudge", reasoningNudge: true } }, { principal: "host-instruction" });
+      expect(turn.otherPrincipalGuidance()).toBe(false);
+      expect(turn.externalContentSeen()).toBe(false);
+      history.append({ role: "user", content: "[Plugin] run it", meta: { hostInjectionId: "x" } });
+      expect(turn.otherPrincipalGuidance()).toBe(true);
+    });
+  });
+
+  it("refuses user quotation evidence on a host instruction row", () => {
+    const history = new ConversationHistory();
+    expect(() => history.append({ role: "user", content: "host re-prompt" },
+      { principal: "host-instruction", userText: { sessionId: "pane", text: "host re-prompt" } } as never)).toThrow(/User quotation evidence/);
+  });
+
   it("does not treat a clear() and restore() of the rows already held, unchanged, as new content", async () => {
     const history = priorTurn();
     await inTurn((turn) => {

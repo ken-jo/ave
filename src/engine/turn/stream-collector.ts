@@ -72,6 +72,8 @@ export type StreamCollectResult =
       userMessage: string;
       classification: string;
       providerError: ProviderErrorDiagnostics;
+      /** Billed usage the provider reported for a failed round (a decline). */
+      usage?: TokenUsage;
     };
 
 /** Name the provider's own reason when the classified text would hide it (a retry wrapper reads "Provider returned error").
@@ -225,6 +227,7 @@ export async function collectRoundStream(
             provider.subscriptionRuntime ? event.error : rawForClassification,
           );
           const imageInputRefused = event.code === "image-input-unsupported";
+          const providerDeclined = event.code === "provider-refusal";
           const subscriptionModelRefused = provider.subscriptionRuntime !== undefined
             && event.providerError?.providerCode === "subscription-model-not-supported";
           const subscriptionNativeRequired = provider.subscriptionRuntime !== undefined
@@ -233,21 +236,25 @@ export async function collectRoundStream(
             && event.providerError?.providerCode === "subscription-runtime-unauthenticated";
           const subscriptionReleaseMetadataUnavailable = provider.subscriptionRuntime !== undefined
             && event.providerError?.providerCode === "subscription-runtime-release-metadata-unavailable";
-          const classification = imageInputRefused || subscriptionModelRefused
-            ? "model" : event.providerError?.classification ?? classified.category;
+          const classification = providerDeclined
+            ? "refusal"
+            : imageInputRefused || subscriptionModelRefused
+              ? "model" : event.providerError?.classification ?? classified.category;
           const userMessage = imageInputRefused
             ? `${t("be_streamCollector.imageInputUnsupported")} ${imageInputRecoveryMessage(t)}`
-            : subscriptionModelRefused
-              ? t("be_errorClassifier.modelNotFound")
-              : subscriptionNativeRequired
-                ? t("be_streamCollector.nativeRuntimeRequired")
-                : subscriptionUnauthenticated
-                  ? t("be_streamCollector.runtimeUnauthenticated")
-                  : subscriptionReleaseMetadataUnavailable
-                    ? t("be_streamCollector.runtimeReleaseMetadataUnavailable")
-                    : provider.subscriptionRuntime
-                      ? classified.userMessage
-                      : withProviderReason(classified, event.providerError?.providerReason);
+            : providerDeclined
+              ? t("be_streamCollector.providerRefusal")
+              : subscriptionModelRefused
+                ? t("be_errorClassifier.modelNotFound")
+                : subscriptionNativeRequired
+                  ? t("be_streamCollector.nativeRuntimeRequired")
+                  : subscriptionUnauthenticated
+                    ? t("be_streamCollector.runtimeUnauthenticated")
+                    : subscriptionReleaseMetadataUnavailable
+                      ? t("be_streamCollector.runtimeReleaseMetadataUnavailable")
+                      : provider.subscriptionRuntime
+                        ? classified.userMessage
+                        : withProviderReason(classified, event.providerError?.providerReason);
           const providerError = withProviderErrorClassification(
             event.providerError ?? extractProviderErrorDiagnostics(event.error),
             classification,
@@ -257,6 +264,7 @@ export async function collectRoundStream(
             userMessage,
             classification,
             providerError,
+            ...(event.usage ? { usage: event.usage } : {}),
           };
         }
       }

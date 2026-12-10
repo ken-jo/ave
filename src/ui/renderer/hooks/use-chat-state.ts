@@ -24,7 +24,7 @@ import { detectFromStream } from "../../../lib/stream-markers.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { isMissingStagedEnvelopeErrorMessage } from "../../../shared/staged-origins.js";
 import type { AveApi } from "../types.js";
-import type { ContinueAuthority } from "../../../shared/chat-origin.js";
+import { RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { resetSuggestedReplies } from "./use-suggested-replies.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
@@ -631,6 +631,9 @@ export function useChatState(
       const res = await api.chatRetryEffort({
         enableThinking: true,
       }, userIntent);
+      if (res?.ok && res.notice === RETRY_STEERING_NOT_RESENT) {
+        setEntries((p) => [...p, { kind: "system", text: t("useChatState.retrySteeringNotResent") }]);
+      }
       if (!res?.ok) {
         setEntries(
           setAssistantError(

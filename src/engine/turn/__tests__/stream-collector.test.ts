@@ -78,6 +78,47 @@ describe("image capability refusal", () => {
   });
 });
 
+describe("declined provider round", () => {
+  function declinedStream(partialText: string | null): string {
+    const events = [
+      { type: "message_start", message: { id: "response", model: "fixture", role: "assistant", usage: { input_tokens: 1 } } },
+      ...(partialText === null ? [] : [
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: partialText } },
+        { type: "content_block_stop", index: 0 },
+      ]),
+      { type: "message_delta", delta: { stop_reason: "refusal", stop_sequence: null }, usage: { output_tokens: 1 } },
+      { type: "message_stop" },
+    ];
+    return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+  }
+
+  it.each([
+    ["en", null, "The model declined to answer this request, so nothing from this response was kept. Rephrase the request or start a new conversation to try again."],
+    ["ko", "partial answer", "모델이 이 요청에 대한 답변을 거절해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요."],
+  ] as const)("reports the decline in %s without keeping output or retrying (partial: %s)", async (locale, partialText, userMessage) => {
+    setLocale(locale);
+    const fetchResponse = vi.fn<typeof fetch>(async () => new Response(declinedStream(partialText), {
+      headers: { "content-type": "text/event-stream" },
+    }));
+    const adapter = new VercelUnifiedProvider("claude", "fixture-key", "https://provider.invalid/v1", fetchResponse, { getRetiredModelId: noRetirementEvidence });
+    const result = await collectRoundStream({
+      provider: new FallbackProvider(adapter, [], () => "fixture-key"),
+      model: "fixture-model", systemPrompt: "", toolSchemas: [], llmSettings: LLM_SETTINGS,
+      messages: [{ role: "user", content: "Answer." }],
+    });
+    expect(fetchResponse).toHaveBeenCalledOnce();
+    expect(result).toEqual({
+      kind: "stream_error",
+      classification: "refusal",
+      userMessage,
+      providerError: expect.objectContaining({ classification: "refusal" }),
+      // The decline is billed; its usage still reaches the turn total.
+      usage: expect.objectContaining({ inputTokens: 1, outputTokens: 1 }),
+    });
+  });
+});
+
 describe("provider failure presentation", () => {
   it.each((["en", "ko"] as const).flatMap(locale =>
     (["event", "throw"] as const).flatMap(delivery =>

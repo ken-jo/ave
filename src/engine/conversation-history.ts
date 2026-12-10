@@ -21,9 +21,10 @@ export type StoredMessage = GenericMessage & {
 const DEFAULT_MAX_MESSAGES = Number.POSITIVE_INFINITY;
 
 /** Who put a live row into the history. Only the drain of guidance the user typed passes `user-keyboard`; leaving it out means
- * another principal, so a producer that forgets it fails closed. */
+ * another principal, so a producer that forgets it fails closed. `host-instruction` is the host's own fixed text with nothing from
+ * outside the host in it (the reasoning-only re-prompt): no other principal speaks, and it can never carry user quotation evidence. */
 export interface HistoryAppendProvenance {
-  principal: "user-keyboard";
+  principal: "user-keyboard" | "host-instruction";
   /** Original text supplied by the human input producer, before prompt or attachment augmentation. */
   userText?: { readonly sessionId: string; readonly text: string };
 }
@@ -119,7 +120,8 @@ export class ConversationHistory {
       const current = { row, ...rowDigests(row) };
       if (entry.via === "append" && row === entry.row) {
         if (row.role === "tool_result") noteToolResultsReturnedToModel();
-        else if (row.role === "user" && entry.provenance?.principal !== "user-keyboard") noteOtherPrincipalGuidance();
+        else if (row.role === "user" && entry.provenance?.principal !== "user-keyboard"
+          && entry.provenance?.principal !== "host-instruction") noteOtherPrincipalGuidance();
       } else if (!(prior && entry.via === "transform" && isDeclaredRewrite(prior, current, entry.declared))) {
         noteToolResultsReturnedToModel();
       }

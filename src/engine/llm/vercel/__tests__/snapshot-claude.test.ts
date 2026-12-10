@@ -419,7 +419,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     const callArg = streamTextSpy.mock.calls[0]![0] as Record<string, unknown>;
     expect(callArg.providerOptions).toEqual({
       anthropic: {
-        thinking: { type: "adaptive" },
+        thinking: { type: "adaptive", display: "summarized" },
         effort: "medium",
       },
     });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
-import type { UserContentPart } from "../../engine/llm/types.js";
+import { isUserTurnMessage, type UserContentPart } from "../../engine/llm/types.js";
 import { MAX_LOCAL_USER_CONTENT_TEXT_CHARS } from "../../main/subscription-attachment-input.js";
 import { getTurnChangeReview } from "../../memory/code-checkpoints.js";
 import type { ChatSendInputOrigin } from "../../shared/chat-origin.js";
@@ -58,8 +58,7 @@ function assertAttachmentBudget(
 }
 
 function latestTurnId(loop: ConversationLoop): string | undefined {
-  return loop.getHistory().getMessages().findLast((message) =>
-    message.role === "user" && message.meta?.compactBoundary !== true && message.meta?.hostInjectionId === undefined)?.meta?.messageId;
+  return loop.getHistory().getMessages().findLast(isUserTurnMessage)?.meta?.messageId;
 }
 
 function selectedHunks(review: TurnChangeReview, reference: FileMentionReference): TurnReviewHunk[] {

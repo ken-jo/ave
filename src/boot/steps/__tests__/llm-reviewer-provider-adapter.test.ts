@@ -95,6 +95,21 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
     ).rejects.toThrow(/reviewer provider error: upstream 429 rate-limit/);
   });
 
+  it("keeps a provider decline's code on the thrown error", async () => {
+    // The retry policy reads the code: a declined request is declined again.
+    const provider = makeStreamProvider(
+      [{ type: "error", error: "declined", code: "provider-refusal", classification: "refusal" }],
+      vendor,
+    );
+    const adapter = new LlmReviewerProviderAdapter(provider);
+
+    const thrown = await adapter.complete({ model: "gpt-5", systemPrompt: "s", userPrompt: "u" })
+      .then(() => undefined, (error: unknown) => error);
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe("reviewer provider error: declined");
+    expect((thrown as { code?: unknown }).code).toBe("provider-refusal");
+  });
+
   it("throws when aborted mid-stream", async () => {
     const controller = new AbortController();
     const provider: LLMProvider = {

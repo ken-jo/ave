@@ -4,6 +4,7 @@ import { historyToEntries } from "../history.js";
 import { sessionHistoryToEntries } from "../../hooks/use-sessions.js";
 import { EMPTY_ASSISTANT_RESPONSE_TEXT, applyUserMessageFrame } from "../../../../lib/chat-stream-state.js";
 import { formatStagedEnvelope, stagedOriginFor } from "../../../../shared/staged-origins.js";
+import { serializeHistoryMessage } from "../../../../shared/chat-history.js";
 
 type HistoryMessage = Parameters<typeof historyToEntries>[0][number];
 
@@ -22,6 +23,23 @@ function compactBoundary(): HistoryMessage {
 }
 
 describe("historyToEntries", () => {
+  it("does not show the host's stored reasoning re-prompt as a user bubble on reload", () => {
+    const entries = historyToEntries([
+      serializeHistoryMessage({ role: "user", content: "install it" }, 0),
+      serializeHistoryMessage({ role: "assistant", content: "", thought: "plan the install" }, 1),
+      serializeHistoryMessage({
+        role: "user",
+        content: "host re-prompt",
+        meta: { hostInjectionId: "nudge-1", reasoningNudge: true },
+      }, 2),
+      serializeHistoryMessage({ role: "assistant", content: "Installed." }, 3),
+    ]);
+
+    const userTexts = entries.flatMap((entry) => entry.kind === "user" ? [entry.text] : []);
+    expect(userTexts).toEqual(["install it"]);
+    expect(JSON.stringify(entries)).not.toContain("host re-prompt");
+  });
+
   it("replays persisted assistant rounds with the same turn/work shape as live streaming", () => {
     const entries = historyToEntries([
       { index: 0, role: "user", content: "검색해서 정리해줘" },

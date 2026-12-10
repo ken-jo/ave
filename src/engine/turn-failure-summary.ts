@@ -8,6 +8,7 @@ export const TURN_FAILURE_CATEGORIES = Object.freeze([
   "context",
   "network",
   "model",
+  "refusal",
   "internal",
 ] as const);
 
@@ -30,6 +31,7 @@ const TURN_FAILURE_SUMMARY_TEXT: Readonly<Record<TurnFailureCategory, string>> =
   context: "The conversation exceeded the model context limit.",
   network: "The model request failed over the network.",
   model: "The configured model was not found.",
+  refusal: "The model declined the request.",
   internal: "An internal error stopped the turn.",
 });
 
@@ -39,6 +41,7 @@ const CLASSIFIER_CATEGORY_TO_FAILURE: Readonly<Record<string, TurnFailureCategor
   "rate-limit": "rate-limit",
   "context-length": "context",
   model: "model",
+  refusal: "refusal",
   network: "network",
   unknown: "provider",
 });

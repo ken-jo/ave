@@ -17,16 +17,17 @@ import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "..
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
 import { isRewindMode } from "../../shared/code-rewind.js";
-import { formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
+import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
-  BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
+  BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
 } from "../../shared/chat-origin.js";
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
-import { userContentText } from "../../engine/llm/types.js";
+import { isTurnStartMessage, isUserTurnMessage, userContentText } from "../../engine/llm/types.js";
+import { transcriptMarkdownLines } from "../../shared/chat-history.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
 import { normalizeToolPairInvariant } from "../../engine/conversation-history.js";
 import {
@@ -442,9 +443,14 @@ function historyIndexOfMessageId(history: GenericMessage[], messageId: string): 
   return history.findIndex((m) => m.meta?.messageId === messageId);
 }
 
+/** Rows after a user's message that do not answer it: the host's stored re-prompt and an assistant round with no text and no tool call. */
+function isUnansweredTail(message: GenericMessage): boolean {
+  if (message.role === "user") return message.meta?.reasoningNudge === true;
+  return message.role === "assistant" && message.content.length === 0 && (message.toolCalls?.length ?? 0) === 0;
+}
+
 function latestReviewTurnId(loop: ConversationLoop): string | undefined {
-  const latest = loop.getHistory().getMessages().findLast((message) =>
-    message.role === "user" && message.meta?.compactBoundary !== true && message.meta?.hostInjectionId === undefined);
+  const latest = loop.getHistory().getMessages().findLast(isUserTurnMessage);
   return typeof latest?.meta?.messageId === "string" ? latest.meta.messageId : undefined;
 }
 
@@ -589,22 +595,36 @@ export function registerChatHandlers(deps: IpcDeps): void {
       const messages = [...(loop.getHistory().getMessages() as GenericMessage[])];
       if (messages.length === 0) return { ok: false, error: "no-user-message" };
       let lastUserIdx = messages.length - 1;
+      let retriedGuidance: { text: string; display: string }[] = [];
+      let unsentSteering = false;
       // Host-exit interruption resumes persisted progress rather than replaying the user's last request.
       const resumeInterrupted = opts.requireTerminalUser && endsInHostExitInterruption(messages);
       if (resumeInterrupted) {
-        lastUserIdx = -1;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (messages[i].role === "user") { lastUserIdx = i; break; }
-        }
+        lastUserIdx = messages.findLastIndex(isUserTurnMessage);
       } else if (opts.requireTerminalUser) {
+        // A stored re-prompt and the empty reasoning rounds around it carry no answer: the user's message is still the one unanswered.
+        // Without a re-prompt in that tail the rule is unchanged: the last row itself must be the user's.
+        let unansweredFrom = lastUserIdx;
+        while (unansweredFrom >= 0 && isUnansweredTail(messages[unansweredFrom]!)) unansweredFrom -= 1;
+        if (messages.slice(unansweredFrom + 1).some((message) => message.meta?.reasoningNudge === true)) lastUserIdx = unansweredFrom;
         if (messages[lastUserIdx]?.role !== "user") {
           return { ok: false, error: "last-message-not-user" };
         }
       } else {
-        lastUserIdx = -1;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (messages[i].role === "user") { lastUserIdx = i; break; }
-        }
+        // Retry re-runs the latest turn from its own start row and never crosses into an older turn. A turn another
+        // principal started (an agent message) is not the user's to replay, so it is refused and kept.
+        lastUserIdx = messages.findLastIndex(isTurnStartMessage);
+        const start = messages[lastUserIdx];
+        if (start !== undefined && !isUserTurnMessage(start)) return { ok: false, error: "no-user-message" };
+        // The user's verified guide rows are part of the turn and go back as the model received them. Host guidance, hook
+        // context, the re-prompt and composer-queue steering (no keyboard proof) are not re-sent; the last is reported.
+        const inTurn = messages.slice(lastUserIdx + 1);
+        retriedGuidance = inTurn.flatMap((message) => {
+          if (message.role !== "user" || message.meta?.userGuidance !== true) return [];
+          const text = userContentText(message.content);
+          return [{ text, display: message.meta.displayText ?? text }];
+        });
+        unsentSteering = inTurn.some((message) => message.role === "user" && message.meta?.steering === true && message.meta.userGuidance !== true);
       }
       if (lastUserIdx < 0) return { ok: false, error: "no-user-message" };
       const lastUser = messages[lastUserIdx] as Extract<GenericMessage, { role: "user" }>;
@@ -636,20 +656,23 @@ export function registerChatHandlers(deps: IpcDeps): void {
         return { ok: true, result };
       }
       // Preserve display text so resource replay does not expose folded fences in the user bubble.
-      const priorDisplayText = (lastUser.meta as { displayText?: unknown } | undefined)?.displayText;
+      const storedDisplayText = (lastUser.meta as { displayText?: unknown } | undefined)?.displayText;
+      const priorDisplayText = typeof storedDisplayText === "string" ? storedDisplayText : undefined;
+      const replayed = retriedGuidance.length === 0 ? undefined
+        : [{ text: lastUserText, display: priorDisplayText ?? lastUserText }, ...retriedGuidance];
       loop.getHistory().truncate(lastUserIdx);
       try {
         const result = await runStreamTurn(
           transport,
-          lastUserText,
+          replayed === undefined ? lastUserText : replayed.map((part) => part.text).join("\n\n"),
           lastUserAttachments,
           personaPrompt.rolePrompt,
-          typeof priorDisplayText === "string" ? priorDisplayText : undefined,
+          replayed === undefined ? priorDisplayText : formatQueueDisplay(replayed.map((part) => ({ text: part.display }))),
           undefined,
           opts.userKeyboardIntent,
           opts.thinkingOverride,
         );
-        return { ok: true, result };
+        return { ok: true, result, ...(unsentSteering ? { notice: RETRY_STEERING_NOT_RESENT } : {}) };
       } catch (err) {
         // Restore truncated history when staged-header rejection happens before provider work.
         if (opts.restoreOnFailure || isMissingStagedEnvelopeError(err)) {
@@ -1864,22 +1887,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     } else {
       const exportedAt = new Date().toISOString();
       const lines: string[] = [t("be_chatDomain.exportHeading"), ``, t("be_chatDomain.exportSessionLine", { sessionId }), t("be_chatDomain.exportTimeLine", { exportedAt }), ``];
-      for (const m of messages) {
-        if (m.role === "user") {
-          lines.push(`## User`, ``, userContentText(m.content), ``);
-        } else if (m.role === "assistant") {
-          lines.push(`## Assistant`, ``);
-          if (m.thought) lines.push(`> _reasoning:_ ${m.thought.replace(/\n/g, " ")}`, ``);
-          lines.push(m.content, ``);
-          if (m.toolCalls && m.toolCalls.length > 0) {
-            for (const tc of m.toolCalls) {
-              lines.push(`### Tool call: \`${tc.name}\``, ``, "```json", JSON.stringify(tc.input, null, 2), "```", ``);
-            }
-          }
-        } else if (m.role === "tool_result") {
-          lines.push(`### Tool result${m.toolName ? `: \`${m.toolName}\`` : ""}${m.isError ? " (error)" : ""}`, ``, "```", m.content, "```", ``);
-        }
-      }
+      lines.push(...transcriptMarkdownLines(messages));
       body = lines.join("\n");
     }
     await writeFile(res.filePath, body, "utf-8");

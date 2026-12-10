@@ -6,6 +6,8 @@ export type ErrorCategory =
   | "context-length"
   | "model"
   | "network"
+  // A policy decline reported as a completed response; never retried or rerouted.
+  | "refusal"
   | "unknown";
 
 export interface ClassifiedError {

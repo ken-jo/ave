@@ -67,6 +67,25 @@ export interface MessageMeta {
   /** Host-minted nonce for rollbackable injected rows across history cloning. */
   hostInjectionId?: string;
   /**
+   * The host's re-prompt after a round that ended with reasoning only. It is
+   * stored so later requests repeat it; it is not the user's words, so the
+   * transcript does not show it and turn context never attaches to it.
+   */
+  reasoningNudge?: true;
+  /**
+   * A user-role row the host added inside a running turn, after the turn's own
+   * start row: guidance, hook context, stop-hook feedback, the re-prompt. Retry
+   * finds the turn's start row by skipping these, never by crossing a turn.
+   * Rows written before this field existed lack it and read as turn starts.
+   */
+  withinTurn?: true;
+  /**
+   * An in-turn row holding only the keyboard-verified composer guide, the
+   * user's own words. Retry re-sends its content with the turn's own message;
+   * other in-turn rows, a composer-queue flush included, are not re-sent.
+   */
+  userGuidance?: true;
+  /**
    * Durable identity of ONE history row, minted where the row is created.
    *
    * Why this exists rather than an index: a row's position is not stable.
@@ -272,9 +291,23 @@ export type GenericMessage =
   | { role: "tool_result"; toolUseId: string; toolName?: string; content: string; isError?: boolean; image?: ToolResultImage; meta?: MessageMeta;
     };
 
-/** Wire-only context can use a user-role envelope without becoming the latest prompt. */
+/** Wire-only context and the host's stored re-prompt use a user-role envelope without becoming the latest prompt. */
 export function latestUserPromptIndex(messages: readonly GenericMessage[]): number {
-  return messages.findLastIndex((message) => message.role === "user" && message.meta?.requestOnly !== true);
+  return messages.findLastIndex((message) =>
+    message.role === "user" && message.meta?.requestOnly !== true && message.meta?.reasoningNudge !== true);
+}
+
+/** The row that starts a turn, whoever sent it (the user, an agent message): a user-role row that is not a compaction
+ * marker and not a row the host added inside a running turn. */
+export function isTurnStartMessage(message: GenericMessage): message is Extract<GenericMessage, { role: "user" }> {
+  return message.role === "user" && message.meta?.compactBoundary !== true
+    && message.meta?.withinTurn !== true && message.meta?.reasoningNudge !== true;
+}
+
+/** A turn start the user typed: not a row the host injected (an agent message, guidance, reports, hook feedback, the
+ * reasoning re-prompt). Every "last user turn" lookup reads this one rule. */
+export function isUserTurnMessage(message: GenericMessage): message is Extract<GenericMessage, { role: "user" }> {
+  return isTurnStartMessage(message) && message.meta?.hostInjectionId === undefined;
 }
 
 /**
@@ -443,9 +476,11 @@ export type StreamEvent =
   | {
       type: "error";
       error: string;
-      /** A host capability refusal, translated by the stream collector. */
-      code?: "image-input-unsupported";
+      /** A host capability refusal or a provider's policy decline, translated by the stream collector. */
+      code?: "image-input-unsupported" | "provider-refusal";
       classification?: string;
+      /** Billed usage of a response that completed but is not an answer (a provider decline). */
+      usage?: TokenUsage;
       providerError?: ProviderErrorDiagnostics;
     };
 

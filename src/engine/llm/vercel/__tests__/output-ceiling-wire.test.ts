@@ -187,8 +187,20 @@ describe("resolved output ceiling on the native wire", () => {
   it("transmits adaptive effort in the provider's output configuration", async () => {
     const { body } = await collectRequest("claude", "claude-sonnet-4-6", { thinkingBudgetTokens: 16_000, catalogModel: ADAPTIVE_CATALOG_KEY });
     expect(body.max_tokens).toBe(DEFAULT_LLM_OUTPUT_TOKEN_LIMIT);
-    expect(body.thinking).toEqual({ type: "adaptive" });
+    expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
     expect(body.output_config).toMatchObject({ effort: "high" });
+  });
+
+  it("asks adaptive reasoning for summarized text without a display beta", async () => {
+    const { body, headers } = await collectRequest("claude", "claude-sonnet-4-6", { thinkingBudgetTokens: 16_000, catalogModel: ADAPTIVE_CATALOG_KEY }, TOOL_SCHEMAS);
+    expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(headers.get("anthropic-beta") ?? "").not.toContain("thinking-display");
+  });
+
+  it("leaves numeric reasoning without a display field", async () => {
+    const { body } = await collectRequest("claude", "claude-sonnet-4-5", { thinkingBudgetTokens: 16_000 });
+    expect(body.thinking).toMatchObject({ type: "enabled" });
+    expect(body.thinking).not.toHaveProperty("display");
   });
 
   it("uses numeric thinking when the selected entry declares a numeric budget", async () => {

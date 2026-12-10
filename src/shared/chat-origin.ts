@@ -284,6 +284,9 @@ export const USER_KEYBOARD_REQUIRED = Object.freeze({
   error: "user-keyboard-required" as const,
 });
 
+/** A retry's notice: the retried turn had composer-queue steering without keyboard proof, which retry did not re-send. */
+export const RETRY_STEERING_NOT_RESENT = "queued-steering-not-resent" as const;
+
 /** What authorizes a continue: the click's own gesture token, or the grant a branch's click left for its auto-continue. */
 export type ContinueAuthority = UserKeyboardIntentSnapshot | { readonly branchContinuation: string };
 

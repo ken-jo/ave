@@ -113,9 +113,11 @@ function isNonRetryableStreamEvent(event: ErrorStreamEvent): boolean {
     classification === "api-key"
     || classification === "model"
     || classification === "context-length"
+    || classification === "refusal"
     || diagnosticClassification === "api-key"
     || diagnosticClassification === "model"
     || diagnosticClassification === "context-length"
+    || diagnosticClassification === "refusal"
   ) {
     return true;
   }

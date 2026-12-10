@@ -7,12 +7,13 @@ import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import { formatAppMessageEnvelope } from "../../../shared/mcp-app-message-source.js";
+import { formatQueueDisplay } from "../../../shared/conversation-input-grouping.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
 import type { ConversationInputCommand, ConversationInputReply } from "../../../shared/conversation-input-command.js";
 import { deferred } from "../../../__tests__/test-helpers.js";
 import type { IpcDeps } from "../../types.js";
-import { BRANCH_CONTINUATION_REFUSED, USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
+import { BRANCH_CONTINUATION_REFUSED, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
 import * as shellTasks from "../../../tools/shell-tools.js";
 import * as fileMentionContext from "../../handlers/file-mention-context.js";
 import {
@@ -2498,6 +2499,127 @@ describe("ave:chat:continue-last-user — a resource turn's row", () => {
     expect(loop.runTurn).toHaveBeenCalledTimes(1);
     const options = loop.runTurn.mock.calls[0][3] as Record<string, unknown>;
     expect(options).not.toHaveProperty("displayText");
+  });
+});
+
+describe("replay after the host's stored reasoning re-prompt", () => {
+  const SESSION = "5d2f0c8e-7a41-4b6e-9c3d-1e8f2a6b4c90";
+  const REPROMPT = { role: "user", content: "host re-prompt", meta: { messageId: "row-reprompt", hostInjectionId: "nudge-1", reasoningNudge: true } };
+
+  it("retries the user's own message, not the re-prompt", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "", thought: "plan", meta: { messageId: "row-reasoning" } },
+      REPROMPT,
+      { role: "assistant", content: "Installed.", meta: { messageId: "row-answer" } },
+    ]);
+    await setupHandlers(loop);
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+
+    await invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, { enableThinking: true }, "main", KEYBOARD_GESTURE);
+
+    expect(loop.runTurn).toHaveBeenCalledTimes(1);
+    expect(loop.runTurn.mock.calls[0][0]).toBe("install it");
+    expect(loop.getHistory().truncate).toHaveBeenCalledWith(0);
+  });
+
+  it("continues the user's own message when the history ends on the re-prompt", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "", thought: "plan", meta: { messageId: "row-reasoning" } },
+      REPROMPT,
+    ]);
+    await setupHandlers(loop);
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+
+    await invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId: SESSION, intent: KEYBOARD_GESTURE }, "main");
+
+    expect(loop.runTurn).toHaveBeenCalledTimes(1);
+    expect(loop.runTurn.mock.calls[0][0]).toBe("install it");
+    expect(loop.getHistory().truncate).toHaveBeenCalledWith(0);
+  });
+
+  it("refuses to retry an agent-message turn and keeps it, instead of re-running the human turn before it", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "first question", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "first answer", meta: { messageId: "row-answer" } },
+      { role: "user", content: "message from another agent", meta: { messageId: "row-agent", hostInjectionId: "agent-1" } },
+      { role: "assistant", content: "answer to the agent", meta: { messageId: "row-agent-answer" } },
+    ]);
+    await setupHandlers(loop);
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+
+    await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, { enableThinking: true }, "main", KEYBOARD_GESTURE))
+      .resolves.toEqual({ ok: false, error: "no-user-message" });
+    expect(loop.runTurn).not.toHaveBeenCalled();
+    expect(loop.getHistory().truncate).not.toHaveBeenCalled();
+    expect(loop.getHistory().getMessages()).toHaveLength(4);
+  });
+
+  it("retries a steered turn with the verified guide text the model received, and says queued steering was not re-sent", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "earlier question", meta: { messageId: "row-earlier" } },
+      { role: "assistant", content: "earlier answer", meta: { messageId: "row-earlier-answer" } },
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "", thought: "plan", meta: { messageId: "row-reasoning" } },
+      { ...REPROMPT, meta: { ...REPROMPT.meta, withinTurn: true } },
+      // A composer-queue flush has no keyboard proof: another principal's row, never replayed as the user's words.
+      { role: "user", content: "use the other installer",
+        meta: { messageId: "row-steer", hostInjectionId: "g1", withinTurn: true, steering: true, displayText: "use the other installer" } },
+      { role: "user", content: "[Plugin] run the cleanup",
+        meta: { messageId: "row-plugin", hostInjectionId: "g2", withinTurn: true, displayText: "[Plugin] run the cleanup" } },
+      { role: "user", content: "Guidance header: and keep the logs",
+        meta: { messageId: "row-guide", hostInjectionId: "g3", withinTurn: true, userGuidance: true, displayText: "and keep the logs" } },
+      { role: "assistant", content: "Installed.", meta: { messageId: "row-answer" } },
+    ]);
+    await setupHandlers(loop);
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+
+    const reply = await invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, { enableThinking: true }, "main", KEYBOARD_GESTURE);
+
+    expect(loop.runTurn).toHaveBeenCalledTimes(1);
+    // The guide row's model text, as the model received it: one wrap, not re-wrapped by the queue header.
+    expect(loop.runTurn.mock.calls[0][0]).toBe("install it\n\nGuidance header: and keep the logs");
+    expect((loop.runTurn.mock.calls[0][3] as { displayText?: string }).displayText).toBe(formatQueueDisplay([{ text: "install it" }, { text: "and keep the logs" }]));
+    expect(loop.runTurn.mock.calls[0][0]).not.toContain("use the other installer");
+    expect(loop.runTurn.mock.calls[0][0]).not.toContain("Plugin");
+    expect(loop.runTurn.mock.calls[0][0]).not.toContain("host re-prompt");
+    expect(reply).toEqual(expect.objectContaining({ ok: true, notice: RETRY_STEERING_NOT_RESENT }));
+    // The retried turn starts from the history before it: its old rows, steering included, are gone, so it has one turn row.
+    expect(loop.getHistory().truncate).toHaveBeenCalledWith(2);
+    expect(loop.getHistory().getMessages()).toEqual([
+      expect.objectContaining({ meta: { messageId: "row-earlier" } }),
+      expect.objectContaining({ meta: { messageId: "row-earlier-answer" } }),
+    ]);
+  });
+
+  it("retries a turn with only verified guidance without a notice", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "user", content: "Guidance header: and keep the logs",
+        meta: { messageId: "row-guide", hostInjectionId: "g3", withinTurn: true, userGuidance: true, displayText: "and keep the logs" } },
+      { role: "assistant", content: "Installed.", meta: { messageId: "row-answer" } },
+    ]);
+    await setupHandlers(loop);
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+
+    const reply = await invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, { enableThinking: true }, "main", KEYBOARD_GESTURE);
+
+    expect(loop.runTurn.mock.calls[0][0]).toBe("install it\n\nGuidance header: and keep the logs");
+    expect(reply).not.toHaveProperty("notice");
+  });
+
+  it("still refuses to continue when the user's message was answered", async () => {
+    const loop = makeConversationLoop(SESSION, [
+      { role: "user", content: "install it", meta: { messageId: "row-user" } },
+      { role: "assistant", content: "Installed.", meta: { messageId: "row-answer" } },
+      REPROMPT,
+    ]);
+    await setupHandlers(loop);
+
+    await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId: SESSION, intent: KEYBOARD_GESTURE }, "main"))
+      .resolves.toEqual({ ok: false, error: "last-message-not-user" });
+    expect(loop.runTurn).not.toHaveBeenCalled();
   });
 });
 

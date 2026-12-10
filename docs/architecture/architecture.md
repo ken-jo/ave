@@ -1108,8 +1108,26 @@ Important rules:
   through the originating conversation's existing transcript boundary.
 - A round that stops at `end_turn` with reasoning but no visible text and no
   tool call does not end the turn: the loop re-prompts it a bounded number of
-  times before returning, because that reasoning states the action the model
-  meant to take next.
+  times before returning, asking for the answer to the user's last message or
+  the next action. The re-prompt does not mention the earlier reasoning, which
+  is not sent back to the model. The re-prompt is stored as a host user row after the
+  committed reasoning row, which stays as committed: the reasoning is never
+  rewritten into assistant text, and every later request repeats the bytes the
+  re-prompt round sent, which signed reasoning after it is bound to. The
+  transcript, its export, session previews and search do not show the stored
+  re-prompt, and turn context never attaches to it. It is appended as a host
+  instruction, so it does not count as another principal speaking in the user's
+  turn. Retry and continue replay the user's own message, never the re-prompt.
+- Retry re-runs the latest turn from its start row and never reaches an older
+  turn. Rows the host adds inside a turn (guidance, hook context, stop-hook
+  feedback, the re-prompt) are marked as in-turn, so they are skipped when
+  finding that row. A turn started by an agent message is refused and kept. A
+  turn the user started is replayed as one user-keyboard turn: its original
+  message, then the text the model received from each keyboard-verified composer
+  guide row of that turn, in order, separated by blank lines. Host and plugin
+  guidance, hook context and the re-prompt are not re-sent. Composer-queue
+  steering has no keyboard proof, so it keeps its other-principal treatment and
+  is not re-sent either; when the turn had any, retry shows a notice saying so.
 - Window notices, including foreground turn-end records, enter the bell's session
   history rather than the composer notification area. OS delivery keeps its focus,
   settings and cooldown gates and also records the event in the bell. Approval
@@ -1276,7 +1294,9 @@ them, the window is the 128K host fallback (source `fallback`), the price is unk
 images are refused and an OpenAI-family request sends no reasoning effort. Host-owned
 values live in `src/shared/model-host-policy.ts`: the 32,000 default output, the 128K
 fallback, the credible-window ceiling, TPM defaults, and request-control projection. A declared numeric reasoning budget
-selects numeric thinking; qualitative-only reasoning selects adaptive thinking.
+selects numeric thinking; qualitative-only reasoning selects adaptive thinking,
+which requests summarized reasoning text so the reasoning view and the
+reasoning-only re-prompt see what the model reasoned.
 Unknown entries carry no inferred control. Protocol selection reads reported
 controls or catalog reasoning support instead of model-version patterns.
 A model that is going away is in one of two tiers (`resolveModelRetirement`,
@@ -1370,22 +1390,26 @@ their own output-control contract. A provider-reported `max_tokens` completion
 uses the existing length-continuation path without a second truncation branch. From
 the other side, every `chat.progressNudgeRounds` assistant rounds (and early when
 tool errors pile up) the loop sends a wire-only progress notification carrying
-the round count, elapsed time and tool call/error totals, with one instruction:
-verify a completion claim by actually running something, or change approach. The
-cadence counts assistant rounds, not loop iterations — schema-drop retries and
-length continuations reuse the iteration without advancing the round — so a
-notification always falls on an ordinary round and never on a continuation,
-whose request must end with the assistant prefill. It is never written to
-history, because its numbers are true only for the round that sent it; the
-`progress.nudge` decision is where the cause is recorded instead. `0` turns it
-off.
+the round count, elapsed time and tool call/error totals, and two instructions:
+verify once when the work is done, with the smallest check that proves each
+change rather than on a schedule, and change approach when the current one is
+not converging. The cadence counts assistant rounds, not loop iterations —
+schema-drop retries and length continuations reuse the iteration without
+advancing the round — so a notification always falls on an ordinary round and
+never on a continuation, whose request must end with the assistant prefill. It
+is never written to history, because its numbers are true only for the round
+that sent it; the `progress.nudge` decision is where the cause is recorded
+instead. `0` turns it off.
 
-It reaches the wire through the round's single assembly point, alongside the
-reasoning-only re-prompt: every host instruction for a round shares ONE appended
-user row, because a second consecutive user row is what a chat template
-asserting role alternation rejects. The assembly point is also where each
-instruction's bookkeeping is spent, so a recorded notification always
-corresponds to one the model was actually handed.
+It reaches the wire through the round's single assembly point: every
+request-only instruction for a round is appended to the last user row (a stored
+reasoning-only re-prompt included), because a second consecutive user row is what
+a chat template asserting role alternation rejects. Where an omitted empty
+assistant row leaves two stored user rows adjacent, the API adapter joins them
+into one wire message; the join depends only on the rows, so later requests
+repeat it. The assembly point is also where each instruction's bookkeeping is
+spent, so a recorded notification always corresponds to one the model was
+actually handed.
 
 Tool-produced images remain tool-result data in stored history. The API adapter
 owns their wire representation. A route with text-only tool output sends the

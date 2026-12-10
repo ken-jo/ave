@@ -45,6 +45,22 @@ describe("projectSubscriptionImageHistory", () => {
     expect(sentIds(messages)).toHaveLength(5);
   });
 
+  it("budgets the user's images as the latest prompt when the host's stored re-prompt follows them", () => {
+    // The re-prompt is host text with no attachment; the user's message stays the prompt whose images are counted.
+    const userImages: GenericMessage = { role: "user", content: Array.from({ length: 6 }, (_, index) => ({
+      type: "image" as const, image: `data:image/png;base64,${toolImage(index + 30).image?.data}`,
+    })) };
+    const messages: GenericMessage[] = [
+      userImages,
+      { role: "assistant", content: "", thought: "plan" },
+      { role: "user", content: "host re-prompt", meta: { hostInjectionId: "nudge-1", reasoningNudge: true } },
+    ];
+    const projected = projectSubscriptionImageHistory(messages, limits);
+    const parts = projected[0]?.content as Array<{ type: string; text?: string }>;
+    expect(parts.filter((part) => part.type === "image")).toHaveLength(limits.maxCount);
+    expect(parts.some((part) => part.text?.includes("Earlier user image omitted"))).toBe(true);
+  });
+
   it("replaces already delivered user images with markers when fresh tool images need the space", () => {
     const messages: GenericMessage[] = [
       { role: "user", content: [{ type: "image", image: `data:image/png;base64,${toolImage(20).image!.data}` }] },

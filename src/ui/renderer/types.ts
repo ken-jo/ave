@@ -677,7 +677,7 @@ export type AvePreloadApi = {
   /** Branch into a new session up to and including `messageId`; omit it to branch the whole conversation. */
   chatFork: (messageId?: string) => Promise<{ ok: boolean; sessionId: string | null; error?: string }>;
   chatContinueLastUser: (sessionId: string, authority?: import("../../shared/chat-origin.js").ContinueAuthority) => Promise<{ ok: boolean; error?: string }>;
-  chatRetryEffort: (opts?: { thinkingBudgetTokens?: number; enableThinking?: boolean }, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<{ ok: boolean; error?: string }>;
+  chatRetryEffort: (opts?: { thinkingBudgetTokens?: number; enableThinking?: boolean }, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<{ ok: boolean; error?: string; notice?: typeof import("../../shared/chat-origin.js").RETRY_STEERING_NOT_RESENT }>;
   /** `sessionId` targets a conversation other than the loaded one. */
   chatExport: (format: "markdown" | "json", sessionId?: string) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
   /** Row-level conversation edits. Each field is optional; omitted means unchanged. */

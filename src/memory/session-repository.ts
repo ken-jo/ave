@@ -588,6 +588,8 @@ export function extractSearchableContent(messages: unknown[]): string {
   const parts: string[] = [];
   for (const raw of messages) {
     const message = raw as Record<string, unknown>;
+    // The host's stored re-prompt is fixed host text the transcript never shows; it would match every session that has one.
+    if (isRecord(message?.meta) && message.meta.reasoningNudge === true) continue;
     const content = message?.content;
     if (typeof content === "string") {
       if (content.trim().length > 0) parts.push(content);
@@ -2500,9 +2502,10 @@ export class SessionRepository {
       const role = (message as Record<string, unknown>)?.role;
       const content = (message as Record<string, unknown>)?.content;
       if (typeof content !== "string" || content.trim().length === 0) continue;
-      // Exclude host resume instructions from titles and previews; they do not describe the user's request.
+      // Exclude host resume instructions and host-injected rows from titles and previews, as conversation titles do;
+      // they do not describe the user's request.
       const meta = (message as Record<string, unknown>)?.meta;
-      if (isRecord(meta) && meta.resumesInterruptedTurn === true) continue;
+      if (isRecord(meta) && (meta.resumesInterruptedTurn === true || meta.hostInjectionId !== undefined)) continue;
       const normalized = unwrapStagedText(content, t, "body").replace(/\s+/g, " ").trim();
       lastContent = normalized;
       if (role === "user") lastUser = normalized;
