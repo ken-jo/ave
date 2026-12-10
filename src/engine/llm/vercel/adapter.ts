@@ -86,7 +86,7 @@ import {
 } from "../../../shared/context-budget.js";
 import { supportsVision } from "../vendor-capabilities.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
-import { selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
+import { assistantRowReachesWire, selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
 
 /** Vendor slot recognised by VercelUnifiedProvider. */
@@ -1207,7 +1207,8 @@ export function genericToModelMessages(
 
       // Omit the message entirely when there is neither visible text nor any
       // tool calls — SDK providers reject empty assistant turns with 400.
-      if (parts.length === 0) {
+      // Compaction reads the same rule to find the last round that is sent.
+      if (!assistantRowReachesWire(msg, vendor)) {
         continue;
       }
 

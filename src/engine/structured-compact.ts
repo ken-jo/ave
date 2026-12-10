@@ -12,6 +12,7 @@ import {
   TRUNCATION_PRESERVED_LINES,
 } from "../shared/compact-status.js";
 import { t } from "../i18n/index.js";
+import { assistantRowReachesWire } from "./llm/assistant-wire-content.js";
 import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
 
 const log = createLogger("compact");
@@ -882,9 +883,11 @@ function makeToolLedger(messages: GenericMessage[], k: number): ToolCallSummary[
 }
 
 /** Strip signed reasoning from retained assistant rows, except the tool round still open at the tail.
- * The round stays open while no assistant row follows it; mid-turn guidance rows may sit after its results. */
+ * The round stays open while no sent assistant row follows it: mid-turn guidance or a stored re-prompt may sit
+ * after its results, and an empty or reasoning-only row is never sent once its reasoning is stripped. */
 function withoutReplayedReasoning(rows: GenericMessage[]): GenericMessage[] {
-  const lastAssistantIndex = rows.findLastIndex((row) => row.role === "assistant");
+  const lastAssistantIndex = rows.findLastIndex((row) =>
+    row.role === "assistant" && assistantRowReachesWire({ ...row, thinkingBlocks: undefined }));
   const lastAssistant = rows[lastAssistantIndex];
   const openToolRound = lastAssistant?.role === "assistant" && (lastAssistant.toolCalls?.length ?? 0) > 0
     ? lastAssistantIndex : -1;

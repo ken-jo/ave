@@ -13,6 +13,7 @@ import {
   type CompactRecapReviewer,
 } from "../structured-compact.js";
 import type { GenericMessage } from "../llm/types.js";
+import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { estimateMessagesTokens, estimateTokens, markStaleToolResults } from "../auto-compact.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -1187,6 +1188,48 @@ describe("compactWithBoundary — signed reasoning on retained rows", () => {
       expect(row).not.toHaveProperty("thinkingBlocks");
     }
   });
+
+  // The last assistant message the Claude wire carries must open with the open round's reasoning.
+  function expectLastWireAssistantOpensWithReasoning(history: GenericMessage[]): void {
+    const wire = genericToModelMessages(history, "claude");
+    const lastAssistant = wire.findLast((message) => message.role === "assistant");
+    expect(Array.isArray(lastAssistant?.content) && lastAssistant.content[0]?.type).toBe("reasoning");
+  }
+
+  it.each([
+    ["an empty end_turn row", [{ role: "assistant", content: "" }]],
+    ["a reasoning-only row and its stored re-prompt", [
+      { role: "assistant", content: "", thought: "plan the report" },
+      { role: "user", content: "re-prompt", meta: { hostInjectionId: "nudge-1", reasoningNudge: true } },
+    ]],
+    ["a reasoning-only row that carries signed reasoning", [
+      { role: "assistant", content: "", thinkingBlocks: signed("empty") },
+    ]],
+  ] as Array<[string, GenericMessage[]]>)(
+    "keeps the open round's reasoning when %s follows its results",
+    async (_label, tail) => {
+      // Such rows never reach the wire, so the tool round stays the last assistant message sent.
+      const messages = [...historyWithReasoning(3, true), ...tail];
+      const result = await compactWithBoundary({
+        buildProviderMessages,
+        messages,
+        memoryReviewer: makeMockReviewer([makeFullSummaryText()]),
+        preserveRecentTokens: 0,
+        preserveRecentTurns: 3,
+        sessionId: "test-sess-reasoning-empty-tail",
+        preflightTokens: 100_000,
+        compactNum: 1,
+      });
+
+      expect(result.status).toBe("summarized");
+      const retained = assistantRows(result.newHistory);
+      expect(retained.find((row) => row.content === "step 2")?.thinkingBlocks).toEqual(signed("r2"));
+      for (const row of retained.filter((row) => row.content !== "step 2")) {
+        expect(row).not.toHaveProperty("thinkingBlocks");
+      }
+      expectLastWireAssistantOpensWithReasoning(result.newHistory);
+    },
+  );
 
   it("keeps no reasoning when the retained tail is a finished answer", async () => {
     const result = await compactWithBoundary({
