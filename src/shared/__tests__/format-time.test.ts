@@ -27,39 +27,49 @@ afterEach(() => {
 
 describe("formatHhMm", () => {
   it("returns null when no time was recorded", () => {
-    expect(formatHhMm(undefined)).toBeNull();
+    expect(formatHhMm(undefined, "en")).toBeNull();
   });
 
   it("renders the host-zone hour, not a fixed zone", () => {
     process.env.TZ = "UTC";
-    expect(formatHhMm(INSTANT)).toContain("04:26");
+    expect(formatHhMm(INSTANT, "en")).toContain("04:26");
     process.env.TZ = "Asia/Seoul";
-    expect(formatHhMm(INSTANT)).toContain("01:26");
+    expect(formatHhMm(INSTANT, "en")).toContain("01:26");
     process.env.TZ = "America/Los_Angeles";
-    expect(formatHhMm(INSTANT)).toContain("08:26");
+    expect(formatHhMm(INSTANT, "en")).toContain("08:26");
   });
 
   it("accepts an ISO string as well as epoch milliseconds", () => {
     process.env.TZ = "UTC";
-    expect(formatHhMm(new Date(INSTANT).toISOString())).toBe(formatHhMm(INSTANT));
+    expect(formatHhMm(new Date(INSTANT).toISOString(), "en")).toBe(formatHhMm(INSTANT, "en"));
+  });
+
+  it("words the clock in the app's UI locale, whatever the OS locale is", () => {
+    process.env.TZ = "Asia/Seoul";
+    const en = formatHhMm(INSTANT, "en");
+    const ko = formatHhMm(INSTANT, "ko");
+    expect(en).toMatch(/PM/);
+    expect(en).not.toMatch(/오후/);
+    expect(ko).toMatch(/오후/);
+    expect(ko).not.toMatch(/PM/);
   });
 });
 
 describe("formatMediumDateTime", () => {
   it("renders the host-zone date and time", () => {
     process.env.TZ = "UTC";
-    const utc = formatMediumDateTime(INSTANT);
+    const utc = formatMediumDateTime(INSTANT, "en");
     expect(utc).toContain("2026");
     expect(utc).toContain("4:26");
     // 04:26Z is the previous day in Los Angeles, so the date moves with the zone.
     process.env.TZ = "America/Los_Angeles";
-    expect(formatMediumDateTime(INSTANT)).not.toBe(utc);
+    expect(formatMediumDateTime(INSTANT, "en")).not.toBe(utc);
   });
 
   it("accepts an ISO string as well as epoch milliseconds", () => {
     process.env.TZ = "UTC";
-    expect(formatMediumDateTime(new Date(INSTANT).toISOString()))
-      .toBe(formatMediumDateTime(INSTANT));
+    expect(formatMediumDateTime(new Date(INSTANT).toISOString(), "en"))
+      .toBe(formatMediumDateTime(INSTANT, "en"));
   });
 });
 
@@ -126,10 +136,19 @@ describe("host-zone locale styles", () => {
 
   it("formatClockTime and formatDateTime render in the host zone", () => {
     process.env.TZ = "UTC";
-    expect(formatClockTime(INSTANT)).toContain("4:26");
-    expect(formatDateTime(INSTANT)).toContain("2026");
-    expect(formatDateTime(INSTANT)).toContain("4:26");
-    expect(formatClockTime(new Date(INSTANT).toISOString())).toBe(formatClockTime(INSTANT));
+    expect(formatClockTime(INSTANT, "en")).toContain("4:26");
+    expect(formatDateTime(INSTANT, "en")).toContain("2026");
+    expect(formatDateTime(INSTANT, "en")).toContain("4:26");
+    expect(formatClockTime(new Date(INSTANT).toISOString(), "en")).toBe(formatClockTime(INSTANT, "en"));
+  });
+
+  it("formatClockTime and formatDateTime word the time in the app's UI locale, not the OS locale", () => {
+    process.env.TZ = "UTC";
+    expect(formatClockTime(INSTANT, "en")).toMatch(/AM/);
+    expect(formatClockTime(INSTANT, "ko")).toMatch(/오전/);
+    expect(formatDateTime(INSTANT, "en")).toMatch(/AM/);
+    expect(formatDateTime(INSTANT, "ko")).toMatch(/오전/);
+    expect(formatDateTime(INSTANT, "ko")).not.toMatch(/AM/);
   });
 
   it("formatMonthYear renders the month heading in the requested locale", () => {
@@ -147,6 +166,9 @@ describe("formatMediumDateTime explicit locale", () => {
     expect(english).toContain("Jan");
     expect(korean).toContain("오후");
     expect(english).not.toBe(korean);
+    // The locale is required, so the OS locale never words an English UI's date.
+    expect(english).not.toMatch(/오후|월/);
+    expect(korean).not.toMatch(/Jan|PM/);
     process.env.TZ = "America/Los_Angeles";
     expect(formatMediumDateTime(INSTANT, "en")).not.toBe(english);
   });

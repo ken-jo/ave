@@ -2,10 +2,13 @@
 
 import type { TranslateFn } from "../i18n/translate.js";
 
-/** Accept epoch milliseconds from live events and ISO strings from stored records. */
-export function formatHhMm(value: number | string | undefined): string | null {
+/**
+ * Accept epoch milliseconds from live events and ISO strings from stored records. The words around the digits (AM/PM,
+ * 오전/오후) follow the app's UI locale, not the OS locale, so an English UI never shows a Korean clock.
+ */
+export function formatHhMm(value: number | string | undefined, locale: string): string | null {
   if (value === undefined) return null;
-  return new Date(value).toLocaleTimeString(undefined, {
+  return new Date(value).toLocaleTimeString(locale, {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -18,7 +21,7 @@ export function formatLocalClock(value: number | string): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export function formatMediumDateTime(value: number | string, locale?: string): string {
+export function formatMediumDateTime(value: number | string, locale: string): string {
   return new Intl.DateTimeFormat(locale, {
     dateStyle: "medium",
     timeStyle: "short",
@@ -73,14 +76,14 @@ export function formatLocalIsoWithOffset(date: Date): string {
     + `T${pad(date.getHours())}:${pad(date.getMinutes())}${offset}`;
 }
 
-/** Use seconds for settings status times, distinct from compact chat clocks. */
-export function formatClockTime(value: number | string): string {
-  return new Date(value).toLocaleTimeString();
+/** Use seconds for settings status times, distinct from compact chat clocks. Worded in the app's UI locale. */
+export function formatClockTime(value: number | string, locale: string): string {
+  return new Date(value).toLocaleTimeString(locale);
 }
 
 /** Use full local date and time for settings tables, distinct from medium/short moment labels. */
-export function formatDateTime(value: number | string): string {
-  return new Date(value).toLocaleString();
+export function formatDateTime(value: number | string, locale: string): string {
+  return new Date(value).toLocaleString(locale);
 }
 
 export function formatMonthYear(value: number | string | Date, locale: string): string {

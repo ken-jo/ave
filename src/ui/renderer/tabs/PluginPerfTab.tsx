@@ -50,7 +50,7 @@ function BarChart({ rows, ariaLabel }: { rows: Row[]; ariaLabel: string }) {
 }
 
 export function PluginPerfTab({ api }: { api: AveApi }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -126,7 +126,7 @@ export function PluginPerfTab({ api }: { api: AveApi }) {
                         <td className="px-3 py-2 text-right tabular-nums">{avg.toFixed(1)}</td>
                         <td className="px-3 py-2 text-muted-foreground">
                           {r.stats.lastCallAt
-                            ? formatClockTime(r.stats.lastCallAt)
+                            ? formatClockTime(r.stats.lastCallAt, locale)
                             : "—"}
                         </td>
                       </tr>

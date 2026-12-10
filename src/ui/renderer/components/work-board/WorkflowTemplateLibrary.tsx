@@ -43,7 +43,7 @@ interface WorkflowTemplateLibraryProps {
 }
 
 export function WorkflowTemplateLibrary({ api, project, projects, existingItem, onClose, restoreFocus, onLaunch }: WorkflowTemplateLibraryProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const projectRoot = project?.projectRoot;
   const [example, setExample] = useState<WorkflowExample>("feature");
   const [templates, setTemplates] = useState<WorkflowTemplate[]>();
@@ -212,7 +212,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                         {pinnedItems.flatMap(item => (item.workflowRunPins ?? [])
                           .filter(entry => entry.pin.templateId === version.templateId && entry.pin.version === version.version && entry.pin.graphHash === version.graphHash)
                           .map(entry => <li key={entry.runId} className="break-words">
-                            {stageDisplayName(item.title)} · <time dateTime={entry.startedAt}>{formatMediumDateTime(entry.startedAt)}</time>
+                            {stageDisplayName(item.title)} · <time dateTime={entry.startedAt}>{formatMediumDateTime(entry.startedAt, locale)}</time>
                           </li>))}
                       </ul>}
                   </section>

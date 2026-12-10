@@ -25,7 +25,7 @@ const ROW_BUTTON = "h-6 px-2 text-micro";
 export function BrowserWorkspacePanel({ api, browserTabs, activeTabId, visible, onOpenUrl, findFocus = 0 }: BrowserWorkspacePanelProps) {
   const findInput = useRef<HTMLInputElement>(null);
   useEffect(() => { if (findFocus > 0 && visible) { findInput.current?.focus(); findInput.current?.select(); } }, [findFocus, visible]);
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { state, control, failed } = useBrowserWorkspace(api, browserTabs);
   const [expanded, setExpanded] = useState(false);
   const [text, setText] = useState("");
@@ -103,7 +103,7 @@ export function BrowserWorkspacePanel({ api, browserTabs, activeTabId, visible, 
             {entries.length === 0 && <EmptyState className="p-0" title={t(needle === "" ? "browserWorkspace.empty" : "browserWorkspace.historyNoMatch")} />}
             <ul>{entries.map((entry) => <li key={entry.url} className="flex items-center justify-between gap-2" data-testid="browser-history-row">
               <button type="button" className="min-w-0 truncate text-left underline" title={entry.url} onClick={() => onOpenUrl(entry.url)}>{entry.title || entry.url}</button>
-              <span className="flex shrink-0 items-center gap-1 text-muted-foreground"><time dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleString()}</time>
+              <span className="flex shrink-0 items-center gap-1 text-muted-foreground"><time dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleString(locale)}</time>
                 <Button type="button" variant="outline" size="sm" className={ROW_BUTTON} aria-label={t("browserWorkspace.historyDelete", { title: entry.title || entry.url })} onClick={() => void run(api.deleteHistory({ url: entry.url, by: entry.by }))} data-testid="browser-history-delete">{t("browserWorkspace.historyDeleteShort")}</Button>
               </span>
             </li>)}</ul>

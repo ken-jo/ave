@@ -51,10 +51,10 @@ describe("shell surfaces are shadow-only planes", () => {
     }
   });
 
-  it("frames the composer as the well, with the 2px foreground outline while focus is inside it", () => {
+  it("frames the composer as the well, with a 2px foreground outline inset to its edges while focus is inside it", () => {
     const frame = render(<ComposerFrame><textarea /></ComposerFrame>).getByTestId("composer-frame");
     const cls = classes(frame.className);
-    expect(cls).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "focus-within:outline-2", "focus-within:outline-offset-2", "focus-within:outline-ring"]));
+    expect(cls).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "focus-within:outline-2", "focus-within:-outline-offset-2", "focus-within:outline-ring"]));
     expect(cls.filter((token) => /ring-|border-input-bar-focus/.test(token))).toEqual([]);
     expect(frame.getAttribute("data-depth")).toBe("sink");
     expect(frame.getAttribute("data-depth-role")).toBe("composer");

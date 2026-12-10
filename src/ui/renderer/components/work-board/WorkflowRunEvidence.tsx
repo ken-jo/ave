@@ -118,7 +118,7 @@ export function WorkflowStageEvidence({ stage, stageName, retry }: {
 }
 
 export function WorkflowRunEvidence({ run, stageName }: { run: WorkflowRunView; stageName: (id: string) => string }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   return (
     <>
       {run.joins.length > 0 && <section className="space-y-1 text-body-sm">
@@ -132,7 +132,7 @@ export function WorkflowRunEvidence({ run, stageName }: { run: WorkflowRunView; 
         <ul className="space-y-1">{run.decisions.map(entry => <li key={workflowDecisionHistoryKey(entry)}>
           {entry.kind === "stage-gate" ? `${stageName(entry.stageId)} · ${t("workflowTemplates.attempt", { attempt: entry.attempt })}` : stageDisplayName(entry.joinId)}
           {" · "}{t(`workflowTemplates.historyDecision.${entry.decision}`)}
-          {" · "}<time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time>
+          {" · "}<time dateTime={entry.at}>{new Date(entry.at).toLocaleString(locale)}</time>
           {entry.kind === "stage-gate" && entry.note && <p className="whitespace-pre-wrap break-words">{revealHiddenCharacters(entry.note, { lineBreaks: false })}</p>}
         </li>)}</ul>
       </section>}

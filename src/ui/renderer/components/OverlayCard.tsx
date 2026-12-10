@@ -97,7 +97,7 @@ export function OverlayCard({
   pluginDisplayName,
   dispositions,
 }: OverlayCardProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [isOverflowing, setIsOverflowing] = useState(false);
   const summaryRef = useRef<HTMLParagraphElement | null>(null);
   const relTime = useMemo(() => formatRelativeTime(firedAt, relativeTimeLabels(t)), [firedAt, t]);
@@ -110,11 +110,11 @@ export function OverlayCard({
 
   const isoLabel = useMemo(() => {
     try {
-      return formatMediumDateTime(firedAt);
+      return formatMediumDateTime(firedAt, locale);
     } catch {
       return firedAt;
     }
-  }, [firedAt]);
+  }, [firedAt, locale]);
 
   const showNav = queueTotal >= 2;
   const displayNameLabel = pluginDisplayName && pluginDisplayName !== pluginId

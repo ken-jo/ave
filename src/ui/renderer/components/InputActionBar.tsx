@@ -72,6 +72,8 @@ export interface InputActionBarProps {
   isBusy: boolean;
 
   isSendDisabled: boolean;
+  /** Why Send is unavailable mid-turn, such as the draft being over the queue limit. Disables Send and is its tooltip. */
+  sendDisabledReason?: string;
   /** Whether there is draft text or an attachment to show Send alongside Stop. */
   hasDraft: boolean;
   /** Send click (= Enter). intent capture lives in the caller. */
@@ -140,6 +142,7 @@ export function InputActionBar({
   onSelectPreset,
   isBusy,
   isSendDisabled,
+  sendDisabledReason,
   hasDraft,
   onSend,
   isStopDisabled,
@@ -189,6 +192,7 @@ export function InputActionBar({
           isBusy={isBusy}
           hasDraft={hasDraft}
           isSendDisabled={isSendDisabled}
+          {...(sendDisabledReason === undefined ? {} : { sendDisabledReason })}
           onSend={onSend}
           isStopDisabled={isStopDisabled}
           onCancel={onCancel}
@@ -204,6 +208,8 @@ interface TurnControlButtonProps {
   /** See {@link InputActionBarProps.hasDraft}. */
   hasDraft: boolean;
   isSendDisabled: boolean;
+  /** See {@link InputActionBarProps.sendDisabledReason}. */
+  sendDisabledReason?: string;
   onSend: () => void;
   /** See {@link InputActionBarProps.isStopDisabled}. */
   isStopDisabled?: boolean;
@@ -216,6 +222,7 @@ export function TurnControlButton({
   isBusy,
   hasDraft,
   isSendDisabled,
+  sendDisabledReason,
   onSend,
   isStopDisabled = false,
   onCancel,
@@ -234,21 +241,23 @@ export function TurnControlButton({
       )}
       <TurnControl
         showStop={showStop}
-        disabled={showStop ? isStopDisabled : isSendDisabled}
+        disabled={showStop ? isStopDisabled : isSendDisabled || sendDisabledReason !== undefined}
         onClick={showStop ? onCancel : onSend}
         label={showStop ? stopLabel : sendLabel}
+        {...(!showStop && sendDisabledReason !== undefined ? { disabledReason: sendDisabledReason } : {})}
       />
     </>
   );
 }
 
-function TurnControl({ showStop, disabled, onClick, label }: {
+function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
   showStop: boolean;
   disabled: boolean;
   onClick: () => void;
   label: string;
+  disabledReason?: string;
 }) {
-  return (
+  const button = (
     <Button
       type="button"
       /* Quiet whenever it cannot act: a disabled SOLID button is a near-black disc at 50% opacity, which reads as a broken grey blob rather than "waiting". Inert it borrows the leading cluster's outline treatment, so an idle composer shows one calm row of controls; it goes solid the instant the button can actually do something. */
@@ -258,6 +267,7 @@ function TurnControl({ showStop, disabled, onClick, label }: {
       data-testid={showStop ? "composer-cancel-button" : "composer-send-button"}
       title={label}
       aria-label={label}
+      aria-description={disabledReason}
       className={
         "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 " +
         (disabled
@@ -277,6 +287,13 @@ function TurnControl({ showStop, disabled, onClick, label }: {
           : <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.5} />}
       </span>
     </Button>
+  );
+  // A disabled button takes no pointer events, so the reason's tooltip sits on a wrapper that does. The wrapper is always
+  // there: swapping it in would remount the button and replay the send/stop crossfade as the draft crosses the limit.
+  return (
+    <span className="inline-flex shrink-0" title={disabledReason}>
+      {button}
+    </span>
   );
 }
 

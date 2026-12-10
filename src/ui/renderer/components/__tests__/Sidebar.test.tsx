@@ -2388,9 +2388,16 @@ it("shows the owning conversation's queue count and names its paused state", asy
     expect(badge).toHaveTextContent("2");
     expect(badge).toHaveAttribute("aria-label", "대기 중인 메시지 2개");
     expect(badge).not.toHaveClass("border-warning");
+    expect(queryByTestId("sidebar-queue-count-queued-paused-icon")).toBeNull();
     expect(queryByTestId("sidebar-queue-count-empty")).toBeNull();
     rerenderSidebar({ queueCounts: new Map([["queued", { count: 2, paused: true }]]) });
     expect(badge).toHaveClass("border-warning");
+    // Paused differs by more than the border colour: it carries the pause mark, and keeps its accessible name.
+    const pausedIcon = getByTestId("sidebar-queue-count-queued-paused-icon");
+    expect(pausedIcon).toHaveClass("lucide-pause", "fill-current");
+    expect(pausedIcon).toHaveAttribute("aria-hidden", "true");
+    expect(badge).toContainElement(pausedIcon);
+    expect(badge).toHaveTextContent("2");
     expect(badge).toHaveAttribute("aria-label", "대기열 일시 중지, 메시지 2개");
     rerenderSidebar({ queueCounts: new Map() });
     expect(queryByTestId("sidebar-queue-count-queued")).toBeNull();

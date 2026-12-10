@@ -31,4 +31,11 @@ describe("denial history panel", () => {
     fireEvent.click(screen.getByRole("button"));
     expect(permission.recentlyDeniedRerun).not.toHaveBeenCalled();
   });
+  it("words the denial time in the app's UI locale, not the OS locale", async () => {
+    installApi(true);
+    const { container } = render(<RecentlyDeniedPanel showEmpty />);
+    await waitFor(() => expect(screen.getByText("write_file")).toBeTruthy());
+    // The suite runs with the Korean UI locale (vitest-ambient-intl) in UTC.
+    expect(container.querySelector('time[datetime="2026-10-30T00:00:00Z"]')?.textContent).toMatch(/오전/);
+  });
 });

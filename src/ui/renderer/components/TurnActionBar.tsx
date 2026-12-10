@@ -46,7 +46,7 @@ export function TurnActionBar({
   actions?: { onRetry?: () => void; onFork?: () => void; onToggleStar?: () => void };
   onFeedback?: (rating: "up" | "down", reason?: string) => void | Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [feedbackRating, setFeedbackRating] = useState<"up" | "down" | null>(null);
   const [showReasonBox, setShowReasonBox] = useState(false);
   const [reasonDraft, setReasonDraft] = useState("");
@@ -58,7 +58,7 @@ export function TurnActionBar({
   const handleCopy = () => copy(copyText ?? "");
 
   // The shared formatter, so this label reads the same clock as every other time in the transcript.
-  const timestampLabel = useMemo(() => formatHhMm(timestamp), [timestamp]);
+  const timestampLabel = useMemo(() => formatHhMm(timestamp, locale), [timestamp, locale]);
 
   return (
     <div className="flex items-center gap-1 text-micro text-muted-foreground mt-0.5 px-3">

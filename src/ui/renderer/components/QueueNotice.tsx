@@ -6,6 +6,8 @@ import { queueRefusalMessage } from "../utils/queue-refusal-message.js";
 
 interface QueueNoticeProps {
   messages: readonly string[];
+  /** A changing figure (the over-limit draft count). It sits outside the live region, so typing does not re-announce. */
+  count?: string;
   paused?: boolean;
   rowRefused?: boolean;
   onResume?: () => void;
@@ -16,7 +18,7 @@ interface QueueNoticeProps {
 }
 
 export function QueueNotice({
-  messages, paused, rowRefused, onResume, resumeDisabled, drafts, canRestoreDraft, onRestoreDraft,
+  messages, count, paused, rowRefused, onResume, resumeDisabled, drafts, canRestoreDraft, onRestoreDraft,
 }: QueueNoticeProps) {
   const { t } = useTranslation();
   if (!messages.length && !paused && !rowRefused && !drafts?.length) return null;
@@ -66,6 +68,9 @@ export function QueueNotice({
           </ul>
         )}
       </div>
+      {count !== undefined && (
+        <span className="shrink-0 tabular-nums" data-testid="message-queue-notice-count">{count}</span>
+      )}
     </div>
   );
 }
