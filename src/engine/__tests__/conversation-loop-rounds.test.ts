@@ -29,6 +29,7 @@ import { makeBasicConversationLoopDeps, ScriptedTurnProvider as FakeProvider } f
 type AssistantRoundStopReason =
   Parameters<NonNullable<TurnCallbacks["onAssistantRound"]>>[0]["stopReason"];
 import { genericToModelMessages, fullStreamToStreamEvent } from "../llm/vercel/adapter.js";
+import { currentHostTerminalTurn } from "../../tools/host-terminal-turn.js";
 import { t } from "../../i18n/index.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT } from "../llm/output-token-limit.js";
@@ -1768,6 +1769,32 @@ describe("reasoning-only round is not a finished turn", () => {
       }),
     ]);
     expect(JSON.stringify(provider.messages[2]!)).toContain(secondThought);
+  });
+
+  it.each([
+    ["only the stored re-prompt", false, false],
+    ["other-principal guidance after the re-prompt", true, true],
+  ] as const)("keeps host-terminal typing per principal with %s", async (_label, queueOtherGuidance, expectedOtherPrincipal) => {
+    // The re-prompt is the host's own fixed text: it must not count as another principal speaking in the user's turn.
+    const seen: Array<boolean | undefined> = [];
+    let loop!: ConversationLoop;
+    const rounds: StreamEvent[][] = [
+      reasoningOnlyRound(REASONING),
+      [{ type: "text_delta", text: "Done." }, { type: "message_complete", stopReason: "end_turn" }],
+    ];
+    const provider: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn() {
+        seen.push(currentHostTerminalTurn(loop.getSessionId())?.otherPrincipalGuidance());
+        if (seen.length === 1 && queueOtherGuidance) loop.queueGuidance("[Plugin] run it");
+        yield* rounds[seen.length - 1] ?? [];
+      },
+    };
+    loop = createLoop(provider);
+
+    await loop.runTurn("install it", undefined, undefined, { ...userKeyboardTurn() });
+
+    expect(seen).toEqual([false, expectedOtherPrincipal]);
   });
 
   it("bounds the re-prompt so a model that only ever reasons still terminates", async () => {

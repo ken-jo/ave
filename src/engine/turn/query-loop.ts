@@ -1291,7 +1291,7 @@ export async function queryLoop(
               role: "user",
               content: t("be_conversationLoop.reasoningOnlyContinuePrompt"),
               meta: { hostInjectionId: randomUUID(), reasoningNudge: true },
-            });
+            }, { principal: "host-instruction" });
             continue;
           }
         }
