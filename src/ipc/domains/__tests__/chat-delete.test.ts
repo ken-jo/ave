@@ -80,6 +80,7 @@ describe("ave:chat:sessionDelete", () => {
           markMainActiveFresh: vi.fn(async () => undefined),
           saveSessionMetadata: vi.fn(async () => undefined),
           tryTrackSessionDeletion: (_id: string, remove: () => Promise<unknown>) => remove(),
+          getSessionListEntry: vi.fn(() => null),
           deleteSession,
         },
       },
@@ -321,6 +322,19 @@ describe("ave:chat:sessionDelete", () => {
     });
     expect(deleteSession).toHaveBeenCalledExactlyOnceWith(DELETED, response === 2 ? new Set(["schedule-a"]) : undefined);
   });
+
+  it("names the conversation it is about to delete in the confirmation", withRoutinesStore(async ({ dir }) => {
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      await memory.sessions.saveSession(DELETED, [{ role: "user", content: "결제 버그 고치기" }] as never);
+      const { remove } = await setup(OPEN, { memory });
+      vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+      await expect(remove({ sessionId: DELETED })).resolves.toEqual({ ok: false, canceled: true });
+      expect(vi.mocked(dialog.showMessageBox).mock.calls[0]?.at(-1)).toMatchObject({ message: expect.stringContaining("결제 버그 고치기") });
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
+  }));
 
   it("uses one confirmation for bulk delete and limits it to the confirmed schedules", async () => {
     const { remove, listChatScheduleIds, deleteSession } = await setup();

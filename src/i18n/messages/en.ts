@@ -3779,6 +3779,7 @@ export const en = {
   "mainDialog.pluginDisableNotPermitted": "This extension is managed by your organization and cannot be disabled.",
   "mainDialog.exportConversationTitle": "Export conversation",
   "mainDialog.deleteConversationMessage": "Delete this conversation?",
+  "mainDialog.deleteNamedConversationMessage": "Delete the conversation \"{title}\"?",
   "mainDialog.deleteConversationDetail": "The transcript and its checkpoints are removed from disk. This cannot be undone.",
   "mainDialog.deleteConversationConfirm": "Delete",
   "mainDialog.deleteConversationsMessage": "Delete {count} conversations?",
