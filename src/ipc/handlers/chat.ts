@@ -460,6 +460,7 @@ export async function handleChatSend(
   if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
     return { ok: false, error: "remote-controller-revoked" };
   }
+  if (conversationLoop.holdsDeletedSession?.()) return { ok: false, error: "session-changed" };
   const expectedSessionId = conversationLoop.getSessionId();
   const parsed = parseChatSendPayload(payload);
   if (!parsed.ok) return { ok: false, error: parsed.error };

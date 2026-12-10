@@ -113,13 +113,41 @@ describe("ConversationLoop.resetAndResume", () => {
       });
       await sessions.deleteSession(openId);
       loop.discardDeletedSession(openId);
+      expect(loop.holdsDeletedSession()).toBe(true);
       const save = vi.spyOn(sessions, "saveSession");
 
       await loop.newConversation("main");
       await Promise.allSettled(save.mock.results.map(({ value }) => value));
+      expect(loop.holdsDeletedSession()).toBe(false);
 
       expect(existsSync(join(dir, "sessions", `${openId}.jsonl`))).toBe(false);
       expect(sessions.listSessions().map(({ id }) => id)).not.toContain(openId);
+    } finally {
+      sessions.closeSearchIndex();
+      await cleanupTmpDir(dir);
+    }
+  });
+
+  it("stops refusing turns once it loads another conversation after a delete", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-session-deleted-load-"));
+    const sessions = new SessionRepository({ aveDir: dir });
+    const openId = "dddddddd-1111-2222-3333-444444444444";
+    const otherId = "eeeeeeee-1111-2222-3333-444444444444";
+    const messages: GenericMessage[] = [{ role: "user", content: "Kept conversation", meta: { messageId: "row-kept" } }];
+    try {
+      await sessions.saveSession(openId, messages);
+      await sessions.saveSession(otherId, messages);
+      const memoryManager = { ...resumeMemory(), sessions } as ConversationLoopDeps["memoryManager"];
+      const loop = new ConversationLoop(resumeDeps({ memoryManager }));
+      expect(await loop.loadSession(openId)).toBe(true);
+      loop.discardDeletedSession(otherId);
+      expect(loop.holdsDeletedSession()).toBe(false);
+      await sessions.deleteSession(openId);
+      loop.discardDeletedSession(openId);
+      expect(loop.holdsDeletedSession()).toBe(true);
+
+      expect(await loop.loadSession(otherId)).toBe(true);
+      expect(loop.holdsDeletedSession()).toBe(false);
     } finally {
       sessions.closeSearchIndex();
       await cleanupTmpDir(dir);
