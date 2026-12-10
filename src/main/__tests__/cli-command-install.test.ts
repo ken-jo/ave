@@ -127,7 +127,7 @@ describe("ave command install on Windows", () => {
 
   it("reports an app path the shim cannot carry instead of failing, and writes nothing", () => {
     const { deps, disk } = windows();
-    const odd = { ...deps, execPath: "C:\\Users\\100%\\Ave\\Ave.exe" };
+    const odd = { ...deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" };
     const unusable = { state: "unusable-path", location: WIN_SHIM, leftover: false };
     expect(cliCommandStatus(odd)).toEqual(unusable);
     expect(installCliCommand(odd)).toEqual({ ok: false, error: "unusable-path", status: unusable });
@@ -137,7 +137,7 @@ describe("ave command install on Windows", () => {
 
   it("still removes its own command and PATH entry when the app path became unusable", () => {
     const { deps, disk, userPath } = windows({ [WIN_SHIM]: windowsCliShim(WIN_EXE, WIN_CLI) }, { value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
-    const odd = { ...deps, execPath: "C:\\Users\\100%\\Ave\\Ave.exe" };
+    const odd = { ...deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" };
     expect(cliCommandStatus(odd)).toEqual({ state: "unusable-path", location: WIN_SHIM, leftover: true });
     expect(removeCliCommand(odd)).toEqual({ ok: true, broadcast: true, status: { state: "unusable-path", location: WIN_SHIM, leftover: false } });
     expect(disk.ops).toEqual(["path C:\\tools", "broadcast", `remove ${WIN_SHIM}`]);
@@ -145,7 +145,7 @@ describe("ave command install on Windows", () => {
   });
 
   it("offers removal on an unusable app path only while Ave's own PATH entry or command is there", () => {
-    const odd = (shim: Record<string, string>, value: string) => ({ ...windows(shim, { value, type: "REG_EXPAND_SZ" }).deps, execPath: "C:\\Users\\100%\\Ave\\Ave.exe" });
+    const odd = (shim: Record<string, string>, value: string) => ({ ...windows(shim, { value, type: "REG_EXPAND_SZ" }).deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" });
     expect(cliCommandStatus(odd({}, `C:\\tools;${AVE_USER_PATH_ENTRY}`))).toMatchObject({ leftover: true });
     expect(cliCommandStatus(odd({}, "C:\\tools;%LOCALAPPDATA%\\Ave\\bin\\"))).toMatchObject({ leftover: false });
     expect(cliCommandStatus(odd({ [WIN_SHIM]: windowsCliShim(WIN_EXE, WIN_CLI) }, "C:\\tools"))).toMatchObject({ leftover: true });
@@ -153,7 +153,7 @@ describe("ave command install on Windows", () => {
 
   it("leaves a file it does not own when the app path is unusable", () => {
     const { deps, disk } = windows({ [WIN_SHIM]: "@echo off\r\nnode other.js %*\r\n" });
-    const odd = { ...deps, execPath: "C:\\Users\\100%\\Ave\\Ave.exe" };
+    const odd = { ...deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" };
     expect(removeCliCommand(odd)).toEqual({ ok: true, broadcast: false, status: { state: "occupied", location: WIN_SHIM } });
     expect(disk.ops).toEqual([]);
   });
